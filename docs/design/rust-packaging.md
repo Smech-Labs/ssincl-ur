@@ -182,15 +182,36 @@ recipe at the lock-pinned version and feature set. A consumer adopts a newer
 crate only by advancing its own lock; the hash ripple then keeps the
 transitive graph consistent.
 
-Two roots that pin different *major* versions of one crate both regenerate a
-recipe named `rust-<crate>` (the name carries no version), so they collide
-on package identity. Resolving that collision is the feature-set-qualified
-package problem noted under [Feature sets](#feature-sets) above (the identity
-must encode the version/feature variant); until it lands, the designer's
-per-registry pin rejects the second version and the watcher surfaces the
-conflict rather than overwriting. Interior-crate CVE fixes flow the same way
--- through a root advancing its lock past the fixed version, never by editing
-a lock or bumping the crate directly.
+Two roots that pin *semver-incompatible* versions of one crate need two
+packages, because they are two packages: nothing links both. The planner
+resolves that on the **version** axis by giving each semver line its own
+recipe name.
+
+- A line's compatibility key is cargo's: `1.2.3 -> 1`, `0.6.4 -> 0.6`,
+  `0.0.7 -> 0.0.7`. Same key = same package.
+- **The live registry is authoritative for names.** A line the registry
+  already names keeps that name, so re-planning never renames a published
+  recipe. Only an unnamed line is minted, and it takes the bare
+  `rust-<crate>` only when no other line holds it; otherwise it becomes
+  `rust-<crate>-<maj>_<min>` (`rust-getrandom-0_2` beside `rust-getrandom`).
+- **A lock is a lower bound, not a ceiling.** Within one line, if the
+  registry already carries an equal-or-newer version the planner does not
+  file the crate at all -- it reports it as *superseded* and the closure
+  resolves it from canonical. Filing the older one would downgrade a package
+  every other consumer links, which is what "the second version is rejected"
+  used to mean in practice.
+- **Release never goes backwards.** Re-filing a version the registry already
+  carries advances past its release; a same-N-V-R refile would collide with
+  the canonical build and violate reproducibility-as-identity.
+
+What is *not* resolved here is the feature axis: two roots that need the same
+version of a crate with incompatible feature sets still collide on one
+recipe. That remains the feature-set-qualified package problem noted under
+[Feature sets](#feature-sets) above.
+
+Interior-crate CVE fixes flow the same way -- through a root advancing its
+lock past the fixed version, never by editing a lock or bumping the crate
+directly.
 
 A recipe pins or excludes a specific crate version with a recorded
 override:

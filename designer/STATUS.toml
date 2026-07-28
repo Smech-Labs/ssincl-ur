@@ -2,8 +2,56 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-07-10"
+last_updated = "2026-07-28"
 notes = """
+2026-07-28 (rust_plan conforms to Model R -- registry-aware naming, release,
+probes, [build] carry-forward): the planner emitted `rust-<crate>` for every
+crate unconditionally and `release = 1` for all of them, with no knowledge of
+the registry it files into. Three real failures followed. (1) Two
+semver-incompatible lines of one crate collapsed onto one name, last-planned
+wins -- the registry already carries rust-getrandom-0_2 and rust-rand_core-0_6,
+names rust_plan could neither produce nor respect. (2) A lock older than
+canonical filed a DOWNGRADE of the shared package: the cbindgen 0.29.4
+expansion produced 44 targets of which ~29 were downgrades, 3 semver-break
+overwrites (toml 0.8.23->0.9.2, serde_spanned 0.6.9->1.0.0, toml_datetime
+0.6.11->0.7.0) and 8 same-version release regressions. (3) release 1 against
+canonical release 4-6 put two DISTINCT builds at one N-V-R -- Common and the
+common-bumps store both hold rust-anstream 0.6.19-1 with different rustlib
+hashes (colorchoice 1ff9b736.. vs 4856ed26..), which wedged rust-clap_builder
+with "no candidate provides rustlib:colorchoice".
+NOW (rust_lock.rs): CrateNames indexes the target registry's rust-* recipes by
+(crate, cargo compat key) -> recipe name, plus bare-name ownership, current
+(version, release) and each [build] table. apply_registry_names rewrites both
+package_name and every host_only edge through it -- registry names win (never
+rename a published recipe), otherwise mint bare or rust-<crate>-<maj>_<min>.
+release_for advances past canonical for the same version. supersedes() skips
+filing a crate whose line the registry already carries at an equal-or-newer
+version (a lock is a lower bound, not a ceiling) and reports it in the new
+`superseded` field of the rust_plan MCP result; the operator-provided root is
+exempt. [probes] preferred = "rustcrate" is now emitted unconditionally,
+matching all 233 canonical rust-* recipes, so a regen stays byte-comparable
+and a -sys crate that vendors a C build system cannot lose the probe race.
+[build] is carried forward so a regen never drops a hand-added fix
+(rust-spdx license_scan_exclude).
+API: render_recipe/write_plan_recipes/submit_plan gained params and
+write_plan_recipes/submit_plan now return the superseded list; callers apply
+apply_registry_names themselves so they report resolved names.
+Verified against the live /data/recipes/common (233 lines indexed): getrandom
+0.2.16 -> rust-getrandom-0_2 (existing name kept), 0.3.3 -> rust-getrandom-0_3
+(minted, no downgrade), serde 1.0.228 -> release 5 not 1, anstream 0.6.19 ->
+rust-anstream-0_6 (the wedge case, now a distinct package), toml 0.9.2 ->
+rust-toml-0_9, rust-spdx [build] carried.
+Docs updated first: rust-packaging.md's "two roots collide on rust-<crate>"
+open problem is replaced by the resolution (version axis solved; the FEATURE
+axis is still open). 13 new unit tests; 995 green, clippy clean on the
+touched files.
+STILL DIVERGENT (not this change): gen-rust-external-recipes.sh remains a
+second generator -- it exists because rust_plan hard-errors on the path deps
+of a workspace hub like pkg-cli, and it also writes the 49 internal
+rust-<crate> recipes (urlinux tarball + [build] subdir) that rust_plan cannot
+emit. Naming/release/probes/[build] now agree between the two; the path-dep
+gap does not.
+
 2026-07-10: pin-time GPG attestation recorded in the journal (source-signature provenance; Option A, journal-only interim). fetch_and_write_stub captures pkg-fetch's Verified{gpg_sig} result into a SourceAttestation (verified_by/key_fpr/sig_created) instead of discarding it; MCP seed_attach_upstream and the web submit path record it into a new content-keyed source_attestations table (migration 0019, schema v19). Fail-closed: GPG now precedes a supplied sha256 (the old (Some(sha),_) arm silently skipped GPG when both were given), and a co-supplied sha256 is cross-checked against the signed bytes (mismatch = hard error). CLI add-seed still verifies fail-closed but holds no journal, so it does not persist the fact yet. Build path untouched; recipe/manifest propagation is deferred -- autobuilder-core RawSource has deny_unknown_fields, so writing [source.attestation] needs the schema step first. See docs/design/upstream-signature-attestation.md.
 
 2026-07-05: promote content-drift gate + state-aware candidate save

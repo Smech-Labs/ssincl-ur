@@ -62,9 +62,15 @@ pub struct CratePkgPlan {
     /// `[rust] features` (with `default_features = false`, since the set is
     /// already the full closure).
     pub features: Vec<String>,
-    /// `host_only` package names (`rust-<dep>`) -- the normal + build deps,
-    /// dev-deps excluded.
+    /// `host_only` package names -- the normal + build deps, dev-deps
+    /// excluded. Defaults to `rust-<dep>`; [`apply_registry_names`] rewrites it
+    /// to whatever the live registry calls each line.
     pub host_only: Vec<String>,
+    /// The `(crate, version)` identity behind each `host_only` entry. Naming a
+    /// dependency needs its version -- two semver-incompatible lines are
+    /// distinct packages -- so the registry-aware rename works from this rather
+    /// than trying to un-mangle `host_only`.
+    pub host_only_ids: Vec<(String, String)>,
     /// `pkgconfig:<module>` build-deps derived from the crate's
     /// `[package.metadata.system-deps]` -- the native pkg-config modules a
     /// dynamic `-sys` crate's build.rs queries. Emitted into `[build_deps]
@@ -177,6 +183,224 @@ struct DepKind {
 /// build-engine dep).
 fn crate_ident(name: &str) -> String {
     name.replace('-', "_")
+}
+
+/// Cargo's compatibility key for a version: two versions share a key iff they
+/// are semver-compatible, which is exactly when they are the *same* package.
+/// `1.2.3 -> "1"`, `0.6.4 -> "0.6"`, `0.0.7 -> "0.0.7"`. Pre-release and build
+/// metadata are stripped first.
+fn compat_key(version: &str) -> String {
+    let core = version.split(['-', '+']).next().unwrap_or(version);
+    let mut it = core.split('.');
+    let maj: u64 = it.next().unwrap_or("0").parse().unwrap_or(0);
+    let min: u64 = it.next().unwrap_or("0").parse().unwrap_or(0);
+    let pat: u64 = it.next().unwrap_or("0").parse().unwrap_or(0);
+    if maj > 0 {
+        format!("{maj}")
+    } else if min > 0 {
+        format!("0.{min}")
+    } else {
+        format!("0.0.{pat}")
+    }
+}
+
+/// The `-<maj>_<min>` suffix an older semver line is packaged under
+/// (`rust-getrandom-0_2` alongside `rust-getrandom`).
+fn line_suffix(version: &str) -> String {
+    let core = version.split(['-', '+']).next().unwrap_or(version);
+    let mut it = core.split('.');
+    let maj = it.next().unwrap_or("0");
+    let min = it.next().unwrap_or("0");
+    format!("{maj}_{min}")
+}
+
+fn version_gt(a: &str, b: &str) -> bool {
+    pkg_resolve::cmp_nvr(a, 0, b, 0) == std::cmp::Ordering::Greater
+}
+
+/// What the live canonical registry already calls each crate line, and at what
+/// release -- the input a plan needs so it neither renames a published recipe,
+/// collapses two semver-incompatible lines onto one name, nor files a release
+/// that goes backwards against canonical.
+///
+/// Two semver-incompatible lines of one crate can coexist in a closure
+/// (getrandom 0.2/0.3/0.4, rand_core 0.6/0.9). They are DISTINCT packages: the
+/// line the registry already names keeps that name, and any other line takes a
+/// `rust-<crate>-<maj>_<min>` suffix. Without this every line resolves to
+/// `rust-<crate>` and the last one planned silently wins -- or, worse, a plan
+/// whose lock is older than canonical files a downgrade of the shared package.
+#[derive(Debug, Default, Clone)]
+pub struct CrateNames {
+    /// `(crate, compat_key)` -> the recipe name the registry uses for it.
+    by_line: BTreeMap<(String, String), String>,
+    /// crate -> the compat key that currently owns the bare `rust-<crate>`.
+    bare_key: BTreeMap<String, String>,
+    /// recipe name -> its canonical `(version, release)`.
+    current: BTreeMap<String, (String, u32)>,
+    /// recipe name -> its canonical `[build]` table, carried forward so a
+    /// regenerated recipe never drops a hand-added fix (`rust-spdx`'s
+    /// `license_scan_exclude`).
+    build: BTreeMap<String, toml::Value>,
+}
+
+impl CrateNames {
+    /// An index that knows nothing -- every crate takes the bare name and
+    /// release starts at the caller's floor. The behaviour before this seam
+    /// existed, kept for tests and for a registry-less plan.
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// Index every `rust-*` recipe under `<registry_root>/recipes/`. A registry
+    /// that cannot be read yields an empty index rather than an error: planning
+    /// against no registry is degraded (bare names, release floor) but valid.
+    pub fn load(registry_root: &Path) -> Self {
+        let mut out = Self::default();
+        let Ok(entries) = std::fs::read_dir(registry_root.join("recipes")) else {
+            return out;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("rust-") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(entry.path().join("recipe.toml")) else {
+                continue;
+            };
+            let Ok(doc) = text.parse::<toml::Value>() else {
+                continue;
+            };
+            let Some(r) = doc.get("recipe") else { continue };
+            let Some(version) = r.get("version").and_then(toml::Value::as_str) else {
+                continue;
+            };
+            let release = r.get("release").and_then(toml::Value::as_integer).unwrap_or(0) as u32;
+            // `rust-getrandom-0_2` is the getrandom crate, not a crate called
+            // "getrandom-0_2"; strip the line suffix to recover the crate.
+            let stem = name.trim_start_matches("rust-");
+            let crate_name = match stem.rsplit_once('-') {
+                Some((head, tail))
+                    if tail.split_once('_').is_some_and(|(a, b)| {
+                        !a.is_empty()
+                            && !b.is_empty()
+                            && a.chars().all(|c| c.is_ascii_digit())
+                            && b.chars().all(|c| c.is_ascii_digit())
+                    }) =>
+                {
+                    head.to_string()
+                }
+                _ => stem.to_string(),
+            };
+            let key = compat_key(version);
+            if name == format!("rust-{crate_name}") {
+                out.bare_key.insert(crate_name.clone(), key.clone());
+            }
+            out.by_line.insert((crate_name, key), name.clone());
+            out.current.insert(name.clone(), (version.to_string(), release));
+            if let Some(b) = doc.get("build") {
+                out.build.insert(name, b.clone());
+            }
+        }
+        out
+    }
+
+    /// The recipe name for `crate_name` at `version`. The registry wins: a line
+    /// it already names keeps that name, so re-planning never renames a
+    /// published recipe. Otherwise mint -- bare only when no other line holds
+    /// it, in the registry or elsewhere in this plan (`run_top`).
+    fn resolve(&self, crate_name: &str, version: &str, run_top: &BTreeMap<String, String>) -> String {
+        let key = compat_key(version);
+        if let Some(hit) = self.by_line.get(&(crate_name.to_string(), key.clone())) {
+            return hit.clone();
+        }
+        match (self.bare_key.get(crate_name), run_top.get(crate_name)) {
+            // Another line already published under the bare name.
+            (Some(bare), _) if *bare != key => {
+                format!("rust-{crate_name}-{}", line_suffix(version))
+            }
+            // Unpublished crate, and this plan carries a higher line that will
+            // take the bare name.
+            (None, Some(top)) if top != version => {
+                format!("rust-{crate_name}-{}", line_suffix(version))
+            }
+            _ => format!("rust-{crate_name}"),
+        }
+    }
+
+    /// The release to file `recipe_name` at. `floor` is the caller's requested
+    /// minimum (the `rust_plan` `release` argument).
+    ///
+    /// Re-filing a version the registry already carries MUST advance the
+    /// release: a same-N-V-R refile collides with the canonical build, and
+    /// urlinux's reproducibility-as-identity rule forbids two distinct builds
+    /// sharing one N-V-R. A different version is a fresh line and starts at the
+    /// floor.
+    pub fn release_for(&self, recipe_name: &str, version: &str, floor: u32) -> u32 {
+        match self.current.get(recipe_name) {
+            Some((v, r)) if v == version => floor.max(r + 1),
+            _ => floor.max(1),
+        }
+    }
+
+    /// The canonical `[build]` table to carry forward onto `recipe_name`.
+    pub fn build_table(&self, recipe_name: &str) -> Option<&toml::Value> {
+        self.build.get(recipe_name)
+    }
+
+    /// The registry's version for this line when it already equals or exceeds
+    /// `version` -- i.e. filing `version` would be a downgrade (or a pointless
+    /// re-file) of a package every other consumer links.
+    ///
+    /// Cargo's lock is a lower bound, not a ceiling: within one semver line a
+    /// newer registry version satisfies the same requirement, so the plan skips
+    /// the crate and the closure resolves it from canonical. Distinct lines
+    /// never reach here -- [`Self::resolve`] has already given them distinct
+    /// names.
+    pub fn supersedes(&self, recipe_name: &str, version: &str) -> Option<&str> {
+        let (have, _) = self.current.get(recipe_name)?;
+        (!version_gt(version, have)).then_some(have.as_str())
+    }
+}
+
+/// A crate the plan did not file because the registry already carries its line
+/// at an equal-or-newer version. Reported so a skip is visible rather than
+/// silent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Superseded {
+    pub name: String,
+    pub planned: String,
+    pub registry: String,
+}
+
+/// Rewrite a plan's package and dependency names through the live registry, so
+/// every crate line lands on the name the registry already uses (or a freshly
+/// minted `-<maj>_<min>` line name) instead of an unconditional
+/// `rust-<crate>`. A binary root keeps its bare crate name and is untouched.
+pub fn apply_registry_names(plan: &mut RustLockPlan, names: &CrateNames) {
+    // Highest version of each crate in this plan: when the registry has no
+    // opinion, that line takes the bare name and the rest take suffixes.
+    let mut run_top: BTreeMap<String, String> = BTreeMap::new();
+    for p in &plan.packages {
+        match run_top.get(&p.crate_name) {
+            Some(cur) if !version_gt(&p.version, cur) => {}
+            _ => {
+                run_top.insert(p.crate_name.clone(), p.version.clone());
+            }
+        }
+    }
+    for p in &mut plan.packages {
+        if !(p.is_root && p.is_bin) {
+            p.package_name = names.resolve(&p.crate_name, &p.version, &run_top);
+        }
+        let mut host_only: Vec<String> = p
+            .host_only_ids
+            .iter()
+            .map(|(c, v)| names.resolve(c, v, &run_top))
+            .collect();
+        host_only.sort();
+        host_only.dedup();
+        p.host_only = host_only;
+    }
 }
 
 /// Extract `pkgconfig:<module>` build-deps from a crate's cargo-metadata
@@ -374,6 +598,7 @@ pub fn plan_from_metadata(
         features.sort();
 
         let mut host_only: Vec<String> = Vec::new();
+        let mut host_only_ids: Vec<(String, String)> = Vec::new();
         let mut dep_externs: BTreeMap<String, String> = BTreeMap::new();
         if let Some(node) = node {
             for d in &node.deps {
@@ -382,6 +607,7 @@ pub fn plan_from_metadata(
                 }
                 if let Some(dep_pkg) = by_id.get(d.pkg.as_str()) {
                     host_only.push(format!("rust-{}", dep_pkg.name));
+                    host_only_ids.push((dep_pkg.name.clone(), dep_pkg.version.clone()));
                     // cargo's `--extern` name for a dependency is its crate
                     // (lib) target name, which differs from the package name
                     // when the package sets a distinct `[lib] name` (or the
@@ -398,6 +624,8 @@ pub fn plan_from_metadata(
         }
         host_only.sort();
         host_only.dedup();
+        host_only_ids.sort();
+        host_only_ids.dedup();
 
         let sha256 = if is_root {
             String::new()
@@ -419,6 +647,7 @@ pub fn plan_from_metadata(
             crate_type_lib,
             features,
             host_only,
+            host_only_ids,
             dep_externs,
             pkgconfig: pkgconfig_deps_for(&pkg.name, &pkg.metadata),
             description: sanitize_meta(pkg.description.as_deref().unwrap_or_default()),
@@ -470,8 +699,14 @@ pub fn parse_lock_checksums(lock_text: &str) -> Result<BTreeMap<String, String>,
 /// get `[probes] preferred = "rustcrate"` (the Model R opt-in). `source_override`
 /// supplies the root's operator-provided `(url, sha256)` and marks it as the
 /// root; `None` synthesizes the crates.io `.crate` source from the crate
-/// name/version + the lockfile sha.
-pub fn render_recipe(plan: &CratePkgPlan, source_override: Option<(&str, &str)>, release: u32) -> toml::Value {
+/// name/version + the lockfile sha. `build` is the canonical `[build]` table to
+/// carry forward, if the registry already carries one for this recipe.
+pub fn render_recipe(
+    plan: &CratePkgPlan,
+    source_override: Option<(&str, &str)>,
+    release: u32,
+    build: Option<&toml::Value>,
+) -> toml::Value {
     let s = |v: &str| toml::Value::String(v.to_string());
     let arr = |xs: &[String]| toml::Value::Array(xs.iter().map(|x| s(x)).collect());
 
@@ -532,16 +767,25 @@ pub fn render_recipe(plan: &CratePkgPlan, source_override: Option<(&str, &str)>,
     doc.insert("source".into(), toml::Value::Array(vec![toml::Value::Table(source)]));
     doc.insert("build_deps".into(), toml::Value::Table(build_deps));
     doc.insert("rust".into(), toml::Value::Table(rust));
-    // Force the rustcrate probe for a binary and for the operator-provided
-    // root. A `-sys`/lib dependency ships only crate source, so rustcrate is
-    // the sole applicant and needs no hint; but the root is a full upstream
-    // tree (librsvg ships meson.build, others carry CMakeLists/configure) whose
+    // Force the rustcrate probe, unconditionally. It is load-bearing for a
+    // binary and for the operator-provided root -- a full upstream tree
+    // (librsvg ships meson.build, others carry CMakeLists/configure) whose
     // in-tree build system would otherwise outrank rustcrate on precedence and
-    // build the wrong artifact. `source_override.is_some()` marks the root.
-    if plan.is_bin || source_override.is_some() {
-        let mut probes = toml::value::Table::new();
-        probes.insert("preferred".into(), s("rustcrate"));
-        doc.insert("probes".into(), toml::Value::Table(probes));
+    // build the wrong artifact. For a plain library it is usually redundant
+    // (rustcrate is the sole applicant), but not always: a `-sys` crate is free
+    // to vendor a whole C project, and the day one does, precedence silently
+    // picks the wrong probe. Emitting it always also keeps a regenerated recipe
+    // byte-comparable with the canonical tree, where all 233 rust-* recipes
+    // carry it -- otherwise every regen diffs everywhere and real changes hide
+    // in the noise.
+    let mut probes = toml::value::Table::new();
+    probes.insert("preferred".into(), s("rustcrate"));
+    doc.insert("probes".into(), toml::Value::Table(probes));
+    // A hand-added [build] stanza cargo metadata cannot derive (rust-spdx's
+    // license_scan_exclude). Re-emitted verbatim so regenerating never drops a
+    // fix someone put on the live recipe.
+    if let Some(b) = build {
+        doc.insert("build".into(), b.clone());
     }
     toml::Value::Table(doc)
 }
@@ -585,14 +829,18 @@ pub struct PlannedCandidate {
 /// Render every plan entry to `staging_dir/<name>/recipe.toml` (canonicalized
 /// via `recipe_fmt::format_recipe`), in topo order. The root binary is written
 /// only when `app_source` supplies its `(url, sha256)`; a dependency library
-/// synthesizes its crates.io source. Returns the ordered candidate list.
+/// synthesizes its crates.io source. Returns the ordered candidate list plus
+/// every crate skipped because the registry already carries its line at an
+/// equal-or-newer version.
 pub fn write_plan_recipes(
     plan: &RustLockPlan,
     staging_dir: &Path,
     app_source: Option<(&str, &str)>,
     release: u32,
-) -> Result<Vec<PlannedCandidate>, Error> {
+    names: &CrateNames,
+) -> Result<(Vec<PlannedCandidate>, Vec<Superseded>), Error> {
     let mut out = Vec::new();
+    let mut superseded = Vec::new();
     for entry in &plan.packages {
         let source_override = if entry.is_root {
             match app_source {
@@ -603,7 +851,21 @@ pub fn write_plan_recipes(
         } else {
             None
         };
-        let doc = render_recipe(entry, source_override, release);
+        // The operator-provided root is the thing being packaged; it is filed
+        // even when the registry carries a newer one (that is a deliberate
+        // downgrade the operator asked for). Dependency crates are not.
+        if !entry.is_root {
+            if let Some(have) = names.supersedes(&entry.package_name, &entry.version) {
+                superseded.push(Superseded {
+                    name: entry.package_name.clone(),
+                    planned: entry.version.clone(),
+                    registry: have.to_string(),
+                });
+                continue;
+            }
+        }
+        let rel = names.release_for(&entry.package_name, &entry.version, release);
+        let doc = render_recipe(entry, source_override, rel, names.build_table(&entry.package_name));
         let raw = toml::to_string(&doc)
             .map_err(|e| Error::RustLock(format!("serialize {} recipe: {e}", entry.package_name)))?;
         let canonical = crate::recipe_fmt::format_recipe(&raw)?;
@@ -617,22 +879,26 @@ pub fn write_plan_recipes(
             is_bin: entry.is_bin,
         });
     }
-    Ok(out)
+    Ok((out, superseded))
 }
 
 /// Plan a Rust app into a closure: ensure the closure exists (created PAUSED and
 /// pinned to `registry` if absent -- the mass-import flow, so the runner sees no
 /// target until every one is filed and it is resumed), then render every crate
 /// recipe to `staging_dir` and file it into the closure in topo order. Returns
-/// the per-package submit outcomes. The caller resumes the closure once this
-/// returns. Dependency libraries are always filed; the root binary is filed
-/// only when `app_source` is given.
+/// the per-package submit outcomes plus every crate skipped as superseded. The
+/// caller resumes the closure once this returns. The root binary is filed only
+/// when `app_source` is given.
+///
+/// `plan` must already have been through [`apply_registry_names`] with the same
+/// `names`; the caller does that so it reports resolved names too.
 #[allow(clippy::too_many_arguments)]
 pub fn submit_plan(
     dirs: &DataDirs,
     journal: &Journal,
     registry_set: &RegistrySet,
     plan: &RustLockPlan,
+    names: &CrateNames,
     closure_name: &str,
     registry: &str,
     staging_dir: &Path,
@@ -640,7 +906,7 @@ pub fn submit_plan(
     release: u32,
     upstream: &str,
     attribution: &crate::model::Attribution,
-) -> Result<Vec<SubmitOutcome>, Error> {
+) -> Result<(Vec<SubmitOutcome>, Vec<Superseded>), Error> {
     if journal.closure_by_name(closure_name)?.is_none() {
         journal.insert_closure_with_state(
             &NewClosure { name: closure_name.to_string(), spec_path: String::new() },
@@ -650,7 +916,8 @@ pub fn submit_plan(
         )?;
     }
 
-    let candidates = write_plan_recipes(plan, staging_dir, app_source, release)?;
+    let (candidates, superseded) =
+        write_plan_recipes(plan, staging_dir, app_source, release, names)?;
     // Every crate in the lock is here because the root app pulls it in.
     // The root binary itself keeps the caller's attribution -- it is the
     // thing that was actually bumped.
@@ -673,7 +940,7 @@ pub fn submit_plan(
         )?;
         outcomes.push(outcome);
     }
-    Ok(outcomes)
+    Ok((outcomes, superseded))
 }
 
 #[cfg(test)]
@@ -772,7 +1039,7 @@ mod tests {
         assert!(plan.root().unwrap().is_bin);
 
         // render_recipe emits the forcing knob.
-        let doc = render_recipe(wrap, None, 1);
+        let doc = render_recipe(wrap, None, 1, None);
         assert_eq!(
             doc.get("rust").and_then(|r| r.get("crate_type")).and_then(|v| v.as_str()),
             Some("lib")
@@ -792,7 +1059,7 @@ mod tests {
         assert!(dbg.crate_type_lib == false && !dbg.is_bin);
 
         // render_recipe emits [rust].dep_externs as a table.
-        let doc = render_recipe(wrap, None, 1);
+        let doc = render_recipe(wrap, None, 1, None);
         let ext = doc.get("rust").and_then(|r| r.get("dep_externs")).and_then(|v| v.as_table());
         assert_eq!(
             ext.and_then(|t| t.get("new_debug_unreachable")).and_then(|v| v.as_str()),
@@ -806,7 +1073,7 @@ mod tests {
         let sha2 = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
         assert!(!sha2.crate_type_lib);
         assert!(sha2.dep_externs.is_empty(), "cfg_if/derive_thing lib names match their package idents");
-        let doc = render_recipe(sha2, None, 1);
+        let doc = render_recipe(sha2, None, 1, None);
         assert!(doc.get("rust").and_then(|r| r.get("crate_type")).is_none());
         assert!(doc.get("rust").and_then(|r| r.get("dep_externs")).is_none());
     }
@@ -869,7 +1136,7 @@ mod tests {
     fn render_recipe_emits_crate_source_features_and_hostonly() {
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let sha2 = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
-        let doc = render_recipe(sha2, None, 1);
+        let doc = render_recipe(sha2, None, 1, None);
         let get = |path: &[&str]| -> Option<&toml::Value> {
             let mut v = &doc;
             for k in path {
@@ -886,14 +1153,15 @@ mod tests {
         assert_eq!(get(&["rust", "features"]).unwrap().as_array().unwrap().len(), 1); // "std"
         let ho = get(&["build_deps", "host_only"]).unwrap().as_array().unwrap();
         assert_eq!(ho.len(), 2); // rust-cfg-if, rust-derive_thing
-        // A library gets no [probes] preferred (rustcrate wins as sole applicant).
-        assert!(get(&["probes"]).is_none());
+        // Every crate recipe pins the rustcrate probe, libraries included --
+        // matching the canonical tree, so a regen stays byte-comparable.
+        assert_eq!(get(&["probes", "preferred"]).unwrap().as_str(), Some("rustcrate"));
     }
 
     #[test]
     fn render_recipe_bin_gets_probes_preferred() {
         let plan = plan_from_metadata(META, &sums()).unwrap();
-        let doc = render_recipe(plan.root().unwrap(), None, 1);
+        let doc = render_recipe(plan.root().unwrap(), None, 1, None);
         assert_eq!(
             doc.get("probes").and_then(|p| p.get("preferred")).and_then(|v| v.as_str()),
             Some("rustcrate")
@@ -908,7 +1176,7 @@ mod tests {
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let lib = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
         assert!(!lib.is_bin);
-        let doc = render_recipe(lib, Some(("https://app/librsvg-2.62.1.crate", "deadbeef")), 1);
+        let doc = render_recipe(lib, Some(("https://app/librsvg-2.62.1.crate", "deadbeef")), 1, None);
         assert_eq!(
             doc.get("probes").and_then(|p| p.get("preferred")).and_then(|v| v.as_str()),
             Some("rustcrate"),
@@ -953,7 +1221,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
 
         // With an app source, the root is written last (topo).
-        let cands = write_plan_recipes(&plan, tmp.path(), Some(("https://app/myapp-1.0.0.tar.gz", "deedbeef")), 1).unwrap();
+        let (cands, _) = write_plan_recipes(&plan, tmp.path(), Some(("https://app/myapp-1.0.0.tar.gz", "deedbeef")), 1, &CrateNames::empty()).unwrap();
         let names: Vec<&str> = cands.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(*names.last().unwrap(), "myapp", "root binary written last");
         assert!(names.contains(&"rust-sha2") && names.contains(&"rust-cfg-if"));
@@ -973,7 +1241,7 @@ mod tests {
 
         // Without an app source, the root is skipped (deps still written).
         let tmp2 = tempfile::tempdir().unwrap();
-        let deps_only = write_plan_recipes(&plan, tmp2.path(), None, 1).unwrap();
+        let (deps_only, _) = write_plan_recipes(&plan, tmp2.path(), None, 1, &CrateNames::empty()).unwrap();
         assert!(!deps_only.iter().any(|c| c.name == "myapp"), "root skipped without a source");
         assert!(deps_only.iter().any(|c| c.name == "rust-sha2"));
     }
@@ -1105,7 +1373,7 @@ mod tests {
             .expect("rust-glib-sys in plan");
         assert_eq!(glib.pkgconfig, vec!["pkgconfig:glib-2.0".to_string()]);
 
-        let doc = render_recipe(glib, None, 1);
+        let doc = render_recipe(glib, None, 1, None);
         let needed = doc
             .get("build_deps")
             .and_then(|b| b.get("needed"))
@@ -1113,5 +1381,229 @@ mod tests {
             .expect("[build_deps].needed array");
         assert_eq!(needed.len(), 1);
         assert_eq!(needed[0].as_str(), Some("pkgconfig:glib-2.0"));
+    }
+
+    // -- registry-aware naming + release ------------------------------------
+
+    /// A registry tree: `<root>/recipes/<name>/recipe.toml`.
+    fn registry(entries: &[(&str, &str, u32, Option<&str>)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, version, release, build) in entries {
+            let d = dir.path().join("recipes").join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            let mut s = format!(
+                "[recipe]\nname = \"{name}\"\nversion = \"{version}\"\nrelease = {release}\n"
+            );
+            if let Some(b) = build {
+                s.push_str(&format!("\n[build]\n{b}\n"));
+            }
+            std::fs::write(d.join("recipe.toml"), s).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn compat_key_groups_semver_compatible_versions() {
+        assert_eq!(compat_key("1.2.3"), "1");
+        assert_eq!(compat_key("1.0.0"), "1");
+        assert_eq!(compat_key("0.6.4"), "0.6");
+        assert_eq!(compat_key("0.0.7"), "0.0.7");
+        // Pre-release / build metadata is not part of the line.
+        assert_eq!(compat_key("2.0.0-rc.1"), "2");
+        assert_eq!(compat_key("0.1.13+1.0.8"), "0.1");
+        // Distinct lines get distinct keys; compatible ones share.
+        assert_ne!(compat_key("0.2.16"), compat_key("0.4.2"));
+        assert_eq!(compat_key("1.0.228"), compat_key("1.0.149"));
+    }
+
+    #[test]
+    fn line_suffix_is_major_underscore_minor() {
+        assert_eq!(line_suffix("0.2.16"), "0_2");
+        assert_eq!(line_suffix("1.4.0"), "1_4");
+        assert_eq!(line_suffix("0.6.19+x"), "0_6");
+    }
+
+    #[test]
+    fn load_recovers_the_crate_behind_a_suffixed_line_name() {
+        let reg = registry(&[
+            ("rust-getrandom", "0.4.2", 4, None),
+            ("rust-getrandom-0_2", "0.2.16", 3, None),
+            ("rust-serde", "1.0.228", 4, None),
+        ]);
+        let names = CrateNames::load(reg.path());
+        let top = BTreeMap::new();
+        // Each line resolves to the name the registry already uses.
+        assert_eq!(names.resolve("getrandom", "0.4.2", &top), "rust-getrandom");
+        assert_eq!(names.resolve("getrandom", "0.2.16", &top), "rust-getrandom-0_2");
+        assert_eq!(names.resolve("serde", "1.0.228", &top), "rust-serde");
+    }
+
+    #[test]
+    fn an_older_line_never_takes_a_published_bare_name() {
+        // The registry publishes getrandom 0.4; a plan pinning 0.3 must NOT
+        // resolve to `rust-getrandom` -- that is the downgrade-of-a-shared-
+        // package bug. It mints its own line instead.
+        let reg = registry(&[("rust-getrandom", "0.4.2", 4, None)]);
+        let names = CrateNames::load(reg.path());
+        let top = BTreeMap::new();
+        assert_eq!(names.resolve("getrandom", "0.3.3", &top), "rust-getrandom-0_3");
+        assert_eq!(names.resolve("getrandom", "0.4.2", &top), "rust-getrandom");
+    }
+
+    #[test]
+    fn a_semver_break_upward_also_mints_rather_than_overwriting() {
+        // Canonical toml is 0.8; a plan on 0.9 is a DIFFERENT package, not an
+        // in-place upgrade of the recipe every existing consumer links.
+        let reg = registry(&[("rust-toml", "0.8.23", 4, None)]);
+        let names = CrateNames::load(reg.path());
+        let top = BTreeMap::new();
+        assert_eq!(names.resolve("toml", "0.9.2", &top), "rust-toml-0_9");
+    }
+
+    #[test]
+    fn unpublished_crate_gives_the_bare_name_to_its_highest_line() {
+        let names = CrateNames::empty();
+        let top: BTreeMap<String, String> =
+            [("rand_core".to_string(), "0.9.3".to_string())].into_iter().collect();
+        assert_eq!(names.resolve("rand_core", "0.9.3", &top), "rust-rand_core");
+        assert_eq!(names.resolve("rand_core", "0.6.4", &top), "rust-rand_core-0_6");
+    }
+
+    #[test]
+    fn release_advances_past_canonical_for_the_same_version() {
+        let reg = registry(&[("rust-serde", "1.0.228", 4, None)]);
+        let names = CrateNames::load(reg.path());
+        // Same version as canonical -> must go past it, never back to the
+        // caller's floor (that is the same-N-V-R / two-distinct-builds bug).
+        assert_eq!(names.release_for("rust-serde", "1.0.228", 1), 5);
+        // An explicit higher floor still wins.
+        assert_eq!(names.release_for("rust-serde", "1.0.228", 9), 9);
+        // A different version is a fresh line at the floor.
+        assert_eq!(names.release_for("rust-serde", "1.0.229", 1), 1);
+        // An unknown recipe starts at the floor.
+        assert_eq!(names.release_for("rust-brand-new", "0.1.0", 1), 1);
+    }
+
+    #[test]
+    fn build_stanza_is_carried_forward() {
+        let reg = registry(&[(
+            "rust-spdx",
+            "0.10.6",
+            3,
+            Some("license_scan_exclude = [\"src/text/licenses/**\"]"),
+        )]);
+        let names = CrateNames::load(reg.path());
+        let carried = names.build_table("rust-spdx").expect("[build] carried forward");
+        assert!(
+            carried
+                .get("license_scan_exclude")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| a.len() == 1)
+        );
+        assert!(names.build_table("rust-serde").is_none());
+    }
+
+    #[test]
+    fn apply_registry_names_rewrites_the_package_and_its_dep_edges() {
+        // sha2 depends on cfg-if; the registry already publishes cfg-if on a
+        // newer line, so the planned older cfg-if must land on its own name in
+        // BOTH the package name and every consumer's host_only edge.
+        let reg = registry(&[("rust-cfg-if", "2.0.0", 6, None), ("rust-sha2", "0.10.9", 3, None)]);
+        let names = CrateNames::load(reg.path());
+        let mut plan = plan_from_metadata(META, &sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+
+        let cfg = plan.packages.iter().find(|p| p.crate_name == "cfg-if").unwrap();
+        assert_eq!(cfg.package_name, "rust-cfg-if-1_0", "planned 1.0.4 vs published 2.0.0");
+        let sha2 = plan.packages.iter().find(|p| p.crate_name == "sha2").unwrap();
+        assert_eq!(sha2.package_name, "rust-sha2");
+        assert!(
+            sha2.host_only.contains(&"rust-cfg-if-1_0".to_string()),
+            "dep edge must follow the rename, got {:?}",
+            sha2.host_only
+        );
+        assert!(!sha2.host_only.contains(&"rust-cfg-if".to_string()));
+        // A binary root keeps its bare crate name.
+        assert_eq!(plan.root().unwrap().package_name, "myapp");
+    }
+
+    #[test]
+    fn apply_registry_names_is_a_no_op_against_an_empty_registry() {
+        let mut plan = plan_from_metadata(META, &sums()).unwrap();
+        let before: Vec<_> = plan.packages.iter().map(|p| p.package_name.clone()).collect();
+        let before_deps: Vec<_> = plan.packages.iter().map(|p| p.host_only.clone()).collect();
+        apply_registry_names(&mut plan, &CrateNames::empty());
+        let after: Vec<_> = plan.packages.iter().map(|p| p.package_name.clone()).collect();
+        let after_deps: Vec<_> = plan.packages.iter().map(|p| p.host_only.clone()).collect();
+        assert_eq!(before, after);
+        assert_eq!(before_deps, after_deps);
+    }
+
+
+    #[test]
+    fn a_crate_the_registry_already_carries_newer_is_not_filed() {
+        // Canonical cfg-if is 1.0.9; the lock pins 1.0.4. Same semver line, so
+        // there is only one package -- and cargo's lock is a lower bound, so
+        // the newer canonical build satisfies the same requirement. Filing the
+        // older one would downgrade a package 58 other crates link.
+        let reg = registry(&[("rust-cfg-if", "1.0.9", 6, None)]);
+        let names = CrateNames::load(reg.path());
+        let mut plan = plan_from_metadata(META, &sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (cands, superseded) =
+            write_plan_recipes(&plan, tmp.path(), None, 1, &names).unwrap();
+        assert!(
+            !cands.iter().any(|c| c.name == "rust-cfg-if"),
+            "a downgrade within a line must not be filed"
+        );
+        assert_eq!(
+            superseded,
+            vec![Superseded {
+                name: "rust-cfg-if".to_string(),
+                planned: "1.0.4".to_string(),
+                registry: "1.0.9".to_string(),
+            }]
+        );
+        // Its consumers are still filed, and still name the edge -- they
+        // resolve it from canonical.
+        let sha2 = cands.iter().find(|c| c.name == "rust-sha2").expect("sha2 filed");
+        let toml = std::fs::read_to_string(sha2.dir.join("recipe.toml")).unwrap();
+        assert!(toml.contains("rust-cfg-if"), "{toml}");
+    }
+
+    #[test]
+    fn an_equal_version_is_superseded_too_and_a_newer_one_is_filed() {
+        let reg = registry(&[("rust-cfg-if", "1.0.4", 6, None)]);
+        let names = CrateNames::load(reg.path());
+        // Exactly the canonical version: nothing to add.
+        assert_eq!(names.supersedes("rust-cfg-if", "1.0.4"), Some("1.0.4"));
+        // Genuinely newer within the line: file it, at a release past canonical.
+        assert_eq!(names.supersedes("rust-cfg-if", "1.0.9"), None);
+        assert_eq!(names.release_for("rust-cfg-if", "1.0.9", 1), 1);
+        // Unknown crate: nothing supersedes it.
+        assert_eq!(names.supersedes("rust-brand-new", "0.1.0"), None);
+    }
+
+    #[test]
+    fn the_operator_provided_root_is_filed_even_when_superseded() {
+        // The root is the thing being packaged; a deliberate operator
+        // downgrade of it is not the planner's to veto.
+        let reg = registry(&[("myapp", "9.0.0", 3, None)]);
+        let names = CrateNames::load(reg.path());
+        let mut plan = plan_from_metadata(META, &sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+        let tmp = tempfile::tempdir().unwrap();
+        let (cands, superseded) = write_plan_recipes(
+            &plan,
+            tmp.path(),
+            Some(("https://app/myapp-1.0.0.tar.gz", "deedbeef")),
+            1,
+            &names,
+        )
+        .unwrap();
+        assert!(cands.iter().any(|c| c.name == "myapp"));
+        assert!(!superseded.iter().any(|s| s.name == "myapp"));
     }
 }

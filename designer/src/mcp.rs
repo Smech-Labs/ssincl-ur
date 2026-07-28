@@ -2214,7 +2214,17 @@ fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let release = args.get("release").and_then(Value::as_u64).unwrap_or(1) as u32;
 
     let attribution = arg_attribution("rust_plan", args)?;
-    let plan = crate::rust_lock::plan_app(app, &triple).map_err(|e| e.to_string())?;
+    let mut plan = crate::rust_lock::plan_app(app, &triple).map_err(|e| e.to_string())?;
+
+    // Name every crate line against the registry this closure files into,
+    // before anything is rendered or reported. An unconditional `rust-<crate>`
+    // collapses coexisting semver lines onto one name and files downgrades of
+    // shared packages; the registry already knows what each line is called.
+    let names = match ctx.registry_set.root_by_name(&registry) {
+        Some(root) => crate::rust_lock::CrateNames::load(root),
+        None => crate::rust_lock::CrateNames::empty(),
+    };
+    crate::rust_lock::apply_registry_names(&mut plan, &names);
 
     // Staging must live outside the data root (submit rejects in-data-root
     // recipe paths); the generated recipes are transient -- they get cloned
@@ -2223,11 +2233,12 @@ fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
 
-    let outcomes = crate::rust_lock::submit_plan(
+    let (outcomes, superseded) = crate::rust_lock::submit_plan(
         dirs,
         ctx.journal,
         &ctx.registry_set,
         &plan,
+        &names,
         &closure,
         &registry,
         &staging,
@@ -2239,9 +2250,12 @@ fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     .map_err(|e| e.to_string())?;
     let woken = wake_designer_if_configured(ctx);
 
+    let skipped: std::collections::BTreeSet<&str> =
+        superseded.iter().map(|s| s.name.as_str()).collect();
     let packages: Vec<Value> = plan
         .packages
         .iter()
+        .filter(|p| !skipped.contains(p.package_name.as_str()))
         .map(|p| {
             json!({
                 "name": p.package_name,
@@ -2252,6 +2266,10 @@ fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
             })
         })
         .collect();
+    let superseded: Vec<Value> = superseded
+        .iter()
+        .map(|s| json!({ "name": s.name, "planned": s.planned, "registry": s.registry }))
+        .collect();
 
     Ok(json!({
         "closure": closure,
@@ -2260,7 +2278,8 @@ fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         "submitted": outcomes.len(),
         "root_filed": app_source.is_some(),
         "packages": packages,
-        "note": "closure created PAUSED; call closure_resume to build (dependencies-first by topo rank).",
+        "superseded": superseded,
+        "note": "closure created PAUSED; call closure_resume to build (dependencies-first by topo rank). `superseded` lists crates NOT filed because the registry already carries that semver line at an equal-or-newer version -- the lock is a lower bound, so the closure resolves those from canonical.",
         "designer_woken": woken,
     }))
 }
