@@ -51,9 +51,17 @@ impl Probe for CargoProbe {
         "cargo"
     }
 
+    // Every phase runs `--locked --frozen`, which refuses to create a
+    // missing Cargo.lock and exits nonzero rather than resolving. A
+    // plain GitHub source archive (as opposed to `cargo package`
+    // output) routinely ships without one, so the lockfile is a
+    // precondition for this probe, not a detail. Trees that lack it
+    // fall through to the rustcrate probe, which drives rustc directly
+    // against packaged rustlib deps and needs no lockfile.
     fn applies(&self, source_tree: &Path) -> bool {
         let manifest = source_tree.join("Cargo.toml");
         manifest.is_file()
+            && source_tree.join("Cargo.lock").is_file()
             && has_package_block(&manifest)
             && produces_binary(source_tree, &manifest)
     }
