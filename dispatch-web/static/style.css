@@ -1513,9 +1513,17 @@ table.packages td.subs {
    the router treats as a fresh route and rerenders without the
    modal). Visual language matches the rest of the SPA: 4px radii,
    mono h2 at 1.0em, --bg-panel surface, --border lines. */
+/* The backdrop's padding IS the gutter every dialog keeps from the
+   screen edge -- 10% on each side, so no popup (or the followup a
+   popup opens) ever butts against the bottom or the sides. Dialogs
+   cap at 100% of the padded box rather than at vh/vw units of their
+   own, so the gutter holds no matter what a specific dialog asks
+   for. Clicking the gutter still hits the backdrop and closes. */
 .modal-backdrop {
   position: fixed;
   inset: 0;
+  box-sizing: border-box;
+  padding: 10vh 10vw;
   background: rgba(0, 0, 0, 0.5);
   display: flex;
   align-items: center;
@@ -1528,8 +1536,8 @@ table.packages td.subs {
   border: 1px solid var(--border);
   border-radius: 4px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
-  max-width: 90vw;
-  max-height: 90vh;
+  max-width: 100%;
+  max-height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1692,7 +1700,7 @@ button.chip:hover { border-color: var(--fg-mute); color: var(--fg); }
 .modal-license-compare { width: 80vw; }
 /* Scan-evidence modal: windowed snippet tabs, one panel at a time.
    Tall on purpose -- the snippet is the work surface. */
-.modal-scan-detail { width: 75vw; height: 88vh; }
+.modal-scan-detail { width: 75vw; height: 100%; }
 .scan-detail-body {
   flex: 1;
   min-height: 0;
@@ -1797,7 +1805,7 @@ button.chip:hover { border-color: var(--fg-mute); color: var(--fg); }
   overflow: auto;
   margin: 0;
   padding: 0.8em 1em;
-  max-height: calc(90vh - 6em);
+  max-height: calc(80vh - 6em);
 }
 .compare-pane .compare-text.muted { color: var(--fg-mute); font-style: italic; }
 .compare-pane .compare-text mark.cmp-hit {
