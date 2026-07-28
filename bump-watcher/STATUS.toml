@@ -2,8 +2,38 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/bump-watcher.md"
 progress_pct = 90
-last_updated = "2026-07-15"
+last_updated = "2026-07-28"
 notes = """
+2026-07-28 (rustlib drift is REPORT-ONLY -- the ABI vector no longer seeds
+Rust rebuilds): compute_drift still treats rustlib: and soname: identically
+(detection is shared and correct), but reconcile now partitions actionable
+drift by namespace via watch::seeds_rebuild and only soname: drift seeds a
+release-bumped redo. rustlib: drift is counted (Summary.report_only) and
+surfaced as one grouped note per stranding provider, naming up to 5 stale
+consumers. Nothing is written to the seed DB for it, so the report stays
+level-triggered and keeps firing until a re-plan lands.
+WHY: a rustlib hash is computed over transitive dep hashes, so one bump
+ripples to every transitive dependent -- measured over the 233 rustlib
+packages in Common: median 19 dependents, libc 60, syn/quote/proc-macro2/
+unicode-ident 104-107 (46% of the closure), graph depth 20. Seeding cannot
+converge in one pass (each rebuild changes that consumer's own hash and
+re-flags its dependents next pass -> up to 20 sequential passes, each
+release-bumping another layer, each intermediate state leaving the promoted
+set internally inconsistent). The correct unit of repair is a re-plan of the
+whole lock closure in topo order (designer rust_plan), not a per-edge
+rebuild. Nor is it urgent: rustlib: is build-provenance only
+(pkg_resolve::is_build_provenance_ns), so a stale hash blocks a future build,
+never a running system -- unlike a soname bump, which is a runtime mislink.
+Latent-but-armed before this change: 38 rust-* targets sit proposed in
+common-bumps; promoting any one would have started the cascade.
+Docs updated first (authoritative): docs/design/abi-rebuild.md gains "Rust:
+detect, do not auto-seed"; rustlib-capability.md's drift section now says
+detection is shared, repair is not. 3 new unit tests (mixed soname+rustlib
+fixture: only gnutls redone + grouped note; report-only never recorded so it
+re-reports; namespace gate). 31 unit + 9 integration green, clippy clean.
+NOTE: the installed unit binary is a per-machine copy -- redeploy the rebuilt
+binary (see 2026-07-05 deploy note) for this to take effect live.
+
 2026-07-15 (reconcile scan cost cut ~6.5x -- targeted pinned-N-V-R read):
 each pass re-parsed a recipe's ENTIRE pkgs history to keep one pinned build.
 read_pinned_metas walked pkgs/<recipe>/ recursively (all subpkgs, versions,

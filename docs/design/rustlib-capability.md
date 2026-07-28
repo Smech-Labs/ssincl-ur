@@ -87,11 +87,18 @@ no longer provided" -- and all trigger the same rebuild:
   graph propagates it leaves-first.
 
 The reverse-dependency drift scan that catches soname breaks catches these
-identically once it is generalized from soname-only to any capability
-namespace (see [`abi-rebuild.md`](abi-rebuild.md) and the `bump-watcher`
+identically (see [`abi-rebuild.md`](abi-rebuild.md) and the `bump-watcher`
 component). For `rustlib:` the drift test is exact-hash: a consumer
 requiring `rustlib:serde` at abi `H` is stale the moment no repo winner
 provides `serde` at abi `H`.
+
+Detection is shared; **repair is not**. `rustlib:` drift is report-only --
+the reconciler seeds release-bumped rebuilds for `soname:` drift only, and
+Rust rebuilds come from re-planning the lock closure instead. The three
+listed causes above are all whole-graph events, not per-edge ones, and
+`rustlib:` never gates an install (it is build-provenance only), so there is
+nothing shipped to repair urgently. Rationale and the measured fan-out are
+in [abi-rebuild.md, "Rust: detect, do not auto-seed"](abi-rebuild.md#rust-detect-do-not-auto-seed).
 
 ## Producer
 

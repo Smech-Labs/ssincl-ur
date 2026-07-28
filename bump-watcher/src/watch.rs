@@ -83,10 +83,64 @@ pub struct Reconciler {
     pub floor: Option<PathBuf>,
 }
 
+/// Whether drift in this capability's namespace is repaired by seeding a
+/// release-bumped rebuild of the stranded consumer.
+///
+/// `soname:` yes -- a bumped soname is a runtime mislink hazard, the consumer
+/// set is bounded (the packages linking that one library), and rebuilding the
+/// consumer IS the complete repair.
+///
+/// `rustlib:` no. Detection is shared, repair is not
+/// (docs/design/abi-rebuild.md, "Rust: detect, do not auto-seed"). A rustlib
+/// hash is computed over transitive dep hashes, so one bump ripples to every
+/// transitive dependent (measured over Common: median 19, worst 107 of 233,
+/// graph depth 20). Seeding cannot converge in one pass -- each rebuild
+/// changes that consumer's own hash and re-flags its dependents next pass --
+/// and the correct unit of repair is a re-plan of the whole lock closure in
+/// topo order, not a per-edge rebuild. Nor is it urgent: `rustlib:` is
+/// build-provenance only (`pkg_resolve::is_build_provenance_ns`), so a stale
+/// hash blocks a future build, never a running system.
+fn seeds_rebuild(cap: &crate::AbiCap) -> bool {
+    cap.namespace == "soname"
+}
+
+/// Group report-only drift into one note per stranding provider, so a wide
+/// rustlib ripple costs a handful of lines rather than one per consumer.
+fn report_only_notes(drift: &[&Drift]) -> Vec<String> {
+    let mut by_provider: BTreeMap<(String, String), Vec<&str>> = BTreeMap::new();
+    for d in drift {
+        let key = (
+            d.bumped_provider.clone().unwrap_or_default(),
+            d.provider_nvr.clone().unwrap_or_default(),
+        );
+        by_provider.entry(key).or_default().push(d.recipe.as_str());
+    }
+    by_provider
+        .into_iter()
+        .map(|((provider, nvr), mut consumers)| {
+            consumers.sort_unstable();
+            consumers.dedup();
+            let shown: Vec<&str> = consumers.iter().copied().take(5).collect();
+            let more = consumers.len().saturating_sub(shown.len());
+            format!(
+                "rustlib drift, report-only (no rebuild seeded): {} consumer(s) stale against {provider} {nvr} -- {}{}. Repair by re-planning the lock closure, not per-edge.",
+                consumers.len(),
+                shown.join(", "),
+                if more > 0 { format!(", +{more} more") } else { String::new() },
+            )
+        })
+        .collect()
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Summary {
     pub winners: usize,
+    /// Rebuild-due drift in a seeding namespace (`soname:`) -- what this pass
+    /// acts on.
     pub stale: usize,
+    /// Rebuild-due drift in a report-only namespace (`rustlib:`) -- detected
+    /// and surfaced in `notes`, never seeded. See [`seeds_rebuild`].
+    pub report_only: usize,
     pub seeded: usize,
     pub skipped: usize,
     pub notes: Vec<String>,
@@ -122,15 +176,19 @@ impl Reconciler {
         let floor = self.floor.as_deref().map(RepoAbi::load_disk_max).unwrap_or_default();
         let drift = compute_drift(&winners, &floor);
 
-        // Only bumped-provider drift is rebuild-actionable.
-        let stale: Vec<_> = drift
+        // Only bumped-provider drift is rebuild-actionable, and of that only
+        // a seeding namespace is ours to repair; the rest is reported.
+        let (stale, report_only): (Vec<_>, Vec<_>) = drift
             .iter()
             .filter(|d| d.kind == DriftKind::Stale && d.bumped_provider.is_some())
-            .collect();
+            .partition(|d| seeds_rebuild(&d.cap));
 
+        let mut notes = notes;
+        notes.extend(report_only_notes(&report_only));
         let mut summary = Summary {
             winners: winners.recipes.len(),
             stale: stale.len(),
+            report_only: report_only.len(),
             notes,
             ..Default::default()
         };
@@ -221,9 +279,10 @@ impl Reconciler {
         loop {
             match self.reconcile_once(seeder, db, dry_run) {
                 Ok(s) => eprintln!(
-                    "bump-watcher: {} winners, {} stale, {} seeded, {} skipped{}{}",
+                    "bump-watcher: {} winners, {} stale, {} report-only, {} seeded, {} skipped{}{}",
                     s.winners,
                     s.stale,
+                    s.report_only,
                     s.seeded,
                     s.skipped,
                     if dry_run { " (dry-run)" } else { "" },
@@ -281,6 +340,120 @@ mod tests {
                 reopened: false,
             })
         }
+    }
+
+    // A registry + repo whose winners carry BOTH a soname drift
+    // (nettle bumped libhogweed.so.6 -> .7, stranding gnutls) and a rustlib
+    // drift (rust-serde rebuilt to a new metadata hash, stranding
+    // rust-serde_json + rust-toml).
+    fn mixed_fixture() -> (tempfile::TempDir, tempfile::TempDir, Reconciler) {
+        use pkg_format::*;
+        use std::collections::BTreeMap;
+
+        let reg = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+
+        let names = ["nettle", "gnutls", "rust-serde", "rust-serde_json", "rust-toml"];
+        std::fs::write(
+            reg.path().join("registry.toml"),
+            names
+                .iter()
+                .map(|n| format!("[[recipe]]\npath = \"recipes/{n}\"\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        let write_recipe = |name: &str, version: &str, release: u32| {
+            let dir = reg.path().join("recipes").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("recipe.toml"),
+                format!("[recipe]\nname = \"{name}\"\nversion = \"{version}\"\nrelease = {release}\n"),
+            )
+            .unwrap();
+        };
+        write_recipe("nettle", "4.0", 2);
+        write_recipe("gnutls", "3.8.13", 9);
+        write_recipe("rust-serde", "1.0.228", 5);
+        write_recipe("rust-serde_json", "1.0.149", 4);
+        write_recipe("rust-toml", "0.9.2", 4);
+
+        let mk = |name: &str,
+                  subpkg: &str,
+                  v: &str,
+                  r: u32,
+                  prov: BTreeMap<Capability, ProvideAttrs>,
+                  rq: BTreeMap<Capability, String>| {
+            let m = Manifest {
+                meta: Meta::default(),
+                package: PackageHeader {
+                    name: name.into(),
+                    subpkg: subpkg.into(),
+                    version: v.into(),
+                    release: r,
+                    arch: "x86_64".into(),
+                },
+                payload: PayloadRef { algorithm: "tar.zst".into(), sha256: "0".repeat(64), size: 0 },
+                deps: Deps { requires: rq, provides: prov, conflicts: BTreeMap::new() },
+                multi_installable: MultiInstallable::default(),
+                drops: Drops::default(),
+                license: License { spdx: "MIT".into(), files: Vec::new() },
+                files: Vec::new(),
+                signature: Signature {
+                    algorithm: "ed25519".into(),
+                    public_key: "9c8084eb4024ab2dc503a3d5b2098095a76fd2093df045dc20ca3073b16ef704".into(),
+                    value: "84e9f0fdae5a416ccb00c1856d68a2436d1851b2a4d1e0c14a33900fe3786170\
+                            db2441e91e635797b2ea41152de5f502fce378bf46eaeef8968335a2e94dbe09".into(),
+                },
+            };
+            let dir = repo
+                .path()
+                .join("pkgs")
+                .join(name)
+                .join(subpkg)
+                .join(v)
+                .join(r.to_string())
+                .join("x86_64");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+        };
+        let soname_p = |s: &str| {
+            BTreeMap::from([(Capability::soname(s), ProvideAttrs::default())])
+        };
+        let soname_r = |s: &str| BTreeMap::from([(Capability::soname(s), String::new())]);
+        let rustlib_p = |c: &str, h: &str| {
+            BTreeMap::from([(
+                Capability::rustlib(c),
+                ProvideAttrs { abi: Some(h.to_string()) },
+            )])
+        };
+        let rustlib_r = |c: &str, h: &str| {
+            BTreeMap::from([(Capability::rustlib(c), h.to_string())])
+        };
+
+        mk("nettle", "lib", "4.0", 2, soname_p("libhogweed.so.7"), BTreeMap::new());
+        mk("gnutls", "bin", "3.8.13", 9, BTreeMap::new(), soname_r("libhogweed.so.6"));
+        // serde now provides hash "bbbb"; both consumers linked "aaaa".
+        mk("rust-serde", "rustlib", "1.0.228", 5, rustlib_p("serde", "bbbb"), BTreeMap::new());
+        mk(
+            "rust-serde_json",
+            "rustlib",
+            "1.0.149",
+            4,
+            rustlib_p("serde_json", "cccc"),
+            rustlib_r("serde", "aaaa"),
+        );
+        mk("rust-toml", "rustlib", "0.9.2", 4, rustlib_p("toml", "dddd"), rustlib_r("serde", "aaaa"));
+
+        let recon = Reconciler {
+            layers: vec![Layer {
+                registry_root: reg.path().to_path_buf(),
+                registry_name: "native".into(),
+                repo: repo.path().to_path_buf(),
+                closure: "abi-rebuilds".into(),
+            }],
+            floor: None,
+        };
+        (reg, repo, recon)
     }
 
     // Build a registry (registry.toml + recipes/<name>/recipe.toml) and a
@@ -379,6 +552,57 @@ mod tests {
             provided_cap: None,
         };
         assert_eq!(drift_cause(&d), "libnowhere.so.1 unsatisfied");
+    }
+
+    #[test]
+    fn rustlib_drift_is_reported_never_seeded() {
+        let (_reg, _repo, recon) = mixed_fixture();
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+
+        let s = recon.reconcile_once(&seeder, &db, false).unwrap();
+        // The soname drift seeds; both rustlib consumers only report.
+        assert_eq!(s.stale, 1, "only the soname drift is seedable");
+        assert_eq!(s.report_only, 2, "both rustlib consumers are stale");
+        assert_eq!(s.seeded, 1);
+        assert_eq!(
+            *seeder.redos.borrow(),
+            vec!["gnutls"],
+            "no rust-* recipe may be redone by the ABI vector"
+        );
+
+        // One grouped note naming the stranding provider and both consumers.
+        let note = s
+            .notes
+            .iter()
+            .find(|n| n.starts_with("rustlib drift"))
+            .expect("report-only drift must surface a note");
+        assert!(note.contains("2 consumer(s)"), "{note}");
+        assert!(note.contains("rust-serde 1.0.228-5"), "{note}");
+        assert!(note.contains("rust-serde_json"), "{note}");
+        assert!(note.contains("rust-toml"), "{note}");
+    }
+
+    #[test]
+    fn report_only_drift_is_not_recorded_so_it_keeps_reporting() {
+        // Reporting is level-triggered: nothing is written to the seed DB, so
+        // the same drift is surfaced again every pass until a re-plan lands.
+        let (_reg, _repo, recon) = mixed_fixture();
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+
+        let s1 = recon.reconcile_once(&seeder, &db, false).unwrap();
+        let s2 = recon.reconcile_once(&seeder, &db, false).unwrap();
+        assert_eq!(s1.report_only, 2);
+        assert_eq!(s2.report_only, 2, "still reported after the soname seed deduped");
+        assert_eq!(s2.seeded, 0, "soname seed deduped");
+        assert_eq!(seeder.redos.borrow().len(), 1, "still no rust-* redo");
+    }
+
+    #[test]
+    fn seeds_rebuild_gates_on_namespace() {
+        assert!(seeds_rebuild(&crate::AbiCap::soname("libhogweed.so.6")));
+        assert!(!seeds_rebuild(&crate::AbiCap::rustlib("serde", "aaaa")));
     }
 
     #[test]

@@ -101,16 +101,18 @@ Some ABI breaks don't change a soname:
 
 - C++ STL ABI changes (gcc-libcxx flip, libstdc++ dual ABI).
 - Rust crate metadata changes. Crates carry no soname; they link by an
-  exact metadata hash. This now has a first-class signal -- the `rustlib:`
+  exact metadata hash. This has a first-class signal -- the `rustlib:`
   capability, whose `abi` token is that hash (see
   [`rustlib-capability.md`](rustlib-capability.md) and
   [`rust-packaging.md`](rust-packaging.md)) -- so a crate bump, a
   transitive-dep hash ripple, or a rustc-toolchain upgrade ("epoch") is
-  caught by the same reverse-dependency drift scan as a soname break, not
-  by the blunt knob below. The one exception is the rustc epoch itself: a
-  toolchain upgrade flips every crate hash at once, which has no finer
-  signal than "rebuild everything downstream," so it uses
-  `force_rebuild_consumers` on the `rust` recipe.
+  *detected* by the same reverse-dependency drift scan as a soname break.
+  It is **not** repaired the same way: rustlib drift is report-only and
+  never auto-seeds rebuilds. See
+  [Rust: detect, do not auto-seed](#rust-detect-do-not-auto-seed) below.
+  The rustc epoch stays on the blunt knob: a toolchain upgrade flips every
+  crate hash at once, which has no finer signal than "rebuild everything
+  downstream," so it uses `force_rebuild_consumers` on the `rust` recipe.
 - Kernel modules (kABI -- separate problem; out of scope here).
 - Header-only library bumps (binary size unchanged, but inlined
   contents differ).
@@ -131,6 +133,47 @@ This knob is intentionally noisy: when set, every downstream package
 gets rebuilt. That's the correct behaviour for these breaks. The
 cost of false positives is wasted CPU; the cost of false negatives is
 shipped breakage.
+
+## Rust: detect, do not auto-seed
+
+`compute_drift` treats `rustlib:` and `soname:` identically -- that is
+correct, and stays. What differs is the *action*. The reconciler
+(`bump-watcher`) seeds a release-bumped rebuild only for `soname:` drift.
+`rustlib:` drift is counted, logged, and surfaced as a report; it seeds
+nothing. Three reasons, none of them tunable away:
+
+1. **Fan-out and depth.** A soname bump is bounded -- it reaches the
+   packages that link that one library, usually a handful at depth 1. A
+   rustlib hash is computed over transitive dep hashes, so a bump ripples
+   to every transitive dependent. Measured over the 233 rustlib packages in
+   Common (2026-07-27): median 19 transitive dependents, `libc` 60,
+   `syn`/`quote`/`proc-macro2`/`unicode-ident` 104-107 (46% of the
+   closure), and a graph depth of 20.
+2. **It cannot converge in one pass.** The reconciler redoes each consumer
+   at most once per pass, and that rebuild changes the consumer's own hash,
+   re-flagging its dependents on the next pass. Depth 20 means up to 20
+   sequential passes, each release-bumping another layer, and each
+   intermediate state leaving the promoted set internally inconsistent --
+   published packages whose recorded rustlib requires no winner satisfies.
+   The reconciler then re-flags exactly that state.
+3. **Per-edge is the wrong unit of repair.** For a soname, rebuilding the
+   consumer is the complete and correct fix. For Rust the unit is the lock
+   closure: the planner (see [`rust-packaging.md`](rust-packaging.md))
+   re-plans the whole app from `Cargo.lock` and files the entire crate set
+   in topo order into one closure that builds dependencies-first. Seeding
+   edge-by-edge reconstructs that same wave out of order and incompletely.
+
+The urgency that justifies auto-seeding for sonames is also absent.
+`rustlib:` is build-provenance only -- `pkg_resolve`'s
+`is_build_provenance_ns` makes the install resolver skip it, and every Rust
+binary urlinux ships is statically linked. A stale rustlib hash therefore
+cannot break an installed system; it blocks a future *build* of a consumer,
+and that build comes from a re-plan anyway. Soname drift is a runtime
+mislink hazard; rustlib drift is build-time bookkeeping.
+
+So the drift report is the deliverable: "these N packages are now stale
+against the promoted `serde`" is precisely the signal that a re-plan wave is
+due. It should not file N release bumps in order to say so.
 
 ## Stable-soname interface floors (additive bumps)
 
