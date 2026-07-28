@@ -30,11 +30,22 @@ const TOP_LEVEL_FILES: &[&str] = &[
 ];
 const PATCHES_DIR: &str = "patches";
 
+/// What a bundled entry is. `exec` and symlinks matter only for in-tree
+/// source trees: `autobuilder_core::intree_content_digest` folds the exec
+/// bit and the link target into a source's identity, so a bundle that
+/// flattened either would round-trip to a recipe with a different source
+/// digest than the one the build pinned.
+enum Content {
+    File { src: PathBuf, exec: bool },
+    Symlink { target: PathBuf },
+}
+
 /// Build the deterministic bundle bytes for the recipe tree at `dir`.
 ///
-/// Collects the known recipe files (and everything under `patches/`), sorts by
-/// in-archive path, and writes each with a fully-zeroed header. `recipe.toml`
-/// is required; a tree without it is not a recipe.
+/// Collects the known recipe files, everything under `patches/`, and every
+/// in-tree `[[source]] path =` directory the recipe declares, sorts by
+/// in-archive path, and writes each with a fully-zeroed header.
+/// `recipe.toml` is required; a tree without it is not a recipe.
 pub fn create(dir: &Path) -> io::Result<Vec<u8>> {
     let recipe_toml = dir.join("recipe.toml");
     if !recipe_toml.is_file() {
@@ -44,31 +55,58 @@ pub fn create(dir: &Path) -> io::Result<Vec<u8>> {
         ));
     }
 
-    // (archive path, absolute source path), sorted by archive path.
-    let mut entries: Vec<(String, PathBuf)> = Vec::new();
+    // (archive path, content), sorted by archive path.
+    let mut entries: Vec<(String, Content)> = Vec::new();
     for name in TOP_LEVEL_FILES {
         let p = dir.join(name);
         if p.is_file() {
-            entries.push(((*name).to_string(), p));
+            entries.push(((*name).to_string(), Content::File { src: p, exec: false }));
         }
     }
     let patches = dir.join(PATCHES_DIR);
     if patches.is_dir() {
-        collect_files(&patches, PATCHES_DIR, &mut entries)?;
+        collect_files(&patches, PATCHES_DIR, false, &mut entries)?;
+    }
+    for rel in intree_source_paths(&recipe_toml)? {
+        let abs = dir.join(&rel);
+        if !abs.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{}: in-tree source is not a directory", abs.display()),
+            ));
+        }
+        collect_files(&abs, &rel, true, &mut entries)?;
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
+    // A source `path` may name a tree already walked (`patches`, or two
+    // sources nested in one another); the same file must appear once.
+    entries.dedup_by(|a, b| a.0 == b.0);
 
     let mut builder = tar::Builder::new(Vec::new());
     builder.mode(tar::HeaderMode::Deterministic);
-    for (arc_path, src) in &entries {
-        let bytes = std::fs::read(src)?;
+    for (arc_path, content) in &entries {
         let mut header = tar::Header::new_gnu();
-        header.set_size(bytes.len() as u64);
-        header.set_mode(0o644);
         header.set_mtime(0);
         header.set_uid(0);
         header.set_gid(0);
-        header.set_entry_type(tar::EntryType::Regular);
+        let bytes = match content {
+            Content::File { src, exec } => {
+                let bytes = std::fs::read(src)?;
+                header.set_size(bytes.len() as u64);
+                header.set_mode(if *exec { 0o755 } else { 0o644 });
+                header.set_entry_type(tar::EntryType::Regular);
+                bytes
+            }
+            Content::Symlink { target } => {
+                header.set_size(0);
+                header.set_mode(0o777);
+                header.set_entry_type(tar::EntryType::Symlink);
+                header
+                    .set_link_name(target)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+                Vec::new()
+            }
+        };
         header
             .set_path(arc_path)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
@@ -79,6 +117,44 @@ pub fn create(dir: &Path) -> io::Result<Vec<u8>> {
         w.flush()?;
         Ok(w)
     })
+}
+
+/// The `path =` of every in-tree `[[source]]` in `recipe_toml`, in
+/// declaration order.
+///
+/// A deliberately minimal read rather than a call into
+/// `autobuilder_core::parse_recipe`: this crate is a leaf that both the
+/// dispatcher and `pkg-cli` depend on, and pulling the full recipe parser
+/// in to learn four strings would invert that. The only field that decides
+/// what goes in the tar is `path`, and its validation here matches
+/// `build_sources`: safe-relative, and the target must be a directory.
+fn intree_source_paths(recipe_toml: &Path) -> io::Result<Vec<String>> {
+    let text = std::fs::read_to_string(recipe_toml)?;
+    let doc: toml::Value = text.parse().map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {e}", recipe_toml.display()),
+        )
+    })?;
+    let Some(sources) = doc.get("source").and_then(|s| s.as_array()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for entry in sources {
+        let Some(path) = entry.get("path").and_then(|p| p.as_str()) else {
+            continue;
+        };
+        // Normalized so `./source` and `source` cannot address the same
+        // files under two different prefixes in one archive.
+        let Some(norm) = safe_relative(Path::new(path)) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{}: unsafe in-tree source path: {path}", recipe_toml.display()),
+            ));
+        };
+        out.push(norm.to_string_lossy().replace('\\', "/"));
+    }
+    Ok(out)
 }
 
 /// The content address of the bundle at `dir` -- `sha256(create(dir))`.
@@ -106,11 +182,60 @@ pub fn unpack(bytes: &[u8], dest: &Path) -> io::Result<()> {
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        if entry.header().entry_type().is_symlink() {
+            let target = entry
+                .link_name()?
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("bundle symlink has no target: {}", rel.display()),
+                    )
+                })?
+                .into_owned();
+            if !link_stays_inside(&rel, &target) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "bundle symlink escapes destination: {} -> {}",
+                        rel.display(),
+                        target.display()
+                    ),
+                ));
+            }
+            std::os::unix::fs::symlink(&target, &out)?;
+            continue;
+        }
         let mut buf = Vec::new();
         entry.read_to_end(&mut buf)?;
         std::fs::write(&out, &buf)?;
+        // Only the exec bit is carried; create() writes exactly 0644 or
+        // 0755, so this cannot widen a mode beyond what it bundled.
+        if entry.header().mode()? & 0o111 != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755))?;
+        }
     }
     Ok(())
+}
+
+/// Whether `target`, read from a symlink at `rel` inside the bundle,
+/// resolves to a path still inside the bundle root. An absolute target, or
+/// one whose `..` components climb past the root, does not.
+fn link_stays_inside(rel: &Path, target: &Path) -> bool {
+    let mut stack: Vec<Component<'_>> = rel.parent().map(|p| p.components().collect()).unwrap_or_default();
+    for comp in target.components() {
+        match comp {
+            Component::Normal(_) => stack.push(comp),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if stack.pop().is_none() {
+                    return false;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -119,7 +244,17 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Recursively collect files under `dir` into `entries`, keyed by their
 /// archive path (`<prefix>/<relative>`), forward-slashed.
-fn collect_files(dir: &Path, prefix: &str, entries: &mut Vec<(String, PathBuf)>) -> io::Result<()> {
+///
+/// `keep_metadata` preserves the exec bit and records symlinks as symlinks.
+/// It is on for in-tree source trees, whose identity includes both, and off
+/// for the recipe's own files, whose bundled mode has always been 0644 --
+/// flipping that would move the address of every recipe in the corpus.
+fn collect_files(
+    dir: &Path,
+    prefix: &str,
+    keep_metadata: bool,
+    entries: &mut Vec<(String, Content)>,
+) -> io::Result<()> {
     let mut children: Vec<PathBuf> =
         std::fs::read_dir(dir)?.map(|e| e.map(|e| e.path())).collect::<Result<_, _>>()?;
     children.sort();
@@ -129,13 +264,34 @@ fn collect_files(dir: &Path, prefix: &str, entries: &mut Vec<(String, PathBuf)>)
             continue;
         }
         let arc = format!("{prefix}/{name}");
-        if child.is_dir() {
-            collect_files(&child, &arc, entries)?;
+        let meta = std::fs::symlink_metadata(&child)?;
+        if keep_metadata && meta.file_type().is_symlink() {
+            entries.push((
+                arc,
+                Content::Symlink {
+                    target: std::fs::read_link(&child)?,
+                },
+            ));
+        } else if child.is_dir() {
+            collect_files(&child, &arc, keep_metadata, entries)?;
         } else if child.is_file() {
-            entries.push((arc, child));
+            entries.push((
+                arc,
+                Content::File {
+                    src: child.clone(),
+                    exec: keep_metadata && is_executable(&child),
+                },
+            ));
         }
     }
     Ok(())
+}
+
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|m| m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 /// A tar entry path is safe iff it is relative and contains no `..` or root
@@ -225,6 +381,154 @@ mod tests {
         write(a.path(), "recipe.toml.swp", b"junk");
         write(a.path(), ".git/config", b"[core]");
         assert_eq!(address(a.path()).unwrap(), base);
+    }
+
+    fn with_intree(dir: &Path, body: &str) {
+        write(
+            dir,
+            "recipe.toml",
+            b"[recipe]\nname = \"filesystem\"\nversion = \"1\"\nrelease = 1\n\n[[source]]\npath = \"source\"\n",
+        );
+        write(dir, "source/Makefile", body.as_bytes());
+    }
+
+    // The blocker: the bundle is the recipe's content address, so two trees
+    // differing only inside an in-tree source must not collide.
+    #[test]
+    fn intree_source_content_changes_the_address() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        with_intree(a.path(), "install:\n\t@echo one\n");
+        with_intree(b.path(), "install:\n\t@echo two\n");
+        assert_ne!(address(a.path()).unwrap(), address(b.path()).unwrap());
+    }
+
+    #[test]
+    fn intree_source_round_trips_and_re_bundles_to_the_same_address() {
+        let src = tempfile::tempdir().unwrap();
+        with_intree(src.path(), "install:\n\t@true\n");
+        write(src.path(), "source/nested/data.conf", b"k=v\n");
+        let bytes = create(src.path()).unwrap();
+
+        let dest = tempfile::tempdir().unwrap();
+        unpack(&bytes, dest.path()).unwrap();
+        assert_eq!(
+            std::fs::read(dest.path().join("source/nested/data.conf")).unwrap(),
+            b"k=v\n"
+        );
+        assert_eq!(create(src.path()).unwrap(), create(dest.path()).unwrap());
+    }
+
+    // autobuilder_core::intree_content_digest folds the exec bit into a
+    // source's identity, so losing it would re-digest differently on rebuild.
+    #[test]
+    fn intree_exec_bit_survives_the_round_trip() {
+        use std::os::unix::fs::PermissionsExt;
+        let src = tempfile::tempdir().unwrap();
+        with_intree(src.path(), "install:\n\t@true\n");
+        let script = src.path().join("source/gen.sh");
+        std::fs::write(&script, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let dest = tempfile::tempdir().unwrap();
+        unpack(&create(src.path()).unwrap(), dest.path()).unwrap();
+        let mode = std::fs::metadata(dest.path().join("source/gen.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert!(mode & 0o111 != 0, "exec bit lost: {mode:o}");
+        assert_eq!(create(src.path()).unwrap(), create(dest.path()).unwrap());
+    }
+
+    #[test]
+    fn a_plain_intree_file_does_not_come_back_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let src = tempfile::tempdir().unwrap();
+        with_intree(src.path(), "install:\n\t@true\n");
+        let dest = tempfile::tempdir().unwrap();
+        unpack(&create(src.path()).unwrap(), dest.path()).unwrap();
+        let mode = std::fs::metadata(dest.path().join("source/Makefile"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0, "exec bit invented: {mode:o}");
+    }
+
+    // Symlinks are part of the digest too, and must not be flattened into
+    // a copy of their target.
+    #[test]
+    fn intree_symlink_survives_as_a_symlink() {
+        let src = tempfile::tempdir().unwrap();
+        with_intree(src.path(), "install:\n\t@true\n");
+        std::os::unix::fs::symlink("Makefile", src.path().join("source/GNUmakefile")).unwrap();
+
+        let dest = tempfile::tempdir().unwrap();
+        unpack(&create(src.path()).unwrap(), dest.path()).unwrap();
+        let link = dest.path().join("source/GNUmakefile");
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("Makefile"));
+        assert_eq!(create(src.path()).unwrap(), create(dest.path()).unwrap());
+    }
+
+    #[test]
+    fn a_missing_intree_source_is_an_error_not_a_silent_skip() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            "recipe.toml",
+            b"[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\n\n[[source]]\npath = \"source\"\n",
+        );
+        assert_eq!(create(d.path()).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn an_escaping_intree_source_path_is_rejected() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            "recipe.toml",
+            b"[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\n\n[[source]]\npath = \"../elsewhere\"\n",
+        );
+        assert_eq!(
+            create(d.path()).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn a_remote_source_contributes_no_entries() {
+        let d = tempfile::tempdir().unwrap();
+        let body = "[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\n";
+        write(d.path(), "recipe.toml", body.as_bytes());
+        let bare = address(d.path()).unwrap();
+
+        let e = tempfile::tempdir().unwrap();
+        write(
+            e.path(),
+            "recipe.toml",
+            body.as_bytes(),
+        );
+        // Same recipe.toml bytes plus an unrelated directory: nothing to add.
+        write(e.path(), "source/stray.txt", b"not declared\n");
+        assert_eq!(address(e.path()).unwrap(), bare);
+    }
+
+    #[test]
+    fn unparseable_recipe_toml_fails_loudly() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "recipe.toml", b"[recipe\nname =\n");
+        assert_eq!(
+            create(d.path()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn link_stays_inside_rejects_escapes() {
+        assert!(link_stays_inside(Path::new("source/link"), Path::new("Makefile")));
+        assert!(link_stays_inside(Path::new("source/a/link"), Path::new("../Makefile")));
+        assert!(!link_stays_inside(Path::new("source/link"), Path::new("../../etc/passwd")));
+        assert!(!link_stays_inside(Path::new("source/link"), Path::new("/etc/passwd")));
     }
 
     #[test]

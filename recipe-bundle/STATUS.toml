@@ -1,9 +1,63 @@
 phase = "mvp"
 api_stable = true
 spec = "docs/design/buildroot-attestation.md"
-progress_pct = 90
-last_updated = "2026-07-20"
+progress_pct = 92
+last_updated = "2026-07-28"
 notes = """
+2026-07-28 (review sweep, BLOCKER): the bundle now includes in-tree source
+directories. create() walked four fixed top-level filenames plus patches/ and
+never looked at [[source]] at all, so any directory an in-tree `path =`
+pointed at was silently dropped.
+
+Two things were broken, not degraded. Content-addressing: two recipe trees
+differing only inside the source directory hashed to the same
+recipe_bundle_sha256, so "the sha is both address and integrity check"
+(buildroot-attestation.md:183) did not hold. And schema-5 rebuild: create()
+did not fail, it succeeded while dropping the directory, so a pin was
+recorded that looked valid; unpacking it later and calling
+UpstreamTree::load failed with IntreeSourceMissing every time. Verified both
+directions by running the real code against live recipes -- filesystem,
+openssh and shell-defaults all failed to load from a pre-fix bundle with
+"in-tree source dir ... not found" and all load clean now.
+
+Scope in the live corpus: 19 recipes declare 20 in-tree sources (the review
+counted 16; avahi, chrony, dnsmasq and wpa_supplicant have been added since).
+Bundle addresses were diffed across all 718 recipes, pre-fix vs post-fix:
+exactly those 19 move, the other 699 are byte-identical. Any schema-5 pin
+recorded for one of the 19 is unreproducible either way -- it addresses a
+bundle that could not be loaded.
+
+Exec bits and symlinks are preserved for source trees only.
+autobuilder_core::intree_content_digest folds both into a source's identity
+(sources.rs: an 'X' vs 'F' record byte, and an 'L' record for links), so a
+bundle that flattened them would round-trip to a recipe whose source digest
+no longer matches what the build pinned. No live recipe has either today;
+this is about not corrupting the first one that does. The recipe's own files
+keep the flat 0644 they have always had, which is what leaves those 699
+addresses untouched. unpack() carries only the exec bit and validates symlink
+targets stay inside the bundle root.
+
+A declared source path that is missing, or that escapes the recipe root, is
+now a hard error. The dispatcher treats create() failure as advisory and
+records no pin, which is the conservative outcome; silently succeeding was
+the bug.
+
+Reads [[source]].path with a direct toml parse rather than calling
+autobuilder_core::parse_recipe. This crate is a leaf both the dispatcher and
+pkg-cli depend on, and pulling the full recipe parser in to learn four
+strings would invert that layering. Validation matches build_sources:
+safe-relative, target must be a directory. New dependency: toml, already
+workspace-pinned and used throughout the tree.
+
+16 unit tests, up from 6.
+
+Left open, from the same review and NOT fixed here: [MAJOR] TOP_LEVEL_FILES
+still names sources.toml and overrides.toml, sidecars retired by the
+recipe.toml consolidation. Zero recipes in the live corpus have either, so
+the entries are inert rather than wrong -- but removing them is an address-
+affecting change and belongs with a deliberate re-pin, not bundled into this
+fix. The prose above this note carries the same stale model.
+
 2026-07-20: new crate. Deterministic tar of a recipe tree (recipe.toml +
 sources.toml + overrides.toml + overrides.lua + patches/), content-addressed
 by the sha256 of its bytes -- the schema-5 provenance record pins a build's
