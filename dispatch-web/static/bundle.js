@@ -12151,20 +12151,10 @@
                   title:
                     "This snippet is not a license (a reference, mention, or " +
                     "boilerplate). Suppress it: it never resurfaces and adds " +
-                    "nothing to any package SPDX. Reversible.",
+                    "nothing to any package SPDX. Reversible from the " +
+                    "excluded list.",
                   onclick: async (ev) => {
                     const btn = ev.currentTarget;
-                    const go = await modalConfirm({
-                      title: "Mark as no license",
-                      message:
-                        "Confirm this snippet carries NO license. The exact " +
-                        "snippet is suppressed for good -- it never surfaces " +
-                        "for review again and contributes nothing to any " +
-                        "package SPDX. (Reversible from the excluded list.)",
-                      confirmLabel: "no license",
-                      danger: true,
-                    });
-                    if (!go) return;
                     btn.disabled = true;
                     try {
                       await apiPost(
