@@ -11753,6 +11753,19 @@
             renderTabs();
           }
         }
+        // A booking decision is a queue item, not a browse: land on
+        // the next file still awaiting one. Wraps once so a decision
+        // taken mid-strip picks up the skipped head; when everything
+        // is booked, idx stays put and the panel shows booked state.
+        function advanceToNextUnbooked() {
+          for (let n = 1; n <= tabs.length; n++) {
+            const i = (idx + n) % tabs.length;
+            if (!tabs[i].u.resolved_at) {
+              idx = i;
+              return;
+            }
+          }
+        }
         const noiseFiles = noise.reduce((n, g) => n + g.files, 0);
         const noiseBtn = noise.length
           ? h(
@@ -12121,6 +12134,7 @@
                       u.resolved_at = "just now";
                       u.resolved_spdx = spdx;
                       renderBookedLine();
+                      advanceToNextUnbooked();
                       renderTabs();
                     } catch (e) {
                       btn.disabled = false;
@@ -12160,6 +12174,7 @@
                       u.resolved_at = "just now";
                       u.resolved_spdx = "(no license)";
                       renderBookedLine();
+                      advanceToNextUnbooked();
                       renderTabs();
                     } catch (e) {
                       btn.disabled = false;
