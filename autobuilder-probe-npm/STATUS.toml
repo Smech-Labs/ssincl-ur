@@ -2,8 +2,44 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-probes.md"
 progress_pct = 40
-last_updated = "2026-06-27"
+last_updated = "2026-07-28"
 notes = """
+2026-07-28 (review sweep, BLOCKER): applies() now requires a lockfile. It
+accepted any package.json tree while the build phase is `npm ci`, which
+refuses to run without package-lock.json or npm-shrinkwrap.json and, under
+`--offline`, has no way to synthesize one. Every lockfile-less npm tree --
+a common shape, since libraries routinely gitignore their lockfile and omit
+it from release tarballs -- was therefore a guaranteed build failure claimed
+as a match, violating the applies() precision invariant in
+docs/components/autobuilder-probes.md:57. Detection is now package.json AND
+(package-lock.json OR npm-shrinkwrap.json) AND no yarn.lock AND no
+pnpm-lock.yaml.
+
+Deliberately NOT fixed by branching build_plan() to `npm install`: with
+net=None and `--offline`, `npm install` cannot resolve a dependency tree it
+has no lockfile for either, so the branch would trade a clear failure for a
+confusing one. Lockfile-less trees now correctly match no probe. If the
+fetch sidecar ever pre-populates a cache richly enough to resolve
+lockfile-less trees, revisit -- that is the precondition, not a probe fix.
+
+Test count is now 11 (applies) + 9 (build_plan) = 20. The two new negative
+cases were verified to fail against the pre-fix applies(). The yield-to-yarn
+and yield-to-pnpm cases now stock a package-lock.json so the foreign
+lockfile stays the only reason applies() is false.
+
+Also (MINOR from the same review): this file used to quote partial arg
+lists for both phases (--no-fund missing from Build, --no-audit --no-fund
+missing from Install). The literal flag inventory is deleted below rather
+than corrected -- default_probes.toml's [probe.npm] block is the single
+source of truth post-ProbePolicy migration, and a second copy here only
+drifts again.
+
+Still open (unchanged): corpus expansion, npm cache pre-population via the
+fetch sidecar, native bindings, workspaces. Noted for the probe-crate family
+owner, not fixed here: pkg-sandbox sits in [dependencies] but is used only
+by tests, and only for a type pkg-build already re-exports -- identical in
+every sibling probe crate.
+
 2026-06-27: All four Probe trait methods are fully implemented in src/lib.rs. Detection requires package.json as a file with neither yarn.lock nor pnpm-lock.yaml present (correct disambiguation from yarn and future pnpm probes). Build plan emits Build (npm ci --omit=dev --offline --no-audit --ignore-scripts) + Install (npm install -g --prefix=/staging/usr --offline --ignore-scripts .) phases; npm noise env vars (audit/fund/update_notifier=false) are propagated. Tests in tests/applies.rs (8 cases) and tests/build_plan.rs (9 cases) achieve 100% mutation kill rate. Wired into dispatcher/src/worker_pipeline.rs. Primary gaps: no integration tests against real npm packages (corpus expansion is the main open item), npm cache pre-population requires the fetch sidecar, and native bindings / npm workspaces are deferred.
 
 2026-06-24: tests now consume the shared autobuilder_core::fixtures::build_env() probe BuildEnv fixture (off-by-default fixtures feature, aliased to env at the import) instead of a local 13-line copy. No behavior change.
@@ -17,21 +53,20 @@ Detection: top-level package.json AND no yarn.lock AND no
 pnpm-lock.yaml. yarn.lock yields to the yarn probe; pnpm-lock.yaml
 yields to a future pnpm probe (not currently scheduled but the
 check is cheap to keep). package-lock.json is welcome but not
-required for detection.
+required for detection.  [SUPERSEDED 2026-07-28: a lockfile is now
+required; see the entry at the top of this file.]
 
-Build plan:
-  - Build = `/usr/bin/npm ci --omit=dev --offline --no-audit
-    --no-fund --ignore-scripts`. `npm ci` insists on a matching
-    package-lock.json; this gives us deterministic, reproducible
-    dependency trees. `--offline` requires npm cache to be pre-
-    populated (autobuilder-fetch sidecar's job). `--ignore-scripts`
-    is intentional: arbitrary install-time JS in dependency
-    packages is a known supply-chain risk and isn't sandbox-safe.
-    Packages that legitimately need install scripts (native
-    bindings) handle that via overrides.
-  - Install = `/usr/bin/npm install -g --prefix=/usr ...` -- global
-    install routes binaries to /usr/bin and modules to
-    /usr/lib/node_modules.
+Build plan: two phases, `npm ci` then a global `npm install`, with the
+exact arg lists in autobuilder-core/src/default_probes.toml [probe.npm].
+Rationale for the choices that are not obvious from the args: `npm ci`
+insists on a matching lockfile, which is what buys deterministic,
+reproducible dependency trees; `--offline` requires the npm cache to be
+pre-populated (autobuilder-fetch sidecar's job); `--ignore-scripts` is
+intentional, since arbitrary install-time JS in dependency packages is a
+known supply-chain risk and is not sandbox-safe -- packages that
+legitimately need install scripts (native bindings) handle that via
+overrides. The global install routes binaries to /usr/bin and modules to
+/usr/lib/node_modules.
 
 Env: SOURCE_DATE_EPOCH propagated. npm_config_{audit,fund,
 update_notifier}=false silence three noise channels that also
