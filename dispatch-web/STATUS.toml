@@ -3,8 +3,25 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-07-25"
+last_updated = "2026-07-28"
 notes = """
+2026-07-28: designer attempt / proposal rows stop re-stamping history with
+the target's CURRENT N-V-R. The attempts table on a target page showed three
+attempts against "glibmm-2.84.0-2" when the first two were release 1 builds:
+load_attempts_for_target and load_recent_attempts derived v/r by reading
+`t.recipe_path` (the target's live candidate dir), so a release bump silently
+relabelled every historical attempt with the new release -- the operator could
+no longer tell which failures the bump had already fixed. Both attempt loaders
+now read v/r from `a.recipe_path`, the per-attempt candidate snapshot the
+attempt actually built; a reaped candidate dir degrades to name-only rather
+than borrowing today's release. Same defect on the four proposal loaders (a
+decided proposal is a record of the candidate it proposed): they now join
+`attempts` on `winning_attempt_id` and read v/r from there. Target and
+candidate rows are unchanged -- those describe current state, where
+`t.recipe_path` is correct. +3 designer tests (per-attempt release, reaped-dir
+degradation, decided-vs-pending proposal release); 289 crate tests green.
+Backend-only, no bundle.js change; deploy = restart the dispatch-web user unit.
+
 2026-07-25 (package sets, cross-lane, maintainer-sanctioned): added the
 read-only package-sets browser (docs/design/package-sets.md). New
 GET /local/sets (src/sets.rs): reads <data-dir>/recipes/<registry>/sets/*.toml
