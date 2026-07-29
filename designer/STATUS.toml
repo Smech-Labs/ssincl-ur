@@ -34,10 +34,16 @@ drift (new deps rust-rustix, rust-triggers-{core,runner}; edited descriptions)
 plus the shell script's 240-char description truncation, which designer does
 not do (canonical rust-autobuilder-crate's description is cut mid-word).
 1033 designer tests pass (11 new).
+The three [rust]-less recipes were normalized the same day via designer
+closure rust-feature-normalize-20260729 (release-bumped, [probes]
+preferred=rustcrate + [rust] default_features=false/features=[]). All three
+crates declare ZERO features, so the change is inert -- verified after the
+build: every abi token is unchanged (lexopt 222e082a90c76bfb, paste
+052e70fd2f8f453e, rustversion 59319a9bb292259d), and lexopt's payload sha256
+is byte-identical. All three PROPOSED, awaiting human promotion.
 NOT DONE: actually retiring gen-rust-{external,internal}-recipes.sh is an
-operational call for the maintainer, and the three [rust]-less recipes
-(rust-lexopt, rust-paste, rust-rustversion) still need a designer-routed
-regen -- both need a real release tarball to plan from.
+operational call for the maintainer -- feature parity is there, but it needs a
+real release tarball to plan from.
 
 2026-07-29 (a planned set lands all-or-none): migration 0022 adds
 targets.plan_id, stamped by rust_lock::submit_plan as
