@@ -178,26 +178,26 @@ Members are reviewed one at a time; the **set lands in one atomic step**.
    `complete`, `waiting_on`. **That is the number that matters** -- the
    per-state target counts do not, because a closure can hold several
    plans plus unplanned targets.
-3. When `complete` is true, **flush**:
-
-   ```
-   POST /designer/v1/closures/<name>/flush     (Curator token)
-   ```
+3. When `complete` is true, **flush**. The closure view in dispatch-web
+   carries a stage-mode bar; once anything is staged it grows a
+   **`promote N staged`** button. It confirms with the full member list
+   before writing, then reports `Promoted X of N` plus anything held.
 
    The flush is all-or-nothing with a rollback ledger: every member is
-   written and advanced to `promoted`, or nothing is.
+   written and advanced to `promoted`, or the tree is restored and nothing
+   is. The same thing over the API is
+   `POST /designer/v1/closures/<name>/flush` (Curator).
 
-> **Gap, as of 2026-07-29:** dispatch-web displays `stage_mode` but wires
-> **no flush control and no stage-mode toggle**. The designer-api endpoints
-> exist and are Curator-gated, and dispatch-web proxies `/designer/v1/*`
-> generically, so the flush is reachable by an authenticated POST -- but
-> there is no button. A planned closure cannot land without it. Mint a
-> Curator token the same way as an operator token (see the token memory
-> note) and POST through the proxy.
+A flush that reports `Promoted 0 of N` with members **held** is telling
+you the set is incomplete. Read the hold reason -- it names exactly what
+it is waiting on, e.g. `plan rustplan:9f2c... is 41/44 accepted; a lock
+closure lands all-or-none`. Decide the remaining members and flush again;
+nothing was written in the meantime.
 
-A flush that returns `flushed: []` with entries in `held` is telling you
-the set is incomplete; read the hold reason, it names what it is waiting
-on.
+Turning stage mode **off** does not un-stage anything: already-staged
+members stay staged until flushed. It only changes what the *next* accept
+does. Note that a plan member ignores the toggle entirely -- it always
+stages, because the set has to land through the ledgered flush.
 
 ## Recovering from a refused promotion
 
@@ -291,10 +291,11 @@ Sanity checks before applying:
 
 Check these are still true before relying on them:
 
-- **No flush button** (above). Blocks landing any planned closure from the
-  UI.
 - **`--abi-override` is advertised but unwired.** The soname cascade
-  refusal names a flag no surface passes.
+  refusal names a flag no surface passes: `accept_or_flush` has no caller
+  outside tests, and the approve path always passes `None`. The
+  dispatch-web help text repeats the instruction, so it reads as
+  actionable when it is not.
 - **`runner::cascade_abi_rebuilds` still auto-seeds rustlib consumers**,
   unlike `bump-watcher` which was gated to soname-only. Bounded (each
   recipe seeded at most once per closure) but the same edge-triggered
@@ -320,7 +321,7 @@ Check these are still true before relying on them:
 | file one hand-edited recipe | `closure_create` + `candidate_submit` |
 | check a recipe's format | `recipe_lint path=<dir>` |
 | a build failed | `attempt_log_tail` -- pull it in the same turn |
-| land the set | `POST /designer/v1/closures/<c>/flush` (Curator) |
+| land the set | `promote N staged` on the closure view (or `POST /designer/v1/closures/<c>/flush`) |
 
 ## References (authoritative)
 

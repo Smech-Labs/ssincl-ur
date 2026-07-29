@@ -1,4 +1,0 @@
-# git archive substitutes the describe output here, so a release
-# tarball carries its version as source content (no .git needed, and
-# deterministic for the reproducibility gate).
-src/version.txt export-subst
