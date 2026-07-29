@@ -271,7 +271,7 @@ paths:
             application/json:
               schema:
                 type: array
-                items: { type: object }
+                items: { $ref: '#/components/schemas/AuditEntry' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
 components:
@@ -407,6 +407,41 @@ components:
           nullable: true
         version: { type: string, description: N-V-R version at dispatch; empty on legacy rows. }
         release: { type: integer, format: int64, minimum: 0 }
+        check:
+          allOf:
+            - $ref: '#/components/schemas/CheckCounts'
+          nullable: true
+
+    AuditEntry:
+      type: object
+      description: >
+        One row of the append-only audit log: who did what to which target,
+        when, and the SHA-256 of the token claims that authorized it.
+      required: [ts, subject, action, target, token_claims_hash]
+      properties:
+        ts:                { type: string }
+        subject:           { type: string }
+        action:            { type: string }
+        target:            { type: string }
+        token_claims_hash: { type: string }
+
+    CheckCounts:
+      type: object
+      description: >
+        Package test-suite result. Local-only advisory data -- never gates
+        the job. Absent when the recipe disables checks, the probe has no
+        suite, or the row predates the column.
+      required: [passed, failed, skipped, errored, xfailed, status]
+      properties:
+        passed:  { type: integer, format: int32, minimum: 0 }
+        failed:  { type: integer, format: int32, minimum: 0 }
+        skipped: { type: integer, format: int32, minimum: 0 }
+        errored: { type: integer, format: int32, minimum: 0 }
+        xfailed: { type: integer, format: int32, minimum: 0 }
+        status:  { type: string }
+        extra:
+          type: object
+          additionalProperties: { type: integer, format: int64 }
 
     RunSummary:
       type: object

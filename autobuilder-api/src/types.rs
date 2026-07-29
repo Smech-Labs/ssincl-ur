@@ -183,6 +183,22 @@ pub struct CheckCounts {
     pub extra: std::collections::BTreeMap<String, i64>,
 }
 
+/// One row of the append-only audit log served by `GET /api/v1/audit`.
+///
+/// The shape the dispatcher already writes -- who did what to which
+/// target, when, and the SHA-256 of the token claims that authorized it
+/// (see docs/design/autobuilder-pipeline.md). Typed here because this
+/// crate is the contract every consumer compiles against; an endpoint
+/// whose response is a bare object is a hole in that.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub ts: String,
+    pub subject: String,
+    pub action: String,
+    pub target: String,
+    pub token_claims_hash: String,
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RunSummary {
     pub layers_total: u32,

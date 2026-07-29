@@ -200,6 +200,28 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
     };
     m.insert(s("ArtifactRef"), Shape::Object(keys(&artifact)));
 
+    let audit = AuditEntry {
+        ts: "t".into(),
+        subject: "s".into(),
+        action: "a".into(),
+        target: "g".into(),
+        token_claims_hash: "h".into(),
+    };
+    m.insert(s("AuditEntry"), Shape::Object(keys(&audit)));
+
+    let check = CheckCounts {
+        passed: 1,
+        failed: 0,
+        skipped: 0,
+        errored: 0,
+        xfailed: 0,
+        status: "ok".into(),
+        // Non-empty for the same reason `check` is Some: `extra` is
+        // skip_serializing_if, so an empty map vanishes from the shape.
+        extra: [("custom".to_string(), 1i64)].into_iter().collect(),
+    };
+    m.insert(s("CheckCounts"), Shape::Object(keys(&check)));
+
     let job = Job {
         id: "j".into(),
         run_id: "r".into(),
@@ -214,7 +236,10 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         failure_kind: Some(JobFailureKind::Other),
         version: "1".into(),
         release: 1,
-        check: None,
+        // Populated, not None: `check` is skip_serializing_if, so a
+        // None fixture drops the key from the shape comparison and the
+        // drift-detector can never see it missing from openapi.yaml.
+        check: Some(check.clone()),
     };
     m.insert(s("Job"), Shape::Object(keys(&job)));
 

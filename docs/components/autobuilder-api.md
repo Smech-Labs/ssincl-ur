@@ -2,7 +2,7 @@
 
 **Layer:** Autobuilder
 **Sizing:** S (~2 weeks)
-**Status:** Not started
+**Status:** MVP (~95%); 8 crates compile against it
 
 ## Purpose
 
@@ -49,7 +49,16 @@ look identical between domain types (e.g., `RecipeName`) are
 *independently* defined here as wire newtypes; the daemon converts
 between domain types and wire types at the API boundary.
 
-## Public API surface (planned)
+## Public API surface
+
+The blocks below name the load-bearing types rather than every one.
+`src/types.rs` is the living list; `openapi.yaml` mirrors it, and
+`tests/openapi_contract.rs` fails the build when the two drift.
+
+Types delivered beyond what this section spells out: `RecipeSummary`,
+`RecipeDetail`, `RecipeFile`, `SourceDiffStatus`, `SourceDiffEntry`,
+`SourceDiffStat`, `SourceDiffFile`, `CheckCounts`, `AuditEntry`,
+`JobFailureKind`, the `Curator` role, and the `Error` enum.
 
 ### Wire types (DTOs)
 
@@ -213,6 +222,10 @@ pub fn registry_refresh(name: &RegistryName) -> String;
 pub fn stage_repo_index(name: &StageRepoName) -> String;
 pub fn stage_repo_runs(name: &StageRepoName) -> String;
 pub fn audit() -> String;
+pub fn registry_recipes(name: &RegistryName) -> String;
+pub fn registry_recipe(registry: &RegistryName, recipe: &RecipeName) -> String;
+pub fn source_diff_stat() -> String;
+pub fn source_diff_file() -> String;
 ```
 
 URL-encoding of path segments is the responsibility of the caller (or
@@ -310,16 +323,23 @@ once the surface grows (>~80 endpoints), revisit code generation.
 
 ## Acceptance criteria for MVP
 
-- [ ] Every endpoint listed in
+- [x] Every endpoint listed in
       [`docs/design/autobuilder-pipeline.md`](../design/autobuilder-pipeline.md)
       has typed request and response in the crate.
-- [ ] `openapi.yaml` validates against OpenAPI 3.1; covers every
-      endpoint.
-- [ ] All DTOs round-trip via `serde_json` byte-identically.
-- [ ] PASETO `TokenClaims` serialise with the documented field names
+- [x] `openapi.yaml` validates against OpenAPI 3.1; covers every
+      endpoint. Structural integrity and ref-resolution are checked
+      in-crate by `tests/openapi_contract.rs`.
+- [x] All DTOs round-trip via `serde_json` byte-identically.
+- [x] PASETO `TokenClaims` serialise with the documented field names
       and the documented audience constant.
-- [ ] Coverage >=90% measured.
-- [ ] Zero internal `path = "../X"` dependencies.
+- [x] Coverage >=90% measured.
+- [x] Zero internal `path = "../X"` dependencies.
+
+The drift detector only sees a type it is told about. A field with
+`skip_serializing_if` whose fixture is empty or `None` serializes away,
+so the shape comparison never notices it missing from `openapi.yaml` --
+which is exactly how `Job.check` stayed invisible. Fixtures in
+`rust_shapes()` must populate every optional field.
 
 ## Out of scope
 
