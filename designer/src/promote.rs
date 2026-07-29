@@ -149,6 +149,10 @@ pub struct PromoteOutcome {
     /// is false; the caller skips the landing dispatch. See
     /// docs/design/abi-rebuild.md.
     pub staged: bool,
+    /// Why nothing was written, when `staged`. The operator needs to tell a
+    /// stage-mode hold from an ABI-cascade hold from a plan hold: only the
+    /// first is waiting on them alone.
+    pub staged_reason: Option<String>,
     /// Other cascade members flushed to canonical in the same atomic
     /// step as `promoted_name` -- the dependency's consumers, when
     /// accepting the dependency completes the set. Convergence rebuilds
@@ -353,11 +357,18 @@ pub fn accept_or_flush(
             target_promoted: false,
             rebuild_requests: Vec::new(),
             staged: true,
+            staged_reason: Some(format!(
+                "closure '{}' is in stage mode; flush it to land the accumulated batch",
+                journal
+                    .get_closure(&target.closure_id)?
+                    .map(|c| c.name)
+                    .unwrap_or_default()
+            )),
             also_flushed: Vec::new(),
         });
     }
     match try_flush(journal, canonical_root, &target)? {
-        FlushResult::Staged => Ok(PromoteOutcome {
+        FlushResult::Staged(reason) => Ok(PromoteOutcome {
             promoted_name: target.name.clone(),
             dest_dir: PathBuf::new(),
             files_copied: 0,
@@ -366,6 +377,7 @@ pub fn accept_or_flush(
             target_promoted: false,
             rebuild_requests: Vec::new(),
             staged: true,
+            staged_reason: Some(reason),
             also_flushed: Vec::new(),
         }),
         FlushResult::Flushed { primary, also } => Ok(PromoteOutcome {
@@ -525,9 +537,14 @@ pub fn flush_closure(
 /// still absent from canonical.
 fn partition_flushable(staged: &[Target], all: &[Target]) -> (Vec<Target>, Vec<HeldMember>) {
     let staged_names: Vec<&str> = staged.iter().map(|t| t.name.as_str()).collect();
+    let incomplete = incomplete_plans(all);
     let mut members = Vec::new();
     let mut held = Vec::new();
     for t in staged {
+        if let Some(reason) = t.plan_id.as_deref().and_then(|p| incomplete.get(p)) {
+            held.push(HeldMember { name: t.name.clone(), reason: reason.clone() });
+            continue;
+        }
         match cascade_dep_of(&t.upstream) {
             Some(dep_name) => match all.iter().find(|c| c.name == dep_name) {
                 Some(dep)
@@ -556,6 +573,57 @@ fn partition_flushable(staged: &[Target], all: &[Target]) -> (Vec<Target>, Vec<H
     });
     held.sort_by(|a, b| a.name.cmp(&b.name));
     (members, held)
+}
+
+/// Plans in this closure that are not fully decided yet, mapped to the
+/// hold reason naming what is outstanding.
+///
+/// A plan is a lock closure: every crate in it is compiled against the exact
+/// metadata hashes of the others, so landing a subset publishes a set whose
+/// own `rustlib:` requires nothing satisfies. The set is therefore
+/// all-or-none, and "all" means every member is decided -- `Accepted` (in
+/// this batch) or already `Promoted`. Anything else, including a member that
+/// is still building or blocked, holds the whole plan.
+///
+/// Members the operator has explicitly dropped -- `Abandoned` -- do not hold
+/// the plan: a crate the plan filed and the operator then withdrew is a
+/// decision, not an omission.
+fn incomplete_plans(all: &[Target]) -> std::collections::BTreeMap<String, String> {
+    let mut total: std::collections::BTreeMap<&str, usize> = Default::default();
+    let mut decided: std::collections::BTreeMap<&str, usize> = Default::default();
+    let mut waiting: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for t in all {
+        let Some(plan) = t.plan_id.as_deref() else {
+            continue;
+        };
+        if matches!(t.state, TargetState::Abandoned) {
+            continue;
+        }
+        *total.entry(plan).or_default() += 1;
+        if matches!(t.state, TargetState::Accepted | TargetState::Promoted) {
+            *decided.entry(plan).or_default() += 1;
+        } else {
+            waiting.entry(plan).or_default().push(t.name.as_str());
+        }
+    }
+    total
+        .into_iter()
+        .filter_map(|(plan, n)| {
+            let names = waiting.remove(plan)?;
+            let have = decided.get(plan).copied().unwrap_or(0);
+            let shown = names.len().min(5);
+            let rest = names.len() - shown;
+            let tail = if rest > 0 { format!(" and {rest} more") } else { String::new() };
+            Some((
+                plan.to_string(),
+                format!(
+                    "plan {plan} is {have}/{n} accepted; a lock closure lands all-or-none, so \
+                     it is held until every member is decided -- still waiting on {}{tail}",
+                    names[..shown].join(", "),
+                ),
+            ))
+        })
+        .collect()
 }
 
 /// Write one member into canonical, recording enough in `ledger` to
@@ -642,9 +710,10 @@ impl RollbackLedger {
 
 /// Whether accepting a target flushed a cascade set or merely staged it.
 enum FlushResult {
-    /// The set is incomplete (its soname-bumping dependency is still
-    /// unaccepted); the target stays `Accepted`, nothing reached canonical.
-    Staged,
+    /// The set is incomplete; the target stays `Accepted` and nothing
+    /// reached canonical. Carries the reason so the operator can tell a
+    /// plan hold from an ABI-cascade one.
+    Staged(String),
     /// One or more members were written to canonical and promoted.
     /// `primary` describes the just-accepted target's own promotion;
     /// `also` names the other members flushed in the same step.
@@ -661,6 +730,20 @@ fn try_flush(
     canonical_root: &Path,
     target: &Target,
 ) -> Result<FlushResult, Error> {
+    // A planned set always defers to the explicit atomic flush, complete or
+    // not. Landing it here would mean writing members one at a time with no
+    // rollback: a failure partway through a 44-crate lock closure leaves
+    // canonical holding a set whose own rustlib requires nothing satisfies,
+    // which is the exact damage the set is meant to prevent. `flush_closure`
+    // is the path that has the ledger.
+    if let Some(plan) = target.plan_id.as_deref() {
+        let all = journal.all_targets_in_closure(&target.closure_id)?;
+        return Ok(FlushResult::Staged(
+            incomplete_plans(&all).remove(plan).unwrap_or_else(|| {
+                format!("plan {plan} is fully accepted; flush the closure to land it atomically")
+            }),
+        ));
+    }
     let consumers = cascade_consumers(journal, &target.closure_id, &target.name)?;
     if !consumers.is_empty() {
         // `target` is a soname-bumping dependency. The accept gate
@@ -684,7 +767,11 @@ fn try_flush(
                 // The dependency is still in this closure and not yet
                 // promoted: hold this consumer staged until the
                 // dependency's acceptance drives the atomic flush.
-                return Ok(FlushResult::Staged);
+                return Ok(FlushResult::Staged(format!(
+                    "ABI dependency '{dep_name}' is in this closure and still {}; it lands \
+                     first and flushes this consumer with it",
+                    dep.state.as_str()
+                )));
             }
         }
         // The dependency is already canonical (promoted, or absent from
@@ -733,6 +820,7 @@ fn flush_member(
         target_promoted: true,
         rebuild_requests,
         staged: false,
+        staged_reason: None,
         also_flushed: Vec::new(),
     })
 }
@@ -3683,5 +3771,166 @@ mod tests {
             crate::abi_index::latest_rustlib_provides(tmp.path(), "rust-cfg-if").get("cfg-if"),
             Some(&"beef".to_string())
         );
+    }
+
+    // ---- planned sets land all-or-none ----
+
+    /// Three targets stamped into one plan, all Proposed. Returns the
+    /// closure and the per-name proposal ids in filing order.
+    fn seed_plan(
+        tmp: &Path,
+        j: &Journal,
+        plan: &str,
+        names: &[&str],
+    ) -> (PathBuf, ClosureId, Vec<ProposalId>) {
+        let canon = setup_canonical_root(tmp);
+        let cid = j
+            .insert_closure(&NewClosure { name: "rustplan".into(), spec_path: "/s".into() })
+            .unwrap();
+        let mut pids = Vec::new();
+        for name in names {
+            let cand = write_candidate(tmp, name);
+            let (pid, tid) = seed_member(j, &cid, name, &cand, "u");
+            j.set_target_plan_id(&tid, plan).unwrap();
+            pids.push(pid);
+        }
+        (canon, cid, pids)
+    }
+
+    #[test]
+    fn a_plan_member_never_lands_alone_even_without_stage_mode() {
+        // The plan is the unit, not the closure's stage_mode toggle: a
+        // member accepted in a plain closure stages rather than promoting.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, _cid, pids) =
+            seed_plan(tmp.path(), &j, "rustplan:abc", &["rust-serde", "rust-toml"]);
+        let out = promote_proposal(&j, &canon, &pids[0], "tui", None, AbiGate::default()).unwrap();
+        assert!(out.staged);
+        assert!(!out.target_promoted);
+        assert!(!canon.join("recipes/rust-serde").exists());
+        let reason = out.staged_reason.unwrap();
+        assert!(reason.contains("1/2 accepted"), "{reason}");
+        assert!(reason.contains("rust-toml"), "{reason}");
+    }
+
+    #[test]
+    fn an_incomplete_plan_flushes_nothing_and_says_what_it_waits_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, cid, pids) =
+            seed_plan(tmp.path(), &j, "rustplan:abc", &["rust-serde", "rust-toml", "rust-syn"]);
+        promote_proposal(&j, &canon, &pids[0], "tui", None, AbiGate::default()).unwrap();
+
+        let out = flush_closure(&j, &canon, &cid).unwrap();
+        assert!(out.flushed.is_empty(), "a partial plan must write nothing");
+        assert_eq!(out.held.len(), 1);
+        assert_eq!(out.held[0].name, "rust-serde");
+        assert!(out.held[0].reason.contains("all-or-none"), "{:?}", out.held[0]);
+        assert!(!canon.join("recipes/rust-serde").exists());
+    }
+
+    #[test]
+    fn a_complete_plan_flushes_as_one_batch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, cid, pids) =
+            seed_plan(tmp.path(), &j, "rustplan:abc", &["rust-serde", "rust-toml", "rust-syn"]);
+        for pid in &pids {
+            assert!(promote_proposal(&j, &canon, pid, "tui", None, AbiGate::default())
+                .unwrap()
+                .staged);
+        }
+        // Nothing has reached canonical while the set was assembling.
+        assert!(!canon.join("recipes/rust-toml").exists());
+
+        let out = flush_closure(&j, &canon, &cid).unwrap();
+        assert!(out.held.is_empty(), "{:?}", out.held);
+        assert_eq!(out.flushed.len(), 3);
+        for n in ["rust-serde", "rust-toml", "rust-syn"] {
+            assert!(canon.join(format!("recipes/{n}/recipe.toml")).is_file(), "{n}");
+        }
+    }
+
+    #[test]
+    fn an_abandoned_member_does_not_hold_its_plan() {
+        // Withdrawing a crate is a decision, not an omission -- otherwise a
+        // plan with one dropped member could never land at all.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, cid, pids) =
+            seed_plan(tmp.path(), &j, "rustplan:abc", &["rust-serde", "rust-toml"]);
+        promote_proposal(&j, &canon, &pids[0], "tui", None, AbiGate::default()).unwrap();
+        let toml_t = j.target_by_name_in_closure(&cid, "rust-toml").unwrap().unwrap();
+        j.advance_target_state(&toml_t.id, TargetState::Abandoned).unwrap();
+
+        let out = flush_closure(&j, &canon, &cid).unwrap();
+        assert_eq!(out.flushed, vec!["rust-serde".to_string()]);
+        assert!(out.held.is_empty(), "{:?}", out.held);
+    }
+
+    #[test]
+    fn one_plan_does_not_hold_another_or_an_unplanned_target() {
+        // A closure can hold several plans plus ordinary targets. Only the
+        // incomplete plan is held.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, cid, pids) = seed_plan(tmp.path(), &j, "rustplan:aaa", &["rust-serde"]);
+        // A second, incomplete plan.
+        for name in ["rust-clap", "rust-anstream"] {
+            let cand = write_candidate(tmp.path(), name);
+            let (_p, tid) = seed_member(&j, &cid, name, &cand, "u");
+            j.set_target_plan_id(&tid, "rustplan:bbb").unwrap();
+        }
+        let clap = j.target_by_name_in_closure(&cid, "rust-clap").unwrap().unwrap();
+        j.advance_target_state(&clap.id, TargetState::Accepted).unwrap();
+        // An ordinary unplanned target.
+        let plain = write_candidate(tmp.path(), "zlib");
+        let (plain_pid, _t) = seed_member(&j, &cid, "zlib", &plain, "u");
+
+        promote_proposal(&j, &canon, &pids[0], "tui", None, AbiGate::default()).unwrap();
+        // The unplanned one promotes on accept, as it always did.
+        let plain_out =
+            promote_proposal(&j, &canon, &plain_pid, "tui", None, AbiGate::default()).unwrap();
+        assert!(plain_out.target_promoted, "an unplanned target is unaffected");
+
+        let out = flush_closure(&j, &canon, &cid).unwrap();
+        assert_eq!(out.flushed, vec!["rust-serde".to_string()], "plan aaa is complete");
+        assert_eq!(out.held.len(), 1);
+        assert_eq!(out.held[0].name, "rust-clap");
+        assert!(out.held[0].reason.contains("rustplan:bbb"), "{:?}", out.held[0]);
+    }
+
+    #[test]
+    fn incomplete_plans_ignores_unplanned_and_reports_the_waiting_names() {
+        let mk = |name: &str, plan: Option<&str>, state: TargetState| Target {
+            id: TargetId::from("01JZZZZZZZZZZZZZZZZZZZZZZZ"),
+            closure_id: ClosureId::from("01JZZZZZZZZZZZZZZZZZZZZZZZ"),
+            name: name.into(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            state,
+            attempts_used: 0,
+            blocked_on: None,
+            recipe_path: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            origin: crate::model::Origin::Operator,
+            cause: None,
+            plan_id: plan.map(str::to_string),
+        };
+        let all = vec![
+            mk("a", Some("p"), TargetState::Accepted),
+            mk("b", Some("p"), TargetState::Building),
+            mk("c", Some("p"), TargetState::Abandoned),
+            mk("d", None, TargetState::Pending),
+            mk("e", Some("q"), TargetState::Promoted),
+        ];
+        let out = incomplete_plans(&all);
+        assert_eq!(out.len(), 1, "only plan p is incomplete: {out:?}");
+        let r = &out["p"];
+        assert!(r.contains("1/2 accepted"), "{r}");
+        assert!(r.contains("waiting on b"), "{r}");
+        assert!(!r.contains("\"c\""), "abandoned members are not waited on: {r}");
     }
 }

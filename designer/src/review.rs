@@ -1010,14 +1010,17 @@ fn approve_proposal(
             if let Some(d) = dirs {
                 let _ = wake::wake_designer(&d.pid_path);
             }
-            // ABI cascade: the dependent is reviewed + accepted but held
-            // until its soname-bumping dependency is accepted, which
-            // flushes the whole set atomically. Nothing reached canonical,
-            // so there is no landing/rebuild dispatch yet.
+            // Held: an ABI-cascade dependency, an incomplete plan, or
+            // stage mode. Nothing reached canonical, so there is no
+            // landing/rebuild dispatch yet. Print the specific reason --
+            // only the stage-mode one is waiting on the operator alone.
             format!(
-                "{label}: accepted '{}' (staged) -- its ABI dependency must be accepted before \
-                 the set promotes; nothing written to canonical yet",
-                outcome.promoted_name
+                "{label}: accepted '{}' (staged) -- {}",
+                outcome.promoted_name,
+                outcome
+                    .staged_reason
+                    .as_deref()
+                    .unwrap_or("nothing written to canonical yet")
             )
         }
         Ok(outcome) => {
@@ -3066,6 +3069,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             target_promoted: true,
             rebuild_requests: rebuilds,
             staged: false,
+            staged_reason: None,
             also_flushed: Vec::new(),
         }
     }

@@ -4,6 +4,35 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-07-29"
 notes = """
+2026-07-29 (a planned set lands all-or-none): migration 0022 adds
+targets.plan_id, stamped by rust_lock::submit_plan as
+`rustplan:<classified-diff digest>`; a planned closure is created with
+stage_mode already on. Model R's unit of change is the whole lock closure --
+every crate compiled against the exact metadata hashes of the others -- so a
+subset landing publishes a set whose own rustlib requires nothing satisfies.
+Rules: a plan member NEVER flushes on accept, in either mode (try_flush
+returns Staged unconditionally for one) -- it waits for flush_closure, which
+is the path with the rollback ledger; writing 44 members one at a time with no
+rollback is the half-landed state the set exists to prevent.
+partition_flushable holds the ENTIRE plan unless every member is decided
+(Accepted in the batch, or already Promoted). An Abandoned member does not
+hold its plan (a withdrawal is a decision, not an omission). Plans do not hold
+each other or unplanned targets; a closure may carry several plus ordinary
+targets.
+PromoteOutcome gains staged_reason so the operator can tell the three holders
+apart -- ABI cascade / plan / stage mode -- since only the last waits on them
+alone; FlushResult::Staged now carries it. The review TUI prints it instead of
+the hardcoded ABI-cascade line.
+closure_status reports per-plan progress (members/decided/abandoned/complete/
+waiting_on) plus stage_mode; target_inspect reports plan_id.
+Docs: staged-promotion.md "Planned sets" + the three-holder table,
+rust-packaging.md "A plan lands all-or-none".
+1022 designer tests pass (6 new). Schema pin test updated to 22.
+NOT DONE, deliberate: no bulk-approve verb. Per-recipe review is the human
+gate and does not move; the flush is the one atomic set decision. A
+dispatch-web affordance for "flush this plan" is that component's lane -- the
+data it needs is in closure_status.plans.
+
 2026-07-29 (rustlib stranding gate on the accept path): report-only drift is
 not the same as unenforced. Promotion is the moment a stale rustlib hash stops
 being a note and becomes a missing provider -- a rustlib require is an exact

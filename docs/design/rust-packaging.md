@@ -246,6 +246,31 @@ sight-unseen turns one bad assumption into N withdrawn proposals. Reading the
 diff is the cheap place to catch it. Promotion remains human-gated
 regardless.
 
+### A plan lands all-or-none
+
+Applying stamps every filed target with `plan_id = rustplan:<digest>` and
+creates the closure with stage mode already on. From there the set is the
+unit of landing, not the recipe:
+
+- a plan member never flushes on accept -- it waits for the explicit,
+  rollback-ledgered flush;
+- a flush holds the whole plan until every member is decided (`Accepted` or
+  already `Promoted`); an `Abandoned` member is decided, not missing;
+- plans do not hold each other or unplanned targets in the same closure.
+
+So the review is still per recipe -- that gate does not move -- but the
+*landing* is one atomic step over the reviewed set. A half-landed lock
+closure publishes packages whose own `rustlib:` requires no provider
+satisfies, which the promotion gate in
+[abi-rebuild.md](abi-rebuild.md#the-promotion-gate) would then refuse to
+repair one recipe at a time. Mechanics in
+[staged-promotion.md](staged-promotion.md#planned-sets).
+
+`closure_status` reports per-plan progress (`members`, `decided`,
+`abandoned`, `complete`, `waiting_on`), which is the number that says
+whether a flush would write anything -- a per-state count over the whole
+closure does not.
+
 Interior-crate CVE fixes flow the same way -- through a root advancing its
 lock past the fixed version, never by editing a lock or bumping the crate
 directly.

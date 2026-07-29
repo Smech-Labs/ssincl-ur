@@ -980,6 +980,9 @@ fn tool_target_inspect(journal: &Journal, args: &Value) -> Result<Value, String>
         // proposal's rationale leads with.
         "origin": target.origin.as_str(),
         "cause": target.cause,
+        // The planned set this target lands with, when a planner filed it.
+        // Members of one plan promote all-or-none.
+        "plan_id": target.plan_id,
         "attempts": attempt_ladder,
     }))
 }
@@ -1161,16 +1164,62 @@ fn tool_closure_status(journal: &Journal, args: &Value) -> Result<Value, String>
         .map_err(|e| format!("sqlite: {e}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("sqlite: {e}"))?;
+    let targets = journal
+        .all_targets_in_closure(&closure.id)
+        .map_err(|e| e.to_string())?;
     Ok(json!({
         "id": closure.id,
         "name": closure.name,
         "spec_path": closure.spec_path,
         "state": closure.state.as_str(),
+        "stage_mode": closure.stage_mode,
         "created_at": closure.created_at,
         "updated_at": closure.updated_at,
         "target_counts": counts,
+        "plans": plan_progress(&targets),
         "open_blocks": open_blocks,
     }))
+}
+
+/// Per-plan acceptance progress for a closure's targets. A plan lands
+/// all-or-none, so "38/44 decided" is the number that says whether a flush
+/// would write anything -- a per-state count over the whole closure does not,
+/// since a closure can hold several plans plus unplanned targets.
+fn plan_progress(targets: &[crate::rows::Target]) -> Vec<Value> {
+    use std::collections::BTreeMap;
+    let mut by_plan: BTreeMap<&str, (usize, usize, usize, Vec<&str>)> = BTreeMap::new();
+    for t in targets {
+        let Some(plan) = t.plan_id.as_deref() else {
+            continue;
+        };
+        let e = by_plan.entry(plan).or_default();
+        if matches!(t.state, crate::model::TargetState::Abandoned) {
+            e.2 += 1;
+            continue;
+        }
+        e.0 += 1;
+        if matches!(
+            t.state,
+            crate::model::TargetState::Accepted | crate::model::TargetState::Promoted
+        ) {
+            e.1 += 1;
+        } else {
+            e.3.push(t.name.as_str());
+        }
+    }
+    by_plan
+        .into_iter()
+        .map(|(plan, (members, decided, abandoned, waiting))| {
+            json!({
+                "plan_id": plan,
+                "members": members,
+                "decided": decided,
+                "abandoned": abandoned,
+                "complete": waiting.is_empty(),
+                "waiting_on": waiting,
+            })
+        })
+        .collect()
 }
 
 fn tool_closure_test_diff(journal: &Journal, args: &Value) -> Result<Value, String> {

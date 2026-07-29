@@ -1045,9 +1045,16 @@ pub fn submit_plan(
             Some("rust-lock closure planner"),
             Some(registry),
         )?;
+        // A planned closure stages by default. Model R's unit of change is
+        // the whole lock closure -- each crate is compiled against the exact
+        // metadata hashes of the others -- so members must land together or
+        // not at all. Only set on create: an existing closure keeps whatever
+        // mode the operator chose. See docs/design/staged-promotion.md.
+        journal.set_closure_stage_mode(closure_name, true)?;
     }
 
     let (candidates, diff) = write_plan_recipes(plan, staging_dir, app_source, release, names)?;
+    let plan_id = format!("rustplan:{}", diff.digest());
     // Every crate in the lock is here because the root app pulls it in.
     // The root binary itself keeps the caller's attribution -- it is the
     // thing that was actually bumped.
@@ -1068,6 +1075,7 @@ pub fn submit_plan(
             if c.is_bin { attribution } else { &dep_attribution },
             Some(registry_set),
         )?;
+        journal.set_target_plan_id(&outcome.target_id, &plan_id)?;
         outcomes.push(outcome);
     }
     Ok((outcomes, diff))

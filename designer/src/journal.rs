@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 22;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -57,6 +57,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (19, include_str!("../migrations/0019_source_attestations.sql")),
     (20, include_str!("../migrations/0020_closure_stage_mode.sql")),
     (21, include_str!("../migrations/0021_target_cause.sql")),
+    (22, include_str!("../migrations/0022_target_plan_id.sql")),
 ];
 
 pub struct Journal {
@@ -325,7 +326,7 @@ impl Journal {
     pub fn all_targets_in_closure(&self, closure_id: &ClosureId) -> Result<Vec<Target>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                    blocked_on, recipe_path, created_at, updated_at, origin, cause \
+                    blocked_on, recipe_path, created_at, updated_at, origin, cause, plan_id \
              FROM targets WHERE closure_id = ?1 \
              ORDER BY topo_rank ASC, name ASC",
         )?;
@@ -518,7 +519,7 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                        blocked_on, recipe_path, created_at, updated_at, origin, cause \
+                        blocked_on, recipe_path, created_at, updated_at, origin, cause, plan_id \
                  FROM targets WHERE id = ?1",
                 params![id],
                 row_to_target,
@@ -540,7 +541,7 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                        blocked_on, recipe_path, created_at, updated_at, origin, cause \
+                        blocked_on, recipe_path, created_at, updated_at, origin, cause, plan_id \
                  FROM targets WHERE closure_id = ?1 AND name = ?2 LIMIT 1",
                 params![closure_id, name],
                 row_to_target,
@@ -601,7 +602,7 @@ impl Journal {
     ) -> Result<Vec<Target>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                    blocked_on, recipe_path, created_at, updated_at, origin, cause \
+                    blocked_on, recipe_path, created_at, updated_at, origin, cause, plan_id \
              FROM targets WHERE closure_id = ?1 AND state = ?2 \
              ORDER BY topo_rank ASC, name ASC",
         )?;
@@ -622,7 +623,7 @@ impl Journal {
     ) -> Result<Vec<Target>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                    blocked_on, recipe_path, created_at, updated_at, origin, cause \
+                    blocked_on, recipe_path, created_at, updated_at, origin, cause, plan_id \
              FROM targets WHERE name = ?1 AND state = ?2 \
              ORDER BY closure_id ASC",
         )?;
@@ -638,7 +639,7 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                        blocked_on, recipe_path, created_at, updated_at, origin, cause \
+                        blocked_on, recipe_path, created_at, updated_at, origin, cause, plan_id \
                  FROM targets \
                  WHERE closure_id = ?1 AND state = 'pending' \
                  ORDER BY topo_rank ASC, name ASC LIMIT 1",
@@ -659,6 +660,23 @@ impl Journal {
     /// Attach a `recipe_path` to a target that had none, without
     /// changing its state. Used when the runner resolves a bare
     /// build-dep seed against an existing canonical recipe.
+    /// Mark `id` as a member of a planned set. Set once, by the planner
+    /// that filed it; a re-plan that re-files the same target overwrites
+    /// with the new plan's id, so the target belongs to the plan that last
+    /// described it rather than to a set it has fallen out of.
+    pub fn set_target_plan_id(&self, id: &TargetId, plan_id: &str) -> Result<Target, Error> {
+        let now = now_rfc3339();
+        let updated = self.conn.execute(
+            "UPDATE targets SET plan_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![plan_id, &now, id],
+        )?;
+        if updated == 0 {
+            return Err(Error::NotImplemented("target not found in set_target_plan_id"));
+        }
+        self.get_target(id)?
+            .ok_or_else(|| Error::NotImplemented("target disappeared between update and read"))
+    }
+
     pub fn set_target_recipe_path(
         &self,
         id: &TargetId,
@@ -1627,7 +1645,7 @@ impl Journal {
         self.conn
             .query_row(
                 "SELECT id, closure_id, name, upstream, topo_rank, state, attempts_used, \
-                        blocked_on, recipe_path, created_at, updated_at, origin, cause \
+                        blocked_on, recipe_path, created_at, updated_at, origin, cause, plan_id \
                  FROM targets t \
                  WHERE t.closure_id = ?1 AND t.state = 'pending' \
                    AND NOT EXISTS ( \
@@ -2943,6 +2961,7 @@ fn row_to_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<Target> {
         updated_at: row.get(10)?,
         origin: parse_state_column(row.get::<_, String>(11)?, "targets.origin")?,
         cause: row.get(12)?,
+        plan_id: row.get(13)?,
     })
 }
 
@@ -4547,12 +4566,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_twenty_one() {
+    fn schema_version_is_twenty_two() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(21));
+        assert_eq!(j.schema_version().unwrap(), Some(22));
     }
 
     #[test]

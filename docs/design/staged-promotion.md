@@ -44,6 +44,46 @@ operator decides". It introduces no new target state and no new
 proposal state. A staged target is `Accepted`, exactly as a
 cascade-held one is.
 
+There are now three holders, all of them landing on the same
+`Accepted`-but-unwritten state:
+
+| holder | set | who releases it |
+| --- | --- | --- |
+| ABI cascade | a soname-bumping dependency and its in-closure dependents | accepting the dependency last |
+| plan (`targets.plan_id`) | every member a planner filed together | accepting every member, then flushing |
+| stage mode | every accepted target in the closure | the operator flushing |
+
+`PromoteOutcome.staged_reason` says which one is holding, because only
+the last is waiting on the operator alone.
+
+### Planned sets
+
+A planner that files a whole dependency set stamps each target with a
+`plan_id` (migration 0022). The one producer today is `rust_plan`,
+whose id is `rustplan:<classified-diff digest>` -- see
+[rust-packaging.md](rust-packaging.md).
+
+A plan is a lock closure: every crate in it is compiled against the
+exact metadata hashes of the others, so landing a subset publishes a
+set whose own `rustlib:` requires nothing satisfies. Members therefore
+land all-or-none:
+
+- A plan member **never** flushes on accept, in either mode. It always
+  waits for the explicit flush, which is the path that has the
+  rollback ledger -- writing 44 members one at a time with no rollback
+  is precisely the half-landed state the set exists to prevent.
+- A flush **holds the entire plan** unless every member is decided:
+  `Accepted` in this batch, or already `Promoted`.
+- An `Abandoned` member does not hold its plan. Withdrawing a crate is
+  a decision, not an omission; without this a plan with one dropped
+  member could never land.
+- Plans do not hold each other, and neither holds an unplanned target.
+  A closure may carry several plans plus ordinary targets.
+
+Because a planned closure is created with stage mode already on, the
+usual flow needs no toggle: review each member, accept each member,
+flush once.
+
 ### The flag
 
 Stage mode is a property of the closure, recorded as

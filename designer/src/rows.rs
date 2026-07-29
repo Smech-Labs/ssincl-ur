@@ -75,6 +75,10 @@ pub struct Target {
     /// no qualifier, and for rows filed before the column existed. See
     /// [`crate::model::Attribution`].
     pub cause: Option<String>,
+    /// The planned set this target belongs to, when a planner filed it
+    /// (`rustplan:<digest>`). Members of one plan land all-or-none: see
+    /// [`crate::promote::flush_closure`]. `None` for an ordinary target.
+    pub plan_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
