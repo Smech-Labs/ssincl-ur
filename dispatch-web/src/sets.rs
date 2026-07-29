@@ -33,8 +33,11 @@ pub struct SetsView {
     /// Chain-wide union of every set, keyed by name (sorted).
     pub union: Vec<UnionSet>,
     /// Set-referenced package name -> the registry whose recipe builds it,
-    /// highest chain precedence first. A referenced name absent here is built
-    /// by no registry in the chain; a name present links to its recipe.
+    /// highest chain precedence first. Keyed by package name, so a
+    /// `name/subpkg` member is looked up under `name` -- which subpkgs exist
+    /// is a repo fact this registry-side view does not have. A referenced name
+    /// absent here is built by no registry in the chain; a name present links
+    /// to its recipe.
     pub built_in: BTreeMap<String, String>,
 }
 
@@ -56,8 +59,9 @@ pub struct SetView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub members: Vec<String>,
-    /// Package-name members no recipe in THIS registry builds (nested `+refs`
-    /// excluded). Drives the per-set warning badge.
+    /// Package members no recipe in THIS registry builds (nested `+refs`
+    /// excluded), as written -- a `name/subpkg` coordinate is judged by the
+    /// recipe that builds `name`. Drives the per-set warning badge.
     pub unbuilt_members: Vec<String>,
 }
 
@@ -203,7 +207,8 @@ pub fn load_view(recipes_root: &Path) -> SetsView {
                     .members
                     .iter()
                     .filter(|m| {
-                        pkg_set::set_ref_name(m).is_none() && !chain_names.contains_key(*m)
+                        pkg_set::set_ref_name(m).is_none()
+                            && !chain_names.contains_key(pkg_set::split_package_member(m).0)
                     })
                     .cloned()
                     .collect(),
@@ -226,11 +231,11 @@ pub fn load_view(recipes_root: &Path) -> SetsView {
     for u in &union {
         for m in &u.members {
             if pkg_set::set_ref_name(&m.name).is_none() {
-                referenced.insert(&m.name);
+                referenced.insert(pkg_set::split_package_member(&m.name).0);
             }
         }
         for e in &u.expanded {
-            referenced.insert(e);
+            referenced.insert(pkg_set::split_package_member(e).0);
         }
     }
     let built_in: BTreeMap<String, String> = referenced
@@ -401,6 +406,28 @@ mod tests {
         set_file(root, "common", "console.toml", "[set]\nname = \"console\"\nmembers = [\"bash\"]\n");
         let view = load_view(root);
         assert_eq!(view.built_in.get("bash").map(String::as_str), Some("common"));
+    }
+
+    #[test]
+    fn coordinate_member_is_judged_by_the_recipe_that_builds_the_package() {
+        // vim/minimal narrows to a subpkg; the recipe that answers it is vim,
+        // so it is built and links there. ghost/server has no recipe at all.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        registry(root, "common", &["vim"]);
+        set_file(
+            root,
+            "common",
+            "console.toml",
+            "[set]\nname = \"console\"\nmembers = [\"vim/minimal\", \"ghost/server\"]\n",
+        );
+        let view = load_view(root);
+        let console = view.registries[0].sets.iter().find(|s| s.name == "console").unwrap();
+        assert_eq!(console.unbuilt_members, vec!["ghost/server"]);
+        // Keyed by package name: the view links a coordinate to vim's recipe.
+        assert_eq!(view.built_in.get("vim").map(String::as_str), Some("common"));
+        assert!(!view.built_in.contains_key("vim/minimal"));
+        assert!(!view.built_in.contains_key("ghost"));
     }
 
     #[test]

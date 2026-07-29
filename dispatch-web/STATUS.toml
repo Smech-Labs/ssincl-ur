@@ -5,6 +5,13 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-07-29"
 notes = """
+2026-07-29 (later): set members may narrow to one subpkg (package-sets.md).
+built_in stays keyed by package name -- which subpkgs exist is a repo fact this
+registry-side view does not have -- and the member column splits at the first
+slash to find the recipe. So +console's vim/minimal reads as built and links to
+common/recipes/vim instead of showing red for a recipe nobody was ever going to
+name that way.
+
 2026-07-29: an unbuilt set member reads as a dead end, not an expansion.
 The set detail page expanded every package member to itself, including members
 no registry in the chain builds -- "ghost expands to ghost" is a claim the

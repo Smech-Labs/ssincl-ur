@@ -22,6 +22,20 @@ pub enum Error {
     #[error("empty member entry in set +{set}")]
     EmptyMember { set: String },
 
+    // Members are version-blind: the chain answers which N-V-R a name is at,
+    // so a member spelling one out would be a pin in curation's clothing.
+    #[error("set +{set} member must not carry a version: {member}")]
+    VersionedMember { set: String, member: String },
+
+    // Same rule as a nested reference: a set is chain-wide, so a member
+    // pinned to one repo is meaningless.
+    #[error("set +{set} member must not carry an '@repo' suffix: {member}")]
+    RepoQualifiedMember { set: String, member: String },
+
+    // `vim/` names no subpkg and `/minimal` names no package.
+    #[error("set +{set} member has an empty name/subpkg coordinate: {member}")]
+    EmptyCoordinate { set: String, member: String },
+
     #[error("unknown set: +{0}")]
     UnknownSet(String),
 

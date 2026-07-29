@@ -86,7 +86,11 @@ pub fn keep_names(roots: &Roots, chain: &RepoChain) -> Result<BTreeSet<String>, 
             )));
         }
         let members = merged.expand(set).map_err(|e| Error::Set(format!("+{set}: {e}")))?;
-        keep.extend(members);
+        // A coordinate member keeps its package name: the keep set is
+        // name-level, and a set naming vim/minimal still wants vim alive.
+        keep.extend(
+            members.iter().map(|m| pkg_set::split_package_member(m).0.to_string()),
+        );
     }
     Ok(keep)
 }

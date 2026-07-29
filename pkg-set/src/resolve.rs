@@ -59,7 +59,8 @@ impl MergedSets {
     }
 
     /// Expand `+name` to a flat, deduped, order-stable list of **package
-    /// names**, resolving nested `+set` references depth-first.
+    /// members** (`gcc`, or the narrowed `vim/minimal`), resolving nested
+    /// `+set` references depth-first.
     ///
     /// Version-blind: the result feeds the pins chain / pkg-resolve, which
     /// is where versions enter. An unknown top-level set is `UnknownSet`; an
@@ -103,9 +104,11 @@ impl MergedSets {
         stack.push(name.to_string());
         for raw in &entry.members {
             match parse_member(raw, name)? {
-                Member::Package(p) => {
-                    if seen_pkgs.insert(p.clone()) {
-                        out.push(p);
+                // Verbatim: `vim` and `vim/minimal` are different selections,
+                // and the coordinate is what the client's spec pipeline takes.
+                Member::Package { .. } => {
+                    if seen_pkgs.insert(raw.clone()) {
+                        out.push(raw.clone());
                     }
                 }
                 Member::Set(child) => self.walk(&child, stack, out, seen_pkgs)?,

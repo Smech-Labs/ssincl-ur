@@ -1,7 +1,8 @@
 # Package sets
 
-A **set** is a named, unversioned list of package names that expands to
-a closure against whatever repo chain resolves it. `+dev-tools`,
+A **set** is a named, unversioned list of package members -- names, or
+`name/subpkg` coordinates -- that expands to a closure against whatever
+repo chain resolves it. `+dev-tools`,
 `+gnome-desktop`, `+stage1-core`. It is the generic form of a thing the
 design already grew three times without naming:
 
@@ -77,9 +78,27 @@ description = "Compilers, build systems, and debuggers"
 members = ["gcc", "binutils", "make", "gdb", "+rust-toolchain"]
 ```
 
-- `members` is a flat list. An entry is either a package **name** (no
-  version, no `name/subpkg` coordinate in v0 -- matching
-  `image.toml [packages].needed`) or a nested `+set` reference.
+- `members` is a flat list. An entry is either a package **name**, a
+  **`name/subpkg` coordinate**, or a nested `+set` reference. Never a
+  version and never an `@repo` suffix: the chain answers both, and a
+  member spelling either one out would be a pin wearing curation's
+  clothes. Both are load errors.
+- **A bare name means the package's whole runtime content; a coordinate
+  means one subpkg of it.** `vim` pulls in every non-excluded runtime
+  subpkg the chain carries for vim, `enhanced` included; a console set
+  that wants the small build says `vim/minimal` and gets exactly that.
+  The same distinction is the whole point of a `+lamp` set: it wants
+  `mariadb/server`, not `mariadb/client`. A coordinate keeps its variant
+  suffix (`coreutils/lang/af`), the split being at the first `/` -- the
+  same token grammar `pkg install` already accepts, so a member is
+  always something an operator could have typed.
+- **A coordinate is still version-blind and still name-shadowed.** It
+  narrows *which* subpkg, never which repo or which N-V-R: the package
+  name resolves through the chain as always (position decides, whole
+  names shadow), and the coordinate then picks a subpkg out of the
+  winner. A coordinate naming a subpkg the winning repo does not ship is
+  a member with no answer -- held and reported, like an unpinned name,
+  not a hard error that takes the rest of the set down.
 - Nested sets expand depth-first at resolution time and are
   cycle-checked at registry load. A set may reference a set defined in
   another registry in the chain; the union rule below makes that well
@@ -199,9 +218,13 @@ pkg install +dev-tools
   2. union the `members` of every definition of "dev-tools"
      (a miss in every repo -> hard error: unknown set)
   3. expand nested +sets depth-first; cycle-check
-  4. flatten to a name list
-  5. resolve each name through the chain (first repo that pins it answers)
-       - a name with no pin anywhere -> held and reported
+  4. flatten to a member list (names and name/subpkg coordinates, verbatim --
+     `vim` and `vim/minimal` are different selections and neither dedups
+     the other away)
+  5. resolve each member through the chain (first repo that pins its
+     package name answers; a coordinate then picks that subpkg out of it)
+       - a name with no pin anywhere, or a coordinate whose winning repo
+         ships no such subpkg -> held and reported
          (fatal under compose / --strict)
   6. hand the resolved N-V-R list to pkg-resolve for closure expansion
   7. install
@@ -348,9 +371,6 @@ something unexpected out of Base.
 - **Membership tiers** (mandatory / default / optional). Rejected above.
 - **Subtractive cross-repo edits** (`excludes`). Deferred until a case a
   rename cannot answer appears.
-- **`name/subpkg` coordinate members.** v0 members are package names,
-  matching `image.toml [packages].needed`. Coordinate members wait for a
-  demonstrated need.
 - **Per-set version or snapshot pins.** A set is unversioned; the chain
   answers versions. Same posture as images not pinning versions.
 - **Routing set edits through the designer.** Curation is human-owned.

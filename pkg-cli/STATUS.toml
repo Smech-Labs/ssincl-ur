@@ -2,8 +2,21 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 82
-last_updated = "2026-07-27"
+last_updated = "2026-07-29"
 notes = """
+2026-07-29 (cross-lane, maintainer-sanctioned): set members may narrow to one
+subpkg (`vim/minimal`, `mariadb/server`) -- see package-sets.md. expand_set_specs
+passes the coordinate through to the spec pipeline verbatim (expand_repo already
+validates `name/subpkg` against the index) and holds a coordinate whose winning
+repo ships no such subpkg, rather than letting one bad member fail the whole
+set. `set show` reports the member as curated and resolves it through the
+package name -- shadowing stays name-level -- with a new NoSubpkg resolution
+("held (@Common ships no minimal subpackage)"); list-sets counts a coordinate
+installed only when that exact id is; keep_names keeps the package name, since
+the keep set is name-level. Verified against the live chain: `set show +console`
+resolves vim/minimal to 9.2.0804-8 @Common, and `install --dry-run +console`
+selects vim/minimal (plus its closure) and never vim/enhanced.
+
 2026-07-27: trigger UX in pkg -- surface trigger runs, and a manual runner.
 Two gaps reported from the bootable VM: a transaction's triggers ran invisibly
 (TxResult.triggers_run was never rendered), and there was no way to run triggers

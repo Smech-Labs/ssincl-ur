@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use pkg_set::{
     Error, Member, MergedSets, SetsJson, collisions, is_set_ref, parse_member, parse_set_toml,
-    set_ref_name,
+    set_ref_name, split_package_member,
 };
 
 fn sets_json(pairs: &[(&str, Option<&str>, &[&str])]) -> SetsJson {
@@ -33,12 +33,33 @@ fn sigil_helpers() {
     assert_eq!(set_ref_name("+"), None);
 }
 
+fn pkg(name: &str, subpkg: Option<&str>) -> Member {
+    Member::Package { name: name.into(), subpkg: subpkg.map(str::to_string) }
+}
+
 #[test]
 fn member_classification() {
-    assert_eq!(parse_member("gcc", "s").unwrap(), Member::Package("gcc".into()));
-    assert_eq!(parse_member("gtk+", "s").unwrap(), Member::Package("gtk+".into()));
-    assert_eq!(parse_member("libstdc++", "s").unwrap(), Member::Package("libstdc++".into()));
+    assert_eq!(parse_member("gcc", "s").unwrap(), pkg("gcc", None));
+    assert_eq!(parse_member("gtk+", "s").unwrap(), pkg("gtk+", None));
+    assert_eq!(parse_member("libstdc++", "s").unwrap(), pkg("libstdc++", None));
     assert_eq!(parse_member("+rust", "s").unwrap(), Member::Set("rust".into()));
+}
+
+#[test]
+fn coordinate_member_narrows_to_one_subpkg() {
+    assert_eq!(parse_member("vim/minimal", "s").unwrap(), pkg("vim", Some("minimal")));
+    // A variant suffix belongs to the subpkg: split at the FIRST slash.
+    assert_eq!(
+        parse_member("coreutils/lang/af", "s").unwrap(),
+        pkg("coreutils", Some("lang/af"))
+    );
+    assert_eq!(split_package_member("vim/minimal"), ("vim", Some("minimal")));
+    assert_eq!(split_package_member("coreutils/lang/af"), ("coreutils", Some("lang/af")));
+    assert_eq!(split_package_member("vim"), ("vim", None));
+    // The package name is what a built-ness check asks for, coordinate or not.
+    assert_eq!(parse_member("vim/minimal", "s").unwrap().package_name(), Some("vim"));
+    assert_eq!(parse_member("vim", "s").unwrap().package_name(), Some("vim"));
+    assert_eq!(parse_member("+rust", "s").unwrap().package_name(), None);
 }
 
 #[test]
@@ -49,6 +70,18 @@ fn member_rejections() {
         parse_member("+dev-tools@Common", "s"),
         Err(Error::RepoQualifiedRef(_))
     ));
+    // A member is version-blind and chain-wide: neither sigil is a member's.
+    assert!(matches!(
+        parse_member("vim=9.1", "s"),
+        Err(Error::VersionedMember { .. })
+    ));
+    assert!(matches!(
+        parse_member("vim@Common", "s"),
+        Err(Error::RepoQualifiedMember { .. })
+    ));
+    // Half a coordinate names nothing.
+    assert!(matches!(parse_member("vim/", "s"), Err(Error::EmptyCoordinate { .. })));
+    assert!(matches!(parse_member("/minimal", "s"), Err(Error::EmptyCoordinate { .. })));
 }
 
 #[test]
@@ -139,6 +172,22 @@ fn expand_nested_depth_first_dedup() {
     ]);
     let merged = MergedSets::union_chain(&[sj]);
     assert_eq!(merged.expand("all").unwrap(), vec!["gcc", "make", "vim", "git"]);
+}
+
+#[test]
+fn expand_keeps_coordinates_verbatim_and_distinct() {
+    // A coordinate survives flattening as written -- it is what the client's
+    // spec pipeline takes -- and `vim` is a different selection from
+    // `vim/minimal`, so neither dedups the other away.
+    let sj = sets_json(&[
+        ("lamp", None, &["apache/server", "mariadb/server", "+editors"]),
+        ("editors", None, &["vim/minimal", "vim", "apache/server"]),
+    ]);
+    let merged = MergedSets::union_chain(&[sj]);
+    assert_eq!(
+        merged.expand("lamp").unwrap(),
+        vec!["apache/server", "mariadb/server", "vim/minimal", "vim"]
+    );
 }
 
 #[test]

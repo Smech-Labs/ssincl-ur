@@ -70,16 +70,26 @@ pub fn expand_against_chain(chain: &RepoChain, specs: &[String]) -> Result<SetEx
             out.set_roots.push(name.to_string());
         }
         for m in members {
-            if chain.winner(&m).is_none() {
-                if !out.held.contains(&m) {
-                    out.held.push(m);
-                }
-            } else {
+            if member_resolves(chain, &m) {
                 push_spec(&mut out.specs, m);
+            } else if !out.held.contains(&m) {
+                out.held.push(m);
             }
         }
     }
     Ok(out)
+}
+
+/// Does the chain answer this member? A bare name needs a repo that carries
+/// it; a `name/subpkg` coordinate needs the winning repo to actually carry
+/// that subpkg at the pin it answers with -- a member naming a subpkg no repo
+/// ships is a name with no answer, held like any other, not a hard error that
+/// would take the whole set down with it.
+fn member_resolves(chain: &RepoChain, member: &str) -> bool {
+    match pkg_set::split_package_member(member) {
+        (name, None) => chain.winner(name).is_some(),
+        (name, Some(subpkg)) => chain.subpkgs_of(name).iter().any(|id| id.subpkg == subpkg),
+    }
 }
 
 #[cfg(test)]
@@ -98,15 +108,55 @@ mod tests {
     /// A repo carrying a pin map and a sets map. `pins` are the names it
     /// answers for (so `winner` is Some); `sets` map set-name -> members.
     fn repo(name: &str, pins: &[&str], sets: &[(&str, &[&str])]) -> ChainRepo {
+        repo_with_subpkgs(name, pins, sets, &[])
+    }
+
+    /// The same, plus an index carrying `name/subpkg` ids at the pinned N-V-R
+    /// -- what a coordinate member is checked against.
+    fn repo_with_subpkgs(
+        name: &str,
+        pins: &[&str],
+        sets: &[(&str, &[&str])],
+        ids: &[(&str, &str)],
+    ) -> ChainRepo {
         let mut sj = pkg_set::SetsJson::default();
         for (n, members) in sets {
             sj.sets.insert((*n).to_string(), set_entry(members));
         }
         ChainRepo {
             name: name.into(),
-            index: RepoIndex::new(),
+            index: RepoIndex::from_manifests(ids.iter().map(|(n, s)| manifest(n, s))),
             pins: pins.iter().map(|n| ((*n).to_string(), ("1.0".to_string(), 1))).collect::<Pins>(),
             sets: sj,
+        }
+    }
+
+    fn manifest(name: &str, subpkg: &str) -> pkg_format::Manifest {
+        use pkg_format::*;
+        Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: subpkg.into(),
+                version: "1.0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "aa".repeat(32),
+                size: 0,
+            },
+            deps: Deps::default(),
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: Vec::new() },
+            files: Vec::new(),
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
         }
     }
 
@@ -143,6 +193,37 @@ mod tests {
         let e = expand_against_chain(&chain, &spec_vec(&["+dev"])).unwrap();
         assert_eq!(e.specs, vec!["gcc"]);
         assert_eq!(e.held, vec!["ghost"]);
+    }
+
+    #[test]
+    fn coordinate_member_passes_through_as_written() {
+        // +lamp wants mariadb/server but not mariadb/client: the coordinate
+        // reaches the spec pipeline verbatim, and a bare name beside it still
+        // means the package's whole runtime content.
+        let chain = RepoChain::new(vec![repo_with_subpkgs(
+            "Common",
+            &["mariadb", "apache"],
+            &[("lamp", &["mariadb/server", "apache"])],
+            &[("mariadb", "server"), ("mariadb", "client"), ("apache", "bin")],
+        )]);
+        let e = expand_against_chain(&chain, &spec_vec(&["+lamp"])).unwrap();
+        assert_eq!(e.specs, vec!["mariadb/server", "apache"]);
+        assert!(e.held.is_empty());
+    }
+
+    #[test]
+    fn coordinate_naming_an_absent_subpkg_is_held_not_fatal() {
+        // vim is pinned, but the winning repo ships no vim/minimal: the member
+        // has no answer, so it is held and the rest of the set proceeds.
+        let chain = RepoChain::new(vec![repo_with_subpkgs(
+            "Common",
+            &["vim", "gcc"],
+            &[("dev", &["vim/minimal", "gcc"])],
+            &[("vim", "bin"), ("gcc", "bin")],
+        )]);
+        let e = expand_against_chain(&chain, &spec_vec(&["+dev"])).unwrap();
+        assert_eq!(e.specs, vec!["gcc"]);
+        assert_eq!(e.held, vec!["vim/minimal"]);
     }
 
     #[test]

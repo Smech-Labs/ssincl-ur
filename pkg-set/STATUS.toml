@@ -2,8 +2,24 @@ phase = "mvp"
 api_stable = false
 spec = "docs/design/package-sets.md"
 progress_pct = 60
-last_updated = "2026-07-25"
+last_updated = "2026-07-29"
 notes = """
+2026-07-29: a member may narrow to one subpkg. A bare name expands to a
+package's whole runtime content, which for vim means enhanced as well as
+minimal -- the opposite of what a console set wants, and no way for a +lamp
+set to ask for mariadb/server without mariadb/client. Members now accept the
+`name/subpkg` coordinate the client already takes as a spec: Member::Package
+carries { name, subpkg }, split at the FIRST slash so a variant suffix stays
+with the subpkg (coreutils/lang/af), and expansion emits the member verbatim
+so `vim` and `vim/minimal` stay distinct selections that never dedup each
+other. parse_member also learned to refuse what a member never was -- a
+version (`vim=9.1`) or an @repo suffix -- which were silently accepted as
+package names before. Design doc updated first (package-sets.md: coordinate
+members moved out of "Deliberately not here"). Consumers in the same change:
+autobuilder-deps checks built-ness against the package name, pkg-cli resolves
+the coordinate through the winning repo and holds one naming a subpkg that
+repo does not ship, dispatch-web links it to the recipe that builds it.
+
 2026-07-25 (follow-up): added MergedSets::check_cycles() -- cycle-only
 validation tolerant of nested +refs that resolve in another repo of the
 chain (cross-registry sets), for autobuilder-deps registry-load validation

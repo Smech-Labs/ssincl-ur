@@ -11,7 +11,7 @@ use crate::cli::{ListSetsArgs, SetShowArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::{build_chain, chain::RepoChain, verbose};
 
-/// How a member name resolves through the pins chain.
+/// How a member resolves through the pins chain.
 enum Resolution {
     /// A repo pins the name at this N-V-R.
     Pinned { repo: String, version: String, release: u32 },
@@ -19,6 +19,9 @@ enum Resolution {
     Unpinned { repo: String },
     /// No repo in the chain carries the name -- held, never guessed at.
     Held,
+    /// The name resolves, but the winning repo ships no such subpkg, so the
+    /// coordinate names nothing. Held too, and it says which repo was asked.
+    NoSubpkg { repo: String, subpkg: String },
 }
 
 impl Resolution {
@@ -29,22 +32,38 @@ impl Resolution {
             }
             Resolution::Unpinned { repo } => format!("unpinned @{repo}"),
             Resolution::Held => "held (no pin in chain)".to_string(),
+            Resolution::NoSubpkg { repo, subpkg } => {
+                format!("held (@{repo} ships no {subpkg} subpackage)")
+            }
         }
+    }
+
+    /// The member has no answer in this chain, whichever way it failed.
+    fn is_held(&self) -> bool {
+        matches!(self, Resolution::Held | Resolution::NoSubpkg { .. })
     }
 }
 
-/// Resolve one package name to its winning repo's pin, the way `install` will.
-fn resolve_name(chain: &RepoChain, name: &str) -> Resolution {
-    match chain.winner(name) {
-        None => Resolution::Held,
-        Some(repo) => match repo.pins.get(name) {
-            Some((version, release)) => Resolution::Pinned {
-                repo: repo.name.clone(),
-                version: version.clone(),
-                release: *release,
-            },
-            None => Resolution::Unpinned { repo: repo.name.clone() },
+/// Resolve one member to its winning repo's pin, the way `install` will. A
+/// `name/subpkg` coordinate resolves through the package name -- shadowing is
+/// name-level -- and then asks whether that repo actually ships the subpkg.
+fn resolve_member(chain: &RepoChain, member: &str) -> Resolution {
+    let (name, subpkg) = pkg_set::split_package_member(member);
+    let Some(repo) = chain.winner(name) else {
+        return Resolution::Held;
+    };
+    if let Some(s) = subpkg {
+        if !chain.subpkgs_of(name).iter().any(|id| id.subpkg == s) {
+            return Resolution::NoSubpkg { repo: repo.name.clone(), subpkg: s.to_string() };
+        }
+    }
+    match repo.pins.get(name) {
+        Some((version, release)) => Resolution::Pinned {
+            repo: repo.name.clone(),
+            version: version.clone(),
+            release: *release,
         },
+        None => Resolution::Unpinned { repo: repo.name.clone() },
     }
 }
 
@@ -65,18 +84,32 @@ struct SetRow {
     unresolved: Option<String>,
 }
 
-/// What pkg-state says: which sets are selection roots, and which package
-/// names are installed.
+/// What pkg-state says: which sets are selection roots, and what is installed
+/// -- by package name, and by `name/subpkg` id for coordinate members.
 struct Installed {
     roots: BTreeSet<String>,
     packages: BTreeSet<String>,
+    ids: BTreeSet<String>,
+}
+
+impl Installed {
+    /// Is this member present? A bare name counts when any subpkg of it is
+    /// installed (the name is here); a coordinate counts only when that exact
+    /// subpkg is, which is the whole point of naming one.
+    fn has(&self, member: &str) -> bool {
+        match pkg_set::split_package_member(member) {
+            (name, None) => self.packages.contains(name),
+            (_, Some(_)) => self.ids.contains(member),
+        }
+    }
 }
 
 fn installed_state(ctx: &Ctx) -> Result<Installed, Error> {
     let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     let roots: BTreeSet<String> = state.roots().sets().map(str::to_string).collect();
     let packages: BTreeSet<String> = state.list().map(|(id, _)| id.name.clone()).collect();
-    Ok(Installed { roots, packages })
+    let ids: BTreeSet<String> = state.list().map(|(id, _)| id.to_string()).collect();
+    Ok(Installed { roots, packages, ids })
 }
 
 fn row(name: &str, merged: &pkg_set::MergedSets, state: Option<&Installed>) -> SetRow {
@@ -97,8 +130,7 @@ fn row(name: &str, merged: &pkg_set::MergedSets, state: Option<&Installed>) -> S
     match merged.expand(name) {
         Ok(members) => {
             r.members_total = members.len();
-            r.members_installed =
-                state.map(|s| members.iter().filter(|m| s.packages.contains(*m)).count());
+            r.members_installed = state.map(|s| members.iter().filter(|m| s.has(m)).count());
         }
         Err(e) => r.unresolved = Some(e.to_string()),
     }
@@ -290,8 +322,10 @@ pub fn show(ctx: &Ctx, args: SetShowArgs) -> Result<(), Error> {
     let mut rows: Vec<(String, String, String)> = Vec::new();
     for raw in &order {
         match pkg_set::parse_member(raw, name).map_err(|e| Error::Set(e.to_string()))? {
-            pkg_set::Member::Package(p) => {
-                rows.push((p.clone(), from_of(raw), resolve_name(&chain, &p).label()));
+            // The member reads as written, coordinate and all -- that is what
+            // the operator curated and what install will ask for.
+            pkg_set::Member::Package { .. } => {
+                rows.push((raw.clone(), from_of(raw), resolve_member(&chain, raw).label()));
             }
             pkg_set::Member::Set(child) => {
                 let sub = merged
@@ -311,13 +345,11 @@ pub fn show(ctx: &Ctx, args: SetShowArgs) -> Result<(), Error> {
 
     match &expanded {
         Ok(pkgs) => {
-            let held: Vec<&String> = pkgs
-                .iter()
-                .filter(|p| matches!(resolve_name(&chain, p), Resolution::Held))
-                .collect();
+            let held: Vec<&String> =
+                pkgs.iter().filter(|p| resolve_member(&chain, p).is_held()).collect();
             if !held.is_empty() {
                 println!();
-                println!("held (no repo in the chain pins these):");
+                println!("held (no repo in the chain answers these):");
                 for p in held {
                     println!("  {p}");
                 }
@@ -347,9 +379,10 @@ fn show_json(
         .map(|raw| {
             let from = regs_of.get(raw).cloned().unwrap_or_default();
             match pkg_set::parse_member(raw, name) {
-                Ok(pkg_set::Member::Package(p)) => serde_json::json!({
-                    "member": p, "kind": "package", "from": from,
-                    "resolves_to": resolve_json(&resolve_name(chain, &p)),
+                Ok(pkg_set::Member::Package { name: pkg, subpkg }) => serde_json::json!({
+                    "member": raw, "kind": "package", "from": from,
+                    "package": pkg, "subpkg": subpkg,
+                    "resolves_to": resolve_json(&resolve_member(chain, raw)),
                 }),
                 Ok(pkg_set::Member::Set(child)) => serde_json::json!({
                     "member": format!("+{child}"), "kind": "set", "from": from,
@@ -382,6 +415,9 @@ fn resolve_json(r: &Resolution) -> serde_json::Value {
         }),
         Resolution::Unpinned { repo } => serde_json::json!({ "state": "unpinned", "repo": repo }),
         Resolution::Held => serde_json::json!({ "state": "held" }),
+        Resolution::NoSubpkg { repo, subpkg } => serde_json::json!({
+            "state": "held", "reason": "no_such_subpkg", "repo": repo, "subpkg": subpkg,
+        }),
     }
 }
 
@@ -411,9 +447,9 @@ mod tests {
     }
 
     #[test]
-    fn resolve_name_pinned_reports_winning_repo() {
+    fn resolve_member_pinned_reports_winning_repo() {
         let c = chain(&[("Common", &[("gcc", "14.2.0", 3)]), ("Base", &[("gcc", "13.0", 1)])]);
-        match resolve_name(&c, "gcc") {
+        match resolve_member(&c, "gcc") {
             Resolution::Pinned { repo, version, release } => {
                 assert_eq!(repo, "Common"); // position decides, not the higher version
                 assert_eq!(version, "14.2.0");
@@ -424,9 +460,9 @@ mod tests {
     }
 
     #[test]
-    fn resolve_name_held_when_no_repo_carries_it() {
+    fn resolve_member_held_when_no_repo_carries_it() {
         let c = chain(&[("Common", &[("gcc", "14.2.0", 3)])]);
-        assert!(matches!(resolve_name(&c, "ghost"), Resolution::Held));
+        assert!(matches!(resolve_member(&c, "ghost"), Resolution::Held));
     }
 
     #[test]
@@ -437,6 +473,13 @@ mod tests {
         );
         assert_eq!(Resolution::Unpinned { repo: "Base".into() }.label(), "unpinned @Base");
         assert_eq!(Resolution::Held.label(), "held (no pin in chain)");
+        assert_eq!(
+            Resolution::NoSubpkg { repo: "Common".into(), subpkg: "minimal".into() }.label(),
+            "held (@Common ships no minimal subpackage)"
+        );
+        assert!(!Resolution::Pinned { repo: "B".into(), version: "1".into(), release: 1 }.is_held());
+        assert!(Resolution::Held.is_held());
+        assert!(Resolution::NoSubpkg { repo: "B".into(), subpkg: "x".into() }.is_held());
     }
 
     fn merged(sets: &[(&str, &[&str])]) -> pkg_set::MergedSets {
@@ -453,10 +496,15 @@ mod tests {
         pkg_set::MergedSets::union_chain(&[sj])
     }
 
-    fn state_of(roots: &[&str], packages: &[&str]) -> Installed {
+    /// Installed ids, `name/subpkg`; the name set is derived from them.
+    fn state_of(roots: &[&str], ids: &[&str]) -> Installed {
         Installed {
             roots: roots.iter().map(|s| s.to_string()).collect(),
-            packages: packages.iter().map(|s| s.to_string()).collect(),
+            packages: ids
+                .iter()
+                .map(|s| pkg_set::split_package_member(s).0.to_string())
+                .collect(),
+            ids: ids.iter().map(|s| s.to_string()).collect(),
         }
     }
 

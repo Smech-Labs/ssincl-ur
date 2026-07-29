@@ -569,13 +569,18 @@ pub fn load_sets(registry: &Registry) -> Result<LoadedSets, Error> {
     for def in &defs {
         for raw in &def.members {
             // A +set reference resolves through the chain (cycle/expansion
-            // handles it); only a package-name member is checked against
-            // this registry's recipes.
-            if pkg_set::set_ref_name(raw).is_none() && !recipe_names.contains(raw) {
-                warnings.push(format!(
-                    "set +{} member {raw} is not built by any recipe in this registry",
-                    def.name
-                ));
+            // handles it); only a package member is checked against this
+            // registry's recipes, and a `name/subpkg` coordinate is checked
+            // against the recipe that builds `name` -- which subpkgs it
+            // carries is a repo fact, not a registry one.
+            if pkg_set::set_ref_name(raw).is_none() {
+                let (name, _) = pkg_set::split_package_member(raw);
+                if !recipe_names.contains(name) {
+                    warnings.push(format!(
+                        "set +{} member {raw} is not built by any recipe in this registry",
+                        def.name
+                    ));
+                }
             }
         }
     }

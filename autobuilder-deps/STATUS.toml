@@ -2,8 +2,14 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
-last_updated = "2026-07-25"
+last_updated = "2026-07-29"
 notes = """
+2026-07-29 (cross-lane, maintainer-sanctioned): a set member may be a
+`name/subpkg` coordinate now (package-sets.md), so load_sets checks built-ness
+against the package name -- which subpkgs a recipe yields is a repo fact, not
+a registry one. Without this, Common's +console member vim/minimal warned as
+unbuilt even though vim is right there in the registry.
+
 2026-07-25 (package sets, cross-lane, maintainer-sanctioned): added
 load_sets(&Registry) -> LoadedSets, loading and validating a registry's
 sets/*.toml (docs/design/package-sets.md). ADDITIVE to the api_stable

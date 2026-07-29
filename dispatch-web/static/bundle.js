@@ -5470,24 +5470,29 @@
     }
     if (u.description) slot.appendChild(h("p", { class: "desc" }, u.description));
 
-    // Package name -> registry that builds it. A name missing from the map is
-    // built by no registry in the chain: it gets no link, and is called out
-    // rather than expanded to itself.
+    // Package name -> registry that builds it. A member may narrow to one
+    // subpkg (`vim/minimal`); the recipe that answers it is the part before
+    // the first slash, which is what the map is keyed by. A name missing from
+    // the map is built by no registry in the chain: it gets no link, and is
+    // called out rather than expanded to itself.
     const builtIn = data.built_in || {};
     const NOT_BUILT = "no recipe in any registry of the chain builds this";
+    const pkgOf = (member) => member.split("/")[0];
 
-    // A package name the app's way: the recipe link in its registry when the
-    // chain builds it, red and unlinked when it does not.
-    function pkgRef(pkg) {
-      const reg = builtIn[pkg];
-      if (!reg) return h("span", { class: "unbuilt", title: NOT_BUILT }, pkg);
+    // A member the app's way: the recipe link in its registry when the chain
+    // builds it, red and unlinked when it does not. The label stays the member
+    // as curated, coordinate and all -- the link goes to the recipe.
+    function pkgRef(member) {
+      const reg = builtIn[pkgOf(member)];
+      if (!reg) return h("span", { class: "unbuilt", title: NOT_BUILT }, member);
       return h(
         "a",
         {
           class: "id-recipe",
-          href: `#/registries/${encodeURIComponent(reg)}/recipes/${encodeURIComponent(pkg)}`,
+          href: `#/registries/${encodeURIComponent(reg)}/recipes/${encodeURIComponent(pkgOf(member))}`,
+          title: member === pkgOf(member) ? null : `subpackage of ${pkgOf(member)}`,
         },
-        pkg,
+        member,
       );
     }
 
@@ -5498,7 +5503,7 @@
       const isRef = m.name.startsWith("+");
       const memberCell = isRef
         ? h("a", { class: "id-set", href: `#/sets/${encodeURIComponent(m.name.slice(1))}` }, m.name)
-        : builtIn[m.name]
+        : builtIn[pkgOf(m.name)]
           ? m.name
           : h("span", { class: "unbuilt", title: NOT_BUILT }, m.name);
       let expands;
@@ -5513,7 +5518,7 @@
             expands.push(pkgRef(p));
           });
         }
-      } else if (!builtIn[m.name]) {
+      } else if (!builtIn[pkgOf(m.name)]) {
         expands = h("span", { class: "muted", title: NOT_BUILT }, "not built");
       } else {
         expands = pkgRef(m.name);
