@@ -3,8 +3,29 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-07-28"
+last_updated = "2026-07-29"
 notes = """
+2026-07-29: an unbuilt set member reads as a dead end, not an expansion.
+The set detail page expanded every package member to itself, including members
+no registry in the chain builds -- "ghost expands to ghost" is a claim the
+chain cannot back, and the flag saying otherwise was a muted aside next to it.
+Now /local/sets carries built_in: the set-referenced package names mapped to
+the registry whose recipe builds them (higher precedence wins when two do),
+restricted to names some set references so the map stays a link table and not
+a chain-wide recipe listing. A member missing from it is red in the member
+column and reads "not built" where its expansion would have been; a member
+present links to its recipe in the registry that builds it, in the recipe
+colour, and a nested +ref links every name in its flattened closure the same
+way. Inline red is a new .set-members .unbuilt rule -- the global .err is a
+boxed alert, far too loud for a table cell.
+
+Verified against the live chain: +network shows wireguard red with no
+expansion and every other member linking to common/recipes/<name>. Note for
+curation, not a bug here: +console names "vim/minimal", a name/subpkg
+coordinate that v0 sets explicitly do not carry (package-sets.md, "Deliberately
+not here"), so no recipe answers it -- the loader already warns and pkg install
++console would hold it.
+
 2026-07-28 (later still): reviewing a closure is a run, not a round trip.
 Deciding a proposal on the target detail page re-rendered that same page, so
 after every approve the operator was left on a target with nothing left to do

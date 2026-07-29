@@ -32,6 +32,10 @@ pub struct SetsView {
     pub registries: Vec<RegistrySets>,
     /// Chain-wide union of every set, keyed by name (sorted).
     pub union: Vec<UnionSet>,
+    /// Set-referenced package name -> the registry whose recipe builds it,
+    /// highest chain precedence first. A referenced name absent here is built
+    /// by no registry in the chain; a name present links to its recipe.
+    pub built_in: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -100,28 +104,37 @@ fn rank(name: &str) -> (u8, String) {
     (tier, name.to_string())
 }
 
-/// Every recipe name across the whole chain, by directory scan of each
-/// registry's `recipes/` dir. Cheap (no file parse); the basename is the
-/// recipe name by convention. Used only to decide whether a set member is
-/// built *somewhere* in the chain, not for validation.
-fn chain_recipe_names(recipes_root: &Path) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
+/// Every recipe name across the whole chain mapped to the registry that
+/// builds it, by directory scan of each registry's `recipes/` dir. Cheap (no
+/// file parse); the basename is the recipe name by convention. Used to decide
+/// whether a set member is built *somewhere* in the chain and where its
+/// recipe lives, not for validation. When two registries build the same name
+/// the higher-precedence one wins, matching what the chain resolves.
+fn chain_recipe_registries(recipes_root: &Path) -> BTreeMap<String, String> {
+    let mut built: BTreeMap<String, String> = BTreeMap::new();
     let Ok(regs) = std::fs::read_dir(recipes_root) else {
-        return names;
+        return built;
     };
-    for reg in regs.flatten() {
-        let Ok(entries) = std::fs::read_dir(reg.path().join("recipes")) else {
+    let mut dirs: Vec<PathBuf> = regs.flatten().map(|e| e.path()).collect();
+    dirs.sort_by_key(|p| {
+        rank(p.file_name().and_then(|s| s.to_str()).unwrap_or_default())
+    });
+    for dir in dirs {
+        let Some(reg) = dir.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Ok(entries) = std::fs::read_dir(dir.join("recipes")) else {
             continue;
         };
         for e in entries.flatten() {
             if e.path().is_dir() {
                 if let Some(n) = e.file_name().to_str() {
-                    names.insert(n.to_string());
+                    built.entry(n.to_string()).or_insert_with(|| reg.to_string());
                 }
             }
         }
     }
-    names
+    built
 }
 
 /// Project the sets view from the registries root. Only registries with a
@@ -146,7 +159,7 @@ pub fn load_view(recipes_root: &Path) -> SetsView {
     // per-registry would cry wolf. Gathered by a cheap directory scan of every
     // registry's recipes/ dir (basename ~ recipe name by convention), so we
     // do not full-load registries that declare no sets.
-    let chain_names = chain_recipe_names(recipes_root);
+    let chain_names = chain_recipe_registries(recipes_root);
 
     let mut registries: Vec<RegistrySets> = Vec::new();
     // Per-registry parsed sets, in chain order, for the union pass.
@@ -189,7 +202,9 @@ pub fn load_view(recipes_root: &Path) -> SetsView {
                 unbuilt_members: d
                     .members
                     .iter()
-                    .filter(|m| pkg_set::set_ref_name(m).is_none() && !chain_names.contains(*m))
+                    .filter(|m| {
+                        pkg_set::set_ref_name(m).is_none() && !chain_names.contains_key(*m)
+                    })
                     .cloned()
                     .collect(),
             })
@@ -205,7 +220,24 @@ pub fn load_view(recipes_root: &Path) -> SetsView {
     }
 
     let union = build_union(&chain);
-    SetsView { registries, union }
+    // Only names some set actually references: the view links those, and the
+    // whole chain's recipe list would dwarf the sets payload it rides on.
+    let mut referenced: BTreeSet<&str> = BTreeSet::new();
+    for u in &union {
+        for m in &u.members {
+            if pkg_set::set_ref_name(&m.name).is_none() {
+                referenced.insert(&m.name);
+            }
+        }
+        for e in &u.expanded {
+            referenced.insert(e);
+        }
+    }
+    let built_in: BTreeMap<String, String> = referenced
+        .into_iter()
+        .filter_map(|n| chain_names.get(n).map(|reg| (n.to_string(), reg.clone())))
+        .collect();
+    SetsView { registries, union, built_in }
 }
 
 fn build_union(chain: &[(String, pkg_set::SetsJson)]) -> Vec<UnionSet> {
@@ -348,6 +380,40 @@ mod tests {
         assert_eq!(bash.registries, vec!["base"]);
         assert_eq!(udev.expanded, vec!["gcc", "ghost", "bash"]);
         assert!(udev.unresolved.is_none());
+
+        // built_in maps every referenced package to the registry that builds
+        // it; ghost is built nowhere, so it is absent (no recipe to link to).
+        assert_eq!(view.built_in.get("gcc").map(String::as_str), Some("common"));
+        assert_eq!(view.built_in.get("bash").map(String::as_str), Some("base"));
+        assert!(!view.built_in.contains_key("ghost"));
+        // Nested +refs are set names, not packages: never mapped.
+        assert!(!view.built_in.contains_key("+extra"));
+    }
+
+    #[test]
+    fn built_in_prefers_the_higher_precedence_registry() {
+        // Both registries build bash. The chain resolves common's, so that is
+        // the recipe the view links a set member to.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        registry(root, "base", &["bash"]);
+        registry(root, "common", &["bash"]);
+        set_file(root, "common", "console.toml", "[set]\nname = \"console\"\nmembers = [\"bash\"]\n");
+        let view = load_view(root);
+        assert_eq!(view.built_in.get("bash").map(String::as_str), Some("common"));
+    }
+
+    #[test]
+    fn built_in_covers_only_set_referenced_names() {
+        // gcc is built but no set names it: the map is the sets view's link
+        // table, not a chain-wide recipe listing.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        registry(root, "common", &["bash", "gcc"]);
+        set_file(root, "common", "console.toml", "[set]\nname = \"console\"\nmembers = [\"bash\"]\n");
+        let view = load_view(root);
+        assert_eq!(view.built_in.get("bash").map(String::as_str), Some("common"));
+        assert!(!view.built_in.contains_key("gcc"));
     }
 
     #[test]

@@ -577,6 +577,12 @@ table.runs td.run-recipes {
   color: var(--fg-mute);
 }
 
+/* Package-set members: a member no registry in the chain builds is red
+   inline (the plain .err rule is a boxed alert, too loud for a table cell),
+   and what it would have expanded to reads as a muted aside instead. */
+table.set-members .unbuilt { color: var(--fail); }
+table.set-members .muted { color: var(--fg-mute); font-style: italic; }
+
 /* License corpus review. The snippet and spdx columns are the wide
    ones; both cap with a max-width + ellipsis so the table sizes to its
    content instead of spanning the page. status/hits stay tight. */

@@ -5470,13 +5470,25 @@
     }
     if (u.description) slot.appendChild(h("p", { class: "desc" }, u.description));
 
-    // Package members no recipe builds in a contributing registry, aggregated
-    // for flagging in the declared-members list.
-    const unbuilt = new Set();
-    for (const reg of data.registries) {
-      for (const s of reg.sets) {
-        if (s.name === name) for (const m of s.unbuilt_members || []) unbuilt.add(m);
-      }
+    // Package name -> registry that builds it. A name missing from the map is
+    // built by no registry in the chain: it gets no link, and is called out
+    // rather than expanded to itself.
+    const builtIn = data.built_in || {};
+    const NOT_BUILT = "no recipe in any registry of the chain builds this";
+
+    // A package name the app's way: the recipe link in its registry when the
+    // chain builds it, red and unlinked when it does not.
+    function pkgRef(pkg) {
+      const reg = builtIn[pkg];
+      if (!reg) return h("span", { class: "unbuilt", title: NOT_BUILT }, pkg);
+      return h(
+        "a",
+        {
+          class: "id-recipe",
+          href: `#/registries/${encodeURIComponent(reg)}/recipes/${encodeURIComponent(pkg)}`,
+        },
+        pkg,
+      );
     }
 
     // One row per declared member, unmapping the union: which registry(ies)
@@ -5486,28 +5498,30 @@
       const isRef = m.name.startsWith("+");
       const memberCell = isRef
         ? h("a", { class: "id-set", href: `#/sets/${encodeURIComponent(m.name.slice(1))}` }, m.name)
-        : m.name;
-      const flag =
-        !isRef && unbuilt.has(m.name)
-          ? h(
-              "span",
-              { class: "muted", title: "no recipe in any registry of the chain builds this" },
-              "  -- not built",
-            )
-          : null;
+        : builtIn[m.name]
+          ? m.name
+          : h("span", { class: "unbuilt", title: NOT_BUILT }, m.name);
       let expands;
       if (isRef) {
         const ref = data.union.find((x) => x.name === m.name.slice(1));
         if (!ref) expands = h("span", { class: "muted" }, "not defined in this chain");
         else if (ref.unresolved) expands = h("span", { class: "muted" }, ref.unresolved);
-        else expands = ref.expanded.join(", ");
+        else {
+          expands = [];
+          ref.expanded.forEach((p, i) => {
+            if (i) expands.push(", ");
+            expands.push(pkgRef(p));
+          });
+        }
+      } else if (!builtIn[m.name]) {
+        expands = h("span", { class: "muted", title: NOT_BUILT }, "not built");
       } else {
-        expands = m.name;
+        expands = pkgRef(m.name);
       }
       return h(
         "tr",
         null,
-        h("td", null, memberCell, flag),
+        h("td", null, memberCell),
         h("td", null, ...registryRefs(m.registries)),
         h("td", null, expands),
       );
@@ -5516,7 +5530,7 @@
     slot.appendChild(
       h(
         "table",
-        { class: "catalog-list" },
+        { class: "catalog-list set-members" },
         h(
           "thead",
           null,
