@@ -5,6 +5,39 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-07-28"
 notes = """
+2026-07-28 (later still): reviewing a closure is a run, not a round trip.
+Deciding a proposal on the target detail page re-rendered that same page, so
+after every approve the operator was left on a target with nothing left to do
+and had to navigate back to the closure by hand. The detail page now continues
+to the next target in the same closure that still has a proposal waiting (new
+advanceReviewRun + the pure nextReviewTarget it picks with), for approve,
+reject and withdraw alike -- once a proposal has a verdict, any verdict, the
+page is done. "Next" is by name, which IS the closure view's order (state band
+then name, and every reviewable target sits in the proposed band), so the run
+walks the queue in the order the operator saw it; past the last one it wraps
+once so a run started mid-list still covers everything, and an empty queue
+falls back to the closure page rather than lingering on a decided target. The
+queue is read AFTER the decision lands, so the target just decided has dropped
+out of it; a name filter guards against a stale read handing back the target
+we came from. advanceReviewRun never throws -- a decision that succeeded must
+not report failure because the follow-up navigation could not resolve -- and
+re-routes by hand when the hash it wants is the one already set (assigning an
+unchanged hash fires no hashchange).
+
+The closure table's inline approve/withdraw/reject buttons deliberately do NOT
+advance: there the operator is working down a list in place and navigating
+away mid-list would fight that. Only the review surface moves, and only it
+says so -- PROPOSAL_REVIEW_RUN_TITLES appends the advance to the hover text so
+the jump is not a surprise, while the table keeps the plain titles.
+
+Verified by driving the real nextReviewTarget under a stub DOM in node and
+walking whole runs over a fixture closure: a run from the top visits every
+proposed target in list order, a run started mid-list wraps and covers the
+rest without revisiting, and the queue excludes blocked targets, proposed
+targets carrying no proposal id, and the target just decided. 291 crate tests
+green; bundle.js node --check clean. Deploy = restart the dispatch-web user
+unit.
+
 2026-07-28 (later): promotion refusals are explained, not just quoted. An
 accept refused by a promotion gate arrived in the action-failed dialog as one
 unbroken paragraph -- HTTP status, typed-error envelope, then correct but

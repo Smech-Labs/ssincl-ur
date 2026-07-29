@@ -990,6 +990,15 @@
       "Reject the candidate: it is not promoted and the recipe is sent back to be rebuilt / re-proposed.",
   };
 
+  // The same titles for a surface that advances afterwards. Only the
+  // target detail page does; saying so on the closure table's inline
+  // buttons, which stay put, would be a lie.
+  const REVIEW_RUN_SUFFIX =
+    " Then continues to the next proposal waiting in this closure.";
+  const PROPOSAL_REVIEW_RUN_TITLES = Object.fromEntries(
+    Object.entries(PROPOSAL_DECIDE_TITLES).map(([k, v]) => [k, v + REVIEW_RUN_SUFFIX]),
+  );
+
   // The proposal decision triplet, in one canonical order everywhere it
   // appears (designer overview, target detail, closure detail):
   // approve / withdraw / reject -- destructive last. `titles` supplies
@@ -1018,6 +1027,54 @@
         return decide({ decision: "reject", note: v.note || null });
       }, afterDecide, t.reject),
     ];
+  }
+
+  // The next target in a closure that still has a proposal waiting,
+  // given the one just decided. `targets` is the closure view's own
+  // target list, which is ordered by state band then name -- and every
+  // reviewable target sits in the proposed band -- so name order IS the
+  // order the operator saw on the closure page. Past the last one it
+  // wraps, so a run started mid-list still covers the whole queue.
+  // Returns null when nothing is left to review.
+  //
+  // The list is read AFTER a decision lands, so the target just decided
+  // has already dropped out of it; the name filter is belt-and-braces
+  // against a stale read handing back the target we came from.
+  function nextReviewTarget(targets, decidedName) {
+    const queue = (targets || []).filter(
+      (t) => t && t.pending_proposal_id && t.name !== decidedName,
+    );
+    return queue.find((t) => t.name > decidedName) || queue[0] || null;
+  }
+
+  // Continue a review run. Reviewing a closure means walking its
+  // proposed targets one detail page at a time; once a proposal has a
+  // verdict -- any verdict -- there is nothing left to do on that page,
+  // so land on the next one waiting instead of leaving the operator on
+  // a target they just decided. With the queue empty, fall back to the
+  // closure page so an empty queue reads as an empty queue.
+  //
+  // Never throws: a decision that succeeded must not report failure
+  // because the follow-up navigation could not resolve. Any problem
+  // degrades to landing on the closure page.
+  function advanceReviewRun(closureName, decidedName) {
+    (async () => {
+      let want = closureHref(closureName);
+      try {
+        const dz = await fetchDesigner();
+        const c =
+          dz && dz.ok && (dz.data.closures || []).find((x) => x.name === closureName);
+        const next = c ? nextReviewTarget(c.targets, decidedName) : null;
+        if (next) want = targetHref(next.id);
+      } catch (_e) {
+        /* fall through to the closure page */
+      }
+      // Assigning an unchanged hash fires no hashchange, so nothing
+      // would re-render; compare and route by hand in that case.
+      const before = location.hash;
+      location.hash = want;
+      if (location.hash === before) await route({ keepScroll: true });
+    })();
   }
 
   // The block-resolution actions, in one canonical order everywhere a
@@ -6571,8 +6628,7 @@
   }
 
   // opts.afterDecide, when set, runs after a successful decision in
-  // place of the default in-place re-render (used by the target
-  // detail page to bounce back to the designer overview).
+  // place of the default in-place re-render.
   function renderProposalsTable(proposals, opts) {
     const afterDecide = opts && opts.afterDecide;
     return h(
@@ -8443,7 +8499,16 @@
     let codeFree = null;
     if (pp && pp.state === "pending") {
       codeState = h("span", { class: "st-action" }, "needs decision");
-      codeDispo = proposalDecideButtons(pp.id, undefined, PROPOSAL_DECIDE_TITLES);
+      // Deciding here ends the review of THIS target, so continue the
+      // run rather than re-rendering a page with nothing left to do.
+      // The closure table's inline buttons deliberately do not do this:
+      // there the operator is working down a list and navigating away
+      // mid-list would fight that.
+      codeDispo = proposalDecideButtons(
+        pp.id,
+        () => advanceReviewRun(d.closure_name, t.name),
+        PROPOSAL_REVIEW_RUN_TITLES,
+      );
       const kind = d.recipe_kind && d.recipe_kind !== "unknown" ? `${d.recipe_kind}: ` : "";
       const prose = `${kind}${pp.rationale || "(no rationale)"}`;
       codeFree = h("span", { title: prose }, prose);

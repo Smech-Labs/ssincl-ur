@@ -157,7 +157,15 @@ fn serve_returns_bundle_js() {
     }
     // The refusal explainer is not a view but is the only thing standing
     // between an operator and a raw designer-api error paragraph.
-    for marker in ["explainActionError", "explainSonameAbi", "errExplain"] {
+    for marker in [
+        "explainActionError",
+        "explainSonameAbi",
+        "errExplain",
+        // The review run: deciding on a target detail page continues to
+        // the next proposal waiting in the closure.
+        "advanceReviewRun",
+        "nextReviewTarget",
+    ] {
         assert!(body.contains(marker), "bundle missing helper '{marker}'");
     }
 }
