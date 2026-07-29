@@ -1,0 +1,32 @@
+phase = "mvp"
+api_stable = true
+spec = ""
+progress_pct = 100
+last_updated = "2026-07-29"
+notes = """
+2026-07-29: Scaffolded and adopted workspace-wide. The workspace version is a
+placeholder 0.0.0, so every binary that said env!("CARGO_PKG_VERSION")
+reported "dispatch 0.0.0" no matter which tag it was built from. pkg-cli had
+already solved this locally (build.rs + src/version.txt + export-subst); this
+crate is that mechanism, lifted out so there is exactly one copy. build.rs
+resolves the version once -- tarball substitution, then git describe, then the
+Cargo version -- and exports it as version_stamp::VERSION, plus stamp(name)
+for "<component>/<version>" User-Agent and MCP server-info strings. The
+resolution order lives in src/pick.rs, include!()d by build.rs and unit-tested
+directly (8 tests, full branch coverage of the three sources).
+
+Consumers: pkg-cli (its local build.rs and src/version.txt are retired in
+favour of this crate), dispatcher, dispatch-web, dispatch-cli, designer,
+license-mcp, cve-mcp, cve-watcher, repo-search, upstream-resolver,
+upstream-watcher, bump-watcher.
+
+Known limitation, inherited from the pkg-cli original: build.rs reruns on
+.git/HEAD and .git/packed-refs, so a commit or checkout re-bakes the version,
+but going dirty or clean in place does not -- the -dirty suffix can lag until
+the next rebuild. Release tarballs are unaffected (the version is source
+content there, and no .git is consulted).
+"""
+
+[blockers]
+internal = []
+external = []

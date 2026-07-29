@@ -1,0 +1,339 @@
+# Rust packaging how-to (for agents and the maintainer)
+
+A runbook for every lifecycle action on a Rust package: planning a new
+tool, bumping one, fixing a single crate recipe, landing a set, and
+recovering when a gate refuses. It is procedure, not contract. The model
+lives in [`design/rust-packaging.md`](design/rust-packaging.md) and
+[`design/rustlib-capability.md`](design/rustlib-capability.md); when this
+file and a design doc disagree, the design doc wins and this file gets
+corrected.
+
+Read [`recipe-workflow-howto.md`](recipe-workflow-howto.md) first. Every
+rule there still applies -- never edit the canonical tree, promotion is a
+human gate, patches are made by diffing. This file adds what is different
+about Rust.
+
+## The one idea everything follows from
+
+**The unit of change is the lock closure, not the recipe.**
+
+Every crate is compiled once to a `.rlib` and linked by exact rustc
+metadata hash. That hash is the ABI token, and a `rustlib:` require is an
+*exact match* -- there is no compatible fallback the way a lingering
+`.so.N` gives one. So the moment a crate is rebuilt to a new hash, every
+consumer of the old hash has no provider at all.
+
+Three consequences you will meet constantly:
+
+1. **Interior `rust-*` crates are never bumped on their own.** Their
+   version is whatever a consumer root's `Cargo.lock` resolves. The
+   upstream-watcher marks them rust-managed and never polls them. You do
+   not "update rust-serde"; you advance a root's lock and re-plan.
+2. **A plan lands all-or-none.** `rust_plan` stamps every target it files
+   with a `plan_id`, and the flush holds the whole set until every member
+   is decided.
+3. **Promoting a rehashed crate whose consumers still link the old hash
+   is refused.** That refusal is correct. See
+   [Recovering from a refused promotion](#recovering-from-a-refused-promotion).
+
+## Action: plan a Rust tool (crates.io root)
+
+For an upstream tool published as a crate or a source tarball -- cbindgen,
+ripgrep, a CLI we ship.
+
+1. **Get the source on disk and pin it.** Fetch the release tarball,
+   verify, unpack it somewhere outside `/data`:
+
+   ```
+   cd <scratch> && curl -sSLO <url> && sha256sum <tarball>
+   tar xzf <tarball>
+   ```
+
+   Keep the URL and sha256 -- they become `app_url` / `app_sha256`. Use
+   `upstream-resolver-mcp` (`suggest_urls` -> `probe_url`) if you do not
+   already know the canonical URL.
+
+2. **Dry-run the plan.** `rust_plan` is dry-run by default: it writes
+   nothing and creates no closure.
+
+   ```
+   rust_plan
+     app_dir     = /abs/path/to/unpacked/tree     # has Cargo.toml + Cargo.lock
+     closure     = <tool>-<version>-common
+     registry    = common
+     app_url     = <url>
+     app_sha256  = <sha>
+   ```
+
+3. **Read the `changes` list.** This is the whole point -- see
+   [Reading the plan diff](#reading-the-plan-diff). Do not skip to apply
+   because the list is long; scan the *classes*, which are few.
+
+4. **Apply, quoting the digest.**
+
+   ```
+   rust_plan ... apply = true  expect_digest = <digest from step 2>
+   ```
+
+   `expect_digest` refuses the apply if the registry moved between your
+   read and your write. Always pass it.
+
+   The closure is created **paused and in stage mode**. Nothing builds and
+   nothing can reach canonical until you say so.
+
+5. **Resume and let it build.** `closure_resume`. It builds
+   dependencies-first by topo rank.
+
+6. **Then stop.** Report status. Promotion is the maintainer's.
+
+## Action: plan a urlinux workspace tool
+
+For our own tools -- `pkg` (from `pkg-cli`), `boot-manager`. These are
+workspace hubs: one member plus dozens of sibling path crates.
+
+Same as above with three differences:
+
+- **`app_dir` points at the MEMBER**, not the workspace root. That is how
+  you choose which member to plan. `plan_app` reads `Cargo.lock` from the
+  workspace root itself.
+- **`app_url` / `app_sha256` are the urlinux release tarball**, and every
+  internal crate shares it. Each recipe selects its crate with
+  `[build] subdir`.
+- **Pass `app_homepage`.** Workspace members declare no homepage (nothing
+  publishes them), so without it the recipes carry none.
+
+```
+rust_plan
+  app_dir       = /home/sofar/git/urlinux/pkg-cli
+  closure       = pkg-<version>-common
+  registry      = common
+  app_url       = http://localhost:8082/dist/urlinux-<version>.tar.gz
+  app_sha256    = <sha>
+  app_homepage  = https://foo-projects.org/urlinux
+```
+
+Plan from an **unpacked release tarball**, not the live working tree --
+the tree's version is `0.0.0` and its dep set drifts ahead of the release.
+
+A lib+bin root splits into two packages: the binary under its `[[bin]]`
+target name (`pkg-cli` ships `pkg`) plus `rust-<crate>` for the library
+half.
+
+## Action: bump a Rust tool to a new version
+
+Exactly the "plan a tool" flow again, into a **new closure**, with the new
+tarball. There is no separate bump path.
+
+The re-plan is what advances the interior crates: cargo re-resolves the
+lock, and the diff shows you which crates moved. Crates whose line the
+registry already carries at an equal-or-newer version are reported
+`unchanged` / `superseded` and are **not** filed -- a lock is a lower
+bound, so the closure resolves them from canonical.
+
+## Action: fix one `rust-*` recipe
+
+When the recipe itself is wrong -- a missing `[build]` knob, a wrong
+feature set, a `license_scan_exclude`. Not a version change.
+
+1. Copy the canonical recipe dir to a scratch dir. **Never edit
+   `/data/recipes/` in place.**
+2. Make the edit. **Bump `release`** -- the recipe bytes changed, and a
+   given N-V-R must stay byte-reproducible.
+3. `recipe_lint path=<scratch dir>` until clean.
+4. `closure_create` (paused), `candidate_submit`, `closure_resume`.
+5. **Check the ABI token after it builds.** If your change was meant to be
+   inert, prove it:
+
+   ```
+   grep -A3 '^\[deps.provides.rustlib' \
+     /data/repo/Common/pkgs/<name>/rustlib/<v>/<old-rel>/x86_64/pkg-meta
+   grep -A3 '^\[deps.provides.rustlib' \
+     /data/designer/closures/<closure>/store/pkgs/<name>/rustlib/<v>/<new-rel>/x86_64/pkg-meta
+   ```
+
+   Same `abi = "..."` means nothing is stranded and promotion will pass.
+   A *different* token means you have rehashed the crate: read
+   [Recovering from a refused promotion](#recovering-from-a-refused-promotion)
+   before going further.
+
+A worked example is closure `rust-feature-normalize-20260729`, which added
+the missing `[probes]`/`[rust]` sections to three recipes and verified all
+three tokens were unchanged.
+
+## Action: land a plan
+
+Members are reviewed one at a time; the **set lands in one atomic step**.
+
+1. Review and accept each member (`proposal_decide` approve, Curator, via
+   the dispatch-web approval surface). Each accept stages -- it writes
+   nothing to canonical and reports `staged: true` with a
+   `staged_reason`.
+2. Watch progress:
+
+   ```
+   closure_status name=<closure>
+   ```
+
+   The `plans` array carries `members`, `decided`, `abandoned`,
+   `complete`, `waiting_on`. **That is the number that matters** -- the
+   per-state target counts do not, because a closure can hold several
+   plans plus unplanned targets.
+3. When `complete` is true, **flush**:
+
+   ```
+   POST /designer/v1/closures/<name>/flush     (Curator token)
+   ```
+
+   The flush is all-or-nothing with a rollback ledger: every member is
+   written and advanced to `promoted`, or nothing is.
+
+> **Gap, as of 2026-07-29:** dispatch-web displays `stage_mode` but wires
+> **no flush control and no stage-mode toggle**. The designer-api endpoints
+> exist and are Curator-gated, and dispatch-web proxies `/designer/v1/*`
+> generically, so the flush is reachable by an authenticated POST -- but
+> there is no button. A planned closure cannot land without it. Mint a
+> Curator token the same way as an operator token (see the token memory
+> note) and POST through the proxy.
+
+A flush that returns `flushed: []` with entries in `held` is telling you
+the set is incomplete; read the hold reason, it names what it is waiting
+on.
+
+## Recovering from a refused promotion
+
+```
+accept refused: 'rust-serde' publishes serde@bbbb, and 19 package(s) in
+Common were compiled against a different hash of it: ... A rustlib require
+is an exact hash match, so promoting this leaves every one of them with no
+provider at all.
+```
+
+This means you are trying to land a rehashed crate on its own. **Do not
+look for a way around it.** The repair is:
+
+1. Re-plan the lock closure of a root that pulls the affected crates, so
+   the consumers rebuild against the new hash.
+2. Accept the consumers into the same closure.
+3. Accept the provider last. The set then flushes together.
+
+Consumers already `Accepted` in the same closure are exempt from the gate,
+which is exactly why that order works.
+
+If the consumers genuinely should be stranded (they are being removed, or
+you are certain they are compatible), that is an `abi_override` decision --
+and note that as of 2026-07-29 **no surface wires the override**, so it is
+a maintainer conversation, not a flag you can pass.
+
+## Responding to a rustlib drift report
+
+`bump-watcher` reports `rustlib:` drift but deliberately **never seeds
+rebuilds** for it (a soname bump reaches a handful of packages at depth 1;
+a rustlib bump ripples to every transitive dependent -- measured median 19,
+worst 107 of 233, graph depth 20).
+
+A drift report is the signal that **a re-plan wave is due**, not a list of
+recipes to bump. Find the root(s) whose closure covers the stale crates and
+re-plan them. Report-only drift keeps re-reporting until a re-plan lands,
+which is intended -- it is level-triggered.
+
+## Withdrawing a plan
+
+`proposal_decide` with `reject` or `withdraw` (both available over MCP;
+approve is not). An `Abandoned` member does **not** hold its plan -- a
+withdrawal is a decision, not an omission -- so a plan with one dropped
+crate can still flush.
+
+To drop the whole thing, `closure_abandon`.
+
+## Reading the plan diff
+
+| class | filed | what it means | when to worry |
+| --- | --- | --- | --- |
+| `new` | yes | registry has no recipe for this crate | no |
+| `new-line` | yes | another semver line of this crate is already published; this adds a **coexisting** package | **read these** -- confirm two lines are genuinely needed |
+| `version-up` | yes | registry has this line at an older version | no |
+| `release-up` | yes | same version, re-filed at `release + 1` | no |
+| `downgrade` | yes | older than the registry, filed anyway -- only the root and workspace members | **read these** -- is this the release you meant? |
+| `unchanged` | no | registry already at exactly this version | no |
+| `superseded` | no | registry carries this line at a **newer** version | no; the lock is a lower bound |
+
+`unchanged` entries are counted but not listed (a settled re-plan is ~200
+of them); pass `show_unchanged = true` if you need them. `superseded`
+always lists, because declining to file what the lock asked for is a
+decision you should see.
+
+Sanity checks before applying:
+
+- Does `would_file` match roughly what you expected? A bump of one tool
+  should not file 200 crates.
+- Any `downgrade` other than the root and its workspace members? There
+  should be none.
+- Any `new-line` you cannot explain? Each one is a second copy of a crate
+  living in the registry forever.
+
+## Never do this
+
+- **Never bump a `rust-*` interior crate to "latest".** It has no
+  meaningful latest. Advance a root's lock and re-plan.
+- **Never edit a `rust-*` recipe's version by hand** to match a lock. Let
+  the planner write it.
+- **Never apply a plan you have not read the diff of.** The 2026-07-28
+  incident -- 44 targets filed, 38 withdrawn by hand -- is what dry-run
+  exists to prevent.
+- **Never promote a crate library one at a time out of a plan.** That is
+  what the plan set and the rustlib gate are for.
+- **Never hand-edit `[rust] features`** to make a build pass. The feature
+  set is cargo's unified resolution; if it is wrong, the fix is in the
+  root's lock or in the planner.
+- **Never treat a rustlib drift report as a work list of bumps.**
+
+## Known-open issues
+
+Check these are still true before relying on them:
+
+- **No flush button** (above). Blocks landing any planned closure from the
+  UI.
+- **`--abi-override` is advertised but unwired.** The soname cascade
+  refusal names a flag no surface passes.
+- **`runner::cascade_abi_rebuilds` still auto-seeds rustlib consumers**,
+  unlike `bump-watcher` which was gated to soname-only. Bounded (each
+  recipe seeded at most once per closure) but the same edge-triggered
+  vector.
+- **The feature axis of crate identity is unresolved.** Two roots needing
+  the same version of a crate with incompatible feature sets still collide
+  on one recipe.
+- **Two generators still exist.** `gen-rust-external-recipes.sh` and
+  `gen-rust-internal-recipes.sh` predate `rust_plan`'s workspace support.
+  Feature parity is there; retiring them is a maintainer call.
+- **Services run from per-machine installed binaries.** A designer or
+  bump-watcher change is not live until the binary is redeployed.
+
+## Tool quick reference
+
+| want | call |
+| --- | --- |
+| see what a plan would do | `rust_plan` (no `apply`) |
+| file a plan | `rust_plan apply=true expect_digest=<d>` |
+| show unchanged crates too | `rust_plan show_unchanged=true` |
+| per-plan progress | `closure_status name=<c>` -> `plans[]` |
+| which plan a target is in | `target_inspect` -> `plan_id` |
+| file one hand-edited recipe | `closure_create` + `candidate_submit` |
+| check a recipe's format | `recipe_lint path=<dir>` |
+| a build failed | `attempt_log_tail` -- pull it in the same turn |
+| land the set | `POST /designer/v1/closures/<c>/flush` (Curator) |
+
+## References (authoritative)
+
+- [`design/rust-packaging.md`](design/rust-packaging.md) -- the model:
+  compiled crates, the metadata hash as ABI, line naming, the plan diff,
+  internal crates, all-or-none landing.
+- [`design/rustlib-capability.md`](design/rustlib-capability.md) -- the
+  capability shape and why it is build-provenance only.
+- [`design/abi-rebuild.md`](design/abi-rebuild.md) -- drift detection,
+  "Rust: detect, do not auto-seed", and the promotion gate.
+- [`design/staged-promotion.md`](design/staged-promotion.md) -- stage
+  mode, planned sets, the three holders, flush atomicity.
+- [`recipe-workflow-howto.md`](recipe-workflow-howto.md) -- the general
+  recipe rules this file builds on.
+- [`design/recipes.md`](design/recipes.md) -- `recipe.toml` schema and
+  section order.
