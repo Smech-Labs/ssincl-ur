@@ -536,20 +536,23 @@ fn tools_list_result() -> Value {
             {
                 "name": "rust_plan",
                 "description":
-                    "Plan a Rust application into a closure of compiled crate-library packages (Model R). Resolves `app_dir` (an absolute path to an unpacked app source tree with Cargo.toml + Cargo.lock) via `cargo metadata --filter-platform` at plan time -- cargo does the cross-crate feature unification and target-cfg filtering, so each dependency is planned with its exact unified feature set (dissolving manual feature-qualification). Generates one `rust-<crate>` recipe per registry dependency (dev-deps excluded; git+/path deps rejected), files them all into `closure` in topo order, and creates the closure PAUSED and pinned to `registry` if it does not exist -- so nothing builds until you call `closure_resume` (which then builds dependencies-first by topo rank). The root binary tool is filed too when `app_url`+`app_sha256` are supplied (its source is operator-provided, not crates.io); otherwise only the dependency libraries are planned. `arch` defaults to x86_64. Recipes are generated fresh each call and cloned into candidates/; promotion into the canonical tree stays human-gated. `origin`/`cause` attribute the ROOT binary target (see candidate_submit); the dependency crates are always attributed as converger dep-expansion of the root. Requires cargo on PATH and a data dir.",
+                    "Plan a Rust application into a closure of compiled crate-library packages (Model R). Resolves `app_dir` (an absolute path to an unpacked app source tree with Cargo.toml + Cargo.lock) via `cargo metadata --filter-platform` at plan time -- cargo does the cross-crate feature unification and target-cfg filtering, so each dependency is planned with its exact unified feature set (dissolving manual feature-qualification). Generates one `rust-<crate>` recipe per registry dependency (dev-deps excluded; git+/path deps rejected). DRY RUN BY DEFAULT: without `apply=true` nothing is written, no closure is created, and the result is `changes` -- every planned crate classified against `registry` as new / new-line / version-up / release-up / downgrade / unchanged / superseded, plus a `digest`. Read it, then re-call with `apply=true` (optionally `expect_digest=<digest>`, which refuses if the registry moved since the dry run). Applying files every filed crate into `closure` in topo order and creates the closure PAUSED and pinned to `registry` if it does not exist -- so nothing builds until you call `closure_resume` (which then builds dependencies-first by topo rank). Crates the registry already carries on the same semver line at an equal-or-newer version are NOT filed (cargo's lock is a lower bound); coexisting semver lines get distinct `rust-<crate>-<maj>_<min>` names. The root binary tool is filed too when `app_url`+`app_sha256` are supplied (its source is operator-provided, not crates.io) and is exempt from the supersede skip; otherwise only the dependency libraries are planned. `arch` defaults to x86_64. Recipes are generated fresh each call and cloned into candidates/; promotion into the canonical tree stays human-gated. `origin`/`cause` attribute the ROOT binary target (see candidate_submit); the dependency crates are always attributed as converger dep-expansion of the root. Requires cargo on PATH and a data dir.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "app_dir":    { "type": "string" },
-                        "closure":    { "type": "string" },
-                        "registry":   { "type": "string" },
-                        "arch":       { "type": "string" },
-                        "release":    { "type": "integer" },
-                        "app_url":    { "type": "string" },
-                        "app_sha256": { "type": "string" },
-                        "upstream":   { "type": "string" },
-                        "origin":     { "type": "string" },
-                        "cause":      { "type": "string" }
+                        "app_dir":        { "type": "string" },
+                        "closure":        { "type": "string" },
+                        "registry":       { "type": "string" },
+                        "arch":           { "type": "string" },
+                        "release":        { "type": "integer" },
+                        "app_url":        { "type": "string" },
+                        "app_sha256":     { "type": "string" },
+                        "upstream":       { "type": "string" },
+                        "origin":         { "type": "string" },
+                        "cause":          { "type": "string" },
+                        "apply":          { "type": "boolean" },
+                        "expect_digest":  { "type": "string" },
+                        "show_unchanged": { "type": "boolean" }
                     },
                     "required": ["app_dir", "closure", "registry"],
                     "additionalProperties": false
@@ -2226,6 +2229,30 @@ fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     };
     crate::rust_lock::apply_registry_names(&mut plan, &names);
 
+    // Classify before anything is written. A plan is a diff you read: filing
+    // N targets sight-unseen is how a bad plan becomes N withdrawn proposals.
+    let diff = crate::rust_lock::plan_diff(&plan, &names, app_source.is_some(), release);
+    let digest = diff.digest();
+    let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
+    let show_unchanged = args.get("show_unchanged").and_then(Value::as_bool).unwrap_or(false);
+
+    if !apply {
+        return Ok(json!({
+            "closure": closure,
+            "registry": registry,
+            "apply": false,
+            "digest": digest,
+            "planned": diff.entries.len(),
+            "would_file": diff.filed(),
+            "root_filed": app_source.is_some(),
+            "counts": diff.counts(),
+            "changes": plan_changes_json(&diff, show_unchanged),
+            "note": "DRY RUN -- nothing was written and no closure was created. Read `changes`, then re-call with apply=true (pass digest as expect_digest to refuse if the registry moved since). `unchanged`/`superseded` crates are not filed: cargo's lock is a lower bound, so the closure resolves them from canonical. `new-line` adds a second coexisting package for a crate the registry already carries on another semver line.",
+        }));
+    }
+
+    check_expect_digest(args, &digest)?;
+
     // Staging must live outside the data root (submit rejects in-data-root
     // recipe paths); the generated recipes are transient -- they get cloned
     // into candidates/ on submit.
@@ -2233,7 +2260,7 @@ fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
 
-    let (outcomes, superseded) = crate::rust_lock::submit_plan(
+    let (outcomes, applied) = crate::rust_lock::submit_plan(
         dirs,
         ctx.journal,
         &ctx.registry_set,
@@ -2250,38 +2277,64 @@ fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     .map_err(|e| e.to_string())?;
     let woken = wake_designer_if_configured(ctx);
 
-    let skipped: std::collections::BTreeSet<&str> =
-        superseded.iter().map(|s| s.name.as_str()).collect();
-    let packages: Vec<Value> = plan
-        .packages
-        .iter()
-        .filter(|p| !skipped.contains(p.package_name.as_str()))
-        .map(|p| {
-            json!({
-                "name": p.package_name,
-                "version": p.version,
-                "is_bin": p.is_bin,
-                "features": p.features,
-                "host_only": p.host_only,
-            })
-        })
-        .collect();
-    let superseded: Vec<Value> = superseded
-        .iter()
-        .map(|s| json!({ "name": s.name, "planned": s.planned, "registry": s.registry }))
-        .collect();
-
     Ok(json!({
         "closure": closure,
         "registry": registry,
-        "planned": plan.packages.len(),
+        "apply": true,
+        "digest": applied.digest(),
+        "planned": applied.entries.len(),
         "submitted": outcomes.len(),
         "root_filed": app_source.is_some(),
-        "packages": packages,
-        "superseded": superseded,
-        "note": "closure created PAUSED; call closure_resume to build (dependencies-first by topo rank). `superseded` lists crates NOT filed because the registry already carries that semver line at an equal-or-newer version -- the lock is a lower bound, so the closure resolves those from canonical.",
+        "counts": applied.counts(),
+        "changes": plan_changes_json(&applied, show_unchanged),
+        "note": "closure created PAUSED; call closure_resume to build (dependencies-first by topo rank).",
         "designer_woken": woken,
     }))
+}
+
+/// Refuse an apply whose caller is quoting a digest the plan no longer has.
+/// Absent `expect_digest` the apply proceeds -- the guard is opt-in, so an
+/// operator who just read the dry run can pin it, and a one-shot apply of a
+/// plan against a registry nobody else is touching need not.
+fn check_expect_digest(args: &Value, digest: &str) -> Result<(), String> {
+    match args.get("expect_digest").and_then(Value::as_str) {
+        Some(expect) if expect != digest => Err(format!(
+            "rust_plan: expect_digest {expect} does not match this plan's digest {digest} -- the \
+             registry moved since the dry run, so the diff you approved is not the one that would \
+             land. Re-run without apply and read the diff again."
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The per-crate change list. `unchanged` entries are counted but not listed
+/// unless asked for: a re-plan of a settled closure is ~200 of them and they
+/// bury the handful of lines that matter.
+fn plan_changes_json(diff: &crate::rust_lock::PlanDiff, show_unchanged: bool) -> Vec<Value> {
+    diff.entries
+        .iter()
+        .filter(|e| show_unchanged || e.change != crate::rust_lock::PlanChange::Unchanged)
+        .map(|e| {
+            let mut o = json!({
+                "name": e.name,
+                "crate": e.crate_name,
+                "version": e.version,
+                "change": e.change.as_str(),
+                "filed": e.change.is_filed(),
+            });
+            if e.change.is_filed() {
+                o["release"] = json!(e.release);
+            }
+            if let Some(v) = &e.registry_version {
+                o["registry_version"] = json!(v);
+                o["registry_release"] = json!(e.registry_release);
+            }
+            if e.is_root {
+                o["root"] = json!(true);
+            }
+            o
+        })
+        .collect()
 }
 
 fn rule_json(r: &crate::rows::KnowledgeRule) -> Value {
@@ -6604,5 +6657,93 @@ host_only = []
         assert_eq!(s["source_kind"], "upstream_bump");
         assert_eq!(s["confidence"], "high");
         assert_eq!(s["state"], "pending");
+    }
+
+    fn diff_fixture() -> crate::rust_lock::PlanDiff {
+        use crate::rust_lock::{PlanChange, PlanEntry};
+        let e = |name: &str, version: &str, release, change| PlanEntry {
+            name: name.to_string(),
+            crate_name: name.trim_start_matches("rust-").to_string(),
+            version: version.to_string(),
+            release,
+            registry_version: None,
+            registry_release: None,
+            is_root: false,
+            change,
+        };
+        crate::rust_lock::PlanDiff {
+            entries: vec![
+                e("rust-serde", "1.0.231", 1, PlanChange::VersionUp),
+                e("rust-cfg-if", "1.0.4", 0, PlanChange::Unchanged),
+                e("rust-libc", "0.2.180", 0, PlanChange::Superseded),
+                PlanEntry { is_root: true, ..e("myapp", "1.0.0", 5, PlanChange::ReleaseUp) },
+            ],
+        }
+    }
+
+    #[test]
+    fn plan_changes_hides_unchanged_entries_unless_asked() {
+        let diff = diff_fixture();
+        let terse = plan_changes_json(&diff, false);
+        assert_eq!(terse.len(), 3, "{terse:?}");
+        assert!(!terse.iter().any(|c| c["change"] == "unchanged"));
+        // Superseded stays visible: it is a decision not to file something the
+        // lock asked for, which the reviewer must see.
+        assert!(terse.iter().any(|c| c["change"] == "superseded"));
+
+        let full = plan_changes_json(&diff, true);
+        assert_eq!(full.len(), 4);
+        assert!(full.iter().any(|c| c["change"] == "unchanged"));
+    }
+
+    #[test]
+    fn plan_changes_carry_release_only_for_filed_entries() {
+        let changes = plan_changes_json(&diff_fixture(), true);
+        let by = |n: &str| changes.iter().find(|c| c["name"] == n).unwrap().clone();
+
+        let serde = by("rust-serde");
+        assert_eq!(serde["filed"], json!(true));
+        assert_eq!(serde["release"], json!(1));
+        assert_eq!(serde["crate"], json!("serde"));
+        assert!(serde.get("root").is_none());
+
+        // An unfiled entry has no meaningful release -- reporting one invites
+        // reading it as "this is what will land".
+        let libc = by("rust-libc");
+        assert_eq!(libc["filed"], json!(false));
+        assert!(libc.get("release").is_none());
+
+        assert_eq!(by("myapp")["root"], json!(true));
+    }
+
+    #[test]
+    fn plan_changes_report_the_registry_side_when_there_is_one() {
+        let mut diff = diff_fixture();
+        diff.entries[0].registry_version = Some("1.0.228".into());
+        diff.entries[0].registry_release = Some(4);
+        let changes = plan_changes_json(&diff, false);
+        let serde = changes.iter().find(|c| c["name"] == "rust-serde").unwrap();
+        assert_eq!(serde["registry_version"], json!("1.0.228"));
+        assert_eq!(serde["registry_release"], json!(4));
+        // A crate the registry does not carry says nothing about it.
+        let libc = changes.iter().find(|c| c["name"] == "rust-libc").unwrap();
+        assert!(libc.get("registry_version").is_none());
+    }
+
+    #[test]
+    fn expect_digest_refuses_a_stale_apply() {
+        let stale = check_expect_digest(&json!({ "expect_digest": "0011223344556677" }), "aabbccddeeff0011");
+        let msg = stale.unwrap_err();
+        assert!(msg.contains("0011223344556677") && msg.contains("aabbccddeeff0011"), "{msg}");
+        assert!(msg.contains("registry moved"), "{msg}");
+    }
+
+    #[test]
+    fn expect_digest_is_opt_in_and_passes_when_it_matches() {
+        assert!(check_expect_digest(&json!({}), "aabbccddeeff0011").is_ok());
+        assert!(
+            check_expect_digest(&json!({ "expect_digest": "aabbccddeeff0011" }), "aabbccddeeff0011")
+                .is_ok()
+        );
     }
 }

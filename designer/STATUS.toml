@@ -2,8 +2,39 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-07-28"
+last_updated = "2026-07-29"
 notes = """
+2026-07-29 (rust_plan is dry-run by default): filing N targets sight-unseen is
+how one bad planning assumption becomes N withdrawn proposals -- the cbindgen
+0.29.4 expansion filed 44 and all 38 that reached `proposed` were withdrawn by
+hand. The unit of change in Model R is the whole lock closure; designer's unit
+of proposal is one recipe. Reading the diff is the cheap place to reconcile
+that.
+NOW: rust_lock::plan_diff classifies every planned crate against the registry
+it files into -- new / new-line / version-up / release-up / downgrade /
+unchanged / superseded (PlanChange::is_filed decides which are written). It is
+the SOLE classifier: write_plan_recipes files exactly the entries whose
+is_filed holds, so a dry run and the apply that follows cannot disagree.
+supersedes() is gone, folded into the classifier. write_plan_recipes and
+submit_plan now return PlanDiff in place of Vec<Superseded>.
+MCP: rust_plan without apply=true writes nothing and creates no closure; it
+returns `changes` + `counts` + `digest`. `unchanged` entries are counted but
+not listed unless show_unchanged=true (a settled re-plan is ~200 of them);
+`superseded` always lists, because declining to file what the lock asked for
+is a decision the reviewer must see. The digest covers the entries AND the
+registry versions they were classified against -- pass it back as
+expect_digest and the apply refuses if the registry moved in between.
+Also fixed here: the app root is a plain recipe, not `rust-*`, so CrateNames
+never saw it and a re-plan at the canonical version re-filed the same N-V-R
+(two distinct builds at one N-V-R, which reproducibility-as-identity forbids).
+CrateNames::load now indexes (version, release) + [build] for EVERY recipe and
+restricts only the crate-line naming index to rust-*. Live /data/recipes/common
+check: 233 crate lines, 528 recipes, 91 with [build]; cbindgen now resolves to
+0.29.0-1 so a same-version re-plan goes to release 2 instead of colliding.
+Doc: docs/design/rust-packaging.md "A plan is a diff you read".
+1007 designer tests pass. NOTE the installed designer/designer-mcp binaries are
+per-machine copies -- redeploy for this to take effect live.
+
 2026-07-28 (rust_plan conforms to Model R -- registry-aware naming, release,
 probes, [build] carry-forward): the planner emitted `rust-<crate>` for every
 crate unconditionally and `release = 1` for all of them, with no knowledge of

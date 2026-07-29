@@ -202,12 +202,49 @@ recipe name.
   used to mean in practice.
 - **Release never goes backwards.** Re-filing a version the registry already
   carries advances past its release; a same-N-V-R refile would collide with
-  the canonical build and violate reproducibility-as-identity.
+  the canonical build and violate reproducibility-as-identity. This covers
+  the app root too, which is a plain recipe rather than a `rust-*` one: the
+  planner indexes the whole registry, not just the crate lines.
 
 What is *not* resolved here is the feature axis: two roots that need the same
 version of a crate with incompatible feature sets still collide on one
 recipe. That remains the feature-set-qualified package problem noted under
 [Feature sets](#feature-sets) above.
+
+### A plan is a diff you read
+
+`rust_plan` is **dry-run by default**. Without `apply=true` it writes
+nothing, creates no closure, and returns every planned crate classified
+against the registry it would file into:
+
+| class | filed | meaning |
+| --- | --- | --- |
+| `new` | yes | the registry carries no recipe for this crate |
+| `new-line` | yes | new name, but another semver line of this crate is published -- this adds a coexisting package |
+| `version-up` | yes | the registry has this line at an older version |
+| `release-up` | yes | same version as the registry, re-filed at `release + 1` |
+| `downgrade` | yes | older than the registry, filed anyway -- only ever the operator-provided root |
+| `unchanged` | no | the registry is already at exactly this version |
+| `superseded` | no | the registry carries this line at a newer version |
+
+A plan of a settled closure is a couple of hundred `unchanged` lines and a
+handful that matter, so `unchanged` entries are counted but not listed unless
+`show_unchanged=true`. `superseded` always lists: declining to file something
+the lock asked for is a decision the reviewer must see.
+
+The classification is the *same* code that decides what gets written -- a
+dry run and the apply that follows it cannot disagree.
+
+The dry run also returns a `digest` over the classified entries **and the
+registry versions they were classified against**. Passing it back as
+`expect_digest` on the apply refuses the run if the registry moved in
+between, so an operator never lands a diff other than the one they read.
+
+This exists because the unit of change in Model R is the whole lock closure
+while designer's unit of proposal is one recipe: a plan that files N targets
+sight-unseen turns one bad assumption into N withdrawn proposals. Reading the
+diff is the cheap place to catch it. Promotion remains human-gated
+regardless.
 
 Interior-crate CVE fixes flow the same way -- through a root advancing its
 lock past the fixed version, never by editing a lock or bumping the crate

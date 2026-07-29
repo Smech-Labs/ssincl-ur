@@ -251,9 +251,14 @@ impl CrateNames {
         Self::default()
     }
 
-    /// Index every `rust-*` recipe under `<registry_root>/recipes/`. A registry
-    /// that cannot be read yields an empty index rather than an error: planning
+    /// Index every recipe under `<registry_root>/recipes/`. A registry that
+    /// cannot be read yields an empty index rather than an error: planning
     /// against no registry is degraded (bare names, release floor) but valid.
+    ///
+    /// Crate-line naming only concerns `rust-*`, but `(version, release)` and
+    /// `[build]` are indexed for every name -- the app root a plan files is a
+    /// plain recipe, and without its current release a re-plan at the same
+    /// version files a colliding N-V-R.
     pub fn load(registry_root: &Path) -> Self {
         let mut out = Self::default();
         let Ok(entries) = std::fs::read_dir(registry_root.join("recipes")) else {
@@ -261,9 +266,6 @@ impl CrateNames {
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.starts_with("rust-") {
-                continue;
-            }
             let Ok(text) = std::fs::read_to_string(entry.path().join("recipe.toml")) else {
                 continue;
             };
@@ -275,6 +277,13 @@ impl CrateNames {
                 continue;
             };
             let release = r.get("release").and_then(toml::Value::as_integer).unwrap_or(0) as u32;
+            out.current.insert(name.clone(), (version.to_string(), release));
+            if let Some(b) = doc.get("build") {
+                out.build.insert(name.clone(), b.clone());
+            }
+            if !name.starts_with("rust-") {
+                continue;
+            }
             // `rust-getrandom-0_2` is the getrandom crate, not a crate called
             // "getrandom-0_2"; strip the line suffix to recover the crate.
             let stem = name.trim_start_matches("rust-");
@@ -295,11 +304,7 @@ impl CrateNames {
             if name == format!("rust-{crate_name}") {
                 out.bare_key.insert(crate_name.clone(), key.clone());
             }
-            out.by_line.insert((crate_name, key), name.clone());
-            out.current.insert(name.clone(), (version.to_string(), release));
-            if let Some(b) = doc.get("build") {
-                out.build.insert(name, b.clone());
-            }
+            out.by_line.insert((crate_name, key), name);
         }
         out
     }
@@ -347,29 +352,166 @@ impl CrateNames {
         self.build.get(recipe_name)
     }
 
-    /// The registry's version for this line when it already equals or exceeds
-    /// `version` -- i.e. filing `version` would be a downgrade (or a pointless
-    /// re-file) of a package every other consumer links.
-    ///
-    /// Cargo's lock is a lower bound, not a ceiling: within one semver line a
-    /// newer registry version satisfies the same requirement, so the plan skips
-    /// the crate and the closure resolves it from canonical. Distinct lines
-    /// never reach here -- [`Self::resolve`] has already given them distinct
-    /// names.
-    pub fn supersedes(&self, recipe_name: &str, version: &str) -> Option<&str> {
-        let (have, _) = self.current.get(recipe_name)?;
-        (!version_gt(version, have)).then_some(have.as_str())
+    /// The `(version, release)` the registry carries under `recipe_name`.
+    pub fn current(&self, recipe_name: &str) -> Option<(&str, u32)> {
+        self.current.get(recipe_name).map(|(v, r)| (v.as_str(), *r))
+    }
+
+    /// Whether the registry already publishes some OTHER semver line of this
+    /// crate -- so filing `recipe_name` adds a second coexisting package
+    /// (`rust-getrandom-0_3` next to `rust-getrandom`) rather than a new crate.
+    /// Legitimate, and the single most consequential thing a reviewer wants
+    /// pulled out of a 200-line plan.
+    pub fn has_other_line(&self, crate_name: &str, recipe_name: &str) -> bool {
+        self.by_line.iter().any(|((c, _), n)| c == crate_name && n != recipe_name)
     }
 }
 
-/// A crate the plan did not file because the registry already carries its line
-/// at an equal-or-newer version. Reported so a skip is visible rather than
-/// silent.
+/// What filing one planned crate would do to the registry it files into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanChange {
+    /// The registry has no recipe under this name, and none for this crate.
+    New,
+    /// New name, but another semver line of the same crate is already
+    /// published: this adds a coexisting package.
+    NewLine,
+    /// The registry has this line at an older version.
+    VersionUp,
+    /// Same version as the registry, re-filed at `release + 1` (the root only;
+    /// a dependency at the registry's version is [`Self::Unchanged`]).
+    ReleaseUp,
+    /// Older than the registry and filed anyway -- only ever the
+    /// operator-provided root, whose downgrade is a deliberate ask.
+    Downgrade,
+    /// The registry is already at exactly this version. Not filed.
+    Unchanged,
+    /// The registry carries this line at a newer version. Not filed: cargo's
+    /// lock is a lower bound, so the newer canonical build satisfies the same
+    /// requirement and the closure resolves it from canonical.
+    Superseded,
+}
+
+impl PlanChange {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::NewLine => "new-line",
+            Self::VersionUp => "version-up",
+            Self::ReleaseUp => "release-up",
+            Self::Downgrade => "downgrade",
+            Self::Unchanged => "unchanged",
+            Self::Superseded => "superseded",
+        }
+    }
+
+    /// Whether an entry in this class is rendered and filed as a target.
+    pub fn is_filed(self) -> bool {
+        !matches!(self, Self::Unchanged | Self::Superseded)
+    }
+}
+
+/// One planned crate, classified against the registry it files into.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Superseded {
+pub struct PlanEntry {
     pub name: String,
-    pub planned: String,
-    pub registry: String,
+    pub crate_name: String,
+    pub version: String,
+    /// The release it would be filed at; meaningless when not filed.
+    pub release: u32,
+    pub registry_version: Option<String>,
+    pub registry_release: Option<u32>,
+    pub is_root: bool,
+    pub change: PlanChange,
+}
+
+/// Every planned crate classified against the registry -- what a `rust_plan`
+/// run would do, computed without writing anything.
+///
+/// This is the sole classifier: [`write_plan_recipes`] files exactly the
+/// entries whose [`PlanChange::is_filed`] holds, so a dry run and the apply
+/// that follows it cannot disagree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanDiff {
+    pub entries: Vec<PlanEntry>,
+}
+
+impl PlanDiff {
+    pub fn filed(&self) -> usize {
+        self.entries.iter().filter(|e| e.change.is_filed()).count()
+    }
+
+    pub fn counts(&self) -> BTreeMap<&'static str, usize> {
+        let mut out = BTreeMap::new();
+        for e in &self.entries {
+            *out.entry(e.change.as_str()).or_insert(0) += 1;
+        }
+        out
+    }
+
+    /// A short stable fingerprint of this diff, including what it was computed
+    /// against. An apply quoting a digest that no longer matches means the
+    /// registry moved between the dry run and the apply, and the operator
+    /// approved a diff that is no longer the one that would land.
+    pub fn digest(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for e in &self.entries {
+            h.update(
+                format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    e.name,
+                    e.crate_name,
+                    e.version,
+                    e.release,
+                    e.change.as_str(),
+                    e.registry_version.as_deref().unwrap_or("-"),
+                    e.registry_release.map_or(-1, i64::from),
+                )
+                .as_bytes(),
+            );
+        }
+        h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+/// Classify every plan entry against the registry without touching the disk.
+/// `root_filed` mirrors `write_plan_recipes`'s `app_source`: with no operator
+/// source for the root binary it is not planned at all, so it gets no entry.
+pub fn plan_diff(
+    plan: &RustLockPlan,
+    names: &CrateNames,
+    root_filed: bool,
+    release: u32,
+) -> PlanDiff {
+    let mut entries = Vec::new();
+    for p in &plan.packages {
+        if p.is_root && !root_filed {
+            continue;
+        }
+        let current = names.current(&p.package_name);
+        let change = match current {
+            None if names.has_other_line(&p.crate_name, &p.package_name) => PlanChange::NewLine,
+            None => PlanChange::New,
+            Some((have, _)) => match pkg_resolve::cmp_nvr(&p.version, 0, have, 0) {
+                std::cmp::Ordering::Greater => PlanChange::VersionUp,
+                std::cmp::Ordering::Equal if p.is_root => PlanChange::ReleaseUp,
+                std::cmp::Ordering::Equal => PlanChange::Unchanged,
+                std::cmp::Ordering::Less if p.is_root => PlanChange::Downgrade,
+                std::cmp::Ordering::Less => PlanChange::Superseded,
+            },
+        };
+        entries.push(PlanEntry {
+            name: p.package_name.clone(),
+            crate_name: p.crate_name.clone(),
+            version: p.version.clone(),
+            release: names.release_for(&p.package_name, &p.version, release),
+            registry_version: current.map(|(v, _)| v.to_string()),
+            registry_release: current.map(|(_, r)| r),
+            is_root: p.is_root,
+            change,
+        });
+    }
+    PlanDiff { entries }
 }
 
 /// Rewrite a plan's package and dependency names through the live registry, so
@@ -830,42 +972,31 @@ pub struct PlannedCandidate {
 /// via `recipe_fmt::format_recipe`), in topo order. The root binary is written
 /// only when `app_source` supplies its `(url, sha256)`; a dependency library
 /// synthesizes its crates.io source. Returns the ordered candidate list plus
-/// every crate skipped because the registry already carries its line at an
-/// equal-or-newer version.
+/// the classified diff -- which is also what decided what got written.
 pub fn write_plan_recipes(
     plan: &RustLockPlan,
     staging_dir: &Path,
     app_source: Option<(&str, &str)>,
     release: u32,
     names: &CrateNames,
-) -> Result<(Vec<PlannedCandidate>, Vec<Superseded>), Error> {
+) -> Result<(Vec<PlannedCandidate>, PlanDiff), Error> {
+    let diff = plan_diff(plan, names, app_source.is_some(), release);
+    let filed: BTreeMap<&str, &PlanEntry> = diff
+        .entries
+        .iter()
+        .filter(|e| e.change.is_filed())
+        .map(|e| (e.name.as_str(), e))
+        .collect();
     let mut out = Vec::new();
-    let mut superseded = Vec::new();
     for entry in &plan.packages {
-        let source_override = if entry.is_root {
-            match app_source {
-                Some(src) => Some(src),
-                // No source for the root app -> skip it (deps still planned).
-                None => continue,
-            }
-        } else {
-            None
+        // Unfiled (superseded / unchanged / rootless root) entries are the
+        // diff's decision, not a second one made here.
+        let Some(planned) = filed.get(entry.package_name.as_str()) else {
+            continue;
         };
-        // The operator-provided root is the thing being packaged; it is filed
-        // even when the registry carries a newer one (that is a deliberate
-        // downgrade the operator asked for). Dependency crates are not.
-        if !entry.is_root {
-            if let Some(have) = names.supersedes(&entry.package_name, &entry.version) {
-                superseded.push(Superseded {
-                    name: entry.package_name.clone(),
-                    planned: entry.version.clone(),
-                    registry: have.to_string(),
-                });
-                continue;
-            }
-        }
-        let rel = names.release_for(&entry.package_name, &entry.version, release);
-        let doc = render_recipe(entry, source_override, rel, names.build_table(&entry.package_name));
+        let source_override = if entry.is_root { app_source } else { None };
+        let doc =
+            render_recipe(entry, source_override, planned.release, names.build_table(&entry.package_name));
         let raw = toml::to_string(&doc)
             .map_err(|e| Error::RustLock(format!("serialize {} recipe: {e}", entry.package_name)))?;
         let canonical = crate::recipe_fmt::format_recipe(&raw)?;
@@ -879,16 +1010,16 @@ pub fn write_plan_recipes(
             is_bin: entry.is_bin,
         });
     }
-    Ok((out, superseded))
+    Ok((out, diff))
 }
 
 /// Plan a Rust app into a closure: ensure the closure exists (created PAUSED and
 /// pinned to `registry` if absent -- the mass-import flow, so the runner sees no
 /// target until every one is filed and it is resumed), then render every crate
 /// recipe to `staging_dir` and file it into the closure in topo order. Returns
-/// the per-package submit outcomes plus every crate skipped as superseded. The
-/// caller resumes the closure once this returns. The root binary is filed only
-/// when `app_source` is given.
+/// the per-package submit outcomes plus the classified diff. The caller resumes
+/// the closure once this returns. The root binary is filed only when
+/// `app_source` is given.
 ///
 /// `plan` must already have been through [`apply_registry_names`] with the same
 /// `names`; the caller does that so it reports resolved names too.
@@ -906,7 +1037,7 @@ pub fn submit_plan(
     release: u32,
     upstream: &str,
     attribution: &crate::model::Attribution,
-) -> Result<(Vec<SubmitOutcome>, Vec<Superseded>), Error> {
+) -> Result<(Vec<SubmitOutcome>, PlanDiff), Error> {
     if journal.closure_by_name(closure_name)?.is_none() {
         journal.insert_closure_with_state(
             &NewClosure { name: closure_name.to_string(), spec_path: String::new() },
@@ -916,8 +1047,7 @@ pub fn submit_plan(
         )?;
     }
 
-    let (candidates, superseded) =
-        write_plan_recipes(plan, staging_dir, app_source, release, names)?;
+    let (candidates, diff) = write_plan_recipes(plan, staging_dir, app_source, release, names)?;
     // Every crate in the lock is here because the root app pulls it in.
     // The root binary itself keeps the caller's attribution -- it is the
     // thing that was actually bumped.
@@ -940,7 +1070,7 @@ pub fn submit_plan(
         )?;
         outcomes.push(outcome);
     }
-    Ok((outcomes, superseded))
+    Ok((outcomes, diff))
 }
 
 #[cfg(test)]
@@ -1552,20 +1682,16 @@ mod tests {
         apply_registry_names(&mut plan, &names);
 
         let tmp = tempfile::tempdir().unwrap();
-        let (cands, superseded) =
-            write_plan_recipes(&plan, tmp.path(), None, 1, &names).unwrap();
+        let (cands, diff) = write_plan_recipes(&plan, tmp.path(), None, 1, &names).unwrap();
         assert!(
             !cands.iter().any(|c| c.name == "rust-cfg-if"),
             "a downgrade within a line must not be filed"
         );
-        assert_eq!(
-            superseded,
-            vec![Superseded {
-                name: "rust-cfg-if".to_string(),
-                planned: "1.0.4".to_string(),
-                registry: "1.0.9".to_string(),
-            }]
-        );
+        let cfg_if = entry(&diff, "rust-cfg-if");
+        assert_eq!(cfg_if.change, PlanChange::Superseded);
+        assert!(!cfg_if.change.is_filed());
+        assert_eq!(cfg_if.version, "1.0.4");
+        assert_eq!(cfg_if.registry_version.as_deref(), Some("1.0.9"));
         // Its consumers are still filed, and still name the edge -- they
         // resolve it from canonical.
         let sha2 = cands.iter().find(|c| c.name == "rust-sha2").expect("sha2 filed");
@@ -1574,16 +1700,19 @@ mod tests {
     }
 
     #[test]
-    fn an_equal_version_is_superseded_too_and_a_newer_one_is_filed() {
+    fn an_equal_version_is_unchanged_and_a_newer_one_is_filed() {
         let reg = registry(&[("rust-cfg-if", "1.0.4", 6, None)]);
         let names = CrateNames::load(reg.path());
-        // Exactly the canonical version: nothing to add.
-        assert_eq!(names.supersedes("rust-cfg-if", "1.0.4"), Some("1.0.4"));
+        let mut plan = plan_from_metadata(META, &sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+        // Exactly the canonical version: nothing to add, and it reads as
+        // "unchanged" rather than "superseded" so a settled re-plan says so.
+        let diff = plan_diff(&plan, &names, false, 1);
+        assert_eq!(entry(&diff, "rust-cfg-if").change, PlanChange::Unchanged);
         // Genuinely newer within the line: file it, at a release past canonical.
-        assert_eq!(names.supersedes("rust-cfg-if", "1.0.9"), None);
         assert_eq!(names.release_for("rust-cfg-if", "1.0.9", 1), 1);
-        // Unknown crate: nothing supersedes it.
-        assert_eq!(names.supersedes("rust-brand-new", "0.1.0"), None);
+        // Unknown crate: brand new.
+        assert_eq!(entry(&diff, "rust-sha2").change, PlanChange::New);
     }
 
     #[test]
@@ -1595,7 +1724,7 @@ mod tests {
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
         let tmp = tempfile::tempdir().unwrap();
-        let (cands, superseded) = write_plan_recipes(
+        let (cands, diff) = write_plan_recipes(
             &plan,
             tmp.path(),
             Some(("https://app/myapp-1.0.0.tar.gz", "deedbeef")),
@@ -1604,6 +1733,143 @@ mod tests {
         )
         .unwrap();
         assert!(cands.iter().any(|c| c.name == "myapp"));
-        assert!(!superseded.iter().any(|s| s.name == "myapp"));
+        let root = entry(&diff, "myapp");
+        assert_eq!(root.change, PlanChange::Downgrade);
+        assert!(root.change.is_filed());
+        assert!(root.is_root);
+    }
+
+    #[test]
+    fn a_replanned_root_at_the_canonical_version_advances_the_release() {
+        // The root is a plain recipe, not `rust-*`. Before the index covered
+        // non-rust names it was invisible here, so a re-plan re-filed
+        // myapp-1.0.0-1 on top of the canonical build -- two distinct builds
+        // at one N-V-R, which reproducibility-as-identity forbids.
+        let reg = registry(&[("myapp", "1.0.0", 4, None)]);
+        let names = CrateNames::load(reg.path());
+        let mut plan = plan_from_metadata(META, &sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+        let diff = plan_diff(&plan, &names, true, 1);
+        let root = entry(&diff, "myapp");
+        assert_eq!(root.change, PlanChange::ReleaseUp);
+        assert_eq!(root.release, 5);
+        assert_eq!(root.registry_release, Some(4));
+    }
+
+    #[test]
+    fn a_root_with_no_operator_source_gets_no_diff_entry() {
+        // write_plan_recipes skips it, so the diff must too -- otherwise the
+        // dry run advertises a target the apply never files.
+        let names = CrateNames::empty();
+        let mut plan = plan_from_metadata(META, &sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+        let diff = plan_diff(&plan, &names, false, 1);
+        assert!(!diff.entries.iter().any(|e| e.is_root));
+        assert!(plan_diff(&plan, &names, true, 1).entries.iter().any(|e| e.is_root));
+    }
+
+    #[test]
+    fn a_second_semver_line_reads_as_new_line_not_new() {
+        // The reviewer's single most consequential signal: this plan adds a
+        // coexisting package for a crate the registry already carries.
+        let reg = registry(&[("rust-cfg-if", "0.1.10", 2, None)]);
+        let names = CrateNames::load(reg.path());
+        let mut plan = plan_from_metadata(META, &sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+        let diff = plan_diff(&plan, &names, false, 1);
+        // 1.0.4 is a different semver line from the published 0.1.10, so it
+        // takes a suffixed name and is flagged as a new coexisting line.
+        let e = entry(&diff, "rust-cfg-if-1_0");
+        assert_eq!(e.change, PlanChange::NewLine);
+        assert!(e.registry_version.is_none());
+        // A crate the registry knows nothing about is plain `new`.
+        assert_eq!(entry(&diff, "rust-sha2").change, PlanChange::New);
+    }
+
+    #[test]
+    fn the_diff_decides_what_is_written() {
+        // One classifier: every filed entry has a recipe on disk and every
+        // unfiled one does not. A dry run cannot disagree with its apply.
+        let reg = registry(&[("rust-cfg-if", "1.0.9", 6, None)]);
+        let names = CrateNames::load(reg.path());
+        let mut plan = plan_from_metadata(META, &sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+        let tmp = tempfile::tempdir().unwrap();
+        let (cands, diff) = write_plan_recipes(&plan, tmp.path(), None, 1, &names).unwrap();
+        assert_eq!(cands.len(), diff.filed());
+        for e in &diff.entries {
+            assert_eq!(
+                tmp.path().join(&e.name).join("recipe.toml").is_file(),
+                e.change.is_filed(),
+                "{} ({})",
+                e.name,
+                e.change.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn the_release_the_diff_reports_is_the_release_that_is_written() {
+        let reg = registry(&[("rust-cfg-if", "1.0.0", 6, None)]);
+        let names = CrateNames::load(reg.path());
+        let mut plan = plan_from_metadata(META, &sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, diff) = write_plan_recipes(&plan, tmp.path(), None, 3, &names).unwrap();
+        for e in diff.entries.iter().filter(|e| e.change.is_filed()) {
+            let toml = std::fs::read_to_string(tmp.path().join(&e.name).join("recipe.toml")).unwrap();
+            assert!(
+                toml.contains(&format!("release = {}", e.release)),
+                "{} wanted release {}\n{toml}",
+                e.name,
+                e.release
+            );
+        }
+        // cfg-if 1.0.4 is newer than canonical 1.0.0, so it is filed -- at the
+        // caller's floor, which already clears canonical's release.
+        assert_eq!(entry(&diff, "rust-cfg-if").change, PlanChange::VersionUp);
+        assert_eq!(entry(&diff, "rust-cfg-if").release, 3);
+    }
+
+    #[test]
+    fn counts_classify_every_entry_and_filed_agrees_with_them() {
+        let reg = registry(&[("rust-cfg-if", "1.0.9", 6, None)]);
+        let names = CrateNames::load(reg.path());
+        let mut plan = plan_from_metadata(META, &sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+        let diff = plan_diff(&plan, &names, false, 1);
+        let counts = diff.counts();
+        assert_eq!(counts.values().sum::<usize>(), diff.entries.len());
+        assert_eq!(counts.get("superseded"), Some(&1));
+        assert_eq!(diff.entries.len() - 1, diff.filed());
+    }
+
+    #[test]
+    fn the_digest_moves_when_the_registry_moves_under_an_unchanged_plan() {
+        // The whole point of expect_digest: the filed set can be identical
+        // while what it is filed against is not.
+        let plan_of = |reg: &tempfile::TempDir| {
+            let names = CrateNames::load(reg.path());
+            let mut plan = plan_from_metadata(META, &sums()).unwrap();
+            apply_registry_names(&mut plan, &names);
+            plan_diff(&plan, &names, false, 1)
+        };
+        let a = plan_of(&registry(&[("rust-cfg-if", "1.0.9", 6, None)]));
+        let b = plan_of(&registry(&[("rust-cfg-if", "1.0.9", 7, None)]));
+        assert_eq!(a.filed(), b.filed());
+        assert_ne!(a.digest(), b.digest(), "a release move must change the digest");
+
+        // And it is stable across runs against the same registry.
+        let reg = registry(&[("rust-cfg-if", "1.0.9", 6, None)]);
+        assert_eq!(plan_of(&reg).digest(), plan_of(&reg).digest());
+        assert_eq!(a.digest().len(), 16);
+    }
+
+    fn entry<'a>(diff: &'a PlanDiff, name: &str) -> &'a PlanEntry {
+        diff.entries
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap_or_else(|| panic!("no diff entry for {name}"))
     }
 }
+
