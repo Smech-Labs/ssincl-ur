@@ -74,6 +74,7 @@ members = [
     "upstream-resolver",
     "upstream-watcher",
     "version-line",
+    "version-stamp",
 ]
 
 [workspace.package]
