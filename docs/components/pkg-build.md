@@ -2,7 +2,7 @@
 
 **Layer:** Build
 **Sizing:** M (~5 weeks)
-**Status:** Not started
+**Status:** MVP (~99%); `api_stable = true`. Consumed by autobuilder-core.
 
 ## Purpose
 
@@ -14,16 +14,25 @@ Build phase runner. Executes configure -> build -> install in sequence, each pha
 - **Hermetic-mode also depends on:** pkg-resolve (closure computation) and compose-fhs (closure materialization). See [`../design/buildroot.md`](../design/buildroot.md) for the layering.
 - **Depended on by:** autobuilder-core.
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
-#[non_exhaustive]
 pub struct BuildPlan {
+    /// The unpacked source tree as the build phases see it. When
+    /// `work_dir` is set this is the *in-sandbox* path (typically
+    /// `/build`), identical across hosts and repro-gate attempts;
+    /// otherwise it is the host path the caller picked.
     pub source_tree: PathBuf,
     pub phases: Vec<Phase>,
     pub env: Vec<(String, String)>,
     pub net: NetMode,
-    pub buildroot: Option<PathBuf>,    // if Some, sandbox pivot_roots into this dir
+    pub sysroot: Option<PathBuf>,
+    /// Host directory pkg-sandbox pivots into the sandbox at `/build`.
+    /// When set, pkg-build uses post-pivot paths for DESTDIR,
+    /// working_dir and the landlock grant, so every string the build
+    /// embeds in a delivered file is host-invariant. The staging path
+    /// handed to `run` stays host-side.
+    pub work_dir: Option<PathBuf>,
 }
 
 pub enum Phase {
@@ -36,11 +45,72 @@ pub enum Phase {
 
 pub fn run(plan: BuildPlan, staging: &Path) -> Result<BuildOutput, Error>;
 
+pub fn run_with_timeout(
+    plan: BuildPlan,
+    staging: &Path,
+    phase_timeout: Option<Duration>,
+) -> Result<BuildOutput, Error>;
+
+pub fn run_with_timeout_hostname(
+    plan: BuildPlan,
+    staging: &Path,
+    phase_timeout: Option<Duration>,
+    hostname: Option<String>,
+) -> Result<BuildOutput, Error>;
+
+pub fn run_with_strip(
+    plan: BuildPlan,
+    staging: &Path,
+    phase_timeout: Option<Duration>,
+    hostname: Option<String>,
+    strip: StripPolicy,
+) -> Result<BuildOutput, Error>;
+
+/// The full surface every other entry point delegates to.
+///
+/// `fs_root` is the landlock RW grant root, independent of
+/// `plan.source_tree` (which stays the probe's own build-root view --
+/// e.g. narrowed to a `[build] subdir` member). `None` falls back to
+/// `plan.source_tree`. It exists because a `[build] subdir` recipe's
+/// build system can legitimately write into a sibling directory
+/// outside its own subdir.
+pub fn run_with_strip_cb(
+    plan: BuildPlan,
+    staging: &Path,
+    phase_timeout: Option<Duration>,
+    hostname: Option<String>,
+    strip: StripPolicy,
+    seccomp: SeccompDenyAction,
+    debugsrc: Option<DebugsrcRequest>,
+    on_phase: Option<&dyn Fn(&str, PhaseBoundary)>,
+    fs_root: Option<&Path>,
+) -> Result<BuildOutput, Error>;
+
+/// `Start` fires just before a configure/build/install phase launches,
+/// `End` just after it exits zero. A failing phase fires `Start` and
+/// never `End`. Lua phases are not reported.
+pub enum PhaseBoundary { Start, End }
+
+pub enum StripPolicy { Off, Separate, SeparateRequired }
+pub struct DebugsrcRequest { pub name: String, pub version: String, pub required: bool }
+
 // Non-fatal test-suite run against an already-built tree. A non-zero
 // suite yields CheckRun { success: false, .. }, never an Error -- the
 // only Err is a sandbox-launch failure. Inherits the Check sandbox
 // posture (net denied, operator uid, no staging write).
 pub fn run_check(plan: &CheckPlan, timeout: Option<Duration>) -> Result<CheckRun, Error>;
+
+pub struct CheckPlan {
+    pub source_tree: PathBuf,
+    pub command: Command,
+    pub env: Vec<(String, String)>,
+    /// Tightened to `NetMode::None` for the check run regardless,
+    /// exactly as a `Phase::Check` would be.
+    pub net: NetMode,
+    pub sysroot: Option<PathBuf>,
+    pub work_dir: Option<PathBuf>,
+    pub hostname: Option<String>,
+}
 
 pub struct CheckRun {
     pub success: bool,
@@ -51,33 +121,48 @@ pub struct CheckRun {
     pub stderr: Vec<u8>,
 }
 
-// Higher-level hermetic helper: resolves the closure, materializes it via
-// compose-fhs into a tmpdir, fills in plan.buildroot, runs, tears down.
-// Available once compose-fhs MVP lands.
-pub fn build_hermetic(
-    recipe: &Recipe,
-    repo_snapshot: &RepoSnapshot,
-    staging: &Path,
-) -> Result<BuildOutput, Error>;
-
 pub struct BuildOutput {
     pub staging: PathBuf,
     pub files: Vec<FileEntry>,        // for manifest emission
+    /// Combined stdout+stderr across all phases, separated by banners.
     pub log: Vec<u8>,
-    pub env_hash: Sha256,             // record of build environment
-    pub buildroot_hash: Option<Sha256>,  // hash of the materialized buildroot tree; None when buildroot is None
+    pub env_hash: EnvHash,            // record of build environment
 }
+
+// Canonical-environment helpers -- what the repro gate pins.
+pub fn canonical_base_env() -> Vec<(String, String)>;
+pub fn canonical_build_hostname() -> String;
+pub fn canonical_source_date_epoch() -> String;
+pub fn env_hash(env: &[(String, String)]) -> EnvHash;
+pub fn is_reserved_env_key(key: &str) -> bool;
+
+pub fn entry_digest_bytes(/* see staging.rs */) -> Vec<u8>;
+
+// Re-exported from pkg-sandbox so callers need not depend on it directly.
+pub use pkg_sandbox::{Command, NetMode, SeccompDenyAction};
 ```
+
+`BuildPlan` is exhaustive -- it is not `#[non_exhaustive]`, so adding a
+field is a breaking change for every caller that constructs one. It
+carries `sysroot` + `work_dir`, not the single `buildroot` field earlier
+drafts of this doc described.
+
+There is no `build_hermetic`. Hermetic provisioning is driven by the
+caller filling in `sysroot`/`work_dir`; see "Buildroot modes" below.
 
 ## Buildroot modes
 
 `pkg-build` supports three modes of buildroot provisioning, in increasing order of hermeticity:
 
-1. **Host sysroot (non-hermetic; early-testing only).** `plan.buildroot = None`. The build runs against the host's `/`, with landlock allowlisting toolchain paths (`/usr/bin`, `/usr/lib`, etc.). Useful while compose-fhs is incomplete or for debugging; not acceptable for canonical artifacts.
-2. **Caller-supplied buildroot.** `plan.buildroot = Some(path)`. The caller has already materialized a buildroot (e.g., a stage0 sysroot from `bootstrap-assets`, or a fixture handed in by an integration test). `pkg-build` pivots the sandbox into it.
-3. **Hermetic (full lifecycle).** Caller uses `build_hermetic(recipe, repo_snapshot, staging)`. `pkg-build` invokes `pkg-resolve` to compute the closure, `compose-fhs` to materialize it into a tmpdir, then runs the phases with the sandbox pivoted into that tmpdir, then tears down. This is the production path for autobuilder-driven builds.
+1. **Host sysroot (non-hermetic; early-testing only).** `plan.sysroot = None`. The build runs against the host's `/`, with landlock allowlisting toolchain paths (`/usr/bin`, `/usr/lib`, etc.). Useful for debugging; not acceptable for canonical artifacts.
+2. **Caller-supplied sysroot.** `plan.sysroot = Some(path)`. The caller has already materialized a buildroot (e.g. a stage0 sysroot from `bootstrap-assets`, or a fixture handed in by an integration test). `pkg-build` pivots the sandbox into it.
+3. **Hermetic (full lifecycle).** The caller -- autobuilder-core, not pkg-build -- resolves the closure, materializes it, and hands the result in as `sysroot` + `work_dir`. This is the production path for autobuilder-driven builds.
 
-The MVP target is mode 1 + mode 2. Mode 3 is the **hermetic milestone**, gated on `compose-fhs` and `pkg-resolve` reaching MVP.
+Mode 3 deliberately does not live behind a `build_hermetic` entry point in
+this crate. Closure resolution and materialization belong to pkg-resolve and
+compose-fhs; folding them in here would make pkg-build depend on both and
+invert the layering. pkg-build's job ends at "run these phases against this
+sysroot".
 
 ## Key invariants
 
@@ -86,27 +171,28 @@ The MVP target is mode 1 + mode 2. Mode 3 is the **hermetic milestone**, gated o
 - `SOURCE_DATE_EPOCH` set; LANG=C.UTF-8; reproducibility-friendly env.
 - Staging directory is empty before first phase, populated by install phase.
 - Install phase output is hashed; `BuildOutput.files` enumerates with content hashes.
-- When `plan.buildroot = Some(_)`: the staging directory lives **outside** the buildroot (so it survives the buildroot tear-down) but is mounted into the pivoted view as the install destination. The mapping is fixed and documented (e.g., host `staging` -> sandbox `/.staging`).
-- When `plan.buildroot = Some(_)`: `BuildOutput.buildroot_hash` is set to the SHA-256 of the materialized buildroot tree (path-prefix-normalized), so reproducibility-as-CI-gate can pin the input alongside the output.
+- When `plan.sysroot = Some(_)`: the staging directory lives **outside** the sysroot (so it survives tear-down) but is mounted into the pivoted view as the install destination.
+- When `plan.work_dir = Some(_)`: every in-sandbox path the build can observe -- `source_tree`, DESTDIR, working_dir, the landlock grant -- is post-pivot and therefore host-invariant. This is what makes the repro gate meaningful: two hosts with different checkout paths embed the same strings in delivered files.
+- `BuildOutput` carries `env_hash`, not a buildroot hash. The buildroot's contribution to reproducibility is pinned by the caller (the closure it materialized), not re-hashed here.
 
 ## Test requirements
 
 - **Unit:** phase parsing, plan validation, env handling.
 - **Integration:** build a small test package end-to-end; verify staging contents.
-- **Buildroot integration:** with `plan.buildroot = Some(stage0_path)`, the build sees only the buildroot's `/usr`, not the host's. Verified by symlinking a sentinel file into the host `/usr/bin` and confirming it is unreachable from inside the sandbox.
-- **Reproducibility (CI gate):** rebuild N times, byte-compare. Drift blocks merge. Once hermetic mode is online: the gate covers both `BuildOutput.buildroot_hash` and the staging tree.
+- **Sysroot integration:** with `plan.sysroot = Some(stage0_path)`, the build sees only the sysroot's `/usr`, not the host's. Verified by symlinking a sentinel file into the host `/usr/bin` and confirming it is unreachable from inside the sandbox.
+- **Reproducibility (CI gate):** rebuild N times, byte-compare. Drift blocks merge.
 - **Sandbox failure modes:** configure phase missing prereqs, build phase compile error, install phase permission error -- each surfaces as a fatal `Error::PhaseFailed`.
 - **Non-fatal check:** `run_check` returns `CheckRun` for both a passing and a deliberately-failing suite (never `PhaseFailed`); a missing/hung suite is recorded, not raised.
 
 ## Acceptance criteria for MVP
 
-- [ ] Builds simple autotools, cmake, meson, cargo packages reproducibly (modes 1 and 2 above).
-- [ ] Reproducibility CI gate enforced.
-- [ ] Phase Lua escape hatch works for >=2 hand-crafted edge cases.
-- [ ] Coverage >=90%; reproducibility tests in CI.
+- [x] Builds simple autotools, cmake, meson, cargo packages reproducibly (modes 1 and 2 above).
+- [x] Reproducibility CI gate enforced.
+- [x] Phase Lua escape hatch works for >=2 hand-crafted edge cases.
+- [x] Coverage >=90%; reproducibility tests in CI.
 
-## Acceptance criteria for hermetic milestone (post-MVP)
+## Acceptance criteria for the hermetic milestone
 
-- [ ] `build_hermetic` runs end-to-end against a `bootstrap-assets` stage0 closure.
-- [ ] `BuildOutput.buildroot_hash` is deterministic across N rebuilds.
+- [x] Builds run end-to-end against a materialized stage0 sysroot.
+- [x] `work_dir` makes every in-sandbox path host-invariant.
 - [ ] No landlock allowlist entries reference host paths.

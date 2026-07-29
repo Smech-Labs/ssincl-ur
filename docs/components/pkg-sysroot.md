@@ -1,0 +1,176 @@
+# pkg-sysroot
+
+**Layer:** Build
+**Sizing:** S (~2 weeks)
+**Status:** Implementing (~65%); consumed by the dispatcher's worker pipeline
+
+## Purpose
+
+Assemble a sysroot tree from one or more stage repos. Given a list of
+packages to install, populate a target directory with the union of those
+packages' files, verifying every file's sha256 against its manifest before
+committing it.
+
+This is the crate that turns "a resolved list of N-V-Rs" into "a directory
+`pkg-build` can pivot a sandbox into". It is deliberately the narrow half of
+that job: it does not decide *which* packages belong in the sysroot, only how
+to materialize a list it is handed.
+
+## Position in architecture
+
+- **Depends on:** pkg-format (manifest parsing), pkg-payload (the verifying
+  extractor), pkg-resolve (version comparison), repo-layout (stage-repo
+  paths).
+- **Depended on by:** dispatcher (`worker_pipeline`'s two-pass sysroot
+  assembly).
+
+## Stage repo layout
+
+The layout the dispatcher's `FilesystemPublisher` writes:
+
+```
+<root>/data/<sha[0:2]>/<sha[2:4]>/<sha>              content-addressed payloads
+<root>/pkgs/<name>/<subpkg>/<v>/<r>/<arch>/pkg-meta  name-addressed manifests
+```
+
+## Public API surface
+
+```rust
+pub struct AssembleRequest<'a> {
+    /// Stage repos to search, in priority order. Each install name is
+    /// looked up in `stage_repos[0]` first, falling through on a miss.
+    /// The canonical chain is `[stage-dev, stage0]`: the dev registry's
+    /// own builds win, everything else falls through to the bootstrap
+    /// seed.
+    pub stage_repos: &'a [&'a Path],
+
+    /// Packages to install: `"name"` (the `main` subpackage) or
+    /// `"name/subpkg"`.
+    pub install: &'a [String],
+
+    /// Named-pointer version pins, keyed by package name. A pin binds
+    /// every subpackage of that name to one `(version, release)`.
+    pub pins: &'a BTreeMap<String, (String, u32)>,
+
+    /// Soft-pin mode. `false` (closure / scratch default): a pin matched
+    /// nowhere is a hard `PackageNotFound` -- the named build is
+    /// required. `true` (canonical registry builds): a pin matched
+    /// nowhere falls back to max-over-available, so a bootstrap dep
+    /// whose registry N-V-R is not built yet still resolves from the
+    /// prior stage. When the named build *is* present it wins over any
+    /// higher one in both modes.
+    pub soft_pins: bool,
+
+    /// Target directory. Created if absent; pre-existing files are
+    /// preserved, so clearing it is the caller's job.
+    pub sysroot: &'a Path,
+}
+
+pub fn assemble(req: &AssembleRequest<'_>) -> Result<AssembleSummary, Error>;
+
+/// Like `assemble`, but does not apply the manifest-declared directory
+/// modes. The pending list is returned for the caller to apply later.
+///
+/// Exists for callers that assemble into one sysroot in several passes.
+/// Without it, pass N's chmod locks down a restrictive directory that
+/// pass N+1 still needs to write into -- the canonical case is stage0's
+/// `filesystem` declaring `/usr/include` at 0555, followed by
+/// `libxcrypt-devel` extracting `/usr/include/crypt.h`.
+pub fn assemble_deferred_dir_chmod(
+    req: &AssembleRequest<'_>,
+) -> Result<(AssembleSummary, Vec<(PathBuf, u32)>), Error>;
+
+pub fn apply_dir_chmod_pass(
+    pending: &[(PathBuf, u32)],
+    sysroot: &Path,
+) -> Result<(), Error>;
+
+pub struct AssembleSummary {
+    pub installed: Vec<InstalledPackage>,
+    pub bytes_extracted: u64,
+}
+
+pub struct InstalledPackage {
+    pub name: String,
+    pub subpkg: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    pub file_count: usize,
+    /// Content key of the payload extracted. The replay key for
+    /// buildroot attestation: two builds of the same N-V-R with
+    /// different content carry different `payload_sha256`, so a
+    /// name/N-V-R list cannot stand in for it.
+    pub payload_sha256: String,
+    /// SHA-256 of the source `pkg-meta` bytes. Pins the input's signed
+    /// metadata, not just its payload bytes.
+    pub manifest_sha256: String,
+    /// Stage repo this package actually resolved from -- the first in
+    /// the chain that owned it.
+    pub origin: PathBuf,
+}
+
+pub enum Error {
+    NotADirectory(PathBuf),
+    StageRepoEmpty { root: PathBuf },
+    PackageNotFound { name: String, subpkg: String, root: PathBuf },
+    PackageDirEmpty { name: String, subpkg: String, dir: PathBuf },
+    PayloadMissing { path: PathBuf },
+    Read { path: PathBuf, source: io::Error },
+    Parse { path: PathBuf, source: pkg_format::Error },
+    /* ... see error.rs */
+}
+```
+
+## Key invariants
+
+- **Every extracted file is verified.** Extraction goes through
+  `pkg-payload`'s verifying reader, which checks each file's sha256 against
+  the manifest's `[[files]]` entry before committing it (tmp+rename), and
+  refuses to follow symlinks while extracting.
+- **A named pin wins over a higher N-V-R.** This is the build-time
+  realization of the named-pointer rule in
+  [`../design/downgrades.md`](../design/downgrades.md) and
+  [`../design/closure-resolution.md`](../design/closure-resolution.md): a
+  superseded higher N-V-R left on disk is never silently chosen over the
+  named one.
+- **Repo ownership is decided once per name, not per subpackage.** A
+  subpackage the owning repo lacks is a hard miss, not a fall-through to a
+  lower repo. Otherwise one package could be assembled from two repos at two
+  different builds -- reachable in practice whenever two repos publish the
+  same N-V-R with differing subpackage sets.
+- **A partial sysroot is untrusted.** A failure mid-assembly leaves
+  already-installed packages in place; the caller must treat the directory as
+  unusable rather than retry into it.
+
+## Out of scope
+
+Deliberate non-goals, each belonging to a neighbouring crate:
+
+- **Closure expansion.** Callers pass an explicit list. Transitive
+  `[deps.requires]` walking is `pkg-resolve`'s job.
+- **Conflict detection.** If two packages both write
+  `/usr/share/man/man1/foo.1`, the second wins. pkg-payload gives atomic
+  per-file commits, not atomic cross-file ones; real merge semantics belong
+  in composition.
+- **Version *selection* beyond pins.** Multi-version stage repos take the
+  max over available, or the pin when one is given.
+
+## Test requirements
+
+- **Unit:** repo-chain fall-through, pin resolution in both soft and hard
+  modes, subpackage ownership, the deferred-chmod split.
+- **Integration:** assemble a multi-package sysroot from a synthetic stage
+  repo and verify file contents, modes, and the summary's hashes.
+- **Failure modes:** missing payload, malformed manifest, a pin matched
+  nowhere -- each surfaces as its own `Error` variant, never a partial
+  success.
+
+## Acceptance criteria for MVP
+
+- [x] Assembles a sysroot from a stage-repo chain with correct precedence.
+- [x] Every file verified against its manifest sha256 before commit.
+- [x] Named pins bind every subpackage of a name to one `(version, release)`.
+- [x] Deferred directory chmod supports multi-pass assembly into one sysroot.
+- [ ] Coverage >=90%.
+- [ ] Closure expansion via pkg-resolve once stage repos carry real Requires.
