@@ -2,7 +2,7 @@
 
 **Layer:** Ops infrastructure
 **Sizing:** M (~3 weeks)
-**Status:** Not started
+**Status:** MVP (~75%); wired into the dispatcher and dispatch-web, backfilled on the live index
 
 ## Purpose
 
@@ -146,7 +146,7 @@ Cold backfill is "parse ~7k pkg-meta + the recipe tree" -- a few
 seconds, one-time. Steady state is publish-hook deltas plus a
 hash-gated recipe sweep.
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
 pub enum Kind {
@@ -156,7 +156,11 @@ pub enum Kind {
     SourceUrl,
     RecipeFlag,
     Patch,
+    /// The package name itself, so name queries land.
     Package,
+    /// A recipe's name, so a recipe is findable before it is published
+    /// (pkg-meta only emits `Package` for packages that were built).
+    RecipeName,
 }
 
 pub struct Query {
@@ -164,6 +168,10 @@ pub struct Query {
     pub kinds: Vec<Kind>,     // empty == all kinds
     pub repo: Option<String>, // None == all repos
     pub limit: usize,
+    /// Rows to skip before the first hit -- the paging cursor. Applied
+    /// by `search` only; `count_by_kind` ignores it, since a facet count
+    /// is over the whole match set.
+    pub offset: usize,
 }
 
 pub struct Hit {
@@ -179,25 +187,60 @@ pub struct Hit {
 }
 
 /// Read-only query. Opens nothing; caller passes an open connection.
-pub fn search(db: &Connection, q: &Query) -> Result<Vec<Hit>>;
+pub fn search(db: &Connection, q: &Query) -> Result<Vec<Hit>, Error>;
+
+/// Facet totals for a query, over the whole match set (ignores
+/// `Query.offset` and `Query.limit`).
+pub fn count_by_kind(db: &Connection, q: &Query) -> Result<Vec<(Kind, u64)>, Error>;
+
+/// Whole-index counters for a status header.
+pub fn stats(db: &Connection) -> Result<Stats, Error>;
+
+/// Cheap freshness read -- (indexed source count, newest write time).
+/// Unlike `stats`, never scans the FTS5 table.
+pub fn index_freshness(db: &Connection) -> Result<(u64, Option<i64>), Error>;
+
+pub struct Stats {
+    pub per_kind: Vec<(Kind, u64)>,   // kind order stable
+    pub distinct_packages: u64,
+    pub total_documents: u64,
+    pub sources: u64,
+    pub newest_indexed_at: Option<i64>,
+}
 
 // -- writer side (dispatcher-hosted) --
 
 /// Re-index a single published target's pkg-meta. Called on publish.
-pub fn index_target(db: &Connection, repo: &str, target_key: &str,
-                    pkg_meta_path: &Path) -> Result<()>;
+/// There is no separate `target_key` argument -- the source key is
+/// derived from the path.
+pub fn index_target(db: &Connection, repo: &str, pkg_meta_path: &Path)
+    -> Result<(), Error>;
 
 /// Hash-gated sweep of the recipe tree. Called on the converge tick.
-pub fn sweep_recipes(db: &Connection, recipes_root: &Path) -> Result<SweepStats>;
+pub fn sweep_recipes(db: &Connection, recipes_root: &Path)
+    -> Result<SweepStats, Error>;
+/// Same, ignoring the hash gate -- re-reads every recipe.
+pub fn sweep_recipes_forced(db: &Connection, recipes_root: &Path)
+    -> Result<SweepStats, Error>;
 
 /// Diff the watermark against current targets.json; backfill, prune,
-/// re-index changed. Called on dispatcher startup.
-pub fn reconcile(db: &Connection, repo_root: &Path) -> Result<SweepStats>;
+/// re-index changed. Called on dispatcher startup. The repo name is
+/// explicit: one index holds several repos, so it cannot be inferred
+/// from `repo_root` alone.
+pub fn reconcile(db: &Connection, repo: &str, repo_root: &Path)
+    -> Result<SweepStats, Error>;
+/// Same, ignoring the hash gate.
+pub fn reconcile_forced(db: &Connection, repo: &str, repo_root: &Path)
+    -> Result<SweepStats, Error>;
 
 pub struct SweepStats {
     pub indexed: u64,
     pub skipped: u64,
     pub pruned: u64,
+    /// Sources whose pkg-meta would not parse. Watermarked so the
+    /// warning is logged once rather than every tick -- which also means
+    /// the package stays absent from the index until the file changes.
+    pub malformed: u64,
 }
 ```
 
@@ -272,7 +315,10 @@ visible.
     change; prune a target, assert its rows vanish.
   - Recipe-edit: change a recipe, `sweep_recipes()`, assert old flag
     rows gone and new ones present.
-- **Property:**
+- **Property:** (deferred past MVP -- the crate carries no `proptest`
+  dependency today; `tests/index.rs`'s `reconcile_is_idempotent` covers
+  the second property with a hand-written fixture rather than a
+  generator.)
   - For a randomly generated set of pkg-meta + recipes: every emitted
     document round-trips back to its source (no phantom rows), and
     every `[[files]]`/capability/flag in a source appears as exactly
@@ -282,19 +328,24 @@ visible.
 
 ## Acceptance criteria for MVP
 
-- [ ] `reconcile()` backfills a fixture repo and produces the
+- [x] `reconcile()` backfills a fixture repo and produces the
       expected per-kind row counts.
-- [ ] `search` answers file-path, who-provides, and who-requires
+- [x] `search` answers file-path, who-provides, and who-requires
       queries against the fixture.
-- [ ] `index_target()` publish-delta re-indexes one target in
+- [x] `index_target()` publish-delta re-indexes one target in
       isolation; prune removes rows.
-- [ ] `sweep_recipes()` indexes url/flag/patch documents and is
+- [x] `sweep_recipes()` indexes url/flag/patch documents and is
       hash-gated (no-op second sweep).
-- [ ] dispatch-web `/local/search` returns grouped, linkable hits.
-- [ ] CLI `query` / `reindex` / `stats` functional, count-reporting,
+- [x] dispatch-web `/local/search` returns grouped, linkable hits.
+- [x] CLI `query` / `reindex` / `stats` functional, count-reporting,
       fail-loud on empty.
-- [ ] Coverage >=90%.
-- [ ] reconcile is idempotent (second run = all skips).
+- [x] Coverage >=90%.
+- [x] reconcile is idempotent (second run = all skips).
+
+Open past MVP: the property tests above, and durable visibility for
+`SweepStats.malformed` -- it is counted per sweep but no consumer
+surfaces it, so a source that fails to parse drops out of the index
+with only a one-time log line to say so.
 
 ## Build order
 
