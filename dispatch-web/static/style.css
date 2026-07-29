@@ -1688,6 +1688,78 @@ button.chip:hover { border-color: var(--fg-mute); color: var(--fg); }
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* Refusal explanation (explainActionError). A server refusal is a
+   paragraph; this is the same content as reason -> facts -> next step,
+   each block visually separate so the operator can stop reading as soon
+   as they know what to do. The raw message stays one click away. */
+.err-explain {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7em;
+  font-size: 0.9em;
+  max-width: 46em;
+}
+.err-explain p { margin: 0; }
+.err-lbl {
+  display: block;
+  font-size: 0.8em;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--fg-mute);
+  margin-bottom: 0.15em;
+}
+.err-reason { font-size: 1.05em; }
+/* Label column sizes to the longest label rather than a guessed width:
+   a soname is the label here, and 12em chopped "libgeocode-glib-2.so.0"
+   in half while leaving the value column half empty. */
+.err-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  column-gap: 1em;
+  row-gap: 0.2em;
+  margin: 0;
+  padding: 0.5em 0.7em;
+  border-left: 3px solid var(--fail);
+  background: rgba(0, 0, 0, 0.03);
+}
+.err-facts > div { display: contents; }
+.err-facts dt {
+  font-family: var(--mono);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.err-facts dd { margin: 0; color: var(--fg-mute); overflow-wrap: anywhere; }
+.err-names { overflow-wrap: anywhere; }
+.err-note { color: var(--fg-mute); font-size: 0.9em; }
+.err-goto { display: flex; align-items: center; gap: 0.6em; flex-wrap: wrap; }
+/* The jump is an anchor, not a button (following it fires the shell's
+   own hashchange dismiss), so it needs the act-button face itself. */
+a.act {
+  font-size: 0.85em;
+  padding: 0.15em 0.6em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-panel);
+  text-decoration: none;
+  cursor: pointer;
+}
+a.act.ok { border-color: var(--ok); color: var(--ok); }
+a.act:hover { border-color: var(--fg-mute); }
+.err-goto-note { color: var(--fg-mute); font-size: 0.85em; }
+.err-raw summary { cursor: pointer; color: var(--fg-mute); font-size: 0.85em; }
+.err-raw pre {
+  margin: 0.4em 0 0 0;
+  padding: 0.5em 0.6em;
+  font-family: var(--mono);
+  font-size: 0.85em;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--fg-mute);
+}
 .modal-action .modal-foot {
   display: flex;
   justify-content: flex-end;

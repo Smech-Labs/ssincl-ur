@@ -5,6 +5,42 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-07-28"
 notes = """
+2026-07-28 (later): promotion refusals are explained, not just quoted. An
+accept refused by a promotion gate arrived in the action-failed dialog as one
+unbroken paragraph -- HTTP status, typed-error envelope, then correct but
+dense prose ("500: promote: config field "soname-abi" is missing or invalid:
+accept refused: 'libgweather' links a newer library interface than the
+stage-dev+Common+Base stage repo provides: ..."). Every recipe name in it was
+dead text, and the operator had to read to the end to find the one sentence
+saying what to do. New explainActionError in bundle.js parses the refusal and
+renders reason / facts / what-to-do as separate blocks, links every name it
+can resolve in the designer journal to its target page (target purple), and
+offers a "take me to <name>" jump to the one target that unblocks the action
+-- for soname-abi that is the likely provider, resolved by stripping the
+soname (libgeocode-glib-2.so.0 -> geocode-glib) and requiring an EXACT match
+against a target name; a guess that hits nothing renders no button, since
+sending an operator to the wrong target is worse than sending them nowhere.
+Recognizers for the three promotion gates (soname-abi, abi-cascade,
+rustlib-abi) plus 401/403; anything unrecognized still gets split one sentence
+per line. The raw server message is always kept, collapsed, under "server
+message" -- an unparsed refusal must never become a swallowed refusal.
+modalInfo now accepts a Node like modalConfirm already did. New .err-* CSS
+(facts as a max-content/1fr grid so a soname label is not chopped in half;
+a.act so the jump anchor wears the act-button face and its hashchange
+dismisses the dialog).
+
+The coupling is designer's prose, and its failure mode is quiet -- reword the
+refusal and the dialog silently drops back to the generic renderer. New
+tests/refusal_wording.rs asserts each recognizer anchor still appears in BOTH
+designer/src/promote.rs and static/bundle.js, and that designer still raises
+the three ConfigInvalid field names; a failure there says "the refusal was
+reworded, update the recognizer", which is the actual repair. Read-only on
+designer -- no cross-lane edit. Rendering verified by driving the real
+explainActionError under a stub DOM in node over six fixtures (both soname
+shapes, cascade, rustlib, 403, unrecognized) and screenshotting the result
+against the live style.css, collapsed and expanded. 291 crate tests green;
+bundle.js node --check clean. Deploy = restart the dispatch-web user unit.
+
 2026-07-28: designer attempt / proposal rows stop re-stamping history with
 the target's CURRENT N-V-R. The attempts table on a target page showed three
 attempts against "glibmm-2.84.0-2" when the first two were release 1 builds:

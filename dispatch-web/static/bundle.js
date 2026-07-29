@@ -519,6 +519,9 @@
   }
 
   // modalInfo(title, message) -- alert replacement; resolves on dismiss.
+  // A caller that built its own node (explainActionError) keeps its
+  // structure instead of being flattened into one <p>, same rule as
+  // modalConfirm.
   function modalInfo(title, message) {
     return new Promise((resolve) => {
       const shell = dialogShell(title, () => resolve());
@@ -533,10 +536,409 @@
         },
         "ok",
       );
-      shell.body.appendChild(h("p", { class: "modal-msg" }, message));
+      shell.body.appendChild(
+        message instanceof Node ? message : h("p", { class: "modal-msg" }, message),
+      );
       shell.body.appendChild(h("div", { class: "modal-foot" }, okBtn));
       okBtn.focus();
     });
+  }
+
+  // -- Action-error explanation --------------------------------------
+  //
+  // A designer-api refusal arrives as one long correct sentence: HTTP
+  // status, typed-error envelope, then a paragraph of dense prose. That
+  // is the right shape for a log line and the wrong shape for a dialog
+  // -- the operator has to read to the end to find out what they are
+  // supposed to DO, and the recipe names it mentions are dead text.
+  // These recognizers split a refusal into reason / facts / next step,
+  // link every name they can resolve to its target page, and offer a
+  // direct jump to the one target that unblocks the action. The raw
+  // message is always kept (collapsed), and an error no recognizer
+  // claims falls back to it whole -- an unparsed refusal must never be
+  // a swallowed refusal.
+
+  // "500: promote: config field "soname-abi" is missing or invalid:
+  // accept refused: <detail>" -> {status, field, detail, raw}. Every
+  // part is optional; a bare string parses to itself as `detail`.
+  function parseActionError(raw) {
+    const text = String(raw == null ? "" : raw);
+    let rest = text;
+    let status = null;
+    const st = /^(\d{3}):\s*/.exec(rest);
+    if (st) {
+      status = Number(st[1]);
+      rest = rest.slice(st[0].length);
+    }
+    let field = null;
+    const fd = /config field "([^"]+)" is (?:missing or invalid|invalid):\s*/.exec(rest);
+    if (fd) {
+      field = fd[1];
+      rest = rest.slice(fd.index + fd[0].length);
+    }
+    const refused = /^accept refused:\s*/.exec(rest);
+    if (refused) rest = rest.slice(refused[0].length);
+    return { status, field, detail: rest.trim(), raw: text };
+  }
+
+  // Recipe names a soname might plausibly be built by, most specific
+  // first: libgeocode-glib-2.so.0 -> geocode-glib-2, geocode-glib.
+  // Only ever used to look up an EXACT match in the designer journal --
+  // a guess that hits nothing renders no link, which is the right
+  // outcome. Sending an operator to the wrong target would be worse
+  // than sending them nowhere.
+  function sonameStems(soname) {
+    const out = [];
+    const push = (v) => {
+      if (v && !out.includes(v)) out.push(v);
+    };
+    const base = String(soname || "").replace(/\.so(\.\d+)*$/, "");
+    push(base);
+    push(base.replace(/-[\d.]+$/, ""));
+    const noLib = base.replace(/^lib/, "");
+    push(noLib);
+    push(noLib.replace(/-[\d.]+$/, ""));
+    push(noLib.replace(/[-.]?[\d.]+$/, ""));
+    return out.filter(Boolean);
+  }
+
+  // name -> {id, name, state, proposal, closure, stage_mode} across every
+  // closure in /local/designer. A journal we cannot read resolves to an
+  // empty index: the dialog still renders, just without links. Never
+  // throws -- an explanation must not fail louder than the error it is
+  // explaining.
+  async function designerNameIndex() {
+    const map = new Map();
+    let res = null;
+    try {
+      res = await fetchDesigner();
+    } catch (_e) {
+      return map;
+    }
+    if (!res || !res.ok || !res.data) return map;
+    for (const c of res.data.closures || []) {
+      for (const t of c.targets || []) {
+        // First closure wins: a name in two closures is rare, and the
+        // ordering here is the view's own (active work first).
+        if (!t || !t.name || map.has(t.name)) continue;
+        map.set(t.name, {
+          id: t.id,
+          name: t.name,
+          state: t.state,
+          proposal: t.pending_proposal_id || null,
+          closure: c.name,
+          stage_mode: !!c.stage_mode,
+        });
+      }
+    }
+    return map;
+  }
+
+  // A recipe name rendered in target purple, linked to its target page
+  // when the journal knows it. Unknown names stay plain mono -- the
+  // absence of a link is itself information ("this is not in a closure
+  // I can see").
+  function errName(name, index) {
+    const hit = index && index.get(name);
+    if (!hit) return h("span", { class: "mono" }, name);
+    const title = [
+      `state: ${hit.state}`,
+      `closure: ${hit.closure}`,
+      hit.proposal ? "has a pending proposal" : null,
+    ]
+      .filter(Boolean)
+      .join(" -- ");
+    return h("a", { class: "id-target", href: targetHref(hit.id), title }, name);
+  }
+
+  // Interleave linked names into a sentence: errText(index, "'", name,
+  // "' needs ...") where a bare string is literal and {name} is looked
+  // up. Keeps the recognizers readable.
+  function errText(index, parts) {
+    return parts.map((p) =>
+      p && typeof p === "object" && p.name !== undefined ? errName(p.name, index) : p,
+    );
+  }
+
+  // The dialog body every recognizer returns. `facts` is a list of
+  // [label, value-nodes] rows; `next` the imperative step; `note` the
+  // muted why-this-is-happening footnote; `goto` an optional jump.
+  // Everything except `reason` may be omitted.
+  function errExplain(spec) {
+    const box = h("div", { class: "err-explain" });
+    box.appendChild(
+      h("p", { class: "err-reason" }, h("span", { class: "err-lbl" }, "Reason"), spec.reason),
+    );
+    if (spec.facts && spec.facts.length) {
+      box.appendChild(
+        h(
+          "dl",
+          { class: "err-facts" },
+          spec.facts.map(([label, value]) =>
+            h("div", null, h("dt", null, label), h("dd", null, value)),
+          ),
+        ),
+      );
+    }
+    if (spec.paras) {
+      for (const para of spec.paras) box.appendChild(h("p", { class: "err-para" }, para));
+    }
+    if (spec.next) {
+      box.appendChild(
+        h("p", { class: "err-next" }, h("span", { class: "err-lbl" }, "What to do"), spec.next),
+      );
+    }
+    if (spec.goto) box.appendChild(spec.goto);
+    if (spec.note) box.appendChild(h("p", { class: "err-note" }, spec.note));
+    if (spec.raw) {
+      box.appendChild(
+        h(
+          "details",
+          { class: "err-raw" },
+          h("summary", null, "server message"),
+          h("pre", null, spec.raw),
+        ),
+      );
+    }
+    return box;
+  }
+
+  // The one-click escape hatch. Navigating the hash fires the
+  // dialogShell's own hashchange dismiss, so the anchor needs no
+  // onclick -- following it closes the dialog and lands on the target.
+  function errGoto(hit, why) {
+    return h(
+      "div",
+      { class: "err-goto" },
+      h("a", { class: "act ok", href: targetHref(hit.id) }, `take me to ${hit.name}`),
+      h(
+        "span",
+        { class: "err-goto-note" },
+        hit.proposal
+          ? `proposal waiting for review in ${hit.closure}`
+          : `state ${hit.state} in ${hit.closure}`,
+        why ? ` -- ${why}` : null,
+      ),
+    );
+  }
+
+  // soname-abi: the candidate links an interface no repo in the
+  // promotion path offers yet. `unmet` entries read
+  // "libgeocode-glib-2.so.0 >= 0.0 (Common+Base offers no provider)".
+  function explainSonameAbi(p, index) {
+    const m =
+      /^'([^']+)' links a newer library interface than the (.+?) stage repo provides:\s*(.+?)\.\s*The soname major/s.exec(
+        p.detail,
+      );
+    if (!m) return null;
+    const [, name, repo, listed] = m;
+    const unmet = listed.split("; ").map((entry) => {
+      const e = /^(\S+)\s*>=\s*(\S+)\s*\((?:.+?) offers (.+?)\)$/.exec(entry.trim());
+      return e
+        ? { soname: e[1], floor: e[2], have: e[3] }
+        : { soname: entry.trim(), floor: null, have: null };
+    });
+    const missing = unmet.filter((u) => u.have === "no provider");
+    const reason =
+      unmet.length === 1
+        ? errText(index, [
+            " ",
+            { name },
+            ` needs ${unmet[0].soname}, and nothing in ${repo} provides `,
+            missing.length ? "it" : "a new enough version of it",
+            " yet.",
+          ])
+        : errText(index, [
+            " ",
+            { name },
+            ` needs ${unmet.length} library interfaces that ${repo} does not provide yet.`,
+          ]);
+    // The provider we would send them to. Only the first unmet soname
+    // gets a jump: with several, the operator needs the list, not a
+    // arbitrary one of them.
+    let hit = null;
+    if (unmet.length) {
+      for (const stem of sonameStems(unmet[0].soname)) {
+        if (index.has(stem)) {
+          hit = index.get(stem);
+          break;
+        }
+      }
+    }
+    // A floor against a missing provider is noise -- ">= 0.0" tells the
+    // operator nothing, and the floor only becomes a fact worth reading
+    // once something is there to compare it against.
+    const facts = unmet.map((u) => [
+      u.soname,
+      !u.floor || u.have === "no provider"
+        ? `no provider in ${repo}`
+        : `needs interface >= ${u.floor}, ${repo} has ${u.have}`,
+    ]);
+    const next = [
+      "Promote the package that provides ",
+      unmet.length === 1 ? unmet[0].soname : "each of these",
+      " first, then accept ",
+      errName(name, index),
+      " again. In a staged closure it is enough to accept the provider's proposal into this same closure -- the batch flushes together, so the provider never has to reach ",
+      repo,
+      " on its own.",
+    ];
+    return errExplain({
+      reason,
+      facts,
+      next,
+      goto: hit ? errGoto(hit, `likely provider of ${unmet[0].soname}`) : null,
+      note: "The soname major is unchanged, so the dependency graph cannot see this gap on its own -- that is why the refusal comes at accept time rather than at build time.",
+      raw: p.raw,
+    });
+  }
+
+  // abi-cascade: this candidate bumps an ABI, so every in-closure
+  // dependent has to clear review before it can land.
+  function explainAbiCascade(p, index) {
+    const m =
+      /^'([^']+)' bumps an ABI and (\d+) dependent\(s\) have not been accepted yet:\s*(.+?)\.\s*Review/s.exec(
+        p.detail,
+      );
+    if (!m) return null;
+    const [, name, , listed] = m;
+    const deps = listed
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    // Send them to the first dependent that actually has something to
+    // review; a dependent still building has nothing to click yet.
+    const ready = deps.map((d) => index.get(d)).filter((x) => x && x.proposal);
+    const hit = ready[0] || deps.map((d) => index.get(d)).find(Boolean) || null;
+    return errExplain({
+      reason: errText(index, [
+        " ",
+        { name },
+        ` bumps an ABI, and ${deps.length} package${deps.length === 1 ? "" : "s"} that depend`,
+        deps.length === 1 ? "s" : "",
+        " on it ",
+        deps.length === 1 ? "has" : "have",
+        " not been accepted yet.",
+      ]),
+      facts: [
+        [
+          "waiting on",
+          h(
+            "span",
+            { class: "err-names" },
+            deps.map((d, i) => [i ? ", " : null, errName(d, index)]),
+          ),
+        ],
+      ],
+      next: [
+        "Review and accept each dependent's rebuild first, then accept ",
+        errName(name, index),
+        " -- the whole set promotes atomically.",
+      ],
+      goto: hit
+        ? errGoto(hit, hit.proposal ? "waiting on your review" : "not reviewable yet")
+        : null,
+      note: "To strand a dependent deliberately, the accept has to be re-run with --abi-override <reason>; that bypass is recorded on the decision note.",
+      raw: p.raw,
+    });
+  }
+
+  // rustlib-abi: the mirror image -- not "what does this need" but
+  // "what does promoting this break".
+  function explainRustlibAbi(p, index) {
+    const m =
+      /^'([^']+)' publishes (.+?), and (\d+) package\(s\) in (.+?) were compiled against a different hash of it:\s*(.+?)\.\s*A rustlib/s.exec(
+        p.detail,
+      );
+    if (!m) return null;
+    const [, name, hashes, count, repo, listed] = m;
+    const more = /\s+and (\d+) more$/.exec(listed);
+    const consumers = listed
+      .replace(/\s+and \d+ more$/, "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const hit = consumers.map((c) => index.get(c)).find(Boolean) || null;
+    return errExplain({
+      reason: errText(index, [
+        " Promoting ",
+        { name },
+        ` would republish a crate at a new hash, and ${count} package${count === "1" ? "" : "s"} in ${repo} ${count === "1" ? "was" : "were"} compiled against the old one.`,
+      ]),
+      facts: [
+        ["publishes", h("span", { class: "mono" }, hashes)],
+        [
+          "would strand",
+          h(
+            "span",
+            { class: "err-names" },
+            consumers.map((c, i) => [i ? ", " : null, errName(c, index)]),
+            more ? ` and ${more[1]} more` : null,
+          ),
+        ],
+      ],
+      next: [
+        "Re-plan the lock closure (rust_plan) so those consumers rebuild against the new hash, then accept them into this closure before ",
+        errName(name, index),
+        " -- the set flushes atomically.",
+      ],
+      goto: hit ? errGoto(hit, "one of the affected consumers") : null,
+      note: "A rustlib require is an exact hash match, so there is no slack here: the moment the provider republishes, every consumer of the old hash has no provider at all.",
+      raw: p.raw,
+    });
+  }
+
+  // Auth is the other refusal an operator hits routinely, and the
+  // server's wording ("forbidden") does not say what to do about it.
+  function explainAuth(p) {
+    if (p.status !== 401 && p.status !== 403) return null;
+    return errExplain({
+      reason:
+        p.status === 401
+          ? " No designer token was sent with this request, so the server could not tell who is asking."
+          : " The designer token in the header does not carry the role this action needs (decisions are Curator-gated).",
+      next: "Paste a token with the right role into the token box in the page header, then try the action again.",
+      raw: p.raw,
+    });
+  }
+
+  // Fallback: no recognizer claimed it. Still worth breaking the prose
+  // into sentences -- the first one is almost always the reason, and
+  // one sentence per line beats one paragraph of forty words.
+  function explainGeneric(p) {
+    const body = p.detail || p.raw;
+    const sentences = body
+      .split(/(?<=\.)\s+(?=[A-Z(])/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const [first, ...rest] = sentences.length ? sentences : [body];
+    return errExplain({
+      reason: ` ${first}`,
+      paras: rest.length ? rest : null,
+      raw: sentences.length > 1 ? p.raw : null,
+    });
+  }
+
+  // Turn a thrown Error (or any string) into a dialog body. Async
+  // because the linking needs the designer journal; a recognizer that
+  // needs no names still pays only one cached-ish fetch, and only when
+  // something actually failed.
+  async function explainActionError(raw) {
+    const p = parseActionError(raw);
+    const auth = explainAuth(p);
+    if (auth) return auth;
+    let index = new Map();
+    if (p.field) index = await designerNameIndex();
+    for (const rec of [explainSonameAbi, explainAbiCascade, explainRustlibAbi]) {
+      let node = null;
+      try {
+        node = rec(p, index);
+      } catch (_e) {
+        node = null;
+      }
+      if (node) return node;
+    }
+    return explainGeneric(p);
   }
 
   // A decision-action button. On click it runs `run()` (which POSTs
@@ -567,7 +969,10 @@
               await route({ keepScroll: true });
             }
           } catch (e) {
-            await modalInfo("action failed", String((e && e.message) || e));
+            await modalInfo(
+              "action failed",
+              await explainActionError((e && e.message) || e),
+            );
             btn.disabled = false;
           }
         },

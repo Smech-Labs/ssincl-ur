@@ -155,6 +155,11 @@ fn serve_returns_bundle_js() {
     ] {
         assert!(body.contains(marker), "bundle missing view '{marker}'");
     }
+    // The refusal explainer is not a view but is the only thing standing
+    // between an operator and a raw designer-api error paragraph.
+    for marker in ["explainActionError", "explainSonameAbi", "errExplain"] {
+        assert!(body.contains(marker), "bundle missing helper '{marker}'");
+    }
 }
 
 #[test]
