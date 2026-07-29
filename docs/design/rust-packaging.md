@@ -159,6 +159,37 @@ in its pkg-meta. Those requires drive the rebuild graph but never gate
 *install* -- the binary is statically linked and needs no crate at run time
 (see [`rustlib-capability.md`](rustlib-capability.md)).
 
+### Internal crates: the workspace hub
+
+A urlinux tool is rarely one crate. `pkg` is the `pkg-cli` member of a
+48-crate workspace, and every sibling it links is a *path* dependency with
+no crates.io release behind it. The planner treats those as **internal**
+crates:
+
+- They all share the app's **one release tarball** as their source
+  (`[[source]] name = "urlinux"`, no `unpack_to` -- the tarball is the whole
+  workspace), and each recipe selects its crate with
+  `[build] subdir = <workspace-relative dir>`.
+- They state `[rust] crate_type` explicitly. The probe cannot infer it: the
+  unpacked tree is the entire app, not one crate.
+- They **never take a semver line suffix**. A workspace member is versioned
+  in lockstep with the app, so exactly one of it exists -- whereas cargo's
+  rule that every `0.0.x` patch is incompatible would otherwise mint
+  `rust-pkg-format-0_0` beside the published `rust-pkg-format`.
+- They are **not supersedable**. An internal crate's version *is* the app's
+  version; it rides with the root rather than being compared against
+  canonical on its own, for the same reason the root is exempt.
+- They declare no `homepage` (nothing publishes them), so the operator
+  supplies the project URL once per plan.
+
+A **lib+bin root splits into two packages**: the binary under its `[[bin]]`
+target name -- which is not always the package name, `pkg-cli` ships `pkg`
+-- and `rust-<crate>` for the library half the binary links. The topo sort
+then orders the library ahead of it.
+
+`git+` dependencies, and path dependencies pointing outside the workspace,
+remain hard errors: there is no tarball to build them from.
+
 ## Version freshness and overrides
 
 Interior crate packages (the `rust-<crate>` libraries) are **not**

@@ -4,6 +4,41 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-07-29"
 notes = """
+2026-07-29 (rust_plan plans workspace hubs -- path deps are internal crates):
+rust_plan hard-errored on any non-registry dep, so a workspace hub like pkg-cli
+(one tool + 48 sibling path crates) could not be planned at all; that gap is
+why gen-rust-{external,internal}-recipes.sh existed as a second generator.
+NOW: a path package whose manifest is under cargo metadata's workspace_root is
+an INTERNAL crate -- subdir = its workspace-relative dir, sourced from the
+app's one release tarball ([[source]] name="urlinux", NO unpack_to), with
+[build] subdir and an explicit [rust] crate_type. plan_app reads Cargo.lock
+from workspace_root, not app_dir, so pointing at a member (which is how you
+choose WHICH member to plan) works. git+ deps and path deps outside the
+workspace stay hard errors -- no tarball to build them from.
+Three rules internal crates do NOT share with crates.io crates: they never take
+a semver line suffix (versioned in lockstep with the app, so exactly one line
+ever; cargo's 0.0.x-is-incompatible rule would mint rust-pkg-format-0_0 beside
+the published rust-pkg-format); they are not supersedable (their version IS the
+app's version, so they ride with the root); they get their homepage from the
+new app_homepage arg (nothing publishes them, so cargo metadata has none).
+A lib+bin root splits into TWO packages: the bin under its [[bin]] TARGET name
+(pkg-cli ships `pkg`, and the old code used the package name) plus rust-<crate>
+for the library half, which the bin names in host_only so topo orders it first.
+Also fixed: [rust] crate_type now leads its table, matching all canonical
+recipes that carry it (it was emitted last).
+VERIFIED against the live workspace: planning /home/sofar/git/urlinux/pkg-cli
+yields 232 packages, 49 internal, correct subdirs and lib+bin split. Of 51
+filed, 40 are byte-identical to the canonical recipes once version/release/
+url/sha256 are normalised away; the 9 that differ are genuine tree-vs-0.0.9
+drift (new deps rust-rustix, rust-triggers-{core,runner}; edited descriptions)
+plus the shell script's 240-char description truncation, which designer does
+not do (canonical rust-autobuilder-crate's description is cut mid-word).
+1033 designer tests pass (11 new).
+NOT DONE: actually retiring gen-rust-{external,internal}-recipes.sh is an
+operational call for the maintainer, and the three [rust]-less recipes
+(rust-lexopt, rust-paste, rust-rustversion) still need a designer-routed
+regen -- both need a real release tarball to plan from.
+
 2026-07-29 (a planned set lands all-or-none): migration 0022 adds
 targets.plan_id, stamped by rust_lock::submit_plan as
 `rustplan:<classified-diff digest>`; a planned closure is created with

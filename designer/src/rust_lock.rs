@@ -92,6 +92,28 @@ pub struct CratePkgPlan {
     pub homepage: String,
     /// SPDX license expression (cargo `license`), empty if absent.
     pub license: String,
+    /// Workspace-relative directory this crate is built from, for a crate that
+    /// lives in the app's own source tree (a cargo *path* dependency) rather
+    /// than on crates.io. Emitted as `[build] subdir`; every internal crate
+    /// shares the app's one release tarball as its source, so the subdir is
+    /// what distinguishes them. `None` for a registry crate, and for a
+    /// single-crate app whose root IS the workspace root.
+    pub subdir: Option<String>,
+}
+
+impl CratePkgPlan {
+    /// Whether this crate is a member of the app's own workspace -- built
+    /// from a subdirectory of the shared release tarball rather than from a
+    /// crates.io `.crate`.
+    pub fn is_internal(&self) -> bool {
+        self.subdir.is_some()
+    }
+
+    /// Whether this crate's source is the operator-provided app tarball: the
+    /// root, and every workspace member alongside it.
+    pub fn needs_app_source(&self) -> bool {
+        self.is_root || self.is_internal()
+    }
 }
 
 /// The planned crate-package set for one app, in topo order (dependencies
@@ -114,6 +136,10 @@ impl RustLockPlan {
 struct Metadata {
     packages: Vec<PkgMeta>,
     resolve: Resolve,
+    /// Absolute path to the workspace root -- the base every internal crate's
+    /// `[build] subdir` is relative to.
+    #[serde(default)]
+    workspace_root: String,
 }
 
 #[derive(Deserialize)]
@@ -124,6 +150,10 @@ struct PkgMeta {
     /// `registry+<url>` for a published crate, `git+<url>` for a git dep, and
     /// `null` for a path/workspace member (the root app).
     source: Option<String>,
+    /// Absolute path to this package's `Cargo.toml`. Its parent, relative to
+    /// `workspace_root`, is the crate's `[build] subdir`.
+    #[serde(default)]
+    manifest_path: String,
     targets: Vec<Target>,
     #[serde(default)]
     description: Option<String>,
@@ -142,7 +172,8 @@ struct PkgMeta {
 #[derive(Deserialize)]
 struct Target {
     kind: Vec<String>,
-    #[allow(dead_code)]
+    /// The target's own name. For a `bin` this is what lands in `/usr/bin`,
+    /// and it is not always the package name (`pkg-cli` ships `pkg`).
     name: String,
 }
 
@@ -494,9 +525,12 @@ pub fn plan_diff(
             None => PlanChange::New,
             Some((have, _)) => match pkg_resolve::cmp_nvr(&p.version, 0, have, 0) {
                 std::cmp::Ordering::Greater => PlanChange::VersionUp,
-                std::cmp::Ordering::Equal if p.is_root => PlanChange::ReleaseUp,
+                // A workspace member's version IS the app's version: it moves
+                // with the root and is not independently supersedable, so it
+                // is filed on the same terms as the root.
+                std::cmp::Ordering::Equal if p.needs_app_source() => PlanChange::ReleaseUp,
                 std::cmp::Ordering::Equal => PlanChange::Unchanged,
-                std::cmp::Ordering::Less if p.is_root => PlanChange::Downgrade,
+                std::cmp::Ordering::Less if p.needs_app_source() => PlanChange::Downgrade,
                 std::cmp::Ordering::Less => PlanChange::Superseded,
             },
         };
@@ -530,18 +564,55 @@ pub fn apply_registry_names(plan: &mut RustLockPlan, names: &CrateNames) {
             }
         }
     }
-    for p in &mut plan.packages {
-        if !(p.is_root && p.is_bin) {
-            p.package_name = names.resolve(&p.crate_name, &p.version, &run_top);
+    // Line naming exists so two semver-incompatible versions of one crates.io
+    // crate can coexist. A workspace member never has a second line: it is
+    // versioned in lockstep with the app, so there is exactly one of it ever,
+    // and cargo's rule that every 0.0.x patch is incompatible would otherwise
+    // mint `rust-pkg-format-0_0` beside the published `rust-pkg-format`.
+    let internal: BTreeSet<&str> =
+        plan.packages.iter().filter(|p| p.is_internal()).map(|p| p.crate_name.as_str()).collect();
+    let resolve = |c: &str, v: &str| -> String {
+        if internal.contains(c) {
+            format!("rust-{c}")
+        } else {
+            names.resolve(c, v, &run_top)
         }
-        let mut host_only: Vec<String> = p
-            .host_only_ids
-            .iter()
-            .map(|(c, v)| names.resolve(c, v, &run_top))
-            .collect();
-        host_only.sort();
-        host_only.dedup();
+    };
+    let renamed: Vec<(String, Vec<String>)> = plan
+        .packages
+        .iter()
+        .map(|p| {
+            let name = if p.is_root && p.is_bin {
+                p.package_name.clone()
+            } else {
+                resolve(&p.crate_name, &p.version)
+            };
+            let mut host_only: Vec<String> =
+                p.host_only_ids.iter().map(|(c, v)| resolve(c, v)).collect();
+            host_only.sort();
+            host_only.dedup();
+            (name, host_only)
+        })
+        .collect();
+    for (p, (name, host_only)) in plan.packages.iter_mut().zip(renamed) {
+        p.package_name = name;
         p.host_only = host_only;
+    }
+}
+
+/// Give every workspace member a homepage. A crates.io crate declares its own
+/// (or its `repository`); an internal crate usually declares neither, because
+/// nothing publishes it -- and the recipes still want the project's URL. The
+/// operator supplies it once per plan rather than the planner guessing.
+/// Crates that already declare one keep it.
+pub fn apply_internal_homepage(plan: &mut RustLockPlan, homepage: &str) {
+    if homepage.is_empty() {
+        return;
+    }
+    for p in &mut plan.packages {
+        if p.needs_app_source() && p.homepage.is_empty() {
+            p.homepage = sanitize_meta(homepage);
+        }
     }
 }
 
@@ -704,12 +775,30 @@ pub fn plan_from_metadata(
             .ok_or_else(|| Error::RustLock(format!("package {id:?} in resolve graph but not in packages")))?;
         let is_root = id == root;
         let registry = pkg.source.as_deref().map(|s| s.starts_with("registry+")).unwrap_or(false);
-        if !is_root && !registry {
-            return Err(Error::RustLock(format!(
-                "dependency {} {} is not a registry crate (source {:?}); git+/path deps are not supported in v0",
-                pkg.name, pkg.version, pkg.source
-            )));
-        }
+        // A path package (source null) inside the workspace is an INTERNAL
+        // crate: it ships in the app's own release tarball and builds from a
+        // subdirectory of it. Anything else with a non-registry source -- a
+        // `git+` dep, or a path dep pointing outside the workspace -- has no
+        // tarball to come from and stays a hard error.
+        let subdir = if registry {
+            None
+        } else {
+            match workspace_subdir(&md.workspace_root, &pkg.manifest_path) {
+                Some(sub) => sub,
+                // The root is the app being packaged: it is inside its own
+                // tree by definition, so it is never rejected here even when
+                // the metadata carries no paths to derive a subdir from.
+                None if is_root => None,
+                None => {
+                    return Err(Error::RustLock(format!(
+                        "dependency {} {} is neither a registry crate nor a workspace member \
+                         (source {:?}, manifest {:?}); git+ deps and path deps outside the app \
+                         tree are not supported -- there is no tarball to build them from",
+                        pkg.name, pkg.version, pkg.source, pkg.manifest_path
+                    )));
+                }
+            }
+        };
 
         let is_proc_macro = pkg.targets.iter().any(|t| t.kind.iter().any(|k| k == "proc-macro"));
         let has_lib = pkg.targets.iter().any(|t| {
@@ -726,13 +815,21 @@ pub fn plan_from_metadata(
         let is_bin = if is_root { has_bin } else { has_bin && !has_lib };
         // For a lib+bin dependency, force the probe's lib routing.
         let crate_type_lib = !is_root && has_lib && has_bin && !is_proc_macro;
-        // Only a binary root keeps its bare crate name; a rustlib-only root
-        // ships a `rustlib` subpackage and no `bin`, so it takes the `rust-`
-        // prefix like any dependency library (docs/design/rust-packaging.md).
-        let package_name = if is_root && is_bin {
-            pkg.name.clone()
-        } else {
-            format!("rust-{}", pkg.name)
+        // Only a binary root keeps a bare (non-`rust-`) name, and it is the
+        // BIN TARGET's name, not the package's: that is what lands in
+        // /usr/bin, and cargo lets them differ (`pkg-cli` ships `pkg`). A
+        // rustlib-only root ships a `rustlib` subpackage and no bin, so it
+        // takes the `rust-` prefix like any dependency library (see
+        // docs/design/rust-packaging.md).
+        let bin_target = pkg
+            .targets
+            .iter()
+            .find(|t| t.kind.iter().any(|k| k == "bin"))
+            .map(|t| t.name.clone());
+        let package_name = match (is_root && is_bin, &bin_target) {
+            (true, Some(bin)) => bin.clone(),
+            (true, None) => pkg.name.clone(),
+            _ => format!("rust-{}", pkg.name),
         };
 
         let node = node_by_id.get(id.as_str());
@@ -769,7 +866,7 @@ pub fn plan_from_metadata(
         host_only_ids.sort();
         host_only_ids.dedup();
 
-        let sha256 = if is_root {
+        let sha256 = if is_root || subdir.is_some() {
             String::new()
         } else {
             checksums
@@ -797,7 +894,26 @@ pub fn plan_from_metadata(
                 pkg.homepage.as_deref().or(pkg.repository.as_deref()).unwrap_or_default(),
             ),
             license: normalize_license(pkg.license.as_deref().unwrap_or_default()),
+            subdir: subdir.clone(),
         });
+
+        // A lib+bin root is two packages: the binary that lands in /usr/bin
+        // and the crate library other internal crates link. Cargo describes
+        // them as one package, so the split happens here -- the bin names the
+        // lib in its host_only, which the topo sort then orders behind it.
+        if is_root && is_bin && has_lib && !is_proc_macro {
+            let lib_name = format!("rust-{}", pkg.name);
+            let mut lib = packages.last().expect("root just pushed").clone();
+            let bin = packages.last_mut().expect("root just pushed");
+            bin.host_only.push(lib_name.clone());
+            bin.host_only.sort();
+            bin.host_only_ids.push((pkg.name.clone(), pkg.version.clone()));
+            bin.host_only_ids.sort();
+            lib.package_name = lib_name;
+            lib.is_bin = false;
+            lib.crate_type_lib = true;
+            packages.push(lib);
+        }
     }
 
     // Topo order (dependencies first) using designer's own ranker over the
@@ -811,6 +927,21 @@ pub fn plan_from_metadata(
     });
 
     Ok(RustLockPlan { packages })
+}
+
+/// The workspace-relative directory of `manifest_path`, or `None` when it is
+/// not under `workspace_root` at all. `Some(None)` for a manifest that IS the
+/// workspace root (a single-crate app -- no subdir to build from).
+fn workspace_subdir(workspace_root: &str, manifest_path: &str) -> Option<Option<String>> {
+    if workspace_root.is_empty() || manifest_path.is_empty() {
+        return None;
+    }
+    let dir = Path::new(manifest_path).parent()?;
+    match dir.strip_prefix(workspace_root) {
+        Ok(rel) if rel.as_os_str().is_empty() => Some(None),
+        Ok(rel) => Some(Some(rel.to_string_lossy().into_owned())),
+        Err(_) => None,
+    }
 }
 
 /// Extract crate `.crate` sha256s from a `Cargo.lock`, keyed `"<name> <version>"`.
@@ -878,10 +1009,16 @@ pub fn render_recipe(
         ),
     };
     let mut source = toml::value::Table::new();
-    source.insert("name".into(), s("main"));
+    // A workspace member is one crate inside the app's single release
+    // tarball, so the source is named for the app and the tree is used where
+    // it unpacks -- `[build] subdir` selects the crate. A crates.io `.crate`
+    // (and a single-crate root) unpacks in place as `main`.
+    source.insert("name".into(), s(if plan.is_internal() { "urlinux" } else { "main" }));
     source.insert("url".into(), s(&url));
     source.insert("sha256".into(), s(&sha));
-    source.insert("unpack_to".into(), s("."));
+    if !plan.is_internal() {
+        source.insert("unpack_to".into(), s("."));
+    }
 
     let mut build_deps = toml::value::Table::new();
     // pkgconfig:<module> capability deps for a dynamic -sys crate; the
@@ -891,11 +1028,18 @@ pub fn render_recipe(
     build_deps.insert("host_only".into(), arr(&plan.host_only));
 
     let mut rust = toml::value::Table::new();
-    rust.insert("default_features".into(), toml::Value::Boolean(false));
-    rust.insert("features".into(), arr(&plan.features));
-    if plan.crate_type_lib {
+    // `crate_type` leads the table, matching the canonical tree. A workspace
+    // member always states it: the tarball holds the whole app, so the probe
+    // cannot infer from the tree which half of a lib+bin crate this recipe
+    // is. A crates.io crate says so only to force the library half of a
+    // lib+bin dependency.
+    if plan.is_internal() {
+        rust.insert("crate_type".into(), s(if plan.is_bin { "bin" } else { "lib" }));
+    } else if plan.crate_type_lib {
         rust.insert("crate_type".into(), s("lib"));
     }
+    rust.insert("default_features".into(), toml::Value::Boolean(false));
+    rust.insert("features".into(), arr(&plan.features));
     if !plan.dep_externs.is_empty() {
         let mut externs = toml::value::Table::new();
         for (pkg_ident, import_ident) in &plan.dep_externs {
@@ -926,8 +1070,25 @@ pub fn render_recipe(
     // A hand-added [build] stanza cargo metadata cannot derive (rust-spdx's
     // license_scan_exclude). Re-emitted verbatim so regenerating never drops a
     // fix someone put on the live recipe.
-    if let Some(b) = build {
-        doc.insert("build".into(), b.clone());
+    let carried = build.and_then(toml::Value::as_table).cloned();
+    match (&plan.subdir, carried) {
+        (None, None) => {}
+        (None, Some(b)) => {
+            doc.insert("build".into(), toml::Value::Table(b));
+        }
+        (Some(sub), carried) => {
+            // `subdir` is derived, so it wins over a stale carried value and
+            // leads the table; the rest of the carried keys (pkg's completion
+            // post_install) ride along after it, in their original order.
+            let mut b = toml::value::Table::new();
+            b.insert("subdir".into(), s(sub));
+            for (k, v) in carried.unwrap_or_default() {
+                if k != "subdir" {
+                    b.insert(k, v);
+                }
+            }
+            doc.insert("build".into(), toml::Value::Table(b));
+        }
     }
     toml::Value::Table(doc)
 }
@@ -952,8 +1113,15 @@ pub fn plan_app(app_dir: &Path, triple: &str) -> Result<RustLockPlan, Error> {
     }
     let json = String::from_utf8(out.stdout)
         .map_err(|e| Error::RustLock(format!("cargo metadata output not utf-8: {e}")))?;
-    let lock = std::fs::read_to_string(app_dir.join("Cargo.lock"))
-        .map_err(|e| Error::RustLock(format!("read {}/Cargo.lock: {e}", app_dir.display())))?;
+    // The lock is one per workspace, so pointing at a member (which is how you
+    // choose WHICH member to plan) must still read the root's lock.
+    let ws_root = serde_json::from_str::<serde_json::Value>(&json)
+        .ok()
+        .and_then(|v| v.get("workspace_root")?.as_str().map(PathBuf::from))
+        .unwrap_or_else(|| app_dir.to_path_buf());
+    let lock_path = ws_root.join("Cargo.lock");
+    let lock = std::fs::read_to_string(&lock_path)
+        .map_err(|e| Error::RustLock(format!("read {}: {e}", lock_path.display())))?;
     let checksums = parse_lock_checksums(&lock)?;
     plan_from_metadata(&json, &checksums)
 }
@@ -980,6 +1148,28 @@ pub fn write_plan_recipes(
     release: u32,
     names: &CrateNames,
 ) -> Result<(Vec<PlannedCandidate>, PlanDiff), Error> {
+    // An internal crate has no crates.io source to fall back on, so a plan
+    // that carries workspace members cannot be written without the app
+    // tarball. Fail loudly here rather than emitting recipes with an empty
+    // url that only break at fetch time.
+    if app_source.is_none() {
+        let internal: Vec<&str> = plan
+            .packages
+            .iter()
+            .filter(|p| p.is_internal())
+            .map(|p| p.package_name.as_str())
+            .collect();
+        if !internal.is_empty() {
+            return Err(Error::RustLock(format!(
+                "this plan has {} workspace-member crate(s) ({}{}) that build from the app's own \
+                 release tarball, but no app_url/app_sha256 was given -- there is nothing to \
+                 source them from",
+                internal.len(),
+                internal[..internal.len().min(5)].join(", "),
+                if internal.len() > 5 { ", ..." } else { "" },
+            )));
+        }
+    }
     let diff = plan_diff(plan, names, app_source.is_some(), release);
     let filed: BTreeMap<&str, &PlanEntry> = diff
         .entries
@@ -994,7 +1184,8 @@ pub fn write_plan_recipes(
         let Some(planned) = filed.get(entry.package_name.as_str()) else {
             continue;
         };
-        let source_override = if entry.is_root { app_source } else { None };
+        // Every workspace member shares the app's one release tarball.
+        let source_override = if entry.needs_app_source() { app_source } else { None };
         let doc =
             render_recipe(entry, source_override, planned.release, names.build_table(&entry.package_name));
         let raw = toml::to_string(&doc)
@@ -1267,7 +1458,10 @@ mod tests {
             "\"source\":\"git+https://example/sha2\",\n         \"description\":\"SHA-2 hash functions\"",
         );
         let err = plan_from_metadata(&bad, &sums()).unwrap_err();
-        assert!(matches!(&err, Error::RustLock(m) if m.contains("not a registry crate")), "got: {err:?}");
+        assert!(
+            matches!(&err, Error::RustLock(m) if m.contains("neither a registry crate nor a workspace member")),
+            "got: {err:?}"
+        );
     }
 
     #[test]
@@ -1873,6 +2067,218 @@ mod tests {
         assert_eq!(a.digest().len(), 16);
     }
 
+
+    /// A two-member workspace: `tool` (lib+bin, the root) plus a path dep
+    /// `helper`, and one crates.io dep. Shaped like `cargo metadata` output.
+    const WS_META: &str = r#"{
+      "workspace_root":"/w",
+      "packages":[
+        {"name":"tool","version":"0.3.0","id":"tool 0.3.0 (path+file:///w/tool)","source":null,
+         "manifest_path":"/w/tool/Cargo.toml",
+         "targets":[{"kind":["lib"],"name":"tool"},{"kind":["bin"],"name":"mytool"}],
+         "description":"A tool.","license":"GPL-3.0-or-later"},
+        {"name":"helper","version":"0.3.0","id":"helper 0.3.0 (path+file:///w/nested/helper)","source":null,
+         "manifest_path":"/w/nested/helper/Cargo.toml",
+         "targets":[{"kind":["lib"],"name":"helper"}],
+         "description":"A helper.","license":"GPL-3.0-or-later"},
+        {"name":"cfg-if","version":"1.0.4","id":"cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
+         "source":"registry+https://github.com/rust-lang/crates.io-index",
+         "manifest_path":"/home/u/.cargo/registry/src/x/cfg-if-1.0.4/Cargo.toml",
+         "targets":[{"kind":["lib"],"name":"cfg_if"}],"description":"cfg if","license":"MIT"}
+      ],
+      "resolve":{
+        "root":"tool 0.3.0 (path+file:///w/tool)",
+        "nodes":[
+          {"id":"tool 0.3.0 (path+file:///w/tool)","features":[],
+           "deps":[{"pkg":"helper 0.3.0 (path+file:///w/nested/helper)","name":"helper","dep_kinds":[{"kind":null}]}]},
+          {"id":"helper 0.3.0 (path+file:///w/nested/helper)","features":[],
+           "deps":[{"pkg":"cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)","name":"cfg_if","dep_kinds":[{"kind":null}]}]},
+          {"id":"cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)","features":[],"deps":[]}
+        ]
+      }
+    }"#;
+
+    fn ws_sums() -> BTreeMap<String, String> {
+        [("cfg-if 1.0.4".to_string(), "c".repeat(64))].into_iter().collect()
+    }
+
+    #[test]
+    fn a_workspace_member_is_planned_with_its_subdir() {
+        let plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
+        let helper = plan.packages.iter().find(|p| p.crate_name == "helper").unwrap();
+        // Nested members keep their full workspace-relative path.
+        assert_eq!(helper.subdir.as_deref(), Some("nested/helper"));
+        assert!(helper.is_internal());
+        assert!(helper.needs_app_source());
+        assert_eq!(helper.sha256, "", "an internal crate has no .crate checksum");
+        // A crates.io crate is untouched by any of this.
+        let cfg_if = plan.packages.iter().find(|p| p.crate_name == "cfg-if").unwrap();
+        assert_eq!(cfg_if.subdir, None);
+        assert!(!cfg_if.is_internal());
+        assert_eq!(cfg_if.sha256, "c".repeat(64));
+    }
+
+    #[test]
+    fn a_lib_plus_bin_root_splits_into_a_bin_named_for_its_target_and_a_library() {
+        let plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
+        // The bin takes the [[bin]] target name, not the package name.
+        let bin = plan.packages.iter().find(|p| p.package_name == "mytool").unwrap();
+        assert!(bin.is_bin && bin.is_root);
+        assert_eq!(bin.subdir.as_deref(), Some("tool"));
+        // ...and links the library half, which is a package of its own.
+        assert!(bin.host_only.contains(&"rust-tool".to_string()));
+        let lib = plan.packages.iter().find(|p| p.package_name == "rust-tool").unwrap();
+        assert!(!lib.is_bin);
+        assert_eq!(lib.subdir.as_deref(), Some("tool"));
+        // Topo order puts the library before the binary that links it.
+        let pos = |n: &str| plan.packages.iter().position(|p| p.package_name == n).unwrap();
+        assert!(pos("rust-tool") < pos("mytool"));
+        assert!(pos("rust-helper") < pos("rust-tool"));
+    }
+
+    #[test]
+    fn an_internal_crate_renders_the_shared_tarball_and_a_subdir() {
+        let plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
+        let helper = plan.packages.iter().find(|p| p.crate_name == "helper").unwrap();
+        let doc = render_recipe(helper, Some(("https://x/app-0.3.0.tar.gz", "abcd")), 2, None);
+        let get = |path: &[&str]| -> Option<&toml::Value> {
+            let mut cur = &doc;
+            for k in path {
+                cur = cur.get(k)?;
+            }
+            Some(cur)
+        };
+        let src = &get(&["source"]).unwrap().as_array().unwrap()[0];
+        assert_eq!(src.get("name").unwrap().as_str(), Some("urlinux"));
+        assert_eq!(src.get("url").unwrap().as_str(), Some("https://x/app-0.3.0.tar.gz"));
+        // The tarball holds the whole app, so it is NOT unpacked in place --
+        // `subdir` selects the crate.
+        assert!(src.get("unpack_to").is_none(), "{src}");
+        assert_eq!(get(&["build", "subdir"]).unwrap().as_str(), Some("nested/helper"));
+        assert_eq!(get(&["rust", "crate_type"]).unwrap().as_str(), Some("lib"));
+    }
+
+    #[test]
+    fn a_carried_build_stanza_keeps_its_keys_and_subdir_leads() {
+        // `pkg` carries hand-written completion post_install; a regen must
+        // keep it, and `subdir` is derived so it wins and leads the table.
+        let plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
+        let bin = plan.packages.iter().find(|p| p.package_name == "mytool").unwrap();
+        let carried: toml::Value =
+            toml::from_str("subdir = \"stale\"\npost_install = [\"do a thing\"]").unwrap();
+        let doc = render_recipe(bin, Some(("https://x/a.tar.gz", "abcd")), 1, Some(&carried));
+        let build = doc.get("build").unwrap().as_table().unwrap();
+        let keys: Vec<&str> = build.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["subdir", "post_install"]);
+        assert_eq!(build["subdir"].as_str(), Some("tool"), "derived beats carried");
+        assert_eq!(doc.get("rust").unwrap().get("crate_type").unwrap().as_str(), Some("bin"));
+    }
+
+    #[test]
+    fn an_internal_crate_never_takes_a_semver_line_suffix() {
+        // Workspace members are versioned in lockstep with the app, so there
+        // is only ever one of each. Cargo's rule that every 0.0.x patch is
+        // incompatible would otherwise mint `rust-helper-0_3` beside the
+        // published `rust-helper`.
+        let reg = registry(&[("rust-helper", "0.3.9", 4, None), ("rust-cfg-if", "1.0.4", 6, None)]);
+        let names = CrateNames::load(reg.path());
+        let mut plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+        assert!(plan.packages.iter().any(|p| p.package_name == "rust-helper"));
+        assert!(!plan.packages.iter().any(|p| p.package_name.starts_with("rust-helper-")));
+        // ...and its consumers name it that way too.
+        let bin = plan.packages.iter().find(|p| p.package_name == "mytool").unwrap();
+        assert!(bin.host_only.contains(&"rust-tool".to_string()), "{:?}", bin.host_only);
+    }
+
+    #[test]
+    fn an_internal_crate_is_filed_even_when_the_registry_carries_a_newer_one() {
+        // Its version IS the app's version. Superseding it individually would
+        // file a set that half-belongs to a release the operator did not ask
+        // for -- the same reason the root is exempt.
+        let reg = registry(&[("rust-helper", "0.9.0", 4, None)]);
+        let names = CrateNames::load(reg.path());
+        let mut plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+        let diff = plan_diff(&plan, &names, true, 1);
+        let helper = entry(&diff, "rust-helper");
+        assert_eq!(helper.change, PlanChange::Downgrade);
+        assert!(helper.change.is_filed());
+    }
+
+    #[test]
+    fn a_git_dependency_and_an_out_of_tree_path_dep_are_still_rejected() {
+        // Neither is in the app's tarball, so there is nothing to build from.
+        let git = WS_META.replace(
+            "\"source\":\"registry+https://github.com/rust-lang/crates.io-index\",\n         \"manifest_path\":\"/home/u/.cargo/registry/src/x/cfg-if-1.0.4/Cargo.toml\"",
+            "\"source\":null,\n         \"manifest_path\":\"/elsewhere/cfg-if/Cargo.toml\"",
+        );
+        let err = plan_from_metadata(&git, &ws_sums()).unwrap_err();
+        assert!(
+            matches!(&err, Error::RustLock(m) if m.contains("nor a workspace member")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn writing_a_workspace_plan_without_the_app_tarball_is_a_loud_error() {
+        let names = CrateNames::empty();
+        let mut plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+        let tmp = tempfile::tempdir().unwrap();
+        let err = write_plan_recipes(&plan, tmp.path(), None, 1, &names).unwrap_err();
+        let Error::RustLock(m) = err else { panic!() };
+        assert!(m.contains("workspace-member crate(s)"), "{m}");
+        assert!(m.contains("nothing to source them from"), "{m}");
+    }
+
+    #[test]
+    fn every_workspace_member_shares_the_one_app_tarball() {
+        let names = CrateNames::empty();
+        let mut plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+        let tmp = tempfile::tempdir().unwrap();
+        let (cands, _) = write_plan_recipes(
+            &plan,
+            tmp.path(),
+            Some(("https://x/app-0.3.0.tar.gz", "abcd")),
+            1,
+            &names,
+        )
+        .unwrap();
+        assert_eq!(cands.len(), 4, "helper, tool-lib, tool-bin, cfg-if");
+        for n in ["rust-helper", "rust-tool", "mytool"] {
+            let t = std::fs::read_to_string(tmp.path().join(n).join("recipe.toml")).unwrap();
+            assert!(t.contains("https://x/app-0.3.0.tar.gz"), "{n}: {t}");
+            assert!(t.contains("name = \"urlinux\""), "{n}: {t}");
+        }
+        // The crates.io dep still comes from crates.io.
+        let cfg = std::fs::read_to_string(tmp.path().join("rust-cfg-if/recipe.toml")).unwrap();
+        assert!(cfg.contains("static.crates.io"), "{cfg}");
+    }
+
+    #[test]
+    fn app_homepage_fills_in_only_workspace_members_that_declare_none() {
+        let mut plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
+        apply_internal_homepage(&mut plan, "https://example.org/app");
+        for p in plan.packages.iter().filter(|p| p.needs_app_source()) {
+            assert_eq!(p.homepage, "https://example.org/app", "{}", p.package_name);
+        }
+        // A crates.io crate keeps whatever it declares (here: nothing).
+        let cfg = plan.packages.iter().find(|p| p.crate_name == "cfg-if").unwrap();
+        assert_eq!(cfg.homepage, "");
+    }
+
+    #[test]
+    fn workspace_subdir_rejects_paths_outside_the_root() {
+        assert_eq!(workspace_subdir("/w", "/w/a/Cargo.toml"), Some(Some("a".into())));
+        assert_eq!(workspace_subdir("/w", "/w/a/b/Cargo.toml"), Some(Some("a/b".into())));
+        // The manifest IS the workspace root: a single-crate app, no subdir.
+        assert_eq!(workspace_subdir("/w", "/w/Cargo.toml"), Some(None));
+        assert_eq!(workspace_subdir("/w", "/elsewhere/a/Cargo.toml"), None);
+        assert_eq!(workspace_subdir("", "/w/a/Cargo.toml"), None);
+    }
+
     fn entry<'a>(diff: &'a PlanDiff, name: &str) -> &'a PlanEntry {
         diff.entries
             .iter()
@@ -1880,4 +2286,5 @@ mod tests {
             .unwrap_or_else(|| panic!("no diff entry for {name}"))
     }
 }
+
 
