@@ -43,11 +43,12 @@ pub fn is_runtime(subpkg: &str) -> bool {
 
 /// Split `name` or `name/subpkg`. A subpkg keeps any variant suffix, so
 /// `coreutils/lang/af` splits into `coreutils` and `lang/af`.
+///
+/// One implementation with pkg-set's member split, because it is one grammar:
+/// a set member IS a spec an operator could have typed
+/// (docs/design/package-sets.md).
 pub fn split_subpkg(arg: &str) -> (&str, Option<&str>) {
-    match arg.split_once('/') {
-        Some((n, s)) => (n, Some(s)),
-        None => (arg, None),
-    }
+    pkg_set::split_package_member(arg)
 }
 
 /// Split `spec` or `spec=version`.
