@@ -214,15 +214,28 @@ CVEs post-promotion). `cve_groups` and `cve_verdicts` are written by
 
 Version comparison uses the following precedence:
 1. If both strings parse as semver: semver ordering.
-2. Otherwise: split on `.` and `-`; compare components numerically where
-   possible, lexicographically otherwise. Strip RPM-style epoch prefix
-   (`N:`) and release suffix (`-N.xxx`) from OSV ECOSYSTEM range values
-   before comparison.
+2. Otherwise: split on `.`, `-` and `_`; compare components numerically
+   where possible, lexicographically otherwise. An RPM-style epoch prefix
+   (`N:`) is stripped. A release suffix is **not** stripped -- it is
+   tokenized like any other component, so `1.5.2` ranks below `1.5.2-1.fc43`
+   and the CVE stays flagged. Stripping it would rank the two equal and
+   silently clear the CVE, which is the wrong direction (see below).
+
+`version-line` ranks a trailing *text* component below the numeric it
+follows, so that a pre-release sorts before its release: `2.6.1-rc1` is
+below `2.6.1`. Distro trackers reuse the same shape for a rebuild of an
+upstream version we ship verbatim -- `2.0.21-stable`, `1.5.2-r2`, `1.4-p6`
+-- where the meaning is the opposite: the fix exists only in the rebuild,
+and we do not have it. `autobuilder-cve` therefore wraps the comparator
+(`version::fix_is_ahead`): a `fixed` value that is exactly our version plus
+a suffix counts as a fix we are missing, unless the suffix is a recognized
+pre-release marker (`rc`, `alpha`, `beta`, `pre`, `dev`, `snapshot`).
 
 False positives (our version is affected by semver comparison but the distro
 advisory was for a backported build with the same upstream version) are
 acceptable -- they surface as `NeedsReview` groups and the human marks them
 `Waived`. False negatives (a real CVE missed entirely) are not acceptable.
+Every rule above resolves ambiguity in that direction.
 
 ## Key invariants
 

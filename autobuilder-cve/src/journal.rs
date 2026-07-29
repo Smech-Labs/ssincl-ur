@@ -15,10 +15,10 @@ use ulid::Ulid;
 
 use crate::error::Error;
 use crate::id::GroupId;
-use version_line::{DEFAULT_LINE, compare, in_range, validate as validate_line};
+use version_line::{DEFAULT_LINE, compare, validate as validate_line};
 
 use crate::model::{Applicability, CveStatus, Severity, ecosystem_is_authoritative};
-use crate::version::applicability;
+use crate::version::{applicability, range_matches};
 use crate::{
     CveDetail, CveGroup, CveRef, CveScanResult, CveVerdict, Exposure, LineSpec, PkgAlias,
     PromotionBlocked,
@@ -151,7 +151,7 @@ fn query_matches(
         if acc.summary.is_none() {
             acc.summary = summary.filter(|s| !s.is_empty());
         }
-        if in_range(version, introduced.as_deref(), fixed.as_deref()) {
+        if range_matches(version, introduced.as_deref(), fixed.as_deref()) {
             acc.matched = true;
             if acc.matched_fixed.is_none() {
                 acc.matched_fixed = fixed.clone();
@@ -866,7 +866,7 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
         // A record often carries several ranges for this package (one per
         // distro release / upstream branch), each with its own fixed
         // version. Show the fix RELEVANT to our version -- the range our
-        // version actually falls in, the same in_range predicate `scan`
+        // version actually falls in, the same range_matches predicate `scan`
         // matched on -- not an arbitrary earlier-branch fix. (OpenSSL
         // backports a CVE to 3.0.x, 3.5.x and 3.6.x; on 3.6.2 the
         // actionable fix is 3.6.3, not 3.0.20.)
@@ -885,7 +885,7 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let chosen = rows
             .iter()
-            .find(|row| in_range(&group.version, row.3.as_deref(), row.4.as_deref()))
+            .find(|row| range_matches(&group.version, row.3.as_deref(), row.4.as_deref()))
             .or_else(|| rows.first());
         let Some((aliases, severity, cvss, _introduced, fixed, summary, refs_json, source)) = chosen
         else {

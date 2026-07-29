@@ -2,8 +2,53 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-cve.md"
 progress_pct = 80
-last_updated = "2026-06-24"
+last_updated = "2026-07-28"
 notes = """
+2026-07-28 (review sweep, BLOCKER): doc/code drift on version comparison,
+resolved by fixing BOTH halves -- the doc was the wrong one, and there was a
+separate real bug next to it. Maintainer approved the docs/ edit.
+
+The doc claimed OSV ECOSYSTEM range values had their RPM-style release suffix
+(-N.xxx) stripped before comparison. No such wrapper existed on either side of
+the version-line boundary. But implementing it as written would have been
+actively harmful: the comparator already ranks 1.5.2 below 1.5.2-1.fc43, so
+the CVE stays flagged; stripping would rank them equal and silently clear it.
+The doc prescribed a change that manufactures false negatives, the one outcome
+this crate does not accept. The doc now describes the tokenization that ships
+and says why the suffix is deliberately not stripped.
+
+The real bug is in a shape the doc never mentioned. version-line ranks a
+trailing text component below the numeric it follows, which is right for a
+pre-release (2.6.1-rc1 is before 2.6.1) and backwards for a distro rebuild of
+a version we ship verbatim (2.0.21-stable, 1.5.2-r2, 1.4-p6, 9.3.2-P1). There
+the fix exists only in the rebuild, so compare() answering Greater meant we
+concluded we already carried a fix we do not have -- a false negative, in the
+comparator, silent.
+
+Fix per this crate CLAUDE.md ("if a real false-negative shows up, fix the
+comparator with a regression test, do not swap the strategy wholesale"):
+version::fix_is_ahead wraps compare(), and version::range_matches wraps
+in_range(). A fixed value that is exactly our version plus a suffix counts as
+a fix we are missing, unless the suffix is a recognized pre-release marker
+(rc, alpha, beta, pre, dev, snapshot) -- there the original ranking is
+correct. Both scan-side call sites in journal.rs and both comparisons in
+applicability() now go through the wrappers, so the tier decision cannot
+suppress a rebuild-suffixed fix as AlreadyFixedOnBranch either.
+
+Live blast radius measured before landing, against /data/cve/journal.sqlite:
+695 of 418139 range values contain a dash (0.2%), 694 of them Debian, 1
+Alpine. 28 rows carry a pkg_name we ship (mc, libevent, automake, zsh,
+e2fsprogs) and in every one our version is whole minor releases ahead of the
+suffixed value, so no verdict changes today. This closes a latent hazard, not
+an active miss.
+
+6 new regression tests over the live shapes, 3 verified to fail against the
+raw comparator. 22 unit + 36 integration tests green.
+
+Left open, from the same review and NOT fixed here: [MAJOR] the Tier 0 / no
+internal crate dependencies claim in this crate CLAUDE.md and the component
+doc is false -- version-line is an internal dependency.
+
 2026-06-24: review-accuracy fixes to the journal read surface. (1) Version
 comparator now splits each component at every digit<->letter boundary, so a
 glued alphanumeric like openssh "3p1" tokenizes to 3.p.1 instead of an opaque
