@@ -28,7 +28,7 @@ EnvironmentFile=-%h/.config/urlinux/deploy.env
 #
 # To watch more/other layers or tune the interval/floor, drop a
 # bump-watcher.toml under <root>/config (see bump-watcher/src/config.rs).
-ExecStart=%h/.cargo/bin/cargo run -p bump-watcher -- watch
+ExecStart=%h/.cargo/bin/cargo run --release -p bump-watcher -- watch
 Restart=on-failure
 RestartSec=30
 KillSignal=SIGTERM

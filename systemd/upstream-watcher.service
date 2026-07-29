@@ -43,7 +43,7 @@ EnvironmentFile=-%h/.config/urlinux/deploy.env
 # registry's closure, never a consumed one. Enable/disable a node's
 # watch_upstream in the topology (node editor) instead of editing this unit;
 # a floors-only consumer that realizes only `dev` watches exactly `dev`.
-ExecStart=%h/.cargo/bin/cargo run -p upstream-watcher -- watch \
+ExecStart=%h/.cargo/bin/cargo run --release -p upstream-watcher -- watch \
     --dispatch-config ${URLINUX_DATA_ROOT}/config/dispatch.toml \
     --designer-mcp '%h/git/urlinux/target/debug/designer-mcp serve ${URLINUX_DATA_ROOT}' \
     --reconcile-interval 120

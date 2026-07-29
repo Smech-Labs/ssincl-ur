@@ -12,7 +12,7 @@ Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 Environment=URLINUX_DATA_ROOT=%h/git/urlinux/data
 EnvironmentFile=-%h/.config/urlinux/deploy.env
 # The argument is the data ROOT; designer works under <root>/designer.
-ExecStart=%h/.cargo/bin/cargo run -p designer --bin designer -- run ${URLINUX_DATA_ROOT} --watch
+ExecStart=%h/.cargo/bin/cargo run --release -p designer --bin designer -- run ${URLINUX_DATA_ROOT} --watch
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM

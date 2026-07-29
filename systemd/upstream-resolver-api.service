@@ -18,7 +18,7 @@ EnvironmentFile=-%h/.config/urlinux/deploy.env
 # checks the token role only (Viewer reads; Curator for key_lookup
 # persist).
 # --socket omitted: defaults to <root>/state/upstream-resolver-api.sock (deploy-env Layout).
-ExecStart=%h/.cargo/bin/cargo run -p upstream-resolver --bin upstream-resolver-api -- serve ${URLINUX_DATA_ROOT} --auth-verify-key-file ${URLINUX_DATA_ROOT}/keys/auth-dev.pub.hex
+ExecStart=%h/.cargo/bin/cargo run --release -p upstream-resolver --bin upstream-resolver-api -- serve ${URLINUX_DATA_ROOT} --auth-verify-key-file ${URLINUX_DATA_ROOT}/keys/auth-dev.pub.hex
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM
