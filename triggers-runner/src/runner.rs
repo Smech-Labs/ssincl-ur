@@ -224,7 +224,10 @@ impl Runner {
         rule: &TriggerRule,
         inv: &ParamInvocation,
     ) -> Result<SbCommand, ExecError> {
-        let mut args = rule.command.args.clone();
+        let mut args = Vec::with_capacity(rule.command.args.len() + inv.extra_args.len());
+        for arg in &rule.command.args {
+            args.push(self.translate_static_arg(arg)?);
+        }
         for extra in &inv.extra_args {
             match extra {
                 ExtraArg::Path(p) => {
@@ -261,6 +264,28 @@ impl Runner {
 
     fn translate_path(&self, p: &Path) -> Result<PathBuf, ExecError> {
         self.translate(&p.to_string_lossy())
+    }
+
+    /// Re-root a static `command.args` entry that names an FHS path.
+    ///
+    /// Rules bake absolute paths straight into their arg vector
+    /// (`update-mime-database /usr/share/mime`). Untranslated, Prebake
+    /// hands the tool the real host path -- which is not in `fs_allow`,
+    /// since `build_spec` only ever adds the re-rooted equivalent -- and
+    /// landlock denies it. `program` and resolver-derived `ExtraArg::Path`
+    /// were already translated; this closes the third case.
+    ///
+    /// A leading `/` is the whole test. Every other arg in the default
+    /// ruleset is a flag or subcommand (`-a`, `update`, `daemon-reload`,
+    /// `--preset-mode=enable-only`), none of which start with one. An
+    /// embedded path (`--datadir=/usr/share`) would still slip through;
+    /// closing that properly means teaching `triggers_core::Command` to
+    /// mark which args are path-shaped, which is that crate's call.
+    fn translate_static_arg(&self, arg: &str) -> Result<String, ExecError> {
+        if !arg.starts_with('/') {
+            return Ok(arg.to_string());
+        }
+        Ok(self.translate(arg)?.to_string_lossy().into_owned())
     }
 }
 
@@ -563,6 +588,149 @@ mod tests {
                 "--verbose".to_string(),
             ]
         );
+    }
+
+    // The blocker: two default rules bake an FHS path into command.args
+    // (update-mime-database, glib-compile-schemas). Left untranslated,
+    // Prebake hands the tool the real host path, which build_spec never
+    // put in fs_allow, and landlock denies it.
+    #[test]
+    fn prebake_re_roots_a_path_baked_into_static_args() {
+        use std::time::Duration;
+        use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
+
+        let rule = TriggerRule {
+            name: "update-mime-database".to_string(),
+            watch: vec![PathPattern::new("/usr/share/mime/**")],
+            command: Command::new(
+                "/usr/bin/update-mime-database",
+                vec!["/usr/share/mime".to_string()],
+            ),
+            timeout: Duration::from_secs(5),
+            sandbox: SandboxSpec::default(),
+        };
+        let inv = ParamInvocation {
+            extra_args: Vec::new(),
+        };
+        let runner = open(RunMode::Prebake, Path::new("/stage"));
+        let cmd = runner.build_command(&rule, &inv).unwrap();
+        assert_eq!(cmd.program, PathBuf::from("/stage/usr/bin/update-mime-database"));
+        assert_eq!(cmd.args, vec!["/stage/usr/share/mime".to_string()]);
+    }
+
+    #[test]
+    fn online_mode_leaves_a_static_path_arg_alone() {
+        use std::time::Duration;
+        use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
+
+        let rule = TriggerRule {
+            name: "glib-compile-schemas".to_string(),
+            watch: vec![PathPattern::new("/usr/share/glib-2.0/schemas/**")],
+            command: Command::new(
+                "/usr/bin/glib-compile-schemas",
+                vec!["/usr/share/glib-2.0/schemas".to_string()],
+            ),
+            timeout: Duration::from_secs(5),
+            sandbox: SandboxSpec::default(),
+        };
+        let runner = open(RunMode::Online, Path::new("/"));
+        let cmd = runner
+            .build_command(
+                &rule,
+                &ParamInvocation {
+                    extra_args: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(cmd.args, vec!["/usr/share/glib-2.0/schemas".to_string()]);
+    }
+
+    // Flags and subcommands must survive verbatim -- re-rooting one would
+    // corrupt the invocation.
+    #[test]
+    fn static_args_that_are_not_paths_pass_through_untouched() {
+        use std::time::Duration;
+        use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
+
+        let rule = TriggerRule {
+            name: "systemctl-preset".to_string(),
+            watch: vec![PathPattern::new("/usr/lib/systemd/system/**")],
+            command: Command::new(
+                "/usr/bin/systemctl",
+                vec![
+                    "preset-all".to_string(),
+                    "--preset-mode=enable-only".to_string(),
+                    "-q".to_string(),
+                ],
+            ),
+            timeout: Duration::from_secs(5),
+            sandbox: SandboxSpec::default(),
+        };
+        let runner = open(RunMode::Prebake, Path::new("/stage"));
+        let cmd = runner
+            .build_command(
+                &rule,
+                &ParamInvocation {
+                    extra_args: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            cmd.args,
+            vec![
+                "preset-all".to_string(),
+                "--preset-mode=enable-only".to_string(),
+                "-q".to_string(),
+            ]
+        );
+    }
+
+    // Static args go through the same escape guard as every other path.
+    #[test]
+    fn a_static_arg_that_escapes_the_root_is_rejected() {
+        use std::time::Duration;
+        use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
+
+        let rule = TriggerRule {
+            name: "evil".to_string(),
+            watch: vec![PathPattern::new("/usr/share/mime/**")],
+            command: Command::new("/usr/bin/tool", vec!["/usr/../../etc/shadow".to_string()]),
+            timeout: Duration::from_secs(5),
+            sandbox: SandboxSpec::default(),
+        };
+        let runner = open(RunMode::Prebake, Path::new("/stage"));
+        let err = runner
+            .build_command(
+                &rule,
+                &ParamInvocation {
+                    extra_args: Vec::new(),
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(err, ExecError::PathEscape(_)), "got {err:?}");
+    }
+
+    // Every default rule's static args must survive Prebake: paths
+    // re-rooted, everything else verbatim.
+    #[test]
+    fn the_default_ruleset_translates_cleanly_under_a_stage_root() {
+        let runner = open(RunMode::Prebake, Path::new("/stage"));
+        let inv = ParamInvocation {
+            extra_args: Vec::new(),
+        };
+        let mut rerooted = 0;
+        for rule in triggers_core::default_ruleset() {
+            let cmd = runner.build_command(&rule, &inv).unwrap();
+            for (before, after) in rule.command.args.iter().zip(&cmd.args) {
+                if before.starts_with('/') {
+                    assert_eq!(*after, format!("/stage{before}"), "{}", rule.name);
+                    rerooted += 1;
+                } else {
+                    assert_eq!(after, before, "{}", rule.name);
+                }
+            }
+        }
+        assert_eq!(rerooted, 2, "update-mime-database and glib-compile-schemas");
     }
 
     #[test]
