@@ -88,7 +88,10 @@ members = ["gcc", "binutils", "make", "gdb", "+rust-toolchain"]
   subpkg the chain carries for vim, `enhanced` included; a console set
   that wants the small build says `vim/minimal` and gets exactly that.
   The same distinction is the whole point of a `+lamp` set: it wants
-  `mariadb/server`, not `mariadb/client`. A coordinate keeps its variant
+  `mariadb/server`, not `mariadb/client` -- and since `server` is the one
+  class a bare name never takes ([`pkg-cli.md`](../components/pkg-cli.md),
+  "Subpackage expansion"), a set that wants a daemon has to say so, while
+  a set naming `openssh` for `ssh` gets no `sshd` by accident. A coordinate keeps its variant
   suffix (`coreutils/lang/af`), the split being at the first `/` -- the
   same token grammar `pkg install` already accepts, so a member is
   always something an operator could have typed.

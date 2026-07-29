@@ -8,9 +8,9 @@
 //! rather than a readable error.
 //!
 //! A bare name expands to the package's runtime content: every subpkg the repo
-//! carries for that name, minus build-derived output and development content.
-//! Both of those are named explicitly when wanted, which is what recipe
-//! `[deps]` tokens already require.
+//! carries for that name, minus build-derived output, development content, and
+//! server daemons. All three are named explicitly when wanted, which is what
+//! recipe `[deps]` tokens already require.
 
 use std::collections::BTreeSet;
 
@@ -19,8 +19,16 @@ use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex};
 use crate::cmd::Error;
 
 /// Subpkg classes a bare name never expands to: build-derived output (debug
-/// symbols, sources, docs, translations) and development content (headers,
-/// static archives).
+/// symbols, sources, docs, translations), development content (headers, static
+/// archives), and listening daemons.
+///
+/// `server` is here because a daemon is the one content class whose mere
+/// presence changes what the machine is. Installing samba for `smbclient`, or
+/// openssh for `ssh`, should not also land smbd or sshd -- and until this list
+/// grew the entry, splitting them out (samba, krb5, openssh, nfs-utils all do)
+/// bought nothing: the bare name took the `server` subpkg straight back. Ask
+/// for `<name>/server` by name, or add `server` to `[install] include_subpkgs`
+/// to opt a machine back in wholesale.
 const NON_RUNTIME: &[&str] = &[
     "debug",
     "debugsrc",
@@ -31,6 +39,7 @@ const NON_RUNTIME: &[&str] = &[
     "lang",
     "dev",
     "staticdev",
+    "server",
 ];
 
 /// A subpkg may carry a variant suffix (`lang/af`, `lang/de`), so the class
@@ -233,10 +242,31 @@ mod tests {
     }
 
     #[test]
-    fn derived_and_dev_classes_are_not_runtime() {
-        for s in ["debug", "debugsrc", "source", "man", "doc", "info", "lang", "dev", "staticdev"] {
+    fn derived_dev_and_server_classes_are_not_runtime() {
+        for s in [
+            "debug", "debugsrc", "source", "man", "doc", "info", "lang", "dev", "staticdev",
+            "server",
+        ] {
             assert!(!is_runtime(s), "{s} should not be runtime");
         }
+    }
+
+    // Installing samba for smbclient must not also land smbd: a daemon is
+    // asked for by name, or via `[install] include_subpkgs`.
+    #[test]
+    fn bare_name_never_takes_the_server_daemon() {
+        let i = idx("samba", &["bin", "data", "lib", "python", "server"]);
+        assert_eq!(
+            subpkgs(&expand_repo(&i, "samba", &[], &[]).unwrap()),
+            ["bin", "data", "lib", "python"]
+        );
+        // Named explicitly, it installs.
+        assert_eq!(subpkgs(&expand_repo(&i, "samba/server", &[], &[]).unwrap()), ["server"]);
+        // include_subpkgs opts a machine back in wholesale.
+        assert_eq!(
+            subpkgs(&expand_repo(&i, "samba", &[], &["server".to_string()]).unwrap()),
+            ["bin", "data", "lib", "python", "server"]
+        );
     }
 
     // The bug: bash-completion ships data + dev and no bin at all.

@@ -56,11 +56,38 @@ Default subpackages emitted by the autobuilder:
 | `debug` | `/usr/lib/debug/**` (separated debug data, see [`debuginfo.md`](debuginfo.md)) |
 | `debugsrc` | `/usr/src/debug/**` (DWARF-referenced sources, see [`debuginfo.md`](debuginfo.md)) |
 | `data` | The default: anything not classified elsewhere |
+| `server` | optional, by classify override: the listening daemons and their units, config and accounts |
 | `tests` | optional, when a probe declares them separable |
 
 When a package emits both `bin` and `data`, the autobuilder adds an implicit same-version `Requires` from `bin` to `data`: a program's non-code payload (`/usr/share`, `/etc`, ...) always installs with it, while data-only consumers can still take `data` alone.
 
 Per-package classify overrides can introduce new subpackages or reassign files.
+
+### Server daemons in a package that also ships a client
+
+A package whose tarball builds both ends of a protocol splits the listening
+side into `server`: the daemons, their units, their config, and the accounts
+they need. samba (`smbd`, `nmbd`, `winbindd`), krb5 (the KDC), openssh
+(`sshd`), and nfs-utils (`rpc.nfsd` and the exporter) all do this.
+
+```toml
+[[classify.prepend]]
+pattern = "usr/bin/sshd"
+target = "server"
+```
+
+`server` is the one content class a **bare name never installs** -- unlike
+`bin`/`lib`/`data`, which are the package's runtime content
+([`pkg-cli.md`](../components/pkg-cli.md), "Subpackage expansion"). A daemon
+changes what the machine *is*, so it is asked for by name (`openssh/server`)
+or opted into wholesale via `[install] include_subpkgs`. Without that rule the
+split bought nothing: `pkg install samba` for `smbclient` took `smbd` straight
+back, and so did every set naming samba.
+
+Split by *what listens*, not by what an administrator uses: `smbstatus` and
+`smbcontrol` are server-side management and belong with the daemon, while
+`exportfs` administers a running NFS server and goes with `rpc.nfsd`. A tool
+that talks to a remote service over the network is a client and stays in `bin`.
 
 ### Interpreter-requiring scripts in an otherwise-compiled package
 

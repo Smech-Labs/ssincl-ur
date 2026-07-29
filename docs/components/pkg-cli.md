@@ -75,6 +75,12 @@ A consumed repo can never outrank its consumer, regardless of priority. Dangling
 - **A subpkg the winning pin no longer carries is removed**, since its files belong to a superseded build -- but only when the winning repo demonstrably carries the pinned build without it. A repo that cannot answer for the name at all is a reason to hold.
 - **Names no repo in the chain pins are held and reported**, never guessed at or dropped.
 
+### Subpackage expansion
+
+- **A bare name means the package's runtime content**: every subpkg the winning repo carries for that name, minus build-derived output (`debug`, `debugsrc`, `source`, `man`, `doc`, `info`, `lang`), development content (`dev`, `staticdev`), and `server`. There is no `main` subpkg to default to -- `bin` is a content class, and plenty of packages ship none.
+- **`server` is never automatic.** A listening daemon changes what the machine *is*, so installing samba for `smbclient` or openssh for `ssh` must not also land `smbd` or `sshd`. Name it (`openssh/server`) or add `server` to `[install] include_subpkgs` to opt a machine in wholesale. This is what makes a recipe's server split worth doing: before it, the bare name took the daemon straight back ([`docs/design/naming.md`](../design/naming.md), "Server daemons").
+- **An explicit `name/subpkg` is validated against the repo**, never passed through: a subpkg the winning repo does not carry is refused by name, listing what is on offer, rather than becoming a zero-candidate resolver goal.
+
 ## Sets
 
 A `+name` spec is a **set**: a named, unversioned member list resolved against the chain. Full semantics in [`docs/design/package-sets.md`](../design/package-sets.md); the CLI-facing rules:
