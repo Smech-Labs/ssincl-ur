@@ -25,9 +25,10 @@
 //! (the allocator, the instruction hook, and `Drop` for the state
 //! handle).
 //!
-//! Status: `LuaSandbox::create` lands with both caps enforced; the
-//! sandbox-escape suite and the `HostApi` / `register` API are
-//! forthcoming -- see `docs/components/pkg-lua.md`.
+//! Status: complete. Both caps are enforced, `open_safe_stdlib`,
+//! `register` and `install_host_api` ship, and the sandbox-escape
+//! suite covers the sealed-environment claims above -- see
+//! `docs/components/pkg-lua.md`.
 
 mod host_api;
 mod sandbox;

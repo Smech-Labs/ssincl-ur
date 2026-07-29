@@ -2,8 +2,8 @@
 
 **Layer:** Network + verification utility (Tier 2)
 **Sizing:** S (~2 weeks)
-**Status:** Scaffolded -- sha256 paths work end-to-end; GPG
-deferred until the Rust GPG ecosystem story is settled.
+**Status:** Implementing (~65%). The sha256 paths and detached-GPG
+verification (via rpgp) both work end-to-end.
 
 ## Purpose
 
@@ -71,7 +71,18 @@ pub struct FetchResult {
 }
 
 pub enum VerificationOutcome {
-    Verified { method: &'static str, source: String },  // "operator" | "sibling_sha256" | "sha256sums"
+    Verified {
+        /// "operator" | "sibling_sha256" | "sha256sums" | "gpg_sig"
+        method: &'static str,
+        /// Human-readable provenance. For `gpg_sig`, "gpg:<fingerprint>".
+        source: String,
+        /// RFC3339 signature creation time. Present only for `gpg_sig`,
+        /// and only when the signature packet carried a creation-time
+        /// subpacket. This is the timestamp a re-verifier checks key
+        /// validity against, so it is carried forward as a provenance
+        /// fact -- see `docs/design/upstream-signature-attestation.md`.
+        sig_created: Option<String>,
+    },
     NotVerified,
 }
 
@@ -103,10 +114,21 @@ explicit.
 - **No silent verification downgrades.** Every code path that
   returns `Ok` carries a `VerificationOutcome` that the caller
   inspects.
-- **Network-using surface is small.** One public function;
-  schemes restricted to `http`, `https`, `file`; no redirects to
-  non-allowed hosts (when an allowed-hosts policy is enforced at
-  the call site via `host_allowed`).
+- **Network-using surface is small.** One public function; schemes
+  restricted to `http`, `https`, `file`.
+- **The allowed-hosts policy is enforced here, not at the call site.**
+  `FetchRequest.allowed_hosts` is `Option<&[String]>`. `None` means no
+  policy -- every URL is fetched and redirects go wherever the server
+  points, which is only safe when the verification mode itself pins the
+  bytes. `Some(list)` makes pkg-fetch check both the request URL *and*
+  the URL each response actually ended up at after redirects, because a
+  pre-checked URL says nothing about where a 302 leads. The check covers
+  the sibling `.sha256` / `SHA256SUMS` probes and the detached-signature
+  fetch as well as the payload itself.
+- **The policy gates bytes, not the request.** A redirect is detected
+  after the response arrives, so an off-policy host is refused before its
+  body is read and written -- not before the connection is made. See
+  STATUS.toml for why that boundary was chosen.
 
 ## Trust model
 
@@ -119,15 +141,18 @@ explicit.
 
 It does **not**:
 
-- Decide which hosts are trusted (caller's allowed-hosts list).
+- Decide *which* hosts are trusted. The caller supplies the list; pkg-fetch
+  enforces it.
 - Decide what to do with a `NotVerified` outcome (caller's
   responsibility -- designer refuses to dispatch a seed whose
   fetch was `NotVerified` unless the operator passed `--verify
   none` AND the host is on the allowed-hosts list).
 
-`host_allowed(url, &[String])` is provided as a pure helper so
-callers can express their policy uniformly without duplicating
-URL-parsing logic.
+`host_allowed(url, &[String])` remains a pure helper for callers that want
+to test a URL against a policy without fetching. It is no longer the
+enforcement point: pass the list as `FetchRequest.allowed_hosts` and
+pkg-fetch applies it to every URL the request touches, including the ones
+only the redirect chain knows about.
 
 ## Data flow (designer side)
 

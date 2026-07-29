@@ -2,7 +2,7 @@
 
 **Layer:** Install
 **Sizing:** L (~8 weeks)
-**Status:** Not started
+**Status:** MVP (100%); consumed by pkg-cli and the composition backends
 
 ## Purpose
 
@@ -13,7 +13,7 @@ The transaction engine for install / remove / upgrade. Coordinates resolver outp
 - **Depends on:** pkg-format, pkg-state, pkg-resolve, pkg-gc, pkg-payload, triggers-runner.
 - **Depended on by:** compose-fhs, pkg-cli.
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
 pub struct Engine<'r, 's> {
@@ -32,6 +32,20 @@ pub fn open<'r, 's>(
 
 impl<'r, 's> Engine<'r, 's> {
     pub fn plan(&self, goals: &[Goal]) -> Result<Plan, Error>;
+
+    /// Plan from a closure resolved elsewhere -- typically by
+    /// compose-core at recipe-build time -- without re-running
+    /// resolution, but *with* the same pre-flight GC scan `plan` does.
+    /// The system-install composition path routes through here so the
+    /// GC safety net (`RunningProcessHolds`, `KernelModuleHolds`, the
+    /// upgrade-old scan) stays in play.
+    ///
+    /// `Plan::from_closure` below is the pure no-GC constructor, for
+    /// callers with no live `Engine`: buildroot materialization, and
+    /// slice / OCI / disk-image composition, where there is no `/proc`
+    /// to scan and no installed state to check against.
+    pub fn plan_from_closure(&self, closure: Closure) -> Result<Plan, Error>;
+
     pub fn apply(&mut self, plan: Plan) -> Result<TxResult, Error>;
     pub fn apply_with(&mut self, plan: Plan, opts: ApplyOptions)
         -> Result<TxResult, Error>;
@@ -98,6 +112,12 @@ two-phase-install contract.
 ## Key invariants
 
 - Two-phase: plan, then apply. Plan is observable, reviewable, dry-runnable.
+- **Plan previews; apply verifies.** `Plan.gc_checks` is a snapshot from
+  planning time and is never what `apply` gates on. `apply` re-runs the GC
+  scan against live state and gates on that result, so a blocker that
+  appeared in the window between the two -- a process that started, a module
+  that loaded -- still stops the removal. `--force` records the blockers live
+  at apply time, not the stale planning-time set.
 - All fetches verified before any state mutation.
 - All payload extraction verified before commit.
 - Triggers run after commit; trigger failures are surfaced as warnings but don't roll back.
@@ -112,8 +132,8 @@ two-phase-install contract.
 
 ## Acceptance criteria for MVP
 
-- [ ] End-to-end install of a hand-rolled `.pkg-meta` + `.pkg-data` works on a Fedora VM.
-- [ ] Remove with GC checks blocks correctly; `--force` overrides.
-- [ ] Upgrade preserves invariants; needs-restart reports correctly.
-- [ ] Crash mid-transaction recovers cleanly.
-- [ ] Coverage >=90%; VM integration in CI.
+- [x] End-to-end install of a hand-rolled `.pkg-meta` + `.pkg-data` works on a Fedora VM.
+- [x] Remove with GC checks blocks correctly; `--force` overrides.
+- [x] Upgrade preserves invariants; needs-restart reports correctly.
+- [x] Crash mid-transaction recovers cleanly.
+- [x] Coverage >=90%; VM integration in CI.

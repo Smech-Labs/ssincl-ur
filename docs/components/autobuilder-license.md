@@ -2,7 +2,7 @@
 
 **Layer:** Autobuilder
 **Sizing:** S (~2 weeks)
-**Status:** Not started
+**Status:** MVP (100%); shipped and consumed by autobuilder-core
 
 ## Purpose
 
@@ -10,21 +10,57 @@ Per-file license discovery via askalono. Aggregates per-file matches into a pack
 
 ## Position in architecture
 
-- **Depends on:** askalono (external crate).
+- **Depends on:** askalono (text matching), `spdx` (expression parsing),
+  `walkdir`. The reference texts come from this crate's own `CORPUS` /
+  `Store`, not from askalono's bundled cache, so the corpus is versioned
+  with the crate.
 - **Depended on by:** autobuilder-core.
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
-pub fn detect(source_tree: &Path) -> LicenseReport;
+pub fn detect(source_tree: &Path) -> Result<LicenseReport, Error>;
+pub fn detect_with_store(source_tree: &Path, store: &Store) -> Result<LicenseReport, Error>;
+pub fn detect_with_store_filtered(
+    source_tree: &Path,
+    store: &Store,
+    allow: Option<&BTreeSet<PathBuf>>,
+) -> Result<LicenseReport, Error>;
 
 pub struct LicenseReport {
     pub aggregate: SpdxExpression,
-    pub per_file: HashMap<PathBuf, SpdxExpression>,
+    pub per_file: BTreeMap<PathBuf, SpdxExpression>,
     pub conflicts: Vec<Conflict>,
     pub low_confidence: Vec<PathBuf>,
 }
+
+pub struct SpdxExpression(String);   // parse() validates; as_str() reads back
+pub struct Conflict { pub a: SpdxExpression, pub b: SpdxExpression, pub reason: String }
+pub enum Error { InvalidSpdx(String), Io { path: PathBuf, source: io::Error } }
+
+// Corpus / matching internals, exposed for tools that need them.
+pub use aggregate::{aggregate_spdx, find_conflicts};
+pub use corpus::CORPUS;
+pub use store::{Store, builtin_store};
+pub use detect::{
+    HIGH_CONFIDENCE, LOW_CONFIDENCE, MAX_FILE_BYTES, MatchOutcome, PreparedText,
+    match_prepared, match_prepared_with_thresholds, match_text,
+    match_text_with_thresholds, scan_contained, scan_contained_prepared,
+};
+
+/// Whether `spdx` names a license whose reference text is bundled into the
+/// binary. The buildroot attestation uses this to decide which discovered
+/// licenses need operator-supplied reference text pinned.
+pub fn is_bundled(spdx: &str) -> bool;
 ```
+
+`per_file` is a `BTreeMap`, not a `HashMap`: iteration order has to be
+deterministic across runs and hosts, or serializing the report becomes a
+reproducibility hazard.
+
+`detect_with_store_filtered`'s `allow` set restricts the walk to paths that
+existed in the pristine source tree (post-unpack, post-patch, pre-build), so
+a license file a build step generates cannot enter the report.
 
 ## Key invariants
 
@@ -40,10 +76,10 @@ pub struct LicenseReport {
 
 ## Acceptance criteria for MVP
 
-- [ ] Detects mainstream OSS licenses with high precision.
-- [ ] Surfaces low-confidence cases for human review.
-- [ ] Aggregate SPDX is correct for >=10 hand-checked real packages.
-- [ ] Coverage >=90%.
+- [x] Detects mainstream OSS licenses with high precision.
+- [x] Surfaces low-confidence cases for human review.
+- [x] Aggregate SPDX is correct for >=10 hand-checked real packages.
+- [x] Coverage >=90%.
 
 ## References
 

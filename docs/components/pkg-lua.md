@@ -2,7 +2,7 @@
 
 **Layer:** Build
 **Sizing:** M (~3 weeks)
-**Status:** Not started
+**Status:** Stable (100%); API stable. Both caps, the sealed environment, `HostApi` and the escape suite all ship.
 
 ## Purpose
 
@@ -13,19 +13,41 @@ Hand-bound lua-5.4 sandbox for autobuilder escape hatches. Direct C API binding 
 - **Depends on:** lua-5.4 C library (statically linked or vendored).
 - **Depended on by:** autobuilder-core, autobuilder-probes (probes can use Lua for edge cases).
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
 pub struct LuaSandbox { /* opaque; wraps lua_State* */ }
-
-pub fn create(memory_cap: usize, instruction_cap: u64) -> Result<LuaSandbox, Error>;
+pub struct LuaContext<'a> { /* the call frame a host function sees */ }
+pub enum Error { /* see sandbox.rs; non-exhaustive in practice */ }
 
 impl LuaSandbox {
-    pub fn register<F>(&mut self, name: &str, f: F) where F: Fn(&mut LuaContext) -> i32;
+    pub fn create(memory_cap: usize, instruction_cap: u64) -> Result<Self, Error>;
+    pub fn open_safe_stdlib(&mut self) -> Result<(), Error>;
+    pub fn register<F>(&mut self, name: &str, f: F) -> Result<(), Error>
+    where
+        F: Fn(&mut LuaContext<'_>) -> Result<i32, String> + 'static;
     pub fn run(&mut self, source: &str) -> Result<(), Error>;
+    pub fn install_host_api<H: HostApi + 'static>(
+        &mut self,
+        host: Rc<RefCell<H>>,
+    ) -> Result<(), Error>;
 }
 
-// the Rust->Lua API surface (registered into every sandbox)
+// Argument reads and return pushes for a registered host function.
+impl LuaContext<'_> {
+    pub fn arg_count(&self) -> i32;
+    pub fn arg_integer(&self, idx: i32) -> Option<i64>;
+    pub fn arg_string(&self, idx: i32) -> Option<&[u8]>;
+    pub fn push_integer(&mut self, n: i64);
+    pub fn push_string(&mut self, s: &[u8]);
+    pub fn push_nil(&mut self);
+    pub fn push_boolean(&mut self, b: bool);
+    pub fn push_new_table(&mut self, array_hint: i32, record_hint: i32);
+    pub fn set_field(&mut self, table_idx: i32, name: &CStr);
+    pub fn raw_seti(&mut self, table_idx: i32, n: i64);
+}
+
+// the Rust->Lua API surface, installed as globals by install_host_api
 pub trait HostApi {
     fn source_tree(&self) -> Vec<FileEntry>;       // read-only file listing
     fn detected_systems(&self) -> Vec<String>;
@@ -35,12 +57,26 @@ pub trait HostApi {
 }
 ```
 
+`register`'s closure returns `Result<i32, String>`, not a bare `i32`. That
+is load-bearing, not stylistic: raising a Lua error longjmps back to
+`lua_pcall`, discarding every intervening Rust frame without running its
+destructors, and the guarantee `catch_unwind` gives does not extend across
+it. Host functions therefore return `Err(msg)` and only the trampoline
+frame adjacent to the C caller -- which has nothing live to drop -- raises
+it. See `sandbox.rs`.
+
 ## Key invariants
 
 - The Lua sandbox starts EMPTY: no `io`, `os`, `debug`, `package`, `require`, `loadfile` etc. Only the registered Rust functions are reachable.
 - Memory cap enforced via `lua_setallocf` (allocation function refuses past N bytes).
 - Instruction cap enforced via debug hook firing every K instructions.
 - No way for Lua scripts to spawn processes, open files, or make network calls.
+- The unsafe-stdlib translation units (`ldblib.c`, `liolib.c`, `loadlib.c`,
+  `loslib.c`, `linit.c`) are excluded from the vendored build, so their
+  `luaopen_*` entry points are not even linkable -- the sandbox is closed at
+  the link step, not only at runtime.
+- No `lua_error` is raised from a frame with live Rust locals. Only the
+  `extern "C"` trampoline raises, so no destructor is skipped by the longjmp.
 
 ## Test requirements
 
@@ -51,10 +87,10 @@ pub trait HostApi {
 
 ## Acceptance criteria for MVP
 
-- [ ] Lua sandbox supports the full HostApi surface.
-- [ ] All sandbox-escape attempts in the test suite blocked.
-- [ ] Memory and instruction caps enforced.
-- [ ] Coverage >=90%.
+- [x] Lua sandbox supports the full HostApi surface.
+- [x] All sandbox-escape attempts in the test suite blocked.
+- [x] Memory and instruction caps enforced.
+- [x] Coverage >=90%.
 
 ## Why not mlua
 

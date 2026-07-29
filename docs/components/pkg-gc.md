@@ -2,7 +2,7 @@
 
 **Layer:** Install
 **Sizing:** M (~3 weeks)
-**Status:** Not started
+**Status:** MVP (~90%); consumed by pkg-install and pkg-cli
 
 ## Purpose
 
@@ -19,18 +19,45 @@ The same scan answers `needs-restart` after upgrade.
 - **Depends on:** pkg-state.
 - **Depended on by:** pkg-install, pkg-cli.
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
+/// Filesystem and /proc sources the scan reads. Defaults to the real
+/// system view; tests inject fake roots.
+pub struct Scanner {
+    pub rootfs: PathBuf,     // default "/"
+    pub proc_dir: PathBuf,   // default "/proc"
+}
+
+impl Scanner {
+    pub fn new(rootfs: impl Into<PathBuf>, proc_dir: impl Into<PathBuf>) -> Self;
+    pub fn check_removable(&self, state: &State, candidate: &PackageId)
+        -> Result<(), RemoveBlocker>;
+    /// Checks every candidate as if all of `candidates` are removed
+    /// together: a DT_NEEDED reference from a package that is itself
+    /// being removed is not a blocker. Returns the subset that stays
+    /// blocked, each mapped to the first reason found. Empty map means
+    /// all candidates are removable.
+    pub fn check_removable_set(&self, state: &State, candidates: &BTreeSet<PackageId>)
+        -> BTreeMap<PackageId, RemoveBlocker>;
+    pub fn needs_restart(&self, transaction: &Transaction<'_>) -> Vec<NeedsRestart>;
+}
+
+// Free functions -- the same calls against `Scanner::default()`.
 pub fn check_removable(state: &State, candidate: &PackageId) -> Result<(), RemoveBlocker>;
+pub fn needs_restart(transaction: &Transaction<'_>) -> Vec<NeedsRestart>;
 
 pub enum RemoveBlocker {
     InstalledBinaryNeeds { binary: PathBuf, soname: String },
     RunningProcessHolds { pid: i32, mapped_path: PathBuf },
     KernelModuleHolds { module: String },
+    /// A required safety scan could not be performed for a reason other
+    /// than the path being absent -- an unreadable /proc, a malformed
+    /// ELF among the retained binaries. Fail closed: refuse the removal
+    /// rather than read an unverifiable live state as "nothing holds
+    /// this".
+    ScanUnavailable { what: String },
 }
-
-pub fn needs_restart(transaction: &Transaction) -> Vec<NeedsRestart>;
 
 pub struct NeedsRestart {
     pub pid: i32,
@@ -44,6 +71,13 @@ pub struct NeedsRestart {
 - ELF parsing reads DT_NEEDED only; doesn't execute or modify binaries.
 - `/proc/*/maps` parsing is read-only and resilient to disappearing pids during scan.
 - "No guarantees" caveat applies: dlopen, plugin paths, and language-module systems escape the linker graph. Document this in user-facing output.
+- **The scan fails closed.** Anything that stops the scan from answering --
+  an unreadable `/proc`, an ELF that will not parse -- becomes
+  `ScanUnavailable`, never an implicit "nothing holds this". A caller that
+  wants to proceed anyway must say so explicitly (`pkg remove --force`).
+- Concrete evidence outranks a scan gap. When a specific blocker is known,
+  `check_removable_set` reports that rather than the vaguer
+  `ScanUnavailable`, so the operator sees the actionable reason.
 
 ## Test requirements
 
@@ -53,7 +87,8 @@ pub struct NeedsRestart {
 
 ## Acceptance criteria for MVP
 
-- [ ] Refuses to remove packages whose sonames are still DT_NEEDED.
-- [ ] Detects running processes mapping a soon-to-be-removed library.
-- [ ] `needs-restart` correctly identifies processes holding old library versions after upgrade.
-- [ ] Coverage >=90%; VM integration tests in CI.
+- [x] Refuses to remove packages whose sonames are still DT_NEEDED.
+- [x] Detects running processes mapping a soon-to-be-removed library.
+- [x] `needs-restart` correctly identifies processes holding old library versions after upgrade.
+- [ ] Coverage >=90%; VM integration tests in CI. (Unit coverage is met;
+      the real-`/proc` VM leg is still pending test-vm.)
