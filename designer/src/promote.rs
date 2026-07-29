@@ -287,6 +287,12 @@ pub fn accept_or_flush(
     // interface gap is invisible to the capability graph until dev catches
     // up. See docs/design/abi-rebuild.md.
     refuse_on_unsatisfied_soname_abi(journal, &target, gate)?;
+    // Rustlib stranding gate: the mirror image of the above -- not "does what
+    // this needs exist" but "what does promoting this break". A crate library
+    // republished at a new metadata hash leaves every consumer compiled
+    // against the old hash with no provider at all, and those consumers need
+    // not be in this closure for that to happen.
+    refuse_on_stranded_rustlib_consumers(journal, &target, gate, abi_override)?;
 
     // ABI-cascade gate: a soname-bumping dependency cannot be accepted
     // while any of its in-closure dependents is still unaccepted. Each
@@ -1243,6 +1249,97 @@ fn refuse_on_unsatisfied_soname_abi(
             target.name,
             unmet.join("; "),
             target.name,
+        ),
+    })
+}
+
+/// Rustlib stranding gate: refuse to promote a crate library whose metadata
+/// hash differs from the one the stage-repo overlay's consumers were compiled
+/// against.
+///
+/// The soname gates above run *downward* -- does what this candidate needs
+/// exist? This one runs *upward*: what does promoting this candidate break?
+/// The two are separate problems, and for `rustlib:` the upward one has no
+/// slack. A soname consumer can survive a provider bump (the old `.so.N` often
+/// lingers, and a floor can be met by a newer interface); a rustlib require is
+/// an exact hash match on a `.rlib`, so the instant the provider republishes
+/// at a new hash every consumer of the old one has no provider at all.
+///
+/// [`cascade_consumers`] cannot cover this: it only sees dependents the runner
+/// already *seeded into this closure*, which for a single-crate bump is none
+/// of them. This reads the stage repo directly, so the consumers are found
+/// whether or not anything seeded them -- and when they are not in the
+/// closure, refusing is the correct answer. The repair is to re-plan the lock
+/// closure so the consumers come along, not to promote and strand them.
+///
+/// A consumer already `Accepted` in this closure is fine: staged promotion
+/// flushes the set atomically, so it lands rebuilt in the same step.
+fn refuse_on_stranded_rustlib_consumers(
+    journal: &Journal,
+    target: &Target,
+    gate: AbiGate,
+    abi_override: Option<&str>,
+) -> Result<(), Error> {
+    if abi_override.is_some() {
+        return Ok(());
+    }
+    let Some(dirs) = gate.data_dirs else {
+        return Ok(());
+    };
+    if gate.stage_roots.is_empty() {
+        return Ok(());
+    }
+    let Some(closure) = journal.get_closure(&target.closure_id)? else {
+        return Ok(());
+    };
+    let store = dirs.closure_store(&closure.name);
+    let provides = crate::abi_index::latest_rustlib_provides(&store, &target.name);
+    if provides.is_empty() {
+        return Ok(());
+    }
+
+    // A sibling under review here rebuilds against the new hash and flushes in
+    // the same atomic step, so it is not stranded by this promotion.
+    let handled: std::collections::BTreeSet<String> = journal
+        .all_targets_in_closure(&target.closure_id)?
+        .into_iter()
+        .filter(|t| matches!(t.state, TargetState::Accepted | TargetState::Promoted))
+        .map(|t| t.name)
+        .collect();
+
+    let bases: std::collections::BTreeSet<String> = provides.keys().cloned().collect();
+    let mut stranded: Vec<String> = Vec::new();
+    for link in crate::abi_index::overlay_rustlib_links(gate.stage_roots, &bases) {
+        let Some(new) = provides.get(&link.crate_name) else {
+            continue;
+        };
+        if &link.token == new || link.consumer == target.name || handled.contains(&link.consumer) {
+            continue;
+        }
+        stranded.push(format!("{} (links {}@{})", link.consumer, link.crate_name, link.token));
+    }
+    stranded.dedup();
+    if stranded.is_empty() {
+        return Ok(());
+    }
+
+    let repo_label = stage_repo_label(gate.stage_roots);
+    let shown = stranded.len().min(5);
+    let rest = stranded.len() - shown;
+    let tail = if rest > 0 { format!(" and {rest} more") } else { String::new() };
+    let hashes: Vec<String> = provides.iter().map(|(c, t)| format!("{c}@{t}")).collect();
+    Err(Error::ConfigInvalid {
+        field: "rustlib-abi",
+        reason: format!(
+            "accept refused: '{}' publishes {}, and {} package(s) in {repo_label} were compiled \
+             against a different hash of it: {}{tail}. A rustlib require is an exact hash match, \
+             so promoting this leaves every one of them with no provider at all. Re-plan the lock \
+             closure (rust_plan) so the consumers rebuild against the new hash, then accept them \
+             into this closure before this one -- the set flushes atomically.",
+            target.name,
+            hashes.join(", "),
+            stranded.len(),
+            stranded[..shown].join(", "),
         ),
     })
 }
@@ -3339,5 +3436,252 @@ mod tests {
         assert!(j.set_closure_stage_mode("c", true).unwrap().stage_mode);
         assert!(!j.set_closure_stage_mode("c", false).unwrap().stage_mode);
         assert!(j.set_closure_stage_mode("nope", true).is_err());
+    }
+
+    // ---- rustlib stranding gate ----
+
+    /// Write a repo-shaped pkg-meta carrying rustlib provides/requires, for
+    /// the closure store or a stage repo. `provides` are (crate, Some(hash))
+    /// -- `None` writes the hashless provide the drift stack skips.
+    fn write_rustlib_meta(
+        root: &Path,
+        recipe: &str,
+        version: &str,
+        requires: &[(&str, &str)],
+        provides: &[(&str, Option<&str>)],
+    ) {
+        use pkg_format::{
+            Capability, Deps, Drops, License, Manifest, MultiInstallable, PackageHeader,
+            PayloadRef, ProvideAttrs, Signature,
+        };
+        let mut req = std::collections::BTreeMap::new();
+        for (c, tok) in requires {
+            req.insert(Capability::rustlib(*c), (*tok).to_string());
+        }
+        let mut prov = std::collections::BTreeMap::new();
+        for (c, hash) in provides {
+            prov.insert(
+                Capability::rustlib(*c),
+                ProvideAttrs { abi: hash.map(str::to_string) },
+            );
+        }
+        let m = Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: recipe.into(),
+                subpkg: "rustlib".into(),
+                version: version.into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "0".repeat(64),
+                size: 0,
+            },
+            deps: Deps { requires: req, provides: prov, conflicts: Default::default() },
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: vec![],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "0".repeat(64),
+                value: "0".repeat(128),
+            },
+        };
+        let dir = root
+            .join("pkgs")
+            .join(recipe)
+            .join("rustlib")
+            .join(version)
+            .join("1")
+            .join("x86_64");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+    }
+
+    /// rust-serde is up for promotion providing `serde` at `candidate_hash`;
+    /// the stage repo holds a previous rust-serde plus two consumers linking
+    /// `serde` at `repo_hash`.
+    fn seed_rustlib_case(
+        tmp: &Path,
+        j: &Journal,
+        candidate_hash: &str,
+        repo_hash: &str,
+    ) -> (PathBuf, PathBuf, DataDirs, ProposalId, ClosureId) {
+        let canon = setup_canonical_root(tmp);
+        let cand = write_candidate(tmp, "rust-serde");
+        let (pid, _tid, _a, cid) = seed_journal(j, "rust-serde", &cand);
+        let dirs = DataDirs::at(tmp.join("data"));
+        write_rustlib_meta(
+            &dirs.closure_store("stage1"),
+            "rust-serde",
+            "1.0.231",
+            &[],
+            &[("serde", Some(candidate_hash))],
+        );
+        let stage = tmp.join("stage");
+        write_rustlib_meta(&stage, "rust-serde", "1.0.228", &[], &[("serde", Some(repo_hash))]);
+        write_rustlib_meta(&stage, "rust-serde_json", "1.0.149", &[("serde", repo_hash)], &[]);
+        write_rustlib_meta(&stage, "rust-toml", "0.9.2", &[("serde", repo_hash)], &[]);
+        (canon, stage, dirs, pid, cid)
+    }
+
+    #[test]
+    fn promoting_a_rehashed_crate_is_refused_and_names_who_it_would_strand() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, stage, dirs, pid, _cid) = seed_rustlib_case(tmp.path(), &j, "bbbb", "aaaa");
+        let roots = vec![stage];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots };
+
+        let err = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap_err();
+        match err {
+            Error::ConfigInvalid { field, reason } => {
+                assert_eq!(field, "rustlib-abi");
+                assert!(reason.contains("rust-serde_json"), "{reason}");
+                assert!(reason.contains("rust-toml"), "{reason}");
+                assert!(reason.contains("serde@aaaa"), "{reason}");
+                assert!(reason.contains("serde@bbbb"), "{reason}");
+                assert!(reason.contains("exact hash match"), "{reason}");
+                assert!(reason.contains("rust_plan"), "{reason}");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        assert!(!canon.join("recipes/rust-serde").exists(), "nothing promoted");
+    }
+
+    #[test]
+    fn the_provider_itself_is_not_counted_as_its_own_victim() {
+        // rust-serde's own previous build in the repo links the old hash of
+        // some other crate it depends on; that is not a stranding.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, stage, dirs, pid, _cid) = seed_rustlib_case(tmp.path(), &j, "bbbb", "aaaa");
+        // Make the repo's own rust-serde link the old hash too.
+        write_rustlib_meta(&stage, "rust-serde", "1.0.228", &[("serde", "aaaa")], &[("serde", Some("aaaa"))]);
+        let roots = vec![stage];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots };
+        let err = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap_err();
+        let Error::ConfigInvalid { reason, .. } = err else { panic!() };
+        assert!(!reason.contains("rust-serde ("), "self-link must not be listed: {reason}");
+        assert!(reason.contains("rust-toml"), "{reason}");
+    }
+
+    #[test]
+    fn an_unchanged_hash_promotes_freely() {
+        // Re-promoting a crate whose metadata hash did not move strands
+        // nobody -- the gate must not fire on every rust recipe.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, stage, dirs, pid, _cid) = seed_rustlib_case(tmp.path(), &j, "aaaa", "aaaa");
+        let roots = vec![stage];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots };
+        let out = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap();
+        assert!(out.target_promoted);
+        assert!(canon.join("recipes/rust-serde/recipe.toml").is_file());
+    }
+
+    #[test]
+    fn a_candidate_with_no_rustlib_provides_is_not_gated() {
+        // The gate is for crate libraries. A plain C library sharing a repo
+        // with rust packages must pass straight through.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let cand = write_candidate(tmp.path(), "zlib");
+        let (pid, _t, _a, _c) = seed_journal(&j, "zlib", &cand);
+        let dirs = DataDirs::at(tmp.path().join("data"));
+        let stage = tmp.path().join("stage");
+        write_rustlib_meta(&stage, "rust-toml", "0.9.2", &[("serde", "aaaa")], &[]);
+        let roots = vec![stage];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots };
+        let out = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap();
+        assert!(out.target_promoted);
+    }
+
+    #[test]
+    fn a_consumer_accepted_in_this_closure_is_not_stranded() {
+        // Staged promotion flushes the set atomically, so a consumer rebuilt
+        // and accepted here lands with the provider -- it is not stranded,
+        // and this is the path out of the refusal.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, stage, dirs, pid, cid) = seed_rustlib_case(tmp.path(), &j, "bbbb", "aaaa");
+        let roots = vec![stage];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots };
+
+        // Accept both consumers into this closure first.
+        for name in ["rust-serde_json", "rust-toml"] {
+            let c = write_candidate(tmp.path(), name);
+            let (cpid, _ctid) = seed_member(&j, &cid, name, &c, "abi-rebuild-of: rust-serde@1.0.231");
+            promote_proposal(&j, &canon, &cpid, "tui", None, gate).unwrap();
+        }
+        let out = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap();
+        assert!(out.target_promoted, "the set flushes once the consumers are accepted");
+    }
+
+    #[test]
+    fn abi_override_bypasses_the_rustlib_gate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, stage, dirs, pid, _cid) = seed_rustlib_case(tmp.path(), &j, "bbbb", "aaaa");
+        let roots = vec![stage];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots };
+        let out =
+            accept_or_flush(&j, &canon, &pid, "tui", None, Some("consumers re-planned next"), gate)
+                .unwrap();
+        assert!(out.target_promoted);
+    }
+
+    #[test]
+    fn the_gate_is_skipped_without_a_stage_repo() {
+        // Same shape as the refusal case but with no stage roots configured:
+        // no repo to read, so no consumers, so no refusal. Matches how the
+        // soname gate and the cascade seeding no-op when unconfigured.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, _stage, dirs, pid, _cid) = seed_rustlib_case(tmp.path(), &j, "bbbb", "aaaa");
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &[] };
+        assert!(promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap().target_promoted);
+    }
+
+    #[test]
+    fn overlay_rustlib_links_spans_roots_and_dedups() {
+        let tmp = tempfile::tempdir().unwrap();
+        let common = tmp.path().join("Common");
+        let base = tmp.path().join("Base");
+        write_rustlib_meta(&common, "rust-toml", "0.9.2", &[("serde", "aaaa")], &[]);
+        // Same consumer, same token, in both roots -> one link.
+        write_rustlib_meta(&base, "rust-toml", "0.9.2", &[("serde", "aaaa")], &[]);
+        write_rustlib_meta(&base, "pkg-cli", "1.0", &[("serde", "cccc"), ("libc", "dddd")], &[]);
+        let roots = vec![common, base];
+        let bases = ["serde".to_string()].into_iter().collect();
+        let links = crate::abi_index::overlay_rustlib_links(&roots, &bases);
+        let got: Vec<(String, String)> =
+            links.iter().map(|l| (l.consumer.clone(), l.token.clone())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("pkg-cli".to_string(), "cccc".to_string()),
+                ("rust-toml".to_string(), "aaaa".to_string()),
+            ],
+            "deduped across roots, and `libc` filtered out as an unwanted base"
+        );
+    }
+
+    #[test]
+    fn latest_rustlib_provides_skips_a_hashless_provide() {
+        // A crate provide with no `abi` attr cannot drift-match, so it must
+        // not be read as a hash -- doing so would refuse every promotion.
+        let tmp = tempfile::tempdir().unwrap();
+        write_rustlib_meta(tmp.path(), "rust-serde", "1.0.231", &[], &[("serde", None)]);
+        assert!(crate::abi_index::latest_rustlib_provides(tmp.path(), "rust-serde").is_empty());
+        write_rustlib_meta(tmp.path(), "rust-cfg-if", "1.0.4", &[], &[("cfg-if", Some("beef"))]);
+        assert_eq!(
+            crate::abi_index::latest_rustlib_provides(tmp.path(), "rust-cfg-if").get("cfg-if"),
+            Some(&"beef".to_string())
+        );
     }
 }

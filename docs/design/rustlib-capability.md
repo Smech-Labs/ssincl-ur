@@ -100,6 +100,13 @@ listed causes above are all whole-graph events, not per-edge ones, and
 nothing shipped to repair urgently. Rationale and the measured fan-out are
 in [abi-rebuild.md, "Rust: detect, do not auto-seed"](abi-rebuild.md#rust-detect-do-not-auto-seed).
 
+Report-only does not mean unenforced. The same scan runs as a **promotion
+gate**: accepting a crate library whose hash differs from the one the target
+registry's consumers linked is refused, naming them, because that promotion
+is the moment the staleness becomes a missing provider rather than a note.
+Consumers accepted into the same closure flush alongside and are exempt. See
+[abi-rebuild.md, "The promotion gate"](abi-rebuild.md#the-promotion-gate).
+
 ## Producer
 
 Nothing derives `rustlib:` from ELF (crates carry no soname). The crate

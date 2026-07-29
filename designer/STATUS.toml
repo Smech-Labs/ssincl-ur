@@ -4,6 +4,35 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-07-29"
 notes = """
+2026-07-29 (rustlib stranding gate on the accept path): report-only drift is
+not the same as unenforced. Promotion is the moment a stale rustlib hash stops
+being a note and becomes a missing provider -- a rustlib require is an exact
+hash match, so a crate library landing in canonical at a new metadata hash
+leaves every consumer of the old hash with no provider at all (no lingering
+.so.N to fall back on).
+promote::refuse_on_stranded_rustlib_consumers reads the candidate's rustlib
+provides from the closure store and the target registry's stage-repo overlay
+for every package linking those crates at a DIFFERENT hash, and refuses the
+accept naming them (5 + "and N more").
+Direction matters: the soname gates above it run DOWNWARD (does what this
+needs exist?); this one runs UPWARD (what does promoting this break?).
+cascade_consumers cannot answer the second -- it only sees dependents the
+runner already seeded into this closure, which for a single-crate bump is none
+of them. Reading the stage repo finds them regardless of seeding.
+Exempt: consumers already Accepted/Promoted in this closure (staged promotion
+flushes the set atomically), the candidate itself, and an unchanged hash. Also
+skipped without data_dirs / stage_roots, matching the soname gate. Honors
+abi_override.
+New in abi_index: latest_rustlib_provides (crate -> hash, hashless provides
+skipped) and overlay_rustlib_links (who links these crates, at what hash,
+deduped across the overlay stack).
+Docs: abi-rebuild.md "The promotion gate", rustlib-capability.md.
+1016 designer tests pass (9 new).
+FOUND, NOT FIXED (other lane's message): the soname cascade refusal advertises
+"--abi-override <reason>", but accept_or_flush has no caller outside tests --
+no surface wires the override. The new message deliberately does not repeat
+that promise.
+
 2026-07-29 (rust_plan is dry-run by default): filing N targets sight-unseen is
 how one bad planning assumption becomes N withdrawn proposals -- the cbindgen
 0.29.4 expansion filed 44 and all 38 that reached `proposed` were withdrawn by

@@ -357,6 +357,69 @@ pub fn latest_soname_provides(root: &Path, recipe: &str) -> BTreeMap<String, Opt
     out
 }
 
+/// The rustlib capabilities a single recipe provides at its latest NVR under
+/// `<root>/pkgs`, as crate -> metadata-hash token. A crate provide without a
+/// hash is skipped, matching [`classify_provides_caps`] -- a hashless provide
+/// cannot drift-match, so it can neither strand nor be stranded.
+pub fn latest_rustlib_provides(root: &Path, recipe: &str) -> BTreeMap<String, String> {
+    let pins = repo_pins(root);
+    let mut out = BTreeMap::new();
+    for m in latest_nvr_manifests(&root.join("pkgs").join(recipe), pins.get(recipe)) {
+        for cap in classify_provides_caps(&m) {
+            if cap.namespace == "rustlib" {
+                out.insert(cap.base, cap.token);
+            }
+        }
+    }
+    out
+}
+
+/// One `rustlib` link in a stage repo: `consumer` was compiled against
+/// `crate_name` at metadata hash `token`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RustlibLink {
+    pub crate_name: String,
+    pub consumer: String,
+    pub token: String,
+}
+
+/// Every recipe across a stage-repo overlay stack that links one of `bases`,
+/// with the exact metadata hash it linked. This is the "who would I strand?"
+/// query: a crate rebuilt to a new hash leaves every link at the *old* hash
+/// with no provider, and unlike a soname that gap is exact-match, so there is
+/// no compatible fallback.
+///
+/// Ordered and deduped by (crate, consumer, token); a consumer present in two
+/// roots at the same token appears once. Unreadable roots contribute nothing,
+/// the same conservative direction as [`StageRepoIndex::load`].
+pub fn overlay_rustlib_links(roots: &[PathBuf], bases: &BTreeSet<String>) -> Vec<RustlibLink> {
+    let mut out = BTreeSet::new();
+    for root in roots {
+        let pins = repo_pins(root);
+        let Ok(entries) = std::fs::read_dir(root.join("pkgs")) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let consumer = entry.file_name().to_string_lossy().into_owned();
+            for m in latest_nvr_manifests(&entry.path(), pins.get(&consumer)) {
+                for cap in classify_requires_caps(&m) {
+                    if cap.namespace == "rustlib" && bases.contains(&cap.base) {
+                        out.insert(RustlibLink {
+                            crate_name: cap.base.clone(),
+                            consumer: consumer.clone(),
+                            token: cap.token.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// Numeric-dotted interface-token components, reusing the N-V-R ordering
 /// shape (numeric parts sort before non-numeric, value-then-raw). A libtool
 /// token like `42.1` is purely numeric, so this is a plain numeric compare.

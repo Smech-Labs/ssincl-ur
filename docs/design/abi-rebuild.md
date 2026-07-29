@@ -175,6 +175,35 @@ So the drift report is the deliverable: "these N packages are now stale
 against the promoted `serde`" is precisely the signal that a re-plan wave is
 due. It should not file N release bumps in order to say so.
 
+### The promotion gate
+
+Not auto-seeding is not the same as not caring. The point at which stale
+consumers stop being a report and start being damage is **promotion**: once a
+crate library lands in canonical at a new metadata hash, every package
+compiled against the old one has no provider, and there is no compatible
+fallback the way a lingering `.so.N` gives one.
+
+So the same drift computation runs as a gate on the accept path
+(`promote::refuse_on_stranded_rustlib_consumers`). Given the candidate's
+`rustlib:` provides, it reads the target registry's stage-repo overlay for
+every package linking those crates at a *different* hash and refuses the
+accept, naming them.
+
+Note the direction. The soname gates above it run **downward** -- does what
+this candidate needs exist? This one runs **upward** -- what does promoting
+this candidate break? They are different questions, and the existing
+cascade-set gate cannot answer the second one: it only sees dependents the
+runner already seeded into this closure, which for a single-crate bump is
+none of them. Reading the stage repo finds them whether or not anything
+seeded them.
+
+A consumer already `Accepted` in the same closure is not stranded -- staged
+promotion flushes the set atomically, so it lands rebuilt alongside. That is
+also the way out of the refusal: re-plan the lock closure so the consumers
+rebuild against the new hash, accept them, then accept the provider last.
+When the consumers are *not* in the closure, refusing is the correct answer;
+the repair is a re-plan, not a promotion.
+
 ## Stable-soname interface floors (additive bumps)
 
 The cascade above fires on a soname *change* (so.1 -> so.2). But a
