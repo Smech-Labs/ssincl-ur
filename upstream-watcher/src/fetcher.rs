@@ -50,7 +50,7 @@ impl UreqFetcher {
     pub fn with_token(token: Option<String>) -> Self {
         Self {
             agent: ureq::AgentBuilder::new()
-                .user_agent(concat!("upstream-watcher/", env!("CARGO_PKG_VERSION")))
+                .user_agent(&version_stamp::stamp("upstream-watcher"))
                 .build(),
             token,
         }

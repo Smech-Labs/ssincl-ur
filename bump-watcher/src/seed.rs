@@ -46,7 +46,7 @@ impl Designer {
             .map_err(|e| format!("spawn {:?}: {e}", self.command[0]))?;
         let client = server.client();
         client
-            .initialize("bump-watcher", env!("CARGO_PKG_VERSION"))
+            .initialize("bump-watcher", version_stamp::VERSION)
             .map_err(|e| format!("initialize: {e}"))?;
         client
             .tool_call(tool, args)

@@ -31,4 +31,4 @@ pub use schema::{SCHEMA_VERSION, open_in_memory, open_or_init, open_read_only};
 pub use pkgmeta::documents_from_manifest;
 pub use recipe::documents_from_recipe;
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = version_stamp::VERSION;

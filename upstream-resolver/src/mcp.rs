@@ -17,7 +17,7 @@ use crate::error::Error;
 
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
 pub const SERVER_NAME: &str = "upstream-resolver-mcp";
-pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const SERVER_VERSION: &str = version_stamp::VERSION;
 
 /// Read JSON-RPC messages from stdin, write responses to stdout, until
 /// stdin closes. Notifications generate no response.

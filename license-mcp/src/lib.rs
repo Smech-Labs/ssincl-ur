@@ -49,4 +49,4 @@ pub use store_match::{
 
 /// Crate version, exposed so external smoke tests can prove the
 /// crate is linked rather than mocked.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = version_stamp::VERSION;

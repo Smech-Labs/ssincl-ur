@@ -15,7 +15,7 @@ fn main() -> ExitCode {
     match sub.as_deref() {
         Some("serve") => serve(args),
         Some("version") | Some("--version") => {
-            println!("designer-mcp {}", env!("CARGO_PKG_VERSION"));
+            println!("designer-mcp {}", version_stamp::VERSION);
             ExitCode::SUCCESS
         }
         Some("help") | Some("--help") | Some("-h") | None => {

@@ -49,7 +49,7 @@ use crate::scan::{DetectionSource, ScanReport, Submission, scan_submissions};
 
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
 pub const SERVER_NAME: &str = "license-mcp";
-pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const SERVER_VERSION: &str = version_stamp::VERSION;
 
 /// hit_count threshold for Proposed -> Curated promotion. The
 /// design says "after the pattern has fired on N >= 5 real

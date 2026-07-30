@@ -10,6 +10,7 @@ description = "Level-triggered ABI-drift reconciler: scans a stage repo's promot
 [lib]
 
 [dependencies]
+version-stamp = { path = "../version-stamp" }
 autobuilder-rebuild = { path = "../autobuilder-rebuild" }
 deploy-env = { path = "../deploy-env" }
 mcp-stdio = { path = "../mcp-stdio" }

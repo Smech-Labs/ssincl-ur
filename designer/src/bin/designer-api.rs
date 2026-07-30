@@ -16,7 +16,7 @@ use dispatch_token::verify::PasetoVerifier;
 fn main() -> ExitCode {
     uds_http::cli::api_main(
         "designer-api",
-        env!("CARGO_PKG_VERSION"),
+        version_stamp::VERSION,
         USAGE,
         std::env::args().skip(1),
         serve,

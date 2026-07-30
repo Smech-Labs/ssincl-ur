@@ -49,7 +49,7 @@ fn main() -> ExitCode {
         Some("lint") => fmt(args, true),
         Some("run") => run(args),
         Some("version") | Some("--version") => {
-            println!("designer {}", env!("CARGO_PKG_VERSION"));
+            println!("designer {}", version_stamp::VERSION);
             ExitCode::SUCCESS
         }
         Some("help") | Some("--help") | Some("-h") | None => {

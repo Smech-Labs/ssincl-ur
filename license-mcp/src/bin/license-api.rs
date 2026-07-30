@@ -18,7 +18,7 @@ use license_mcp::http::{ApiState, serve_unix};
 fn main() -> ExitCode {
     uds_http::cli::api_main(
         "license-api",
-        env!("CARGO_PKG_VERSION"),
+        version_stamp::VERSION,
         USAGE,
         std::env::args().skip(1),
         serve,

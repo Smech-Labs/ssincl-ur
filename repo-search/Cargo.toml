@@ -14,6 +14,7 @@ path = "src/main.rs"
 [lib]
 
 [dependencies]
+version-stamp = { path = "../version-stamp" }
 # Parse pkg-meta manifests: [[files]] and [deps.provides]/[deps.requires].
 pkg-format = { path = "../pkg-format" }
 rusqlite = { workspace = true }

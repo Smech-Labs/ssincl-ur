@@ -54,7 +54,7 @@ fn main() -> ExitCode {
 }
 
 fn print_version() -> Result<(), Error> {
-    println!("dispatch {}", env!("CARGO_PKG_VERSION"));
+    println!("dispatch {}", version_stamp::VERSION);
     Ok(())
 }
 

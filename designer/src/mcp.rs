@@ -29,7 +29,7 @@ use crate::wake;
 
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
 pub const SERVER_NAME: &str = "designer-mcp";
-pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const SERVER_VERSION: &str = version_stamp::VERSION;
 
 /// Optional dispatcher handle for tools that re-dispatch builds
 /// (today: `attempt_replay`). When `None`, those tools return a

@@ -132,7 +132,7 @@ fn usage(exe: &str) -> String {
 fn print_version() -> Result<(), Error> {
     println!(
         "dispatch-cli {} (wire api v{})",
-        env!("CARGO_PKG_VERSION"),
+        version_stamp::VERSION,
         API_VERSION
     );
     Ok(())

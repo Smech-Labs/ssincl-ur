@@ -18,6 +18,7 @@ name = "upstream-resolver-api"
 path = "src/bin/upstream-resolver-api.rs"
 
 [dependencies]
+version-stamp = { path = "../version-stamp" }
 autobuilder-api = { path = "../autobuilder-api" }
 # Omitted <data-dir> resolves like the systemd units (URLINUX_DATA_ROOT
 # / ~/.config/urlinux/deploy.env); these binaries anchor at the root.

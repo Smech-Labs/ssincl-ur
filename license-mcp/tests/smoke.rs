@@ -7,8 +7,9 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 #[test]
-fn version_constant_matches_cargo_pkg_version() {
-    assert_eq!(license_mcp::VERSION, env!("CARGO_PKG_VERSION"));
+fn version_constant_is_the_baked_build_version() {
+    assert_eq!(license_mcp::VERSION, version_stamp::VERSION);
+    assert_ne!(license_mcp::VERSION, env!("CARGO_PKG_VERSION"));
 }
 
 #[test]
@@ -39,8 +40,8 @@ fn binary_version_prints_to_stdout_and_exits_zero() {
     let (code, stdout, _stderr) = run(&["version"]);
     assert_eq!(code, 0);
     assert!(
-        stdout.contains(env!("CARGO_PKG_VERSION")),
-        "stdout did not contain crate version: {stdout}"
+        stdout.contains(version_stamp::VERSION),
+        "stdout did not contain build version: {stdout}"
     );
 }
 

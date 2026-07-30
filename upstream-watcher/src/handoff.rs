@@ -150,7 +150,7 @@ impl DesignerHandoff for McpHandoff {
             .map_err(|e| handoff_err(format!("spawn {:?}: {e}", self.command[0])))?;
         let client = server.client();
         client
-            .initialize("upstream-watcher", env!("CARGO_PKG_VERSION"))
+            .initialize("upstream-watcher", version_stamp::VERSION)
             .map_err(|e| handoff_err(format!("initialize: {e}")))?;
         let receipt = client
             .tool_call(
@@ -178,7 +178,7 @@ impl DesignerHandoff for McpHandoff {
             .map_err(|e| handoff_err(format!("spawn {:?}: {e}", self.command[0])))?;
         let client = server.client();
         client
-            .initialize("upstream-watcher", env!("CARGO_PKG_VERSION"))
+            .initialize("upstream-watcher", version_stamp::VERSION)
             .map_err(|e| handoff_err(format!("initialize: {e}")))?;
         let row = client
             .tool_call("target_inspect", json!({ "id": target_id }))
@@ -199,7 +199,7 @@ impl DesignerHandoff for McpHandoff {
             .map_err(|e| handoff_err(format!("spawn {:?}: {e}", self.command[0])))?;
         let client = server.client();
         client
-            .initialize("upstream-watcher", env!("CARGO_PKG_VERSION"))
+            .initialize("upstream-watcher", version_stamp::VERSION)
             .map_err(|e| handoff_err(format!("initialize: {e}")))?;
         let receipt = client
             .tool_call(
@@ -226,7 +226,7 @@ impl DesignerHandoff for McpHandoff {
             .map_err(|e| handoff_err(format!("spawn {:?}: {e}", self.command[0])))?;
         let client = server.client();
         client
-            .initialize("upstream-watcher", env!("CARGO_PKG_VERSION"))
+            .initialize("upstream-watcher", version_stamp::VERSION)
             .map_err(|e| handoff_err(format!("initialize: {e}")))?;
         match client.tool_call("closure_resume", json!({ "name": closure })) {
             Ok(_) => Ok(()),

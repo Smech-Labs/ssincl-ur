@@ -90,7 +90,7 @@ fn usage(exe: &str) -> String {
 }
 
 fn print_version() -> Result<(), UsageError> {
-    println!("dispatch-web {}", env!("CARGO_PKG_VERSION"));
+    println!("dispatch-web {}", version_stamp::VERSION);
     Ok(())
 }
 

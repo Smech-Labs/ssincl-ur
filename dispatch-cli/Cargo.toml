@@ -12,6 +12,7 @@ name = "dispatch-cli"
 path = "src/main.rs"
 
 [dependencies]
+version-stamp = { path = "../version-stamp" }
 autobuilder-api = { path = "../autobuilder-api" }
 libc = { workspace = true }
 serde = { workspace = true }

@@ -22,6 +22,7 @@ name = "designer-api"
 path = "src/bin/designer-api.rs"
 
 [dependencies]
+version-stamp = { path = "../version-stamp" }
 autobuilder-api = { path = "../autobuilder-api" }
 # Pure-metadata ABI-cascade detection (diff_abi / propagate /
 # ReverseDepIndex). No build-running code; designer provides the

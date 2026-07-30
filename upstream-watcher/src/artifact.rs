@@ -34,7 +34,7 @@ impl UreqByteSource {
     pub fn new() -> Self {
         Self {
             agent: ureq::AgentBuilder::new()
-                .user_agent(concat!("upstream-watcher/", env!("CARGO_PKG_VERSION")))
+                .user_agent(&version_stamp::stamp("upstream-watcher"))
                 .build(),
         }
     }

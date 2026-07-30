@@ -18,7 +18,7 @@ use upstream_resolver::probe::UreqFetcher;
 fn main() -> ExitCode {
     uds_http::cli::api_main(
         "upstream-resolver-api",
-        env!("CARGO_PKG_VERSION"),
+        version_stamp::VERSION,
         USAGE,
         std::env::args().skip(1),
         serve,

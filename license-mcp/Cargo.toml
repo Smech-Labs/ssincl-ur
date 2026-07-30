@@ -21,6 +21,7 @@ name = "license-api"
 path = "src/bin/license-api.rs"
 
 [dependencies]
+version-stamp = { path = "../version-stamp" }
 # Tier-2 whole-license templates: the bundled, reviewed SPDX corpus
 # lives in autobuilder-license; license-mcp builds its own store from it.
 autobuilder-license = { path = "../autobuilder-license" }
