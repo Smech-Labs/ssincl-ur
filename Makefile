@@ -1027,11 +1027,12 @@ gpg-cache-bootstrap:
 
 # --- pkg-dist: release source tarball with the version baked in ------
 #
-# `git archive` expands $Format:%(describe:tags)$ in pkg-cli/src/version.txt
-# (see pkg-cli/.gitattributes), so the tarball carries its own version as
-# source content. pkg-cli's build.rs prefers that file over calling git, which
-# means a build from the tarball needs no .git and produces the same bytes
-# every time -- what the reproducibility gate requires.
+# `git archive` expands $Format:%(describe:tags)$ in version-stamp/src/version.txt
+# (see version-stamp/.gitattributes), so the tarball carries its own version as
+# source content. version-stamp's build.rs prefers that file over calling git,
+# which means a build from the tarball needs no .git and produces the same bytes
+# every time -- what the reproducibility gate requires. Every binary in the
+# workspace reads the result as version_stamp::VERSION.
 #
 # Refuses a dirty tree: a released tarball must not claim a version that no
 # commit corresponds to.
@@ -1046,7 +1047,7 @@ pkg-dist:
 	out="$(DIST_DIR)/urlinux-$$v.tar.gz"; \
 	git archive --format=tar.gz --prefix="urlinux-$$v/" -o "$$out" HEAD; \
 	echo "pkg-dist: wrote $$out"; \
-	echo "pkg-dist: baked version = $$(tar -xzOf "$$out" "urlinux-$$v/pkg-cli/src/version.txt")"
+	echo "pkg-dist: baked version = $$(tar -xzOf "$$out" "urlinux-$$v/version-stamp/src/version.txt")"
 
 EXPORT_TAR ?= $(CURDIR)/export-$(shell date +%Y-%m%d).tar
 

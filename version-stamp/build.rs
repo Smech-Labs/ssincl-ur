@@ -10,8 +10,12 @@ fn main() {
     println!("cargo:rerun-if-changed=src/version.txt");
     println!("cargo:rerun-if-changed=src/pick.rs");
     // Without these a checkout build would keep reporting the version it was
-    // first compiled at, which is worse than reporting nothing.
-    for p in ["../.git/HEAD", "../.git/packed-refs"] {
+    // first compiled at, which is worse than reporting nothing. `HEAD` alone
+    // is not enough: committing on a branch leaves it at `ref: refs/heads/x`
+    // byte for byte. The reflog is appended on every commit, checkout, reset
+    // and merge, so it is the trigger that actually fires; the other two
+    // cover a repo with no reflog.
+    for p in ["../.git/logs/HEAD", "../.git/HEAD", "../.git/packed-refs"] {
         if Path::new(p).exists() {
             println!("cargo:rerun-if-changed={p}");
         }

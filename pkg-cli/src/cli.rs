@@ -5,7 +5,7 @@ use clap::{Args, Parser, Subcommand};
 #[derive(Parser, Debug)]
 #[command(
     name = "pkg",
-    version = env!("PKG_VERSION"),
+    version = version_stamp::VERSION,
     about = "urlinux package and composition CLI",
     propagate_version = true
 )]
