@@ -2,9 +2,9 @@ phase = "mvp"
 api_stable = true
 spec = ""
 progress_pct = 100
-last_updated = "2026-07-29"
+last_updated = "2026-07-30"
 notes = """
-2026-07-29: Scaffolded and adopted workspace-wide. The workspace version is a
+2026-07-30: Scaffolded and adopted workspace-wide. The workspace version is a
 placeholder 0.0.0, so every binary that said env!("CARGO_PKG_VERSION")
 reported "dispatch 0.0.0" no matter which tag it was built from. pkg-cli had
 already solved this locally (build.rs + src/version.txt + export-subst); this
@@ -18,13 +18,23 @@ directly (8 tests, full branch coverage of the three sources).
 Consumers: pkg-cli (its local build.rs and src/version.txt are retired in
 favour of this crate), dispatcher, dispatch-web, dispatch-cli, designer,
 license-mcp, cve-mcp, cve-watcher, repo-search, upstream-resolver,
-upstream-watcher, bump-watcher.
+upstream-watcher, bump-watcher. Adding one is a dependency line plus
+version_stamp::VERSION -- nothing per-crate to configure.
 
-Known limitation, inherited from the pkg-cli original: build.rs reruns on
-.git/HEAD and .git/packed-refs, so a commit or checkout re-bakes the version,
-but going dirty or clean in place does not -- the -dirty suffix can lag until
-the next rebuild. Release tarballs are unaffected (the version is source
-content there, and no .git is consulted).
+The pkg-cli original watched .git/HEAD and .git/packed-refs for rebuilds,
+which does not actually fire on a commit: committing on a branch leaves HEAD
+at "ref: refs/heads/x" byte for byte, so the baked version went stale until
+something else forced a rebuild. .git/logs/HEAD is the trigger that works --
+appended on every commit, checkout, reset and merge -- and is now first in the
+list, with the other two kept for a repo with no reflog. Remaining limitation:
+going dirty or clean in place is not a trigger, so the -dirty suffix can lag
+until the next rebuild. Release tarballs are unaffected: the version is source
+content there and no .git is consulted (verified by building the pkg-dist
+tarball in a directory with no .git -- dispatch and pkg both report the tag).
+
+Both build paths are checked end to end: a checkout build reports
+git describe, and a build from the extracted tarball reports the substituted
+tag with .git absent.
 """
 
 [blockers]
