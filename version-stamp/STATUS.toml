@@ -1,6 +1,6 @@
 phase = "mvp"
 api_stable = true
-spec = ""
+spec = "docs/components/version-stamp.md"
 progress_pct = 100
 last_updated = "2026-07-30"
 notes = """
