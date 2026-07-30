@@ -101,6 +101,12 @@ Same as above with three differences:
   `[build] subdir`.
 - **Pass `app_homepage`.** Workspace members declare no homepage (nothing
   publishes them), so without it the recipes carry none.
+- **Pass `app_version`, always.** `[workspace.package] version` is the
+  permanent placeholder `0.0.0` -- version-stamp bakes the real version
+  from the git tag at build time, so no manifest anywhere ever carries it.
+  Without the stamp every internal crate and the root classify as
+  `downgrade` against the last release (49 of them for 0.0.10) and the
+  plan is unreadable.
 
 ```
 rust_plan
@@ -110,10 +116,14 @@ rust_plan
   app_url       = http://localhost:8082/dist/urlinux-<version>.tar.gz
   app_sha256    = <sha>
   app_homepage  = https://foo-projects.org/urlinux
+  app_version   = <version>
 ```
 
 Plan from an **unpacked release tarball**, not the live working tree --
-the tree's version is `0.0.0` and its dep set drifts ahead of the release.
+the tree's dep set drifts ahead of the release. This does *not* fix the
+version: `git archive`'s `export-subst` rewrites only
+`version-stamp/src/version.txt`, so the tarball's `Cargo.toml` says
+`0.0.0` exactly like the tree's. `app_version` is what fixes it.
 
 A lib+bin root splits into two packages: the binary under its `[[bin]]`
 target name (`pkg-cli` ships `pkg`) plus `rust-<crate>` for the library

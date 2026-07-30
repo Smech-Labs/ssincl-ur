@@ -616,6 +616,28 @@ pub fn apply_internal_homepage(plan: &mut RustLockPlan, homepage: &str) {
     }
 }
 
+/// Stamp the release version onto every package that ships from the app
+/// tarball. A workspace usually carries a placeholder in
+/// `[workspace.package] version` (urlinux pins `0.0.0` and bakes the real
+/// version from the git tag at build time), so `cargo metadata` reports that
+/// placeholder for every member -- which would classify the whole hub as a
+/// downgrade against a registry that already carries the last release.
+///
+/// The recipe version names the *source*, and for these packages the source is
+/// one tarball, so the override is unconditional: whatever a member declares
+/// for its own crate version, the thing being packaged is `urlinux-<v>.tar.gz`.
+/// crates.io dependencies are untouched -- their version is the lock's.
+pub fn apply_app_version(plan: &mut RustLockPlan, version: &str) {
+    if version.is_empty() {
+        return;
+    }
+    for p in &mut plan.packages {
+        if p.needs_app_source() {
+            p.version = sanitize_meta(version);
+        }
+    }
+}
+
 /// Extract `pkgconfig:<module>` build-deps from a crate's cargo-metadata
 /// `metadata` table (`[package.metadata.system-deps]`). The dispatcher's
 /// SysBuild pass resolves these to the `.pc`-shipping `-devel` provider; the
@@ -2267,6 +2289,59 @@ mod tests {
         // A crates.io crate keeps whatever it declares (here: nothing).
         let cfg = plan.packages.iter().find(|p| p.crate_name == "cfg-if").unwrap();
         assert_eq!(cfg.homepage, "");
+    }
+
+    #[test]
+    fn app_version_stamps_every_package_off_the_app_tarball() {
+        let mut plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
+        apply_app_version(&mut plan, "0.0.10");
+        // Both halves of the lib+bin root and the workspace member.
+        for p in plan.packages.iter().filter(|p| p.needs_app_source()) {
+            assert_eq!(p.version, "0.0.10", "{}", p.package_name);
+        }
+        // The crates.io dep keeps the version the lock resolved.
+        let cfg = plan.packages.iter().find(|p| p.crate_name == "cfg-if").unwrap();
+        assert_eq!(cfg.version, "1.0.4");
+    }
+
+    #[test]
+    fn app_version_overrides_what_the_member_declares() {
+        // Unlike the homepage fill-in, this is not "only if absent": WS_META's
+        // members declare 0.3.0 and still ship from the 0.0.10 tarball.
+        let mut plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
+        assert!(plan.packages.iter().any(|p| p.version == "0.3.0"));
+        apply_app_version(&mut plan, "0.0.10");
+        assert!(!plan.packages.iter().any(|p| p.version == "0.3.0"));
+    }
+
+    #[test]
+    fn empty_app_version_is_a_no_op() {
+        let mut plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
+        apply_app_version(&mut plan, "");
+        let tool = plan.packages.iter().find(|p| p.crate_name == "tool").unwrap();
+        assert_eq!(tool.version, "0.3.0");
+    }
+
+    #[test]
+    fn app_version_turns_a_placeholder_downgrade_into_a_version_up() {
+        // The 0.0.10 case: a registry carrying 0.0.9 against a workspace whose
+        // cargo version is a placeholder. Without the stamp the hub reads as a
+        // downgrade; with it, as the release it actually is.
+        let reg = registry(&[("rust-tool", "0.0.9", 1, None)]);
+        let names = CrateNames::load(reg.path());
+        let mut plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
+        for p in plan.packages.iter_mut().filter(|p| p.needs_app_source()) {
+            p.version = "0.0.0".into();
+        }
+        let before = plan_diff(&plan, &names, true, 1);
+        let tool = before.entries.iter().find(|e| e.name == "rust-tool").unwrap();
+        assert_eq!(tool.change, PlanChange::Downgrade);
+
+        apply_app_version(&mut plan, "0.0.10");
+        let after = plan_diff(&plan, &names, true, 1);
+        let tool = after.entries.iter().find(|e| e.name == "rust-tool").unwrap();
+        assert_eq!(tool.change, PlanChange::VersionUp);
+        assert_ne!(before.digest(), after.digest());
     }
 
     #[test]
