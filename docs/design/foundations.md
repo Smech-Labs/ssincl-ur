@@ -13,6 +13,13 @@ promotion shipped, and every consumer migration in the map below
 completed the same day (~25 commits, full workspace green). The
 "Deliberately not extracted" list is the live remainder.
 
+**Later additions.** The map is not closed: a primitive that meets
+the rule-5 threshold after the sweep gets a section here when it
+lands. `deploy-env` (2026-06-06) and `version-stamp` (2026-07-30)
+arrived this way -- neither was in the original scan, because in
+both cases the duplication was one private copy plus every other
+crate silently going without.
+
 ## The problem
 
 The scan found the same foundational primitives reimplemented in 3
@@ -125,6 +132,36 @@ Consumers: designer (3 binaries, suffix `designer`), license-mcp
 (2 binaries, suffix `license`), upstream-resolver (2 binaries,
 root), dispatch-web (root), dispatcher (`<root>/config/
 dispatch.toml` default for `--config`).
+
+### version-stamp (new 2026-07-30, Tier 0)
+
+The build's own version -- the git tag, resolved once at build time
+and read everywhere as `version_stamp::VERSION`. Owns the
+`export-subst` placeholder file (`src/version.txt`), the
+`.gitattributes` rule that makes `git archive` substitute it, and
+the resolution order: substituted tarball content, then
+`git describe`, then the `CARGO_PKG_VERSION` placeholder. Also owns
+`stamp("component")` for `<component>/<version>` User-Agent and MCP
+server-info strings. Zero dependencies, build-dependencies
+included.
+
+This is a rule-5 case with an unusual shape: only pkg-cli had a
+copy, and it was correct. Every *other* binary had silently gone
+without, reporting the workspace placeholder `0.0.0` -- so a
+running dispatcher could not say which tag it was built from. The
+threshold was met by the twenty crates with no copy at all, not by
+drift between two.
+
+No policy beyond the resolution order (rule 2): what a binary
+*does* with its version -- print it, send it in a User-Agent, put
+it in server-info -- stays with the binary. `uds-http`'s
+`api_main` keeps taking the version as a parameter rather than
+reaching for this crate, so the transport stays version-agnostic.
+
+Consumers: pkg-cli (its local `build.rs` + `src/version.txt` are
+deleted per rule 4), dispatcher, dispatch-web, dispatch-cli,
+designer, license-mcp, cve-mcp, cve-watcher, repo-search,
+upstream-resolver, upstream-watcher, bump-watcher.
 
 ### Existing owners -- API promotions (no topology change)
 
