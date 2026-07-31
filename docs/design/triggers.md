@@ -7,7 +7,7 @@ The trigger ruleset replaces RPM scriptlets that historically did "regenerate th
 A trigger is `(watch-glob, command)`. After every package transaction (install, upgrade, remove), the trigger runner:
 
 1. Computes which watched globs were affected by the transaction.
-2. Runs the corresponding commands, each in a sandbox.
+2. Runs the corresponding commands (sandboxed during composition, directly on a live system -- see [Sandbox](#sandbox)).
 3. Records success/failure; failures are surfaced but don't roll back the transaction.
 
 ## Default ruleset (initial)
@@ -37,12 +37,24 @@ Additional triggers added by RFC: written proposal, design rationale, security r
 
 ## Online vs prebaked execution
 
-- **FHS install (online):** triggers run on the running system after the transaction commits. Failures are surfaced as warnings; the transaction itself is already committed.
+- **FHS install (online):** triggers run on the running system after the transaction commits, as the caller and unsandboxed (see [Sandbox](#sandbox)). Failures are surfaced as warnings; the transaction itself is already committed.
 - **Slice / OCI / disk image (offline):** triggers run *during composition*, in a sandbox against the staged tree. Generated cache files become part of the composed artifact. This is what makes offline composition reproducible -- the output is fully self-contained, with no first-boot trigger storm needed.
 
 ## Sandbox
 
-Every trigger runs in a userns + landlock + seccomp sandbox with declared filesystem access (read `/usr`, write only its own cache target) and syscall allowlist. Triggers are trusted code (they ship with the OS) but sandboxed defensively.
+Sandboxing is a composition-time property, not a universal one. The two modes have different threat models and get different treatment.
+
+**Prebake (offline composition): sandboxed.** Every trigger runs in a userns + landlock + seccomp sandbox with declared filesystem access (read `/usr`, write only its own cache target) and a syscall allowlist. The tool here operates on a tree that is not the running system, and the confinement boundary is what keeps it from reaching above the staging tree; the empty environment and denied network are part of what makes composition reproducible. The sandbox earns its keep.
+
+**Online (live FHS system): not sandboxed.** `pkg` is already root and has just written the transaction's payload -- including the trigger binary itself -- into `/usr`. Confining `ldconfig` after that decides nothing that signature verification at install time did not already decide, and `ldconfig`'s legitimate output, `/etc/ld.so.cache`, is itself a whole-system primitive. The sandbox also breaks the mode outright rather than merely constraining it: inside a user + PID namespace with no `/run`, `systemctl daemon-reload` and `systemctl preset-all` cannot reach the running service manager at all, and no widening of the filesystem or syscall policy changes that. The trust boundary online is package verification, not a sandbox around trusted, system-owned commands.
+
+The online exemption is narrow: it applies only when the runner is rooted at the real filesystem root. A runner pointed at any alternate root (`--root`, a test tmpdir) is operating on a staged tree by definition and stays sandboxed.
+
+Online triggers keep the non-security half of the discipline: a per-rule timeout, captured stdout/stderr, a fixed minimal environment, and no stdin.
+
+## Missing tools are skipped, not failed
+
+The ruleset is fixed and system-wide, but any given install carries only some of the tools it names -- a minimal server image has no `dconf`, no `texhash`, no `fc-cache`. A rule whose command is not installed does not apply to that system: the runner reports it as skipped and the transaction stays clean. Only a trigger that ran and failed is a failure.
 
 ## What's deliberately not in the ruleset
 

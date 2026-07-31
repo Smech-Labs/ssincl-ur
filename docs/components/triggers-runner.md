@@ -44,11 +44,22 @@ pub struct TriggerResult {
     pub stderr: Vec<u8>,
     pub duration: Duration,
 }
+
+pub enum ExecStatus {
+    Success,
+    NonZero(i32),
+    Signaled(i32),
+    TimedOut,
+    Skipped(String),        // rule does not apply here (command not installed)
+    Error(ExecError),
+}
 ```
 
 ## Key invariants
 
-- Each trigger runs in its own sandbox. No shared state between triggers.
+- No shared state between triggers.
+- Prebake runs each trigger in its own sandbox; Online runs it directly on the live system. The rationale for the split is in `docs/design/triggers.md`. The online exemption is keyed on the runner being rooted at `/`: an Online runner pointed at an alternate root is treated as a staged tree and stays sandboxed.
+- A rule whose command is not installed is `Skipped`, not a failure.
 - Online mode failures are warnings; transaction has already committed.
 - Prebake mode failures are errors that fail the composition.
 - Output captured for logs; never logged in plaintext if it might contain secrets (none expected, but defensive).
