@@ -34,11 +34,14 @@ pub enum Goal {
     RemoveOne(Selected),
     Upgrade(PackageId),
     Hold(PackageId),
+    Converge(Selected),
 }
 
 pub struct Selected {
     pub id: PackageId,
     pub version: String,
+    pub release: u32,
+    pub digest: String,
 }
 
 pub struct Closure {
@@ -74,17 +77,44 @@ resolver treats those instances independently:
   fails, and if removing this specific instance leaves a dependent's
   requirement unmet and no surviving instance of `id` satisfies the
   requirement, `DependentBlocksRemoval` fires.
+- `Goal::Converge(sel)`: make `sel.id` be exactly the artifact named by
+  `sel.digest`, whatever is installed now. **This is the client update
+  path** -- `pkg upgrade` issues one `Converge` per installed package,
+  derived from the repo chain's pins. Following a pin is an identity
+  check, never a comparison: the question is whether the installed
+  artifact *is* the one the pin names, not whether it is newer. The move
+  may therefore go up, down, or sideways. Switching to a different repo
+  in the consume stack at an identical N-V-R is a real convergence; a
+  release bump that reproduced byte-identical payloads is not. If any
+  installed instance already carries `sel.digest` the goal is already
+  satisfied and a hold on `sel.id` does not fire; otherwise a hold fails
+  the resolution. If no candidate in the repo carries that digest the
+  resolver returns `NotFound`, because a pin naming an artifact the repo
+  does not have is a producer-side error and must not be papered over by
+  selecting a neighbouring version.
 - `Goal::Upgrade(id)`: installs the highest higher-than-installed
-  candidate. For single-installable packages this replaces the
+  candidate, by version comparison against the highest installed
+  version. For single-installable packages this replaces the
   installed version (an `upgrade` entry). For multi-installable
   packages it adds the new version alongside the existing ones (an
   `install` entry) -- exactly like an `Install` goal whose constraint
-  selected the same candidate.
-- `Goal::Hold(id)`: pins every installed instance of `id`. No upgrades
-  or removes of any instance may proceed while the hold is in effect.
+  selected the same candidate. **Not the client update path.** This goal
+  is max-over-repo, which contradicts the pin model: it can climb past a
+  pin, and it cannot express a downgrade or a same-N-V-R repo move. Use
+  `Converge` for anything driven by a pin. See
+  [`pkg-cli.md`](pkg-cli.md) and [`../design/repo.md`](../design/repo.md).
+- `Goal::Hold(id)`: pins every installed instance of `id`. No upgrades,
+  converges, or removes of any instance may proceed while the hold is in
+  effect. Converging onto an artifact that is already installed is not a
+  move and so is exempt.
 
 Closures are deterministic. `install`, `remove`, and `upgrade` are
-sorted by `Selected` (id then version).
+sorted by `Selected`, which orders on `(id, version, release, digest)`.
+`Selected` carries the payload digest because equality must key on
+content: two repos can publish the same N-V-R built against different
+buildroots, and a release bump within one repo often reproduces
+byte-identical payloads. Neither case is answerable by comparing
+versions.
 
 ## Cross-repo overlay (build inputs)
 
@@ -147,10 +177,16 @@ repo itself never overlays.
 - Resolver is deterministic given a fixed repo + state + goals.
 - Resolution failures explain *why* (which constraint, which package). Users do not see opaque SAT errors.
 - Multi-installable packages model parallel-installable correctly (kernels, gcc, etc.).
+- **Convergence is identity, not comparison.** Every goal that follows a
+  producer-side pointer -- a pin, a set member -- is a `Converge` keyed on
+  the payload digest. Version comparison survives only inside candidate
+  selection for a constraint (`Install` with a version range, and the
+  legacy `Upgrade`); it never decides whether an installed package is
+  current.
 
 ## Test requirements
 
-- **Unit:** every goal type, every constraint shape (Requires, Provides, Conflicts, version ranges).
+- **Unit:** every goal type, every constraint shape (Requires, Provides, Conflicts, version ranges). For `Converge`: the already-satisfied case, the downgrade case, the same-N-V-R cross-repo case, and the digest-not-in-repo `NotFound` case.
 - **Property-based:** random package graphs; resolution either succeeds with a valid closure or fails with a failing constraint identified.
 - **Resolver-equivalence:** known-good resolvable scenarios from RPM produce equivalent closures.
 - **Performance:** resolve a 10,000-package goal in under 5 seconds.
