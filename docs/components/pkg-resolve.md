@@ -32,7 +32,6 @@ pub enum Goal {
     Install(PackageSpec),
     Remove(PackageId),
     RemoveOne(Selected),
-    Upgrade(PackageId),
     Hold(PackageId),
     Converge(Selected),
 }
@@ -92,21 +91,23 @@ resolver treats those instances independently:
   resolver returns `NotFound`, because a pin naming an artifact the repo
   does not have is a producer-side error and must not be papered over by
   selecting a neighbouring version.
-- `Goal::Upgrade(id)`: installs the highest higher-than-installed
-  candidate, by version comparison against the highest installed
-  version. For single-installable packages this replaces the
-  installed version (an `upgrade` entry). For multi-installable
-  packages it adds the new version alongside the existing ones (an
-  `install` entry) -- exactly like an `Install` goal whose constraint
-  selected the same candidate. **Not the client update path.** This goal
-  is max-over-repo, which contradicts the pin model: it can climb past a
-  pin, and it cannot express a downgrade or a same-N-V-R repo move. Use
-  `Converge` for anything driven by a pin. See
-  [`pkg-cli.md`](pkg-cli.md) and [`../design/repo.md`](../design/repo.md).
-- `Goal::Hold(id)`: pins every installed instance of `id`. No upgrades,
-  converges, or removes of any instance may proceed while the hold is in
-  effect. Converging onto an artifact that is already installed is not a
-  move and so is exempt.
+- `Goal::Hold(id)`: pins every installed instance of `id`. No converges
+  or removes of any instance may proceed while the hold is in effect,
+  including add-alongside ones on a multi-installable package.
+  Converging onto an artifact that is already installed is not a move
+  and so is exempt.
+
+**There is no max-over-repo update goal.** The resolver deliberately
+does not offer a "give me the newest build of this name" verb, the way
+`dnf upgrade` does. The producer decides what is current by moving a
+pin; the client converges onto whatever artifact that pointer names. A
+goal that took the maximum over the repo instead would climb past a pin
+whenever a repo still carried a newer build, which is the exact failure
+the pin model exists to prevent, and it could express neither a
+downgrade nor a same-N-V-R move between repos. Version comparison
+survives only inside candidate selection for a constraint
+(`Install` with a version range). See [`pkg-cli.md`](pkg-cli.md) and
+[`../design/repo.md`](../design/repo.md).
 
 Closures are deterministic. `install`, `remove`, and `upgrade` are
 sorted by `Selected`, which orders on `(id, version, release, digest)`.
@@ -180,9 +181,8 @@ repo itself never overlays.
 - **Convergence is identity, not comparison.** Every goal that follows a
   producer-side pointer -- a pin, a set member -- is a `Converge` keyed on
   the payload digest. Version comparison survives only inside candidate
-  selection for a constraint (`Install` with a version range, and the
-  legacy `Upgrade`); it never decides whether an installed package is
-  current.
+  selection for a constraint (`Install` with a version range); it never
+  decides whether an installed package is current.
 
 ## Test requirements
 

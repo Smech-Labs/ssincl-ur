@@ -4,7 +4,7 @@ use pkg_format::{Capability, FileEntry, Manifest};
 
 use crate::error::{Conflict, ConflictReason, ResolutionError};
 use crate::index::{PackageId, PackageSpec, RepoIndex, Selected, StateView};
-use crate::version::{VersionConstraint, cmp_nvr, vercmp};
+use crate::version::{VersionConstraint, cmp_nvr};
 
 /// Order two manifests by (version, release) -- the standard "newest
 /// build wins" ordering. `vercmp` compares the upstream version; `release`
@@ -35,7 +35,6 @@ pub enum Goal {
     /// specific old kernel) but accepted for single-installable too.
     /// Returns `NotFound` if no installed instance matches the version.
     RemoveOne(Selected),
-    Upgrade(PackageId),
     Hold(PackageId),
     /// Make `sel.id` be exactly the artifact named by `sel.digest`, whatever
     /// is installed now. This is what following a pin means: the pin is a
@@ -360,7 +359,6 @@ impl<'a> Session<'a> {
                 Goal::Install(spec) => self.install_goal(spec)?,
                 Goal::Remove(id) => self.remove_goal(id)?,
                 Goal::RemoveOne(sel) => self.remove_one_goal(sel)?,
-                Goal::Upgrade(id) => self.upgrade_goal(id)?,
                 Goal::Converge(sel) => self.converge_goal(sel)?,
             }
         }
@@ -429,53 +427,6 @@ impl<'a> Session<'a> {
             return Err(ResolutionError::NotFound(sel.id.clone()));
         }
         self.explicit_remove.insert(sel.clone());
-        Ok(())
-    }
-
-    fn upgrade_goal(&mut self, id: &PackageId) -> Result<(), ResolutionError> {
-        if self.holds.contains(id) {
-            let v = self
-                .installed_versions(id)
-                .first()
-                .map(|m| m.package.version.clone())
-                .unwrap_or_default();
-            return Err(ResolutionError::HoldViolated { id: id.clone(), version: v });
-        }
-        let installed = self.installed_versions(id);
-        let Some(highest_installed) = installed
-            .iter()
-            .copied()
-            .max_by(|a, b| vercmp(&a.package.version, &b.package.version))
-        else {
-            return Err(ResolutionError::NotFound(id.clone()));
-        };
-        let candidates = self.repo.map(|r| r.candidates(id)).unwrap_or(&[]);
-        let mut best: Option<&Manifest> = None;
-        for c in candidates {
-            if vercmp(&c.package.version, &highest_installed.package.version)
-                != std::cmp::Ordering::Greater
-            {
-                continue;
-            }
-            if let Some(b) = best {
-                if vercmp(&c.package.version, &b.package.version)
-                    == std::cmp::Ordering::Greater
-                {
-                    best = Some(c);
-                }
-            } else {
-                best = Some(c);
-            }
-        }
-        let Some(best) = best else {
-            return Err(ResolutionError::NoCandidate {
-                name: id.to_string(),
-                constraint: format!(">{}", highest_installed.package.version),
-            });
-        };
-        let sel = Selected::from_manifest(best);
-        self.choose_goal(sel, best)?;
-        self.enqueue_requires(best);
         Ok(())
     }
 

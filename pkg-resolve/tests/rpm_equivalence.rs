@@ -154,17 +154,19 @@ fn rpm_eq_explicit_conflict_rejected() {
 }
 
 #[test]
-fn rpm_eq_upgrade_replaces_single_installable() {
-    // RPM/dnf: for a non-installonly package, `dnf upgrade foo` (or
-    // `dnf install foo` when a newer version is available) replaces
-    // the installed version. Closure has the upgrade pair (old, new).
+fn rpm_eq_converge_replaces_single_installable() {
+    // RPM/dnf: for a non-installonly package, moving to a different version
+    // replaces the installed one rather than stacking it. Closure has the
+    // pair (old, new). We reach that state by converging onto 2.0 rather
+    // than by asking for "the newest", but the resulting closure is the
+    // same shape dnf produces.
     let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let mut repo = RepoIndex::new();
     repo.insert(simple("foo", "bin", "1.0"));
     repo.insert(simple("foo", "bin", "2.0"));
     let resolver = Resolver::from_both(&repo, &state);
     let closure = resolver
-        .resolve(&[Goal::Upgrade(PackageId::new("foo", "bin"))])
+        .resolve(&[Goal::Converge(sel("foo", "bin", "2.0"))])
         .unwrap();
     assert_eq!(
         closure.upgrade,
@@ -226,7 +228,7 @@ fn rpm_eq_disjoint_constraints_fail() {
 #[test]
 fn rpm_eq_hold_acts_like_versionlock() {
     // RPM/dnf with dnf-plugin-versionlock: a held package refuses any
-    // version change. Hold + Upgrade is rejected.
+    // version change. Hold + Converge is rejected.
     let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let mut repo = RepoIndex::new();
     repo.insert(simple("foo", "bin", "2.0"));
@@ -234,7 +236,7 @@ fn rpm_eq_hold_acts_like_versionlock() {
     let err = resolver
         .resolve(&[
             Goal::Hold(PackageId::new("foo", "bin")),
-            Goal::Upgrade(PackageId::new("foo", "bin")),
+            Goal::Converge(sel("foo", "bin", "2.0")),
         ])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::HoldViolated { .. }), "{err}");
@@ -282,18 +284,38 @@ fn rpm_eq_state_already_satisfies_is_noop() {
     assert!(closure.remove.is_empty());
 }
 
+// DELIBERATE DIVERGENCE from RPM/dnf, recorded here because this file is
+// where the equivalence claims live.
+//
+// dnf has a max-over-repo update verb: `dnf upgrade foo` scans the repo and
+// picks the highest version above what is installed. We do not, and there is
+// no goal that does. The producer decides what is current by moving a pin,
+// and the client converges onto whatever artifact that pointer names --
+// which may be higher, lower, or an identical N-V-R from another repo. A
+// client that instead took max-over-repo would climb straight past a pin the
+// moment a repo still carried a newer build, which is precisely the failure
+// the pin model exists to prevent.
+//
+// So with 1.0 installed and {1.2, 2.0} available, nothing moves on its own.
 #[test]
-fn rpm_eq_upgrade_picks_highest_available() {
-    // RPM/dnf: `dnf upgrade foo` picks the highest version higher than
-    // installed. With 1.0 installed and {1.2, 2.0} in repo, dnf
-    // chooses 2.0.
+fn no_max_over_repo_update_verb() {
     let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let mut repo = RepoIndex::new();
+    repo.insert(simple("foo", "bin", "1.0"));
     repo.insert(simple("foo", "bin", "1.2"));
     repo.insert(simple("foo", "bin", "2.0"));
     let resolver = Resolver::from_both(&repo, &state);
+
+    // An unconstrained Install is satisfied by what is already there.
     let closure = resolver
-        .resolve(&[Goal::Upgrade(PackageId::new("foo", "bin"))])
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("foo", "bin")))])
+        .unwrap();
+    assert!(closure.upgrade.is_empty(), "{closure:?}");
+    assert!(closure.install.is_empty(), "{closure:?}");
+
+    // Reaching 2.0 requires naming 2.0. That is the pin's job.
+    let closure = resolver
+        .resolve(&[Goal::Converge(sel("foo", "bin", "2.0"))])
         .unwrap();
     assert_eq!(
         closure.upgrade,

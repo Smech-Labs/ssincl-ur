@@ -114,7 +114,6 @@ pub(crate) fn goal_label(g: &Goal) -> String {
         Goal::Install(s) => format!("install {}", id(&s.id)),
         Goal::Remove(i) => format!("remove {}", id(i)),
         Goal::RemoveOne(s) => format!("remove-one {} {}", id(&s.id), s.nvr()),
-        Goal::Upgrade(i) => format!("upgrade {}", id(i)),
         Goal::Hold(i) => format!("hold {}", id(i)),
         Goal::Converge(s) => format!("converge {} {}", id(&s.id), s.nvr()),
     }

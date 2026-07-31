@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{manifest, simple};
+use common::{manifest, sel, simple};
 use pkg_resolve::{
     Goal, PackageId, PackageSpec, RepoIndex, ResolutionError, Resolver, StateView,
     VersionConstraint, from_both, from_repo, from_state, vercmp,
@@ -192,27 +192,27 @@ fn install_without_repo_uses_only_state() {
 }
 
 #[test]
-fn upgrade_without_repo_has_no_candidate() {
+fn converge_without_repo_errors_not_found() {
     let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let resolver = Resolver::from_state(&state);
     let err = resolver
-        .resolve(&[Goal::Upgrade(PackageId::new("foo", "bin"))])
-        .unwrap_err();
-    assert!(matches!(err, ResolutionError::NoCandidate { .. }), "{err}");
-}
-
-#[test]
-fn upgrade_unknown_package_errors_not_found() {
-    let state = StateView::default();
-    let resolver = Resolver::from_state(&state);
-    let err = resolver
-        .resolve(&[Goal::Upgrade(PackageId::new("ghost", "bin"))])
+        .resolve(&[Goal::Converge(sel("foo", "bin", "2.0"))])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::NotFound(_)), "{err}");
 }
 
 #[test]
-fn hold_blocks_upgrade_of_held_package() {
+fn converge_unknown_package_errors_not_found() {
+    let state = StateView::default();
+    let resolver = Resolver::from_state(&state);
+    let err = resolver
+        .resolve(&[Goal::Converge(sel("ghost", "bin", "1.0"))])
+        .unwrap_err();
+    assert!(matches!(err, ResolutionError::NotFound(_)), "{err}");
+}
+
+#[test]
+fn hold_blocks_converge_of_held_package() {
     let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let mut repo = RepoIndex::new();
     repo.insert(simple("foo", "bin", "2.0"));
@@ -220,7 +220,7 @@ fn hold_blocks_upgrade_of_held_package() {
     let err = resolver
         .resolve(&[
             Goal::Hold(PackageId::new("foo", "bin")),
-            Goal::Upgrade(PackageId::new("foo", "bin")),
+            Goal::Converge(sel("foo", "bin", "2.0")),
         ])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::HoldViolated { .. }), "{err}");

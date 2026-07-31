@@ -26,37 +26,7 @@ fn remove_unknown_errors_not_found() {
 }
 
 #[test]
-fn upgrade_chooses_higher_version_from_repo() {
-    let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
-    let mut repo = RepoIndex::new();
-    repo.insert(simple("foo", "bin", "1.2"));
-    repo.insert(simple("foo", "bin", "2.0"));
-    let resolver = Resolver::from_both(&repo, &state);
-    let closure = resolver
-        .resolve(&[Goal::Upgrade(PackageId::new("foo", "bin"))])
-        .unwrap();
-    assert_eq!(
-        closure.upgrade,
-        vec![(sel("foo", "bin", "1.0"), sel("foo", "bin", "2.0"))]
-    );
-    assert!(closure.install.is_empty());
-}
-
-#[test]
-fn upgrade_with_no_higher_version_errors() {
-    let state = StateView::from_manifests([simple("foo", "bin", "2.0")]);
-    let mut repo = RepoIndex::new();
-    repo.insert(simple("foo", "bin", "1.0"));
-    repo.insert(simple("foo", "bin", "2.0"));
-    let resolver = Resolver::from_both(&repo, &state);
-    let err = resolver
-        .resolve(&[Goal::Upgrade(PackageId::new("foo", "bin"))])
-        .unwrap_err();
-    assert!(matches!(err, ResolutionError::NoCandidate { .. }), "{err}");
-}
-
-#[test]
-fn hold_blocks_upgrade() {
+fn hold_blocks_converge() {
     let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
     let mut repo = RepoIndex::new();
     repo.insert(simple("foo", "bin", "2.0"));
@@ -64,10 +34,27 @@ fn hold_blocks_upgrade() {
     let err = resolver
         .resolve(&[
             Goal::Hold(PackageId::new("foo", "bin")),
-            Goal::Upgrade(PackageId::new("foo", "bin")),
+            Goal::Converge(sel("foo", "bin", "2.0")),
         ])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::HoldViolated { .. }), "{err}");
+}
+
+// A hold forbids moving the package, not restating where it already is.
+#[test]
+fn hold_permits_converge_onto_the_installed_artifact() {
+    let state = StateView::from_manifests([simple("foo", "bin", "1.0")]);
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("foo", "bin", "1.0"));
+    let resolver = Resolver::from_both(&repo, &state);
+    let closure = resolver
+        .resolve(&[
+            Goal::Hold(PackageId::new("foo", "bin")),
+            Goal::Converge(sel("foo", "bin", "1.0")),
+        ])
+        .unwrap();
+    assert!(closure.upgrade.is_empty(), "{closure:?}");
+    assert!(closure.install.is_empty(), "{closure:?}");
 }
 
 #[test]

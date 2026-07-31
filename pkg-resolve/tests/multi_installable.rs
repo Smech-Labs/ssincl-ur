@@ -1,6 +1,6 @@
 // Multi-installable parallel-install semantics. Spec:
 // docs/components/pkg-resolve.md. Each test pins one of the goal
-// shapes (Install / Remove / Upgrade / Hold) so a future regression
+// shapes (Install / Remove / Converge / Hold) so a future regression
 // shows up as a single failing test, not a smear across files.
 
 mod common;
@@ -58,9 +58,10 @@ fn single_installable_install_still_upgrades_existing_version() {
 }
 
 #[test]
-fn upgrade_of_multi_installable_adds_alongside() {
-    // Goal::Upgrade on a multi-installable picks the highest
-    // higher-than-installed candidate and adds it; existing instances stay.
+fn converge_of_multi_installable_adds_alongside() {
+    // Converging a multi-installable onto an artifact it does not have adds
+    // that instance; existing instances stay. Nothing is displaced, so the
+    // new candidate lands in `install`, not `upgrade`.
     let state = StateView::from_manifests([
         multi("kernel", "bin", "6.1"),
         multi("kernel", "bin", "6.5"),
@@ -69,7 +70,7 @@ fn upgrade_of_multi_installable_adds_alongside() {
     repo.insert(multi("kernel", "bin", "6.10"));
     let resolver = Resolver::from_both(&repo, &state);
     let closure = resolver
-        .resolve(&[Goal::Upgrade(PackageId::new("kernel", "bin"))])
+        .resolve(&[Goal::Converge(sel("kernel", "bin", "6.10"))])
         .unwrap();
     assert_eq!(closure.install, vec![sel("kernel", "bin", "6.10")]);
     assert!(closure.upgrade.is_empty(), "{:?}", closure);
@@ -77,22 +78,24 @@ fn upgrade_of_multi_installable_adds_alongside() {
 }
 
 #[test]
-fn upgrade_floor_is_the_highest_installed_version() {
-    // If kernel/bin 6.5 is installed, an upgrade must pick something
-    // strictly higher than 6.5 -- 6.1 in the repo doesn't qualify even
-    // though it's higher than nothing.
+fn converge_of_multi_installable_is_not_bounded_by_the_highest_installed() {
+    // Convergence is identity, so a multi-installable may be pointed at an
+    // artifact BELOW what is already installed: with 6.1 and 6.5 present,
+    // converging onto 6.2 adds 6.2 alongside them. There is no
+    // higher-than-installed floor, which is exactly what makes reverting to
+    // an older kernel expressible.
     let state = StateView::from_manifests([
         multi("kernel", "bin", "6.1"),
         multi("kernel", "bin", "6.5"),
     ]);
     let mut repo = RepoIndex::new();
-    repo.insert(multi("kernel", "bin", "6.1"));
-    repo.insert(multi("kernel", "bin", "6.5"));
+    repo.insert(multi("kernel", "bin", "6.2"));
     let resolver = Resolver::from_both(&repo, &state);
-    let err = resolver
-        .resolve(&[Goal::Upgrade(PackageId::new("kernel", "bin"))])
-        .unwrap_err();
-    assert!(matches!(err, ResolutionError::NoCandidate { .. }), "{err}");
+    let closure = resolver
+        .resolve(&[Goal::Converge(sel("kernel", "bin", "6.2"))])
+        .unwrap();
+    assert_eq!(closure.install, vec![sel("kernel", "bin", "6.2")]);
+    assert!(closure.remove.is_empty(), "{:?}", closure);
 }
 
 #[test]
@@ -155,11 +158,10 @@ fn hold_blocks_remove_of_multi_installable() {
 }
 
 #[test]
-fn hold_blocks_upgrade_of_multi_installable() {
-    // Same as above for Upgrade. Hold disables every version-changing
-    // operation on the id, including add-alongside upgrades, because the
-    // spec treats Upgrade as a version-set change even for
-    // multi-installable packages.
+fn hold_blocks_converge_of_multi_installable() {
+    // Same as above for Converge. Hold disables every version-set change on
+    // the id, including add-alongside ones: a held kernel does not silently
+    // grow a second instance.
     let state = StateView::from_manifests([multi("kernel", "bin", "6.1")]);
     let mut repo = RepoIndex::new();
     repo.insert(multi("kernel", "bin", "6.5"));
@@ -167,7 +169,7 @@ fn hold_blocks_upgrade_of_multi_installable() {
     let err = resolver
         .resolve(&[
             Goal::Hold(PackageId::new("kernel", "bin")),
-            Goal::Upgrade(PackageId::new("kernel", "bin")),
+            Goal::Converge(sel("kernel", "bin", "6.5")),
         ])
         .unwrap_err();
     assert!(matches!(err, ResolutionError::HoldViolated { .. }), "{err}");

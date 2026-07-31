@@ -9,7 +9,7 @@ use pkg_format::{
     RegularFile, Signature,
 };
 use pkg_install::{ApplyOptions, BlockerReason, Error, Goal, PackageSpec};
-use pkg_resolve::{PackageId, RepoIndex};
+use pkg_resolve::{PackageId, RepoIndex, Selected};
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 
@@ -359,7 +359,7 @@ fn upgrade_replaces_payload_bytes_and_state_metadata() {
     .unwrap();
 
     let plan = engine
-        .plan(&[Goal::Upgrade(PackageId::new("hello", "bin"))])
+        .plan(&[Goal::Converge(Selected::from_manifest(&v2_manifest))])
         .unwrap();
     assert_eq!(plan.closure.upgrade.len(), 1);
     assert!(plan.closure.install.is_empty());
@@ -434,7 +434,7 @@ fn upgrade_unlinks_files_dropped_by_new_version() {
     )
     .unwrap();
     let plan = engine
-        .plan(&[Goal::Upgrade(PackageId::new("herd", "bin"))])
+        .plan(&[Goal::Converge(Selected::from_manifest(&v2_manifest))])
         .unwrap();
     engine.apply(plan).unwrap();
 
@@ -616,6 +616,7 @@ fn upgrade_surfaces_needs_restart_for_pinned_processes() {
     );
     let store = MapStore::new();
     store.insert(v2_manifest.payload.sha256.clone(), v2_payload);
+    let target = Selected::from_manifest(&v2_manifest);
     let repo = RepoIndex::from_manifests([v2_manifest]);
 
     let mut engine = pkg_install::Engine::open_with(
@@ -626,9 +627,7 @@ fn upgrade_surfaces_needs_restart_for_pinned_processes() {
         proc_dir.path().to_path_buf(),
     )
     .unwrap();
-    let plan = engine
-        .plan(&[Goal::Upgrade(PackageId::new("foo", "bin"))])
-        .unwrap();
+    let plan = engine.plan(&[Goal::Converge(target)]).unwrap();
     // Plain apply: a process mapping the old side is a needs-restart, so no
     // force is required and nothing is bypassed. (Force recording is covered
     // by force_overrides_kernel_module_blocker_and_records_it, kernel modules
@@ -699,6 +698,7 @@ fn upgrade_proceeds_when_old_lib_held_by_running_process() {
     );
     let store = MapStore::new();
     store.insert(v2_manifest.payload.sha256.clone(), v2_payload);
+    let target = Selected::from_manifest(&v2_manifest);
     let repo = RepoIndex::from_manifests([v2_manifest]);
 
     let mut engine = pkg_install::Engine::open_with(
@@ -709,9 +709,7 @@ fn upgrade_proceeds_when_old_lib_held_by_running_process() {
         proc_dir.path().to_path_buf(),
     )
     .unwrap();
-    let plan = engine
-        .plan(&[Goal::Upgrade(PackageId::new("pinned", "bin"))])
-        .unwrap();
+    let plan = engine.plan(&[Goal::Converge(target)]).unwrap();
     // The pinned process must NOT block the plan: an upgrade replaces the
     // file, it does not take it away.
     assert!(
