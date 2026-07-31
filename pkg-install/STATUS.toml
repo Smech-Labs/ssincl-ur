@@ -2,8 +2,17 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-07-27"
+last_updated = "2026-07-31"
 notes = """
+2026-07-31 (cross-lane note, triggers-runner fix): no behavior change here,
+but dispatch_triggers' contract shifted underneath it. RunMode is no longer an
+informational label: Online now means the trigger runs directly on the live
+system instead of in a sandbox (docs/design/triggers.md -- confinement is a
+composition-time property). The exemption is keyed on the root, so production
+(rootfs = /) runs direct while an alternate root, including this crate's tmpdir
+tests, is treated as a staged tree and stays sandboxed. Comment updated to say
+so. Trigger results may now carry ExecStatus::Skipped, which is not a failure.
+
 2026-07-27 (review sweep, BLOCKER): apply_with re-scans GC removal
 safety against live state instead of trusting plan.gc_checks. Pre-fix,
 scan_remove_blockers had exactly one call site -- build_plan -- and

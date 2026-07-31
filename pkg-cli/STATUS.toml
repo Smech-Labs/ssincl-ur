@@ -2,8 +2,21 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 82
-last_updated = "2026-07-29"
+last_updated = "2026-07-31"
 notes = """
+2026-07-31 (cross-lane, maintainer-sanctioned -- triggers-runner fix): a
+skipped trigger is no longer counted or reported as a failure. triggers-runner
+now yields ExecStatus::Skipped for a rule whose command is not installed, which
+is the common case on any image short of a full desktop -- the ruleset is fixed
+and system-wide, but a minimal system has no dconf, texhash or fc-cache. Before
+this, `pkg triggers run` on such a system printed a warning per absent tool and
+exited non-zero ("12 of 12 trigger(s) failed"), which buried the failures that
+were real. report/render_summary now count via ExecStatus::is_failure, and the
+tally gained a ", N skipped" clause that appears only when N > 0. JSON grew a
+top-level "skipped" and its per-result "ok" follows is_failure. New helpers
+common::triggers::{count_failed, count_skipped, tally} so the transaction path
+and `pkg triggers run` cannot drift on the accounting. 3 new unit tests.
+
 2026-07-29 (cross-lane, maintainer-sanctioned): set members may narrow to one
 subpkg (`vim/minimal`, `mariadb/server`) -- see package-sets.md. expand_set_specs
 passes the coordinate through to the spec pipeline verbatim (expand_repo already

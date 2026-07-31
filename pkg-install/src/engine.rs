@@ -350,10 +350,13 @@ impl<'r, 's> Engine<'r, 's> {
         }
 
         // pkg-install IS the online install path (compose-fhs handles
-        // prebake against staging trees). triggers-runner treats mode
-        // as an informational label; behavior is driven entirely by
-        // `root`, which is `self.rootfs` for both production (/) and
-        // tests (tmpdir).
+        // prebake against staging trees). Mode is no longer just a
+        // label: Online means the trigger runs directly on the live
+        // system rather than in a sandbox (docs/design/triggers.md).
+        // The exemption is keyed on the root, though, so `self.rootfs`
+        // still decides -- production passes `/` and runs direct, while
+        // an alternate root (tests, `--root`) is treated as a staged
+        // tree and stays sandboxed.
         let mut runner = triggers_runner::open(triggers_runner::RunMode::Online, &self.rootfs);
         runner.run(&affected)
     }

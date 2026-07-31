@@ -22,8 +22,12 @@ pub fn run(ctx: &Ctx, args: TriggersRunArgs) -> Result<(), Error> {
     let p = verbose::phase(format!("run {} trigger rule(s)", selected.len()));
     let mut runner = open(RunMode::Online, Path::new("/"));
     let results = runner.run_with_changes(&selected, &changed);
-    let failed = results.iter().filter(|r| !r.status.is_success()).count();
-    p.done_with(format!("{} ran, {} failed", results.len(), failed));
+    let failed = triggers::count_failed(&results);
+    p.done_with(triggers::tally(
+        results.len(),
+        failed,
+        triggers::count_skipped(&results),
+    ));
 
     triggers::report(&results);
     println!("{}", render_summary(&results, ctx.json));
@@ -64,23 +68,25 @@ pub fn list(ctx: &Ctx) -> Result<(), Error> {
 
 fn render_summary(results: &[TriggerResult], json: bool) -> String {
     let ran = results.len();
-    let failed = results.iter().filter(|r| !r.status.is_success()).count();
+    let failed = triggers::count_failed(results);
+    let skipped = triggers::count_skipped(results);
     if json {
         let v = serde_json::json!({
             "ok": failed == 0,
             "kind": "triggers-run",
             "ran": ran,
             "failed": failed,
+            "skipped": skipped,
             "results": results.iter().map(|r| serde_json::json!({
                 "rule": r.rule_name,
                 "status": triggers::verdict(&r.status),
-                "ok": r.status.is_success(),
+                "ok": !r.status.is_failure(),
                 "ms": r.duration.as_millis(),
             })).collect::<Vec<_>>(),
         });
         return serde_json::to_string_pretty(&v).unwrap();
     }
-    format!("Triggers: {ran} ran, {failed} failed")
+    format!("Triggers: {}", triggers::tally(ran, failed, skipped))
 }
 
 #[cfg(test)]
@@ -106,6 +112,28 @@ mod tests {
             res("mandb", ExecStatus::NonZero(1)),
         ];
         assert_eq!(render_summary(&r, false), "Triggers: 2 ran, 1 failed");
+    }
+
+    // `pkg triggers run` runs the whole ruleset, so on any image short of
+    // a full desktop several rules name tools that are not installed.
+    // Those are reported, and must not make the command fail.
+    #[test]
+    fn render_summary_separates_skips_from_failures() {
+        let r = vec![
+            res("ldconfig", ExecStatus::Success),
+            res("dconf-update", ExecStatus::Skipped("command not installed: /usr/bin/dconf".into())),
+            res("texhash", ExecStatus::Skipped("command not installed: /usr/bin/texhash".into())),
+        ];
+        assert_eq!(render_summary(&r, false), "Triggers: 3 ran, 0 failed, 2 skipped");
+        let v: serde_json::Value = serde_json::from_str(&render_summary(&r, true)).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["failed"], 0);
+        assert_eq!(v["skipped"], 2);
+        assert_eq!(v["results"][1]["ok"], true);
+        assert_eq!(
+            v["results"][1]["status"],
+            "skipped: command not installed: /usr/bin/dconf"
+        );
     }
 
     #[test]

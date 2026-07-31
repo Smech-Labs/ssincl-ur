@@ -6,6 +6,11 @@
 //! triggers run, so an operator who never sees a failed cache regen is worse
 //! off than one who sees a warning. `-v` and up add a full per-trigger trace
 //! on the stderr trace stream, matching the verbosity contract (VERBOSITY.md).
+//!
+//! A skipped rule is not a failure and gets no warning. The ruleset is
+//! system-wide but no install carries every tool it names, so warning about
+//! an absent `dconf` on a minimal image is noise that buries the real
+//! failures. Skips are visible from `-v`, and in the summary counts.
 
 use triggers_runner::{ExecStatus, TriggerResult};
 
@@ -18,10 +23,11 @@ pub fn report(results: &[TriggerResult]) {
     if results.is_empty() {
         return;
     }
-    let failed = results.iter().filter(|r| !r.status.is_success()).count();
+    let failed = count_failed(results);
+    let skipped = count_skipped(results);
 
     if verbose::enabled(1) {
-        verbose::log(1, format!("triggers: {} ran, {} failed", results.len(), failed));
+        verbose::log(1, format!("triggers: {}", tally(results.len(), failed, skipped)));
         for r in results {
             verbose::log(
                 1,
@@ -41,13 +47,35 @@ pub fn report(results: &[TriggerResult]) {
     }
 
     for r in results {
-        if !r.status.is_success() {
+        if r.status.is_failure() {
             eprintln!("warning: trigger {} failed: {}", r.rule_name, verdict(&r.status));
             for line in tail(&r.stderr, 3) {
                 eprintln!("    {line}");
             }
         }
     }
+}
+
+pub fn count_failed(results: &[TriggerResult]) -> usize {
+    results.iter().filter(|r| r.status.is_failure()).count()
+}
+
+pub fn count_skipped(results: &[TriggerResult]) -> usize {
+    results
+        .iter()
+        .filter(|r| matches!(r.status, ExecStatus::Skipped(_)))
+        .count()
+}
+
+/// `N ran, M failed`, with skips appended only when there are any -- a
+/// system carrying every tool in the ruleset should not have to read past
+/// a trailing `0 skipped`.
+pub fn tally(ran: usize, failed: usize, skipped: usize) -> String {
+    let mut s = format!("{ran} ran, {failed} failed");
+    if skipped > 0 {
+        s.push_str(&format!(", {skipped} skipped"));
+    }
+    s
 }
 
 /// A short human verdict for a trigger's exit status. `ok` matches the same
@@ -58,6 +86,7 @@ pub fn verdict(s: &ExecStatus) -> String {
         ExecStatus::NonZero(c) => format!("exit {c}"),
         ExecStatus::Signaled(sig) => format!("signal {sig}"),
         ExecStatus::TimedOut => "timed out".to_string(),
+        ExecStatus::Skipped(reason) => format!("skipped: {reason}"),
         ExecStatus::Error(e) => e.to_string(),
     }
 }
@@ -109,9 +138,43 @@ mod tests {
         assert_eq!(verdict(&ExecStatus::Signaled(9)), "signal 9");
         assert_eq!(verdict(&ExecStatus::TimedOut), "timed out");
         assert_eq!(
+            verdict(&ExecStatus::Skipped("command not installed: /usr/bin/dconf".into())),
+            "skipped: command not installed: /usr/bin/dconf"
+        );
+        assert_eq!(
             verdict(&ExecStatus::Error(ExecError::NoExitInfo)),
             "process exited with no code or signal"
         );
+    }
+
+    fn result_with(status: ExecStatus) -> TriggerResult {
+        TriggerResult {
+            rule_name: "r".to_string(),
+            status,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            duration: std::time::Duration::from_millis(1),
+        }
+    }
+
+    // A skipped rule names a tool this system does not have. Counting it
+    // as failed is what turned a clean minimal-image transaction into
+    // "12 of 12 trigger(s) failed".
+    #[test]
+    fn skipped_counts_apart_from_failed() {
+        let results = vec![
+            result_with(ExecStatus::Success),
+            result_with(ExecStatus::Skipped("command not installed: /usr/bin/texhash".into())),
+            result_with(ExecStatus::NonZero(1)),
+        ];
+        assert_eq!(count_failed(&results), 1);
+        assert_eq!(count_skipped(&results), 1);
+    }
+
+    #[test]
+    fn tally_mentions_skips_only_when_there_are_some() {
+        assert_eq!(tally(5, 1, 0), "5 ran, 1 failed");
+        assert_eq!(tally(5, 1, 2), "5 ran, 1 failed, 2 skipped");
     }
 
     #[test]
