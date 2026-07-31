@@ -374,6 +374,11 @@ pub fn latest_rustlib_provides(root: &Path, recipe: &str) -> BTreeMap<String, St
     out
 }
 
+/// What one pass over a stage-repo overlay knows about `rustlib`: every link
+/// (who compiled against what hash), and per `(crate, exact hash)` the recipes
+/// still providing it.
+pub type RustlibScan = (Vec<RustlibLink>, BTreeMap<(String, String), BTreeSet<String>>);
+
 /// One `rustlib` link in a stage repo: `consumer` was compiled against
 /// `crate_name` at metadata hash `token`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -434,7 +439,16 @@ pub fn overlay_rustlib_providers(
     roots: &[PathBuf],
     bases: &BTreeSet<String>,
 ) -> BTreeMap<(String, String), BTreeSet<String>> {
-    let mut out: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    overlay_rustlib_scan(roots, bases).1
+}
+
+/// One pass over the overlay stack answering both rustlib questions: who links
+/// each base at what hash, and who provides each `(base, exact hash)`. The two
+/// public wrappers each need a full walk of every recipe's newest manifests, so
+/// calling them separately reads the whole stage repo twice.
+pub fn overlay_rustlib_scan(roots: &[PathBuf], bases: &BTreeSet<String>) -> RustlibScan {
+    let mut links = BTreeSet::new();
+    let mut provides: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for root in roots {
         let pins = repo_pins(root);
         let Ok(entries) = std::fs::read_dir(root.join("pkgs")) else {
@@ -445,10 +459,24 @@ pub fn overlay_rustlib_providers(
                 continue;
             }
             let recipe = entry.file_name().to_string_lossy().into_owned();
-            for m in latest_nvr_manifests(&entry.path(), pins.get(&recipe)) {
+            let manifests = match latest_nvr_manifest_paths(&entry.path(), pins.get(&recipe)) {
+                Some(paths) => rustlib_manifests(&paths),
+                None => latest_nvr_manifests(&entry.path(), pins.get(&recipe)),
+            };
+            for m in manifests {
+                for cap in classify_requires_caps(&m) {
+                    if cap.namespace == "rustlib" && bases.contains(&cap.base) {
+                        links.insert(RustlibLink {
+                            crate_name: cap.base.clone(),
+                            consumer: recipe.clone(),
+                            token: cap.token.clone(),
+                        });
+                    }
+                }
                 for cap in classify_provides_caps(&m) {
                     if cap.namespace == "rustlib" && bases.contains(&cap.base) {
-                        out.entry((cap.base.clone(), cap.token.clone()))
+                        provides
+                            .entry((cap.base.clone(), cap.token.clone()))
                             .or_default()
                             .insert(recipe.clone());
                     }
@@ -456,7 +484,7 @@ pub fn overlay_rustlib_providers(
             }
         }
     }
-    out
+    (links.into_iter().collect(), provides)
 }
 
 /// Numeric-dotted interface-token components, reusing the N-V-R ordering
@@ -556,8 +584,89 @@ fn pins_from_pins_toml(path: &Path) -> Option<BTreeMap<String, (String, i64)>> {
 /// newest-on-disk -- the soft-pin bootstrap fallback
 /// (docs/design/closure-resolution.md). Unreadable files are skipped.
 fn latest_nvr_manifests(recipe_dir: &Path, pin: Option<&(String, i64)>) -> Vec<Manifest> {
-    let mut all: Vec<Manifest> = Vec::new();
-    collect_pkg_metas(recipe_dir, &mut all);
+    match latest_nvr_manifest_paths(recipe_dir, pin) {
+        Some(paths) => paths.iter().filter_map(read_manifest).collect(),
+        None => {
+            let mut all: Vec<Manifest> = Vec::new();
+            collect_pkg_metas(recipe_dir, &mut all);
+            pick_latest(all, pin)
+        }
+    }
+}
+
+/// The `pkg-meta` paths of `recipe_dir`'s winning N-V-R, chosen from the paths
+/// alone. `None` when the layout does not yield an N-V-R, so the caller must
+/// fall back to parsing to decide.
+///
+/// Selecting by path is what keeps a stage-repo walk cheap: a real repo holds
+/// ~32k manifests across every build ever made, and all but the newest are
+/// discarded. Parsing them first made that walk seconds long.
+fn latest_nvr_manifest_paths(recipe_dir: &Path, pin: Option<&(String, i64)>) -> Option<Vec<PathBuf>> {
+    let paths: Vec<PathBuf> =
+        repo_layout::pkg_meta_paths(recipe_dir).filter_map(Result::ok).collect();
+    let keyed: Option<Vec<(String, u32, PathBuf)>> = paths
+        .into_iter()
+        .map(|p| nvr_from_path(recipe_dir, &p).map(|(v, r)| (v, r, p)))
+        .collect();
+    let keyed = keyed?;
+    if let Some((pv, pr)) = pin {
+        let pinned: Vec<PathBuf> = keyed
+            .iter()
+            .filter(|(v, r, _)| v == pv && i64::from(*r) == *pr)
+            .map(|(_, _, p)| p.clone())
+            .collect();
+        if !pinned.is_empty() {
+            return Some(pinned);
+        }
+    }
+    let best = keyed.iter().map(|(v, r, _)| NvrKey::new(v, *r)).max()?;
+    Some(
+        keyed
+            .into_iter()
+            .filter(|(v, r, _)| NvrKey::new(v, *r) == best)
+            .map(|(_, _, p)| p)
+            .collect(),
+    )
+}
+
+/// Parse only if the bytes mention `rustlib` at all. A manifest with no such
+/// substring cannot yield a rustlib capability, and most do not -- a recipe's
+/// winning N-V-R can span hundreds of manifests once localized subpackages
+/// (`lang/<locale>`) are counted, none of which carry crate deps.
+fn rustlib_manifests(paths: &[PathBuf]) -> Vec<Manifest> {
+    paths
+        .iter()
+        .filter_map(|p| {
+            let bytes = std::fs::read(p).ok()?;
+            bytes.windows(7).any(|w| w == b"rustlib").then_some(bytes)
+        })
+        .filter_map(|bytes| pkg_format::parse(&bytes).ok())
+        .collect()
+}
+
+/// `(version, release)` from a `<subpkg>[/<locale>]/<version>/<release>/<arch>/pkg-meta`
+/// path under `recipe_dir`. `None` if the shape does not match or the release
+/// is not numeric -- the caller then falls back to reading the manifests.
+///
+/// Counted from the END, because the leading segment count varies: a plain
+/// subpackage is `bin/2.3.2/2/x86_64/pkg-meta` but a localized one carries the
+/// locale too, `lang/de/2.3.2/2/noarch/pkg-meta`. Two thirds of a real repo's
+/// manifests are the longer shape.
+fn nvr_from_path(recipe_dir: &Path, path: &Path) -> Option<(String, u32)> {
+    let rel = path.strip_prefix(recipe_dir).ok()?;
+    let parts: Vec<_> = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+    let n = parts.len();
+    if n < 5 || parts[n - 1] != "pkg-meta" {
+        return None;
+    }
+    Some((parts[n - 4].to_string(), parts[n - 3].parse().ok()?))
+}
+
+fn read_manifest(path: &PathBuf) -> Option<Manifest> {
+    pkg_format::parse(&std::fs::read(path).ok()?).ok()
+}
+
+fn pick_latest(all: Vec<Manifest>, pin: Option<&(String, i64)>) -> Vec<Manifest> {
     if let Some((pv, pr)) = pin {
         let pinned: Vec<Manifest> = all
             .iter()

@@ -1411,9 +1411,9 @@ fn refuse_on_stranded_rustlib_consumers(
     // so "publishes base X" is not the same as "replaces every provider of X".
     // Only the recipe that actually supplied the consumer's exact token can
     // strand it by moving.
-    let providers = crate::abi_index::overlay_rustlib_providers(gate.stage_roots, &bases);
+    let (links, providers) = crate::abi_index::overlay_rustlib_scan(gate.stage_roots, &bases);
     let mut stranded: Vec<String> = Vec::new();
-    for link in crate::abi_index::overlay_rustlib_links(gate.stage_roots, &bases) {
+    for link in links {
         let Some(new) = provides.get(&link.crate_name) else {
             continue;
         };
