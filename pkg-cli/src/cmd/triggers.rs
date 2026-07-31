@@ -124,16 +124,13 @@ mod tests {
             res("dconf-update", ExecStatus::Skipped("command not installed: /usr/bin/dconf".into())),
             res("texhash", ExecStatus::Skipped("command not installed: /usr/bin/texhash".into())),
         ];
-        assert_eq!(render_summary(&r, false), "Triggers: 3 ran, 0 failed, 2 skipped");
+        assert_eq!(render_summary(&r, false), "Triggers: 1 ran, 0 failed, 2 skipped");
         let v: serde_json::Value = serde_json::from_str(&render_summary(&r, true)).unwrap();
         assert_eq!(v["ok"], true);
         assert_eq!(v["failed"], 0);
         assert_eq!(v["skipped"], 2);
         assert_eq!(v["results"][1]["ok"], true);
-        assert_eq!(
-            v["results"][1]["status"],
-            "skipped: command not installed: /usr/bin/dconf"
-        );
+        assert_eq!(v["results"][1]["status"], "skipped");
     }
 
     #[test]

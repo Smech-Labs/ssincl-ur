@@ -70,8 +70,13 @@ pub fn count_skipped(results: &[TriggerResult]) -> usize {
 /// `N ran, M failed`, with skips appended only when there are any -- a
 /// system carrying every tool in the ruleset should not have to read past
 /// a trailing `0 skipped`.
-pub fn tally(ran: usize, failed: usize, skipped: usize) -> String {
-    let mut s = format!("{ran} ran, {failed} failed");
+///
+/// `fired` is how many rules produced a result; skips are subtracted from
+/// it rather than counted in, because a rule that never executed did not
+/// run. Reporting the raw total gives "12 ran, 7 skipped", which reads as
+/// 19 rules.
+pub fn tally(fired: usize, failed: usize, skipped: usize) -> String {
+    let mut s = format!("{} ran, {failed} failed", fired.saturating_sub(skipped));
     if skipped > 0 {
         s.push_str(&format!(", {skipped} skipped"));
     }
@@ -86,7 +91,10 @@ pub fn verdict(s: &ExecStatus) -> String {
         ExecStatus::NonZero(c) => format!("exit {c}"),
         ExecStatus::Signaled(sig) => format!("signal {sig}"),
         ExecStatus::TimedOut => "timed out".to_string(),
-        ExecStatus::Skipped(reason) => format!("skipped: {reason}"),
+        // Just the word: at -vv the very next line prints the command
+        // that was looked for, so spelling the reason out here only
+        // pushes the rule name off to the right.
+        ExecStatus::Skipped(_) => "skipped".to_string(),
         ExecStatus::Error(e) => e.to_string(),
     }
 }
@@ -139,7 +147,7 @@ mod tests {
         assert_eq!(verdict(&ExecStatus::TimedOut), "timed out");
         assert_eq!(
             verdict(&ExecStatus::Skipped("command not installed: /usr/bin/dconf".into())),
-            "skipped: command not installed: /usr/bin/dconf"
+            "skipped"
         );
         assert_eq!(
             verdict(&ExecStatus::Error(ExecError::NoExitInfo)),
@@ -174,7 +182,8 @@ mod tests {
     #[test]
     fn tally_mentions_skips_only_when_there_are_some() {
         assert_eq!(tally(5, 1, 0), "5 ran, 1 failed");
-        assert_eq!(tally(5, 1, 2), "5 ran, 1 failed, 2 skipped");
+        // 12 rules fired, 7 of them skipped -> 5 actually ran.
+        assert_eq!(tally(12, 2, 7), "5 ran, 2 failed, 7 skipped");
     }
 
     #[test]
