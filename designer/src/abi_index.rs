@@ -420,6 +420,45 @@ pub fn overlay_rustlib_links(roots: &[PathBuf], bases: &BTreeSet<String>) -> Vec
     out.into_iter().collect()
 }
 
+/// Which recipes across a stage-repo overlay stack currently provide each
+/// `(crate, exact token)` of `bases`. The companion to [`overlay_rustlib_links`]:
+/// that one asks "who links this crate", this one asks "who still supplies that
+/// exact hash".
+///
+/// The distinction matters because a `rustlib` capability's base is the crate
+/// name, which coexisting semver lines SHARE -- `rust-webpki-roots` (1.x) and
+/// `rust-webpki-roots-0_26` both provide base `webpki_roots`. Publishing a new
+/// line is an addition, not a republish, so a consumer whose token some other
+/// recipe still provides is not stranded by it.
+pub fn overlay_rustlib_providers(
+    roots: &[PathBuf],
+    bases: &BTreeSet<String>,
+) -> BTreeMap<(String, String), BTreeSet<String>> {
+    let mut out: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for root in roots {
+        let pins = repo_pins(root);
+        let Ok(entries) = std::fs::read_dir(root.join("pkgs")) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let recipe = entry.file_name().to_string_lossy().into_owned();
+            for m in latest_nvr_manifests(&entry.path(), pins.get(&recipe)) {
+                for cap in classify_provides_caps(&m) {
+                    if cap.namespace == "rustlib" && bases.contains(&cap.base) {
+                        out.entry((cap.base.clone(), cap.token.clone()))
+                            .or_default()
+                            .insert(recipe.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Numeric-dotted interface-token components, reusing the N-V-R ordering
 /// shape (numeric parts sort before non-numeric, value-then-raw). A libtool
 /// token like `42.1` is purely numeric, so this is a plain numeric compare.

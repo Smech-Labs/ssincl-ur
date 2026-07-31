@@ -1386,22 +1386,44 @@ fn refuse_on_stranded_rustlib_consumers(
         return Ok(());
     }
 
-    // A sibling under review here rebuilds against the new hash and flushes in
-    // the same atomic step, so it is not stranded by this promotion.
+    // A sibling that rebuilds against the new hash and lands in the same atomic
+    // step is not stranded by this promotion. That covers two cases: one already
+    // accepted (any closure member), and one that shares this target's plan_id
+    // -- a plan is held until every member is decided and then flushes as a set,
+    // so its members land together whatever order they were accepted in.
+    // Abandoned is the exception: an abandoned member never lands, so a consumer
+    // that only it would have rebuilt really is left behind.
+    let plan = target.plan_id.as_deref().filter(|p| !p.is_empty());
     let handled: std::collections::BTreeSet<String> = journal
         .all_targets_in_closure(&target.closure_id)?
         .into_iter()
-        .filter(|t| matches!(t.state, TargetState::Accepted | TargetState::Promoted))
+        .filter(|t| {
+            matches!(t.state, TargetState::Accepted | TargetState::Promoted)
+                || (plan.is_some()
+                    && t.plan_id.as_deref() == plan
+                    && t.state != TargetState::Abandoned)
+        })
         .map(|t| t.name)
         .collect();
 
     let bases: std::collections::BTreeSet<String> = provides.keys().cloned().collect();
+    // A `rustlib` base is the crate name, which coexisting semver lines share,
+    // so "publishes base X" is not the same as "replaces every provider of X".
+    // Only the recipe that actually supplied the consumer's exact token can
+    // strand it by moving.
+    let providers = crate::abi_index::overlay_rustlib_providers(gate.stage_roots, &bases);
     let mut stranded: Vec<String> = Vec::new();
     for link in crate::abi_index::overlay_rustlib_links(gate.stage_roots, &bases) {
         let Some(new) = provides.get(&link.crate_name) else {
             continue;
         };
         if &link.token == new || link.consumer == target.name || handled.contains(&link.consumer) {
+            continue;
+        }
+        // Some other recipe still provides that exact hash -- a second semver
+        // line, not a republish of the one being promoted.
+        let key = (link.crate_name.clone(), link.token.clone());
+        if providers.get(&key).is_some_and(|p| p.iter().any(|r| r != &target.name)) {
             continue;
         }
         stranded.push(format!("{} (links {}@{})", link.consumer, link.crate_name, link.token));
@@ -3669,6 +3691,116 @@ mod tests {
         let out = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap();
         assert!(out.target_promoted);
         assert!(canon.join("recipes/rust-serde/recipe.toml").is_file());
+    }
+
+    /// The target row for `name` in `cid`, inserting one if the fixture only
+    /// created it as a repo manifest.
+    fn target_in(j: &Journal, cid: &ClosureId, name: &str) -> TargetId {
+        if let Some(t) = j.target_by_name_in_closure(cid, name).unwrap() {
+            return t.id;
+        }
+        j.insert_target(&NewTarget {
+            closure_id: cid.clone(),
+            name: name.into(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_second_semver_line_does_not_strand_the_first_lines_consumers() {
+        // rust-webpki-roots-0_26 shipping alongside rust-webpki-roots 1.x is an
+        // ADDITION: both provide base `webpki_roots`, but the 1.x recipe still
+        // supplies the exact hash ureq linked, so nothing is stranded. Keying
+        // the gate on the capability base alone made every new line unacceptable.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let cand = write_candidate(tmp.path(), "rust-serde-0_9");
+        let (pid, _t, _a, _c) = seed_journal(&j, "rust-serde-0_9", &cand);
+        let dirs = DataDirs::at(tmp.path().join("data"));
+        write_rustlib_meta(
+            &dirs.closure_store("stage1"),
+            "rust-serde-0_9",
+            "0.9.15",
+            &[],
+            &[("serde", Some("bbbb"))],
+        );
+        let stage = tmp.path().join("stage");
+        // The established line stays put, still providing what rust-toml links.
+        write_rustlib_meta(&stage, "rust-serde", "1.0.228", &[], &[("serde", Some("aaaa"))]);
+        write_rustlib_meta(&stage, "rust-toml", "0.9.2", &[("serde", "aaaa")], &[]);
+        let roots = vec![stage];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots };
+
+        let out = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap();
+        assert!(out.target_promoted);
+    }
+
+    #[test]
+    fn losing_the_sole_provider_of_a_token_still_refuses() {
+        // The mirror of the above: when the promoted recipe IS the only thing
+        // supplying that hash, the consumer really does lose its provider.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, stage, dirs, pid, _cid) = seed_rustlib_case(tmp.path(), &j, "bbbb", "aaaa");
+        let roots = vec![stage];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots };
+        let err = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { field: "rustlib-abi", .. }));
+    }
+
+    #[test]
+    fn a_plan_sibling_awaiting_review_is_not_stranded() {
+        // The 0.0.10 case: rust-triggers-runner and its consumers are all
+        // members of one plan, which is held until every member is decided and
+        // then flushes as a set. Requiring the consumers be ACCEPTED first
+        // imposed a reverse-topological accept order on a set that lands
+        // atomically -- and told the operator to re-plan a closure that already
+        // contained the rebuilds.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, stage, dirs, pid, cid) = seed_rustlib_case(tmp.path(), &j, "bbbb", "aaaa");
+        let plan = "rustplan:deadbeef";
+        for name in ["rust-serde", "rust-serde_json", "rust-toml"] {
+            let t = target_in(&j, &cid, name);
+            j.set_target_plan_id(&t, plan).unwrap();
+        }
+        let roots = vec![stage];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots };
+
+        // The gate passes, and the set is held for an explicit flush rather
+        // than landing member-by-member -- both halves of the mechanism.
+        let out = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap();
+        assert!(!out.target_promoted, "a plan member lands only on flush");
+        assert!(out.staged_reason.is_some(), "expected a staged hold reason");
+    }
+
+    #[test]
+    fn an_abandoned_plan_sibling_is_still_stranded() {
+        // An abandoned member never lands, so the consumer it would have
+        // rebuilt is left behind for real. Plan membership is not a blanket
+        // exemption.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, stage, dirs, pid, cid) = seed_rustlib_case(tmp.path(), &j, "bbbb", "aaaa");
+        let plan = "rustplan:deadbeef";
+        for name in ["rust-serde", "rust-serde_json", "rust-toml"] {
+            let t = target_in(&j, &cid, name);
+            j.set_target_plan_id(&t, plan).unwrap();
+            if name == "rust-toml" {
+                j.abandon_target(&t, "tui", "not shipping this one").unwrap();
+            }
+        }
+        let roots = vec![stage];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots };
+
+        let err = promote_proposal(&j, &canon, &pid, "tui", None, gate).unwrap_err();
+        let Error::ConfigInvalid { reason, .. } = err else { panic!() };
+        assert!(reason.contains("rust-toml"), "{reason}");
+        assert!(!reason.contains("rust-serde_json"), "live sibling must be exempt: {reason}");
     }
 
     #[test]
