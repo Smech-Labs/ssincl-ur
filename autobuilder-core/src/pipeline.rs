@@ -492,6 +492,46 @@ pub fn run_with_progress(
     );
     phases.mark("classify");
 
+    // Classify-time overrides.lua: an optional second pass that can
+    // reclaim specific files out of the glob classifier's buckets into
+    // Lua-named subpackages (docs/design/build.md's "classify pass...
+    // emit_package"). Distinct from pkg_build::Phase::Lua -- this runs
+    // after every probe's build has finished, against the merged file
+    // pool across all of them, with the HostApi surface installed. A
+    // script that never calls emit_package (or a recipe with no
+    // overrides.lua at all) leaves `subpackages` untouched.
+    let mut overrides_for_manifest = tree.overrides.clone();
+    let mut lua_warnings: Vec<Warning> = Vec::new();
+    if let Some(script) = &tree.lua {
+        let (all_files, _arch_objects) = merge_output_files(&outputs);
+        let detected: Vec<String> = outputs.iter().map(|(name, _)| name.clone()).collect();
+        let lua_result = crate::lua_classify::run_lua_classify(script, &all_files, &detected)?;
+        if !lua_result.packages.is_empty() {
+            let moved = reclassify_lua_packages(&mut subpackages, lua_result.packages);
+            eprintln!(
+                "autobuilder-core: {} reclassified {} file(s) into {} subpackage(s): {}",
+                script.name,
+                moved,
+                subpackages.len(),
+                subpackages.keys().cloned().collect::<Vec<_>>().join(", ")
+            );
+        }
+        for (subpkg, reqs) in lua_result.subpackage_requires {
+            overrides_for_manifest
+                .subpackage_requires
+                .entry(subpkg)
+                .or_default()
+                .extend(reqs);
+        }
+        lua_warnings.extend(
+            lua_result
+                .warnings
+                .into_iter()
+                .map(|m| Warning::new("lua-classify", m)),
+        );
+        phases.mark("lua-classify");
+    }
+
     let scan_allow =
         exclude_license_scan_paths(&pristine_files, &tree.recipe.build.license_scan_exclude);
     let scan_excluded = pristine_files.len() - scan_allow.len();
@@ -641,7 +681,7 @@ pub fn run_with_progress(
         &licenses,
         &license_remap,
         &merged_root,
-        &tree.overrides,
+        &overrides_for_manifest,
         &skeleton,
         license_hint,
         &meta,
@@ -689,7 +729,7 @@ pub fn run_with_progress(
 
     phases.mark("emit");
 
-    let mut warnings = Vec::new();
+    let mut warnings = lua_warnings;
     if let Some(key) = signing_key {
         let pubkey_hex = pkg_sign::encode_pubkey(&key.public_key());
         for manifest in manifests.iter_mut() {
@@ -2004,23 +2044,14 @@ fn snapshot_into(
     Ok(())
 }
 
-/// Concatenate `FileEntry`s from every probe's `BuildOutput` and
-/// route them through the path-glob classifier.
-///
-/// The classifier is built from `autobuilder_classify::default_classifier()`
-/// layered with per-package `ClassifyOverrides` (from
-/// recipe.toml `[classify]`). The result is keyed by subpackage name
-/// (`"lib"`, `"dev"`, `"lang/de_DE"`, ...); the package name
-/// is folded in at the manifest-emit stage, not here.
-///
-/// Trigger-owned ghost paths (see `triggers_core::ghost_paths`) are
-/// dropped before classification: those files are generated at install
-/// time by a trigger and must not appear in any package manifest.
-fn classify_outputs(
-    outputs: &[(String, BuildOutput)],
-    overrides: &autobuilder_classify::ClassifyOverrides,
-) -> BTreeMap<String, Vec<FileEntry>> {
-    let classifier = from_overrides(&default_classifier(), overrides);
+/// Concatenate `FileEntry`s from every probe's `BuildOutput`, minus
+/// trigger-owned ghost paths (see `triggers_core::ghost_paths`) --
+/// those are generated at install time by a trigger and must not
+/// appear in any package manifest or in the `overrides.lua`
+/// `source_tree()` view. Shared by the glob classifier
+/// (`classify_outputs`) and the Lua classify pass
+/// (`run_lua_classify`), so both see the identical file pool.
+fn merge_output_files(outputs: &[(String, BuildOutput)]) -> (Vec<FileEntry>, HashSet<String>) {
     let ghosts = triggers_core::ghost_paths();
     let mut files: Vec<FileEntry> = Vec::new();
     let mut arch_objects: HashSet<String> = HashSet::new();
@@ -2038,7 +2069,57 @@ fn classify_outputs(
             files.push(f.clone());
         }
     }
+    (files, arch_objects)
+}
+
+/// Route the merged file pool through the path-glob classifier.
+///
+/// The classifier is built from `autobuilder_classify::default_classifier()`
+/// layered with per-package `ClassifyOverrides` (from
+/// recipe.toml `[classify]`). The result is keyed by subpackage name
+/// (`"lib"`, `"dev"`, `"lang/de_DE"`, ...); the package name
+/// is folded in at the manifest-emit stage, not here.
+fn classify_outputs(
+    outputs: &[(String, BuildOutput)],
+    overrides: &autobuilder_classify::ClassifyOverrides,
+) -> BTreeMap<String, Vec<FileEntry>> {
+    let classifier = from_overrides(&default_classifier(), overrides);
+    let (files, arch_objects) = merge_output_files(outputs);
     classifier.with_arch_objects(arch_objects).classify(&files)
+}
+
+/// Move each file a classify-time `overrides.lua` `emit_package` call
+/// claimed out of whichever bucket the glob classifier put it in, and
+/// into the Lua-named bucket instead. Returns the number of files
+/// moved.
+///
+/// A Lua package name that collides with an existing default bucket
+/// name just extends that bucket rather than erroring -- unusual (none
+/// of "bin"/"lib"/"dev"/"data"/"debug"/"staticdev"/... are likely
+/// component-library names) but not unsafe, since every file still
+/// ends up in exactly one bucket either way. Buckets the move leaves
+/// empty are dropped, matching `Classifier::classify`'s own
+/// empty-buckets-are-not-emitted invariant.
+fn reclassify_lua_packages(
+    subpackages: &mut BTreeMap<String, Vec<FileEntry>>,
+    lua_packages: BTreeMap<String, Vec<FileEntry>>,
+) -> usize {
+    let mut moved = 0;
+    for (name, files) in lua_packages {
+        for file in files {
+            let path = file.path().to_string();
+            for bucket in subpackages.values_mut() {
+                if let Some(pos) = bucket.iter().position(|f| f.path() == path) {
+                    bucket.remove(pos);
+                    break;
+                }
+            }
+            subpackages.entry(name.clone()).or_default().push(file);
+            moved += 1;
+        }
+    }
+    subpackages.retain(|_, files| !files.is_empty());
+    moved
 }
 
 /// Apply `[[permissions]]` mode overrides onto the classified staged
@@ -2799,6 +2880,49 @@ mod classify_outputs_tests {
         assert!(!all_paths.contains(&"/etc/ld.so.cache"));
         assert!(all_paths.contains(&"/usr/bin/tar"));
         assert!(all_paths.contains(&"/usr/share/info/tar.info"));
+    }
+
+    #[test]
+    fn reclassify_lua_packages_moves_claimed_files_out_of_their_glob_bucket() {
+        let mut sp = BTreeMap::new();
+        sp.insert(
+            "lib".to_string(),
+            vec![
+                reg("/usr/lib/libboost_system.so.1.90.0"),
+                reg("/usr/lib/libboost_thread.so.1.90.0"),
+                reg("/usr/lib/libunrelated.so.1"),
+            ],
+        );
+        let mut lua_packages = BTreeMap::new();
+        lua_packages.insert(
+            "system".to_string(),
+            vec![reg("/usr/lib/libboost_system.so.1.90.0")],
+        );
+        lua_packages.insert(
+            "thread".to_string(),
+            vec![reg("/usr/lib/libboost_thread.so.1.90.0")],
+        );
+
+        let moved = reclassify_lua_packages(&mut sp, lua_packages);
+
+        assert_eq!(moved, 2);
+        assert_eq!(sp["lib"].len(), 1);
+        assert_eq!(sp["lib"][0].path(), "/usr/lib/libunrelated.so.1");
+        assert_eq!(sp["system"][0].path(), "/usr/lib/libboost_system.so.1.90.0");
+        assert_eq!(sp["thread"][0].path(), "/usr/lib/libboost_thread.so.1.90.0");
+    }
+
+    #[test]
+    fn reclassify_lua_packages_drops_a_bucket_left_empty() {
+        let mut sp = BTreeMap::new();
+        sp.insert("lib".to_string(), vec![reg("/usr/lib/libboost_system.so")]);
+        let mut lua_packages = BTreeMap::new();
+        lua_packages.insert("system".to_string(), vec![reg("/usr/lib/libboost_system.so")]);
+
+        reclassify_lua_packages(&mut sp, lua_packages);
+
+        assert!(!sp.contains_key("lib"));
+        assert_eq!(sp["system"].len(), 1);
     }
 
     fn write_file(staging: &std::path::Path, install: &str, bytes: &[u8]) {

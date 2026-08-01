@@ -19,6 +19,7 @@ mod elf;
 mod error;
 mod fetch;
 mod license_install;
+mod lua_classify;
 mod manifest_lint;
 mod overrides;
 mod pipeline;

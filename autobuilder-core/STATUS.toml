@@ -21,6 +21,74 @@ full-root unconditionally) are both untouched. cargo test -p
 autobuilder-core --lib: 480 passed (unchanged -- this path has no
 existing subdir-recipe fixture in the fast suite); clippy clean.
 
+2026-07-26: classify-time overrides.lua wired up (maintainer-approved
+cross-lane addition -- discovered while packaging boost that the
+`emit_package` HostApi surface docs/design/build.md describes was
+fully implemented and tested in pkg-lua but never actually invoked
+anywhere: pkg_build::run_lua_phase creates the sandbox and opens the
+safe stdlib but never calls install_host_api, and UpstreamTree.lua
+(the parsed overrides.lua source) was loaded and then never consumed
+by the pipeline at all -- overrides.lua was dead weight end-to-end).
+New src/lua_classify.rs: run_lua_classify(script, all_files, detected)
+creates its own LuaSandbox (same 64MiB/100M-instruction caps as
+pkg_build's Phase::Lua, mirrored not shared -- autobuilder-core does
+not depend on pkg-build's private constants), installs a ClassifyHost
+implementing pkg_lua::HostApi, runs the script, and returns claimed
+files/deps/warnings. This is deliberately NOT the same invocation as
+Phase::Lua: it runs in pipeline::run() after every probe's build has
+finished, against the merged file pool across ALL probes
+(merge_output_files, factored out of classify_outputs so both share
+one file-pool + ghost-path-filtering pass), not inside pkg-sandbox
+scoped to one probe. Wiring: after the existing glob classify_outputs
+pass, if tree.lua is Some, run_lua_classify runs and
+reclassify_lua_packages moves each emit_package-claimed file out of
+its glob bucket into the Lua-named one (new pipeline.rs fn, dropping
+buckets left empty). emit_package's deps.requires merges into a
+cloned OverridesToml.subpackage_requires (the existing per-subpackage
+requires field recipes already populate via [deps].subpackage_requires
+-- Lua rides the same plumbing, requires only for this pass;
+provides/conflicts and emit_license are captured into warnings but not
+yet applied to the manifest, a documented follow-up). emit_package
+referencing a path absent from the merged file pool is a hard
+Error::LuaClassifyUnknownPath (same "typo is a build error, never a
+silent no-op" policy [[permissions]] already applies), checked after
+sandbox.run() returns since HostApi::emit_package has no Result to
+propagate through the Lua FFI boundary.
+
+Motivating case: a multi-component-library upstream (boost) whose
+per-library name is embedded mid-filename (libboost_system.so, not an
+isolated path segment) -- the existing glob classifier's <L> capture
+only matches a whole segment, so it cannot split boost's ~150
+sublibraries into per-component subpackages without this. A recipe's
+overrides.lua walks source_tree(), string-matches the component name
+out of each libboost_<name>.* path, and calls emit_package(name,
+{path}) once per file -- headers stay in the default glob-classified
+dev bucket (attributing a shared boost/ header tree to one library
+cleanly is intractable; every other observed distro ships one shared
+boost-devel too, only the compiled libs split per-component).
+
+Tests: 7 new lua_classify unit tests (no-op script, emit_package
+claims + multi-file, deps.requires -> subpackage_requires, unknown-path
+hard error, emit_warning capture, detected_systems round-trip, lua
+syntax error surfaced) + 2 new pipeline reclassify_lua_packages tests
+(moves claimed files out of their glob bucket leaving unrelated files
+behind, drops a bucket left empty). cargo test -p autobuilder-core
+--lib: 479 passed (was 477). clippy clean on all new code (12
+pre-existing warnings elsewhere in the crate, unrelated, unchanged).
+The `#[ignore]`d real-sandbox corpus.rs end-to-end tests already fail
+in this dev shell before this change (pre-existing sandbox/landlock
+environment limitation, confirmed via git stash bisect) -- unrelated,
+and this change is a no-op for every corpus fixture (none carry an
+overrides.lua), so it doesn't newly exercise or break that path.
+
+Known follow-up, not done here: emit_package's provides/conflicts and
+emit_license are parsed and captured but produce a warning rather than
+being applied to the manifest/license aggregate -- boost's use case
+(auto-split by file, requires-only between sibling sub-libraries)
+doesn't need them, but a future consumer emitting cross-recipe
+provides or a per-component license split will need this pass
+extended.
+
 2026-07-16: pkgconfig consumer edge ENABLED (emit side). apply_pkgconfig_autodep
 now stamps pkgconfig:<dep> requires from each shipped .pc's Requires:/Requires.private:
 lines onto the same subpackage, in addition to the provides -- the transitive .pc chain

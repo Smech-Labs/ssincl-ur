@@ -261,4 +261,20 @@ pub enum Error {
         count: usize,
         paths: String,
     },
+
+    #[error("overrides.lua ({script}) failed: {source}")]
+    LuaClassify {
+        script: String,
+        #[source]
+        source: pkg_lua::Error,
+    },
+
+    #[error(
+        "overrides.lua ({script}): emit_package({name:?}) referenced path {path:?}, which was not found in this build's staged file list"
+    )]
+    LuaClassifyUnknownPath {
+        script: String,
+        name: String,
+        path: String,
+    },
 }
