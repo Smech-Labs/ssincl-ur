@@ -22,6 +22,7 @@ Can all start on day one, in parallel.
 | `autobuilder-patch` | -- | S (2w) |
 | `autobuilder-license` | askalono | S (2w) |
 | `autobuilder-cve` | rusqlite | S (3w) |
+| `autobuilder-malware` | rusqlite | M (4w) |
 | `test-vm` | qemu | M (4w) |
 | `test-fuzz` | cargo-fuzz | M (3w) |
 | `test-corpus` | -- | continuous |
@@ -48,6 +49,7 @@ Can all start on day one, in parallel.
 | `autobuilder-classify` | pkg-format |
 | `repo-search` | pkg-format (+ rusqlite/FTS5) |
 | `cve-mcp` | autobuilder-cve, mcp-stdio, dispatch-token |
+| `malware-mcp` | autobuilder-malware, mcp-stdio, uds-http, dispatch-token |
 
 `pkg-build`'s core (sandbox + phase runner) is Tier 1. Its **hermetic-build mode** -- which materializes a buildroot via `compose-fhs` from a `pkg-resolve` closure -- requires `compose-fhs` (Tier 4) and so comes online at Tier 5. The component itself doesn't move tiers; the feature does. See [`design/buildroot.md`](design/buildroot.md).
 
