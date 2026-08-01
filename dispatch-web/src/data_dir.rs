@@ -65,6 +65,9 @@ pub struct ResolvedDataDir {
     /// unconditionally); a 502 surfaces if cve-api is not running, same as
     /// license-api.
     pub cve_api_socket: PathBuf,
+    /// malware-api socket at `<root>/state/malware-api.sock` -- the
+    /// fourth ingest criterion's review surface.
+    pub malware_api_socket: PathBuf,
     /// Stage repo TUF metadata dir for the legacy single-repo trust /
     /// packages pins: `Base` (the published distribution) if populated,
     /// else the first name-sorted repo under `<data-dir>/repo/` carrying
@@ -207,6 +210,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
     let designer_api_socket = layout.socket("designer-api");
     let license_api_socket = layout.socket("license-api");
     let cve_api_socket = layout.socket("cve-api");
+    let malware_api_socket = layout.socket("malware-api");
 
     let stage_repo_metadata_dir = default_stage_metadata_dir(&layout.repo());
 
@@ -278,6 +282,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
         designer_api_socket,
         license_api_socket,
         cve_api_socket,
+        malware_api_socket,
         stage_repo_metadata_dir,
         scratch_root,
         closures_root,

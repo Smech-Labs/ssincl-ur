@@ -391,6 +391,7 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
         .with_designer_api(Some(resolved.designer_api_socket.clone()))
         .with_license_api(Some(resolved.license_api_socket.clone()))
         .with_cve_api(Some(resolved.cve_api_socket.clone()))
+        .with_malware_api(Some(resolved.malware_api_socket.clone()))
         .with_local_catalog(local_catalog)
         .with_local_designer(local_designer)
         .with_local_packages(local_packages)

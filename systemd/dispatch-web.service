@@ -10,8 +10,8 @@ Documentation=file://%h/git/urlinux/dispatch-web/STATUS.toml
 # connects lazily per-request and a missing socket is a clean per-route
 # error -- never a dispatch-web crash. Type=notify / socket activation
 # would make this an enforced barrier; deferred (see SYSTEMD.md).
-Wants=dispatcher.service designer-api.service license-api.service
-After=dispatcher.service designer-api.service license-api.service
+Wants=dispatcher.service designer-api.service license-api.service malware-api.service
+After=dispatcher.service designer-api.service license-api.service malware-api.service
 
 [Service]
 Type=simple

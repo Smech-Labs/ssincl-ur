@@ -18,6 +18,7 @@ Background processes for the urlinux dev loop run as systemd **user** units, not
 | `designer-run.service` | Autonomous recipe-crafting runner loop.               | dispatcher (soft) | --                                              |
 | `designer-api.service` | RBAC-gated HTTP approval surface over the journal.    | designer-run (soft) | UDS `data/state/designer-api.sock`            |
 | `license-api.service`  | RBAC-gated HTTP review surface over the license corpus. | --              | UDS `data/state/license-api.sock`             |
+| `malware-api.service`  | RBAC-gated HTTP review surface over the malware journal. | --             | UDS `data/state/malware-api.sock`             |
 
 "Soft" dependency = `Wants=` + `After=` -- order is enforced at start, but restarting a producer does not cascade and tear down its consumers.
 
