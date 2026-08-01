@@ -108,6 +108,7 @@ mod tests {
             payload_dir: state_root.to_path_buf(),
             repo_url: Vec::new(),
             tuf_root: Vec::new(),
+            repos_dir: std::path::PathBuf::new(),
             configured: Vec::new(),
             include_subpkgs: Vec::new(),
             confirm: crate::common::confirm::Level::default(),

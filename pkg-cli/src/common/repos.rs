@@ -63,10 +63,66 @@ fn default_true() -> bool {
     true
 }
 
-/// Read every `*.toml` under `dir`, skipping disabled repos. A missing
-/// directory is not an error -- it means "no configured repos", which lets the
-/// CLI flags stand alone.
-pub fn load_dir(dir: &Path) -> Result<Vec<RepoConfig>, Error> {
+/// A drop-in file and the repo it configures. What [`load_dir`] drops --
+/// the path, and disabled repos -- is exactly what managing the config needs.
+#[derive(Debug, Clone)]
+pub struct DropIn {
+    pub path: PathBuf,
+    pub config: RepoConfig,
+}
+
+/// Every `*.toml` under `dir`, disabled ones included, each paired with the
+/// file it came from. Duplicate names are not refused here: a disabled copy
+/// alongside an enabled one is a legitimate way to park a repo, and only
+/// [`load_dir`]'s enabled-only view has to be unambiguous.
+pub fn scan_dir(dir: &Path) -> Result<Vec<DropIn>, Error> {
+    let mut out = Vec::new();
+    for path in toml_files(dir)? {
+        let bytes = std::fs::read_to_string(&path)
+            .map_err(|source| Error::Io { path: path.clone(), source })?;
+        let raw: RawRepo = toml::from_str(&bytes)
+            .map_err(|source| Error::Parse { path: path.clone(), source })?;
+        let config = validate(raw, &path)?;
+        out.push(DropIn { path, config });
+    }
+    Ok(out)
+}
+
+/// Render a drop-in file body. Goes through serde rather than string
+/// formatting so a name or path carrying a quote cannot produce a file that
+/// no longer parses back.
+pub fn render(cfg: &RepoConfig) -> Result<String, Error> {
+    let out = OutRepo {
+        name: &cfg.name,
+        url: cfg.url.as_deref(),
+        tuf_root: cfg.tuf_root.as_deref(),
+        path: cfg.path.as_deref(),
+        priority: cfg.priority,
+        enabled: cfg.enabled,
+        consumes: &cfg.consumes,
+    };
+    toml::to_string(&out).map_err(|e| Error::Invalid {
+        path: PathBuf::from(&cfg.name),
+        msg: format!("cannot render repo config: {e}"),
+    })
+}
+
+#[derive(serde::Serialize)]
+struct OutRepo<'a> {
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tuf_root: Option<&'a Path>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<&'a Path>,
+    priority: i64,
+    enabled: bool,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    consumes: &'a [String],
+}
+
+fn toml_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -83,7 +139,14 @@ pub fn load_dir(dir: &Path) -> Result<Vec<RepoConfig>, Error> {
     // Filename order so a numeric prefix reads as intended even before the
     // consume edges or priorities are applied.
     files.sort();
+    Ok(files)
+}
 
+/// Read every `*.toml` under `dir`, skipping disabled repos. A missing
+/// directory is not an error -- it means "no configured repos", which lets the
+/// CLI flags stand alone.
+pub fn load_dir(dir: &Path) -> Result<Vec<RepoConfig>, Error> {
+    let files = toml_files(dir)?;
     let mut out = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for path in files {
@@ -321,6 +384,74 @@ mod tests {
         .unwrap();
         let names: Vec<&str> = chain.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["Apps", "Common", "Base"]);
+    }
+
+    #[test]
+    fn render_round_trips_through_load_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = remote("Common", 20, &["Base"]);
+        write(tmp.path(), "20-common.toml", &render(&cfg).unwrap());
+        write(
+            tmp.path(),
+            "10-base.toml",
+            &render(&remote("Base", 10, &[])).unwrap(),
+        );
+        let loaded = load_dir(tmp.path()).unwrap();
+        assert_eq!(loaded.iter().find(|r| r.name == "Common").unwrap(), &cfg);
+    }
+
+    #[test]
+    fn render_quotes_a_value_that_would_otherwise_break_the_file() {
+        let mut cfg = remote("Common", 0, &[]);
+        cfg.tuf_root = Some(PathBuf::from("/t/od\"d"));
+        let body = render(&cfg).unwrap();
+        let parsed: RawRepo = toml::from_str(&body).unwrap();
+        assert_eq!(parsed.tuf_root, cfg.tuf_root);
+    }
+
+    #[test]
+    fn render_omits_the_fields_that_do_not_apply() {
+        let body = render(&remote("Common", 20, &[])).unwrap();
+        // A `path = ` alongside `url = ` is refused at load; never emit one.
+        assert!(!body.contains("path ="), "{body}");
+        assert!(!body.contains("consumes"), "{body}");
+        assert!(body.contains("url ="), "{body}");
+    }
+
+    #[test]
+    fn scan_dir_keeps_disabled_repos_and_their_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "10-base.toml",
+            "name = \"Base\"\nurl = \"http://h/Base\"\ntuf_root = \"/t\"\nenabled = false\n",
+        );
+        write(tmp.path(), "20-common.toml", &render(&remote("Common", 20, &[])).unwrap());
+        let scanned = scan_dir(tmp.path()).unwrap();
+        assert_eq!(scanned.len(), 2);
+        let base = scanned.iter().find(|d| d.config.name == "Base").unwrap();
+        assert!(!base.config.enabled);
+        assert_eq!(base.path, tmp.path().join("10-base.toml"));
+        // load_dir still hides it -- the two views differ on purpose.
+        assert_eq!(load_dir(tmp.path()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn scan_dir_tolerates_a_duplicate_name_load_dir_would_refuse() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "10-a.toml", "name = \"Base\"\npath = \"/r1\"\n");
+        write(
+            tmp.path(),
+            "20-b.toml",
+            "name = \"Base\"\npath = \"/r2\"\nenabled = false\n",
+        );
+        // Parking a repo by disabling a second copy must not wedge management.
+        assert_eq!(scan_dir(tmp.path()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn scan_dir_missing_dir_is_empty_not_an_error() {
+        assert!(scan_dir(Path::new("/nonexistent/repos.d")).unwrap().is_empty());
     }
 
     #[test]

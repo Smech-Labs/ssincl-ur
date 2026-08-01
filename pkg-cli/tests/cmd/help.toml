@@ -23,6 +23,7 @@ Commands:
   sign        Sign a pkg-meta manifest
   verify-sig  Verify the signature on a pkg-meta manifest
   set         List or inspect package sets (+name) published across the repo chain
+  repo        Add, remove or list configured repos (/etc/pkg/repos.d)
   provenance  Buildroot-attestation provenance
   triggers    Run or list the system trigger ruleset (cache/preset regeneration)
   completion  Print a shell completion script to stdout (e.g. pkg completion bash > /usr/share/bash-completion/completions/pkg)

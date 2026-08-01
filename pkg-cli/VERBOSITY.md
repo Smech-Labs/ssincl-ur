@@ -89,6 +89,9 @@ seam when it builds one.
 | `verify` | verify N subpkgs: files checked + failed | per-subpkg file counts | every file, `ok`/`FAIL` |
 | `repair` | scan for drift, restore | per-subpkg drift + restore counts | every drifted path |
 | `set show` | direct member count | -- | -- |
+| `repo add` | fetch anchor (bytes), verify metadata chain against it (manifest count), what was written | announcements | -- |
+| `repo remove` | the drop-in removed | -- | -- |
+| `repo list` | repo count, or "no configured repos" | -- | -- |
 | `provenance verify` | -- | record signed, N pinned inputs checked | each input, each `GET <url>` |
 | `provenance rebuild` | -- | sysroot floor + overlay counts, per-input cached/fetched | floor/overlay pass headers, each `sysroot +=` input |
 | `triggers run` | `run N rule(s): ran, failed` + one line per trigger | the command each rule runs (`$ ...`) | each trigger's captured stdout/stderr |

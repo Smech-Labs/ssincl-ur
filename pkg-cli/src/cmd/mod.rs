@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::cli::{
-    BundleAction, Cli, Command, ComposeBackend, ListSetsArgs, ProvenanceCmd, SetCmd,
+    BundleAction, Cli, Command, ComposeBackend, ListSetsArgs, ProvenanceCmd, RepoCmd, SetCmd,
 };
 
 mod autoremove;
@@ -15,6 +15,7 @@ mod provenance;
 mod query;
 mod remove;
 mod repair;
+mod repo;
 mod search;
 mod set;
 mod sign;
@@ -57,6 +58,8 @@ pub enum Error {
     Provenance(String),
     #[error("set: {0}")]
     Set(String),
+    #[error("repo: {0}")]
+    Repo(String),
     #[error("triggers: {0}")]
     Trigger(String),
     #[error("invalid argument: {0}")]
@@ -86,6 +89,9 @@ pub struct Ctx {
     pub payload_dir: PathBuf,
     pub repo_url: Vec<String>,
     pub tuf_root: Vec<PathBuf>,
+    /// Where the drop-ins in `configured` came from. `pkg repo` writes here;
+    /// everything else only reads what was already loaded.
+    pub repos_dir: PathBuf,
     /// Configured repos in precedence order, highest first. Empty when
     /// --repo-url was given (explicit flags override the config) or when no
     /// repos.d exists.
@@ -120,6 +126,7 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
         payload_dir,
         repo_url: cli.repo_url,
         tuf_root: cli.tuf_root,
+        repos_dir: cli.repos_dir,
         configured,
         include_subpkgs: config.install.include_subpkgs,
         confirm: config.confirm,
@@ -154,6 +161,11 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
             // `pkg set list` is the older spelling of `pkg list-sets --all`.
             SetCmd::List => set::list(&ctx, ListSetsArgs { all: true }),
             SetCmd::Show(s) => set::show(&ctx, s),
+        },
+        Command::Repo(a) => match a.cmd {
+            RepoCmd::List(l) => repo::list(&ctx, l),
+            RepoCmd::Add(r) => repo::add(&ctx, r),
+            RepoCmd::Remove(r) => repo::remove(&ctx, r),
         },
         Command::Provenance(a) => match a.cmd {
             ProvenanceCmd::Verify(v) => provenance::verify(&ctx, v),

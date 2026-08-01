@@ -1,9 +1,48 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
-progress_pct = 82
-last_updated = "2026-07-31"
+progress_pct = 83
+last_updated = "2026-08-01"
 notes = """
+2026-08-01 (`pkg repo` -- add/remove/list a repo from its base URL): adding a
+repo meant hand-writing a drop-in, inventing a priority, picking an anchor path
+and fetching metadata/1.root.json by hand. `pkg repo add http://host:8082/Common/`
+now derives the name from the last path segment, fetches and self-verifies the
+anchor, points that candidate anchor at the repo and runs a full TUF refresh
+(timestamp -> snapshot -> targets) so a mismatched anchor is refused before the
+operator is asked anything, takes the `consumes` edge from the repo's own
+provisional_pins.json filtered to repos configured here (writing an edge to an
+absent repo would refuse every later pkg command), ladders priority to
+max+10, and writes both files atomically after confirmation. Verified against
+the live :8082 server: two adds from bare URLs produce a working Base/Common
+chain that `pkg search` resolves against.
+
+The trust anchor is the part that cannot be automated, and the code says so.
+--fingerprint <sha256> is the authenticated path (mismatch = hard refusal,
+nothing written, no prompt owed). Without it, add is trust-on-first-use: it
+prints the sha256, key ids, threshold, roles and expiry under an explicit
+warning and requires an interactive y/N. --yes deliberately does NOT bypass
+this -- a script pinning whatever the network returned is the exact failure
+mode pkg_fetch_blob::fetch_trust_root's doc comment names -- so --json, no-TTY
+and CI runs require --fingerprint. --dry-run runs every check and prints the
+fingerprint without writing, which is how an operator gets the value to compare
+out-of-band.
+
+`repo remove` refuses while another configured repo consumes the target
+(--force overrides) and unlinks the anchor only when no other repo points at
+it. `repo list` shows the configured chain offline, noting that the runtime
+order can differ because attested edges outrank the config.
+
+Ctx gained `repos_dir` (the loader had been dropping it). common/repos.rs
+gained scan_dir (disabled repos + their paths, no duplicate-name refusal --
+parking a repo by disabling a copy must not wedge management) and render
+(serde, not string formatting, so a quote in a path cannot produce a file that
+no longer parses). confirm::ask factored out of gate for questions no config
+dial can answer. 22 integration tests in tests/repo_manage.rs drive the real
+binary against a repo-server-published, tiny_http-served signed repo, including
+wrong-fingerprint, no-TTY, --yes-is-not-enough, and an anchor that self-verifies
+but signs nothing in the target repo's chain.
+
 2026-07-31 (bare `triggers run` feeds the parameterized rules): with no
 --changed, the command selected every rule but passed an empty changed-path set,
 so the parameterized rules (gtk-update-icon-cache, semodule, install-info, and

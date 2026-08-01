@@ -75,14 +75,27 @@ pub fn gate(ctx: &Ctx, op: Op, forced: bool, changes: bool) -> Result<(), Error>
     if !changes || ctx.assume_yes || !ctx.confirm.requires(op, forced) {
         return Ok(());
     }
+    ask(
+        ctx,
+        "Proceed? [y/N]",
+        "confirmation required by the confirm setting in /etc/pkg.toml; \
+         re-run with --yes to proceed non-interactively",
+    )
+}
+
+/// Put a yes/no question to the operator, unconditionally -- no `confirm`
+/// level and no `--yes` consulted. Callers that should honour those check
+/// them first; callers whose question cannot be delegated to a config dial
+/// (pinning a trust anchor) call this directly.
+///
+/// `hint` is what to tell a caller that cannot be asked (no TTY, or `--json`):
+/// it must name the flag that makes the operation non-interactive, since the
+/// alternative is hanging on a read that never returns.
+pub fn ask(ctx: &Ctx, question: &str, hint: &str) -> Result<(), Error> {
     if ctx.json || !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
-        return Err(Error::Confirm(
-            "confirmation required by the confirm setting in /etc/pkg.toml; \
-             re-run with --yes to proceed non-interactively"
-                .into(),
-        ));
+        return Err(Error::Confirm(hint.to_string()));
     }
-    eprint!("Proceed? [y/N] ");
+    eprint!("{question} ");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
     let read = std::io::stdin()

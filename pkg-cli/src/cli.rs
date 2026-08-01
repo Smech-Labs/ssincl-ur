@@ -167,6 +167,9 @@ pub enum Command {
     #[command(about = "List or inspect package sets (+name) published across the repo chain")]
     Set(SetArgs),
 
+    #[command(about = "Add, remove or list configured repos (/etc/pkg/repos.d)")]
+    Repo(RepoArgs),
+
     #[command(about = "Buildroot-attestation provenance")]
     Provenance(ProvenanceArgs),
 
@@ -207,6 +210,112 @@ pub enum SetCmd {
 pub struct SetShowArgs {
     #[arg(required = true, help = "Set reference, with or without the + sigil (e.g. +dev-tools)")]
     pub name: String,
+}
+
+#[derive(Args, Debug)]
+pub struct RepoArgs {
+    #[command(subcommand)]
+    pub cmd: RepoCmd,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RepoCmd {
+    #[command(about = "List the configured repos in chain order, highest precedence first")]
+    List(RepoListArgs),
+    #[command(
+        about = "Add a repo from its base URL: fetch and check its trust anchor, \
+                 then write the drop-in and the anchor after confirmation"
+    )]
+    Add(RepoAddArgs),
+    #[command(
+        about = "Remove a configured repo, its drop-in file and its trust anchor",
+        aliases = ["rm", "delete"]
+    )]
+    Remove(RepoRemoveArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct RepoListArgs {
+    #[arg(long, help = "Include repos whose drop-in sets enabled = false")]
+    pub all: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct RepoAddArgs {
+    #[arg(
+        required = true,
+        help = "Base URL of the repo, e.g. http://host:8082/Common. The repo \
+                name defaults to the last path segment; metadata is expected \
+                under <url>/metadata/."
+    )]
+    pub url: String,
+
+    #[arg(
+        long,
+        help = "Repo name, overriding the last path segment of the URL. Must be \
+                a safe filename component -- it names the drop-in and the anchor."
+    )]
+    pub name: Option<String>,
+
+    #[arg(
+        long,
+        help = "The trust anchor's expected sha256, obtained through a channel \
+                independent of this fetch. This is the only way to actually \
+                authenticate the anchor: without it, add is trust-on-first-use \
+                and requires an interactive confirmation. A mismatch writes \
+                nothing. Passing it is also how a script, a --json run, or CI \
+                adds a repo non-interactively -- --yes does not substitute."
+    )]
+    pub fingerprint: Option<String>,
+
+    #[arg(
+        long,
+        help = "Chain priority; higher sorts earlier among repos no consume edge \
+                relates. Defaults to the highest configured priority plus 10, so \
+                a repo added later sits above the ones already present."
+    )]
+    pub priority: Option<i64>,
+
+    #[arg(
+        long,
+        help = "Repos this one sits on top of, overriding the edge the repo \
+                attests in its own metadata. Repeatable. Each must already be \
+                configured -- an edge to an absent repo makes every later pkg \
+                command fail with a dangling-consume error."
+    )]
+    pub consumes: Vec<String>,
+
+    #[arg(long, help = "Write the drop-in with enabled = false, so it is parked, not active")]
+    pub disabled: bool,
+
+    #[arg(
+        long,
+        help = "Run every check and print what would be written, including the \
+                anchor's sha256, without writing anything. This is how to get \
+                the fingerprint to compare out-of-band."
+    )]
+    pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct RepoRemoveArgs {
+    #[arg(required = true, help = "Name of the configured repo to remove")]
+    pub name: String,
+
+    #[arg(
+        long,
+        help = "Leave the trust anchor file on disk. By default the anchor is \
+                removed too, unless another configured repo points at it."
+    )]
+    pub keep_anchor: bool,
+
+    #[arg(
+        long,
+        help = "Remove even when other configured repos consume this one. Their \
+                edges become dangling, which refuses every later pkg command \
+                until they are fixed."
+    )]
+    pub force: bool,
 }
 
 #[derive(Args, Debug)]

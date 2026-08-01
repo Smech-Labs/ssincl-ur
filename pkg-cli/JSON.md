@@ -239,6 +239,87 @@ when the set does not fully expand); `unresolved` is the expansion error
 (a cycle or dangling nested ref) or `null`. An unknown set is an error
 envelope, exit non-zero.
 
+## `pkg repo list [--all]`
+
+```
+{
+  "ok": true,
+  "kind": "repo-list",
+  "repos_dir": "<dir>",
+  "repos": [
+    {
+      "name":        "<repo>",
+      "priority":    <i64>,
+      "enabled":     true | false,
+      "url":         null | "<base url>",
+      "path":        null | "<local repo root>",
+      "tuf_root":    null | "<anchor path>",
+      "consumes":    [ "<repo>", ... ],
+      "config_path": "<drop-in path>"
+    },
+    ...
+  ]
+}
+```
+
+Highest precedence first, ordered as `repos.d` describes it. Exactly one of
+`url` / `path` is non-null. Disabled repos appear only under `--all`, appended
+after the ordered ones (a disabled repo has no chain position). An empty
+`repos.d` is `"repos": []`, exit 0. This order is the *configured* one; the
+runtime chain can differ, because a repo's own attested `consumes` edge
+outranks the config's.
+
+## `pkg repo add <base-url>`
+
+```
+{
+  "ok": true,
+  "kind": "repo-add",
+  "name":              "<repo>",
+  "url":               "<base url>",
+  "priority":          <i64>,
+  "enabled":           true | false,
+  "consumes":          [ "<repo>", ... ],
+  "attested_consumes": [ "<repo>", ... ],
+  "config_path":       "<drop-in path>",
+  "tuf_root":          "<anchor path>",
+  "fingerprint":       "<sha256 of 1.root.json>",
+  "authenticated":     true | false,
+  "packages":          <count>,
+  "pins":              true | false,
+  "sets":              true | false,
+  "written":           true | false
+}
+```
+
+`fingerprint` is the sha256 of the anchor bytes as served. `authenticated` is
+whether a matching `--fingerprint` was supplied out-of-band -- under `--json`
+it is always `true`, because `--json` cannot prompt and the unauthenticated
+path therefore refuses with an error envelope rather than pinning. `consumes`
+is what was written; `attested_consumes` is what the repo claimed, before
+filtering to repos configured on this machine. `written` is `false` under
+`--dry-run`. A fingerprint mismatch, an unreachable URL, and an anchor that
+does not verify the repo's own metadata chain are all error envelopes that
+write nothing.
+
+## `pkg repo remove <name>`
+
+```
+{
+  "ok": true,
+  "kind": "repo-remove",
+  "name":           "<repo>",
+  "config_path":    "<drop-in path>",
+  "anchor_removed": null | "<anchor path>",
+  "dependents":     [ "<repo>", ... ]
+}
+```
+
+`anchor_removed` is null when `--keep-anchor` was passed, when the repo named
+no anchor, or when another configured repo points at the same one.
+`dependents` is the repos that still `consumes` this one -- non-empty only
+under `--force`, since otherwise the removal refuses.
+
 ## `pkg install` / `pkg remove` / `pkg upgrade` (plan output)
 
 Always emitted when the engine produced a plan, whether or not `--dry-run`

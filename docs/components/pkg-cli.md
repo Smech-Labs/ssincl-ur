@@ -29,6 +29,10 @@ pkg list-sets [--all]              # installed sets (selection roots); --all add
 pkg set list                       # older spelling of `pkg list-sets --all`
 pkg set show +<name>               # union members + contributing repo + resolved N-V-R
 
+pkg repo list [--all]              # configured repos in chain order; --all adds disabled ones
+pkg repo add <base-url>            # fetch anchor, verify, confirm, write the drop-in
+pkg repo remove <name>             # drop the drop-in and its anchor
+
 pkg compose slice  --output <path> --closure <spec>...
 pkg compose oci    --output <path> --closure <spec>...
 pkg compose image  --output <path> --closure <spec>...
@@ -66,6 +70,42 @@ The configured repos are ordered into a **chain**, highest precedence first:
 3. **`priority`** (descending) orders repos that no edge relates.
 
 A consumed repo can never outrank its consumer, regardless of priority. Dangling edges, cycles, duplicate names, `url` without `tuf_root`, and `url` together with `path` are refused rather than silently ordered.
+
+## Managing repos: `pkg repo`
+
+Hand-writing a drop-in means knowing the repo's name, inventing a priority, picking a path for the trust anchor, and fetching that anchor by hand. `pkg repo` does all four from the base URL alone, and refuses to do the one part that cannot be automated.
+
+```
+pkg repo list [--all]
+pkg repo add <base-url> [--name <n>] [--fingerprint <sha256>] [--priority <n>]
+                        [--consumes <repo>]... [--disabled] [--dry-run]
+pkg repo remove <name> [--keep-anchor] [--force]
+```
+
+### `add`
+
+`pkg repo add http://host:8082/Common/` derives everything it can and verifies before it writes anything:
+
+1. **Name** is the last path segment of the base URL (`Common`), overridable with `--name`. A URL with no segment, or a segment that is not a safe filename component, is refused. A name already configured is refused -- rename or `remove` first.
+2. **Anchor** comes from `<base>/metadata/1.root.json`, and is parsed and self-verified (`pkg_tuf::verify_root`). Self-verification proves internal consistency, never identity.
+3. **The anchor is checked against the live repo** by building a TUF client on it and running a full `refresh()` -- timestamp -> snapshot -> targets. An anchor that does not verify the repo's own metadata chain is refused before the operator is asked anything, so the confirmation is never spent on a repo that could not work anyway.
+4. **`consumes` is taken from the repo's own attested edge** (`metadata/provisional_pins.json`), filtered to repos that are actually configured on this machine -- writing an edge to an absent repo would make every later `pkg` command fail with a dangling-consume error. `--consumes` overrides, and is validated against the configured set the same way.
+5. **`priority`** defaults to the highest configured priority plus 10, so a repo added later sits above the ones already present. The drop-in is named `<priority>-<lowercase-name>.toml` and the anchor `<repos-dir>/../<lowercase-name>.root.json`, matching what the image bake writes.
+6. **Confirmation, then write.** Both files are written with the atomic-rename helper only after the operator confirms.
+
+**The trust anchor cannot be authenticated by fetching it.** The bytes arrive from the very server they would authenticate; these base URLs are routinely plain `http://`, so a MITM hands back its own root and every later check verifies happily against it. `docs/design/trust.md` requires the root to arrive "already trusted", and `docs/design/federation.md` puts the handoff in a human's hands. So:
+
+- **`--fingerprint <sha256>` is the authenticated path.** The operator supplies the anchor's sha256 from a channel independent of this fetch; a mismatch is a hard refusal that writes nothing. No prompt -- the comparison already happened.
+- **Without it, `add` is trust-on-first-use and says so.** It prints the anchor's sha256, key ids, threshold, roles and expiry under an explicit warning, and requires an interactive `y/N`. **`--yes` does not bypass this** -- a script pinning whatever the network returned is exactly the failure mode the doctrine names. Non-interactive add (`--json`, no TTY, CI) requires `--fingerprint`.
+- **`--dry-run` previews.** It runs every check and prints the fingerprint without writing, which is also how an operator gets the sha256 to compare out-of-band.
+
+### `remove`
+
+Removes the drop-in and, unless `--keep-anchor`, the anchor file it named -- but only when no other configured repo points at that same anchor. A repo that other configured repos `consumes` is refused by name, listing the dependents, since removing it would leave dangling edges that break every later command; `--force` overrides. Prompts unless `--yes`.
+
+### `list`
+
+The **configured** chain, highest precedence first, as `repos.d` describes it -- name, priority, enabled, url or path, anchor path, consumes. `--all` includes disabled repos. This is deliberately offline: the runtime order can differ, because attested edges fetched from the repos themselves outrank the config's (see the chain rules above).
 
 ## Resolution and convergence
 

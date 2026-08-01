@@ -169,6 +169,7 @@ mod tests {
             payload_dir: root.to_path_buf(),
             repo_url: Vec::new(),
             tuf_root: Vec::new(),
+            repos_dir: PathBuf::new(),
             configured: Vec::new(),
             include_subpkgs: Vec::new(),
             confirm: crate::common::confirm::Level::default(),

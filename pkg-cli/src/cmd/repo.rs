@@ -1,0 +1,741 @@
+//! `pkg repo add|remove|list` -- the drop-in repo config under
+//! `/etc/pkg/repos.d`, managed from a base URL alone.
+//!
+//! Everything derivable from the URL is derived: the repo name, the priority,
+//! the anchor path, the `consumes` edge the repo attests about itself. The one
+//! thing that cannot be derived is whether the trust anchor served at that URL
+//! is the anchor the operator meant to trust -- see [`pin_decision`].
+
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use crate::cli::{RepoAddArgs, RepoListArgs, RepoRemoveArgs};
+use crate::cmd::{Ctx, Error};
+use crate::common::{chain, confirm, repos, verbose};
+
+/// What the repo answered when its own anchor was pointed at it.
+struct LiveCheck {
+    packages: usize,
+    pins: bool,
+    sets: bool,
+    /// The `consumes` edge the repo attests in its pin file, unfiltered.
+    attested: Vec<String>,
+}
+
+/// How the anchor came to be trusted.
+enum Pin {
+    /// The operator supplied a matching sha256 from an independent channel.
+    Fingerprint,
+    /// Nothing authenticated it; the operator was warned and said yes anyway.
+    FirstUse,
+}
+
+pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
+    let url = normalize_url(&args.url)?;
+    let name = match &args.name {
+        Some(n) => validate_name(n)?,
+        None => name_from_url(&url)?,
+    };
+
+    let existing = repos::scan_dir(&ctx.repos_dir).map_err(|e| Error::Repo(e.to_string()))?;
+    if let Some(d) = existing.iter().find(|d| d.config.name == name) {
+        return Err(Error::Repo(format!(
+            "repo {name} is already configured at {}; remove it first, or pass \
+             --name to add this URL under a different name",
+            d.path.display()
+        )));
+    }
+
+    let p = verbose::phase(format!("fetch trust anchor from {url}/metadata/1.root.json"));
+    let root_bytes = pkg_fetch_blob::fetch_trust_root(&url)
+        .map_err(|e| Error::Repo(format!("fetch {url}/metadata/1.root.json: {e}")))?;
+    p.done_with(format!("{} bytes", root_bytes.len()));
+
+    // Self-verification proves the envelope is internally consistent. It says
+    // nothing about identity -- an attacker's anchor self-verifies happily.
+    let root = pkg_tuf::verify_root(&root_bytes, None).map_err(|e| {
+        Error::Repo(format!("trust anchor does not verify against itself: {e}"))
+    })?;
+    let fingerprint = hex::encode(Sha256::digest(&root_bytes));
+
+    // Check the anchor against the live repo before asking the operator
+    // anything: a confirmation spent on a repo that could not have worked is a
+    // confirmation wasted, and it teaches the habit of clicking through.
+    let live = live_check(&url, &root_bytes)?;
+
+    let configured: Vec<&repos::RepoConfig> =
+        existing.iter().filter(|d| d.config.enabled).map(|d| &d.config).collect();
+    let consumes = resolve_consumes(&args.consumes, &live.attested, &configured)?;
+    let priority = match args.priority {
+        Some(p) if p < 0 => {
+            return Err(Error::Repo(format!("priority must not be negative, got {p}")));
+        }
+        Some(p) => p,
+        None => next_priority(&existing),
+    };
+
+    let anchor_path = anchor_dir(ctx).join(format!("{}.root.json", name.to_lowercase()));
+    let config_path = ctx
+        .repos_dir
+        .join(format!("{priority:02}-{}.toml", name.to_lowercase()));
+    if config_path.exists() {
+        return Err(Error::Repo(format!(
+            "{} already exists; pass --priority to pick a different slot",
+            config_path.display()
+        )));
+    }
+
+    let cfg = repos::RepoConfig {
+        name: name.clone(),
+        url: Some(url.clone()),
+        tuf_root: Some(anchor_path.clone()),
+        path: None,
+        priority,
+        enabled: !args.disabled,
+        consumes: consumes.clone(),
+    };
+    let body = repos::render(&cfg).map_err(|e| Error::Repo(e.to_string()))?;
+
+    let pin = pin_decision(ctx, args.fingerprint.as_deref(), &fingerprint)?;
+
+    if ctx.json {
+        emit_add_json(&cfg, &fingerprint, &pin, &live, &config_path, !args.dry_run);
+    } else {
+        print_add_plan(&cfg, &url, &root, &fingerprint, &live, &pin, &config_path);
+    }
+
+    if args.dry_run {
+        if !ctx.json {
+            println!("\nDry run -- nothing written.");
+        }
+        verbose::log(1, "dry run: nothing written");
+        return Ok(());
+    }
+
+    if matches!(pin, Pin::FirstUse) {
+        confirm::ask(
+            ctx,
+            "Pin this anchor? [y/N]",
+            "pinning an anchor fetched from the server it would authenticate is \
+             trust-on-first-use and needs an interactive confirmation; pass \
+             --fingerprint <sha256> to authenticate it instead (--yes does not \
+             substitute)",
+        )?;
+    }
+
+    repo_layout::atomic_write(&anchor_path, &root_bytes)
+        .map_err(|source| Error::Io { path: anchor_path.clone(), source })?;
+    repo_layout::atomic_write(&config_path, body.as_bytes()).map_err(|source| Error::Io {
+        path: config_path.clone(),
+        source,
+    })?;
+
+    verbose::log(1, format!("wrote {} and {}", config_path.display(), anchor_path.display()));
+    if !ctx.json {
+        println!("\nAdded repo {name} at priority {priority}.");
+    }
+    Ok(())
+}
+
+pub fn remove(ctx: &Ctx, args: RepoRemoveArgs) -> Result<(), Error> {
+    let all = repos::scan_dir(&ctx.repos_dir).map_err(|e| Error::Repo(e.to_string()))?;
+    let target = all
+        .iter()
+        .find(|d| d.config.name == args.name)
+        .ok_or_else(|| {
+            let known: Vec<&str> = all.iter().map(|d| d.config.name.as_str()).collect();
+            Error::Repo(format!(
+                "no repo named {} under {}{}",
+                args.name,
+                ctx.repos_dir.display(),
+                if known.is_empty() {
+                    String::new()
+                } else {
+                    format!("; configured: {}", known.join(", "))
+                }
+            ))
+        })?;
+
+    // A consumer left pointing at an absent repo is a dangling edge, and
+    // dangling edges refuse *every* later pkg command, not just this one.
+    let dependents: Vec<&str> = all
+        .iter()
+        .filter(|d| {
+            d.config.enabled
+                && d.config.name != args.name
+                && d.config.consumes.contains(&args.name)
+        })
+        .map(|d| d.config.name.as_str())
+        .collect();
+    if !dependents.is_empty() && !args.force {
+        return Err(Error::Repo(format!(
+            "{} is consumed by {}; removing it leaves dangling edges that refuse \
+             every later pkg command. Drop the edge from those repos first, or \
+             pass --force.",
+            args.name,
+            dependents.join(", ")
+        )));
+    }
+
+    // Only unlink an anchor this repo alone points at -- repos sharing one
+    // anchor is unusual but legal, and the shared case must not break others.
+    let anchor = target.config.tuf_root.as_ref().filter(|a| {
+        !args.keep_anchor
+            && a.exists()
+            && !all
+                .iter()
+                .any(|d| d.path != target.path && d.config.tuf_root.as_deref() == Some(a.as_path()))
+    });
+
+    if ctx.json {
+        let v = serde_json::json!({
+            "ok": true,
+            "kind": "repo-remove",
+            "name": args.name,
+            "config_path": target.path.display().to_string(),
+            "anchor_removed": anchor.map(|a| a.display().to_string()),
+            "dependents": dependents,
+        });
+        println!("{}", serde_json::to_string_pretty(&v).unwrap());
+    } else {
+        println!("Will remove repo {}:", args.name);
+        println!("  {}", target.path.display());
+        match anchor {
+            Some(a) => println!("  {}", a.display()),
+            None => {
+                if let Some(a) = &target.config.tuf_root {
+                    println!("  (keeping anchor {})", a.display());
+                }
+            }
+        }
+        if !dependents.is_empty() {
+            println!(
+                "\nWARNING: {} still consume(s) it; their edges become dangling.",
+                dependents.join(", ")
+            );
+        }
+    }
+
+    if !ctx.assume_yes {
+        confirm::ask(
+            ctx,
+            "Remove it? [y/N]",
+            "removing a repo needs a confirmation; re-run with --yes to proceed \
+             non-interactively",
+        )?;
+    }
+
+    std::fs::remove_file(&target.path)
+        .map_err(|source| Error::Io { path: target.path.clone(), source })?;
+    if let Some(a) = anchor {
+        std::fs::remove_file(a).map_err(|source| Error::Io { path: a.clone(), source })?;
+    }
+    verbose::log(1, format!("removed {}", target.path.display()));
+    if !ctx.json {
+        println!("\nRemoved repo {}.", args.name);
+    }
+    Ok(())
+}
+
+pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
+    let all = repos::scan_dir(&ctx.repos_dir).map_err(|e| Error::Repo(e.to_string()))?;
+    let by_path = |name: &str| -> String {
+        all.iter()
+            .find(|d| d.config.name == name)
+            .map(|d| d.path.display().to_string())
+            .unwrap_or_default()
+    };
+
+    // The enabled set is the one that has a chain; disabled repos have no
+    // position, so they are appended rather than woven in.
+    let enabled: Vec<repos::RepoConfig> =
+        all.iter().filter(|d| d.config.enabled).map(|d| d.config.clone()).collect();
+    let ordered = repos::order(enabled).map_err(|e| Error::Repo(e.to_string()))?;
+    let mut rows: Vec<(&repos::RepoConfig, String)> =
+        ordered.iter().map(|r| (r, by_path(&r.name))).collect();
+    let disabled: Vec<(&repos::RepoConfig, String)> = all
+        .iter()
+        .filter(|d| !d.config.enabled)
+        .map(|d| (&d.config, d.path.display().to_string()))
+        .collect();
+    if args.all {
+        rows.extend(disabled.iter().cloned());
+    }
+
+    if ctx.json {
+        let v = serde_json::json!({
+            "ok": true,
+            "kind": "repo-list",
+            "repos_dir": ctx.repos_dir.display().to_string(),
+            "repos": rows.iter().map(|(r, path)| serde_json::json!({
+                "name": r.name,
+                "priority": r.priority,
+                "enabled": r.enabled,
+                "url": r.url,
+                "path": r.path.as_ref().map(|p| p.display().to_string()),
+                "tuf_root": r.tuf_root.as_ref().map(|p| p.display().to_string()),
+                "consumes": r.consumes,
+                "config_path": path,
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&v).unwrap());
+        return Ok(());
+    }
+
+    if rows.is_empty() {
+        println!("No repos configured under {}.", ctx.repos_dir.display());
+        if !disabled.is_empty() {
+            println!("{} disabled repo(s) not shown; pass --all.", disabled.len());
+        }
+        verbose::log(1, "no configured repos");
+        return Ok(());
+    }
+
+    let w = rows.iter().map(|(r, _)| r.name.len()).max().unwrap_or(4).max(4);
+    println!("{:<w$}  {:>4}  {:<7}  SOURCE", "NAME", "PRI", "ENABLED", w = w);
+    for (r, _) in &rows {
+        let source = match (&r.url, &r.path) {
+            (Some(u), _) => u.clone(),
+            (None, Some(p)) => p.display().to_string(),
+            (None, None) => "-".to_string(),
+        };
+        println!(
+            "{:<w$}  {:>4}  {:<7}  {}",
+            r.name,
+            r.priority,
+            if r.enabled { "yes" } else { "no" },
+            source,
+            w = w
+        );
+        if !r.consumes.is_empty() {
+            println!("{:<w$}  {:>4}  {:<7}  consumes {}", "", "", "", r.consumes.join(", "), w = w);
+        }
+    }
+    if !args.all && !disabled.is_empty() {
+        println!("\n{} disabled repo(s) not shown; pass --all.", disabled.len());
+    }
+    println!(
+        "\nConfig order. Runtime order can differ: a repo's own attested consumes \
+         edge outranks this."
+    );
+    verbose::log(1, format!("{} repo(s) listed", rows.len()));
+    Ok(())
+}
+
+/// Decide whether the anchor may be pinned, and on what basis.
+///
+/// A fingerprint supplied out-of-band is the only thing that authenticates
+/// these bytes -- they arrived from the very server they would authenticate,
+/// over a URL that is routinely plain http. With one, the comparison has
+/// already happened and no prompt is owed. Without one, this is
+/// trust-on-first-use; the caller must say so and ask.
+fn pin_decision(ctx: &Ctx, want: Option<&str>, got: &str) -> Result<Pin, Error> {
+    let Some(want) = want else {
+        return Ok(Pin::FirstUse);
+    };
+    let want = want.trim().to_lowercase();
+    if want != got {
+        return Err(Error::Repo(format!(
+            "trust anchor fingerprint mismatch -- nothing written.\n  expected {want}\n  \
+             got      {got}\nEither the URL serves a different repo than you meant, or \
+             the anchor was substituted in transit."
+        )));
+    }
+    let _ = ctx;
+    Ok(Pin::Fingerprint)
+}
+
+/// Point the candidate anchor at the repo it claims to anchor and run a full
+/// TUF refresh. Proves the anchor verifies this repo's live metadata chain --
+/// which is a different question from whether it is the *right* anchor.
+fn live_check(url: &str, root_bytes: &[u8]) -> Result<LiveCheck, Error> {
+    let p = verbose::phase("verify metadata chain against the candidate anchor");
+    let client = pkg_fetch_blob::TufClient::with_root_bytes(url.to_string(), root_bytes)
+        .map_err(|e| Error::Repo(format!("build tuf client: {e}")))?;
+    let view = client.refresh().map_err(|e| {
+        Error::Repo(format!(
+            "the anchor served at {url}/metadata/1.root.json does not verify that \
+             repo's own metadata chain: {e}"
+        ))
+    })?;
+    let packages = view.pkg_meta_keys().count();
+    let pins = client.fetch_target_bytes(&view, "metadata/provisional_pins.json").ok();
+    let sets = client.fetch_target_bytes(&view, "metadata/sets.json").is_ok();
+    let attested = pins.as_deref().map(chain::parse_consumes).unwrap_or_default();
+    p.done_with(format!("{packages} package manifest(s)"));
+    Ok(LiveCheck { packages, pins: pins.is_some(), sets, attested })
+}
+
+/// The edge to write. Operator override wins over what the repo attests; both
+/// are filtered to repos that are actually configured, because an edge naming
+/// an absent repo is refused at load time and would break every later command.
+fn resolve_consumes(
+    requested: &[String],
+    attested: &[String],
+    configured: &[&repos::RepoConfig],
+) -> Result<Vec<String>, Error> {
+    let known = |n: &String| configured.iter().any(|c| c.name == *n);
+    if !requested.is_empty() {
+        let unknown: Vec<&str> =
+            requested.iter().filter(|n| !known(n)).map(|s| s.as_str()).collect();
+        if !unknown.is_empty() {
+            return Err(Error::Repo(format!(
+                "--consumes names repo(s) that are not configured and enabled: {}. \
+                 Add them first; an edge to an absent repo refuses every later \
+                 pkg command.",
+                unknown.join(", ")
+            )));
+        }
+        return Ok(requested.to_vec());
+    }
+    let (kept, dropped): (Vec<String>, Vec<String>) =
+        attested.iter().cloned().partition(known);
+    if !dropped.is_empty() {
+        verbose::log(
+            1,
+            format!("dropped attested consumes edge(s) not configured here: {}", dropped.join(", ")),
+        );
+    }
+    Ok(kept)
+}
+
+/// Highest configured priority plus 10, so a repo added later sits above what
+/// is already there. Matches the 10/20/30 laddering the image bake writes.
+fn next_priority(existing: &[repos::DropIn]) -> i64 {
+    existing
+        .iter()
+        .map(|d| d.config.priority)
+        .max()
+        .map(|p| p.saturating_add(10))
+        .unwrap_or(10)
+        .max(10)
+}
+
+/// The anchor lives beside the drop-in directory, not inside it -- `repos.d`
+/// holds `*.toml` and nothing else. Deriving it from `--repos-dir` rather than
+/// hardcoding `/etc/pkg` keeps a redirected config tree self-consistent.
+fn anchor_dir(ctx: &Ctx) -> PathBuf {
+    match ctx.repos_dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => ctx.repos_dir.clone(),
+    }
+}
+
+fn normalize_url(url: &str) -> Result<String, Error> {
+    let trimmed = url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(Error::Repo("base URL must not be empty".into()));
+    }
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err(Error::Repo(format!(
+            "base URL must start with http:// or https://, got {url}"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// The repo name is the last path segment: `http://h:8082/Common/` -> `Common`.
+fn name_from_url(url: &str) -> Result<String, Error> {
+    let after_scheme = url
+        .split_once("://")
+        .map(|(_, r)| r)
+        .unwrap_or(url)
+        .trim_end_matches('/');
+    let segment = after_scheme.rsplit('/').next().unwrap_or_default();
+    if segment.is_empty() || !after_scheme.contains('/') {
+        return Err(Error::Repo(format!(
+            "cannot derive a repo name from {url} -- it has no path segment. \
+             Pass --name, or point at the repo root (e.g. http://host:8082/Common)"
+        )));
+    }
+    validate_name(segment)
+}
+
+/// The name becomes a filename component in two places, so it is held to
+/// filename rules rather than merely being non-empty.
+fn validate_name(name: &str) -> Result<String, Error> {
+    let bad = |why: &str| Error::Repo(format!("invalid repo name {name:?}: {why}"));
+    if name.is_empty() {
+        return Err(bad("must not be empty"));
+    }
+    if name == "." || name == ".." {
+        return Err(bad("must not be . or .."));
+    }
+    if name.starts_with('.') {
+        return Err(bad("must not start with a dot"));
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        return Err(bad("only ASCII letters, digits, dash, underscore and dot are allowed"));
+    }
+    Ok(name.to_string())
+}
+
+fn print_add_plan(
+    cfg: &repos::RepoConfig,
+    url: &str,
+    root: &pkg_tuf::Root,
+    fingerprint: &str,
+    live: &LiveCheck,
+    pin: &Pin,
+    config_path: &Path,
+) {
+    println!("Repo:      {}", cfg.name);
+    println!("Base URL:  {url}");
+    println!(
+        "Reachable: yes -- {} package manifest(s), pins {}, sets {}",
+        live.packages,
+        if live.pins { "present" } else { "absent" },
+        if live.sets { "present" } else { "absent" }
+    );
+    if !live.attested.is_empty() {
+        println!("Attests:   consumes {}", live.attested.join(", "));
+    }
+
+    println!("\nTrust anchor  {url}/metadata/1.root.json");
+    println!("  sha256    {fingerprint}");
+    println!("  version   {}", root.version);
+    println!("  expires   {}", root.expires);
+    for (kid, key) in &root.keys {
+        println!("  key       {kid} ({})", key.keytype);
+    }
+    let roles: Vec<String> = root
+        .roles
+        .iter()
+        .map(|(n, r)| format!("{n} {}/{}", r.threshold, r.keyids.len()))
+        .collect();
+    println!("  roles     {} (threshold/keys)", roles.join(", "));
+
+    match pin {
+        Pin::Fingerprint => println!(
+            "\nThe sha256 above matches the fingerprint you supplied, so this \
+             anchor is\nauthenticated against a channel independent of the fetch."
+        ),
+        Pin::FirstUse => println!(
+            "\nWARNING: this anchor was fetched from the same server it would \
+             authenticate.\nThat is trust-on-first-use, not authentication -- \
+             a machine in the middle\nwould have handed back its own anchor, \
+             and everything above would still\nhave verified. Confirm the \
+             sha256 against a channel you trust, or re-run\nwith --fingerprint \
+             <sha256> to have pkg check it for you."
+        ),
+    }
+
+    println!("\nWill write:");
+    println!("  {}", config_path.display());
+    if let Some(a) = &cfg.tuf_root {
+        println!("  {}", a.display());
+    }
+    println!(
+        "  priority {}{}{}",
+        cfg.priority,
+        if cfg.consumes.is_empty() {
+            String::new()
+        } else {
+            format!(", consumes {}", cfg.consumes.join(", "))
+        },
+        if cfg.enabled { "" } else { ", disabled" }
+    );
+}
+
+fn emit_add_json(
+    cfg: &repos::RepoConfig,
+    fingerprint: &str,
+    pin: &Pin,
+    live: &LiveCheck,
+    config_path: &Path,
+    written: bool,
+) {
+    let v = serde_json::json!({
+        "ok": true,
+        "kind": "repo-add",
+        "name": cfg.name,
+        "url": cfg.url,
+        "priority": cfg.priority,
+        "enabled": cfg.enabled,
+        "consumes": cfg.consumes,
+        "attested_consumes": live.attested,
+        "config_path": config_path.display().to_string(),
+        "tuf_root": cfg.tuf_root.as_ref().map(|p| p.display().to_string()),
+        "fingerprint": fingerprint,
+        "authenticated": matches!(pin, Pin::Fingerprint),
+        "packages": live.packages,
+        "pins": live.pins,
+        "sets": live.sets,
+        "written": written,
+    });
+    println!("{}", serde_json::to_string_pretty(&v).unwrap());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(name: &str, priority: i64) -> repos::RepoConfig {
+        repos::RepoConfig {
+            name: name.into(),
+            url: Some(format!("http://h/{name}")),
+            tuf_root: Some(PathBuf::from("/t")),
+            path: None,
+            priority,
+            enabled: true,
+            consumes: Vec::new(),
+        }
+    }
+
+    fn drop_in(name: &str, priority: i64) -> repos::DropIn {
+        repos::DropIn {
+            path: PathBuf::from(format!("/etc/pkg/repos.d/{priority}-{name}.toml")),
+            config: cfg(name, priority),
+        }
+    }
+
+    #[test]
+    fn name_comes_from_the_last_path_segment() {
+        assert_eq!(name_from_url("http://localhost:8082/Common").unwrap(), "Common");
+        assert_eq!(name_from_url("http://localhost:8082/Common/").unwrap(), "Common");
+        assert_eq!(name_from_url("https://h/a/b/Base").unwrap(), "Base");
+    }
+
+    #[test]
+    fn a_url_with_no_path_segment_has_no_name() {
+        assert!(name_from_url("http://localhost:8082").is_err());
+    }
+
+    #[test]
+    fn normalize_strips_trailing_slashes_and_demands_http() {
+        assert_eq!(normalize_url("http://h/Common///").unwrap(), "http://h/Common");
+        assert!(normalize_url("ftp://h/Common").is_err());
+        assert!(normalize_url("  ").is_err());
+        // A file path is not a base URL, however repo-shaped it looks.
+        assert!(normalize_url("/data/repo/Common").is_err());
+    }
+
+    #[test]
+    fn names_are_held_to_filename_rules() {
+        assert!(validate_name("Common").is_ok());
+        assert!(validate_name("buildroot-3.4").is_ok());
+        // Each of these would escape or hide the drop-in it names.
+        assert!(validate_name("../etc").is_err());
+        assert!(validate_name("a/b").is_err());
+        assert!(validate_name(".hidden").is_err());
+        assert!(validate_name("..").is_err());
+        assert!(validate_name("").is_err());
+        assert!(validate_name("na me").is_err());
+    }
+
+    #[test]
+    fn a_traversing_segment_is_refused_at_the_url_too() {
+        assert!(name_from_url("http://h/..").is_err());
+    }
+
+    #[test]
+    fn priority_ladders_above_what_is_configured() {
+        assert_eq!(next_priority(&[]), 10);
+        assert_eq!(next_priority(&[drop_in("Base", 10)]), 20);
+        assert_eq!(next_priority(&[drop_in("Base", 10), drop_in("Common", 20)]), 30);
+        // A negative floor still lands on the first real slot, not below it.
+        assert_eq!(next_priority(&[drop_in("Odd", -50)]), 10);
+    }
+
+    #[test]
+    fn attested_edges_are_filtered_to_configured_repos() {
+        let base = cfg("Base", 10);
+        let configured = vec![&base];
+        // Base is configured and kept; Ghost is not and would dangle.
+        let out = resolve_consumes(
+            &[],
+            &["Base".to_string(), "Ghost".to_string()],
+            &configured,
+        )
+        .unwrap();
+        assert_eq!(out, ["Base"]);
+    }
+
+    #[test]
+    fn attested_edges_are_dropped_entirely_when_nothing_is_configured() {
+        let out = resolve_consumes(&[], &["Base".to_string()], &[]).unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn requested_edges_override_attested_and_are_validated() {
+        let base = cfg("Base", 10);
+        let configured = vec![&base];
+        let out = resolve_consumes(
+            &["Base".to_string()],
+            &["Something".to_string()],
+            &configured,
+        )
+        .unwrap();
+        assert_eq!(out, ["Base"]);
+        assert!(resolve_consumes(&["Ghost".to_string()], &[], &configured).is_err());
+    }
+
+    #[test]
+    fn a_disabled_repo_does_not_satisfy_a_consume_edge() {
+        // load_dir skips disabled repos, so an edge to one dangles.
+        let mut parked = cfg("Base", 10);
+        parked.enabled = false;
+        // resolve_consumes is handed only the enabled set by its caller.
+        let configured: Vec<&repos::RepoConfig> = Vec::new();
+        assert!(resolve_consumes(&["Base".to_string()], &[], &configured).is_err());
+        assert!(!parked.enabled);
+    }
+
+    #[test]
+    fn fingerprint_mismatch_refuses_and_match_authenticates() {
+        let ctx = test_ctx();
+        let got = "ab".repeat(32);
+        assert!(matches!(
+            pin_decision(&ctx, Some(&got), &got).unwrap(),
+            Pin::Fingerprint
+        ));
+        // Case and surrounding whitespace are transcription noise, not a
+        // different fingerprint.
+        assert!(matches!(
+            pin_decision(&ctx, Some(&format!("  {}  ", got.to_uppercase())), &got).unwrap(),
+            Pin::Fingerprint
+        ));
+        assert!(pin_decision(&ctx, Some(&"cd".repeat(32)), &got).is_err());
+    }
+
+    #[test]
+    fn no_fingerprint_is_first_use_never_silent_success() {
+        let ctx = test_ctx();
+        assert!(matches!(
+            pin_decision(&ctx, None, &"ab".repeat(32)).unwrap(),
+            Pin::FirstUse
+        ));
+    }
+
+    #[test]
+    fn anchor_sits_beside_the_repos_dir_not_in_it() {
+        let mut ctx = test_ctx();
+        ctx.repos_dir = PathBuf::from("/etc/pkg/repos.d");
+        assert_eq!(anchor_dir(&ctx), PathBuf::from("/etc/pkg"));
+        // A bare relative dir has no usable parent; fall back to itself rather
+        // than writing the anchor to the process CWD.
+        ctx.repos_dir = PathBuf::from("repos.d");
+        assert_eq!(anchor_dir(&ctx), PathBuf::from("repos.d"));
+    }
+
+    fn test_ctx() -> Ctx {
+        Ctx {
+            state_root: PathBuf::from("/tmp"),
+            repo_dir: PathBuf::from("/tmp"),
+            payload_dir: PathBuf::from("/tmp"),
+            repo_url: Vec::new(),
+            tuf_root: Vec::new(),
+            repos_dir: PathBuf::from("/etc/pkg/repos.d"),
+            configured: Vec::new(),
+            include_subpkgs: Vec::new(),
+            confirm: Default::default(),
+            assume_yes: false,
+            json: false,
+        }
+    }
+}

@@ -144,6 +144,7 @@ fn ctx_with(repo_dir: PathBuf, state_root: PathBuf, repo_url: Option<String>) ->
         payload_dir: repo_dir,
         repo_url: repo_url.into_iter().collect(),
         tuf_root: Vec::new(),
+        repos_dir: PathBuf::new(),
         configured: Vec::new(),
         include_subpkgs: Vec::new(),
         confirm: Default::default(),
