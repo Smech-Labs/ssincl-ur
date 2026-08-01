@@ -96,7 +96,23 @@ use crate::uid::current_user_to_root;
 /// declared rule path must live under one of these: everything else in
 /// the child's `/` is still the host's, so a rule naming `/tmp` or
 /// `/root` would reach the host rather than the tree being composed.
-const SYSROOT_BINDS: &[&str] = &["usr", "etc", "var"];
+///
+/// `run` carries no rule paths but must be bound anyway, because its
+/// *absence* is what tells a tool the tree has never booted.
+/// `sd_booted(3)` is `access("/run/systemd/system")`, so with the host's
+/// `/run` showing through, `systemctl` on a staged tree concluded a
+/// manager was running: it refused offline file-only mode and reached
+/// for the host's live `/run/systemd/private` instead -- wrong answer
+/// and a hole in the confinement boundary. The staged `/run` is empty,
+/// which is the truth about a tree that has never booted.
+const SYSROOT_BINDS: &[&str] = &["usr", "etc", "var", "run"];
+
+/// Rules that only mean anything against a live service manager, and so
+/// are not dispatched in `Prebake`. `systemctl daemon-reload` tells a
+/// running manager to re-read its unit files; a tree that has never
+/// booted has no manager, and the manager of the eventual boot reads
+/// them fresh anyway. Running it offline can only fail.
+const ONLINE_ONLY: &[&str] = &["systemctl-daemon-reload"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunMode {
@@ -221,6 +237,9 @@ impl Runner {
     ) -> Vec<TriggerResult> {
         let mut out: Vec<TriggerResult> = Vec::with_capacity(affected.len());
         for rule in affected {
+            if self.mode == RunMode::Prebake && ONLINE_ONLY.contains(&rule.name.as_str()) {
+                continue;
+            }
             let matched: Vec<&Path> = changed
                 .iter()
                 .filter(|p| rule.matches_path(p))
@@ -299,6 +318,23 @@ impl Runner {
         }
     }
 
+    /// [`SYSROOT_BINDS`], reordered so a bind never hides the source of a
+    /// later one.
+    ///
+    /// `pkg_sandbox` resolves each bind source by path string in the
+    /// child, one after another, so once `/var` has been replaced by the
+    /// stage's `/var` a source path under `/var/tmp/...` no longer
+    /// exists. With a stage at `/var/tmp/urlinux-disk/rootfs` -- the
+    /// obvious place to put one -- binding `var` before `run` made the
+    /// `run` bind fail ENOENT and took the whole spawn down with it.
+    /// Sorting the subdirectories that are ancestors of the stage path to
+    /// the end keeps every source resolvable when its turn comes.
+    fn ordered_binds(&self) -> Vec<String> {
+        let mut binds: Vec<String> = SYSROOT_BINDS.iter().map(|s| s.to_string()).collect();
+        binds.sort_by_key(|sub| self.root.starts_with(Path::new("/").join(sub)));
+        binds
+    }
+
     fn build_spec(&self, rule: &TriggerRule) -> Result<SbSpec, ExecError> {
         self.check_sysroot()?;
         let mut fs: Vec<FsRule> = Vec::new();
@@ -333,7 +369,7 @@ impl Runner {
             sysroot: Some(self.root.clone()),
             // var carries the cache targets: /var/cache/man,
             // /var/cache/fontconfig, /var/lib/texmf, the CA store.
-            sysroot_binds: Some(SYSROOT_BINDS.iter().map(|s| s.to_string()).collect()),
+            sysroot_binds: Some(self.ordered_binds()),
             work_dir: None,
         })
     }
@@ -940,6 +976,56 @@ mod tests {
         assert!(open(RunMode::Online, Path::new("/mnt/target")).confined());
         assert!(open(RunMode::Prebake, Path::new("/")).confined());
         assert!(open(RunMode::Prebake, Path::new("/stage")).confined());
+    }
+
+    // A staged tree has never booted, and /run is how a tool finds that
+    // out: sd_booted(3) is access("/run/systemd/system"). Leave the
+    // host's /run showing through and systemctl believes a manager is
+    // running, skips offline mode, and reaches for the host's live
+    // /run/systemd/private.
+    #[test]
+    fn the_staged_run_is_bound_so_the_tree_reads_as_never_booted() {
+        let stage = stage_dir("runbind");
+        let runner = open(RunMode::Prebake, &stage);
+        let spec = runner.build_spec(&stage_rule(vec![], vec![])).unwrap();
+        let binds = spec.sysroot_binds.unwrap();
+        assert!(binds.contains(&"run".to_string()), "binds: {binds:?}");
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    // The sandbox resolves bind sources by path, in order, in the child.
+    // A stage under /var/tmp means the `var` bind must come after every
+    // other one, or their sources vanish mid-setup.
+    #[test]
+    fn binds_that_would_hide_the_stage_path_are_ordered_last() {
+        let r = open(RunMode::Prebake, Path::new("/var/tmp/urlinux-disk/rootfs"));
+        assert_eq!(r.ordered_binds().last().unwrap(), "var");
+
+        let r = open(RunMode::Prebake, Path::new("/run/stage/rootfs"));
+        assert_eq!(r.ordered_binds().last().unwrap(), "run");
+
+        // No overlap at all leaves the declared order untouched.
+        let r = open(RunMode::Prebake, Path::new("/srv/stage"));
+        assert_eq!(r.ordered_binds(), SYSROOT_BINDS.to_vec());
+    }
+
+    // daemon-reload addresses a running manager. Offline it can only
+    // fail, and the manager of the eventual first boot reads the unit
+    // files fresh anyway.
+    #[test]
+    fn prebake_does_not_dispatch_online_only_rules() {
+        let stage = stage_dir("onlineonly");
+        std::fs::create_dir_all(stage.join("usr")).unwrap();
+        let mut rule = stage_rule(vec![], vec![]);
+        rule.name = "systemctl-daemon-reload".to_string();
+
+        let mut prebake = open(RunMode::Prebake, &stage);
+        assert!(prebake.run(&[&rule]).is_empty());
+
+        // The same rule still runs when there really is a manager.
+        let mut online = open(RunMode::Online, Path::new("/"));
+        assert_eq!(online.run(&[&rule]).len(), 1);
+        let _ = std::fs::remove_dir_all(&stage);
     }
 
     #[test]

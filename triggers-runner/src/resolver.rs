@@ -52,6 +52,7 @@ pub(crate) enum ExtraArg {
 
 pub(crate) fn derive(rule_name: &str, matched: &[&Path]) -> Option<Vec<ParamInvocation>> {
     match rule_name {
+        "depmod" => depmod_kernels(matched),
         "gtk-update-icon-cache" => Some(gtk_themes(matched)),
         "semodule" => Some(one_per_file(matched, &[])),
         "install-info" => Some(one_per_file(
@@ -61,6 +62,44 @@ pub(crate) fn derive(rule_name: &str, matched: &[&Path]) -> Option<Vec<ParamInvo
         "systemctl-preset" => Some(systemd_units(matched)),
         _ => None,
     }
+}
+
+const MODULE_DIR: &str = "/usr/lib/modules";
+
+/// One fire per kernel version whose module tree changed, naming that
+/// version: `depmod -a <kver>`.
+///
+/// Unlike the other parameterized rules this falls back to the static
+/// command (returns `None`) when nothing can be derived, because bare
+/// `depmod -a` is meaningful online -- it means "the running kernel".
+/// Offline it is not: `uname -r` there is the *build host's* kernel,
+/// which has no module tree in the staged root, so prebake's depmod
+/// always failed with "could not open directory /lib/modules/<host
+/// kver>" and no composed image ever had depmod run.
+fn depmod_kernels(matched: &[&Path]) -> Option<Vec<ParamInvocation>> {
+    let dir = Path::new(MODULE_DIR);
+    let mut kvers: BTreeSet<String> = BTreeSet::new();
+    for p in matched {
+        let Ok(rest) = p.strip_prefix(dir) else { continue };
+        // The first component under /usr/lib/modules is the version dir;
+        // a bare file directly in it (modules.dep and friends) is not.
+        let Some(kver) = rest.components().next() else { continue };
+        if rest.components().count() < 2 {
+            continue;
+        }
+        kvers.insert(kver.as_os_str().to_string_lossy().to_string());
+    }
+    if kvers.is_empty() {
+        return None;
+    }
+    Some(
+        kvers
+            .into_iter()
+            .map(|k| ParamInvocation {
+                extra_args: vec![ExtraArg::Literal(k)],
+            })
+            .collect(),
+    )
 }
 
 const UNIT_DIR: &str = "/usr/lib/systemd/system";
@@ -167,6 +206,52 @@ mod tests {
         assert!(derive("ldconfig", &paths).is_none());
         assert!(derive("depmod", &paths).is_none());
         assert!(derive("fc-cache", &paths).is_none());
+    }
+
+    #[test]
+    fn depmod_derives_one_fire_per_kernel_version() {
+        let a = p("/usr/lib/modules/7.1.5-stable/kernel/fs/xfs/xfs.ko.zst");
+        let b = p("/usr/lib/modules/7.1.5-stable/kernel/net/tls/tls.ko.zst");
+        let c = p("/usr/lib/modules/7.1.3-stable/kernel/fs/xfs/xfs.ko.zst");
+        let paths: Vec<&Path> = vec![&a, &b, &c];
+        let out = derive("depmod", &paths).unwrap();
+        assert_eq!(
+            out,
+            vec![
+                ParamInvocation {
+                    extra_args: vec![ExtraArg::Literal("7.1.3-stable".into())]
+                },
+                ParamInvocation {
+                    extra_args: vec![ExtraArg::Literal("7.1.5-stable".into())]
+                },
+            ]
+        );
+    }
+
+    // The kver is a name, not a location: `depmod -a <kver>` must not be
+    // re-rooted under the staging dir the way a Path argument would be.
+    #[test]
+    fn depmod_version_is_literal_not_path() {
+        let a = p("/usr/lib/modules/7.1.5-stable/kernel/fs/xfs/xfs.ko.zst");
+        let out = derive("depmod", &[&a]).unwrap();
+        assert!(matches!(out[0].extra_args[0], ExtraArg::Literal(_)));
+    }
+
+    // modules.dep and friends sit directly in the version dir. They are
+    // depmod's own output, and carry no version component of their own.
+    #[test]
+    fn depmod_ignores_paths_with_no_version_component() {
+        let bare = p("/usr/lib/modules/modules.builtin");
+        assert!(derive("depmod", &[&bare]).is_none());
+    }
+
+    // Falling back to the static `depmod -a` keeps the online meaning
+    // ("the running kernel") for callers that dispatch without changed
+    // paths.
+    #[test]
+    fn depmod_falls_back_to_the_static_command_off_the_module_tree() {
+        let unrelated = p("/usr/lib/libc.so.6");
+        assert!(derive("depmod", &[&unrelated]).is_none());
     }
 
     #[test]
