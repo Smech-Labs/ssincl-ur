@@ -18,11 +18,18 @@ closed). A scan that runs and FINDS something does not -- the build
 proceeds, because the sandbox is the containment and the payload
 detectors need a payload. Promotion is where it bites.
 
-Inert until <data-root>/malware exists. Keying activation on the
-directory rather than the journal file matters: open_or_init creates the
-file, so a file check could never turn the gate on. It also makes
-adoption a mkdir instead of a flag day that would refuse every promotion
-at once, since no recipe has a scan yet.
+Enabled by setting config.malware_journal_dir to an existing directory,
+exactly like license_api_socket. CORRECTED from the original design: that
+resolved <data-root>/malware from deploy-env inside the gate, so library
+code reached the real data root -- the moment the directory existed,
+designer's own tests wrote fixtures into the LIVE journal and 7
+runner/review tests failed. Environment resolution is now edge-only
+(malware_scan::resolve_from_deploy_env, for binaries). A regression test
+pins that resolve_journal_dir(None) is always None.
+
+Activation still keys on the directory rather than the journal file:
+open_or_init creates the file, so a file check could never turn the gate
+on. Enabling still needs a backfill first -- see designer malware-gaps.
 
 AbiGate gained malware_journal_dir rather than the gate resolving
 deploy-env itself. Resolving inside the gate would mean a journal

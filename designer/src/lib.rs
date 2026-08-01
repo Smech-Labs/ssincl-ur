@@ -35,7 +35,7 @@ pub mod journal;
 pub mod layout;
 pub mod license_bundle;
 pub mod license_scan;
-mod malware_scan;
+pub mod malware_scan;
 pub mod manifest_scan;
 pub mod mcp;
 pub mod model;

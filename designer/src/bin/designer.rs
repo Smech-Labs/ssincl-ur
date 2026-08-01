@@ -42,6 +42,7 @@ fn main() -> ExitCode {
         Some("license-export") => license_export(args),
         Some("license-import") => license_import(args),
         Some("license-gaps") => license_gaps(args),
+        Some("malware-gaps") => malware_gaps(args),
         Some("attestation-gaps") => attestation_gaps(args),
         Some("dashboard") => dashboard(args),
         Some("review") => review(args),
@@ -237,6 +238,15 @@ usage:
                                                       still open locally as needs_review adopts the
                                                       remote decision in place. A local settled row
                                                       is never overwritten. Idempotent.
+    designer malware-gaps <data-root> [--registry PATH] [--scan] [--limit N]
+                                                      walk the canonical registry and report every
+                                                      recipe whose current source sha-set has no
+                                                      malware scan recorded. --scan runs and records
+                                                      them. Needed after enabling the criterion:
+                                                      the runner only scans before a FIRST build, so
+                                                      anything already built cannot be promoted
+                                                      until swept. --limit bounds a first run.
+
     designer license-gaps <data-root> [--registry PATH] [--scan | --rescan-needs-review]
                                                       walk the canonical registry and report
                                                       every recipe whose current source
@@ -2442,6 +2452,151 @@ fn attestation_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         if gaps > 0 {
             return ExitCode::FAILURE;
         }
+    }
+    ExitCode::SUCCESS
+}
+
+fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    let lead = leading_count(&args, 1);
+    let explicit_root = if lead == 1 { Some(args[0].clone()) } else { None };
+    let data_dir = match resolve_data_dir(explicit_root, "malware-gaps") {
+        Ok(d) => d,
+        Err(code) => return code,
+    };
+    let mut registry_arg: Option<String> = None;
+    let mut do_scan = false;
+    let mut limit: Option<usize> = None;
+    let mut i = lead;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--registry" => {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => registry_arg = Some(v.clone()),
+                    None => {
+                        eprintln!("designer malware-gaps: --registry needs a value");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--scan" => do_scan = true,
+            "--limit" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
+                    Some(v) => limit = Some(v),
+                    None => {
+                        eprintln!("designer malware-gaps: --limit needs a positive integer");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            other => {
+                eprintln!("designer malware-gaps: unknown flag {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+
+    let dirs = DataDirs::at(&data_dir);
+    // The criterion is inert until its data directory exists, so a
+    // sweep against a host that has not enabled it is a no-op rather
+    // than a confusing wall of gaps.
+    let Some(journal_dir) = designer::malware_scan::resolve_from_deploy_env() else {
+        eprintln!(
+            "designer malware-gaps: the malware criterion is not enabled on this host \
+             (no <data-root>/malware directory); nothing to sweep"
+        );
+        return ExitCode::from(2);
+    };
+
+    let registry_root = match registry_arg {
+        Some(p) => PathBuf::from(p),
+        None => match std::fs::read_to_string(&dirs.config_path)
+            .ok()
+            .and_then(|t| toml::from_str::<designer::config::Config>(&t).ok())
+            .and_then(|c| c.canonical_recipes_root)
+        {
+            Some(r) => PathBuf::from(r),
+            None => {
+                eprintln!(
+                    "designer malware-gaps: no canonical_recipes_root in {} and no \
+                     --registry given",
+                    dirs.config_path.display()
+                );
+                return ExitCode::from(2);
+            }
+        },
+    };
+
+    let registry_toml = registry_root.join("registry.toml");
+    let names = match designer::reconcile::read_registered_recipe_names(&registry_toml) {
+        Ok(Some(n)) if !n.is_empty() => n,
+        Ok(_) => {
+            eprintln!(
+                "designer malware-gaps: {} lists no recipes (missing or empty); \
+                 nothing to check",
+                registry_toml.display()
+            );
+            return ExitCode::from(2);
+        }
+        Err(e) => {
+            eprintln!("designer malware-gaps: read {}: {e}", registry_toml.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let total = names.len();
+    let (mut covered, mut scanned, mut gaps, mut flagged) = (0usize, 0usize, 0usize, 0usize);
+    let mut considered = 0usize;
+    for name in &names {
+        if limit.is_some_and(|l| considered >= l) {
+            break;
+        }
+        considered += 1;
+        let recipe_dir = registry_root.join("recipes").join(name);
+        let report = designer::malware_scan::backfill_recipe(
+            &journal_dir,
+            &recipe_dir,
+            &dirs.work,
+            name,
+            !do_scan,
+        );
+        match report.outcome {
+            designer::malware_scan::BackfillOutcome::Covered => covered += 1,
+            designer::malware_scan::BackfillOutcome::Scanned {
+                status,
+                finding_count,
+            } => {
+                scanned += 1;
+                if finding_count > 0 {
+                    flagged += 1;
+                    println!(
+                        "  {name:<28} {} ({finding_count} gating finding(s))",
+                        status.as_str()
+                    );
+                }
+            }
+            designer::malware_scan::BackfillOutcome::Gap { reason } => {
+                gaps += 1;
+                println!("  {name:<28} GAP {reason}");
+            }
+        }
+    }
+
+    println!(
+        "malware-gaps: {considered}/{total} considered -- {covered} covered, \
+         {scanned} scanned, {flagged} with gating findings, {gaps} gap(s)"
+    );
+    if flagged > 0 {
+        println!(
+            "note: gating findings need a curator decision before those recipes \
+             can be promoted."
+        );
+    }
+    if gaps > 0 {
+        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }

@@ -104,14 +104,20 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license_api_socket: Option<String>,
 
-    /// Explicit override for the malware journal directory (the
-    /// fourth ingest criterion). When unset it resolves to
-    /// `<data-root>/malware` via deploy-env, and the gate stays
-    /// INERT until that directory exists -- so a host that has not
-    /// adopted the criterion is unaffected, and enabling it is a
-    /// `mkdir` rather than a config edit. Findings never block a
-    /// build; only the scan failing to run does. Promotion refuses a
-    /// candidate whose scan is unresolved.
+    /// Malware journal directory (the fourth ingest criterion).
+    /// Set it to enable; unset means the criterion is off, exactly
+    /// like `license_api_socket` above. The directory must already
+    /// exist -- the gate stays inert otherwise.
+    ///
+    /// Deliberately explicit rather than resolved from the
+    /// environment. An earlier version fell back to deploy-env inside
+    /// the gate, which meant library code reached the real data root:
+    /// designer's own tests then wrote fixtures into the live journal.
+    /// Binaries may resolve a default via
+    /// `malware_scan::resolve_from_deploy_env` at startup.
+    ///
+    /// Findings never block a build; only the scan failing to run
+    /// does. Promotion refuses a candidate whose scan is unresolved.
     /// See docs/design/malware.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub malware_journal_dir: Option<String>,
