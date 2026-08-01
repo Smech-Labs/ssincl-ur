@@ -319,6 +319,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "autobuilder-malware"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.18",
+ "ulid",
+]
+
+[[package]]
 name = "autobuilder-patch"
 version = "0.0.0"
 dependencies = [

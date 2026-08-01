@@ -8,6 +8,7 @@ members = [
     "autobuilder-crate",
     "autobuilder-deps",
     "autobuilder-license",
+    "autobuilder-malware",
     "autobuilder-patch",
     "autobuilder-probe-autotools",
     "autobuilder-probe-cargo",
