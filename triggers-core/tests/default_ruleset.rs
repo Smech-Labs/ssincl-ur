@@ -3,13 +3,32 @@
 //! and command programs so accidental drift fails CI rather than silently
 //! changing what runs after every transaction.
 
+use std::path::Path;
+
 use triggers_core::default_ruleset;
 
 #[test]
 fn ruleset_has_expected_count() {
     let r = default_ruleset();
-    // 15 rules per docs/design/triggers.md.
-    assert_eq!(r.len(), 15);
+    // 17 rules per docs/design/triggers.md.
+    assert_eq!(r.len(), 17);
+}
+
+// The two that realize what a package declared, rather than regenerating a
+// cache. Without them an account or runtime directory a package shipped
+// appeared only at the next boot, via systemd's ConditionNeedsUpdate units.
+#[test]
+fn declared_users_and_files_are_realized_by_a_rule() {
+    let r = default_ruleset();
+    let by_name = |n: &str| r.iter().find(|x| x.name == n).unwrap_or_else(|| panic!("no {n} rule"));
+
+    let sysusers = by_name("systemd-sysusers");
+    assert!(sysusers.matches_path(Path::new("/usr/lib/sysusers.d/openssh.conf")));
+    assert!(sysusers.sandbox.write_paths.iter().any(|p| p == "/etc"));
+
+    let tmpfiles = by_name("systemd-tmpfiles");
+    assert!(tmpfiles.matches_path(Path::new("/usr/lib/tmpfiles.d/openssh.conf")));
+    assert_eq!(tmpfiles.command.args, vec!["--create".to_string()]);
 }
 
 #[test]

@@ -14,7 +14,9 @@ A trigger is `(watch-glob, command)`. After every package transaction (install, 
 
 ```
 /usr/lib*/lib*.so*                       -> ldconfig
-/usr/lib/modules/*                        -> depmod -a
+/usr/lib/modules/*                        -> depmod -a <kver>
+/usr/lib/sysusers.d/**                    -> systemd-sysusers <conf>
+/usr/lib/tmpfiles.d/**                    -> systemd-tmpfiles --create <conf>
 /usr/share/icons/**                       -> gtk-update-icon-cache <theme>
 /usr/share/applications/**                -> update-desktop-database
 /usr/share/mime/**                        -> update-mime-database /usr/share/mime
@@ -42,6 +44,51 @@ Two consequences of the narrower scope, both accepted:
 - The trigger presets only what the transaction installed, so a unit that was already on disk keeps whatever enablement state it has. That is the intent: re-presetting an untouched unit would fight an operator who disabled it.
 
 Which names count as units is a **whitelist**, not a blacklist: systemd's eleven unit types minus `.device` and `.scope`, which the kernel and the manager own and which are never installable. The direction matters because `systemctl preset` aborts the whole batch on the first name it cannot process -- and it appends `.service` to an extensionless name, so a stray `README` in the unit directory becomes `README.service` and takes every other unit in the transaction down with it. A whitelist that misses a type leaves one unit unpreset; a blacklist that misses a non-unit file leaves the entire transaction unpreset. Only files directly in the unit directory are named: a `*.wants/` entry is an enablement symlink for a unit the package may not own, and a `*.service.d/` entry is a drop-in, not a unit. Alias symlinks are safe to pass through -- systemd resolves them to their target.
+
+### Realizing declared users and files
+
+A package that needs a system account ships a `sysusers.d` snippet; one that
+needs a runtime directory ships a `tmpfiles.d` snippet. Neither is a cache, but
+both are the same shape as the rest of this table: the package drops a
+declaration where a system-owned tool watches, and the tool realizes it.
+
+Without these two entries nothing realizes either one after a transaction. The
+only thing that ever ran them was `systemd-sysusers.service` /
+`systemd-tmpfiles-setup.service` at boot, gated on `ConditionNeedsUpdate=/etc`
+-- so an account or a runtime directory a package declared appeared at the
+*next boot*, not at install. Observed with openssh: `sshd` did not exist until
+the machine was rebooted, at which point `/etc/.updated` was rewritten and the
+account appeared. A service whose privsep user does not exist yet does not
+start, and nothing in the transaction says why.
+
+Both are parameterized on the config files the transaction installed, exactly
+like `systemctl preset`: `systemd-sysusers foo.conf`, `systemd-tmpfiles
+--create foo.conf`. That is what systemd's own rpm macros do. Re-processing
+every config on every transaction would be slower and would re-assert state for
+packages the transaction never touched.
+
+`depmod` is parameterized for a different reason: bare `depmod -a` means "the
+running kernel", which offline is the *build host's* kernel and has no module
+tree in the staged root. The version comes from the matched
+`/usr/lib/modules/<kver>/...` path, one fire per kernel, falling back to the
+static command when nothing is derivable so the online meaning is unchanged.
+
+**`systemd-sysusers` runs in both modes; `systemd-tmpfiles` is online-only.**
+Prebaked sysusers is a straight win: a composed image ships with its accounts
+already in `/etc/passwd` instead of acquiring them on first boot, which is the
+same self-containment argument as the caches. It writes only `/etc/passwd`,
+`/etc/group` and `/etc/shadow`, all inside the bound stage. One caveat for the
+reproducibility gate: uids for fileless accounts are allocated dynamically, so
+the allocation depends on the order configs are processed -- the runner must
+present them in a stable (sorted) order for the image to be byte-reproducible.
+
+`systemd-tmpfiles` is held to online only. Its lines reference `/dev`, `/run`
+and device nodes, none of which mean in a staged tree what they mean on a
+running system, and `--create` acts on the tree presented as `/`. Deferring it
+is the same disposition `systemctl daemon-reload` already has, for the same
+reason: a tool that addresses live machine state has nothing to say to a tree
+that has never booted. Revisit once we have looked at what our shipped
+`tmpfiles.d` actually contains.
 
 Additional triggers added by RFC: written proposal, design rationale, security review, then maintainer-team merge.
 

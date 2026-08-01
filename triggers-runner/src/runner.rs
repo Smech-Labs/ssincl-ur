@@ -112,7 +112,15 @@ const SYSROOT_BINDS: &[&str] = &["usr", "etc", "var", "run"];
 /// running manager to re-read its unit files; a tree that has never
 /// booted has no manager, and the manager of the eventual boot reads
 /// them fresh anyway. Running it offline can only fail.
-const ONLINE_ONLY: &[&str] = &["systemctl-daemon-reload"];
+/// Rules that only mean anything against a live service manager or a live
+/// machine, and so are not dispatched in `Prebake`. `systemctl daemon-reload`
+/// tells a running manager to re-read its unit files; a tree that has never
+/// booted has no manager, and the manager of the eventual boot reads them
+/// fresh anyway. `systemd-tmpfiles` lines reference `/dev`, `/run` and device
+/// nodes, which do not mean in a staged tree what they mean on a running
+/// system (see docs/design/triggers.md). `systemd-sysusers` is deliberately
+/// NOT here: prebaking accounts into the image's `/etc/passwd` is the point.
+const ONLINE_ONLY: &[&str] = &["systemctl-daemon-reload", "systemd-tmpfiles"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunMode {
@@ -999,16 +1007,28 @@ mod tests {
     fn prebake_does_not_dispatch_online_only_rules() {
         let stage = stage_dir("onlineonly");
         std::fs::create_dir_all(stage.join("usr")).unwrap();
+        for name in ONLINE_ONLY {
+            let mut rule = stage_rule(vec![], vec![]);
+            rule.name = (*name).to_string();
+            let mut prebake = open(RunMode::Prebake, &stage);
+            assert!(prebake.run(&[&rule]).is_empty(), "{name} should not fire offline");
+        }
+
+        // The same rule still runs where the live state it addresses exists.
+        // Checked on daemon-reload: the parameterized members of the set fire
+        // zero times through the `run` shorthand by design, whatever the mode.
         let mut rule = stage_rule(vec![], vec![]);
         rule.name = "systemctl-daemon-reload".to_string();
-
-        let mut prebake = open(RunMode::Prebake, &stage);
-        assert!(prebake.run(&[&rule]).is_empty());
-
-        // The same rule still runs when there really is a manager.
         let mut online = open(RunMode::Online, Path::new("/"));
         assert_eq!(online.run(&[&rule]).len(), 1);
         let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    // sysusers is the deliberate exception: prebaking accounts into the
+    // image's /etc/passwd is exactly the point, so it must NOT be online-only.
+    #[test]
+    fn sysusers_is_dispatched_offline_so_images_ship_with_their_accounts() {
+        assert!(!ONLINE_ONLY.contains(&"systemd-sysusers"));
     }
 
     #[test]

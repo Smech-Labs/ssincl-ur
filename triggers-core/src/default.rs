@@ -40,6 +40,35 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
             &["/usr/lib/modules"],
             &["/usr/lib/modules"],
         ),
+        // Realize the system accounts a package declared. Not a cache, but the
+        // same shape: the package drops a declaration, a system-owned tool
+        // realizes it. Without this the only thing that ever ran was
+        // systemd-sysusers.service at boot, gated on ConditionNeedsUpdate=/etc
+        // -- so a package's account appeared at the *next boot* rather than at
+        // install, and a service whose privsep user does not exist yet simply
+        // does not start. Parameterized on the configs the transaction
+        // installed, like systemctl-preset and like systemd's own rpm macros.
+        // Writes /etc/passwd, /etc/group, /etc/shadow.
+        rule(
+            "systemd-sysusers",
+            &["/usr/lib/sysusers.d/**"],
+            "/usr/bin/systemd-sysusers",
+            &[],
+            &["/usr/lib/sysusers.d"],
+            &["/etc"],
+        ),
+        // The same gap for runtime directories -- sshd's /var/empty is a
+        // tmpfiles drop. Online only (see triggers.md): these lines reference
+        // /dev, /run and device nodes, which do not mean the same thing in a
+        // tree that has never booted.
+        rule(
+            "systemd-tmpfiles",
+            &["/usr/lib/tmpfiles.d/**"],
+            "/usr/bin/systemd-tmpfiles",
+            &["--create"],
+            &["/usr/lib/tmpfiles.d"],
+            &["/etc", "/var"],
+        ),
         rule(
             "gtk-update-icon-cache",
             &["/usr/share/icons/**"],

@@ -53,6 +53,8 @@ pub(crate) enum ExtraArg {
 pub(crate) fn derive(rule_name: &str, matched: &[&Path]) -> Option<Vec<ParamInvocation>> {
     match rule_name {
         "depmod" => depmod_kernels(matched),
+        "systemd-sysusers" => Some(config_names(matched, "/usr/lib/sysusers.d")),
+        "systemd-tmpfiles" => Some(config_names(matched, "/usr/lib/tmpfiles.d")),
         "gtk-update-icon-cache" => Some(gtk_themes(matched)),
         "semodule" => Some(one_per_file(matched, &[])),
         "install-info" => Some(one_per_file(
@@ -62,6 +64,40 @@ pub(crate) fn derive(rule_name: &str, matched: &[&Path]) -> Option<Vec<ParamInvo
         "systemctl-preset" => Some(systemd_units(matched)),
         _ => None,
     }
+}
+
+/// One fire naming every config file the transaction installed into `dir`:
+/// `systemd-sysusers a.conf b.conf`, `systemd-tmpfiles --create a.conf`.
+///
+/// Names, not paths, so `ExtraArg::Literal`: both tools take a config *name*
+/// and look it up along their own search path, and a re-rooted path would name
+/// a file outside the tree they are operating on. Only `.conf` files sitting
+/// directly in the directory count -- systemd loads nothing else from there.
+///
+/// Sorted (a `BTreeSet`), which is load-bearing for prebake: uids for fileless
+/// accounts are allocated dynamically, so a stable processing order is what
+/// makes a composed image's `/etc/passwd` byte-reproducible.
+fn config_names(matched: &[&Path], dir: &str) -> Vec<ParamInvocation> {
+    let dir = Path::new(dir);
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for p in matched {
+        if p.parent() != Some(dir) {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".conf") {
+            continue;
+        }
+        names.insert(name.to_string());
+    }
+    if names.is_empty() {
+        return Vec::new();
+    }
+    vec![ParamInvocation {
+        extra_args: names.into_iter().map(ExtraArg::Literal).collect(),
+    }]
 }
 
 const MODULE_DIR: &str = "/usr/lib/modules";
@@ -206,6 +242,52 @@ mod tests {
         assert!(derive("ldconfig", &paths).is_none());
         assert!(derive("depmod", &paths).is_none());
         assert!(derive("fc-cache", &paths).is_none());
+    }
+
+    // Both tools take config *names* and look them up along their own search
+    // path; a re-rooted path would name a file outside the tree they act on.
+    #[test]
+    fn sysusers_and_tmpfiles_name_the_transaction_configs_in_one_fire() {
+        let a = p("/usr/lib/sysusers.d/openssh.conf");
+        let b = p("/usr/lib/sysusers.d/dbus.conf");
+        let out = derive("systemd-sysusers", &[&a, &b]).unwrap();
+        assert_eq!(
+            out,
+            vec![ParamInvocation {
+                extra_args: vec![
+                    ExtraArg::Literal("dbus.conf".into()),
+                    ExtraArg::Literal("openssh.conf".into()),
+                ]
+            }]
+        );
+
+        let t = p("/usr/lib/tmpfiles.d/openssh.conf");
+        let out = derive("systemd-tmpfiles", &[&t]).unwrap();
+        assert_eq!(out[0].extra_args, vec![ExtraArg::Literal("openssh.conf".into())]);
+    }
+
+    // Sorted output is load-bearing for prebake: uids for fileless accounts
+    // are allocated dynamically, so a stable processing order is what makes a
+    // composed image's /etc/passwd byte-reproducible.
+    #[test]
+    fn sysusers_config_order_is_stable_regardless_of_input_order() {
+        let a = p("/usr/lib/sysusers.d/zzz.conf");
+        let b = p("/usr/lib/sysusers.d/aaa.conf");
+        assert_eq!(
+            derive("systemd-sysusers", &[&a, &b]),
+            derive("systemd-sysusers", &[&b, &a])
+        );
+    }
+
+    // systemd loads nothing but *.conf directly in the directory: a README or
+    // a subdirectory entry would be named at a tool that then aborts the batch.
+    #[test]
+    fn sysusers_ignores_non_conf_and_nested_paths() {
+        let readme = p("/usr/lib/sysusers.d/README");
+        let nested = p("/usr/lib/sysusers.d/extra/foo.conf");
+        assert!(derive("systemd-sysusers", &[&readme, &nested])
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
