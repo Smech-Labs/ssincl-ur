@@ -358,7 +358,13 @@ impl<'r, 's> Engine<'r, 's> {
         // an alternate root (tests, `--root`) is treated as a staged
         // tree and stays sandboxed.
         let mut runner = triggers_runner::open(triggers_runner::RunMode::Online, &self.rootfs);
-        runner.run(&affected)
+        // run_with_changes, not run: the parameterized rules take an argument
+        // derived from the matched paths, and the `run` shorthand passes none,
+        // so they fire zero times. That silently cost every install its vendor
+        // preset enablement (systemctl-preset), icon and info caches
+        // (gtk-update-icon-cache, install-info) and SELinux module installs
+        // (semodule). We already have the exact path set here.
+        runner.run_with_changes(&affected, &changed_paths)
     }
 
     /// Walk `manifest.files` deepest-first and unlink each path on

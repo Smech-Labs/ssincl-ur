@@ -510,6 +510,58 @@ fn install_of_lib_path_matches_ldconfig_rule_and_records_result() {
     );
 }
 
+// Parameterized rules take an argument derived from the matched paths.
+// Dispatching through the no-changes shorthand made them fire zero times, so
+// every real install silently skipped its vendor-preset enablement. Installing
+// a unit file must produce a systemctl-preset result naming that unit.
+#[test]
+fn install_of_a_unit_file_fires_the_parameterized_preset_rule() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let unit_bytes = b"[Unit]\nDescription=mock\n";
+    let unit_path = "/usr/lib/systemd/system/mock.service";
+    let (manifest, payload_bytes) = build_payload(
+        manifest_with_one_file("mock", "1.0.0", unit_path, unit_bytes),
+        unit_path,
+        unit_bytes,
+    );
+    let store = MapStore::new();
+    store.insert(manifest.payload.sha256.clone(), payload_bytes);
+
+    let repo = RepoIndex::from_manifests([manifest]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[Goal::Install(PackageSpec::any(PackageId::new("mock", "bin")))])
+        .unwrap();
+    let result = engine.apply(plan).unwrap();
+
+    // The result name carries the derived argument, so a fire that named no
+    // unit would not match. Execution outcome is irrelevant here (the tmpdir
+    // rootfs has no systemctl); dispatch is the property under test.
+    let preset: Vec<_> = result
+        .triggers_run
+        .iter()
+        .filter(|r| r.rule_name.starts_with("systemctl-preset"))
+        .collect();
+    assert_eq!(
+        preset.len(),
+        1,
+        "expected one systemctl-preset fire, got: {:?}",
+        result
+            .triggers_run
+            .iter()
+            .map(|r| &r.rule_name)
+            .collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn apply_with_skip_triggers_suppresses_post_commit_dispatch() {
     // Same install as install_of_lib_path_matches_ldconfig_rule_...:
