@@ -278,6 +278,7 @@ fn build_bootable_disk() {
     // writes loader.conf and the per-kernel entries into them at runtime.
     compose_disk::esp_mkdir(&raw, &layout, &["/EFI", "/EFI/BOOT", "/loader", "/loader/entries"])
         .expect("seed ESP directories");
+    install_bootloader(&raw, &layout, &staging);
     compose_disk::build_root_ext4(&raw, &layout, &staging, ROOT_LABEL).expect("build root ext4");
     eprintln!("ESP:\n{}", compose_disk::esp_list(&raw, &layout).unwrap());
 
@@ -565,6 +566,28 @@ fn rewrite_line(path: &Path, key: &str, newline: &str) {
         out.push('\n');
     }
     std::fs::write(path, out).unwrap();
+}
+
+/// Put sd-boot on the ESP at the removable-media fallback path, which UEFI
+/// firmware boots with no NVRAM entry to arrange. boot-manager writes the BLS
+/// entries sd-boot then reads; it never installs the loader itself (that is
+/// the composition's job, per its ownership table).
+///
+/// Warns rather than fails while the systemd recipe still builds with
+/// `-Dbootloader=disabled`: the image is still useful, it just has to be
+/// handed a kernel from outside instead of booting itself.
+fn install_bootloader(raw: &Path, layout: &GptLayout, staging: &Path) {
+    let src = staging.join("usr/lib/systemd/boot/efi/systemd-bootx64.efi");
+    if !src.exists() {
+        eprintln!(
+            "warn: no {} -- the ESP has no bootloader, so the VM needs a kernel \
+             handed to it (systemd is still built with -Dbootloader=disabled)",
+            src.display()
+        );
+        return;
+    }
+    compose_disk::esp_copy(raw, layout, &src, "/EFI/BOOT/BOOTX64.EFI").expect("install sd-boot");
+    eprintln!("installed sd-boot at ESP:/EFI/BOOT/BOOTX64.EFI");
 }
 
 /// Pull `/vmlinuz` out of the packaged kernel erofs for the transitional

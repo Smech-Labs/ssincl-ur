@@ -1,9 +1,46 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-disk.md"
-progress_pct = 25
-last_updated = "2026-06-24"
+progress_pct = 35
+last_updated = "2026-08-01"
 notes = """
+2026-08-01: GPT + ESP assembly landed as real, reusable API (src/gpt.rs):
+GptLayout (pure, unit-tested offsets) plus create_raw / partition /
+format_esp / esp_mkdir / esp_copy / esp_list / build_root_ext4 /
+to_qcow2. Each filesystem is written in place at its partition offset
+(mke2fs -E offset=, mkfs.fat --offset=, mtools image@@offset), so a
+20 GiB image costs no 20 GiB copy. Partition 2 carries the
+discoverable-partitions type GUID for x86-64 root; GUIDs are pinned
+(the hash-derived scheme is still Q6).
+
+tests/live_vm_disk.rs is the bring-up builder that drives it: FHS
+install through the real pkg engine, FAT32 ESP at /boot, ext4 root,
+emitted as a 20 GiB qcow2 plus tests/urlinux-disk.xml (libvirt domain,
+UEFI/OVMF) and tests/vm-console.sh (scriptable serial console). It
+supersedes live_vm_pkg.rs, whose bare ext4 gave boot-manager no ESP to
+take custody of. The kernel ships only as linux-kernel-stable/boot (the
+signed erofs + .meta + tip), per the kernel-package contract; the
+transitional direct-boot vmlinuz is extracted from that erofs rather
+than stashed on the host.
+
+Verified in the VM: boots to an autologin root shell, ESP mounted at
+/boot, and `boot-manager update` imports the kernel erofs into
+/var/lib/boot-manager, mounts it read-only with a writable overlay over
+lib/modules, copies the kernel to $BOOT/<machine-id>/<kver>/linux, and
+writes loader.conf plus a correct BLS Type 1 entry. It fails only on
+`bootctl set-default`, because no bootloader is on the ESP yet --
+systemd still builds with -Dbootloader=disabled (candidate filed in
+designer closure systemd-boot-20260801).
+
+Two findings this shook out, fixed in their own components: the prebake
+trigger pass never worked against a real staged tree (four faults, see
+the triggers-runner commit), and pkg-sandbox's Build profile was missing
+name_to_handle_at, which killed every offline systemctl preset.
+
+The spec disk layout (DiskImageComposer: erofs /usr + writable /etc,/var
++ UKI) is still scaffold -- gpt.rs is the first piece of it that exists
+for real.
+
 2026-06-24: write_files / mkfs-spawn / prebake now delegate to
 compose-core. The byte-identical extract(), the exit_code() +
 spawn_err() mkfs helpers, and the inline prebake orchestration that
