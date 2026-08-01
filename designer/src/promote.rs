@@ -4152,3 +4152,118 @@ mod tests {
         assert!(!r.contains("\"c\""), "abandoned members are not waited on: {r}");
     }
 }
+
+#[cfg(test)]
+mod malware_gate_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn candidate(root: &std::path::Path, name: &str, version: &str) -> PathBuf {
+        let dir = root.join("candidate");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            format!("[recipe]\nname = \"{name}\"\nversion = \"{version}\"\nrelease = 1\n"),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn journal_at(root: &std::path::Path) -> PathBuf {
+        let d = root.join("malware");
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// The whole point of threading the directory through `AbiGate`:
+    /// with `None` the gate is skipped, so an instance that has not
+    /// enabled the criterion promotes exactly as before.
+    #[test]
+    fn no_journal_dir_skips_the_gate() {
+        let tmp = tempdir().unwrap();
+        let cand = candidate(tmp.path(), "m4", "1.4.19");
+        assert!(refuse_without_malware_scan(None, "m4", &cand).is_ok());
+    }
+
+    /// Once enabled, a package with no scan does not promote. Absence
+    /// of evidence is not evidence of absence.
+    #[test]
+    fn an_unscanned_package_is_refused() {
+        let tmp = tempdir().unwrap();
+        let jd = journal_at(tmp.path());
+        let cand = candidate(tmp.path(), "m4", "1.4.19");
+
+        let e = refuse_without_malware_scan(Some(&jd), "m4", &cand).unwrap_err();
+        let msg = e.to_string();
+        assert!(msg.contains("no malware scan recorded"), "unexpected: {msg}");
+    }
+
+    #[test]
+    fn a_clean_scan_promotes_and_an_unresolved_one_does_not() {
+        let tmp = tempdir().unwrap();
+        let jd = journal_at(tmp.path());
+        let cand = candidate(tmp.path(), "m4", "1.4.19");
+        let work = tmp.path().join("work");
+
+        // Nothing suspicious -> Clean -> promotes.
+        crate::malware_scan::scan_recipe_sources(&jd, &cand, &work, "m4", "1.4.19", "sha-a")
+            .unwrap();
+        assert!(refuse_without_malware_scan(Some(&jd), "m4", &cand).is_ok());
+
+        // A promoted rule plus matching content -> NeedsReview -> refused.
+        let cand2 = tmp.path().join("candidate2");
+        std::fs::create_dir_all(cand2.join("payload")).unwrap();
+        std::fs::write(
+            cand2.join("recipe.toml"),
+            "[recipe]\nname = \"evil\"\nversion = \"1.0\"\nrelease = 1\n\n\
+             [[source]]\npath = \"payload\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            cand2.join("payload/build-to-host.m4"),
+            b"tr \"a\" \"b\" < $p | xz -d | bash\n",
+        )
+        .unwrap();
+        {
+            let conn =
+                autobuilder_malware::open_or_init(&crate::malware_scan::journal_path(&jd)).unwrap();
+            autobuilder_malware::rule_promote(&conn, "buildhook.exec-decoded").unwrap();
+        }
+        crate::malware_scan::scan_recipe_sources(&jd, &cand2, &work, "evil", "1.0", "sha-b")
+            .unwrap();
+
+        let e = refuse_without_malware_scan(Some(&jd), "evil", &cand2).unwrap_err();
+        let msg = e.to_string();
+        assert!(msg.contains("needs review"), "unexpected: {msg}");
+        assert!(msg.contains("Critical"), "severity not surfaced: {msg}");
+    }
+
+    /// A rejected scan blocks permanently and says why, so the operator
+    /// is not left guessing at a bare refusal.
+    #[test]
+    fn a_rejected_scan_blocks_with_its_rationale() {
+        let tmp = tempdir().unwrap();
+        let jd = journal_at(tmp.path());
+        let cand = candidate(tmp.path(), "m4", "1.4.19");
+        let work = tmp.path().join("work");
+
+        let out =
+            crate::malware_scan::scan_recipe_sources(&jd, &cand, &work, "m4", "1.4.19", "sha-a")
+                .unwrap();
+        let conn =
+            autobuilder_malware::open_or_init(&crate::malware_scan::journal_path(&jd)).unwrap();
+        autobuilder_malware::decide(
+            &conn,
+            &out.scan_id,
+            autobuilder_malware::MalwareStatus::Rejected,
+            "confirmed backdoor in the build macro",
+            "curator",
+        )
+        .unwrap();
+
+        let e = refuse_without_malware_scan(Some(&jd), "m4", &cand).unwrap_err();
+        let msg = e.to_string();
+        assert!(msg.contains("REJECTED"), "unexpected: {msg}");
+        assert!(msg.contains("confirmed backdoor"), "rationale lost: {msg}");
+    }
+}

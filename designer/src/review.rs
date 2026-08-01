@@ -90,6 +90,7 @@ pub fn run_review(
     registry_set: RegistrySet,
     scratch_stage_repo_root: Option<PathBuf>,
     rebuild_dispatcher: Option<RebuildDispatcher>,
+    malware_journal_dir: Option<PathBuf>,
 ) -> Result<(), Error> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -103,6 +104,7 @@ pub fn run_review(
         registry_set,
         scratch_stage_repo_root,
         rebuild_dispatcher,
+        malware_journal_dir,
     );
     let _ = disable_raw_mode();
     let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
@@ -137,6 +139,7 @@ fn event_loop<B: Backend>(
     registry_set: RegistrySet,
     scratch_stage_repo_root: Option<PathBuf>,
     rebuild_dispatcher: Option<RebuildDispatcher>,
+    malware_journal_dir: Option<PathBuf>,
 ) -> Result<(), Error> {
     let mut state = AppState::load_with_dispatcher(
         journal,
@@ -144,7 +147,8 @@ fn event_loop<B: Backend>(
         registry_set,
         scratch_stage_repo_root,
         rebuild_dispatcher,
-    )?;
+    )?
+    .with_malware_journal_dir(malware_journal_dir);
     loop {
         terminal.draw(|f| render(f, &state))?;
         // Background refresh: if no keypress arrives within the
@@ -325,6 +329,12 @@ pub struct AppState {
     /// computed and visible in the flash line, but nothing is
     /// dispatched.
     rebuild_dispatcher: Option<RebuildDispatcher>,
+    /// Malware journal directory for the fourth ingest criterion's
+    /// promotion gate. Set by [`run_review`] from config; `None`
+    /// skips the gate. A builder rather than a constructor parameter
+    /// so the three `load*` signatures (and every test that calls
+    /// them) stay as they are.
+    malware_journal_dir: Option<PathBuf>,
 }
 
 impl AppState {
@@ -365,7 +375,16 @@ impl AppState {
             registry_set,
             scratch_stage_repo_root,
             rebuild_dispatcher,
+            malware_journal_dir: None,
         })
+    }
+
+    /// Point the malware promotion gate at its journal. Resolved by
+    /// the caller from config -- never from the environment in here.
+    #[must_use]
+    pub fn with_malware_journal_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.malware_journal_dir = dir;
+        self
     }
 
     fn refresh(&mut self, journal: &Journal) -> Result<(), Error> {
@@ -856,6 +875,7 @@ pub fn apply_action(
                             &pv.proposal.id,
                             &label,
                             note_opt,
+                            state.malware_journal_dir.as_deref(),
                         ));
                         state.refresh(journal)?;
                     }
@@ -989,6 +1009,7 @@ fn approve_proposal(
     proposal_id: &crate::id::ProposalId,
     label: &str,
     note: Option<&str>,
+    malware_journal_dir: Option<&std::path::Path>,
 ) -> String {
     if registry_set.is_empty() {
         return "approve failed: canonical_recipes_root not configured in \
@@ -1001,11 +1022,10 @@ fn approve_proposal(
         };
     let stage_roots =
         crate::decision::abi_gate_stage_roots(registry_set, &registry_name, stage_root, None);
-    let malware_dir = crate::malware_scan::resolve_journal_dir(None);
     let gate = crate::promote::AbiGate {
         data_dirs: dirs,
         stage_roots: &stage_roots,
-        malware_journal_dir: malware_dir.as_deref(),
+        malware_journal_dir,
     };
     match promote_proposal(journal, &root, proposal_id, DECIDED_BY, note, gate) {
         Ok(outcome) if outcome.staged => {
@@ -2727,6 +2747,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             registry_set: RegistrySet::default(),
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
+            malware_journal_dir: None,
         };
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('q'))), Action::ExitOverlay);
         assert_eq!(dispatch_key(&state, key(KeyCode::Esc)), Action::ExitOverlay);
@@ -2756,6 +2777,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             registry_set: RegistrySet::default(),
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
+            malware_journal_dir: None,
         };
         let j = open();
         apply_action(&mut state, Action::ScrollToStart, &j).unwrap();
@@ -2811,6 +2833,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             registry_set: RegistrySet::default(),
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
+            malware_journal_dir: None,
         };
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('q'))), Action::ExitOverlay);
         assert_eq!(dispatch_key(&state, key(KeyCode::Esc)), Action::ExitOverlay);
@@ -2843,6 +2866,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             registry_set: RegistrySet::default(),
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
+            malware_journal_dir: None,
         };
         // Sqlite-less journal -- apply_action only touches state.
         let j = open();
@@ -2935,6 +2959,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             registry_set: RegistrySet::default(),
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
+            malware_journal_dir: None,
         };
         let f = footer_text(&state);
         assert!(f.contains("scroll"));

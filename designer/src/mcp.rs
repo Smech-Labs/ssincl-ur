@@ -176,9 +176,11 @@ impl<'a> Context<'a> {
             data_dirs: self.data_dirs.as_ref(),
             registry_set: self.registry_set.clone(),
             // MCP rejects Approve (promotion is human-only over HTTP), so the
-            // soname-abi gate never runs here; no stage repo needed.
+            // soname-abi gate never runs here; no stage repo needed. Same
+            // reasoning for the malware gate.
             scratch_stage_repo_root: None,
             topology: None,
+            malware_journal_dir: None,
         }
     }
 }

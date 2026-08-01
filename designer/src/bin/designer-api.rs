@@ -132,6 +132,22 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         })
         .unwrap_or_default();
 
+    // Malware journal for the fourth ingest criterion's promotion gate.
+    // Explicit config wins; otherwise fall back to the deploy-env
+    // <data-root>/malware when that directory exists. Resolving here --
+    // at a binary's startup, where config is already loaded -- is the
+    // whole point: doing it inside the gate made library code read the
+    // real data root, and designer's own tests then wrote to it.
+    let malware_journal_dir = config
+        .as_ref()
+        .and_then(|c| c.malware_journal_dir.clone())
+        .and_then(|d| designer::malware_scan::resolve_journal_dir(Some(&d)))
+        .or_else(designer::malware_scan::resolve_from_deploy_env);
+    match &malware_journal_dir {
+        Some(d) => eprintln!("designer-api: malware gate active against {}", d.display()),
+        None => eprintln!("designer-api: malware gate inactive (no journal directory)"),
+    }
+
     // Socket: explicit override, else the canonical
     // <root>/state/designer-api.sock from the resolved data root
     // (URLINUX_DATA_ROOT / deploy.env), so it lands where dispatch-web
@@ -191,6 +207,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     });
 
     let state = Arc::new(ApiState {
+        malware_journal_dir,
         journal: Mutex::new(journal),
         verifier,
         registry: registry.clone(),

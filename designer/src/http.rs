@@ -64,6 +64,11 @@ pub struct ApiState {
     /// Empty for a single-registry instance -- the baseline then always
     /// uses `scratch_stage_repo_root`.
     pub stage_repo_roots: Vec<(String, PathBuf)>,
+    /// Malware journal directory for the fourth ingest criterion's
+    /// promotion gate (`Config::malware_journal_dir`, with a deploy-env
+    /// default resolved by the binary). `None` -> the gate is skipped.
+    /// Approve over this API is the production path that runs it.
+    pub malware_journal_dir: Option<PathBuf>,
     /// Dispatcher per-job scratch publish root (`<...>/repo/scratch`),
     /// where a not-yet-promoted build's `pkg-meta` lives keyed by
     /// job_id. Used by the review-diff endpoints for the "new" side.
@@ -108,6 +113,7 @@ impl ApiState {
             registry_set: self.registry_set.clone(),
             scratch_stage_repo_root: self.scratch_stage_repo_root.clone(),
             topology: self.topology_fetch.as_ref().and_then(|f| f()),
+            malware_journal_dir: self.malware_journal_dir.clone(),
         }
     }
 }
@@ -2011,6 +2017,7 @@ mod tests {
             canonical_recipes_root: None,
             registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
+            malware_journal_dir: None,
             stage_repo_roots: Vec::new(),
             scratch_root: None,
             stage_repo: None,
@@ -2273,6 +2280,7 @@ mod tests {
             canonical_recipes_root: None,
             registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
+            malware_journal_dir: None,
             stage_repo_roots: Vec::new(),
             scratch_root: None,
             stage_repo: None,
@@ -2872,6 +2880,7 @@ mod tests {
             canonical_recipes_root: Some(canon_root),
             registry_set,
             scratch_stage_repo_root: None,
+            malware_journal_dir: None,
             stage_repo_roots: Vec::new(),
             scratch_root: None,
             stage_repo: None,

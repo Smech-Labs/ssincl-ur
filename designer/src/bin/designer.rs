@@ -3072,12 +3072,22 @@ fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             }
         }
     });
+    // Malware promotion gate: explicit config wins, else the deploy-env
+    // <data-root>/malware when it exists. Resolved here, at the edge that
+    // already loaded config -- resolving inside the gate is what made
+    // library code read the real data root.
+    let malware_journal_dir = cfg
+        .as_ref()
+        .and_then(|c| c.malware_journal_dir.clone())
+        .and_then(|d| designer::malware_scan::resolve_journal_dir(Some(&d)))
+        .or_else(designer::malware_scan::resolve_from_deploy_env);
     if let Err(e) = designer::run_review(
         &journal,
         Some(dirs),
         registry_set,
         scratch_stage_repo_root,
         rebuild_dispatcher,
+        malware_journal_dir,
     ) {
         eprintln!("designer review: {e}");
         return ExitCode::FAILURE;

@@ -8142,6 +8142,7 @@ ar cru libbz2.a blocksort.o huffman.o
             registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
             topology: None,
+            malware_journal_dir: None,
         };
         crate::decision::resolve_block(
             &ctx,

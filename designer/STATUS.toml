@@ -31,6 +31,20 @@ Activation still keys on the directory rather than the journal file:
 open_or_init creates the file, so a file check could never turn the gate
 on. Enabling still needs a backfill first -- see designer malware-gaps.
 
+The promotion gate is now actually WIRED (it was inert: review.rs and
+decision.rs passed None). DecisionCtx gained malware_journal_dir, handed
+in by the edge that loads config, alongside scratch_stage_repo_root
+which already worked that way. Sites: designer-api (ApiState -> the
+production approve path), designer review (TUI, via an AppState builder
+so the three load* signatures and their tests stay put), and MCP, which
+passes None because it rejects Approve outright -- promotion is
+human-only over HTTP, so the gate cannot run there anyway.
+
+4 promote-side tests pin that the threading actually gates rather than
+merely compiling: None skips, unscanned refuses, Clean promotes,
+NeedsReview refuses with its severity, Rejected refuses with its
+rationale. 1054 lib tests green.
+
 AbiGate gained malware_journal_dir rather than the gate resolving
 deploy-env itself. Resolving inside the gate would mean a journal
 appearing at the real data root silently changes what the test suite

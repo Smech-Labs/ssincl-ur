@@ -55,6 +55,13 @@ pub struct DecisionCtx<'a> {
     /// leaves only the target's own scratch root; there is no longer a
     /// designer-local consume-graph fallback.
     pub topology: Option<TopologyView>,
+    /// Malware journal directory for the fourth ingest criterion's
+    /// promotion gate (`Config::malware_journal_dir`). Handed in by the
+    /// edge that loads config, never resolved from the environment in
+    /// here -- library code that reads the real data root makes the
+    /// test suite write to it. `None` -> the gate is skipped, matching
+    /// how the abi gate no-ops without `data_dirs`.
+    pub malware_journal_dir: Option<PathBuf>,
 }
 
 /// A lightweight, deserialized slice of the dispatcher's `/api/v1/layout`
@@ -313,11 +320,10 @@ pub fn decide_proposal(
                 ctx.scratch_stage_repo_root.as_deref(),
                 ctx.topology.as_ref(),
             );
-            let malware_dir = crate::malware_scan::resolve_journal_dir(None);
             let gate = crate::promote::AbiGate {
                 data_dirs: ctx.data_dirs,
                 stage_roots: &stage_roots,
-                malware_journal_dir: malware_dir.as_deref(),
+                malware_journal_dir: ctx.malware_journal_dir.as_deref(),
             };
             let promote = crate::promote::promote_proposal(ctx.journal, &root, id, actor, note, gate)
                 .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
@@ -1039,6 +1045,7 @@ mod tests {
             registry_set: RegistrySet::default(),
             scratch_stage_repo_root: None,
             topology: None,
+            malware_journal_dir: None,
         }
     }
 
