@@ -107,10 +107,16 @@ const MACHINE_ID: &str = "0ec1a5d4b7f24c0e9a3b6d8f10245c37";
 const ROOT_LABEL: &str = "urlinux-root";
 const ESP_LABEL: &str = "URLINUXESP";
 
-/// What the guest boots with, once it boots itself. `systemd.firstboot=off`
+/// What the guest boots with, once it boots itself. `PARTUUID`, not `LABEL`:
+/// there is no initramfs, and a bare kernel cannot resolve a filesystem label
+/// (that needs udev) -- it can resolve a partition UUID. `systemd.firstboot=off`
 /// keeps the interactive timezone prompt from blocking an unattended boot.
-const CMDLINE: &str =
-    "root=LABEL=urlinux-root rw console=ttyS0,115200 console=tty0 nomodeset systemd.firstboot=off";
+fn cmdline() -> String {
+    format!(
+        "root=PARTUUID={} rw console=ttyS0,115200 console=tty0 nomodeset systemd.firstboot=off",
+        compose_disk::ROOT_PARTUUID
+    )
+}
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -288,7 +294,7 @@ fn build_bootable_disk() {
         layout.esp_len() / (1024 * 1024),
         raw.display(),
         vmlinuz.display(),
-        CMDLINE,
+        cmdline(),
     );
     assert!(qcow2.exists());
 }
@@ -428,11 +434,15 @@ fn bake_boot_config(staging: &Path) {
     let etc = staging.join("etc");
     std::fs::create_dir_all(etc.join("kernel")).unwrap();
 
+    // The root entry matches the kernel's `root=` exactly, so the fstab
+    // generator's `-.mount` describes the filesystem already mounted rather
+    // than a second name for it.
     std::fs::write(
         etc.join("fstab"),
         format!(
-            "LABEL={ROOT_LABEL}\t/\text4\tdefaults\t0 1\n\
-             LABEL={ESP_LABEL}\t/boot\tvfat\tumask=0077,shortname=winnt\t0 2\n"
+            "PARTUUID={}\t/\text4\tdefaults\t0 1\n\
+             LABEL={ESP_LABEL}\t/boot\tvfat\tumask=0077,shortname=winnt\t0 2\n",
+            compose_disk::ROOT_PARTUUID
         ),
     )
     .unwrap();
@@ -441,7 +451,7 @@ fn bake_boot_config(staging: &Path) {
     std::fs::write(etc.join("machine-id"), format!("{MACHINE_ID}\n")).unwrap();
 
     // What boot-manager stamps into each BLS entry's `options` line.
-    std::fs::write(etc.join("kernel/cmdline"), format!("{CMDLINE}\n")).unwrap();
+    std::fs::write(etc.join("kernel/cmdline"), format!("{}\n", cmdline())).unwrap();
 
     // tier = "none": no initrd. The kernel has virtio, ext4, vfat and erofs
     // builtin, so it reaches this root without one.

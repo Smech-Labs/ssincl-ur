@@ -29,7 +29,7 @@ mod writable_root;
 pub use error::Error;
 pub use gpt::{
     build_root_ext4, create_raw, esp_copy, esp_list, esp_mkdir, format_esp, partition, to_qcow2,
-    GptLayout, ALIGN, SECTOR,
+    GptLayout, ALIGN, ROOT_PARTUUID, SECTOR,
 };
 pub use writable_root::{
     build_ext4, open_writable_root, PayloadStore, RepoIndex, WritableRootComposer,

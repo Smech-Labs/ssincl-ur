@@ -1,0 +1,64 @@
+<domain type='kvm'>
+  <name>urlinux-disk</name>
+  <uuid>2516b75c-eb23-41df-bd4f-c95d0893ce29</uuid>
+  <memory unit='KiB'>4194304</memory>
+  <currentMemory unit='KiB'>4194304</currentMemory>
+  <vcpu placement='static'>4</vcpu>
+  <os firmware='efi'>
+    <type arch='x86_64' machine='q35'>hvm</type>
+    <firmware>
+      <feature enabled='no' name='enrolled-keys'/>
+      <feature enabled='no' name='secure-boot'/>
+    </firmware>
+    <!-- Transitional: no bootloader is on the ESP yet (the systemd recipe
+         still builds with bootloader=disabled), so the firmware boots the
+         kernel handed to it. Delete these two elements once boot-manager
+         writes real BLS entries that a systemd-boot on the ESP can read; the
+         cmdline below is the same string baked into /etc/kernel/cmdline. -->
+    <kernel>/var/tmp/urlinux-disk/boot/vmlinuz-7.1.5-stable</kernel>
+    <cmdline>root=PARTUUID=55524c49-4e55-4d00-0000-000000000002 rw console=ttyS0,115200 console=tty0 nomodeset systemd.firstboot=off</cmdline>
+    <boot dev='hd'/>
+  </os>
+  <features>
+    <acpi/>
+    <apic/>
+  </features>
+  <cpu mode='host-passthrough' check='none' migratable='on'/>
+  <clock offset='utc'/>
+  <on_poweroff>destroy</on_poweroff>
+  <on_reboot>restart</on_reboot>
+  <on_crash>destroy</on_crash>
+  <devices>
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' cache='writeback'/>
+      <source file='/var/tmp/urlinux-disk/urlinux.qcow2'/>
+      <target dev='vda' bus='virtio'/>
+    </disk>
+    <interface type='network'>
+      <source network='default'/>
+      <model type='virtio'/>
+    </interface>
+    <!-- Console is a pty, which only "virsh console" can read, and that needs
+         a controlling TTY. To script it without losing the start of the boot,
+         start the domain paused, attach, then resume; see tests/vm-console.sh.
+         A log element here would be libvirtd's own file, written 0600 root,
+         i.e. unreadable to the maintainer. -->
+    <serial type='pty'>
+      <target type='isa-serial' port='0'>
+        <model name='isa-serial'/>
+      </target>
+    </serial>
+    <console type='pty'>
+      <target type='serial' port='0'/>
+    </console>
+    <rng model='virtio'>
+      <backend model='random'>/dev/urandom</backend>
+    </rng>
+    <graphics type='vnc' port='-1' autoport='yes' listen='127.0.0.1'/>
+    <video>
+      <model type='vga' vram='16384' heads='1'/>
+    </video>
+    <memballoon model='virtio'/>
+  </devices>
+</domain>

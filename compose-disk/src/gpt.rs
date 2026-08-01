@@ -43,8 +43,12 @@ const TYPE_ROOT_X86_64: &str = "8304";
 /// byte-reproducible in the meantime.
 const DISK_GUID: &str = "55524c49-4e55-4d00-0000-000000000000";
 const ESP_GUID: &str = "55524c49-4e55-4d00-0000-000000000001";
-const ROOT_GUID: &str = "55524c49-4e55-4d00-0000-000000000002";
 const ESP_VOLUME_ID: &str = "55524c49";
+
+/// The root partition's GUID, which is also its `PARTUUID`. A kernel with no
+/// initramfs cannot resolve `root=LABEL=` -- that needs udev -- but it does
+/// resolve `root=PARTUUID=`, so this is what belongs on the command line.
+pub const ROOT_PARTUUID: &str = "55524c49-4e55-4d00-0000-000000000002";
 
 /// Where each partition sits inside the image file.
 ///
@@ -168,7 +172,7 @@ pub fn partition(image: &Path, layout: &GptLayout) -> Result<(), Error> {
             "-c".into(),
             "2:root".into(),
             "-u".into(),
-            format!("2:{ROOT_GUID}"),
+            format!("2:{ROOT_PARTUUID}"),
             "-U".into(),
             DISK_GUID.into(),
             image.display().to_string(),
