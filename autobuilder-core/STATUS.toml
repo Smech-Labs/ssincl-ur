@@ -2,8 +2,25 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-07-16"
+last_updated = "2026-07-26"
 notes = """
+2026-07-26: execute_build_plans passes fs_root=Some(BUILD_NS_ROOT) to
+pkg_build::run_with_strip_cb unconditionally (paired pkg-build change,
+see that crate's STATUS.toml for the full root-cause writeup --
+perf's tools/perf build needs to write into the sibling tools/build/
+kbuild directory, which sat outside the landlock RW grant when
+`[build] subdir` narrows source_tree to the member dir). Always
+passing the full in-sandbox root is deliberately unconditional rather
+than gated on `tree.overrides.build.subdir.is_some()`: for every
+non-subdir recipe source_tree already equals BUILD_NS_ROOT, so the
+grant is identical either way -- no branch needed, no risk of missing
+a future subdir user of the same class. Purely a landlock RW-grant
+widening; the probe's own cwd (source_tree_in_sandbox, still narrowed
+to the member dir) and `plan.work_dir` (the pivot target, already
+full-root unconditionally) are both untouched. cargo test -p
+autobuilder-core --lib: 480 passed (unchanged -- this path has no
+existing subdir-recipe fixture in the fast suite); clippy clean.
+
 2026-07-16: pkgconfig consumer edge ENABLED (emit side). apply_pkgconfig_autodep
 now stamps pkgconfig:<dep> requires from each shipped .pc's Requires:/Requires.private:
 lines onto the same subpackage, in addition to the provides -- the transitive .pc chain

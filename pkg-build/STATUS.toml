@@ -2,8 +2,41 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-07-12"
+last_updated = "2026-07-26"
 notes = """
+2026-07-26: phase_spec / run_with_strip_cb gain a `fs_root` parameter
+decoupled from `plan.source_tree` (maintainer-approved cross-lane fix,
+paired with an autobuilder-core change on the same finding). Root cause
+of a real build failure (perf: fixdep.c "Permission denied" opening
+.fixdep.o.d, on every attempt, misdiagnosed at first as a parallel-make
+race): fs_allow_for_phase and working_dir were BOTH derived from the
+same `source_tree` value, so a `[build] subdir` recipe (autobuilder-core
+narrows source_tree to the member dir for exactly this cwd purpose) also
+narrowed the landlock RW grant to that same subdir -- even though
+docs/design/recipes.md's own description of `[build] subdir` promises
+"the sandbox mount... stay anchored at the source root". perf's
+tools/perf build legitimately writes into the sibling tools/build/
+(shared kbuild fixdep infrastructure, one level up from tools/perf/),
+which sat outside the RW grant and under the blanket `/` RO rule --
+deterministic, not a race; the "twice" in the error was kbuild's own
+intentional bootstrap-fixdep-twice sequence hitting the same wall both
+times. `phase_spec` takes a new `fs_root: &Path` param used ONLY for
+`fs_allow_for_phase(fs_root, staging)`; `working_dir` still tracks
+`source_tree` unchanged, so a subdir build's cwd is untouched. `run_with_
+strip_cb` takes `fs_root: Option<&Path>` (`None` falls back to `plan.
+source_tree`, byte-identical behavior for every caller that doesn't pass
+it); the 4 shorter wrapper fns (`run`/`run_with_timeout`/`run_with_
+timeout_hostname`/`run_with_strip`) are unchanged, hardcoding `None`
+internally, since autobuilder-core is pkg-build's only caller of `run_
+with_strip_cb` in production. `run_check`/`strip_staging` untouched
+(narrow fix scope; check-phase widening is a separate future slice if a
+subdir recipe's own test suite ever needs it). New regression test
+phase_spec_fs_root_widens_fs_allow_without_moving_working_dir pins the
+decoupling directly (fs_allow gets the wider root, working_dir doesn't
+move). cargo test -p pkg-build --lib: 103 passed (was 102); cargo test
+-p pkg-build --test run (real sandboxed autotools build): 25 passed, 1
+ignored, unaffected. clippy clean on the changed code.
+
 2026-07-12: fs_allow_for_phase grants the staging tree RW for EVERY phase,
 not just Install. An out-of-source build writes staging before install -- the
 rustcrate probe emits `rustc --out-dir <staging>/rustlib` in Build and `mkdir`s
