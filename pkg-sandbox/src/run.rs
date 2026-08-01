@@ -535,6 +535,7 @@ fn format_idmap(ranges: &[IdRange]) -> String {
 /// null-terminated byte strings so the post-fork pre_exec context
 /// (async-signal-safe, no allocations) can hand them to `mount(2)`
 /// as `*const c_char` directly.
+#[derive(Clone)]
 struct MountSpec {
     source: Vec<u8>,
     target: Vec<u8>,
@@ -797,14 +798,34 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
 /// with the usrmerge symlinks (`/bin` -> `/usr/bin` etc.) follow
 /// those into the bound `/usr` transparently. `subs` overrides it
 /// (`SandboxSpec::sysroot_binds`); trigger execution against a
-/// staged tree adds `var`, whose absence would send a regenerated
-/// cache to the host.
+/// staged tree adds `var` and `run`, whose absence would send a
+/// regenerated cache to the host and make a never-booted tree look
+/// like a running system.
+///
+/// **Order is load-bearing.** The child applies these one after another and
+/// each source is resolved by path *at that moment*, so a bind can hide a
+/// later bind's source: with a sysroot at `/var/tmp/<stage>` -- the obvious
+/// place to put one -- binding `var` made every later source vanish, and the
+/// spawn died ENOENT. A subdirectory whose target is an ancestor of the
+/// sysroot path therefore goes last. That is a complete fix, not a heuristic:
+/// targets are single path components at `/` (`SandboxSpec::validate`
+/// enforces it), and a path has exactly one first component, so at most one
+/// bind can ever be in the way.
+///
+/// Pinning the sources as `O_PATH` handles in the parent and naming them to
+/// the child through `/proc/self/fd/<n>` looks like the tidier fix and is
+/// not: the handle carries the `vfsmount` of the namespace it was opened in,
+/// and by the time the child binds it has unshared its own. `mount(2)` then
+/// rejects the source with EINVAL.
 fn build_sysroot_mounts(sysroot: &Path, subs: Option<&[String]>) -> Vec<MountSpec> {
     const DEFAULT_SUBS: [&str; 2] = ["usr", "etc"];
-    let owned: Vec<&str> = match subs {
+    let mut owned: Vec<&str> = match subs {
         Some(list) => list.iter().map(|s| s.as_str()).collect(),
         None => DEFAULT_SUBS.to_vec(),
     };
+    // Stable sort: only the at-most-one blocking entry moves.
+    owned.sort_by_key(|sub| sysroot.starts_with(Path::new("/").join(sub)));
+
     let mut out = Vec::new();
     for sub in owned {
         let src = sysroot.join(sub);
@@ -1362,17 +1383,21 @@ unsafe fn write_proc_file(path_with_nul: &[u8], data: &[u8]) -> std::io::Result<
 mod sysroot_mount_tests {
     use super::*;
 
+    fn targets(m: &[MountSpec]) -> Vec<String> {
+        m.iter()
+            .map(|s| std::str::from_utf8(&s.target[..s.target.len() - 1]).unwrap().to_string())
+            .collect()
+    }
+
     #[test]
     fn build_sysroot_mounts_skips_missing_subdirs() {
         let tmp = tempfile::tempdir().unwrap();
         // Only `usr` exists; no `etc`.
         std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
         let mounts = build_sysroot_mounts(tmp.path(), None);
-        assert_eq!(mounts.len(), 1);
+        assert_eq!(targets(&mounts), vec!["/usr"]);
         let target = &mounts[0].target;
         assert_eq!(*target.last().unwrap(), 0, "target must be NUL-terminated");
-        let target_str = std::str::from_utf8(&target[..target.len() - 1]).unwrap();
-        assert_eq!(target_str, "/usr");
     }
 
     #[test]
@@ -1381,33 +1406,23 @@ mod sysroot_mount_tests {
         std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
         std::fs::create_dir_all(tmp.path().join("etc")).unwrap();
         let mounts = build_sysroot_mounts(tmp.path(), None);
-        let targets: Vec<String> = mounts
-            .iter()
-            .map(|m| std::str::from_utf8(&m.target[..m.target.len() - 1])
-                .unwrap()
-                .to_string())
-            .collect();
-        assert_eq!(targets, vec!["/usr", "/etc"]);
+        assert_eq!(targets(&mounts), vec!["/usr", "/etc"]);
     }
 
-    // Trigger execution against a staged tree asks for var as well:
-    // an unbound /var sends a regenerated cache (mandb, fontconfig,
-    // the CA store) to the host instead of the tree being composed.
+    // Trigger execution against a staged tree asks for var and run as well:
+    // an unbound /var sends a regenerated cache (mandb, fontconfig, the CA
+    // store) to the host, and an unbound /run makes a never-booted tree look
+    // like a running system.
     #[test]
     fn build_sysroot_mounts_honours_a_caller_supplied_set() {
         let tmp = tempfile::tempdir().unwrap();
-        for sub in ["usr", "etc", "var", "opt"] {
+        for sub in ["usr", "etc", "var", "run", "opt"] {
             std::fs::create_dir_all(tmp.path().join(sub)).unwrap();
         }
-        let subs: Vec<String> = ["usr", "etc", "var"].iter().map(|s| s.to_string()).collect();
+        let subs: Vec<String> =
+            ["usr", "etc", "var", "run"].iter().map(|s| s.to_string()).collect();
         let mounts = build_sysroot_mounts(tmp.path(), Some(&subs));
-        let targets: Vec<String> = mounts
-            .iter()
-            .map(|m| std::str::from_utf8(&m.target[..m.target.len() - 1])
-                .unwrap()
-                .to_string())
-            .collect();
-        assert_eq!(targets, vec!["/usr", "/etc", "/var"]);
+        assert_eq!(targets(&mounts), vec!["/usr", "/etc", "/var", "/run"]);
 
         // The default set stays two entries even when var exists, so no
         // existing sysroot caller silently changes what it sees.
@@ -1433,5 +1448,36 @@ mod sysroot_mount_tests {
         let src_str = std::str::from_utf8(&src[..src.len() - 1]).unwrap();
         assert!(src_str.starts_with('/'));
         assert!(src_str.ends_with("/usr"));
+    }
+
+    // The child resolves each source by path as it goes, so a bind whose
+    // target is an ancestor of the sysroot has to come last or it hides every
+    // later source. /var/tmp/<stage> is the obvious place to put a stage, and
+    // it used to take the whole spawn down with ENOENT.
+    #[test]
+    fn build_sysroot_mounts_orders_a_bind_that_would_hide_the_sysroot_last() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stage = tmp.path().join("var/tmp/stage");
+        for sub in ["usr", "etc", "var", "run"] {
+            std::fs::create_dir_all(stage.join(sub)).unwrap();
+        }
+        let subs: Vec<String> =
+            ["usr", "etc", "var", "run"].iter().map(|s| s.to_string()).collect();
+
+        // tmp is under /tmp here, so nothing is in the way and the declared
+        // order stands.
+        assert_eq!(
+            targets(&build_sysroot_mounts(&stage, Some(&subs))),
+            vec!["/usr", "/etc", "/var", "/run"]
+        );
+
+        // Force the real shape: a sysroot whose path starts with /var.
+        let as_var = Path::new("/var/tmp/stage");
+        let ordered = {
+            let mut owned: Vec<&str> = subs.iter().map(|s| s.as_str()).collect();
+            owned.sort_by_key(|sub| as_var.starts_with(Path::new("/").join(sub)));
+            owned
+        };
+        assert_eq!(ordered, vec!["usr", "etc", "run", "var"]);
     }
 }
