@@ -2135,6 +2135,13 @@ fn execute_build_plans(
         // time the call returns. Just mark the probe boundary so
         // operators reading the log can see which probe owned the
         // phases that just ran.
+        // fs_root always widens the landlock RW grant to the full
+        // in-sandbox source root, never to plan.source_tree specifically
+        // -- a no-op for every non-[build]-subdir recipe (source_tree
+        // already equals BUILD_NS_ROOT there) and the fix for a subdir
+        // build (perf/tools-perf class: kbuild's shared tools/build/
+        // fixdep infrastructure lives outside the member subdir) without
+        // needing to know here whether this recipe used subdir at all.
         let output = pkg_build::run_with_strip_cb(
             plan,
             &staging,
@@ -2144,6 +2151,7 @@ fn execute_build_plans(
             seccomp,
             debugsrc.clone(),
             on_phase,
+            Some(Path::new(BUILD_NS_ROOT)),
         )
         .map_err(|e| {
             if let pkg_build::Error::PhaseFailed { phase, status, .. } = &e {
