@@ -11,10 +11,9 @@
 //!   consumer's: the transaction has already committed, so failures are
 //!   warnings.
 //! - **Prebake:** runs against a staged tree under `root` during
-//!   composition, in a `pkg_sandbox` sandbox. Rule paths (the program and
-//!   the sandbox `read_paths`/`write_paths`) are translated by joining
-//!   beneath `root`. Failure semantics are again the consumer's: prebake
-//!   failure should fail the composition.
+//!   composition, in a `pkg_sandbox` sandbox that presents that tree as
+//!   `/`. Failure semantics are again the consumer's: prebake failure
+//!   should fail the composition.
 //!
 //! Why only one of them is sandboxed is a design decision, not an
 //! omission -- see the Sandbox section of `docs/design/triggers.md`. The
@@ -26,12 +25,14 @@
 //! the mode, so an Online runner aimed at an alternate root stays
 //! sandboxed.
 //!
-//! Path translation (`root.join(p.strip_prefix('/'))`) applies in both
-//! modes; in Online mode `root = "/"` makes it a no-op. The re-root is
-//! the Prebake security boundary, so a path that would not stay confined
-//! under `root` (an absolute escape or a `..` component) is rejected as
-//! `ExecError::PathEscape` and the rule fires zero times rather than
-//! reaching above the staging tree.
+//! Rule paths are canonical FHS paths in both modes -- confined runs get
+//! the staged tree bind-mounted over `/usr`, `/etc` and `/var`, so
+//! `/etc/ld.so.cache` means the staged one without any rewriting. The
+//! confinement boundary is that only those subtrees come from the stage:
+//! a rule naming anything else would reach the host, and is rejected as
+//! `ExecError::PathEscape`. A stage that cannot be presented as `/` at
+//! all is refused with `ExecError::SysrootIncomplete` rather than run
+//! against the host.
 //!
 //! A rule whose command is not installed yields `ExecStatus::Skipped`
 //! rather than a failure: the ruleset is fixed and system-wide, but no

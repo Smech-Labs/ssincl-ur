@@ -140,46 +140,45 @@ fn a_missing_binary_is_skipped_in_prebake_too() {
     );
 }
 
-// The two bugs that made the whole default ruleset unrunnable, end to
-// end against a real kernel: a declared write target that does not exist
-// yet (ldconfig's /etc/ld.so.cache~ never does outside a run), and a
-// write performed as temp-file-plus-rename (which every cache
-// regenerator does, and which Minimal's syscall set could not express).
-// Before the fix this ENOENT'd at landlock load; with only the path fix
-// it died with SIGSYS.
+// The end-to-end case that has never worked: the real ldconfig rule
+// from the default ruleset, against a staged tree, producing a real
+// /etc/ld.so.cache inside that tree.
+//
+// This is what the sysroot model buys. ldconfig computes its output
+// path internally as /etc/ld.so.cache -- no argument re-rooting can
+// redirect it -- so under the old string re-rooting it wrote (or rather
+// was denied writing) outside the stage, and composed images shipped
+// with no cache at all. Under the bind, /etc IS the stage's etc.
+//
+// Uses the host's ldconfig because glibc links it static-pie, so the
+// staged tree needs no libraries for it to exec.
 #[test]
-fn a_sandboxed_trigger_can_create_and_rename_its_declared_output() {
+fn prebake_ldconfig_writes_a_real_cache_into_the_staged_tree() {
     skip_unless_userns!();
+    let host_ldconfig = Path::new("/usr/sbin/ldconfig");
+    if !host_ldconfig.exists() {
+        eprintln!("skipping: no /usr/sbin/ldconfig on this host");
+        return;
+    }
+
     let stage = tempdir_unique();
-    let out = stage.join("cache/out");
+    std::fs::create_dir_all(stage.join("usr/sbin")).unwrap();
+    std::fs::create_dir_all(stage.join("usr/lib")).unwrap();
+    std::fs::create_dir_all(stage.join("etc")).unwrap();
+    std::fs::copy(host_ldconfig, stage.join("usr/sbin/ldconfig")).unwrap();
+    // A library for it to find, so the cache has an entry rather than
+    // being trivially empty.
+    std::fs::copy("/usr/lib64/libz.so.1", stage.join("usr/lib/libz.so.1"))
+        .or_else(|_| std::fs::copy("/usr/lib/libz.so.1", stage.join("usr/lib/libz.so.1")))
+        .expect("a libz to stage");
+    std::fs::write(stage.join("etc/ld.so.conf"), b"/usr/lib\n").unwrap();
 
-    let rule = TriggerRule {
-        name: "temp-then-rename".to_string(),
-        watch: vec![PathPattern::new("/never/**")],
-        command: Command::new(
-            "/bin/sh",
-            vec![
-                "-c".to_string(),
-                format!(
-                    "printf regenerated > {p}~ && mv {p}~ {p}",
-                    p = out.display()
-                ),
-            ],
-        ),
-        timeout: Duration::from_secs(20),
-        sandbox: SandboxSpec {
-            read_paths: vec![],
-            // Neither exists yet, exactly as in the ldconfig rule.
-            write_paths: vec![
-                out.to_string_lossy().into_owned(),
-                format!("{}~", out.display()),
-            ],
-        },
-    };
+    let rule = triggers_core::default_ruleset()
+        .into_iter()
+        .find(|r| r.name == "ldconfig")
+        .expect("ldconfig in the default ruleset");
 
-    // Prebake with root = "/" keeps translation an identity so the rule
-    // can name real host paths, while still taking the sandboxed path.
-    let mut runner = open(RunMode::Prebake, Path::new("/"));
+    let mut runner = open(RunMode::Prebake, &stage);
     let results = runner.run(&[&rule]);
     let r = &results[0];
     assert_eq!(
@@ -188,8 +187,64 @@ fn a_sandboxed_trigger_can_create_and_rename_its_declared_output() {
         "stderr: {}",
         String::from_utf8_lossy(&r.stderr)
     );
-    assert_eq!(std::fs::read(&out).unwrap(), b"regenerated");
+
+    let cache = stage.join("etc/ld.so.cache");
+    assert!(cache.is_file(), "no cache generated in the staged tree");
+    let bytes = std::fs::read(&cache).unwrap();
+    assert!(
+        bytes.starts_with(b"glibc-ld.so.cache"),
+        "not a glibc cache: {:?}",
+        &bytes[..bytes.len().min(24)]
+    );
+    // The staged library made it in, so ldconfig really scanned the
+    // staged /usr/lib and not the host's.
+    assert!(
+        String::from_utf8_lossy(&bytes).contains("libz.so.1"),
+        "staged library missing from the cache"
+    );
+
     let _ = std::fs::remove_dir_all(&stage);
+}
+
+// The host's own /etc must be untouched by the above: the bind is what
+// keeps a prebake trigger off the machine composing the image.
+#[test]
+fn prebake_does_not_touch_the_host_cache() {
+    skip_unless_userns!();
+    let host_cache = Path::new("/etc/ld.so.cache");
+    let before = std::fs::metadata(host_cache).and_then(|m| m.modified()).ok();
+
+    let stage = tempdir_unique();
+    std::fs::create_dir_all(stage.join("usr/sbin")).unwrap();
+    std::fs::create_dir_all(stage.join("etc")).unwrap();
+    if Path::new("/usr/sbin/ldconfig").exists() {
+        std::fs::copy("/usr/sbin/ldconfig", stage.join("usr/sbin/ldconfig")).unwrap();
+    }
+    let rule = triggers_core::default_ruleset()
+        .into_iter()
+        .find(|r| r.name == "ldconfig")
+        .unwrap();
+    let mut runner = open(RunMode::Prebake, &stage);
+    let _ = runner.run(&[&rule]);
+
+    let after = std::fs::metadata(host_cache).and_then(|m| m.modified()).ok();
+    assert_eq!(before, after, "the host's ld.so.cache was rewritten");
+    let _ = std::fs::remove_dir_all(&stage);
+}
+
+// A stage with no usr/ cannot be bound, so the child would see the host
+// tree and regenerate the host's caches. Refuse instead.
+#[test]
+fn prebake_refuses_a_stage_it_cannot_present_as_root() {
+    let stage = tempdir_unique();
+    let rule = rule_for("/usr/bin/true", &[], Duration::from_secs(5));
+    let mut runner = open(RunMode::Prebake, &stage);
+    let status = runner.run(&[&rule]).remove(0).status;
+    let _ = std::fs::remove_dir_all(&stage);
+    assert!(
+        matches!(status, ExecStatus::Skipped(_) | ExecStatus::Error(_)),
+        "expected a refusal, got {status:?}"
+    );
 }
 
 // Online is the live system: no userns, no landlock, no seccomp. Proven
@@ -248,7 +303,7 @@ fn multiple_rules_preserve_input_order() {
 }
 
 #[test]
-fn rule_sandbox_write_paths_are_translated_under_root() {
+fn a_confined_dispatch_against_a_bare_stage_reaches_a_verdict() {
     // Prebake mode with a staging dir containing a tiny shell script.
     // The runner translates /usr -> <root>/usr, /etc/ld.so.cache ->
     // <root>/etc/ld.so.cache, and the program path itself. We exercise
@@ -287,7 +342,10 @@ fn echo_rule(name: &str, watches: &[&str], static_args: &[&str]) -> TriggerRule 
         name: name.to_string(),
         watch: watches.iter().map(|p| PathPattern::new(*p)).collect(),
         command: Command::new(
-            "/bin/echo",
+            // /usr/bin, not /bin: under the bind only usr, etc and var
+            // come from the staged tree, so a confined rule must name a
+            // path inside one of them.
+            "/usr/bin/echo",
             static_args.iter().map(|s| s.to_string()).collect(),
         ),
         timeout: Duration::from_secs(5),
@@ -411,7 +469,7 @@ fn run_shorthand_still_fires_unparameterized_rules() {
 }
 
 #[test]
-fn prebake_translates_parameterized_args_under_root() {
+fn prebake_leaves_parameterized_args_canonical() {
     skip_unless_userns!();
     let rule = echo_rule("semodule", &["/usr/share/selinux/packages/*.pp"], &["-i"]);
     let stage = tempdir_unique();
@@ -420,16 +478,14 @@ fn prebake_translates_parameterized_args_under_root() {
     let results = runner.run_with_changes(&[&rule], &changed);
     let _ = std::fs::remove_dir_all(&stage);
 
-    // Echo binary is statically resolvable on the host (/usr/bin/echo on
-    // Fedora; /bin/echo is a symlink). In Prebake mode the runner
-    // translates /bin/echo -> <stage>/bin/echo, which does not exist, so
-    // the rule skips -- and the skip reason pins that the translation
-    // happened before the lookup.
+    // The stage has no /usr/bin/echo, so the rule skips -- and the skip
+    // reason names the canonical program, since that is what the child
+    // would have exec'd inside the bound view.
     assert_eq!(results.len(), 1);
     match &results[0].status {
         ExecStatus::Skipped(reason) => assert!(
-            reason.ends_with(&format!("{}/bin/echo", stage.display())),
-            "skip reason should name the re-rooted program: {reason}"
+            reason.ends_with("/usr/bin/echo"),
+            "skip reason should name the canonical program: {reason}"
         ),
         other => panic!("expected Skipped in prebake with bare stage dir, got {other:?}"),
     }

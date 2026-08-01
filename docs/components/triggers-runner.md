@@ -53,12 +53,20 @@ pub enum ExecStatus {
     Skipped(String),        // rule does not apply here (command not installed)
     Error(ExecError),
 }
+
+pub enum ExecError {
+    Spawn(String),
+    NoExitInfo,
+    PathEscape(String),        // path outside the bound view
+    SysrootIncomplete(String), // root cannot be presented as /
+}
 ```
 
 ## Key invariants
 
 - No shared state between triggers.
 - Prebake runs each trigger in its own sandbox; Online runs it directly on the live system. The rationale for the split is in `docs/design/triggers.md`. The online exemption is keyed on the runner being rooted at `/`: an Online runner pointed at an alternate root is treated as a staged tree and stays sandboxed.
+- A confined run presents the tree at `root` as `/` (bind-mounting its `usr`, `etc` and `var`), so rule paths are canonical FHS paths and are never rewritten. Declared paths must fall under one of those three subtrees -- the rest of the child's `/` is the host's. A tree with no `usr/` to bind is refused rather than run against the host.
 - A rule whose command is not installed is `Skipped`, not a failure.
 - Online mode failures are warnings; transaction has already committed.
 - Prebake mode failures are errors that fail the composition.

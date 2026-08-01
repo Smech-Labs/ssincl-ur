@@ -15,24 +15,38 @@
 //! runner pointed anywhere but `/` is operating on a staged tree and
 //! stays sandboxed.
 //!
-//! Path translation: every absolute path that comes out of the rule
-//! (`command.program`, each `sandbox.read_paths` entry, each
-//! `sandbox.write_paths` entry, plus any `ExtraArg::Path` from the
-//! parameter resolver) is joined beneath `root`. In Online mode
-//! `root = "/"` and the join is a no-op; in Prebake mode it re-roots
-//! the rule onto a staging tree. The re-root is a confinement boundary:
-//! a path that would escape `root` (absolute escape or `..` component)
-//! is rejected as `ExecError::PathEscape` (see `translate`).
+//! Paths are **not** re-rooted. A confined run presents the staged tree
+//! as `/` via `pkg_sandbox`'s sysroot bind (`usr`, `etc`, `var` from the
+//! stage, mounted over the corresponding host paths in the child's own
+//! mount namespace), so `/etc/ld.so.cache` already *is* the staged one.
+//! That is the only arrangement that works for a tool computing its own
+//! output path: ldconfig, depmod, mandb and fc-cache never take the
+//! target as an argument, so no amount of argument rewriting redirects
+//! them (see docs/design/triggers.md).
 //!
-//! Sandbox FS rules (Prebake only): `read_paths` map to `FsAccess::RO`,
+//! Two consequences the code has to respect:
+//!
+//! - Only the bound subtrees come from the stage. The rest of the
+//!   child's `/` is still the host's, so a rule naming `/tmp` or
+//!   `/root` would reach *outside* the tree being composed. `canonical`
+//!   rejects those as `ExecError::PathEscape` -- the confinement
+//!   boundary, replacing the old re-root guard.
+//! - The parent lives outside that namespace, so anything *it* checks
+//!   (does the program exist, create a write target's directory) has to
+//!   go through `staged`, which joins the canonical path under `root`.
+//!
+//! If the tree cannot be presented as `/` -- no `usr/` to bind -- the
+//! run is refused (`ExecError::SysrootIncomplete`) rather than allowed
+//! to fall through to the host, whose caches it would then rewrite.
+//!
+//! Sandbox FS rules (confined only): `read_paths` map to `FsAccess::RO`,
 //! `write_paths` to `FsAccess::RW` on the *containing directory*. A
-//! baseline of `/usr` RX and `/etc/ld.so.cache` RO (translated under
-//! `root`) is added so dynamically-linked trigger binaries can actually
-//! exec; without this every trigger would be denied at landlock load. If
-//! a rule explicitly lists one of these baseline paths in its write set,
-//! the access mode is upgraded rather than duplicated --
-//! `pkg_sandbox::SandboxSpec::validate` rejects duplicate `fs_allow`
-//! paths.
+//! baseline of `/usr` RX and `/etc/ld.so.cache` RO is added so
+//! dynamically-linked trigger binaries can actually exec; without this
+//! every trigger would be denied at landlock load. If a rule explicitly
+//! lists one of these baseline paths in its write set, the access mode
+//! is upgraded rather than duplicated -- `pkg_sandbox::SandboxSpec::validate`
+//! rejects duplicate `fs_allow` paths.
 //!
 //! Two properties of landlock drive how `write_paths` are mapped, both
 //! learned the hard way (every rule in the default ruleset failed before
@@ -77,6 +91,12 @@ use triggers_core::TriggerRule;
 use crate::direct;
 use crate::resolver::{self, ExtraArg, ParamInvocation};
 use crate::uid::current_user_to_root;
+
+/// Subdirectories of the staged tree bound into the child's view. A
+/// declared rule path must live under one of these: everything else in
+/// the child's `/` is still the host's, so a rule naming `/tmp` or
+/// `/root` would reach the host rather than the tree being composed.
+const SYSROOT_BINDS: &[&str] = &["usr", "etc", "var"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunMode {
@@ -132,13 +152,20 @@ impl ExecStatus {
 pub enum ExecError {
     Spawn(String),
     NoExitInfo,
-    /// A rule or derived `ExtraArg::Path` contained a path that does not
-    /// confine under `root` after re-rooting (an absolute escape or a
-    /// `..` component). The re-root onto `root` is the Prebake security
-    /// boundary, so such a rule fires zero times rather than reaching
-    /// above the staging tree. The wrapped string is the offending raw
-    /// path, for diagnostic logging only.
+    /// A rule or derived `ExtraArg::Path` named a path outside the
+    /// bound view -- not absolute, containing `..`, or not under one of
+    /// `SYSROOT_BINDS`. Only those subtrees come from the staged tree;
+    /// the rest of the child's `/` is the host's, so such a rule fires
+    /// zero times rather than reaching outside the tree being composed.
+    /// The wrapped string is the offending raw path, for diagnostics.
     PathEscape(String),
+    /// Confined dispatch was asked for, but the tree at `root` has no
+    /// `usr` to bind. Without that bind the child would see the host's
+    /// `/usr` and `/etc` and a trigger would regenerate the *host's*
+    /// caches. docs/design/triggers.md requires erroring loudly here
+    /// rather than silently operating on the wrong tree. The wrapped
+    /// string is the offending root.
+    SysrootIncomplete(String),
 }
 
 impl std::fmt::Display for ExecError {
@@ -147,7 +174,10 @@ impl std::fmt::Display for ExecError {
             ExecError::Spawn(s) => write!(f, "sandbox spawn failed: {s}"),
             ExecError::NoExitInfo => f.write_str("process exited with no code or signal"),
             ExecError::PathEscape(p) => {
-                write!(f, "path escapes the re-root boundary: {p}")
+                write!(f, "path is outside the sandboxed view: {p}")
+            }
+            ExecError::SysrootIncomplete(r) => {
+                write!(f, "staged tree has no usr/ to present as /: {r}")
             }
         }
     }
@@ -227,7 +257,7 @@ impl Runner {
             Ok(cmd) => cmd,
             Err(e) => return escape_result(name, e, start),
         };
-        if !cmd.program.exists() {
+        if !self.staged(&cmd.program).exists() {
             return result(
                 name,
                 ExecStatus::Skipped(format!("command not installed: {}", cmd.program.display())),
@@ -270,6 +300,7 @@ impl Runner {
     }
 
     fn build_spec(&self, rule: &TriggerRule) -> Result<SbSpec, ExecError> {
+        self.check_sysroot()?;
         let mut fs: Vec<FsRule> = Vec::new();
         self.push_read(&mut fs, "/usr", FsAccess::RX)?;
         self.push_read(&mut fs, "/etc/ld.so.cache", FsAccess::RO)?;
@@ -293,11 +324,16 @@ impl Runner {
             seccomp_deny_action: pkg_sandbox::SeccompDenyAction::Fatal,
             net: NetMode::None,
             uid_map: current_user_to_root(),
-            working_dir: self.root.clone(),
+            // Both are in the child's post-bind view, where the staged
+            // tree IS the root -- so `/`, not the host-side stage path.
+            working_dir: PathBuf::from("/"),
             env: Vec::new(),
             timeout: rule.timeout,
             hostname: None,
-            sysroot: None,
+            sysroot: Some(self.root.clone()),
+            // var carries the cache targets: /var/cache/man,
+            // /var/cache/fontconfig, /var/lib/texmf, the CA store.
+            sysroot_binds: Some(SYSROOT_BINDS.iter().map(|s| s.to_string()).collect()),
             work_dir: None,
         })
     }
@@ -312,9 +348,9 @@ impl Runner {
         path: &str,
         access: FsAccess,
     ) -> Result<(), ExecError> {
-        let t = self.translate(path)?;
-        if t.exists() {
-            push_or_upgrade(fs, t, access);
+        let canonical = self.canonical(path)?;
+        if self.staged(&canonical).exists() {
+            push_or_upgrade(fs, canonical, access);
         }
         Ok(())
     }
@@ -327,7 +363,10 @@ impl Runner {
     /// file: the file may not exist yet (ENOENT before exec), and a
     /// file-level grant carries no right to create the sibling temp file
     /// or rename over the target. A path that already is a directory
-    /// (`/usr/share/mime`, `/var/cache/man`) is granted directly.
+    /// (`/usr/share/mime`, `/var/cache/man`) is granted directly; an
+    /// absent one cannot be told apart from a file, so its parent is
+    /// granted and landlock's recursion covers whatever the tool creates
+    /// beneath.
     ///
     /// Creating the directory is the runner's business rather than the
     /// composer's: a trigger that fires is about to write there, and in
@@ -335,18 +374,24 @@ impl Runner {
     /// generated cache to ship at all. A creation failure is left to
     /// surface as the tool's own error rather than pre-empting it.
     fn push_write(&self, fs: &mut Vec<FsRule>, path: &str) -> Result<(), ExecError> {
-        let t = self.translate(path)?;
-        let dir = if t.is_dir() {
-            t
+        let canonical = self.canonical(path)?;
+        let staged = self.staged(&canonical);
+        let (grant, staged_dir) = if staged.is_dir() {
+            (canonical, staged)
         } else {
-            match t.parent() {
-                Some(p) if p.starts_with(&self.root) => p.to_path_buf(),
+            match (canonical.parent(), staged.parent()) {
+                (Some(c), Some(st)) => (c.to_path_buf(), st.to_path_buf()),
                 _ => return Err(ExecError::PathEscape(path.to_string())),
             }
         };
-        let _ = std::fs::create_dir_all(&dir);
-        if dir.is_dir() {
-            push_or_upgrade(fs, dir, FsAccess::RW);
+        // The parent of a top-level entry is `/` itself, which is the
+        // host's root under the bind -- never grantable.
+        if !is_under_bind(&grant) {
+            return Err(ExecError::PathEscape(path.to_string()));
+        }
+        let _ = std::fs::create_dir_all(&staged_dir);
+        if staged_dir.is_dir() {
+            push_or_upgrade(fs, grant, FsAccess::RW);
         }
         Ok(())
     }
@@ -358,66 +403,109 @@ impl Runner {
     ) -> Result<SbCommand, ExecError> {
         let mut args = Vec::with_capacity(rule.command.args.len() + inv.extra_args.len());
         for arg in &rule.command.args {
-            args.push(self.translate_static_arg(arg)?);
+            args.push(self.canonical_arg(arg)?);
         }
         for extra in &inv.extra_args {
             match extra {
                 ExtraArg::Path(p) => {
-                    args.push(self.translate_path(p)?.to_string_lossy().into_owned())
+                    args.push(self.canonical_path(p)?.to_string_lossy().into_owned())
                 }
                 ExtraArg::Literal(s) => args.push(s.clone()),
             }
         }
         Ok(SbCommand {
-            program: self.translate(&rule.command.program)?,
+            program: self.canonical(&rule.command.program)?,
             args,
             cwd: None,
         })
     }
 
-    /// Re-root an absolute rule path beneath `self.root`. The re-root is
-    /// the Prebake security boundary, so a path that would not stay
-    /// confined under `root` -- an absolute escape (`//x`) or any `..`
-    /// component -- is rejected as `ExecError::PathEscape` rather than
-    /// silently resolving above the staging tree. In Online mode
-    /// (`root = "/"`) the join is a no-op for confined paths.
-    pub(crate) fn translate(&self, p: &str) -> Result<PathBuf, ExecError> {
-        let stripped = p.strip_prefix('/').unwrap_or(p);
-        if stripped.is_empty() {
-            return Ok(self.root.clone());
-        }
-        for c in Path::new(stripped).components() {
-            if !matches!(c, Component::Normal(_) | Component::CurDir) {
-                return Err(ExecError::PathEscape(p.to_string()));
-            }
-        }
-        Ok(self.root.join(stripped))
-    }
-
-    fn translate_path(&self, p: &Path) -> Result<PathBuf, ExecError> {
-        self.translate(&p.to_string_lossy())
-    }
-
-    /// Re-root a static `command.args` entry that names an FHS path.
+    /// Refuse to dispatch when the tree at `root` cannot actually be
+    /// presented as `/`.
     ///
-    /// Rules bake absolute paths straight into their arg vector
-    /// (`update-mime-database /usr/share/mime`). Untranslated, Prebake
-    /// hands the tool the real host path -- which is not in `fs_allow`,
-    /// since `build_spec` only ever adds the re-rooted equivalent -- and
-    /// landlock denies it. `program` and resolver-derived `ExtraArg::Path`
-    /// were already translated; this closes the third case.
+    /// The bind is what makes a confined run operate on the staged tree.
+    /// `pkg_sandbox` skips a bind whose source is missing, so a stage
+    /// with no `usr/` yields a child looking straight at the host: the
+    /// trigger would then rewrite the host's `/etc/ld.so.cache` rather
+    /// than the image's. Failing here is the "error loudly if that
+    /// assumption does not hold" clause of docs/design/triggers.md.
+    fn check_sysroot(&self) -> Result<(), ExecError> {
+        if self.root.join("usr").is_dir() {
+            return Ok(());
+        }
+        Err(ExecError::SysrootIncomplete(
+            self.root.to_string_lossy().into_owned(),
+        ))
+    }
+
+    /// Validate a rule path for the child's view and return it
+    /// unchanged.
+    ///
+    /// Paths are *not* re-rooted any more: the staged tree is bound over
+    /// `/usr`, `/etc` and `/var`, so `/etc/ld.so.cache` already means the
+    /// staged one. What the boundary needs instead is a check that the
+    /// path lands in a bound subtree at all -- outside those three, the
+    /// child still sees the host.
+    pub(crate) fn canonical(&self, p: &str) -> Result<PathBuf, ExecError> {
+        let path = Path::new(p);
+        let escapes = !path.is_absolute()
+            || path
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)));
+        if escapes {
+            return Err(ExecError::PathEscape(p.to_string()));
+        }
+        let cleaned: PathBuf = path
+            .components()
+            .filter(|c| !matches!(c, Component::CurDir))
+            .collect();
+        if self.confined() && !is_under_bind(&cleaned) {
+            return Err(ExecError::PathEscape(p.to_string()));
+        }
+        Ok(cleaned)
+    }
+
+    fn canonical_path(&self, p: &Path) -> Result<PathBuf, ExecError> {
+        self.canonical(&p.to_string_lossy())
+    }
+
+    /// Validate a static `command.args` entry that names an FHS path.
     ///
     /// A leading `/` is the whole test. Every other arg in the default
     /// ruleset is a flag or subcommand (`-a`, `update`, `daemon-reload`,
-    /// `--preset-mode=enable-only`), none of which start with one. An
-    /// embedded path (`--datadir=/usr/share`) would still slip through;
-    /// closing that properly means teaching `triggers_core::Command` to
-    /// mark which args are path-shaped, which is that crate's call.
-    fn translate_static_arg(&self, arg: &str) -> Result<String, ExecError> {
+    /// `--preset-mode=enable-only`), none of which start with one. Unlike
+    /// the re-rooting this replaced, the path passes through byte-identical
+    /// -- inside the bound view `/usr/share/mime` is already the staged
+    /// one -- so the check is a guard, not a rewrite.
+    fn canonical_arg(&self, arg: &str) -> Result<String, ExecError> {
         if !arg.starts_with('/') {
             return Ok(arg.to_string());
         }
-        Ok(self.translate(arg)?.to_string_lossy().into_owned())
+        Ok(self.canonical(arg)?.to_string_lossy().into_owned())
+    }
+
+    /// The host-side path of a canonical one: where the *parent* looks to
+    /// see what the child will see. Only the parent needs this -- to stat
+    /// a program before dispatch, or to create a write target's directory
+    /// -- since the parent is outside the mount namespace.
+    pub(crate) fn staged(&self, canonical: &Path) -> PathBuf {
+        match canonical.strip_prefix("/") {
+            Ok(rel) if !rel.as_os_str().is_empty() => self.root.join(rel),
+            _ => self.root.clone(),
+        }
+    }
+}
+
+/// Whether a canonical path lands in one of the bound subtrees. `/usr`
+/// itself counts, as does anything beneath it.
+fn is_under_bind(p: &Path) -> bool {
+    let mut parts = p.components();
+    if parts.next() != Some(Component::RootDir) {
+        return false;
+    }
+    match parts.next() {
+        Some(Component::Normal(first)) => SYSROOT_BINDS.iter().any(|b| first == std::ffi::OsStr::new(b)),
+        _ => false,
     }
 }
 
@@ -480,47 +568,100 @@ fn result_name(base: &str, inv: &ParamInvocation) -> String {
 mod tests {
     use super::*;
 
+    // Paths are no longer re-rooted: the staged tree is bound over
+    // /usr, /etc and /var, so a canonical FHS path already means the
+    // staged one in the child's view. It passes through byte-identical
+    // in both modes.
     #[test]
-    fn translate_online_is_identity() {
-        let r = open(RunMode::Online, Path::new("/"));
-        assert_eq!(
-            r.translate("/usr/bin/ldconfig").unwrap(),
-            PathBuf::from("/usr/bin/ldconfig")
-        );
-        assert_eq!(r.translate("/").unwrap(), PathBuf::from("/"));
+    fn canonical_paths_pass_through_unchanged_in_both_modes() {
+        for r in [
+            open(RunMode::Online, Path::new("/")),
+            open(RunMode::Prebake, Path::new("/staging/x")),
+        ] {
+            assert_eq!(
+                r.canonical("/usr/sbin/ldconfig").unwrap(),
+                PathBuf::from("/usr/sbin/ldconfig")
+            );
+            assert_eq!(r.canonical("/usr/./bin").unwrap(), PathBuf::from("/usr/bin"));
+        }
     }
 
+    // What the parent stats is still under the stage -- it lives outside
+    // the child's mount namespace and cannot see the bind.
     #[test]
-    fn translate_prebake_reroots_under_staging() {
+    fn staged_maps_a_canonical_path_back_to_the_host_side_tree() {
         let r = open(RunMode::Prebake, Path::new("/staging/x"));
         assert_eq!(
-            r.translate("/usr/bin/ldconfig").unwrap(),
-            PathBuf::from("/staging/x/usr/bin/ldconfig")
+            r.staged(Path::new("/usr/sbin/ldconfig")),
+            PathBuf::from("/staging/x/usr/sbin/ldconfig")
         );
-        assert_eq!(r.translate("/").unwrap(), PathBuf::from("/staging/x"));
+        assert_eq!(r.staged(Path::new("/")), PathBuf::from("/staging/x"));
+
+        // Online at `/` makes it an identity.
+        let r = open(RunMode::Online, Path::new("/"));
+        assert_eq!(
+            r.staged(Path::new("/usr/sbin/ldconfig")),
+            PathBuf::from("/usr/sbin/ldconfig")
+        );
     }
 
     #[test]
-    fn translate_rejects_parent_components() {
-        // Even in Online mode (root = "/") a `..` escapes the re-root, so
-        // it is rejected rather than resolved.
+    fn canonical_rejects_relative_and_parent_components() {
         let r = open(RunMode::Prebake, Path::new("/staging/x"));
         for bad in [
             "/usr/share/icons/../../etc",
             "/../etc/passwd",
             "/usr/../../etc",
-            "//etc/passwd",
+            "usr/share",
         ] {
             assert!(
-                matches!(r.translate(bad), Err(ExecError::PathEscape(_))),
+                matches!(r.canonical(bad), Err(ExecError::PathEscape(_))),
                 "expected PathEscape for {bad}"
             );
         }
-        // A bare `.` segment is harmless and stays confined.
-        assert_eq!(
-            r.translate("/usr/./bin").unwrap(),
-            PathBuf::from("/staging/x/usr/bin")
-        );
+    }
+
+    // The new boundary. Only usr, etc and var come from the staged tree;
+    // everything else in the child's `/` is still the host's, so a rule
+    // naming one of those would reach outside the tree being composed.
+    #[test]
+    fn confined_mode_rejects_a_path_outside_the_bound_subtrees() {
+        let r = open(RunMode::Prebake, Path::new("/staging/x"));
+        for outside in ["/tmp/scratch", "/root/.ssh/id_ed25519", "/proc/self/mem", "/"] {
+            assert!(
+                matches!(r.canonical(outside), Err(ExecError::PathEscape(_))),
+                "expected PathEscape for {outside}"
+            );
+        }
+        for inside in ["/usr/bin/true", "/etc/ld.so.cache", "/var/cache/man"] {
+            assert!(r.canonical(inside).is_ok(), "expected ok for {inside}");
+        }
+    }
+
+    // Unconfined runs on the live system, where there is no bound view
+    // to be outside of.
+    #[test]
+    fn unconfined_mode_allows_any_absolute_path() {
+        let r = open(RunMode::Online, Path::new("/"));
+        assert!(r.canonical("/tmp/scratch").is_ok());
+        assert!(r.canonical("/bin/sh").is_ok());
+    }
+
+    // Without the bind the child looks straight at the host, and a
+    // trigger would regenerate the host's caches instead of the image's.
+    #[test]
+    fn a_stage_with_no_usr_refuses_to_dispatch() {
+        let stage = stage_dir("nousr");
+        std::fs::remove_dir(stage.join("usr")).unwrap();
+        let r = open(RunMode::Prebake, &stage);
+        assert!(matches!(
+            r.check_sysroot(),
+            Err(ExecError::SysrootIncomplete(_))
+        ));
+
+        std::fs::create_dir_all(stage.join("usr")).unwrap();
+        assert!(r.check_sysroot().is_ok());
+        let _ = std::fs::remove_dir_all(&stage);
     }
 
     #[test]
@@ -608,7 +749,11 @@ mod tests {
         );
         assert_eq!(
             ExecError::PathEscape("/usr/../etc".to_string()).to_string(),
-            "path escapes the re-root boundary: /usr/../etc"
+            "path is outside the sandboxed view: /usr/../etc"
+        );
+        assert_eq!(
+            ExecError::SysrootIncomplete("/stage".to_string()).to_string(),
+            "staged tree has no usr/ to present as /: /stage"
         );
     }
 
@@ -639,7 +784,9 @@ mod tests {
             std::thread::current().id()
         ));
         let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).unwrap();
+        // Every confined dispatch requires a bindable usr/, so a stage
+        // fixture without one is not a stage.
+        std::fs::create_dir_all(p.join("usr")).unwrap();
         p
     }
 
@@ -660,16 +807,18 @@ mod tests {
         let runner = open(RunMode::Prebake, &stage);
         let spec = runner.build_spec(&rule).unwrap();
 
+        // Granted paths are canonical: they are resolved by the child,
+        // inside the bound view, not by us.
         assert_eq!(
-            access_for(&spec, &stage.join("usr/share/icons")),
+            access_for(&spec, Path::new("/usr/share/icons")),
             Some(FsAccess::RO)
         );
         assert_eq!(
-            access_for(&spec, &stage.join("var/cache/icons")),
+            access_for(&spec, Path::new("/var/cache/icons")),
             Some(FsAccess::RW)
         );
 
-        let usr = access_for(&spec, &stage.join("usr")).expect("baseline /usr rule");
+        let usr = access_for(&spec, Path::new("/usr")).expect("baseline /usr rule");
         assert!(usr.read && usr.write && usr.execute, "RX baseline upgraded by the write path");
         let _ = std::fs::remove_dir_all(&stage);
     }
@@ -686,10 +835,10 @@ mod tests {
         let runner = open(RunMode::Prebake, &stage);
         let spec = runner.build_spec(&rule).unwrap();
 
-        assert_eq!(access_for(&spec, &stage.join("usr/share/fonts")), None);
+        assert_eq!(access_for(&spec, Path::new("/usr/share/fonts")), None);
         assert!(
-            spec.fs_allow.iter().all(|r| r.path.exists()),
-            "every granted path must exist: {:?}",
+            spec.fs_allow.iter().all(|r| runner.staged(&r.path).exists()),
+            "every granted path must exist in the stage: {:?}",
             spec.fs_allow
         );
         let _ = std::fs::remove_dir_all(&stage);
@@ -712,14 +861,14 @@ mod tests {
         let runner = open(RunMode::Prebake, &stage);
         let spec = runner.build_spec(&rule).unwrap();
 
-        assert_eq!(access_for(&spec, &stage.join("etc")), Some(FsAccess::RW));
+        assert_eq!(access_for(&spec, Path::new("/etc")), Some(FsAccess::RW));
         // The cache file keeps only the RO baseline grant; the right to
         // write it comes from the directory rule above.
         assert_eq!(
-            access_for(&spec, &stage.join("etc/ld.so.cache")),
+            access_for(&spec, Path::new("/etc/ld.so.cache")),
             Some(FsAccess::RO)
         );
-        assert_eq!(access_for(&spec, &stage.join("etc/ld.so.cache~")), None);
+        assert_eq!(access_for(&spec, Path::new("/etc/ld.so.cache~")), None);
         let _ = std::fs::remove_dir_all(&stage);
     }
 
@@ -733,11 +882,11 @@ mod tests {
         let spec = runner.build_spec(&rule).unwrap();
 
         assert_eq!(
-            access_for(&spec, &stage.join("usr/share/mime")),
+            access_for(&spec, Path::new("/usr/share/mime")),
             Some(FsAccess::RW),
             "the declared directory itself, not its parent"
         );
-        assert_eq!(access_for(&spec, &stage.join("usr/share")), None);
+        assert_eq!(access_for(&spec, Path::new("/usr/share")), None);
         let _ = std::fs::remove_dir_all(&stage);
     }
 
@@ -753,24 +902,32 @@ mod tests {
         let runner = open(RunMode::Prebake, &stage);
         let spec = runner.build_spec(&rule).unwrap();
 
-        let parent = stage.join("var/cache");
-        assert!(parent.is_dir(), "write parent created under the stage");
-        assert_eq!(access_for(&spec, &parent), Some(FsAccess::RW));
+        assert!(
+            stage.join("var/cache").is_dir(),
+            "write parent created under the stage"
+        );
+        assert_eq!(access_for(&spec, Path::new("/var/cache")), Some(FsAccess::RW));
         let _ = std::fs::remove_dir_all(&stage);
     }
 
     #[test]
-    fn creating_a_write_directory_never_reaches_outside_the_root() {
+    fn creating_a_write_directory_never_reaches_outside_the_bound_view() {
         let stage = stage_dir("writeescape");
-        let rule = stage_rule(vec![], vec!["/../outside/cache".into()]);
         let runner = open(RunMode::Prebake, &stage);
-        assert!(matches!(
-            runner.build_spec(&rule),
-            Err(ExecError::PathEscape(_))
-        ));
+        for bad in ["/../outside/cache", "/tmp/outside/cache"] {
+            let rule = stage_rule(vec![], vec![bad.into()]);
+            assert!(
+                matches!(runner.build_spec(&rule), Err(ExecError::PathEscape(_))),
+                "expected PathEscape for {bad}"
+            );
+        }
         assert!(
             !stage.parent().unwrap().join("outside").exists(),
             "must not have created anything above the stage root"
+        );
+        assert!(
+            !Path::new("/tmp/outside").exists(),
+            "must not have created anything outside the bound view"
         );
         let _ = std::fs::remove_dir_all(&stage);
     }
@@ -807,7 +964,7 @@ mod tests {
     }
 
     #[test]
-    fn build_command_appends_path_extras_translated_under_root() {
+    fn build_command_appends_derived_path_extras() {
         use std::time::Duration;
         use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
 
@@ -827,12 +984,12 @@ mod tests {
 
         let runner = open(RunMode::Prebake, Path::new("/stage"));
         let cmd = runner.build_command(&rule, &inv).unwrap();
-        assert_eq!(cmd.program, PathBuf::from("/stage/usr/bin/install-info"));
+        assert_eq!(cmd.program, PathBuf::from("/usr/bin/install-info"));
         assert_eq!(
             cmd.args,
             vec![
-                "/stage/usr/share/info/foo.info".to_string(),
-                "/stage/usr/share/info/dir".to_string(),
+                "/usr/share/info/foo.info".to_string(),
+                "/usr/share/info/dir".to_string(),
             ]
         );
     }
@@ -867,12 +1024,12 @@ mod tests {
         );
     }
 
-    // The blocker: two default rules bake an FHS path into command.args
-    // (update-mime-database, glib-compile-schemas). Left untranslated,
-    // Prebake hands the tool the real host path, which build_spec never
-    // put in fs_allow, and landlock denies it.
+    // Two default rules bake an FHS path into command.args
+    // (update-mime-database, glib-compile-schemas). Under the bind that
+    // path is already the staged one, so it passes through untouched --
+    // the re-rooting this replaced would now point outside the view.
     #[test]
-    fn prebake_re_roots_a_path_baked_into_static_args() {
+    fn prebake_leaves_a_path_baked_into_static_args_alone() {
         use std::time::Duration;
         use triggers_core::{Command, PathPattern, SandboxSpec, TriggerRule};
 
@@ -891,8 +1048,8 @@ mod tests {
         };
         let runner = open(RunMode::Prebake, Path::new("/stage"));
         let cmd = runner.build_command(&rule, &inv).unwrap();
-        assert_eq!(cmd.program, PathBuf::from("/stage/usr/bin/update-mime-database"));
-        assert_eq!(cmd.args, vec!["/stage/usr/share/mime".to_string()]);
+        assert_eq!(cmd.program, PathBuf::from("/usr/bin/update-mime-database"));
+        assert_eq!(cmd.args, vec!["/usr/share/mime".to_string()]);
     }
 
     #[test]
@@ -987,27 +1144,36 @@ mod tests {
         assert!(matches!(err, ExecError::PathEscape(_)), "got {err:?}");
     }
 
-    // Every default rule's static args must survive Prebake: paths
-    // re-rooted, everything else verbatim.
+    // Every default rule must survive Prebake byte-identical, and every
+    // path it names must land inside the bound view -- a rule pointing
+    // anywhere else would reach the host mid-composition.
     #[test]
-    fn the_default_ruleset_translates_cleanly_under_a_stage_root() {
+    fn the_whole_default_ruleset_validates_inside_the_bound_view() {
         let runner = open(RunMode::Prebake, Path::new("/stage"));
         let inv = ParamInvocation {
             extra_args: Vec::new(),
         };
-        let mut rerooted = 0;
+        let mut path_args = 0;
         for rule in triggers_core::default_ruleset() {
-            let cmd = runner.build_command(&rule, &inv).unwrap();
-            for (before, after) in rule.command.args.iter().zip(&cmd.args) {
-                if before.starts_with('/') {
-                    assert_eq!(*after, format!("/stage{before}"), "{}", rule.name);
-                    rerooted += 1;
-                } else {
-                    assert_eq!(after, before, "{}", rule.name);
-                }
+            let cmd = runner
+                .build_command(&rule, &inv)
+                .unwrap_or_else(|e| panic!("{}: {e}", rule.name));
+            assert_eq!(cmd.program, PathBuf::from(&rule.command.program), "{}", rule.name);
+            assert_eq!(cmd.args, rule.command.args, "{}", rule.name);
+            path_args += rule.command.args.iter().filter(|a| a.starts_with('/')).count();
+
+            for p in rule
+                .sandbox
+                .read_paths
+                .iter()
+                .chain(rule.sandbox.write_paths.iter())
+            {
+                runner
+                    .canonical(p)
+                    .unwrap_or_else(|e| panic!("{} declares {p}: {e}", rule.name));
             }
         }
-        assert_eq!(rerooted, 2, "update-mime-database and glib-compile-schemas");
+        assert_eq!(path_args, 2, "update-mime-database and glib-compile-schemas");
     }
 
     #[test]
