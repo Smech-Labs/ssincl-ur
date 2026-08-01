@@ -2780,9 +2780,10 @@ impl Runner {
             &sha_set,
         )?;
         eprintln!(
-            "designer run: malware gate: {:?} -> {} ({} gating of {} recorded across {} files, max {})",
+            "designer run: malware gate: {:?} -> {} scan {} ({} gating of {} recorded across {} files, max {})",
             target.name,
             outcome.status.as_str(),
+            outcome.scan_id.as_str(),
             outcome.finding_count,
             outcome.recorded,
             outcome.files_scanned,

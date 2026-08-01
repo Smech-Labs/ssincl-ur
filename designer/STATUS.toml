@@ -4,6 +4,46 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-08-01"
 notes = """
+2026-08-01 (malware gate -- the fourth ingest criterion):
+Pre-build source scan + promotion gate for docs/design/malware.md,
+over the new autobuilder-malware engine. Same chain of custody as the
+license gate: designer fetches and verifies the bytes itself, enumerates
+them in memory via source_scan, and records the verdict keyed by the
+sha-set it computed. No `[malware_scan]` recipe block exists, so no
+agent-writable knob reaches a verdict.
+
+What blocks and what does not is the part to remember. A scan that
+CANNOT RUN blocks the target (new BlockKind::MalwareUnclear, fail
+closed). A scan that runs and FINDS something does not -- the build
+proceeds, because the sandbox is the containment and the payload
+detectors need a payload. Promotion is where it bites.
+
+Inert until <data-root>/malware exists. Keying activation on the
+directory rather than the journal file matters: open_or_init creates the
+file, so a file check could never turn the gate on. It also makes
+adoption a mkdir instead of a flag day that would refuse every promotion
+at once, since no recipe has a scan yet.
+
+AbiGate gained malware_journal_dir rather than the gate resolving
+deploy-env itself. Resolving inside the gate would mean a journal
+appearing at the real data root silently changes what the test suite
+does; passing it explicitly keeps promotion hermetic. Default None ->
+skipped, matching how the abi gate no-ops without data_dirs.
+
+Known gap: source_scan's sink is (path, bytes), so archive.anomaly sees
+path-based anomalies (absolute, traversal, bidi/control names) but not
+mode bits, link targets, or entry kind. Extending the sink touches the
+license path too, so it is its own change.
+
+6 malware_scan tests; full suite 1049 + 18 + 9 green.
+
+NOTE ON HISTORY: the bulk of this work (malware_scan.rs, the runner and
+promote gates, config/error/model wiring) is committed under d4bf0341
+"designer: rust_plan rebuild_all", not under a commit of its own. A
+concurrent agent bulk-added designer/ and swept it in. Nothing is lost
+and the tree is green, but the commit message there does not describe
+this change -- look here or at docs/design/malware.md instead.
+
 2026-08-01 (rust_plan rebuild_all -- the rustc-epoch lever):
 A rust toolchain bump fires NO rebuild anywhere today. The toolchain provides
 no ABI capability and crates record no rustc version, so after a bump every
