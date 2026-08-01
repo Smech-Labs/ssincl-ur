@@ -229,6 +229,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "set_robust_list" => libc::SYS_set_robust_list,
         "rseq" => libc::SYS_rseq,
         "prlimit64" => libc::SYS_prlimit64,
+        "name_to_handle_at" => libc::SYS_name_to_handle_at,
         "getrlimit" => libc::SYS_getrlimit,
         "getrusage" => libc::SYS_getrusage,
         "times" => libc::SYS_times,
@@ -808,6 +809,17 @@ const BUILD_EXTRA: &[&str] = &[
     // Marginal cost is kernel LSM/seccomp attack surface (same trade already
     // accepted for io_uring and landlock).
     "seccomp",
+
+    // Mount-id lookup. systemd resolves paths with `path_get_mnt_id()`, which
+    // is `name_to_handle_at(AT_HANDLE_MNT_ID_UNIQUE)` -- so `systemctl preset`
+    // against a staged tree died with SIGSYS mid-run (gap-tagged, i.e. an
+    // omission), and no composed image ever got its vendor presets applied.
+    // Handing out a handle is not the dangerous half: the escape is
+    // `open_by_handle_at`, which resolves a handle to an open file bypassing
+    // the visible path namespace, needs CAP_DAC_READ_SEARCH in the initial
+    // user ns, and is deliberately NOT listed here. Same split the common
+    // container profiles draw.
+    "name_to_handle_at",
     #[cfg(target_arch = "x86_64")] "epoll_create",
     #[cfg(target_arch = "x86_64")] "epoll_wait",
     #[cfg(target_arch = "x86_64")] "eventfd",
@@ -847,6 +859,19 @@ mod tests {
             gap.iter().any(|k| k & ACTION_MASK == RET_ALLOW),
             "gap layer must ALLOW the allowlist",
         );
+    }
+
+    // systemd resolves paths through name_to_handle_at (mount-id lookup);
+    // without it every prebake `systemctl preset` died with SIGSYS. The
+    // dangerous half is open_by_handle_at, which turns a handle into an open
+    // file outside the visible namespace -- it must stay unlisted, so a
+    // sandboxed child can name a handle but never redeem one.
+    #[test]
+    fn name_to_handle_at_is_allowed_but_open_by_handle_at_is_not() {
+        let names: Vec<&str> = MINIMAL.iter().chain(BUILD_EXTRA.iter()).copied().collect();
+        assert!(names.contains(&"name_to_handle_at"));
+        assert!(!names.contains(&"open_by_handle_at"));
+        assert!(name_to_nr("name_to_handle_at").is_some());
     }
 
     #[test]
