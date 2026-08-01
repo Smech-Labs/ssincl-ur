@@ -2547,6 +2547,11 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
 
+    let cache_root = designer::malware_scan::resolve_cache_root_from_deploy_env();
+    match &cache_root {
+        Some(c) => eprintln!("designer malware-gaps: reading sources from cache {}", c.display()),
+        None => eprintln!("designer malware-gaps: no source cache found; sources will be fetched"),
+    }
     let total = names.len();
     let (mut covered, mut scanned, mut gaps, mut flagged) = (0usize, 0usize, 0usize, 0usize);
     let mut considered = 0usize;
@@ -2562,6 +2567,7 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
             &dirs.work,
             name,
             !do_scan,
+            cache_root.as_deref(),
         );
         match report.outcome {
             designer::malware_scan::BackfillOutcome::Covered => covered += 1,

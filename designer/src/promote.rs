@@ -4206,7 +4206,7 @@ mod malware_gate_tests {
         let work = tmp.path().join("work");
 
         // Nothing suspicious -> Clean -> promotes.
-        crate::malware_scan::scan_recipe_sources(&jd, &cand, &work, "m4", "1.4.19", "sha-a")
+        crate::malware_scan::scan_recipe_sources(&jd, &cand, &work, "m4", "1.4.19", "sha-a", None)
             .unwrap();
         assert!(refuse_without_malware_scan(Some(&jd), "m4", &cand).is_ok());
 
@@ -4229,7 +4229,7 @@ mod malware_gate_tests {
                 autobuilder_malware::open_or_init(&crate::malware_scan::journal_path(&jd)).unwrap();
             autobuilder_malware::rule_promote(&conn, "buildhook.exec-decoded").unwrap();
         }
-        crate::malware_scan::scan_recipe_sources(&jd, &cand2, &work, "evil", "1.0", "sha-b")
+        crate::malware_scan::scan_recipe_sources(&jd, &cand2, &work, "evil", "1.0", "sha-b", None)
             .unwrap();
 
         let e = refuse_without_malware_scan(Some(&jd), "evil", &cand2).unwrap_err();
@@ -4248,7 +4248,7 @@ mod malware_gate_tests {
         let work = tmp.path().join("work");
 
         let out =
-            crate::malware_scan::scan_recipe_sources(&jd, &cand, &work, "m4", "1.4.19", "sha-a")
+            crate::malware_scan::scan_recipe_sources(&jd, &cand, &work, "m4", "1.4.19", "sha-a", None)
                 .unwrap();
         let conn =
             autobuilder_malware::open_or_init(&crate::malware_scan::journal_path(&jd)).unwrap();

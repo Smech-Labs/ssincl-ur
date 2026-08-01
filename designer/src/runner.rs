@@ -2771,6 +2771,15 @@ impl Runner {
             if sha_set.is_empty() { "<empty>" } else { &sha_set },
         );
         let version = self.recipe_version(&recipe_toml).unwrap_or_default();
+        // The dispatcher's source cache sits beside designer's data dir;
+        // every tarball it has built is already there, so the gate reads
+        // rather than re-downloads. The digest is re-verified either way.
+        let cache_root = self
+            .dirs
+            .root
+            .parent()
+            .map(|d| d.join("state").join("cache"))
+            .filter(|d| d.is_dir());
         let outcome = crate::malware_scan::scan_recipe_sources(
             &journal_dir,
             recipe_path,
@@ -2778,6 +2787,7 @@ impl Runner {
             &target.name,
             &version,
             &sha_set,
+            cache_root.as_deref(),
         )?;
         eprintln!(
             "designer run: malware gate: {:?} -> {} scan {} ({} gating of {} recorded across {} files, max {})",
