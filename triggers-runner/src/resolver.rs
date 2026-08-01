@@ -1,10 +1,11 @@
-//! Per-matched-path parameter substitution for the three parameterized
-//! rules in the default ruleset.
+//! Per-matched-path parameter substitution for the parameterized rules
+//! in the default ruleset.
 //!
 //! The static commands in `triggers_core::default_ruleset` for
-//! `gtk-update-icon-cache`, `semodule`, and `install-info` carry only the
-//! invariant prefix; the per-match argument is filled in here at dispatch
-//! time. `derive` returns one `ParamInvocation` per logical fire:
+//! `gtk-update-icon-cache`, `semodule`, `install-info` and
+//! `systemctl-preset` carry only the invariant prefix; the per-match
+//! argument is filled in here at dispatch time. `derive` returns one
+//! `ParamInvocation` per logical fire:
 //!
 //! - `gtk-update-icon-cache`: one fire per unique theme directory
 //!   beneath `/usr/share/icons`. Many icon files can change in a single
@@ -14,6 +15,9 @@
 //!   installs a single module at a time.
 //! - `install-info`: one fire per matched `.info` file, appending the
 //!   canonical `/usr/share/info/dir` as the second positional argument.
+//! - `systemctl-preset`: one fire naming every unit file the transaction
+//!   installed. `systemctl preset` takes a list, so this is one call, not
+//!   one per unit.
 //!
 //! `derive` returns `None` for rules that take no per-match argument --
 //! the runner dispatches those with the static command alone. It returns
@@ -40,8 +44,9 @@ pub(crate) enum ExtraArg {
     /// Canonical absolute path; the runner translates it under `root`
     /// before passing it to the program.
     Path(PathBuf),
-    /// Literal string passed through unchanged.
-    #[allow(dead_code)]
+    /// Literal string passed through unchanged. Used where the argument
+    /// is a name rather than a location -- a systemd unit name must not
+    /// be re-rooted under a staging tree.
     Literal(String),
 }
 
@@ -53,8 +58,61 @@ pub(crate) fn derive(rule_name: &str, matched: &[&Path]) -> Option<Vec<ParamInvo
             matched,
             &[ExtraArg::Path(PathBuf::from("/usr/share/info/dir"))],
         )),
+        "systemctl-preset" => Some(systemd_units(matched)),
         _ => None,
     }
+}
+
+const UNIT_DIR: &str = "/usr/lib/systemd/system";
+
+/// Unit types a vendor preset can act on. `.device` and `.scope` are
+/// excluded because they are never installable: the kernel and the
+/// manager own them.
+const UNIT_SUFFIXES: &[&str] = &[
+    ".service",
+    ".socket",
+    ".timer",
+    ".path",
+    ".mount",
+    ".automount",
+    ".swap",
+    ".target",
+    ".slice",
+];
+
+/// One fire naming every unit the transaction installed.
+///
+/// A single invocation rather than one per unit: `systemctl preset`
+/// takes a list, and one call means one round trip to the manager and
+/// one enablement pass instead of N.
+///
+/// Only files sitting *directly* in the unit directory count. Everything
+/// beneath it is something else -- `foo.target.wants/bar.service` is an
+/// enablement symlink (presetting it would name a unit the package does
+/// not own), and `foo.service.d/override.conf` is a drop-in, not a unit.
+/// Names, not paths, so `ExtraArg::Literal`: `systemctl` wants a unit
+/// name and would read a re-rooted path as a file to load.
+fn systemd_units(matched: &[&Path]) -> Vec<ParamInvocation> {
+    let dir = Path::new(UNIT_DIR);
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for p in matched {
+        if p.parent() != Some(dir) {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !UNIT_SUFFIXES.iter().any(|s| name.ends_with(s)) {
+            continue;
+        }
+        names.insert(name.to_string());
+    }
+    if names.is_empty() {
+        return Vec::new();
+    }
+    vec![ParamInvocation {
+        extra_args: names.into_iter().map(ExtraArg::Literal).collect(),
+    }]
 }
 
 fn gtk_themes(matched: &[&Path]) -> Vec<ParamInvocation> {
@@ -194,5 +252,65 @@ mod tests {
         assert!(derive("gtk-update-icon-cache", &matched).unwrap().is_empty());
         assert!(derive("semodule", &matched).unwrap().is_empty());
         assert!(derive("install-info", &matched).unwrap().is_empty());
+        assert!(derive("systemctl-preset", &matched).unwrap().is_empty());
+    }
+
+    #[test]
+    fn systemd_units_batches_every_installed_unit_into_one_fire() {
+        let a = p("/usr/lib/systemd/system/nfs-server.service");
+        let b = p("/usr/lib/systemd/system/nfs-mountd.service");
+        let c = p("/usr/lib/systemd/system/rpc-statd.socket");
+        let matched: Vec<&Path> = vec![&a, &b, &c];
+        let inv = derive("systemctl-preset", &matched).unwrap();
+        assert_eq!(inv.len(), 1, "one systemctl call, not one per unit");
+        assert_eq!(
+            inv[0].extra_args,
+            vec![
+                ExtraArg::Literal("nfs-mountd.service".into()),
+                ExtraArg::Literal("nfs-server.service".into()),
+                ExtraArg::Literal("rpc-statd.socket".into()),
+            ],
+            "names, sorted and deduped -- not paths"
+        );
+    }
+
+    #[test]
+    fn systemd_units_ignores_wants_links_and_drop_ins() {
+        // A .wants symlink names a unit the installing package may not
+        // own, and a drop-in is not a unit at all.
+        let a = p("/usr/lib/systemd/system/multi-user.target.wants/nfs-server.service");
+        let b = p("/usr/lib/systemd/system/sshd.service.d/override.conf");
+        let c = p("/usr/lib/systemd/system/README");
+        let matched: Vec<&Path> = vec![&a, &b, &c];
+        assert!(derive("systemctl-preset", &matched).unwrap().is_empty());
+    }
+
+    #[test]
+    fn systemd_units_accepts_every_installable_unit_type_and_templates() {
+        let paths: Vec<PathBuf> = [
+            "a.service", "b.socket", "c.timer", "d.path", "e.mount",
+            "f.automount", "g.swap", "h.target", "i.slice", "j@.service",
+        ]
+        .iter()
+        .map(|n| p(&format!("/usr/lib/systemd/system/{n}")))
+        .collect();
+        let matched: Vec<&Path> = paths.iter().map(|x| x.as_path()).collect();
+        let inv = derive("systemctl-preset", &matched).unwrap();
+        assert_eq!(inv[0].extra_args.len(), 10, "template units included");
+
+        // Not installable: the manager and the kernel own these.
+        let d = p("/usr/lib/systemd/system/x.device");
+        let s = p("/usr/lib/systemd/system/y.scope");
+        let matched: Vec<&Path> = vec![&d, &s];
+        assert!(derive("systemctl-preset", &matched).unwrap().is_empty());
+    }
+
+    #[test]
+    fn systemd_units_dedupes_a_unit_named_twice() {
+        let a = p("/usr/lib/systemd/system/nfs-server.service");
+        let b = p("/usr/lib/systemd/system/nfs-server.service");
+        let matched: Vec<&Path> = vec![&a, &b];
+        let inv = derive("systemctl-preset", &matched).unwrap();
+        assert_eq!(inv[0].extra_args.len(), 1);
     }
 }

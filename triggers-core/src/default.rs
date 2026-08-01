@@ -122,18 +122,26 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
         ),
         // Realizes the vendor preset policy (e.g. enable systemd-timesyncd)
         // that daemon-reload does not. enable-only never disables an
-        // operator's deliberate enable. Watches presets (policy) and units (a
-        // new unit must get its preset). Offline this relies on systemctl's
-        // file-only mode on the staged root as `/`; the runner errors loudly
-        // if that does not hold. Enablement lands in /etc/systemd/system.
+        // operator's deliberate enable. Parameterized: one fire naming the
+        // units this transaction installed, resolved by triggers-runner.
+        //
+        // Not `preset-all`, which cannot work on a live system: it walks
+        // every unit file in the search path, /run/systemd/transient
+        // included, and fails on the first transient unit it meets. An
+        // interactive `sudo pkg install` always has a logind session scope
+        // sitting there, so preset-all failed on essentially every install,
+        // partway through -- applying some enablements and not others.
+        // Presetting only the transaction's own units is also what the unit
+        // owner means, and is what rpm's %systemd_post does.
+        //
+        // Offline this relies on systemctl's file-only mode on the staged
+        // root as `/`; the runner errors loudly if that does not hold.
+        // Enablement lands in /etc/systemd/system.
         rule(
             "systemctl-preset",
-            &[
-                "/usr/lib/systemd/system-preset/**",
-                "/usr/lib/systemd/system/**",
-            ],
+            &["/usr/lib/systemd/system/**"],
             "/usr/bin/systemctl",
-            &["preset-all", "--preset-mode=enable-only"],
+            &["preset", "--preset-mode=enable-only"],
             &["/usr/lib/systemd"],
             &["/etc/systemd/system"],
         ),

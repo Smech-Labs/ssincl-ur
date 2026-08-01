@@ -190,10 +190,11 @@ mod tests {
     fn command_for_resolves_a_real_rule_and_strips_param_suffix() {
         // A pinned rule from the default ruleset resolves to its argv.
         assert_eq!(command_for("ldconfig").as_deref(), Some("/usr/sbin/ldconfig"));
-        // The systemctl-preset rule we added carries its enable-only flag.
+        // The systemctl-preset rule carries its static prefix; the unit
+        // names are appended per fire by the resolver.
         assert_eq!(
             command_for("systemctl-preset").as_deref(),
-            Some("/usr/bin/systemctl preset-all --preset-mode=enable-only")
+            Some("/usr/bin/systemctl preset --preset-mode=enable-only")
         );
         // A parameterized result name (with a path suffix) still resolves to
         // the base rule's static command.

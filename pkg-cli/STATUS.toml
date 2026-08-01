@@ -4,6 +4,16 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 82
 last_updated = "2026-07-31"
 notes = """
+2026-07-31 (bare `triggers run` feeds the parameterized rules): with no
+--changed, the command selected every rule but passed an empty changed-path set,
+so the parameterized rules (gtk-update-icon-cache, semodule, install-info, and
+now systemctl-preset) resolved to zero arguments and silently did nothing -- the
+bare run advertised "regenerate every cache, apply presets" and applied no
+presets at all. It now hands them every path owned by an installed package, read
+from pkg-state, which is what "as if everything had just been installed" means.
+Best-effort: no state DB (rescue shell, half-built image) degrades to no paths
+with a -v note, and the unparameterized rules still run.
+
 2026-07-31 (cross-lane, maintainer-sanctioned -- triggers-runner fix): a
 skipped trigger is no longer counted or reported as a failure. triggers-runner
 now yields ExecStatus::Skipped for a rule whose command is not installed, which

@@ -54,10 +54,11 @@
 //! treatment: an absent one is simply dropped, since there is nothing
 //! there to read and materializing it would be inventing state.
 //!
-//! Parameter substitution: three rules in the default ruleset
-//! (`gtk-update-icon-cache`, `semodule`, `install-info`) need an
-//! argument derived from the matched paths. `run_with_changes`
-//! consults `crate::resolver` to compute per-rule invocations; each
+//! Parameter substitution: four rules in the default ruleset
+//! (`gtk-update-icon-cache`, `semodule`, `install-info`,
+//! `systemctl-preset`) need an argument derived from the matched paths.
+//! `run_with_changes` consults `crate::resolver` to compute per-rule
+//! invocations; each
 //! parameterized fire produces its own `TriggerResult` with the
 //! disambiguating path appended to `rule_name` (e.g.
 //! `gtk-update-icon-cache(/usr/share/icons/hicolor)`). `run` is a
@@ -172,9 +173,9 @@ pub fn open(mode: RunMode, root: &Path) -> Runner {
 
 impl Runner {
     /// Dispatch each affected rule with its static command. Parameterized
-    /// rules (gtk-update-icon-cache, semodule, install-info) need
-    /// per-match arguments that this shorthand does not provide -- they
-    /// fire zero times. For full coverage of the default ruleset, callers
+    /// rules (gtk-update-icon-cache, semodule, install-info,
+    /// systemctl-preset) need per-match arguments that this shorthand does
+    /// not provide -- they fire zero times. For full coverage of the default ruleset, callers
     /// should use `run_with_changes` and pass the original changed paths.
     pub fn run(&mut self, affected: &[&TriggerRule]) -> Vec<TriggerResult> {
         self.run_with_changes(affected, &[])

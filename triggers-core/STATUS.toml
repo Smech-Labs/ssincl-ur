@@ -2,8 +2,28 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/triggers-core.md"
 progress_pct = 100
-last_updated = "2026-07-27"
+last_updated = "2026-07-31"
 notes = """
+2026-07-31 (RFC: systemctl-preset presets units, not everything): the
+preset-all form landed 2026-07-27 cannot run on a live system. It walks every
+unit file in the search path, /run/systemd/transient included, and fails on the
+first transient unit -- and an interactive `sudo pkg install` always has a
+logind session scope there, so it failed on essentially every install, partway
+through, applying some enablements and not others. Observed on the VM as
+"Failed to preset all units: Unit /run/systemd/transient/session-16.scope is
+transient or generated". The rule is now `systemctl preset
+--preset-mode=enable-only` parameterized over the units the transaction
+installed (resolver lives in triggers-runner), which is also what the unit
+owner means and what rpm %systemd_post does. The `/usr/lib/systemd/system-preset/**`
+watch is dropped: a preset-policy-only change has no unit to name, and the
+first-boot regeneration pass covers the factory-reset case. Unit-name matching
+is a whitelist -- systemd's eleven types minus .device and .scope, which are
+never installable. Verified against a real systemctl with --root: an alias
+symlink in the batch is resolved and harmless (rc=0), but one non-unit name
+fails the WHOLE batch and enables nothing (systemctl appends .service to an
+extensionless name, so a stray README becomes README.service). A whitelist miss
+costs one unpreset unit; a blacklist miss costs the entire transaction.
+
 2026-07-27 (RFC: systemctl-preset rule added): new default-ruleset
 entry `systemctl-preset` realizes the vendor systemd preset policy
 (e.g. enable systemd-timesyncd.service), which the existing

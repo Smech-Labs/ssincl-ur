@@ -92,3 +92,28 @@ fn ldconfig_pattern_matches_a_real_library_path() {
     assert!(ldc.matches_path(&PathBuf::from("/usr/lib64/libpthread.so.0")));
     assert!(!ldc.matches_path(&PathBuf::from("/usr/share/foo")));
 }
+
+// preset-all cannot run on a live system: it walks the whole unit search
+// path, /run/systemd/transient included, and dies on the first transient
+// unit -- and an interactive `sudo pkg install` always has a logind
+// session scope there. The rule presets the transaction's own units
+// instead, which is also what the unit owner means.
+#[test]
+fn systemctl_preset_names_units_rather_than_presetting_everything() {
+    use std::path::PathBuf;
+    let r = default_ruleset();
+    let preset = r.iter().find(|x| x.name == "systemctl-preset").unwrap();
+    assert_eq!(
+        preset.command.args,
+        vec!["preset".to_string(), "--preset-mode=enable-only".to_string()],
+    );
+    assert!(
+        !preset.command.args.iter().any(|a| a == "preset-all"),
+        "preset-all fails on any system with a transient unit"
+    );
+    // Watches installed unit files; the per-unit argument comes from the
+    // matched paths, so a preset-policy-only change has nothing to name
+    // and is left to the first-boot regeneration path.
+    assert!(preset.matches_path(&PathBuf::from("/usr/lib/systemd/system/nfs-server.service")));
+    assert!(!preset.matches_path(&PathBuf::from("/usr/lib/systemd/system-preset/50-default.preset")));
+}

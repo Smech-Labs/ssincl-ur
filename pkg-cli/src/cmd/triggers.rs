@@ -14,7 +14,13 @@ use crate::common::{triggers, verbose};
 pub fn run(ctx: &Ctx, args: TriggersRunArgs) -> Result<(), Error> {
     let ruleset = default_ruleset();
     let (selected, changed): (Vec<&TriggerRule>, Vec<PathBuf>) = if args.changed.is_empty() {
-        (ruleset.iter().collect(), Vec::new())
+        // Every rule fires, and the parameterized ones (which need paths
+        // to name a theme, a module, a unit) are handed the whole
+        // installed file set -- "as if everything had just been
+        // installed", which is what a bare run means. Without this they
+        // resolve to zero arguments and silently do nothing, which is
+        // how `pkg triggers run` came to leave presets unapplied.
+        (ruleset.iter().collect(), installed_paths(ctx))
     } else {
         (affected_rules(&ruleset, &args.changed), args.changed.clone())
     };
@@ -39,6 +45,29 @@ pub fn run(ctx: &Ctx, args: TriggersRunArgs) -> Result<(), Error> {
         )));
     }
     Ok(())
+}
+
+/// Every path owned by an installed package, as the changed-path set for
+/// a bare run.
+///
+/// Best-effort by design: a system with no state DB yet (a rescue shell,
+/// a half-built image) should still be able to regenerate its caches, so
+/// a state error degrades to "no paths" -- the unparameterized rules,
+/// which is all such a system has, still run.
+fn installed_paths(ctx: &Ctx) -> Vec<PathBuf> {
+    let Ok(state) = pkg_state::open(&ctx.state_root) else {
+        verbose::log(1, "no package state; parameterized rules have nothing to name");
+        return Vec::new();
+    };
+    let paths: Vec<PathBuf> = state
+        .list()
+        .flat_map(|(_, manifest)| manifest.files.iter().map(|f| PathBuf::from(f.path())))
+        .collect();
+    verbose::log(
+        1,
+        format!("{} installed path(s) offered to the ruleset", paths.len()),
+    );
+    paths
 }
 
 /// List the ruleset: rule name, its watch globs, and the command it runs.
@@ -131,6 +160,31 @@ mod tests {
         assert_eq!(v["skipped"], 2);
         assert_eq!(v["results"][1]["ok"], true);
         assert_eq!(v["results"][1]["status"], "skipped");
+    }
+
+    fn ctx_for(root: &std::path::Path) -> Ctx {
+        Ctx {
+            state_root: root.to_path_buf(),
+            repo_dir: root.to_path_buf(),
+            payload_dir: root.to_path_buf(),
+            repo_url: Vec::new(),
+            tuf_root: Vec::new(),
+            configured: Vec::new(),
+            include_subpkgs: Vec::new(),
+            confirm: crate::common::confirm::Level::default(),
+            assume_yes: false,
+            json: false,
+        }
+    }
+
+    // A rescue shell or a half-built image has no state DB, and still
+    // wants its caches regenerated. The parameterized rules have nothing
+    // to name, the rest run.
+    #[test]
+    fn installed_paths_degrades_to_empty_without_a_state_db() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = ctx_for(&tmp.path().join("nonexistent"));
+        assert!(installed_paths(&ctx).is_empty());
     }
 
     #[test]
