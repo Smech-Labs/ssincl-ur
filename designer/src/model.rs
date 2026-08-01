@@ -196,6 +196,11 @@ string_enum!(
         RustChangeNeeded     = "rust_change_needed",
         ConflictingOptions   = "conflicting_options",
         LicenseUnclear       = "license_unclear",
+        /// The pre-build malware scan could not run at all (journal
+        /// unwritable, unreachable upstream, unreadable archive).
+        /// Findings themselves never block a build -- only the scan
+        /// failing to run does.
+        MalwareUnclear       = "malware_unclear",
         UpstreamChoice       = "upstream_choice",
         BudgetExhausted      = "budget_exhausted",
         DepInferenceUncertain = "dep_inference_uncertain",

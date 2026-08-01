@@ -2,8 +2,36 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-07-29"
+last_updated = "2026-08-01"
 notes = """
+2026-08-01 (rust_plan rebuild_all -- the rustc-epoch lever):
+A rust toolchain bump fires NO rebuild anywhere today. The toolchain provides
+no ABI capability and crates record no rustc version, so after a bump every
+crate is stale but the graph stays internally consistent -- each crate still
+requires exactly the hashes the others still provide. Both ABI detectors are
+relational, so neither can see a global move: the edge-triggered
+cascade_abi_rebuilds finds no cap removed, and bump-watcher's level-triggered
+compute_drift finds no drift. plan_diff could not express the repair either,
+since it compares cmp_nvr(version, 0, have, 0) and a re-plan of the same
+Cargo.lock is Unchanged for every crate.
+NOW: rust_plan takes rebuild_all=true, which classifies an equal-version
+dependency as release-up at the registry's release+1 instead of unchanged.
+Superseded stays skipped (the registry is ahead of what this lock pins, so
+re-filing would downgrade; that crate belongs to whichever lock does pin it).
+Deliberately operator-driven, not automatic: the wave is ~235 crates plus the
+app binaries, and the operator picks when the build system can absorb it.
+Sequencing: rust must reach a Buildroot rollover BEFORE the wave is planned,
+or the crates recompile against the old toolchain.
+Plan every lock sharing a registry into ONE closure, largest first -- a later
+plan of an already-filed crate at the same N-V-R dedups to the earlier one, so
+whichever lock plans first wins the rendered feature set.
+NOT done, and the reason this is a compromise: nothing detects the epoch. See
+STATUS notes on the full design -- stamping env.rustc_version into pkg-meta
+would make staleness relational again and let bump-watcher raise one finding
+per epoch. force_rebuild_consumers stays unwired on purpose: it is what
+abi-rebuild.md:113 names, but designer hardcodes false past it and its blast
+radius is index.all_packages(), the whole repo.
+
 2026-07-29 (rust_plan plans workspace hubs -- path deps are internal crates):
 rust_plan hard-errored on any non-registry dep, so a workspace hub like pkg-cli
 (one tool + 48 sibling path crates) could not be planned at all; that gap is

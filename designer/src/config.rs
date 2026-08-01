@@ -104,6 +104,18 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license_api_socket: Option<String>,
 
+    /// Explicit override for the malware journal directory (the
+    /// fourth ingest criterion). When unset it resolves to
+    /// `<data-root>/malware` via deploy-env, and the gate stays
+    /// INERT until that directory exists -- so a host that has not
+    /// adopted the criterion is unaffected, and enabling it is a
+    /// `mkdir` rather than a config edit. Findings never block a
+    /// build; only the scan failing to run does. Promotion refuses a
+    /// candidate whose scan is unresolved.
+    /// See docs/design/malware.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub malware_journal_dir: Option<String>,
+
     /// Multi-registry map. Each entry names a canonical recipe
     /// registry and its on-disk root (same shape a single
     /// `canonical_recipes_root` points at: a dir holding
@@ -513,6 +525,7 @@ impl Config {
             registries: Vec::new(),
             default_registry: None,
             license_api_socket: Some("data/state/license-api.sock".to_string()),
+            malware_journal_dir: None,
             dispatcher_token: TokenSource::File {
                 path: "data/keys/designer.token".to_string(),
             },

@@ -313,9 +313,11 @@ pub fn decide_proposal(
                 ctx.scratch_stage_repo_root.as_deref(),
                 ctx.topology.as_ref(),
             );
+            let malware_dir = crate::malware_scan::resolve_journal_dir(None);
             let gate = crate::promote::AbiGate {
                 data_dirs: ctx.data_dirs,
                 stage_roots: &stage_roots,
+                malware_journal_dir: malware_dir.as_deref(),
             };
             let promote = crate::promote::promote_proposal(ctx.journal, &root, id, actor, note, gate)
                 .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;

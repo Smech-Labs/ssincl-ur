@@ -843,6 +843,18 @@ impl Runner {
             ));
         }
 
+        // Malware gate: same chain of custody as the license gate, and
+        // the same fail-closed rule -- but note what does NOT block. A
+        // scan that runs and finds something records `needs_review` and
+        // the build proceeds: the sandbox is the containment, and the
+        // payload detectors need a payload. Only the scan failing to
+        // run at all blocks. See docs/design/malware.md.
+        if let Err(e) = self.ensure_malware_scan(target, &recipe_path) {
+            return Ok(BeginOutcome::Done(
+                self.surface_malware_scan_failure(target, &e)?,
+            ));
+        }
+
         // Proactive peer-pin gate: hold rather than dispatch against a peer
         // member whose pinned N-V-R has not published yet (see
         // hold_on_unbacked_peer). Makes target_retry re-gate against current
@@ -2733,6 +2745,90 @@ impl Runner {
             block_id,
         })
     }
+
+    /// The pre-build half of the malware gate: make sure a source scan
+    /// covers this recipe at its current sha-set, running the detectors
+    /// if not. Inert until `<data-root>/malware` exists, so a host that
+    /// has not adopted the criterion is unaffected.
+    fn ensure_malware_scan(&self, target: &Target, recipe_path: &Path) -> Result<(), Error> {
+        let Some(journal_dir) =
+            crate::malware_scan::resolve_journal_dir(self.config.malware_journal_dir.as_deref())
+        else {
+            return Ok(());
+        };
+        let recipe_toml = recipe_path.join("recipe.toml");
+        if !recipe_toml.is_file() {
+            return Ok(());
+        }
+        let sha_set = crate::promote::source_sha_set(&recipe_toml)?;
+        if crate::malware_scan::already_scanned(&journal_dir, &target.name, &sha_set)? {
+            return Ok(());
+        }
+
+        eprintln!(
+            "designer run: malware gate: scanning sources of {:?} (sha-set {})",
+            target.name,
+            if sha_set.is_empty() { "<empty>" } else { &sha_set },
+        );
+        let version = self.recipe_version(&recipe_toml).unwrap_or_default();
+        let outcome = crate::malware_scan::scan_recipe_sources(
+            &journal_dir,
+            recipe_path,
+            &self.dirs.work,
+            &target.name,
+            &version,
+            &sha_set,
+        )?;
+        eprintln!(
+            "designer run: malware gate: {:?} -> {} ({} gating of {} recorded across {} files, max {})",
+            target.name,
+            outcome.status.as_str(),
+            outcome.finding_count,
+            outcome.recorded,
+            outcome.files_scanned,
+            outcome.max_severity.as_str(),
+        );
+        Ok(())
+    }
+
+    /// Scan-infrastructure failure: block instead of dispatching an
+    /// unscanned build. Note this is NOT what happens when the scan
+    /// finds something -- findings let the build proceed and are
+    /// settled at promotion.
+    fn surface_malware_scan_failure(&self, target: &Target, e: &Error) -> Result<Step, Error> {
+        let block_id = self.journal.open_block(&NewBlock {
+            target_id: Some(target.id.clone()),
+            closure_id: None,
+            kind: BlockKind::MalwareUnclear,
+            summary: format!("malware scan failed for {:?} before first build", target.name),
+            detail: format!(
+                "The pre-build malware gate could not record a scan for {:?}: {e}. \
+                 Designer refuses to dispatch an unscanned recipe (fail closed). \
+                 Typical causes: an unwritable malware journal under the resolved \
+                 data root, an unreachable upstream, or a source archive the \
+                 reader cannot enumerate. Fix the infrastructure, then resolve \
+                 this block with the `retry` instruction; the scan re-runs \
+                 automatically on the next dispatch of this target.",
+                target.name,
+            ),
+            attempts_ladder: "[]".into(),
+            waiting_for_target_id: None,
+        })?;
+        Ok(Step::Failed {
+            target_id: target.id.clone(),
+            block_id,
+        })
+    }
+
+    /// `[recipe].version` from a recipe.toml, for stamping the scan row.
+    fn recipe_version(&self, recipe_toml: &Path) -> Option<String> {
+        let text = std::fs::read_to_string(recipe_toml).ok()?;
+        let doc: toml::Value = toml::from_str(&text).ok()?;
+        doc.get("recipe")?
+            .get("version")?
+            .as_str()
+            .map(str::to_string)
+    }
 }
 
 /// Outcome of a rule condition match. Carries any capture groups
@@ -3629,6 +3725,7 @@ mod tests {
                 canonical_recipes_root: None,
                 canonical_registry_name: None,
                 license_api_socket: None,
+                malware_journal_dir: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -4630,6 +4727,7 @@ recipe_path = "/abs/libxcrypt"
                 canonical_recipes_root: None,
                 canonical_registry_name: None,
                 license_api_socket: None,
+                malware_journal_dir: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
                 explore_budget: ExploreBudget::default(),
@@ -5392,6 +5490,7 @@ recipe_path = "/abs/b"
                 canonical_recipes_root: None,
                 canonical_registry_name: None,
                 license_api_socket: None,
+                malware_journal_dir: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -5441,6 +5540,7 @@ recipe_path = "/abs/b"
                 canonical_recipes_root: None,
                 canonical_registry_name: None,
                 license_api_socket: None,
+                malware_journal_dir: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -6991,6 +7091,7 @@ recipe_path = "{}"
                 canonical_recipes_root: None,
                 canonical_registry_name: None,
                 license_api_socket: None,
+                malware_journal_dir: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -7052,6 +7153,7 @@ recipe_path = "{}"
                 canonical_recipes_root: None,
                 canonical_registry_name: None,
                 license_api_socket: None,
+                malware_journal_dir: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -7088,6 +7190,7 @@ recipe_path = "{}"
                 canonical_recipes_root: None,
                 canonical_registry_name: None,
                 license_api_socket: None,
+                malware_journal_dir: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -7184,6 +7287,7 @@ recipe_path = "{}"
                 canonical_recipes_root: None,
                 canonical_registry_name: None,
                 license_api_socket: None,
+                malware_journal_dir: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -7226,6 +7330,7 @@ recipe_path = "{}"
                 canonical_recipes_root: None,
                 canonical_registry_name: None,
                 license_api_socket: None,
+                malware_journal_dir: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,
@@ -7581,6 +7686,7 @@ recipe_path = "/abs/readline"
                 canonical_recipes_root: None,
                 canonical_registry_name: None,
                 license_api_socket: None,
+                malware_journal_dir: None,
                 scratch_stage_repo_root: None,
                 dispatcher_token: TokenSource::Inline { token: "tok".into() },
                 max_parallel_targets: 1,

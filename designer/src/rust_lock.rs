@@ -408,8 +408,10 @@ pub enum PlanChange {
     NewLine,
     /// The registry has this line at an older version.
     VersionUp,
-    /// Same version as the registry, re-filed at `release + 1` (the root only;
-    /// a dependency at the registry's version is [`Self::Unchanged`]).
+    /// Same version as the registry, re-filed at `release + 1` -- the root and
+    /// its workspace members always, every dependency too under
+    /// `rebuild_all` (otherwise a dependency at the registry's version is
+    /// [`Self::Unchanged`]).
     ReleaseUp,
     /// Older than the registry and filed anyway -- only ever the
     /// operator-provided root, whose downgrade is a deliberate ask.
@@ -508,11 +510,24 @@ impl PlanDiff {
 /// Classify every plan entry against the registry without touching the disk.
 /// `root_filed` mirrors `write_plan_recipes`'s `app_source`: with no operator
 /// source for the root binary it is not planned at all, so it gets no entry.
+///
+/// `rebuild_all` re-cuts the whole lock: a dependency the registry already
+/// carries at exactly this version classifies [`PlanChange::ReleaseUp`]
+/// instead of [`PlanChange::Unchanged`]. This is the rustc-epoch lever --
+/// a toolchain upgrade leaves the graph internally consistent but uniformly
+/// stale, so no relational detector can see it and the N-V-R comparison here
+/// is `Equal` for every crate. It stays operator-driven precisely so the mass
+/// wave lands when the build system can absorb it.
+///
+/// [`PlanChange::Superseded`] is untouched: the registry carries a newer
+/// version than this lock pins, so re-filing at the lock's version would be a
+/// downgrade. Such a crate is some other lock's to re-cut.
 pub fn plan_diff(
     plan: &RustLockPlan,
     names: &CrateNames,
     root_filed: bool,
     release: u32,
+    rebuild_all: bool,
 ) -> PlanDiff {
     let mut entries = Vec::new();
     for p in &plan.packages {
@@ -528,7 +543,9 @@ pub fn plan_diff(
                 // A workspace member's version IS the app's version: it moves
                 // with the root and is not independently supersedable, so it
                 // is filed on the same terms as the root.
-                std::cmp::Ordering::Equal if p.needs_app_source() => PlanChange::ReleaseUp,
+                std::cmp::Ordering::Equal if p.needs_app_source() || rebuild_all => {
+                    PlanChange::ReleaseUp
+                }
                 std::cmp::Ordering::Equal => PlanChange::Unchanged,
                 std::cmp::Ordering::Less if p.needs_app_source() => PlanChange::Downgrade,
                 std::cmp::Ordering::Less => PlanChange::Superseded,
@@ -1163,12 +1180,14 @@ pub struct PlannedCandidate {
 /// only when `app_source` supplies its `(url, sha256)`; a dependency library
 /// synthesizes its crates.io source. Returns the ordered candidate list plus
 /// the classified diff -- which is also what decided what got written.
+/// `rebuild_all` is the rustc-epoch lever; see [`plan_diff`].
 pub fn write_plan_recipes(
     plan: &RustLockPlan,
     staging_dir: &Path,
     app_source: Option<(&str, &str)>,
     release: u32,
     names: &CrateNames,
+    rebuild_all: bool,
 ) -> Result<(Vec<PlannedCandidate>, PlanDiff), Error> {
     // An internal crate has no crates.io source to fall back on, so a plan
     // that carries workspace members cannot be written without the app
@@ -1192,7 +1211,7 @@ pub fn write_plan_recipes(
             )));
         }
     }
-    let diff = plan_diff(plan, names, app_source.is_some(), release);
+    let diff = plan_diff(plan, names, app_source.is_some(), release, rebuild_all);
     let filed: BTreeMap<&str, &PlanEntry> = diff
         .entries
         .iter()
@@ -1236,6 +1255,7 @@ pub fn write_plan_recipes(
 ///
 /// `plan` must already have been through [`apply_registry_names`] with the same
 /// `names`; the caller does that so it reports resolved names too.
+/// `rebuild_all` is the rustc-epoch lever; see [`plan_diff`].
 #[allow(clippy::too_many_arguments)]
 pub fn submit_plan(
     dirs: &DataDirs,
@@ -1250,6 +1270,7 @@ pub fn submit_plan(
     release: u32,
     upstream: &str,
     attribution: &crate::model::Attribution,
+    rebuild_all: bool,
 ) -> Result<(Vec<SubmitOutcome>, PlanDiff), Error> {
     if journal.closure_by_name(closure_name)?.is_none() {
         journal.insert_closure_with_state(
@@ -1266,7 +1287,8 @@ pub fn submit_plan(
         journal.set_closure_stage_mode(closure_name, true)?;
     }
 
-    let (candidates, diff) = write_plan_recipes(plan, staging_dir, app_source, release, names)?;
+    let (candidates, diff) =
+        write_plan_recipes(plan, staging_dir, app_source, release, names, rebuild_all)?;
     let plan_id = format!("rustplan:{}", diff.digest());
     // Every crate in the lock is here because the root app pulls it in.
     // The root binary itself keeps the caller's attribution -- it is the
@@ -1575,7 +1597,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
 
         // With an app source, the root is written last (topo).
-        let (cands, _) = write_plan_recipes(&plan, tmp.path(), Some(("https://app/myapp-1.0.0.tar.gz", "deedbeef")), 1, &CrateNames::empty()).unwrap();
+        let (cands, _) = write_plan_recipes(&plan, tmp.path(), Some(("https://app/myapp-1.0.0.tar.gz", "deedbeef")), 1, &CrateNames::empty(), false).unwrap();
         let names: Vec<&str> = cands.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(*names.last().unwrap(), "myapp", "root binary written last");
         assert!(names.contains(&"rust-sha2") && names.contains(&"rust-cfg-if"));
@@ -1595,7 +1617,7 @@ mod tests {
 
         // Without an app source, the root is skipped (deps still written).
         let tmp2 = tempfile::tempdir().unwrap();
-        let (deps_only, _) = write_plan_recipes(&plan, tmp2.path(), None, 1, &CrateNames::empty()).unwrap();
+        let (deps_only, _) = write_plan_recipes(&plan, tmp2.path(), None, 1, &CrateNames::empty(), false).unwrap();
         assert!(!deps_only.iter().any(|c| c.name == "myapp"), "root skipped without a source");
         assert!(deps_only.iter().any(|c| c.name == "rust-sha2"));
     }
@@ -1906,7 +1928,7 @@ mod tests {
         apply_registry_names(&mut plan, &names);
 
         let tmp = tempfile::tempdir().unwrap();
-        let (cands, diff) = write_plan_recipes(&plan, tmp.path(), None, 1, &names).unwrap();
+        let (cands, diff) = write_plan_recipes(&plan, tmp.path(), None, 1, &names, false).unwrap();
         assert!(
             !cands.iter().any(|c| c.name == "rust-cfg-if"),
             "a downgrade within a line must not be filed"
@@ -1931,7 +1953,7 @@ mod tests {
         apply_registry_names(&mut plan, &names);
         // Exactly the canonical version: nothing to add, and it reads as
         // "unchanged" rather than "superseded" so a settled re-plan says so.
-        let diff = plan_diff(&plan, &names, false, 1);
+        let diff = plan_diff(&plan, &names, false, 1, false);
         assert_eq!(entry(&diff, "rust-cfg-if").change, PlanChange::Unchanged);
         // Genuinely newer within the line: file it, at a release past canonical.
         assert_eq!(names.release_for("rust-cfg-if", "1.0.9", 1), 1);
@@ -1954,6 +1976,7 @@ mod tests {
             Some(("https://app/myapp-1.0.0.tar.gz", "deedbeef")),
             1,
             &names,
+            false,
         )
         .unwrap();
         assert!(cands.iter().any(|c| c.name == "myapp"));
@@ -1973,7 +1996,7 @@ mod tests {
         let names = CrateNames::load(reg.path());
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
-        let diff = plan_diff(&plan, &names, true, 1);
+        let diff = plan_diff(&plan, &names, true, 1, false);
         let root = entry(&diff, "myapp");
         assert_eq!(root.change, PlanChange::ReleaseUp);
         assert_eq!(root.release, 5);
@@ -1987,9 +2010,9 @@ mod tests {
         let names = CrateNames::empty();
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
-        let diff = plan_diff(&plan, &names, false, 1);
+        let diff = plan_diff(&plan, &names, false, 1, false);
         assert!(!diff.entries.iter().any(|e| e.is_root));
-        assert!(plan_diff(&plan, &names, true, 1).entries.iter().any(|e| e.is_root));
+        assert!(plan_diff(&plan, &names, true, 1, false).entries.iter().any(|e| e.is_root));
     }
 
     #[test]
@@ -2000,7 +2023,7 @@ mod tests {
         let names = CrateNames::load(reg.path());
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
-        let diff = plan_diff(&plan, &names, false, 1);
+        let diff = plan_diff(&plan, &names, false, 1, false);
         // 1.0.4 is a different semver line from the published 0.1.10, so it
         // takes a suffixed name and is flagged as a new coexisting line.
         let e = entry(&diff, "rust-cfg-if-1_0");
@@ -2019,7 +2042,7 @@ mod tests {
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
         let tmp = tempfile::tempdir().unwrap();
-        let (cands, diff) = write_plan_recipes(&plan, tmp.path(), None, 1, &names).unwrap();
+        let (cands, diff) = write_plan_recipes(&plan, tmp.path(), None, 1, &names, false).unwrap();
         assert_eq!(cands.len(), diff.filed());
         for e in &diff.entries {
             assert_eq!(
@@ -2039,7 +2062,7 @@ mod tests {
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
         let tmp = tempfile::tempdir().unwrap();
-        let (_, diff) = write_plan_recipes(&plan, tmp.path(), None, 3, &names).unwrap();
+        let (_, diff) = write_plan_recipes(&plan, tmp.path(), None, 3, &names, false).unwrap();
         for e in diff.entries.iter().filter(|e| e.change.is_filed()) {
             let toml = std::fs::read_to_string(tmp.path().join(&e.name).join("recipe.toml")).unwrap();
             assert!(
@@ -2061,11 +2084,55 @@ mod tests {
         let names = CrateNames::load(reg.path());
         let mut plan = plan_from_metadata(META, &sums()).unwrap();
         apply_registry_names(&mut plan, &names);
-        let diff = plan_diff(&plan, &names, false, 1);
+        let diff = plan_diff(&plan, &names, false, 1, false);
         let counts = diff.counts();
         assert_eq!(counts.values().sum::<usize>(), diff.entries.len());
         assert_eq!(counts.get("superseded"), Some(&1));
         assert_eq!(diff.entries.len() - 1, diff.filed());
+    }
+
+    #[test]
+    fn rebuild_all_re_cuts_unchanged_crates_at_the_next_release() {
+        // The rustc-epoch lever. A toolchain bump leaves every crate's ABI
+        // token stale while the graph stays internally consistent, so every
+        // N-V-R compares equal and nothing is filed. rebuild_all is the only
+        // thing that says otherwise.
+        let reg = registry(&[
+            ("rust-cfg-if", "1.0.4", 6, None),
+            ("rust-sha2", "0.10.9", 2, None),
+            ("rust-derive_thing", "0.1.0", 1, None),
+        ]);
+        let names = CrateNames::load(reg.path());
+        let mut plan = plan_from_metadata(META, &sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+
+        let quiet = plan_diff(&plan, &names, false, 1, false);
+        assert_eq!(quiet.filed(), 0, "a fully matched registry files nothing");
+        assert_eq!(quiet.counts().get("unchanged"), Some(&3));
+
+        let wave = plan_diff(&plan, &names, false, 1, true);
+        assert_eq!(wave.counts().get("release-up"), Some(&3));
+        assert_eq!(wave.filed(), 3);
+        // Each lands at the registry's release + 1, not the caller's floor.
+        assert_eq!(entry(&wave, "rust-cfg-if").release, 7);
+        assert_eq!(entry(&wave, "rust-sha2").release, 3);
+        assert_eq!(entry(&wave, "rust-derive_thing").release, 2);
+        // expect_digest must not carry an approval across the lever.
+        assert_ne!(quiet.digest(), wave.digest());
+    }
+
+    #[test]
+    fn rebuild_all_does_not_downgrade_a_superseded_crate() {
+        // The registry is ahead of what this lock pins, so re-filing at the
+        // lock's version would be a downgrade. That crate belongs to whichever
+        // lock does pin it -- rebuild_all must not reach for it.
+        let reg = registry(&[("rust-cfg-if", "1.0.9", 6, None)]);
+        let names = CrateNames::load(reg.path());
+        let mut plan = plan_from_metadata(META, &sums()).unwrap();
+        apply_registry_names(&mut plan, &names);
+        let wave = plan_diff(&plan, &names, false, 1, true);
+        assert_eq!(entry(&wave, "rust-cfg-if").change, PlanChange::Superseded);
+        assert!(!wave.entries.iter().any(|e| e.change == PlanChange::Downgrade));
     }
 
     #[test]
@@ -2076,7 +2143,7 @@ mod tests {
             let names = CrateNames::load(reg.path());
             let mut plan = plan_from_metadata(META, &sums()).unwrap();
             apply_registry_names(&mut plan, &names);
-            plan_diff(&plan, &names, false, 1)
+            plan_diff(&plan, &names, false, 1, false)
         };
         let a = plan_of(&registry(&[("rust-cfg-if", "1.0.9", 6, None)]));
         let b = plan_of(&registry(&[("rust-cfg-if", "1.0.9", 7, None)]));
@@ -2222,7 +2289,7 @@ mod tests {
         let names = CrateNames::load(reg.path());
         let mut plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
         apply_registry_names(&mut plan, &names);
-        let diff = plan_diff(&plan, &names, true, 1);
+        let diff = plan_diff(&plan, &names, true, 1, false);
         let helper = entry(&diff, "rust-helper");
         assert_eq!(helper.change, PlanChange::Downgrade);
         assert!(helper.change.is_filed());
@@ -2248,7 +2315,7 @@ mod tests {
         let mut plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
         apply_registry_names(&mut plan, &names);
         let tmp = tempfile::tempdir().unwrap();
-        let err = write_plan_recipes(&plan, tmp.path(), None, 1, &names).unwrap_err();
+        let err = write_plan_recipes(&plan, tmp.path(), None, 1, &names, false).unwrap_err();
         let Error::RustLock(m) = err else { panic!() };
         assert!(m.contains("workspace-member crate(s)"), "{m}");
         assert!(m.contains("nothing to source them from"), "{m}");
@@ -2266,6 +2333,7 @@ mod tests {
             Some(("https://x/app-0.3.0.tar.gz", "abcd")),
             1,
             &names,
+            false,
         )
         .unwrap();
         assert_eq!(cands.len(), 4, "helper, tool-lib, tool-bin, cfg-if");
@@ -2333,12 +2401,12 @@ mod tests {
         for p in plan.packages.iter_mut().filter(|p| p.needs_app_source()) {
             p.version = "0.0.0".into();
         }
-        let before = plan_diff(&plan, &names, true, 1);
+        let before = plan_diff(&plan, &names, true, 1, false);
         let tool = before.entries.iter().find(|e| e.name == "rust-tool").unwrap();
         assert_eq!(tool.change, PlanChange::Downgrade);
 
         apply_app_version(&mut plan, "0.0.10");
-        let after = plan_diff(&plan, &names, true, 1);
+        let after = plan_diff(&plan, &names, true, 1, false);
         let tool = after.entries.iter().find(|e| e.name == "rust-tool").unwrap();
         assert_eq!(tool.change, PlanChange::VersionUp);
         assert_ne!(before.digest(), after.digest());

@@ -1377,6 +1377,7 @@ version = "0.0.0"
 dependencies = [
  "autobuilder-api",
  "autobuilder-core",
+ "autobuilder-malware",
  "autobuilder-rebuild",
  "base64",
  "bzip2",

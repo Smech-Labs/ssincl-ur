@@ -1001,9 +1001,11 @@ fn approve_proposal(
         };
     let stage_roots =
         crate::decision::abi_gate_stage_roots(registry_set, &registry_name, stage_root, None);
+    let malware_dir = crate::malware_scan::resolve_journal_dir(None);
     let gate = crate::promote::AbiGate {
         data_dirs: dirs,
         stage_roots: &stage_roots,
+        malware_journal_dir: malware_dir.as_deref(),
     };
     match promote_proposal(journal, &root, proposal_id, DECIDED_BY, note, gate) {
         Ok(outcome) if outcome.staged => {
