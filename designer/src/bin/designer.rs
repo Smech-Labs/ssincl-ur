@@ -43,6 +43,7 @@ fn main() -> ExitCode {
         Some("license-import") => license_import(args),
         Some("license-gaps") => license_gaps(args),
         Some("malware-gaps") => malware_gaps(args),
+        Some("malware-rules") => malware_rules(args),
         Some("attestation-gaps") => attestation_gaps(args),
         Some("dashboard") => dashboard(args),
         Some("review") => review(args),
@@ -238,6 +239,15 @@ usage:
                                                       still open locally as needs_review adopts the
                                                       remote decision in place. A local settled row
                                                       is never overwritten. Idempotent.
+    designer malware-rules <data-root> [--promote ID | --retire ID --reason R] [--by WHO]
+                                                      list the malware detector rules with the
+                                                      calibration evidence promotion turns on:
+                                                      package SPREAD (not hit count), waive rate,
+                                                      and shadow/active status. --promote takes a
+                                                      rule out of shadow so it starts gating every
+                                                      future package; --retire stops it firing.
+                                                      Both stamp an actor.
+
     designer malware-gaps <data-root> [--registry PATH] [--scan] [--limit N]
                                                       walk the canonical registry and report every
                                                       recipe whose current source sha-set has no
@@ -2452,6 +2462,133 @@ fn attestation_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         if gaps > 0 {
             return ExitCode::FAILURE;
         }
+    }
+    ExitCode::SUCCESS
+}
+
+fn malware_rules<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    let lead = leading_count(&args, 1);
+    let explicit_root = if lead == 1 { Some(args[0].clone()) } else { None };
+    if let Err(code) = resolve_data_dir(explicit_root, "malware-rules") {
+        return code;
+    }
+    let (mut promote, mut retire, mut reason, mut by) = (None, None, None, None);
+    let mut i = lead;
+    while i < args.len() {
+        let take = |i: &mut usize| -> Option<String> {
+            *i += 1;
+            args.get(*i).cloned()
+        };
+        match args[i].as_str() {
+            "--promote" => promote = take(&mut i),
+            "--retire" => retire = take(&mut i),
+            "--reason" => reason = take(&mut i),
+            "--by" => by = take(&mut i),
+            other => {
+                eprintln!("designer malware-rules: unknown flag {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+
+    let Some(journal_dir) = designer::malware_scan::resolve_from_deploy_env() else {
+        eprintln!(
+            "designer malware-rules: the malware criterion is not enabled on this host \
+             (no <data-root>/malware directory)"
+        );
+        return ExitCode::from(2);
+    };
+    let conn = match autobuilder_malware::open_or_init(
+        &designer::malware_scan::journal_path(&journal_dir),
+    ) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("designer malware-rules: open journal: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if promote.is_some() || retire.is_some() {
+        // An anonymous promotion is the one decision in this journal
+        // that must never be anonymous: it changes what gates every
+        // future package in the distribution.
+        let Some(actor) = by.filter(|a| !a.trim().is_empty()) else {
+            eprintln!("designer malware-rules: --promote/--retire need --by <who>");
+            return ExitCode::from(2);
+        };
+        if let Some(id) = promote {
+            match autobuilder_malware::rule_promote(&conn, &id, &actor) {
+                Ok(()) => println!("promoted {id}: it now GATES every future scan"),
+                Err(e) => {
+                    eprintln!("designer malware-rules: promote {id}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        if let Some(id) = retire {
+            let Some(r) = reason.filter(|r| !r.trim().is_empty()) else {
+                eprintln!("designer malware-rules: --retire needs --reason");
+                return ExitCode::from(2);
+            };
+            match autobuilder_malware::rule_retire(&conn, &id, &actor, &r) {
+                Ok(()) => println!("retired {id}: it no longer fires at all"),
+                Err(e) => {
+                    eprintln!("designer malware-rules: retire {id}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let rules = match autobuilder_malware::load_rules(&conn) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("designer malware-rules: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rs = autobuilder_malware::RULESET_VERSION;
+    let scanned = autobuilder_malware::scan_count(&conn, rs).unwrap_or(0);
+    let spread: std::collections::BTreeMap<String, (i64, i64)> =
+        autobuilder_malware::rule_spread(&conn, rs)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, hits, pkgs)| (id, (hits, pkgs)))
+            .collect();
+
+    println!(
+        "ruleset {rs}, {scanned} package(s) scanned. Promotion turns on SPREAD, \
+         not hit count:\na rule concentrated in a few packages is waivable; one \
+         spread across half the\ndistribution is not, and raw counts rank those the \
+         wrong way round.\n"
+    );
+    println!(
+        "{:<30} {:>8} {:>7} {:>7}  {:<8} {}",
+        "RULE", "HITS", "PKGS", "SPREAD", "STATUS", "SEVERITY"
+    );
+    let mut rows: Vec<_> = rules
+        .iter()
+        .map(|r| {
+            let (hits, pkgs) = spread.get(&r.rule_id).copied().unwrap_or((0, 0));
+            (r, hits, pkgs)
+        })
+        .collect();
+    rows.sort_by_key(|(_, _, pkgs)| *pkgs);
+    for (r, hits, pkgs) in rows {
+        let pct = if scanned > 0 {
+            format!("{:.1}%", 100.0 * pkgs as f64 / scanned as f64)
+        } else {
+            "-".to_string()
+        };
+        println!(
+            "{:<30} {hits:>8} {pkgs:>7} {pct:>7}  {:<8} {}",
+            r.rule_id,
+            r.status.as_str(),
+            r.severity.as_str()
+        );
     }
     ExitCode::SUCCESS
 }

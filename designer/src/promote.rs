@@ -4227,7 +4227,7 @@ mod malware_gate_tests {
         {
             let conn =
                 autobuilder_malware::open_or_init(&crate::malware_scan::journal_path(&jd)).unwrap();
-            autobuilder_malware::rule_promote(&conn, "buildhook.exec-decoded").unwrap();
+            autobuilder_malware::rule_promote(&conn, "buildhook.exec-decoded", "curator").unwrap();
         }
         crate::malware_scan::scan_recipe_sources(&jd, &cand2, &work, "evil", "1.0", "sha-b", None)
             .unwrap();
