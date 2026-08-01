@@ -2478,6 +2478,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "malware-mcp"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-api",
+ "autobuilder-malware",
+ "deploy-env",
+ "dispatch-token",
+ "ed25519-dalek",
+ "hex",
+ "mcp-stdio",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "uds-http",
+ "version-stamp",
+]
+
+[[package]]
 name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

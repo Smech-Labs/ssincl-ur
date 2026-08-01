@@ -41,6 +41,7 @@ members = [
     "dispatch-web",
     "elf-read",
     "license-mcp",
+    "malware-mcp",
     "mcp-stdio",
     "pkg-build",
     "pkg-cli",
