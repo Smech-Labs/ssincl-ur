@@ -318,23 +318,6 @@ impl Runner {
         }
     }
 
-    /// [`SYSROOT_BINDS`], reordered so a bind never hides the source of a
-    /// later one.
-    ///
-    /// `pkg_sandbox` resolves each bind source by path string in the
-    /// child, one after another, so once `/var` has been replaced by the
-    /// stage's `/var` a source path under `/var/tmp/...` no longer
-    /// exists. With a stage at `/var/tmp/urlinux-disk/rootfs` -- the
-    /// obvious place to put one -- binding `var` before `run` made the
-    /// `run` bind fail ENOENT and took the whole spawn down with it.
-    /// Sorting the subdirectories that are ancestors of the stage path to
-    /// the end keeps every source resolvable when its turn comes.
-    fn ordered_binds(&self) -> Vec<String> {
-        let mut binds: Vec<String> = SYSROOT_BINDS.iter().map(|s| s.to_string()).collect();
-        binds.sort_by_key(|sub| self.root.starts_with(Path::new("/").join(sub)));
-        binds
-    }
-
     fn build_spec(&self, rule: &TriggerRule) -> Result<SbSpec, ExecError> {
         self.check_sysroot()?;
         let mut fs: Vec<FsRule> = Vec::new();
@@ -369,7 +352,7 @@ impl Runner {
             sysroot: Some(self.root.clone()),
             // var carries the cache targets: /var/cache/man,
             // /var/cache/fontconfig, /var/lib/texmf, the CA store.
-            sysroot_binds: Some(self.ordered_binds()),
+            sysroot_binds: Some(SYSROOT_BINDS.iter().map(|s| s.to_string()).collect()),
             work_dir: None,
         })
     }
@@ -993,20 +976,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&stage);
     }
 
-    // The sandbox resolves bind sources by path, in order, in the child.
-    // A stage under /var/tmp means the `var` bind must come after every
-    // other one, or their sources vanish mid-setup.
+    // A stage under one of the bound subdirectories (/var/tmp/<x> is the
+    // obvious place to put one) used to lose every bind after the `var` one,
+    // because the sandbox resolved sources by path as it went. pkg-sandbox
+    // now pins them as fds up front, so the declared order is what ships.
     #[test]
-    fn binds_that_would_hide_the_stage_path_are_ordered_last() {
-        let r = open(RunMode::Prebake, Path::new("/var/tmp/urlinux-disk/rootfs"));
-        assert_eq!(r.ordered_binds().last().unwrap(), "var");
-
-        let r = open(RunMode::Prebake, Path::new("/run/stage/rootfs"));
-        assert_eq!(r.ordered_binds().last().unwrap(), "run");
-
-        // No overlap at all leaves the declared order untouched.
-        let r = open(RunMode::Prebake, Path::new("/srv/stage"));
-        assert_eq!(r.ordered_binds(), SYSROOT_BINDS.to_vec());
+    fn the_declared_bind_set_survives_a_stage_under_a_bound_subdir() {
+        let stage = std::env::temp_dir().join("triggers-runner-bindorder/var/tmp/stage");
+        for sub in SYSROOT_BINDS {
+            std::fs::create_dir_all(stage.join(sub)).unwrap();
+        }
+        let runner = open(RunMode::Prebake, &stage);
+        let spec = runner.build_spec(&stage_rule(vec![], vec![])).unwrap();
+        assert_eq!(spec.sysroot_binds.unwrap(), SYSROOT_BINDS.to_vec());
+        let _ = std::fs::remove_dir_all(stage.parent().unwrap().parent().unwrap());
     }
 
     // daemon-reload addresses a running manager. Offline it can only
