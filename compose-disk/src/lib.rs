@@ -9,14 +9,28 @@
 //!
 //! Spec: [`docs/components/compose-disk.md`](../../docs/components/compose-disk.md).
 //!
+//! ## Trigger model
+//!
+//! A disk image is an offline backend, so the caller passes
+//! [`compose_core::TriggerMode::Prebake`]: the ruleset runs during
+//! composition, sandboxed, against the staged tree, and the caches it
+//! generates (ld.so.cache, depmod output, vendor-preset enablement, ...) are
+//! part of the image rather than a tax on first boot. `run_triggers` returns
+//! the per-rule results. `systemctl-daemon-reload` addresses a live service
+//! manager and is skipped offline by `triggers-runner`.
+//!
+//! Prebake alone cannot survive a factory reset, since several of those
+//! outputs live in `/etc` and `/var`; the first-boot regeneration pass that
+//! heals that case is a separate unit, not this crate's job.
+//!
 //! ## Scaffold status
 //!
-//! This crate is currently a scaffold: types and the `Composer` trait
-//! surface are defined so dependents can compile against it, but every
-//! method returns [`Error::Unimplemented`]. See `STATUS.toml` for the
-//! design questions that block the move to `implementing`.
+//! Partly scaffold. `write_files` / `apply_drops` / `run_triggers` are real,
+//! and `gpt` builds the partitioned image; `finalize` (the spec layout: signed
+//! erofs `/usr` + writable `/etc`,`/var` + UKI) still returns
+//! [`Error::Unimplemented`]. See `STATUS.toml`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use compose_core::{
     Closure, Composer, CompositionOutput, TriggerMode, TriggerResults,
@@ -74,41 +88,78 @@ pub struct DiskImageSpec {
 
 /// Disk-image composer. Drives the pipeline via the [`Composer`]
 /// trait; the produced artifact is a single image file.
-#[derive(Debug)]
-pub struct DiskImageComposer {
+///
+/// Staged like the other offline backends: `write_files` extracts the closure
+/// into `staging_dir`, `run_triggers` prebakes against it, and `finalize`
+/// turns the finished tree into the image. Only `finalize` is still scaffold.
+pub struct DiskImageComposer<'r, 's> {
     pub size: DiskSize,
     pub bootloader: Bootloader,
     pub layout: PartitionLayout,
+    staging_dir: PathBuf,
+    repo: &'r RepoIndex,
+    store: &'s dyn PayloadStore,
 }
 
-/// Construct a [`DiskImageComposer`] from a spec.
+/// Construct a [`DiskImageComposer`] over a staging tree.
 ///
-/// Infallible in the scaffold; once the real implementation lands the
-/// signature will likely grow a `repo` + `PayloadStore` seam (compose-
-/// slice precedent) and become `Result<_, Error>` -- the open question
-/// is recorded in `STATUS.toml`.
-pub fn open(spec: DiskImageSpec) -> DiskImageComposer {
+/// The `repo` + `PayloadStore` seam is the compose-slice/compose-fhs
+/// precedent, and it is what the scaffold's signature was missing: a closure
+/// carries manifest references, not bytes, so no composer can materialize one
+/// without it (PATH-TO-BOOTABLE-VM Q1).
+pub fn open<'r, 's>(
+    spec: DiskImageSpec,
+    staging_dir: &Path,
+    repo: &'r RepoIndex,
+    store: &'s dyn PayloadStore,
+) -> DiskImageComposer<'r, 's> {
     DiskImageComposer {
         size: spec.size,
         bootloader: spec.bootloader,
         layout: spec.layout,
+        staging_dir: staging_dir.to_path_buf(),
+        repo,
+        store,
     }
 }
 
-impl Composer for DiskImageComposer {
-    fn write_files(&mut self, _closure: &Closure) -> Result<(), compose_core::Error> {
-        Err(Error::Unimplemented("write_files").into_compose_core())
+impl DiskImageComposer<'_, '_> {
+    pub fn staging_dir(&self) -> &Path {
+        &self.staging_dir
+    }
+
+    /// Run the ruleset against the staged tree. Rules match FHS paths, so the
+    /// changed set is `/`-rooted; `triggers-runner` roots execution at the
+    /// staging dir and presents it as `/`.
+    fn prebake(&self) -> Result<TriggerResults, Error> {
+        let changed = writable_root::collect_changed(&self.staging_dir)?;
+        Ok(compose_core::run_prebake_triggers(&self.staging_dir, &changed))
+    }
+}
+
+impl Composer for DiskImageComposer<'_, '_> {
+    fn write_files(&mut self, closure: &Closure) -> Result<(), compose_core::Error> {
+        compose_core::extract_closure(closure, self.repo, self.store, &self.staging_dir)
     }
 
     fn apply_drops(&mut self, _closure: &Closure) -> Result<(), compose_core::Error> {
-        Err(Error::Unimplemented("apply_drops").into_compose_core())
+        // sysusers/tmpfiles/preset drops are realized by the trigger pass and
+        // by first boot; nothing backend-specific to place here yet.
+        Ok(())
     }
 
     fn run_triggers(
         &mut self,
-        _mode: TriggerMode,
+        mode: TriggerMode,
     ) -> Result<TriggerResults, compose_core::Error> {
-        Err(Error::Unimplemented("run_triggers").into_compose_core())
+        // A disk image is an offline backend: the caller passes Prebake, and
+        // the generated caches become part of the image rather than a tax on
+        // first boot. An Online request has nothing to do against a tree that
+        // has never booted -- the live-system run is pkg-install's path.
+        if mode != TriggerMode::Prebake {
+            return Ok(TriggerResults::default());
+        }
+        self.prebake().map_err(Error::into_compose_core)
     }
 
     fn finalize(self) -> Result<CompositionOutput, compose_core::Error> {
@@ -119,6 +170,6 @@ impl Composer for DiskImageComposer {
 /// Write the produced image to `out`. Scaffold-only signature; the
 /// real shape may move this into `finalize` (slice precedent) once
 /// the design is settled.
-pub fn write_image(_out: &Path, _composer: DiskImageComposer) -> Result<(), Error> {
+pub fn write_image(_out: &Path, _composer: DiskImageComposer<'_, '_>) -> Result<(), Error> {
     Err(Error::Unimplemented("write_image"))
 }

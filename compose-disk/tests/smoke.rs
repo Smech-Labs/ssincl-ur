@@ -1,8 +1,10 @@
-//! Scaffold-level smoke tests: types build, surface is reachable,
-//! every `Composer` method currently errors with `Unimplemented`.
+//! Backend-level tests: the staged half of the pipeline is real, the spec
+//! disk layout (`finalize`) is still scaffold.
+
+use std::io::Read;
 
 use compose_disk::{
-    open, Bootloader, DiskImageSpec, DiskSize, Error, PartitionLayout,
+    open, Bootloader, DiskImageSpec, DiskSize, Error, PartitionLayout, RepoIndex,
 };
 
 fn spec() -> DiskImageSpec {
@@ -13,30 +15,100 @@ fn spec() -> DiskImageSpec {
     }
 }
 
+/// No payloads: every test here works off an empty closure or a pre-populated
+/// staging tree, so nothing is ever fetched.
+struct NoStore;
+
+impl compose_disk::PayloadStore for NoStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no payload {sha256}"),
+        ))
+    }
+}
+
 #[test]
 fn open_returns_composer_with_passed_through_fields() {
-    let c = open(spec());
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    let c = open(spec(), t.path(), &repo, &NoStore);
     assert_eq!(c.size, DiskSize::Smallest);
     assert_eq!(c.bootloader, Bootloader::SystemdBoot);
     assert_eq!(c.layout, PartitionLayout::Default);
+    assert_eq!(c.staging_dir(), t.path());
 }
 
 #[test]
 fn write_image_is_unimplemented_in_scaffold() {
     let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
     let out = t.path().join("disk.img");
-    let r = compose_disk::write_image(&out, open(spec()));
+    let r = compose_disk::write_image(&out, open(spec(), t.path(), &repo, &NoStore));
     assert!(matches!(r, Err(Error::Unimplemented(_))));
 }
 
+// The staged half runs; only the image layout is missing.
 #[test]
-fn composer_methods_are_unimplemented_in_scaffold() {
+fn the_staged_half_of_the_pipeline_runs_and_only_finalize_is_scaffold() {
     use compose_core::{Closure, Composer, TriggerMode};
 
-    let mut c = open(spec());
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    let mut c = open(spec(), t.path(), &repo, &NoStore);
     let closure = Closure::default();
-    assert!(c.write_files(&closure).is_err());
-    assert!(c.apply_drops(&closure).is_err());
-    assert!(c.run_triggers(TriggerMode::Prebake).is_err());
+    c.write_files(&closure).unwrap();
+    c.apply_drops(&closure).unwrap();
+    c.run_triggers(TriggerMode::Prebake).unwrap();
     assert!(c.finalize().is_err());
+}
+
+// An Online request against a tree that has never booted has nothing to do;
+// the live-system run is pkg-install's path, not a composition's.
+#[test]
+fn online_triggers_are_a_no_op_against_a_staged_tree() {
+    use compose_core::{Composer, TriggerMode};
+
+    let t = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(t.path().join("usr/lib")).unwrap();
+    std::fs::write(t.path().join("usr/lib/libfoo.so.1"), b"not really elf").unwrap();
+    let repo = RepoIndex::new();
+    let mut c = open(spec(), t.path(), &repo, &NoStore);
+    let out = c.run_triggers(TriggerMode::Online).unwrap();
+    assert!(out.results.is_empty());
+}
+
+// Prebake finds the changed paths itself by walking the staged tree, and
+// reports a result per affected rule rather than swallowing them.
+#[test]
+fn prebake_matches_rules_against_the_staged_tree() {
+    use compose_core::{Composer, TriggerMode};
+
+    let t = tempfile::tempdir().unwrap();
+    // A soname under /usr/lib is the ldconfig rule's watch pattern.
+    std::fs::create_dir_all(t.path().join("usr/lib")).unwrap();
+    std::fs::write(t.path().join("usr/lib/libfoo.so.1"), b"not really elf").unwrap();
+    let repo = RepoIndex::new();
+    let mut c = open(spec(), t.path(), &repo, &NoStore);
+
+    let out = c.run_triggers(TriggerMode::Prebake).unwrap();
+    // Execution outcome depends on the host (this tree has no ldconfig); the
+    // property under test is that the rule was matched and reported at all.
+    assert!(
+        out.results.iter().any(|r| r.rule_name == "ldconfig"),
+        "expected an ldconfig result, got: {:?}",
+        out.results.iter().map(|r| &r.rule_name).collect::<Vec<_>>()
+    );
+}
+
+// An empty tree matches no rule, so the backend does no work and spawns
+// no sandbox.
+#[test]
+fn prebake_on_an_empty_tree_reports_nothing() {
+    use compose_core::{Composer, TriggerMode};
+
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    let mut c = open(spec(), t.path(), &repo, &NoStore);
+    assert!(c.run_triggers(TriggerMode::Prebake).unwrap().results.is_empty());
 }

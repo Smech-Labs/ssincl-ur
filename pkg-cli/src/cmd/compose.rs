@@ -162,7 +162,12 @@ pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
         bootloader: compose_disk::Bootloader::SystemdBoot,
         layout: compose_disk::PartitionLayout::Default,
     };
-    let composer = compose_disk::open(spec);
+    // The staging tree the closure materializes into, alongside the image the
+    // backend will build from it.
+    let staging = args.output.with_extension("staging");
+    std::fs::create_dir_all(&staging).map_err(|e| Error::Compose(e.to_string()))?;
+    let store = FilesystemStore { dir: ctx.payload_dir.clone() };
+    let composer = compose_disk::open(spec, &staging, &repo_idx, &store);
     let p = verbose::phase("materialize");
     let _out = compose_core::compose(
         composer,

@@ -155,7 +155,7 @@ fn write_autologin_drop(staging: &Path) -> Result<PathBuf, Error> {
 
 // Trigger rules match on FHS paths; triggers-runner roots execution
 // at the staging dir in Prebake mode.
-fn collect_changed(root: &Path) -> Result<Vec<PathBuf>, Error> {
+pub(crate) fn collect_changed(root: &Path) -> Result<Vec<PathBuf>, Error> {
     fn rec(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
         for ent in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
             let ent = ent.map_err(|e| Error::io(dir, e))?;
