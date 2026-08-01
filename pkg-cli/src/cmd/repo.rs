@@ -238,6 +238,155 @@ pub fn remove(ctx: &Ctx, args: RepoRemoveArgs) -> Result<(), Error> {
     Ok(())
 }
 
+pub fn enable(ctx: &Ctx, args: crate::cli::RepoToggleArgs) -> Result<(), Error> {
+    set_enabled(ctx, &args.name, true, args.force)
+}
+
+pub fn disable(ctx: &Ctx, args: crate::cli::RepoToggleArgs) -> Result<(), Error> {
+    set_enabled(ctx, &args.name, false, args.force)
+}
+
+/// Flip one drop-in's `enabled`, leaving url, anchor, priority and consumes
+/// exactly as they were -- the point is parking a repo, not re-deriving it.
+///
+/// The flip is refused when it would produce a chain that every later `pkg`
+/// command refuses, because the damage does not show up here: a dangling edge
+/// surfaces on the *next* command, far from the change that caused it.
+fn set_enabled(ctx: &Ctx, name: &str, want: bool, force: bool) -> Result<(), Error> {
+    let all = repos::scan_dir(&ctx.repos_dir).map_err(|e| Error::Repo(e.to_string()))?;
+    let matches: Vec<&repos::DropIn> = all.iter().filter(|d| d.config.name == name).collect();
+    let target = match matches.as_slice() {
+        [] => {
+            let known: Vec<&str> = all.iter().map(|d| d.config.name.as_str()).collect();
+            return Err(Error::Repo(format!(
+                "no repo named {name} under {}{}",
+                ctx.repos_dir.display(),
+                if known.is_empty() {
+                    String::new()
+                } else {
+                    format!("; configured: {}", known.join(", "))
+                }
+            )));
+        }
+        [one] => *one,
+        many => {
+            // Flipping one of these could enable two repos of the same name,
+            // which load_dir refuses outright. Make the operator disambiguate.
+            let paths: Vec<String> = many.iter().map(|d| d.path.display().to_string()).collect();
+            return Err(Error::Repo(format!(
+                "{} drop-ins carry the name {name} ({}); edit the one you mean \
+                 rather than guessing",
+                many.len(),
+                paths.join(", ")
+            )));
+        }
+    };
+
+    let verb = if want { "enabled" } else { "disabled" };
+    if target.config.enabled == want {
+        if ctx.json {
+            let v = serde_json::json!({
+                "ok": true,
+                "kind": "repo-toggle",
+                "name": name,
+                "enabled": want,
+                "config_path": target.path.display().to_string(),
+                "changed": false,
+            });
+            println!("{}", serde_json::to_string_pretty(&v).unwrap());
+        } else {
+            println!("Repo {name} is already {verb}.");
+        }
+        verbose::log(1, format!("{name} already {verb}; nothing to do"));
+        return Ok(());
+    }
+
+    if !force {
+        preflight(&all, target, want)?;
+    }
+
+    let mut cfg = target.config.clone();
+    cfg.enabled = want;
+    let body = repos::render(&cfg).map_err(|e| Error::Repo(e.to_string()))?;
+    repo_layout::atomic_write(&target.path, body.as_bytes()).map_err(|source| Error::Io {
+        path: target.path.clone(),
+        source,
+    })?;
+
+    if ctx.json {
+        let v = serde_json::json!({
+            "ok": true,
+            "kind": "repo-toggle",
+            "name": name,
+            "enabled": want,
+            "config_path": target.path.display().to_string(),
+            "changed": true,
+        });
+        println!("{}", serde_json::to_string_pretty(&v).unwrap());
+    } else {
+        println!("Repo {name} {verb}.");
+    }
+    verbose::log(1, format!("{name} {verb} in {}", target.path.display()));
+    Ok(())
+}
+
+/// Refuse a flip whose result no later command would load. Simulating the
+/// post-flip set and running the real orderer catches dangling edges, cycles
+/// and duplicate names together, rather than hand-checking each.
+fn preflight(all: &[repos::DropIn], target: &repos::DropIn, want: bool) -> Result<(), Error> {
+    // The specific message first: it names the repos to fix, which the
+    // orderer's generic dangling-edge error does not.
+    if !want {
+        let dependents: Vec<&str> = all
+            .iter()
+            .filter(|d| {
+                d.config.enabled
+                    && d.path != target.path
+                    && d.config.consumes.contains(&target.config.name)
+            })
+            .map(|d| d.config.name.as_str())
+            .collect();
+        if !dependents.is_empty() {
+            return Err(Error::Repo(format!(
+                "{} is consumed by {}; disabling it hides it from the chain, \
+                 leaving those edges dangling, which refuses every later pkg \
+                 command. Disable them first, or pass --force.",
+                target.config.name,
+                dependents.join(", ")
+            )));
+        }
+    }
+
+    let after: Vec<repos::RepoConfig> = all
+        .iter()
+        .map(|d| {
+            let mut c = d.config.clone();
+            if d.path == target.path {
+                c.enabled = want;
+            }
+            c
+        })
+        .filter(|c| c.enabled)
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for c in &after {
+        if !seen.insert(c.name.clone()) {
+            return Err(Error::Repo(format!(
+                "enabling {} would make two enabled repos named {}, which is \
+                 refused at load; disable the other one first, or pass --force.",
+                target.config.name, c.name
+            )));
+        }
+    }
+    repos::order(after).map_err(|e| {
+        Error::Repo(format!(
+            "that would leave a chain no later pkg command accepts: {e}. \
+             Fix the other repo first, or pass --force."
+        ))
+    })?;
+    Ok(())
+}
+
 pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
     let all = repos::scan_dir(&ctx.repos_dir).map_err(|e| Error::Repo(e.to_string()))?;
     let by_path = |name: &str| -> String {

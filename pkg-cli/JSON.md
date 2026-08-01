@@ -320,6 +320,26 @@ no anchor, or when another configured repo points at the same one.
 `dependents` is the repos that still `consumes` this one -- non-empty only
 under `--force`, since otherwise the removal refuses.
 
+## `pkg repo enable <name>` / `pkg repo disable <name>`
+
+```
+{
+  "ok": true,
+  "kind": "repo-toggle",
+  "name":        "<repo>",
+  "enabled":     true | false,
+  "config_path": "<drop-in path>",
+  "changed":     true | false
+}
+```
+
+`enabled` is the state after the call, so it is `true` for `enable` and
+`false` for `disable` whether or not anything moved. `changed` is `false` when
+the repo was already in that state -- a no-op, exit 0, not an error. A flip
+that would leave a chain no later command accepts (a dangling edge, a cycle,
+two enabled repos of one name) is an error envelope that writes nothing,
+unless `--force` was passed.
+
 ## `pkg install` / `pkg remove` / `pkg upgrade` (plan output)
 
 Always emitted when the engine produced a plan, whether or not `--dry-run`

@@ -166,6 +166,8 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
             RepoCmd::List(l) => repo::list(&ctx, l),
             RepoCmd::Add(r) => repo::add(&ctx, r),
             RepoCmd::Remove(r) => repo::remove(&ctx, r),
+            RepoCmd::Enable(t) => repo::enable(&ctx, t),
+            RepoCmd::Disable(t) => repo::disable(&ctx, t),
         },
         Command::Provenance(a) => match a.cmd {
             ProvenanceCmd::Verify(v) => provenance::verify(&ctx, v),

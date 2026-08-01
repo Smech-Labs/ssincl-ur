@@ -91,6 +91,7 @@ seam when it builds one.
 | `set show` | direct member count | -- | -- |
 | `repo add` | fetch anchor (bytes), verify metadata chain against it (manifest count), what was written | announcements | -- |
 | `repo remove` | the drop-in removed | -- | -- |
+| `repo enable` / `repo disable` | the drop-in flipped, or "already enabled/disabled" | -- | -- |
 | `repo list` | repo count, or "no configured repos" | -- | -- |
 | `provenance verify` | -- | record signed, N pinned inputs checked | each input, each `GET <url>` |
 | `provenance rebuild` | -- | sysroot floor + overlay counts, per-input cached/fetched | floor/overlay pass headers, each `sysroot +=` input |

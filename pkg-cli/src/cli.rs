@@ -232,6 +232,28 @@ pub enum RepoCmd {
         aliases = ["rm", "delete"]
     )]
     Remove(RepoRemoveArgs),
+    #[command(
+        about = "Re-enable a parked repo, keeping its URL, anchor and priority"
+    )]
+    Enable(RepoToggleArgs),
+    #[command(
+        about = "Park a repo without discarding its URL, anchor or priority"
+    )]
+    Disable(RepoToggleArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct RepoToggleArgs {
+    #[arg(required = true, help = "Name of the configured repo to enable or disable")]
+    pub name: String,
+
+    #[arg(
+        long,
+        help = "Flip it even when the result is a chain no later pkg command \
+                would accept -- a consumer left pointing at a parked repo, or a \
+                parked repo's own edge pointing at one that is still parked."
+    )]
+    pub force: bool,
 }
 
 #[derive(Args, Debug)]

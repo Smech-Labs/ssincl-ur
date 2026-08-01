@@ -4,6 +4,32 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 83
 last_updated = "2026-08-01"
 notes = """
+2026-08-01 (`pkg repo enable|disable` -- park a repo without discarding it):
+the drop-in already carried `enabled`, and `add --disabled` could park a repo
+at creation, but nothing could flip it afterwards short of hand-editing the
+file. Both verbs now rewrite exactly that one field, leaving url, anchor path,
+priority and consumes untouched, so parking costs nothing to undo and never
+re-fetches or re-pins an anchor. Toggling to the state a repo is already in is
+a reported no-op at exit 0, not an error. No confirmation -- trivially
+reversible, and cheapness is the point.
+
+The guard matters more than the flip. Disabling is as breaking as removing:
+load_dir skips disabled repos, so a consumer left pointing at a parked one
+dangles and refuses every later pkg command -- and the failure surfaces on the
+*next* command, far from the change that caused it. `disable` therefore
+refuses while another enabled repo consumes the target (naming the
+dependents), and `enable` refuses when the repo's own edge points at one still
+parked, or when the result would be two enabled repos of one name. The check
+simulates the post-flip enabled set and runs the real repos::order, so cycles
+and duplicates are caught alongside dangling edges rather than hand-checked.
+--force applies anyway and genuinely breaks the chain; the test asserts that,
+so the guard it bypasses cannot quietly become theatre. A name carried by more
+than one drop-in is refused rather than guessed at.
+
+Verified live against :8082: disable Base refuses while Common consumes it,
+disable-in-reverse then enable-in-order round-trips, and the resulting
+drop-in is byte-identical to the original but for `enabled`.
+
 2026-08-01 (`pkg repo` -- add/remove/list a repo from its base URL): adding a
 repo meant hand-writing a drop-in, inventing a priority, picking an anchor path
 and fetching metadata/1.root.json by hand. `pkg repo add http://host:8082/Common/`

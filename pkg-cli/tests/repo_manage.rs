@@ -167,6 +167,18 @@ impl Fixture {
     }
 }
 
+/// A server with Base, and a Common that attests it consumes Base.
+fn base_and_common() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let serve_root = tmp.path().join("srv");
+    publish_repo(&serve_root.join("Base"), "hi-base", None);
+    publish_repo(&serve_root.join("Common"), "hi-common", Some(vec!["Base".into()]));
+    let repos_dir = tmp.path().join("etc/pkg/repos.d");
+    std::fs::create_dir_all(&repos_dir).unwrap();
+    let server = StaticServer::new(serve_root.clone());
+    Fixture { _tmp: tmp, server, repos_dir, serve_root }
+}
+
 fn stdout(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stdout).to_string()
 }
@@ -474,6 +486,153 @@ fn list_hides_disabled_repos_until_all() {
 
     let out = fx.pkg(&["repo", "list", "--all"]);
     assert!(stdout(&out).contains("Common"), "{}", stdout(&out));
+}
+
+#[test]
+fn disable_parks_a_repo_without_discarding_anything() {
+    let fx = Fixture::with_repos(&["Common"]);
+    assert!(fx.add("Common").status.success());
+    let drop_in = fx.repos_dir.join("10-common.toml");
+    let before = std::fs::read_to_string(&drop_in).unwrap();
+    let anchor = fx.repos_dir.parent().unwrap().join("common.root.json");
+
+    let out = fx.pkg(&["repo", "disable", "Common"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let after = std::fs::read_to_string(&drop_in).unwrap();
+    assert!(after.contains("enabled = false"), "{after}");
+    // Everything that would have to be re-derived survives untouched.
+    assert!(after.contains(&fx.url("Common")), "{after}");
+    assert!(after.contains("priority = 10"), "{after}");
+    assert!(anchor.exists(), "disable discarded the anchor");
+    assert_eq!(
+        before.replace("enabled = true", "enabled = false"),
+        after,
+        "disable changed something other than enabled"
+    );
+
+    // Parked means gone from the working chain, but still listed under --all.
+    let out = fx.pkg(&["repo", "list"]);
+    assert!(!stdout(&out).contains("Common"), "{}", stdout(&out));
+    assert!(fx.pkg(&["repo", "list", "--all"]).stdout.windows(6).any(|w| w == b"Common"));
+}
+
+#[test]
+fn enable_restores_the_parked_repo_to_working_order() {
+    let fx = Fixture::with_repos(&["Common"]);
+    assert!(fx.add("Common").status.success());
+    assert!(fx.pkg(&["repo", "disable", "Common"]).status.success());
+
+    let out = fx.pkg(&["repo", "enable", "Common"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    // The round trip has to leave a repo that actually resolves again.
+    let out = fx.pkg(&["list", "--all"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("hi-common"), "{}", stdout(&out));
+}
+
+#[test]
+fn toggling_to_the_state_it_is_already_in_is_a_no_op_not_an_error() {
+    let fx = Fixture::with_repos(&["Common"]);
+    assert!(fx.add("Common").status.success());
+    let out = fx.pkg(&["repo", "enable", "Common"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("already enabled"), "{}", stdout(&out));
+
+    let out = fx.pkg(&["repo", "disable", "Common", "--json"]);
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(v["changed"], true);
+    let out = fx.pkg(&["repo", "disable", "Common", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(v["changed"], false);
+    assert_eq!(v["enabled"], false);
+}
+
+#[test]
+fn disable_refuses_while_another_enabled_repo_consumes_it() {
+    let fx = base_and_common();
+    assert!(fx.add("Base").status.success());
+    assert!(fx.add("Common").status.success());
+
+    let out = fx.pkg(&["repo", "disable", "Base"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(stderr(&out).contains("Common"), "{}", stderr(&out));
+    // Refused means untouched, not half-applied.
+    let body = std::fs::read_to_string(fx.repos_dir.join("10-base.toml")).unwrap();
+    assert!(body.contains("enabled = true"), "{body}");
+
+    // Disabling the consumer first is the documented way out.
+    assert!(fx.pkg(&["repo", "disable", "Common"]).status.success());
+    assert!(fx.pkg(&["repo", "disable", "Base"]).status.success());
+    assert!(fx.pkg(&["repo", "list"]).status.success());
+}
+
+#[test]
+fn disable_force_applies_and_the_chain_then_refuses() {
+    let fx = base_and_common();
+    assert!(fx.add("Base").status.success());
+    assert!(fx.add("Common").status.success());
+
+    let out = fx.pkg(&["repo", "disable", "Base", "--force"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    // --force is documented as breaking the chain, so prove it really does --
+    // otherwise the guard it bypasses was theatre.
+    let out = fx.pkg(&["repo", "list"]);
+    assert!(!out.status.success(), "dangling edge should refuse: {}", stdout(&out));
+}
+
+#[test]
+fn enable_refuses_when_the_repos_own_edge_would_dangle() {
+    let fx = base_and_common();
+    assert!(fx.add("Base").status.success());
+    assert!(fx.add("Common").status.success());
+    // Park both, then bring only the consumer back: its edge points at a repo
+    // that is still parked, which refuses every later command.
+    assert!(fx.pkg(&["repo", "disable", "Common"]).status.success());
+    assert!(fx.pkg(&["repo", "disable", "Base"]).status.success());
+
+    let out = fx.pkg(&["repo", "enable", "Common"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(stderr(&out).contains("Base"), "{}", stderr(&out));
+    let body = std::fs::read_to_string(fx.repos_dir.join("20-common.toml")).unwrap();
+    assert!(body.contains("enabled = false"), "{body}");
+
+    // Enabling in dependency order works without --force.
+    assert!(fx.pkg(&["repo", "enable", "Base"]).status.success());
+    assert!(fx.pkg(&["repo", "enable", "Common"]).status.success());
+    assert!(fx.pkg(&["repo", "list"]).status.success());
+}
+
+#[test]
+fn enable_refuses_to_create_a_duplicate_enabled_name() {
+    let fx = Fixture::with_repos(&["Common"]);
+    assert!(fx.add("Common").status.success());
+    // A second drop-in for the same name, parked. Enabling it would make two
+    // enabled repos named Common, which load_dir refuses outright.
+    let parked = std::fs::read_to_string(fx.repos_dir.join("10-common.toml"))
+        .unwrap()
+        .replace("enabled = true", "enabled = false")
+        .replace("priority = 10", "priority = 30");
+    std::fs::write(fx.repos_dir.join("30-common.toml"), parked).unwrap();
+
+    // Two drop-ins carry the name, so the toggle refuses to guess which.
+    let out = fx.pkg(&["repo", "enable", "Common"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(stderr(&out).contains("30-common.toml"), "{}", stderr(&out));
+    assert!(fx.pkg(&["repo", "list"]).status.success());
+}
+
+#[test]
+fn toggling_an_unknown_repo_names_what_is_configured() {
+    let fx = Fixture::with_repos(&["Common"]);
+    assert!(fx.add("Common").status.success());
+    for verb in ["enable", "disable"] {
+        let out = fx.pkg(&["repo", verb, "Nope"]);
+        assert!(!out.status.success());
+        let err = stderr(&out);
+        assert!(err.contains("Nope") && err.contains("Common"), "{err}");
+    }
 }
 
 #[test]

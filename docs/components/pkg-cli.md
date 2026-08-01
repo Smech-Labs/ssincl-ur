@@ -80,6 +80,8 @@ pkg repo list [--all]
 pkg repo add <base-url> [--name <n>] [--fingerprint <sha256>] [--priority <n>]
                         [--consumes <repo>]... [--disabled] [--dry-run]
 pkg repo remove <name> [--keep-anchor] [--force]
+pkg repo enable <name> [--force]
+pkg repo disable <name> [--force]
 ```
 
 ### `add`
@@ -102,6 +104,14 @@ pkg repo remove <name> [--keep-anchor] [--force]
 ### `remove`
 
 Removes the drop-in and, unless `--keep-anchor`, the anchor file it named -- but only when no other configured repo points at that same anchor. A repo that other configured repos `consumes` is refused by name, listing the dependents, since removing it would leave dangling edges that break every later command; `--force` overrides. Prompts unless `--yes`.
+
+### `enable` / `disable`
+
+Flips one drop-in's `enabled` and nothing else -- url, anchor path, priority and `consumes` survive untouched, so parking a repo costs nothing to undo and never re-fetches or re-pins an anchor. Toggling to the state a repo is already in is a no-op, reported and exit 0, not an error. No confirmation: the change is trivially reversible and its whole point is being cheap.
+
+Both refuse a flip that would leave a chain no later command accepts, because the damage does not surface here -- a dangling edge refuses the *next* `pkg` command, far from the change that caused it. `disable` refuses while another enabled repo `consumes` the target, naming the dependents; `enable` refuses when the repo's own edge points at one still parked, or when it would produce two enabled repos of the same name. The check simulates the post-flip set and runs the real orderer, so cycles and duplicates are caught alongside dangling edges. `--force` applies anyway and genuinely does break the chain until it is fixed.
+
+A name carried by more than one drop-in is refused rather than guessed at, listing the files.
 
 ### `list`
 

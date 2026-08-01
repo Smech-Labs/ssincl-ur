@@ -7,10 +7,12 @@ Add, remove or list configured repos (/etc/pkg/repos.d)
 Usage: pkg repo [OPTIONS] <COMMAND>
 
 Commands:
-  list    List the configured repos in chain order, highest precedence first
-  add     Add a repo from its base URL: fetch and check its trust anchor, then write the drop-in and the anchor after confirmation
-  remove  Remove a configured repo, its drop-in file and its trust anchor
-  help    Print this message or the help of the given subcommand(s)
+  list     List the configured repos in chain order, highest precedence first
+  add      Add a repo from its base URL: fetch and check its trust anchor, then write the drop-in and the anchor after confirmation
+  remove   Remove a configured repo, its drop-in file and its trust anchor
+  enable   Re-enable a parked repo, keeping its URL, anchor and priority
+  disable  Park a repo without discarding its URL, anchor or priority
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
       --json                       Emit JSON output instead of human text
