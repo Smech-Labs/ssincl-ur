@@ -13,9 +13,11 @@ use std::path::PathBuf;
 mod aggregate;
 mod corpus;
 mod detect;
+mod normalize;
 mod store;
 
 pub use aggregate::{aggregate_spdx, find_conflicts};
+pub use normalize::{grant_key, normalize_for_grouping};
 pub use corpus::CORPUS;
 pub use detect::{
     HIGH_CONFIDENCE, LOW_CONFIDENCE, MAX_FILE_BYTES, MatchOutcome, PreparedText, detect,
