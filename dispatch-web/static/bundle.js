@@ -11287,6 +11287,383 @@
     return (b.max_cvss || 0) - (a.max_cvss || 0);
   }
 
+  // -- Malware review (fourth ingest criterion) ---------------------
+  //
+  // Two screens. #/malware is the scan queue; #/malware/rules is where
+  // a rule is actually promoted, and it is the more important of the
+  // two: promoting changes what gates every future package, so the
+  // screen leads with the evidence rather than the button.
+
+  const MAL_SEV_ORDER = { Critical: 4, High: 3, Medium: 2, Low: 1, Info: 0 };
+
+  function malSevBadge(sev) {
+    const s = String(sev || "Info");
+    return h("span", { class: `cve-status cve-status-${s.toLowerCase()}` }, s);
+  }
+
+  function malStatusBadge(status) {
+    const s = String(status || "NeedsReview");
+    return h("span", { class: `cve-status cve-status-${s.toLowerCase()}` }, s);
+  }
+
+  // A rule that has never gated anything is not an accusation, and the
+  // UI must not read like one. Anything in shadow is labelled as
+  // recording-only wherever it appears.
+  function malShadowNote(n) {
+    return h(
+      "span",
+      { class: "muted", title: "recorded for calibration; does not block anything" },
+      `${n} shadow`,
+    );
+  }
+
+  async function viewMalwareScans() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "malware"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const [scans, stats] = await Promise.all([
+        apiGet("/malware/v1/scans?limit=500"),
+        apiGet("/malware/v1/stats").catch(() => null),
+      ]);
+      clear(slot);
+      slot.appendChild(renderMalwareScans(scans || [], stats));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    return root;
+  }
+
+  function renderMalwareScans(scans, stats) {
+    const wrap = h("div", { class: "license-corpus" });
+    if (stats && stats.gating === false) {
+      // The single most important thing an operator can be told here.
+      // Without it, a queue of findings reads as a queue of blocked
+      // packages, which is the opposite of the truth.
+      wrap.appendChild(
+        h("p", { class: "muted" }, [
+          "nothing is gating: all ",
+          String(stats.rules_total || 0),
+          " rules are in shadow, so findings are recorded and no build or promotion is blocked. ",
+          h("a", { href: "#/malware/rules" }, "review rules"),
+          " to promote one.",
+        ]),
+      );
+    }
+    const open = scans.filter((s) => s.status === "NeedsReview");
+    const settled = scans.filter(
+      (s) => s.status === "AcceptedRisk" || s.status === "Waived" || s.status === "Rejected",
+    );
+    const clean = scans.filter((s) => s.status === "Clean").length;
+
+    wrap.appendChild(h("h2", null, `needs review (${open.length})`));
+    wrap.appendChild(
+      open.length ? malScanTable(open) : h("p", { class: "muted" }, "review queue is clear."),
+    );
+    if (settled.length) {
+      wrap.appendChild(h("h2", null, `settled (${settled.length})`));
+      wrap.appendChild(malScanTable(settled));
+    }
+    wrap.appendChild(
+      h("p", { class: "muted" }, `${clean} package(s) scanned clean.`),
+    );
+    return wrap;
+  }
+
+  function malScanTable(scans) {
+    const sorted = scans.slice().sort((a, b) => {
+      const d = (MAL_SEV_ORDER[b.max_severity] || 0) - (MAL_SEV_ORDER[a.max_severity] || 0);
+      return d || String(b.scanned_at).localeCompare(String(a.scanned_at));
+    });
+    return h("table", { class: "grid" }, [
+      h("thead", null, h("tr", null, [
+        h("th", null, "package"),
+        h("th", null, "version"),
+        h("th", null, "subject"),
+        h("th", null, "findings"),
+        h("th", null, "max severity"),
+        h("th", null, "status"),
+        h("th", null, "scanned"),
+      ])),
+      h("tbody", null, sorted.map((s) =>
+        h("tr", null, [
+          h("td", null, h("a", { href: `#/malware/scans/${encodeURIComponent(s.id)}` }, s.source_name)),
+          h("td", { class: "mono" }, s.version || "-"),
+          h("td", { class: "mono" }, s.subject_kind),
+          h("td", { class: "mono" }, String(s.finding_count)),
+          h("td", null, malSevBadge(s.max_severity)),
+          h("td", null, malStatusBadge(s.status)),
+          h("td", { class: "mono muted" }, String(s.scanned_at || "").slice(0, 19)),
+        ]),
+      )),
+    ]);
+  }
+
+  async function viewMalwareScanDetail(id) {
+    const root = h("section");
+    root.appendChild(h("h1", null, "malware scan"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const scan = await apiGet(`/malware/v1/scans/${encodeURIComponent(id)}`);
+      clear(slot);
+      slot.appendChild(renderMalwareScanDetail(scan));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    root.appendChild(h("p", null, h("a", { href: "#/malware" }, "<- back to malware")));
+    return root;
+  }
+
+  function renderMalwareScanDetail(scan) {
+    const wrap = h("div", { class: "license-corpus" });
+    wrap.appendChild(h("h2", null, `${scan.source_name} ${scan.version || ""}`));
+    wrap.appendChild(h("p", { class: "mono muted" }, [
+      `${scan.subject_kind} - ruleset ${scan.ruleset_version} - engine ${scan.engine} - `,
+      `sha-set ${String(scan.sha_set || "").slice(0, 24)}`,
+    ]));
+
+    const findings = scan.findings || [];
+    const gating = findings.filter((f) => !f.shadow);
+    const shadow = findings.filter((f) => f.shadow);
+
+    wrap.appendChild(h("h3", null, `gating findings (${gating.length})`));
+    wrap.appendChild(
+      gating.length
+        ? malFindingTable(gating, scan)
+        : h("p", { class: "muted" }, "none: nothing here blocks promotion."),
+    );
+
+    if (shadow.length) {
+      // Kept visible but clearly separated. These are calibration data
+      // -- what a rule WOULD have caught -- and mixing them into the
+      // gating list is how a review surface starts lying.
+      wrap.appendChild(h("h3", null, ["would have fired ", malShadowNote(shadow.length)]));
+      wrap.appendChild(malFindingTable(shadow, scan));
+    }
+
+    const verdicts = scan.verdicts || [];
+    if (verdicts.length) {
+      wrap.appendChild(h("h3", null, "verdict history"));
+      wrap.appendChild(h("table", { class: "grid" }, [
+        h("thead", null, h("tr", null, [
+          h("th", null, "status"), h("th", null, "rationale"),
+          h("th", null, "by"), h("th", null, "at"),
+        ])),
+        h("tbody", null, verdicts.map((v) =>
+          h("tr", null, [
+            h("td", null, malStatusBadge(v.status)),
+            h("td", null, v.rationale),
+            h("td", { class: "mono" }, v.decided_by),
+            h("td", { class: "mono muted" }, String(v.decided_at || "").slice(0, 19)),
+          ]),
+        )),
+      ]));
+    }
+
+    if (scan.status === "NeedsReview") {
+      wrap.appendChild(malVerdictForm(scan));
+    }
+    return wrap;
+  }
+
+  function malFindingTable(findings, scan) {
+    const byRule = new Map();
+    for (const f of findings) {
+      if (!byRule.has(f.rule_id)) byRule.set(f.rule_id, []);
+      byRule.get(f.rule_id).push(f);
+    }
+    const out = h("div");
+    for (const [ruleId, rows] of byRule) {
+      out.appendChild(h("h4", null, [ruleId, " ", malSevBadge(rows[0].severity), ` (${rows.length})`]));
+      out.appendChild(h("table", { class: "grid" }, [
+        h("thead", null, h("tr", null, [
+          h("th", null, "path"), h("th", null, "evidence"), h("th", null, ""),
+        ])),
+        h("tbody", null, rows.map((f) =>
+          h("tr", null, [
+            h("td", { class: "mono" }, f.path),
+            h("td", { class: "mono" }, f.evidence),
+            h("td", null, malWaiveBtn(f, scan)),
+          ]),
+        )),
+      ]));
+    }
+    return out;
+  }
+
+  // Waivers are content-addressed, so the button carries the blob hash
+  // rather than the path -- a waiver that followed a path would be
+  // inherited by whatever an attacker put there next.
+  function malWaiveBtn(f, scan) {
+    const btn = h("button", { class: "btn" }, "waive");
+    btn.addEventListener("click", async () => {
+      const reason = window.prompt(
+        `Waive ${f.rule_id} for this exact content (sha256 ${String(f.blob_sha256).slice(0, 12)}...)?\n\nReason:`,
+      );
+      if (!reason) return;
+      btn.disabled = true;
+      try {
+        await apiPost("/malware/v1/waivers", {
+          rule_id: f.rule_id,
+          blob_sha256: f.blob_sha256,
+          source_name: scan.source_name,
+          reason,
+        });
+        location.reload();
+      } catch (e) {
+        btn.disabled = false;
+        window.alert(`waive failed: ${e}`);
+      }
+    });
+    return btn;
+  }
+
+  function malVerdictForm(scan) {
+    const wrap = h("div", { class: "license-corpus" });
+    wrap.appendChild(h("h3", null, "decide"));
+    const input = h("input", { type: "text", placeholder: "rationale (required)", size: "60" });
+    wrap.appendChild(input);
+    const row = h("div");
+    for (const [status, label] of [
+      ["AcceptedRisk", "accept risk"],
+      ["Waived", "waive (false positive)"],
+      ["Rejected", "reject (malicious)"],
+    ]) {
+      const btn = h("button", { class: "btn" }, label);
+      btn.addEventListener("click", async () => {
+        const rationale = input.value.trim();
+        if (!rationale) {
+          window.alert("a rationale is required");
+          return;
+        }
+        if (status === "Rejected" &&
+            !window.confirm("Rejection is permanent for this sha-set. Only a new upstream artifact can lift it. Continue?")) {
+          return;
+        }
+        btn.disabled = true;
+        try {
+          await apiPost(`/malware/v1/scans/${encodeURIComponent(scan.id)}/decide`, { status, rationale });
+          location.reload();
+        } catch (e) {
+          btn.disabled = false;
+          window.alert(`decide failed: ${e}`);
+        }
+      });
+      row.appendChild(btn);
+    }
+    wrap.appendChild(row);
+    return wrap;
+  }
+
+  async function viewMalwareRules() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "malware rules"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    try {
+      const data = await apiGet("/malware/v1/rules");
+      clear(slot);
+      slot.appendChild(renderMalwareRules(data));
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(renderError(e));
+    }
+    root.appendChild(h("p", null, h("a", { href: "#/malware" }, "<- back to malware")));
+    return root;
+  }
+
+  function renderMalwareRules(data) {
+    const wrap = h("div", { class: "license-corpus" });
+    const rules = (data && data.rules) || [];
+    const scanned = (data && data.packages_scanned) || 0;
+    wrap.appendChild(
+      h("p", { class: "muted" }, [
+        `ruleset ${data.ruleset_version}, ${scanned} package(s) scanned. `,
+        "Promotion turns on SPREAD, not hit count: a rule concentrated in a few packages is ",
+        "waivable, one spread across half the distribution is not.",
+      ]),
+    );
+    // Ascending spread: the promotable candidates surface first.
+    const sorted = rules.slice().sort((a, b) => (a.packages_this_ruleset || 0) - (b.packages_this_ruleset || 0));
+    wrap.appendChild(h("table", { class: "grid" }, [
+      h("thead", null, h("tr", null, [
+        h("th", null, "rule"), h("th", null, "severity"), h("th", null, "status"),
+        h("th", null, "hits"), h("th", null, "packages"), h("th", null, "spread"),
+        h("th", null, "waived"), h("th", null, ""),
+      ])),
+      h("tbody", null, sorted.map((r) =>
+        h("tr", null, [
+          h("td", { class: "mono" }, r.rule_id),
+          h("td", null, malSevBadge(r.severity)),
+          h("td", null, malRuleStatus(r)),
+          h("td", { class: "mono" }, String(r.hits_this_ruleset || 0)),
+          h("td", { class: "mono" }, String(r.packages_this_ruleset || 0)),
+          h("td", { class: "mono" }, `${r.spread_pct || 0}%`),
+          h("td", { class: "mono muted" }, String(r.waived_count || 0)),
+          h("td", null, malRuleActions(r)),
+        ]),
+      )),
+    ]));
+    return wrap;
+  }
+
+  function malRuleStatus(r) {
+    if (r.status === "Active") {
+      return h("span", { class: "cve-status cve-status-rejected", title: `promoted by ${r.promoted_by || "?"}` }, "GATING");
+    }
+    if (r.status === "Retired") {
+      return h("span", { class: "muted", title: r.retire_reason || "" }, "retired");
+    }
+    return h("span", { class: "muted", title: "records findings; blocks nothing" }, "shadow");
+  }
+
+  function malRuleActions(r) {
+    const wrap = h("span");
+    if (r.status !== "Active") {
+      const btn = h("button", { class: "btn" }, "promote");
+      btn.addEventListener("click", async () => {
+        if (!window.confirm(
+          `Promote ${r.rule_id}?\n\nIt fired on ${r.packages_this_ruleset || 0} package(s) ` +
+          `(${r.spread_pct || 0}% of those scanned). Once promoted it GATES every future ` +
+          `package: any hit blocks promotion until a curator decides it.`,
+        )) return;
+        btn.disabled = true;
+        try {
+          await apiPost(`/malware/v1/rules/${encodeURIComponent(r.rule_id)}/promote`, {});
+          location.reload();
+        } catch (e) {
+          btn.disabled = false;
+          window.alert(`promote failed: ${e}`);
+        }
+      });
+      wrap.appendChild(btn);
+    }
+    if (r.status !== "Retired") {
+      const btn = h("button", { class: "btn" }, "retire");
+      btn.addEventListener("click", async () => {
+        const reason = window.prompt(`Retire ${r.rule_id}? It stops firing entirely.\n\nReason:`);
+        if (!reason) return;
+        btn.disabled = true;
+        try {
+          await apiPost(`/malware/v1/rules/${encodeURIComponent(r.rule_id)}/retire`, { reason });
+          location.reload();
+        } catch (e) {
+          btn.disabled = false;
+          window.alert(`retire failed: ${e}`);
+        }
+      });
+      wrap.appendChild(btn);
+    }
+    return wrap;
+  }
+
   async function viewCveGroups() {
     const root = h("section");
     root.appendChild(h("h1", null, "CVE"));
@@ -13399,6 +13776,14 @@
         } else {
           view = await viewCveGroups();
         }
+      } else if (parts[0] === "malware") {
+        if (parts.length >= 3 && parts[1] === "scans") {
+          view = await viewMalwareScanDetail(parts[2]);
+        } else if (parts.length >= 2 && parts[1] === "rules") {
+          view = await viewMalwareRules();
+        } else {
+          view = await viewMalwareScans();
+        }
       } else if (parts[0] === "packages") {
         if (parts.length === 1) {
           view = await viewPackages(query);
@@ -14425,6 +14810,7 @@
         ["#/tests", "tests"],
         ["#/license", "license"],
         ["#/cve", "cve"],
+        ["#/malware", "malware"],
       ]),
       h("a", { href: "#/topology" }, "topology"),
       h("a", { href: "#/reference" }, "reference"),

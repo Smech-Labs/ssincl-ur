@@ -68,6 +68,9 @@ pub struct Server {
     /// CVE-review surface is proxied there with the operator's bearer token
     /// forwarded unchanged -- same model as `license_api_socket`.
     cve_api_socket: Option<PathBuf>,
+    /// Unix socket of the malware-api process. When `Some`, the
+    /// `/malware/v1/*` review surface is proxied there.
+    malware_api_socket: Option<PathBuf>,
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
@@ -93,12 +96,14 @@ impl Server {
         let designer_api_socket = config.designer_api_socket.clone();
         let license_api_socket = config.license_api_socket.clone();
         let cve_api_socket = config.cve_api_socket.clone();
+        let malware_api_socket = config.malware_api_socket.clone();
         Ok(Self {
             config,
             viewer_token,
             designer_api_socket,
             license_api_socket,
             cve_api_socket,
+            malware_api_socket,
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
@@ -126,6 +131,7 @@ impl Server {
             designer_api_socket: None,
             license_api_socket: None,
             cve_api_socket: None,
+            malware_api_socket: None,
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
@@ -183,6 +189,15 @@ impl Server {
     /// fall through to 404).
     pub fn with_cve_api(mut self, socket: Option<PathBuf>) -> Self {
         self.cve_api_socket = socket;
+        self
+    }
+
+    /// Attach the malware-api Unix socket. When `Some`, the
+    /// `/malware/v1/*` review surface is proxied there with the
+    /// operator's bearer token forwarded unchanged. When `None`, the
+    /// route is not mounted (requests fall through to 404).
+    pub fn with_malware_api(mut self, socket: Option<PathBuf>) -> Self {
+        self.malware_api_socket = socket;
         self
     }
 
@@ -337,6 +352,10 @@ impl Server {
             socket_path: Arc::new(p),
             viewer_token: None,
         });
+        let malware_target = self.malware_api_socket.map(|p| ProxyTarget {
+            socket_path: Arc::new(p),
+            viewer_token: None,
+        });
         let config = Arc::new(self.config);
         let app = router(
             target,
@@ -344,6 +363,7 @@ impl Server {
             designer_diff_target,
             license_target,
             cve_target,
+            malware_target,
             self.local_catalog,
             self.local_designer,
             self.local_packages,
@@ -424,6 +444,7 @@ fn router(
     designer_diff_target: Option<ProxyTarget>,
     license_target: Option<ProxyTarget>,
     cve_target: Option<ProxyTarget>,
+    malware_target: Option<ProxyTarget>,
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
@@ -535,6 +556,11 @@ fn router(
             .route("/cve/v1/{*rest}", any(proxy::handler))
             .with_state(t)
     });
+    let malware_api = malware_target.map(|t| {
+        Router::new()
+            .route("/malware/v1/{*rest}", any(proxy::handler))
+            .with_state(t)
+    });
     let mut app = Router::new()
         .route("/", get(serve_index))
         .route("/bundle.js", get(serve_bundle_js))
@@ -569,6 +595,9 @@ fn router(
     }
     if let Some(cve_api) = cve_api {
         app = app.merge(cve_api);
+    }
+    if let Some(malware_api) = malware_api {
+        app = app.merge(malware_api);
     }
     app.fallback(get(not_found))
         .layer(axum::middleware::from_fn(time_request))

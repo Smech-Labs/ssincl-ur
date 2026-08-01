@@ -52,6 +52,11 @@ pub struct Config {
     /// registry-agnostic.
     #[serde(default)]
     pub cve_api_socket: Option<PathBuf>,
+
+    /// malware-api Unix socket. When `Some`, `/malware/v1/*` is proxied
+    /// there with the caller's own token -- the fourth ingest
+    /// criterion's review surface. `None` leaves the route unmounted.
+    pub malware_api_socket: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -64,6 +69,7 @@ impl Default for Config {
             designer_api_socket: None,
             license_api_socket: None,
             cve_api_socket: None,
+            malware_api_socket: None,
         }
     }
 }
