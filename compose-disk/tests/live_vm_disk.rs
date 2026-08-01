@@ -189,10 +189,19 @@ fn build_bootable_disk() {
     let _pk = pkg_sign::decode_pubkey(trust_hex.trim()).expect("decode trust key");
 
     // --- resolve ------------------------------------------------------------
-    let goals: Vec<Goal> = SELECTION
+    let mut goals: Vec<Goal> = SELECTION
         .iter()
         .map(|(name, sub)| Goal::Install(PackageSpec::any(PackageId::new(*name, *sub))))
         .collect();
+    // sd-boot, once a systemd built with -Dbootloader=enabled has landed.
+    // Optional rather than listed in SELECTION so the builder keeps working
+    // against a repo that predates it; drop the conditional once it has.
+    let sd_boot = PackageId::new("systemd", "boot");
+    if !repo.candidates(&sd_boot).is_empty() {
+        goals.push(Goal::Install(PackageSpec::any(sd_boot)));
+    } else {
+        eprintln!("note: no systemd/boot in the repo yet -- ESP will have no bootloader");
+    }
     let closure = Resolver::from_repo(&repo)
         .resolve(&goals)
         .expect("resolve VM closure");
