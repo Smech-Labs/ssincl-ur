@@ -2,8 +2,45 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-06-24"
+last_updated = "2026-08-01"
 notes = """
+2026-08-01: review queue collapsed by license notice, and a
+standard-header store evaluated and rejected as an auto-accept tier.
+
+Queue grouping (schema 7 -> 8). Unknowns grouped by byte-identical
+snippet, which left the live backlog at 123442 distinct review items
+over 251033 rows / 337430 files -- the reason resolution has stalled at
+0.9%. Now grouped by autobuilder_license::grant_key. Replayed against a
+copy of the live journal: 36211 review items, 23 of which clear 50% of
+the files, 200 clear 75%. New: 0008 migration (group_key + partial
+index), insert_unknown_* derives the key from the snippet it stores,
+backfill_group_keys (idempotent, out of band -- the journal is 540 MB),
+list_unresolved_groups (ordered by files behind each entry, carries
+distinct_suggestions). group_key is review metadata only; no verdict,
+pattern text, or aggregate reads it. Un-backfilled rows read as '' and
+degrade to exactly today's behaviour. 11 tests.
+
+Header store: NOT wired. seed_header_corpus extracts the 79 SPDX
+standardLicenseHeader texts; measure_headers scores them against the
+backlog (20.9% of files at 0.70, 8.1% at 0.80). The verdicts are wrong
+where it matters: at >=0.80 it books 2573 files to GPL-1.0, including a
+sampled "either version 3, or (at your option) any later version"
+booked as GPL-1.0-or-later at 0.856, plus glibc LGPL-2.1 files on the
+same bucket. GPL 1/2/3 headers are near-identical and the version is
+one token in eighty. Version must not be guessed on a copyleft license,
+so this cannot sit in front of per_file. If it lands, suggested_spdx
+only.
+
+The win in that measurement is elsewhere: detect_gnu_notice (tier 1.5,
+already shipped) would resolve 57322 rows / 17.0% of the backlog with
+correct versions, and 57292 of them (99.95%) predate tier 1.5 landing
+on 2026-06-07. That share of the queue is stale residue, not a
+detection gap -- nothing re-triages stored evidence when the ladder
+improves. Re-triage is NOT implemented: clearing a row without minting
+a pattern has no path in the curation model (mark_unknown_resolved
+wants a pattern_id), and defining that is a gate decision. Open for the
+maintainer.
+
 2026-06-24: deployment + shared-crate plumbing, no engine change.
 Both bins (license-mcp, license-api) take the data root as the
 positional and default their socket from the deploy-env Layout

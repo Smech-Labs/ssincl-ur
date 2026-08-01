@@ -2,8 +2,34 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-license.md"
 progress_pct = 100
-last_updated = "2026-06-24"
+last_updated = "2026-08-01"
 notes = """
+2026-08-01: grant-span grouping keys (src/normalize.rs).
+normalize_for_grouping and grant_key fold a license notice to a stable
+key so equivalent evidence collapses into one review item. Neither is a
+matcher -- they produce keys for license-mcp's review queue, and no
+detection verdict reads them, so the "do not write a parallel matcher"
+anti-pattern is not in play.
+
+Measured against license-mcp's live journal (251033 unresolved unknowns
+over 337430 files): distinct raw snippets 123442, normalize_for_grouping
+107323 (1.15x), grant_key 7435 (16.60x). Whole-block normalization
+barely collapses because the evidence is a header block up to 8 KiB and
+most of its variation is file-specific prose. Narrowing to the span
+between the first and last grant-language line is what works.
+
+grant_key is two-pass: attribution normally comes out whole (holders and
+years split an otherwise shared notice), but a file whose entire grant
+rides on the copyright line keeps it rather than reporting no evidence.
+Span capped at 40 lines. Conservative by construction -- it splits
+rather than merges, since over-merging would let one curator decision
+mislabel every file behind a group.
+
+Tests: 9 new unit tests in normalize.rs (holder/year invariance, comment
+syntax, line wrapping, BSD-2-vs-3 staying distinct, byline handling,
+version-vs-year, span cap, empty-key cases). Suite 79 green, clippy
+clean on this crate's files.
+
 2026-06-24: picked up the workspace thiserror pin (mechanical, part of the
 eight-crate sweep); no behavioral change.
 
