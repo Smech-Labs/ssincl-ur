@@ -37,6 +37,12 @@ pub enum Error {
     #[error("custom syscall allowlist is empty")]
     EmptySyscallAllowlist,
 
+    #[error("sysroot_binds is empty; use None for the default set")]
+    EmptySysrootBinds,
+
+    #[error("sysroot_binds entry {0:?} is not a single path component")]
+    InvalidSysrootBind(String),
+
     #[error("invalid seccomp deny action {0:?} (expected \"fatal\", \"softgap\", or \"errno\")")]
     InvalidSeccompDenyAction(String),
 

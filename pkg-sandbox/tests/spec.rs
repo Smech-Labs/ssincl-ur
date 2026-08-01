@@ -285,6 +285,7 @@ fn well_formed_full_spec_validates() {
         timeout: Duration::from_secs(120),
         hostname: None,
         sysroot: None,
+        sysroot_binds: None,
         work_dir: None,
     };
     spec.validate().unwrap();
@@ -309,4 +310,30 @@ fn fs_access_constants_match_their_intent() {
     assert!(FsAccess::RW.read && FsAccess::RW.write && !FsAccess::RW.execute);
     assert!(FsAccess::RX.read && !FsAccess::RX.write && FsAccess::RX.execute);
     assert!(FsAccess::RWX.read && FsAccess::RWX.write && FsAccess::RWX.execute);
+}
+
+// sysroot_binds names subdirectories, not paths: an entry with a
+// separator would compose a bind target the launcher never intended.
+#[test]
+fn sysroot_binds_must_be_single_components() {
+    let mut spec = SandboxSpec::deny_all("/");
+    spec.uid_map = UidMap {
+        uid_ranges: vec![IdRange { inside: 0, outside: 1000, count: 1 }],
+        gid_ranges: vec![IdRange { inside: 0, outside: 1000, count: 1 }],
+    };
+    spec.sysroot = Some(std::path::PathBuf::from("/stage"));
+
+    for bad in ["usr/share", "../etc", "..", "", "/usr"] {
+        spec.sysroot_binds = Some(vec![bad.to_string()]);
+        assert!(
+            matches!(spec.validate(), Err(Error::InvalidSysrootBind(_))),
+            "expected rejection for {bad:?}"
+        );
+    }
+
+    spec.sysroot_binds = Some(Vec::new());
+    assert!(matches!(spec.validate(), Err(Error::EmptySysrootBinds)));
+
+    spec.sysroot_binds = Some(vec!["usr".into(), "etc".into(), "var".into()]);
+    assert!(spec.validate().is_ok());
 }

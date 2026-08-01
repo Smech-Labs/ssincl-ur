@@ -208,7 +208,7 @@ where
     // friendly context). pre_exec runs in async-signal-safe context
     // and consumes these as already-null-terminated bytes.
     let mounts: Vec<MountSpec> = match &spec.sysroot {
-        Some(root) => build_sysroot_mounts(root),
+        Some(root) => build_sysroot_mounts(root, spec.sysroot_binds.as_deref()),
         None => Vec::new(),
     };
 
@@ -791,14 +791,22 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
 /// subdirectories exist (in which case the namespace stays as a
 /// plain host view).
 ///
-/// The fixed candidate list -- `usr`, `etc` -- covers what an
+/// The default candidate list -- `usr`, `etc` -- covers what an
 /// autotools-shape build needs to see: `usr` for binaries +
 /// headers + libs, `etc` for `ld.so.conf`, `passwd`, etc. Distros
 /// with the usrmerge symlinks (`/bin` -> `/usr/bin` etc.) follow
-/// those into the bound `/usr` transparently.
-fn build_sysroot_mounts(sysroot: &Path) -> Vec<MountSpec> {
+/// those into the bound `/usr` transparently. `subs` overrides it
+/// (`SandboxSpec::sysroot_binds`); trigger execution against a
+/// staged tree adds `var`, whose absence would send a regenerated
+/// cache to the host.
+fn build_sysroot_mounts(sysroot: &Path, subs: Option<&[String]>) -> Vec<MountSpec> {
+    const DEFAULT_SUBS: [&str; 2] = ["usr", "etc"];
+    let owned: Vec<&str> = match subs {
+        Some(list) => list.iter().map(|s| s.as_str()).collect(),
+        None => DEFAULT_SUBS.to_vec(),
+    };
     let mut out = Vec::new();
-    for sub in ["usr", "etc"] {
+    for sub in owned {
         let src = sysroot.join(sub);
         if !src.is_dir() {
             continue;
@@ -1359,7 +1367,7 @@ mod sysroot_mount_tests {
         let tmp = tempfile::tempdir().unwrap();
         // Only `usr` exists; no `etc`.
         std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
-        let mounts = build_sysroot_mounts(tmp.path());
+        let mounts = build_sysroot_mounts(tmp.path(), None);
         assert_eq!(mounts.len(), 1);
         let target = &mounts[0].target;
         assert_eq!(*target.last().unwrap(), 0, "target must be NUL-terminated");
@@ -1372,7 +1380,7 @@ mod sysroot_mount_tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
         std::fs::create_dir_all(tmp.path().join("etc")).unwrap();
-        let mounts = build_sysroot_mounts(tmp.path());
+        let mounts = build_sysroot_mounts(tmp.path(), None);
         let targets: Vec<String> = mounts
             .iter()
             .map(|m| std::str::from_utf8(&m.target[..m.target.len() - 1])
@@ -1382,11 +1390,36 @@ mod sysroot_mount_tests {
         assert_eq!(targets, vec!["/usr", "/etc"]);
     }
 
+    // Trigger execution against a staged tree asks for var as well:
+    // an unbound /var sends a regenerated cache (mandb, fontconfig,
+    // the CA store) to the host instead of the tree being composed.
+    #[test]
+    fn build_sysroot_mounts_honours_a_caller_supplied_set() {
+        let tmp = tempfile::tempdir().unwrap();
+        for sub in ["usr", "etc", "var", "opt"] {
+            std::fs::create_dir_all(tmp.path().join(sub)).unwrap();
+        }
+        let subs: Vec<String> = ["usr", "etc", "var"].iter().map(|s| s.to_string()).collect();
+        let mounts = build_sysroot_mounts(tmp.path(), Some(&subs));
+        let targets: Vec<String> = mounts
+            .iter()
+            .map(|m| std::str::from_utf8(&m.target[..m.target.len() - 1])
+                .unwrap()
+                .to_string())
+            .collect();
+        assert_eq!(targets, vec!["/usr", "/etc", "/var"]);
+
+        // The default set stays two entries even when var exists, so no
+        // existing sysroot caller silently changes what it sees.
+        let defaulted = build_sysroot_mounts(tmp.path(), None);
+        assert_eq!(defaulted.len(), 2);
+    }
+
     #[test]
     fn build_sysroot_mounts_returns_empty_when_no_subdirs_match() {
         let tmp = tempfile::tempdir().unwrap();
         // sysroot exists but contains no `usr` or `etc`.
-        let mounts = build_sysroot_mounts(tmp.path());
+        let mounts = build_sysroot_mounts(tmp.path(), None);
         assert!(mounts.is_empty());
     }
 
@@ -1394,7 +1427,7 @@ mod sysroot_mount_tests {
     fn build_sysroot_mounts_source_is_absolute_nul_terminated() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("usr")).unwrap();
-        let mounts = build_sysroot_mounts(tmp.path());
+        let mounts = build_sysroot_mounts(tmp.path(), None);
         let src = &mounts[0].source;
         assert_eq!(*src.last().unwrap(), 0);
         let src_str = std::str::from_utf8(&src[..src.len() - 1]).unwrap();

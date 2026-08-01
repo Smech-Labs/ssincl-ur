@@ -64,6 +64,23 @@ pub struct SandboxSpec {
     /// Some variant.
     pub sysroot: Option<PathBuf>,
 
+    /// Which subdirectories of `sysroot` to bind, overriding the
+    /// `["usr", "etc"]` default. `None` keeps that default, so a
+    /// caller that only needs a toolchain view says nothing.
+    ///
+    /// Trigger execution against a staged tree needs `var` as well:
+    /// cache regenerators write `/var/cache/man`, `/var/lib/texmf`
+    /// and the CA store, and an unbound `/var` would send those to
+    /// the host. It is opt-in rather than added to the default set
+    /// because binding `var` changes what every existing sysroot
+    /// build sees, and a build that writes `/var/tmp` would land
+    /// somewhere new.
+    ///
+    /// Each entry is a single path component: no `/`, no `..`, not
+    /// absolute. A named subdirectory that does not exist in the
+    /// sysroot is skipped, same as the default set.
+    pub sysroot_binds: Option<Vec<String>>,
+
     /// Optional host directory to surface at the in-sandbox path
     /// `/build` via `pivot_root` into a fresh tmpfs root.
     ///
@@ -114,6 +131,7 @@ impl SandboxSpec {
             timeout: Duration::from_secs(60),
             hostname: None,
             sysroot: None,
+            sysroot_binds: None,
             work_dir: None,
         }
     }
@@ -125,6 +143,21 @@ impl SandboxSpec {
         }
         if let Some(ref p) = self.sysroot {
             validate_path("sysroot", p)?;
+        }
+        if let Some(ref subs) = self.sysroot_binds {
+            if subs.is_empty() {
+                return Err(Error::EmptySysrootBinds);
+            }
+            for sub in subs {
+                if sub.is_empty()
+                    || sub.contains('/')
+                    || sub.contains('\0')
+                    || sub == "."
+                    || sub == ".."
+                {
+                    return Err(Error::InvalidSysrootBind(sub.clone()));
+                }
+            }
         }
 
         let mut seen_fs: BTreeSet<PathBuf> = BTreeSet::new();

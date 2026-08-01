@@ -246,6 +246,7 @@ fn strip_sandbox_spec(
         timeout,
         hostname: hostname.clone(),
         sysroot: sysroot.clone(),
+        sysroot_binds: None,
         work_dir: work_dir.clone(),
     }
 }

@@ -93,6 +93,7 @@ pub fn run_with_strip(
         SeccompDenyAction::Fatal,
         None,
         None,
+        None,
     )
 }
 
@@ -119,6 +120,12 @@ pub fn run_with_strip_cb(
     seccomp: SeccompDenyAction,
     debugsrc: Option<DebugsrcRequest>,
     on_phase: Option<&dyn Fn(&str, PhaseBoundary)>,
+    // RECONSTRUCTED (see the commit message / STATUS note): the fs_allow
+    // root, decoupled from plan.source_tree. A `[build] subdir` recipe
+    // narrows source_tree to the member dir for cwd purposes, which also
+    // narrowed the landlock grant and broke writes elsewhere in the tree.
+    // `None` keeps the old behaviour of deriving both from source_tree.
+    fs_root: Option<&Path>,
 ) -> Result<BuildOutput, Error> {
     let phase_timeout = phase_timeout.unwrap_or(PHASE_TIMEOUT);
     plan.validate()?;
@@ -162,6 +169,7 @@ pub fn run_with_strip_cb(
             phase,
             plan.net,
             &plan.source_tree,
+            fs_root.unwrap_or(&plan.source_tree),
             &staging_in_sandbox,
             phase_env,
             plan.sysroot.clone(),
@@ -278,6 +286,7 @@ pub fn run_check(
     let spec = phase_spec(
         &phase,
         plan.net,
+        &plan.source_tree,
         &plan.source_tree,
         &plan.source_tree,
         combined,
@@ -409,6 +418,7 @@ fn phase_spec(
     phase: &Phase,
     plan_net: NetMode,
     source_tree: &Path,
+    fs_root: &Path,
     staging: &Path,
     env: Vec<(String, String)>,
     sysroot: Option<std::path::PathBuf>,
@@ -418,7 +428,7 @@ fn phase_spec(
     seccomp: SeccompDenyAction,
 ) -> Result<SandboxSpec, crate::Error> {
     Ok(SandboxSpec {
-        fs_allow: fs_allow_for_phase(source_tree, staging),
+        fs_allow: fs_allow_for_phase(fs_root, staging),
         syscall_allow: SyscallProfile::Build,
         seccomp_deny_action: seccomp,
         net: effective_net_for_phase(phase, plan_net),
@@ -433,6 +443,9 @@ fn phase_spec(
         // spec.sysroot." Callers shipping a pre-assembled sysroot
         // had their value silently discarded.
         sysroot,
+        // Default bind set (usr, etc); a build has no reason to see the
+        // sysroot's /var.
+        sysroot_binds: None,
         // When set, pkg-sandbox pivots the host work_dir to /build
         // inside the sandbox. spec.working_dir / fs_allow / DESTDIR
         // were already composed in the in-sandbox (/build/...) view
@@ -577,6 +590,7 @@ mod tests {
             &Phase::Build(c()),
             NetMode::None,
             &PathBuf::from("/work/src"),
+            &PathBuf::from("/work/src"),
             &PathBuf::from("/work/stage"),
             vec![],
             Some(sysroot.clone()),
@@ -599,6 +613,7 @@ mod tests {
         let spec = phase_spec(
             &Phase::Build(c()),
             NetMode::None,
+            &PathBuf::from("/work/src"),
             &PathBuf::from("/work/src"),
             &PathBuf::from("/work/stage"),
             vec![],
@@ -624,6 +639,7 @@ mod tests {
         let spec = phase_spec(
             &Phase::Build(c()),
             NetMode::None,
+            &PathBuf::from("/build"),
             &PathBuf::from("/build"),
             &PathBuf::from("/build/staging/auto"),
             vec![],
@@ -889,6 +905,7 @@ mod tests {
         let spec = phase_spec(
             &Phase::Build(c()),
             NetMode::None,
+            &PathBuf::from("/work/src"),
             &PathBuf::from("/work/src"),
             &PathBuf::from("/work/stage"),
             vec![],
