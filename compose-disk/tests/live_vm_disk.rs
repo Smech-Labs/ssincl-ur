@@ -504,25 +504,53 @@ fn bake_dhcp_network(staging: &Path) {
 /// can point one `--tuf-root` per `--repo-url`.
 fn bake_tuf_root(staging: &Path, repo_dirs: &[PathBuf]) {
     let dst_dir = staging.join("etc/pkg");
-    std::fs::create_dir_all(&dst_dir).unwrap();
+    let repos_d = dst_dir.join("repos.d");
+    std::fs::create_dir_all(&repos_d).unwrap();
+    // Where the guest reaches this host's repo server. On the libvirt default
+    // NAT net the gateway is 192.168.124.1; nginx binds 0.0.0.0:8082.
+    let base_url = std::env::var("COMPOSE_DISK_REPO_BASE_URL")
+        .unwrap_or_else(|_| "http://192.168.124.1:8082".to_string());
+
     let mut baked = 0;
-    for d in repo_dirs {
-        let name = d
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("repo")
-            .to_lowercase();
+    let mut prev: Option<String> = None;
+    for (i, d) in repo_dirs.iter().enumerate() {
+        let name = d.file_name().and_then(|s| s.to_str()).unwrap_or("repo");
+        let lower = name.to_lowercase();
         let src = d.join("metadata/1.root.json");
-        match std::fs::read(&src) {
-            Ok(bytes) => {
-                std::fs::write(dst_dir.join(format!("{name}.root.json")), bytes).unwrap();
-                baked += 1;
-            }
-            Err(e) => eprintln!("warn: TUF root {} unreadable: {e}", src.display()),
-        }
+        let Ok(bytes) = std::fs::read(&src) else {
+            eprintln!("warn: TUF root {} unreadable; skipping repo", src.display());
+            continue;
+        };
+        let root_json = format!("/etc/pkg/{lower}.root.json");
+        std::fs::write(dst_dir.join(format!("{lower}.root.json")), bytes).unwrap();
+
+        // The chain is a precedence order, not a version comparison: the
+        // first repo that pins a name answers for it. COMPOSE_DISK_LIVE_REPO
+        // is written lowest-first (Base:Common), which is also the order the
+        // consume edges describe, so each repo consumes its predecessor.
+        let consumes = match &prev {
+            Some(p) => format!("consumes = [\"{p}\"]\n"),
+            None => String::new(),
+        };
+        std::fs::write(
+            repos_d.join(format!("{:02}-{lower}.toml", (i + 1) * 10)),
+            format!(
+                "name = \"{name}\"\n\
+                 url = \"{base_url}/{name}\"\n\
+                 tuf_root = \"{root_json}\"\n\
+                 priority = {}\n\
+                 {consumes}",
+                (i + 1) * 10
+            ),
+        )
+        .unwrap();
+        prev = Some(name.to_string());
+        baked += 1;
     }
     if baked == 0 {
-        eprintln!("warn: no TUF roots baked; guest pkg --tuf-root will be absent");
+        eprintln!("warn: no repos configured; guest `pkg upgrade` will have nothing to talk to");
+    } else {
+        eprintln!("configured {baked} repos under /etc/pkg/repos.d against {base_url}");
     }
 }
 
