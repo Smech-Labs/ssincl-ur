@@ -89,8 +89,7 @@ fn grant_key_inner(text: &str, drop_all_attribution: bool) -> String {
         .lines()
         .map(strip_comment_scaffold)
         .filter(|l| {
-            !l.is_empty()
-                && !(is_attribution_line(l) && (drop_all_attribution || !line_grants(l)))
+            !l.is_empty() && !(is_attribution_line(l) && (drop_all_attribution || !line_grants(l)))
         })
         .collect();
 
@@ -165,15 +164,15 @@ fn strip_comment_scaffold(line: &str) -> &str {
     }
 }
 
-/// Whether the line is attribution rather than grant. A `copyright`
-/// mention alone is not enough -- BSD's "must retain the above copyright
-/// notice" is a term, and dropping it would collapse BSD-2 into BSD-3.
-/// It has to look like a *statement*: a year, or an explicit reservation.
 fn line_grants(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     GRANTS.iter().any(|sig| lower.contains(sig))
 }
 
+/// Whether the line is attribution rather than grant. A `copyright`
+/// mention alone is not enough -- BSD's "must retain the above copyright
+/// notice" is a term, and dropping it would collapse BSD-2 into BSD-3.
+/// It has to look like a *statement*: a year, or an explicit reservation.
 fn is_attribution_line(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
 
@@ -299,7 +298,10 @@ mod tests {
 
     #[test]
     fn bylines_are_dropped_but_prose_starting_with_author_is_not() {
-        assert_eq!(normalize_for_grouping("Written by Jane Doe <jane@example.com>"), "");
+        assert_eq!(
+            normalize_for_grouping("Written by Jane Doe <jane@example.com>"),
+            ""
+        );
         assert!(normalize_for_grouping("Authors may not be held liable.").contains("liable"));
     }
 
@@ -327,14 +329,20 @@ mod tests {
                  * Copyright 2024 Bob Corp. All Rights Reserved.\n *\n \
                  * Licensed under the Apache License, Version 2.0\n */";
         assert_eq!(grant_key(a), grant_key(b));
-        assert_eq!(grant_key(a), "licensed under the apache license, version 2.0");
+        assert_eq!(
+            grant_key(a),
+            "licensed under the apache license, version 2.0"
+        );
         // The whole-block key cannot do this -- the prose differs.
         assert_ne!(normalize_for_grouping(a), normalize_for_grouping(b));
     }
 
     #[test]
     fn grant_key_is_empty_when_nothing_grants() {
-        assert_eq!(grant_key("Summary: hello3\nVersion: 1.0\nGroup: Utilities\n"), "");
+        assert_eq!(
+            grant_key("Summary: hello3\nVersion: 1.0\nGroup: Utilities\n"),
+            ""
+        );
         assert_eq!(grant_key("int main(void) { return 7; }\n"), "");
     }
 
@@ -364,14 +372,19 @@ mod tests {
         }
         text.push_str("Permission is hereby granted.\n");
         let key = grant_key(&text);
-        assert!(key.split_whitespace().count() < 400, "span not capped: {}", key.len());
+        assert!(
+            key.split_whitespace().count() < 400,
+            "span not capped: {}",
+            key.len()
+        );
         assert!(key.starts_with("this software comes with no warranty"));
     }
 
     #[test]
     fn distinct_notices_keep_distinct_keys() {
         let mit = "/* Permission is hereby granted, free of charge, to any person */";
-        let mpl = "/* This Source Code Form is subject to the terms of the Mozilla Public License */";
+        let mpl =
+            "/* This Source Code Form is subject to the terms of the Mozilla Public License */";
         let apache = "/* Licensed under the Apache License, Version 2.0 */";
         let keys = [grant_key(mit), grant_key(mpl), grant_key(apache)];
         for (i, a) in keys.iter().enumerate() {

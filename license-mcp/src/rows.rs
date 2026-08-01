@@ -114,6 +114,32 @@ pub struct UnknownRow {
     pub occurrences: i64,
 }
 
+/// One entry of the collapsed review queue: every unresolved unknown
+/// carrying the same license notice, however different the header prose
+/// around it. Produced by [`crate::Journal::list_unresolved_groups`].
+///
+/// This is a *review* grouping. No verdict, pattern text, or aggregate
+/// SPDX is derived from it, so a coarse or stale key costs review
+/// efficiency and never correctness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownGroup {
+    /// The shared key, prefixed by how it was derived: `grant:<notice>`
+    /// when the snippet carries grant language, `snippet:<text>` for the
+    /// residue that grants nothing and can only group byte-identically.
+    pub group_key: String,
+    /// Unresolved `unknowns` rows in this group.
+    pub rows: i64,
+    /// Files behind those rows -- the sum of their `occurrences`. This
+    /// is the number that says how much work one decision clears.
+    pub files: i64,
+    /// Lowest-id member, as a stable handle for the reviewer to open.
+    pub representative: UnknownId,
+    /// Distinct `suggested_spdx` values among the members. Anything
+    /// above 1 means the scanner guessed inconsistently across files
+    /// that share a notice -- worth a look before deciding the group.
+    pub distinct_suggestions: i64,
+}
+
 /// A row from the `blacklist` table -- vague SPDX-looking
 /// tokens that the resolve_unknown gate rejects. Lifted in
 /// shape from autospec's `license_blacklist` file.

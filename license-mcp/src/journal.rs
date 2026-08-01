@@ -30,7 +30,7 @@ use crate::id::{PatternEventId, PatternId, ScanId, UnknownId};
 use crate::model::PatternStatus;
 use crate::rows::{
     BlacklistEntry, ExcludedEntry, NewPattern, NewScan, Pattern, PatternEvent, Scan,
-    TranslationEntry, UnknownRow,
+    TranslationEntry, UnknownGroup, UnknownRow,
 };
 use crate::store_match::TemplateStore;
 
@@ -39,9 +39,8 @@ use crate::store_match::TemplateStore;
 /// On `open_or_init`, the journal is migrated up to this version
 /// if it is older. A journal newer than this constant is treated
 /// as a read-only foreign artifact -- the binary refuses to
-/// downgrade-modify it. Today's value is 1; bump in lockstep
-/// with each new migration file.
-pub const SCHEMA_VERSION: i64 = 7;
+/// downgrade-modify it. Bump in lockstep with each new migration file.
+pub const SCHEMA_VERSION: i64 = 8;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -60,6 +59,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         7,
         include_str!("../migrations/0007_excluded_snippets.sql"),
     ),
+    (8, include_str!("../migrations/0008_unknown_group_key.sql")),
 ];
 
 /// Snapshot returned by [`Journal::materialize_store`].
@@ -470,10 +470,13 @@ impl Journal {
     ) -> Result<UnknownId, Error> {
         let id = UnknownId::new();
         let now = now_rfc3339(&self.conn)?;
+        // Derived here rather than passed in so the stored key can never
+        // disagree with the stored snippet, whichever path inserted it.
+        let group_key = autobuilder_license::grant_key(snippet);
         self.conn.execute(
             "INSERT INTO unknowns (id, scan_id, label, snippet, created_at, \
-                                   suggested_spdx, suggested_score, occurrences) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                                   suggested_spdx, suggested_score, occurrences, group_key) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 &id,
                 scan_id,
@@ -482,10 +485,86 @@ impl Journal {
                 &now,
                 suggested_spdx,
                 suggested_score,
-                occurrences.max(1)
+                occurrences.max(1),
+                &group_key
             ],
         )?;
         Ok(id)
+    }
+
+    /// Recompute `group_key` for every unresolved unknown, returning
+    /// (rows visited, rows whose key changed). Rows written before
+    /// migration 0008 carry `''`, which reads as "grants nothing" and
+    /// leaves them grouping byte-identically -- correct but useless on a
+    /// backlog. Idempotent, and safe to re-run after a `grant_key`
+    /// change: the key is review-queue metadata only, so a rewrite
+    /// cannot alter a verdict, a pattern, or an aggregate.
+    pub fn backfill_group_keys(&self) -> Result<(usize, usize), Error> {
+        let mut rows = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, snippet, group_key FROM unknowns WHERE resolved_at IS NULL")?;
+            let mapped = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in mapped {
+                rows.push(row?);
+            }
+        }
+        let visited = rows.len();
+        let mut changed = 0usize;
+        let tx = self.conn.unchecked_transaction()?;
+        for (id, snippet, old) in rows {
+            let fresh = autobuilder_license::grant_key(&snippet);
+            if fresh == old {
+                continue;
+            }
+            tx.execute(
+                "UPDATE unknowns SET group_key = ?1 WHERE id = ?2",
+                params![&fresh, &id],
+            )?;
+            changed += 1;
+        }
+        tx.commit()?;
+        Ok((visited, changed))
+    }
+
+    /// The review queue, collapsed: one entry per distinct notice
+    /// instead of one per distinct byte-identical header. Ordered by
+    /// files-behind descending, so the entry that clears the most work
+    /// sorts first.
+    ///
+    /// Rows whose `group_key` is empty grant nothing to key on and stay
+    /// grouped by exact snippet, one entry each -- they are not fused
+    /// into a single meaningless "no evidence" bucket.
+    pub fn list_unresolved_groups(&self) -> Result<Vec<UnknownGroup>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT CASE WHEN group_key = '' THEN 'snippet:' || snippet \
+                         ELSE 'grant:' || group_key END AS k, \
+                    COUNT(*), SUM(occurrences), MIN(id), \
+                    COUNT(DISTINCT COALESCE(suggested_spdx, '')) \
+             FROM unknowns WHERE resolved_at IS NULL \
+             GROUP BY k ORDER BY SUM(occurrences) DESC, k ASC",
+        )?;
+        let mapped = stmt.query_map([], |r| {
+            Ok(UnknownGroup {
+                group_key: r.get::<_, String>(0)?,
+                rows: r.get(1)?,
+                files: r.get(2)?,
+                representative: r.get(3)?,
+                distinct_suggestions: r.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in mapped {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     /// Look up one unknown by id. Returns `Ok(None)` when
@@ -1785,6 +1864,119 @@ See the accompanying LICENSE file for the full text.
         assert!(row.resolved_at.is_none());
         // created_at must be a non-empty RFC3339 string.
         assert!(row.created_at.contains('T'));
+    }
+
+    /// Two files, same Apache notice, different description and
+    /// copyright above it. Byte-identical dedup sees two items; notice
+    /// grouping sees one.
+    #[test]
+    fn shared_notice_under_different_prose_collapses_to_one_review_item() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let a = "/*\n * ring.c -- lock-free ring buffer.\n * Copyright (c) 2019 Alice.\n \
+                 * Licensed under the Apache License, Version 2.0\n */";
+        let b = "/*\n * sha.c -- hashing helpers.\n * Copyright 2024 Bob Corp.\n \
+                 * Licensed under the Apache License, Version 2.0\n */";
+        j.insert_unknown(&scan_id, "ring.c", a, None, None).unwrap();
+        j.insert_unknown(&scan_id, "sha.c", b, None, None).unwrap();
+
+        let groups = j.list_unresolved_groups().unwrap();
+        assert_eq!(groups.len(), 1, "{groups:#?}");
+        assert_eq!(groups[0].rows, 2);
+        assert_eq!(groups[0].files, 2);
+        assert!(groups[0].group_key.starts_with("grant:"));
+        assert_eq!(groups[0].distinct_suggestions, 1);
+    }
+
+    #[test]
+    fn distinct_notices_stay_distinct_review_items() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        j.insert_unknown(&scan_id, "a.c", "/* Licensed under the Apache License, Version 2.0 */", None, None)
+            .unwrap();
+        j.insert_unknown(&scan_id, "b.c", "/* Permission is hereby granted, free of charge */", None, None)
+            .unwrap();
+        assert_eq!(j.list_unresolved_groups().unwrap().len(), 2);
+    }
+
+    /// Evidence that grants nothing has no notice to key on. It must
+    /// keep grouping byte-identically rather than fusing into one
+    /// meaningless bucket -- otherwise a curator decision on the group
+    /// would span unrelated files.
+    #[test]
+    fn residue_without_grant_language_does_not_fuse() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        j.insert_unknown(&scan_id, "a.spec", "Summary: hello\nVersion: 1.0\n", None, None)
+            .unwrap();
+        j.insert_unknown(&scan_id, "b.spec", "Summary: goodbye\nVersion: 2.0\n", None, None)
+            .unwrap();
+        let groups = j.list_unresolved_groups().unwrap();
+        assert_eq!(groups.len(), 2, "{groups:#?}");
+        assert!(groups.iter().all(|g| g.group_key.starts_with("snippet:")));
+    }
+
+    #[test]
+    fn groups_sort_by_files_behind_them_descending() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let mit = "/* Permission is hereby granted, free of charge */";
+        let apache = "/* Licensed under the Apache License, Version 2.0 */";
+        j.insert_unknown_grouped(&scan_id, "a.c", mit, None, None, 3).unwrap();
+        j.insert_unknown_grouped(&scan_id, "b.c", apache, None, None, 40).unwrap();
+        let groups = j.list_unresolved_groups().unwrap();
+        assert_eq!(groups[0].files, 40);
+        assert_eq!(groups[1].files, 3);
+    }
+
+    #[test]
+    fn resolved_rows_leave_the_group_queue() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let text = "/* Licensed under the Apache License, Version 2.0 */";
+        let uid = j.insert_unknown(&scan_id, "a.c", text, None, None).unwrap();
+        assert_eq!(j.list_unresolved_groups().unwrap().len(), 1);
+        j.resolve_unknown_curation(&uid, "Apache-2.0", "tester", None)
+            .unwrap();
+        assert!(j.list_unresolved_groups().unwrap().is_empty());
+    }
+
+    #[test]
+    fn backfill_is_idempotent_and_rewrites_only_stale_keys() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let text = "/* Copyright (c) 2020 Foo.\n * Licensed under the Apache License, Version 2.0 */";
+        j.insert_unknown(&scan_id, "a.c", text, None, None).unwrap();
+
+        // Inserts already key themselves, so a fresh journal backfills
+        // to zero changes -- the property that makes re-running safe.
+        assert_eq!(j.backfill_group_keys().unwrap(), (1, 0));
+
+        // A pre-0008 row (empty key) is the case that needs rewriting.
+        j.conn
+            .execute("UPDATE unknowns SET group_key = ''", [])
+            .unwrap();
+        assert_eq!(j.backfill_group_keys().unwrap(), (1, 1));
+        assert_eq!(j.backfill_group_keys().unwrap(), (1, 0));
+
+        let groups = j.list_unresolved_groups().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].group_key.contains("apache"));
+        assert!(!groups[0].group_key.contains("foo"), "holder leaked: {}", groups[0].group_key);
+    }
+
+    #[test]
+    fn differing_scanner_suggestions_are_counted_not_hidden() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let text = "/* Licensed under the Apache License, Version 2.0 */";
+        j.insert_unknown(&scan_id, "a.c", text, Some("Apache-2.0"), Some(0.7))
+            .unwrap();
+        j.insert_unknown(&scan_id, "b.c", text, Some("MIT"), Some(0.6))
+            .unwrap();
+        let groups = j.list_unresolved_groups().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].distinct_suggestions, 2);
     }
 
     #[test]

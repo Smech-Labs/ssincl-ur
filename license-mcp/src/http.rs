@@ -442,11 +442,21 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
     let unknowns = &session.report.unknowns;
     let mut group_of: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
     let mut groups: Vec<(usize, i64)> = Vec::new(); // (representative index, occurrences)
+    // Grouped by the notice inside the header, not the header itself.
+    // Byte-identical dedup alone barely collapses a real tree: the
+    // snippet runs to 8 KiB and most of its variation is the file's own
+    // description sitting above the notice. Falls back to exact-snippet
+    // grouping when the evidence grants nothing to key on, so the
+    // no-notice residue is never fused into one bucket.
     for (i, u) in unknowns.iter().enumerate() {
-        let key = evidence_key(&u.snippet, u.suggested_spdx.as_deref());
+        let notice = autobuilder_license::grant_key(&u.snippet);
+        let group_on = if notice.is_empty() { &u.snippet } else { &notice };
+        let key = evidence_key(group_on, u.suggested_spdx.as_deref());
         if let Some(&gi) = group_of.get(&key) {
             let repr = &unknowns[groups[gi].0];
-            if repr.snippet == u.snippet && repr.suggested_spdx == u.suggested_spdx {
+            let repr_notice = autobuilder_license::grant_key(&repr.snippet);
+            let repr_on = if repr_notice.is_empty() { &repr.snippet } else { &repr_notice };
+            if repr_on == group_on && repr.suggested_spdx == u.suggested_spdx {
                 groups[gi].1 += 1;
                 continue;
             }
@@ -1586,6 +1596,48 @@ mod tests {
             .find(|r| r.snippet.starts_with("This gizmo"))
             .expect("distinct evidence persisted");
         assert_eq!(lone_row.occurrences, 1);
+    }
+
+    /// The finish handler groups on the notice, not the header. Three
+    /// files share a grant but differ in the description and copyright
+    /// above it; byte-identical dedup would persist three rows.
+    #[test]
+    fn finish_groups_a_shared_notice_under_differing_prose() {
+        let st = state();
+        let sid = open_session(&st);
+
+        let a = b"/* ring.c -- lock-free ring buffer.\n \
+                  * Copyright (c) 2019 Alice.\n \
+                  * Permission to wibble the foo is granted to all frobnicators.\n */\n";
+        let b = b"/* sha.c -- hashing helpers.\n \
+                  * Copyright 2024 Bob Corp. All Rights Reserved.\n \
+                  * Permission to wibble the foo is granted to all frobnicators.\n */\n";
+        let c = b"/* zlib.c -- compression.\n \
+                  * Permission to wibble the foo is granted to all frobnicators.\n */\n";
+
+        let chunk = post_op(
+            &st,
+            "/license/v1/scan/chunk",
+            &chunk_body(&sid, &[("a/ring.c", a), ("a/sha.c", b), ("a/zlib.c", c)]),
+        );
+        assert_eq!(chunk.status, 200, "{:?}", chunk.body);
+
+        let f = post_op(
+            &st,
+            "/license/v1/scan/finish",
+            &json!({ "session_id": sid }).to_string(),
+        );
+        assert_eq!(f.status, 200, "{:?}", f.body);
+        assert_eq!(f.body["unknowns_persisted"], 1, "{:?}", f.body);
+        assert_eq!(f.body["unknowns_files"], 3, "{:?}", f.body);
+
+        let scan_id = crate::id::ScanId::from(f.body["scan_id"].as_str().unwrap());
+        let rows = st.journal().list_unknowns_for_scan(&scan_id).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].occurrences, 3);
+        // The representative keeps its own full header, so a reviewer
+        // still sees real context rather than a stripped key.
+        assert!(rows[0].snippet.contains("ring buffer"));
     }
 
     #[test]
