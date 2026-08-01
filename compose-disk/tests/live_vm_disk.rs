@@ -1,0 +1,593 @@
+//! Build a bootable **GPT disk** for the dogfood VM: FAT32 ESP + FHS ext4
+//! root, emitted as a 20 GiB qcow2 for libvirt.
+//!
+//! This is the successor to `live_vm_pkg.rs` (bare ext4, no partition table,
+//! host-side kernel). What changes, and why:
+//!
+//! - **A real ESP.** boot-manager's whole job is custody of `$BOOT`: it copies
+//!   kept kernels out of `/usr/lib/kernels/<kver>.erofs` into `/var`, then
+//!   mirrors them onto the ESP as systemd-boot BLS entries. With no ESP there
+//!   is nothing to test. Partition 1 is EF00, mounted at `/boot`.
+//! - **No `linux-kernel-stable/data`.** That subpackage installs
+//!   `/boot/vmlinuz-*`, which the kernel-package contract forbids
+//!   (boot-manager/docs/KERNEL-PACKAGE-CONTRACT.md section 1) and which would
+//!   sit under the ESP mount point anyway. The kernel arrives only as
+//!   `boot` (the erofs + .meta + default-stable tip) and, transitionally,
+//!   `mod` (loose `/usr/lib/modules/<kver>`, still contract-violating, kept
+//!   until boot-manager's runtime module-mount unit exists).
+//! - **Everything the guest needs to run `boot-manager update` unattended**:
+//!   `/etc/boot-manager.toml`, `/etc/kernel/cmdline`, `/etc/machine-id`,
+//!   `/etc/fstab`.
+//!
+//! Until systemd ships a bootloader (the recipe still sets
+//! `-Dbootloader=disabled`), the VM boots transitionally by direct kernel boot.
+//! The vmlinuz for that is extracted from the packaged erofs -- *not* from a
+//! stashed host file -- so even the interim path runs the kernel the image
+//! actually carries. It lands in `<out>/boot/vmlinuz-<kver>`.
+//!
+//! Gated: inert unless `COMPOSE_DISK_LIVE_REPO` is set. Run inside a user
+//! namespace -- **not** under fakeroot:
+//!
+//! ```text
+//! COMPOSE_DISK_LIVE_REPO=/data/repo/Base:/data/repo/Common \
+//! COMPOSE_DISK_TRUST_KEY=/data/keys/stage-dev.pub.hex \
+//! COMPOSE_DISK_OUT=/var/tmp/urlinux-disk \
+//! unshare -Ur cargo test -p compose-disk --test live_vm_disk -- --nocapture
+//! ```
+//!
+//! fakeroot -- which `live_vm_pkg.rs` documents -- cannot work here. It makes
+//! `getuid()` report 0, so `unshare(CLONE_NEWUSER)` then writes an identity
+//! `0 0 1` uid_map, which the kernel refuses for a genuinely unprivileged
+//! caller: every prebake trigger dies at spawn with EPERM. (`live_vm_pkg.rs`
+//! never noticed because it discarded the trigger results.) A real user
+//! namespace gives real uid 0 semantics instead: `chown(...,0,0)` and the
+//! setuid bits during extraction take effect for real, `mke2fs -d` reads them
+//! back as root-owned, and `pkg-sandbox` can still nest its own namespace
+//! inside ours.
+//!
+//! `COMPOSE_DISK_SIZE_GIB` overrides the 20 GiB default.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use compose_core::{run_prebake_triggers, Composer, TriggerResult};
+use compose_disk::GptLayout;
+use compose_fhs::FhsComposer;
+use pkg_install::PayloadStore;
+use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, Resolver};
+
+/// Top-level selection. The closure resolver expands the link closure from
+/// these; only deliberate top-level intent is listed.
+const SELECTION: &[(&str, &str)] = &[
+    // FHS skeleton, identity, users.
+    ("filesystem", "data"),
+    ("os-release", "data"),
+    ("sysusers", "data"),
+    // PID 1 and the login chain.
+    ("systemd", "bin"),
+    ("util-linux", "bin"),
+    ("shadow", "bin"),
+    ("linux-pam", "bin"),
+    ("bash", "bin"),
+    ("coreutils", "bin"),
+    ("kmod", "bin"),
+    ("glibc", "bin"),
+    ("tzdata", "data"),
+    ("dbus-broker", "bin"),
+    ("dbus-broker", "data"),
+    // The package manager, so the VM can update itself.
+    ("pkg", "bin"),
+    // The kernel, per the boot-manager contract: the erofs image + .meta +
+    // default-stable tip. `mod` rides along transitionally so the *running*
+    // kernel has modules before boot-manager owns that mount.
+    ("linux-kernel-stable", "boot"),
+    ("linux-kernel-stable", "mod"),
+    // The thing under test.
+    ("boot-manager", "bin"),
+    // A usable shell.
+    ("procps-ng", "bin"),
+    ("grep", "bin"),
+    ("sed", "bin"),
+    ("gawk", "bin"),
+    ("findutils", "bin"),
+    ("which", "bin"),
+    ("less", "bin"),
+];
+
+/// crypt(5) SHA-512 hash of the password `pass`, fixed salt for reproducibility.
+/// Console login: user root, password pass.
+const ROOT_PW_HASH: &str =
+    "$6$urlinuxvmsalt$F5spGJwtRRoJYVCETjl/dfze.3tWjV2cHdXZq6Z4yypnTcY3gwHOcsYkMNSvKZ4cF25Shc./nZGPax3u.Rqk61";
+
+/// Fixed machine-id: it is boot-manager's default entry token, so pinning it
+/// keeps BLS entry names stable across rebuilds of the image.
+const MACHINE_ID: &str = "0ec1a5d4b7f24c0e9a3b6d8f10245c37";
+
+const ROOT_LABEL: &str = "urlinux-root";
+const ESP_LABEL: &str = "URLINUXESP";
+
+/// What the guest boots with, once it boots itself. `systemd.firstboot=off`
+/// keeps the interactive timezone prompt from blocking an unattended boot.
+const CMDLINE: &str =
+    "root=LABEL=urlinux-root rw console=ttyS0,115200 console=tty0 nomodeset systemd.firstboot=off";
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+/// Payload store that resolves a blob across several repo data dirs (the
+/// closure spans Base + Common).
+struct MultiStore {
+    dirs: Vec<PathBuf>,
+}
+
+impl PayloadStore for MultiStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        for dir in &self.dirs {
+            if let Ok(path) = repo_layout::data_path(dir, sha256) {
+                if let Ok(f) = std::fs::File::open(&path) {
+                    return Ok(Box::new(f));
+                }
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("blob {sha256} not found in any repo"),
+        ))
+    }
+}
+
+fn load_repos(dirs: &[PathBuf]) -> RepoIndex {
+    let mut idx = RepoIndex::new();
+    for dir in dirs {
+        let mut stack = vec![dir.join("pkgs")];
+        while let Some(d) = stack.pop() {
+            let rd = match std::fs::read_dir(&d) {
+                Ok(rd) => rd,
+                Err(_) => continue,
+            };
+            for entry in rd {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let ft = entry.file_type().unwrap();
+                if ft.is_dir() {
+                    stack.push(path);
+                } else if path.file_name().and_then(|s| s.to_str()) == Some("pkg-meta") {
+                    let bytes = std::fs::read(&path).unwrap();
+                    match pkg_format::parse(&bytes) {
+                        Ok(m) => idx.insert(m),
+                        Err(e) => eprintln!("skip unparseable {}: {e}", path.display()),
+                    }
+                }
+            }
+        }
+    }
+    idx
+}
+
+#[test]
+fn build_bootable_disk() {
+    let Some(dirs) = repo_dirs() else { return };
+    let Some(trust_path) = env_path("COMPOSE_DISK_TRUST_KEY") else {
+        eprintln!("skip: set COMPOSE_DISK_TRUST_KEY=/data/keys/stage-dev.pub.hex");
+        return;
+    };
+    let out_dir = env_path("COMPOSE_DISK_OUT").expect("set COMPOSE_DISK_OUT to keep the image");
+    let size_gib: u64 = std::env::var("COMPOSE_DISK_SIZE_GIB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
+
+    let repo = load_repos(&dirs);
+    let store = MultiStore { dirs: dirs.clone() };
+    let trust_hex = std::fs::read_to_string(&trust_path).unwrap();
+    let _pk = pkg_sign::decode_pubkey(trust_hex.trim()).expect("decode trust key");
+
+    // --- resolve ------------------------------------------------------------
+    let goals: Vec<Goal> = SELECTION
+        .iter()
+        .map(|(name, sub)| Goal::Install(PackageSpec::any(PackageId::new(*name, *sub))))
+        .collect();
+    let closure = Resolver::from_repo(&repo)
+        .resolve(&goals)
+        .expect("resolve VM closure");
+    eprintln!("resolved closure: {} packages", closure.install.len());
+    for want in ["pkg", "boot-manager", "linux-kernel-stable"] {
+        assert!(
+            closure.install.iter().any(|s| s.id.name == want),
+            "{want} must be in the closure"
+        );
+    }
+    assert!(
+        !closure
+            .install
+            .iter()
+            .any(|s| s.id.name == "linux-kernel-stable" && s.id.subpkg == "data"),
+        "the kernel `data` subpkg installs /boot/vmlinuz-*, which the ESP mount \
+         shadows and the kernel-package contract forbids"
+    );
+
+    // --- materialize --------------------------------------------------------
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let staging = out_dir.join("rootfs");
+    // Extraction is the slow half (minutes). COMPOSE_DISK_REUSE_STAGING keeps
+    // an already-materialized tree so the trigger and imaging stages can be
+    // iterated on; anything that changes the closure needs a fresh run.
+    let reuse = std::env::var_os("COMPOSE_DISK_REUSE_STAGING").is_some() && staging.exists();
+    if reuse {
+        eprintln!("reusing staged tree at {}", staging.display());
+    } else {
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::create_dir_all(&staging).unwrap();
+
+        // The real `pkg install` engine, so the image carries a queryable
+        // /var/lib/urlinux manifest and can `pkg upgrade` later.
+        let state_root = staging.join("var/lib/urlinux");
+        std::fs::create_dir_all(&state_root).unwrap();
+        let mut composer =
+            FhsComposer::open_at(&state_root, &staging, &repo, &store).expect("open FhsComposer");
+        composer.write_files(&closure).expect("buffer closure");
+        composer.apply_drops(&closure).expect("apply drops");
+        composer.finalize().expect("engine apply: files + manifest");
+    }
+
+    // --- factory triggers ---------------------------------------------------
+    // compose-fhs skips triggers for an offline tree. Run the full prebake
+    // ruleset here and hold it to account: a silently-failed trigger is a
+    // broken image (no ld.so.cache, no preset enablement, no depmod).
+    let changed = collect_changed(&staging);
+    let results = run_prebake_triggers(&staging, &changed);
+    report_triggers(&results.results);
+    let failed: Vec<&TriggerResult> = results
+        .results
+        .iter()
+        .filter(|r| r.status.is_failure())
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "prebake triggers failed: {:?}",
+        failed.iter().map(|r| &r.rule_name).collect::<Vec<_>>()
+    );
+
+    // --- guest configuration ------------------------------------------------
+    let kver = kernel_version(&staging);
+    eprintln!("packaged kernel: {kver}");
+    write_autologin_drop(&staging);
+    set_root_password(&staging);
+    bake_dhcp_network(&staging);
+    bake_tuf_root(&staging, &dirs);
+    bake_boot_config(&staging);
+    std::fs::create_dir_all(staging.join("boot")).unwrap();
+
+    validate_triggers(&staging, &kver);
+    validate_boot_manager_inputs(&staging, &kver);
+
+    // --- assemble the disk --------------------------------------------------
+    let layout = GptLayout::new(size_gib * GIB, GptLayout::DEFAULT_ESP_BYTES)
+        .expect("disk layout");
+    let raw = out_dir.join("disk.raw");
+    compose_disk::create_raw(&raw, &layout).expect("create raw image");
+    compose_disk::partition(&raw, &layout).expect("write GPT");
+    compose_disk::format_esp(&raw, &layout, ESP_LABEL).expect("format ESP");
+    // The directories systemd-boot and boot-manager expect to find; boot-manager
+    // writes loader.conf and the per-kernel entries into them at runtime.
+    compose_disk::esp_mkdir(&raw, &layout, &["/EFI", "/EFI/BOOT", "/loader", "/loader/entries"])
+        .expect("seed ESP directories");
+    compose_disk::build_root_ext4(&raw, &layout, &staging, ROOT_LABEL).expect("build root ext4");
+    eprintln!("ESP:\n{}", compose_disk::esp_list(&raw, &layout).unwrap());
+
+    let qcow2 = out_dir.join("urlinux.qcow2");
+    compose_disk::to_qcow2(&raw, &qcow2).expect("convert to qcow2");
+
+    // --- transitional direct-boot kernel ------------------------------------
+    let vmlinuz = extract_vmlinuz(&staging, &out_dir, &kver);
+
+    eprintln!(
+        "\nwrote {} ({} GiB, ESP {} MiB)\n  raw     {}\n  vmlinuz {}\n  cmdline {}",
+        qcow2.display(),
+        size_gib,
+        layout.esp_len() / (1024 * 1024),
+        raw.display(),
+        vmlinuz.display(),
+        CMDLINE,
+    );
+    assert!(qcow2.exists());
+}
+
+fn repo_dirs() -> Option<Vec<PathBuf>> {
+    let spec = match std::env::var_os("COMPOSE_DISK_LIVE_REPO") {
+        Some(v) => v,
+        None => {
+            eprintln!("skip: set COMPOSE_DISK_LIVE_REPO=/data/repo/Base:/data/repo/Common");
+            return None;
+        }
+    };
+    Some(
+        spec.to_string_lossy()
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect(),
+    )
+}
+
+fn env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key).map(PathBuf::from)
+}
+
+/// The `<kver>` the packaged kernel erofs is keyed by -- read from the file
+/// name, which is the contract's source of truth (never parsed from a version
+/// string).
+fn kernel_version(staging: &Path) -> String {
+    let dir = staging.join("usr/lib/kernels");
+    let mut found = Vec::new();
+    for ent in std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("no {} ({e}): is linux-kernel-stable/boot installed?", dir.display()))
+        .flatten()
+    {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if let Some(kver) = name.strip_suffix(".erofs") {
+            if !kver.ends_with(".devel") {
+                found.push(kver.to_string());
+            }
+        }
+    }
+    assert_eq!(found.len(), 1, "expected exactly one kernel erofs, got {found:?}");
+    found.pop().unwrap()
+}
+
+fn report_triggers(results: &[TriggerResult]) {
+    eprintln!("\nprebake triggers:");
+    for r in results {
+        eprintln!("  {:<28} {:?} ({:?})", r.rule_name, r.status, r.duration);
+        if r.status.is_failure() {
+            eprintln!("    stderr: {}", String::from_utf8_lossy(&r.stderr).trim());
+        }
+    }
+}
+
+/// The outputs a booting image cannot do without. A trigger that "succeeded"
+/// but produced nothing is the failure mode this catches.
+fn validate_triggers(staging: &Path, kver: &str) {
+    let must_exist = [
+        staging.join("etc/ld.so.cache"),
+        staging.join("usr/lib/modules").join(kver).join("modules.dep"),
+    ];
+    for path in must_exist {
+        assert!(
+            path.exists(),
+            "prebake trigger produced no {}",
+            path.display()
+        );
+    }
+    // systemctl-preset writes enablement symlinks into /etc/systemd/system.
+    let wants = staging.join("etc/systemd/system");
+    let enabled = std::fs::read_dir(&wants)
+        .map(|rd| rd.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".wants")).count())
+        .unwrap_or(0);
+    assert!(
+        enabled > 0,
+        "systemctl-preset enabled nothing under {}",
+        wants.display()
+    );
+}
+
+/// Everything `boot-manager update` reads must be in the image before we boot
+/// it -- otherwise the first run in the guest fails on config, not on logic.
+fn validate_boot_manager_inputs(staging: &Path, kver: &str) {
+    let kernels = staging.join("usr/lib/kernels");
+    for path in [
+        kernels.join(format!("{kver}.erofs")),
+        kernels.join(format!("{kver}.meta")),
+        kernels.join("default-stable"),
+        staging.join("etc/boot-manager.toml"),
+        staging.join("etc/machine-id"),
+        staging.join("etc/kernel/cmdline"),
+        staging.join("usr/bin/boot-manager"),
+    ] {
+        assert!(
+            path.symlink_metadata().is_ok(),
+            "boot-manager input missing: {}",
+            path.display()
+        );
+    }
+    let meta = std::fs::read_to_string(kernels.join(format!("{kver}.meta"))).unwrap();
+    assert!(meta.contains("type ="), "{kver}.meta has no type: {meta}");
+}
+
+/// Every file under `root`, as `/`-rooted paths, for the prebake trigger
+/// matcher (rules match FHS paths; the runner roots execution at the staging
+/// dir).
+fn collect_changed(root: &Path) -> Vec<PathBuf> {
+    fn rec(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+        let rd = match std::fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(_) => return,
+        };
+        for ent in rd.flatten() {
+            let path = ent.path();
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                rec(root, &path, out);
+            } else {
+                out.push(Path::new("/").join(path.strip_prefix(root).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    rec(root, root, &mut out);
+    out
+}
+
+/// fstab, machine-id, the kernel cmdline and boot-manager's own config: the
+/// four files that turn a materialized tree into a system that can take
+/// custody of its own boot.
+fn bake_boot_config(staging: &Path) {
+    let etc = staging.join("etc");
+    std::fs::create_dir_all(etc.join("kernel")).unwrap();
+
+    std::fs::write(
+        etc.join("fstab"),
+        format!(
+            "LABEL={ROOT_LABEL}\t/\text4\tdefaults\t0 1\n\
+             LABEL={ESP_LABEL}\t/boot\tvfat\tumask=0077,shortname=winnt\t0 2\n"
+        ),
+    )
+    .unwrap();
+
+    // boot-manager's default entry token; pinned so entry names are stable.
+    std::fs::write(etc.join("machine-id"), format!("{MACHINE_ID}\n")).unwrap();
+
+    // What boot-manager stamps into each BLS entry's `options` line.
+    std::fs::write(etc.join("kernel/cmdline"), format!("{CMDLINE}\n")).unwrap();
+
+    // tier = "none": no initrd. The kernel has virtio, ext4, vfat and erofs
+    // builtin, so it reaches this root without one.
+    std::fs::write(
+        etc.join("boot-manager.toml"),
+        "boot_root = \"/boot\"\n\
+         timeout = 5\n\
+         extra = 3\n\
+         \n\
+         [initrd]\n\
+         tier = \"none\"\n",
+    )
+    .unwrap();
+}
+
+/// DHCP on any ethernet NIC + enable systemd-networkd, so the guest reaches
+/// the host repo over the libvirt NAT net.
+fn bake_dhcp_network(staging: &Path) {
+    let netdir = staging.join("etc/systemd/network");
+    std::fs::create_dir_all(&netdir).unwrap();
+    std::fs::write(
+        netdir.join("20-dhcp.network"),
+        "[Match]\nName=en* eth*\n\n[Network]\nDHCP=yes\n",
+    )
+    .unwrap();
+
+    for (target, unit) in [
+        ("multi-user.target.wants", "systemd-networkd.service"),
+        ("sockets.target.wants", "systemd-networkd.socket"),
+    ] {
+        let dir = staging.join("etc/systemd/system").join(target);
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join(unit);
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(format!("/usr/lib/systemd/system/{unit}"), &link).unwrap();
+    }
+}
+
+/// Copy each repo's TUF root into the guest at /etc/pkg/<repo>.root.json so it
+/// can point one `--tuf-root` per `--repo-url`.
+fn bake_tuf_root(staging: &Path, repo_dirs: &[PathBuf]) {
+    let dst_dir = staging.join("etc/pkg");
+    std::fs::create_dir_all(&dst_dir).unwrap();
+    let mut baked = 0;
+    for d in repo_dirs {
+        let name = d
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("repo")
+            .to_lowercase();
+        let src = d.join("metadata/1.root.json");
+        match std::fs::read(&src) {
+            Ok(bytes) => {
+                std::fs::write(dst_dir.join(format!("{name}.root.json")), bytes).unwrap();
+                baked += 1;
+            }
+            Err(e) => eprintln!("warn: TUF root {} unreadable: {e}", src.display()),
+        }
+    }
+    if baked == 0 {
+        eprintln!("warn: no TUF roots baked; guest pkg --tuf-root will be absent");
+    }
+}
+
+/// Serial autologin so the console drops straight to a root shell.
+fn write_autologin_drop(staging: &Path) {
+    let dir = staging.join("usr/lib/systemd/system/serial-getty@ttyS0.service.d");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("autologin.conf"),
+        "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root --noclear %I 115200,38400,9600 $TERM\n",
+    )
+    .unwrap();
+}
+
+/// Give root a usable login: password `pass`, home /root, shell /bin/bash.
+fn set_root_password(staging: &Path) {
+    let etc = staging.join("etc");
+    std::fs::create_dir_all(&etc).unwrap();
+    std::fs::create_dir_all(staging.join("root")).unwrap();
+
+    rewrite_line(&etc.join("passwd"), "root", "root:x:0:0:root:/root:/bin/bash");
+    rewrite_line(
+        &etc.join("shadow"),
+        "root",
+        &format!("root:{ROOT_PW_HASH}:20000:0:99999:7:::"),
+    );
+    if !etc.join("group").exists() {
+        std::fs::write(etc.join("group"), "root:x:0:\n").unwrap();
+    }
+}
+
+/// Replace the `key:`-prefixed line in a colon-delimited db file, or append it.
+fn rewrite_line(path: &Path, key: &str, newline: &str) {
+    let prefix = format!("{key}:");
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let mut out = String::new();
+    let mut replaced = false;
+    for line in existing.lines() {
+        if line.starts_with(&prefix) {
+            out.push_str(newline);
+            out.push('\n');
+            replaced = true;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !replaced {
+        out.push_str(newline);
+        out.push('\n');
+    }
+    std::fs::write(path, out).unwrap();
+}
+
+/// Pull `/vmlinuz` out of the packaged kernel erofs for the transitional
+/// direct-kernel boot. Sourcing it from the image (rather than a host copy)
+/// means the interim boot still runs exactly the kernel the package ships.
+fn extract_vmlinuz(staging: &Path, out_dir: &Path, kver: &str) -> PathBuf {
+    let image = staging.join("usr/lib/kernels").join(format!("{kver}.erofs"));
+    let boot = out_dir.join("boot");
+    std::fs::create_dir_all(&boot).unwrap();
+    let dest = boot.join(format!("vmlinuz-{kver}"));
+
+    // With --path naming a single file, --extract is the output *file*, not a
+    // directory to unpack into.
+    let out = Command::new("fsck.erofs")
+        .arg(format!("--extract={}", dest.display()))
+        .arg("--path=/vmlinuz")
+        .arg("--overwrite")
+        .arg("--no-preserve-owner")
+        .arg(&image)
+        .output()
+        .expect("run fsck.erofs (erofs-utils)");
+    assert!(
+        out.status.success(),
+        "fsck.erofs --extract failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        dest.exists(),
+        "fsck.erofs extracted no {}",
+        dest.display()
+    );
+    // libvirt's qemu runs as a different user; the direct-boot kernel must be
+    // world-readable for it.
+    let _ = Command::new("chmod").arg("0644").arg(&dest).status();
+    dest
+}

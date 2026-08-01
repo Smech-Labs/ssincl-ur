@@ -26,6 +26,23 @@ pub enum Error {
     #[error("compose-disk: mke2fs exited {code}: {stderr}")]
     Mke2fs { code: i32, stderr: String },
 
+    /// The requested partition geometry does not describe a usable disk.
+    #[error("compose-disk: {0}")]
+    Layout(String),
+
+    /// An external image tool (`sgdisk`, `mkfs.fat`, mtools, `qemu-img`) was
+    /// not found on `PATH`.
+    #[error("compose-disk: {0} not found on PATH")]
+    ToolMissing(String),
+
+    /// An external image tool ran but exited non-zero.
+    #[error("compose-disk: {tool} exited {code}: {stderr}")]
+    Tool {
+        tool: String,
+        code: i32,
+        stderr: String,
+    },
+
     /// A filesystem operation on the partition staging tree or the image
     /// file failed.
     #[error("compose-disk: io on {path}: {source}")]

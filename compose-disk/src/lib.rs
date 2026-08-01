@@ -23,9 +23,14 @@ use compose_core::{
 };
 
 mod error;
+mod gpt;
 mod writable_root;
 
 pub use error::Error;
+pub use gpt::{
+    build_root_ext4, create_raw, esp_copy, esp_list, esp_mkdir, format_esp, partition, to_qcow2,
+    GptLayout, ALIGN, SECTOR,
+};
 pub use writable_root::{
     build_ext4, open_writable_root, PayloadStore, RepoIndex, WritableRootComposer,
     DEFAULT_SIZE_BYTES,
