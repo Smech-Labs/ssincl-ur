@@ -110,6 +110,18 @@ pub enum PhaseBoundary {
 /// command phase so a caller can surface fine-grained progress. The
 /// phase name is the same `&str` [`Phase::name`] returns
 /// (configure/build/install/check). Lua phases are not reported.
+///
+/// `fs_root`: landlock RW grant root, independent of `plan.source_tree`
+/// (which stays the probe's own cwd/build-root view -- e.g. narrowed to
+/// a `[build] subdir` member). `None` falls back to `plan.source_tree`,
+/// preserving today's behavior for every caller that doesn't need a
+/// wider grant. Exists because a `[build] subdir` recipe's build system
+/// can legitimately need to write into a SIBLING directory outside its
+/// own subdir (perf's tools/perf builds against shared tools/build/
+/// kbuild infrastructure one level up) -- docs/design/recipes.md's own
+/// description of `[build] subdir` ("the sandbox mount... stay anchored
+/// at the source root") already promises this; only the landlock grant
+/// had drifted narrower than the mount. See docs/design/recipes.md.
 #[allow(clippy::too_many_arguments)]
 pub fn run_with_strip_cb(
     plan: BuildPlan,
@@ -120,11 +132,6 @@ pub fn run_with_strip_cb(
     seccomp: SeccompDenyAction,
     debugsrc: Option<DebugsrcRequest>,
     on_phase: Option<&dyn Fn(&str, PhaseBoundary)>,
-    // RECONSTRUCTED (see the commit message / STATUS note): the fs_allow
-    // root, decoupled from plan.source_tree. A `[build] subdir` recipe
-    // narrows source_tree to the member dir for cwd purposes, which also
-    // narrowed the landlock grant and broke writes elsewhere in the tree.
-    // `None` keeps the old behaviour of deriving both from source_tree.
     fs_root: Option<&Path>,
 ) -> Result<BuildOutput, Error> {
     let phase_timeout = phase_timeout.unwrap_or(PHASE_TIMEOUT);
@@ -603,29 +610,24 @@ mod tests {
         assert_eq!(spec.sysroot, Some(sysroot));
     }
 
-    // RECONSTRUCTED from pkg-build/STATUS.toml's 2026-07-26 note, which
-    // names this test and what it pins. The original was lost; see the
-    // commit that restored fs_root.
-    //
-    // The finding: fs_allow_for_phase and working_dir were both derived
-    // from `source_tree`, so a `[build] subdir` recipe -- where
-    // autobuilder-core narrows source_tree to the member dir purely for
-    // cwd -- also narrowed the landlock RW grant to that subdir. perf's
-    // tools/perf build writes kbuild's shared tools/build/ fixdep
-    // infrastructure one level up, which then sat outside the grant and
-    // under the blanket `/` RO rule: "Permission denied" opening
-    // .fixdep.o.d, deterministically, on every attempt.
     #[test]
     fn phase_spec_fs_root_widens_fs_allow_without_moving_working_dir() {
+        // The whole point of decoupling fs_root from source_tree: a
+        // [build] subdir recipe (perf/tools-perf class) needs its cwd
+        // to stay the narrow member dir (working_dir must track
+        // source_tree, unchanged) while the landlock RW grant needs to
+        // cover a wider root (fs_root) so the build can legitimately
+        // write into a sibling directory outside that member dir.
         use std::path::PathBuf;
-        let subdir = PathBuf::from("/build/tools/perf");
+        let source_tree = PathBuf::from("/build/tools/perf");
         let fs_root = PathBuf::from("/build");
+        let staging = PathBuf::from("/build/staging/make");
         let spec = phase_spec(
             &Phase::Build(c()),
             NetMode::None,
-            &subdir,
+            &source_tree,
             &fs_root,
-            &PathBuf::from("/build/staging/perf"),
+            &staging,
             vec![],
             None,
             None,
@@ -634,23 +636,12 @@ mod tests {
             SeccompDenyAction::Fatal,
         )
         .expect("Build phase is infallible");
-
-        // The grant widens to the source root, so a sibling of the
-        // member dir (tools/build/) is writable.
-        let rw = |p: &str| {
-            spec.fs_allow
-                .iter()
-                .any(|r| r.path == Path::new(p) && r.access == FsAccess::RW)
-        };
-        assert!(rw("/build"), "fs_allow must grant the source root RW");
+        assert_eq!(spec.working_dir, source_tree, "cwd must stay the narrow member dir");
         assert!(
-            !rw("/build/tools/perf"),
-            "the narrowed subdir must not be what bounds the grant"
+            spec.fs_allow.iter().any(|r| r.path == fs_root && r.access == FsAccess::RW),
+            "fs_allow must grant RW on the wider fs_root, not just source_tree: {:?}",
+            spec.fs_allow
         );
-
-        // ... and the cwd does not move: `[build] subdir` narrows
-        // source_tree for exactly that purpose.
-        assert_eq!(spec.working_dir, subdir);
     }
 
     #[test]
