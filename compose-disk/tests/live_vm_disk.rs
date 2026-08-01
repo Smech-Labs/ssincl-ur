@@ -193,14 +193,25 @@ fn build_bootable_disk() {
         .iter()
         .map(|(name, sub)| Goal::Install(PackageSpec::any(PackageId::new(*name, *sub))))
         .collect();
-    // sd-boot, once a systemd built with -Dbootloader=enabled has landed.
-    // Optional rather than listed in SELECTION so the builder keeps working
-    // against a repo that predates it; drop the conditional once it has.
-    let sd_boot = PackageId::new("systemd", "boot");
-    if !repo.candidates(&sd_boot).is_empty() {
-        goals.push(Goal::Install(PackageSpec::any(sd_boot)));
-    } else {
-        eprintln!("note: no systemd/boot in the repo yet -- ESP will have no bootloader");
+    // Packages that are proposed but not yet in the repo. Optional rather than
+    // listed in SELECTION so the builder keeps working against a repo that
+    // predates them; drop each conditional once its package has landed.
+    for (id, missing) in [
+        (
+            PackageId::new("systemd", "boot"),
+            "the ESP will have no bootloader",
+        ),
+        (
+            PackageId::new("shell-defaults", "data"),
+            "no /etc/skel, /etc/profile or /etc/bashrc, so login shells get no \
+             prompt and useradd -m creates an empty home",
+        ),
+    ] {
+        if repo.candidates(&id).is_empty() {
+            eprintln!("note: no {}/{} in the repo yet -- {missing}", id.name, id.subpkg);
+        } else {
+            goals.push(Goal::Install(PackageSpec::any(id)));
+        }
     }
     let closure = Resolver::from_repo(&repo)
         .resolve(&goals)
