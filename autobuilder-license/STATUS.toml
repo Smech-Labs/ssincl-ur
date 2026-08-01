@@ -15,8 +15,18 @@ Measured against license-mcp's live journal (251033 unresolved unknowns
 over 337430 files): distinct raw snippets 123442, normalize_for_grouping
 107323 (1.15x), grant_key 7435 (16.60x). Whole-block normalization
 barely collapses because the evidence is a header block up to 8 KiB and
-most of its variation is file-specific prose. Narrowing to the span
-between the first and last grant-language line is what works.
+most of its variation is file-specific prose. Narrowing to the grant
+span is what works.
+
+Span boundaries refined after the first live backfill. Signatures are
+located in the folded one-line stream, not per line, and the span opens
+at the grant verb itself rather than at the start of the line holding
+it. Two artifacts fixed: upstream wrapping that hides "free software"
+in a line break (libstdc++, 8791 files, was keying one line late), and
+project identity ahead of the grant on the same line ("This file is
+part of the GNU ISO C++ Library") keying one project's GPL apart from
+everyone else's. Live queue 36211 -> 34379 review items; decisions to
+clear 75% of files 200 -> 145, to clear 90% 4999 -> 3682.
 
 grant_key is two-pass: attribution normally comes out whole (holders and
 years split an otherwise shared notice), but a file whose entire grant

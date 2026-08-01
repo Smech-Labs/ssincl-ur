@@ -64,9 +64,10 @@ const MAX_SPAN_LINES: usize = 40;
 /// [`normalize_for_grouping`] keys on the whole block, which barely
 /// collapses in practice: the captured evidence is a header block up to
 /// 8 KiB, and most of its variation is file-specific description, not
-/// the notice. This narrows to the span between the first and last line
-/// carrying grant language, so every file sharing a notice shares a key
-/// however different the prose above it.
+/// the notice. This narrows to the span opening at the first grant verb
+/// and closing at the end of the line holding the last one, so every
+/// file sharing a notice shares a key however different the prose around
+/// it -- including prose on the same line as the grant.
 ///
 /// Empty when the text grants nothing -- callers should read that as "no
 /// license evidence here" and not group on it.
@@ -93,34 +94,55 @@ fn grant_key_inner(text: &str, drop_all_attribution: bool) -> String {
         })
         .collect();
 
-    let mut first = None;
-    let mut last = 0usize;
-    for (i, line) in lines.iter().enumerate() {
-        let lower = line.to_ascii_lowercase();
-        if GRANTS.iter().any(|sig| lower.contains(sig)) {
-            first.get_or_insert(i);
-            last = i;
-        }
-    }
-    let Some(first) = first else {
-        return String::new();
-    };
-    let end = last.min(first + MAX_SPAN_LINES - 1);
-
-    let mut out = String::new();
-    for line in &lines[first..=end] {
+    // Fold to one space-separated stream first, then locate signatures
+    // in it. Two reasons the search cannot be per-line: upstream wraps a
+    // notice wherever its column limit falls, so "This library is free /
+    // software; you can redistribute" hides "free software" in the
+    // break; and the text preceding the grant on that same line is
+    // project identity ("This file is part of the GNU ISO C++ Library"),
+    // which would key libstdc++'s GPL apart from everyone else's.
+    //
+    // So the span opens at the grant verb itself, not at the start of
+    // the line holding it. It closes at the end of the line holding the
+    // last one, which keeps the sentence intact.
+    let mut joined = String::new();
+    let mut line_end = Vec::with_capacity(lines.len());
+    for line in &lines {
         for word in line.split_whitespace() {
             let folded = fold_word(word);
             if folded.is_empty() {
                 continue;
             }
-            if !out.is_empty() {
-                out.push(' ');
+            if !joined.is_empty() {
+                joined.push(' ');
             }
-            out.push_str(&folded);
+            joined.push_str(&folded);
+        }
+        line_end.push(joined.len());
+    }
+
+    let mut lo = usize::MAX;
+    let mut hi = 0usize;
+    for sig in GRANTS {
+        if let Some(at) = joined.find(sig) {
+            lo = lo.min(at);
+        }
+        if let Some(at) = joined.rfind(sig) {
+            hi = hi.max(at + sig.len());
         }
     }
-    out
+    if lo == usize::MAX {
+        return String::new();
+    }
+    // Line index for a byte offset: the first line whose end is past it.
+    let line_of = |offset: usize| {
+        line_end
+            .partition_point(|&e| e <= offset)
+            .min(lines.len() - 1)
+    };
+    let (first, last) = (line_of(lo), line_of(hi.saturating_sub(1)));
+    let end_line = last.min(first + MAX_SPAN_LINES - 1);
+    joined[lo..line_end[end_line].max(lo)].to_string()
 }
 
 /// Peel comment syntax off both ends of a line. Handles the block (`/*`,
@@ -337,6 +359,38 @@ mod tests {
         assert_ne!(normalize_for_grouping(a), normalize_for_grouping(b));
     }
 
+    /// libstdc++ wraps "This library is free / software; you can
+    /// redistribute" so that "free software" straddles the break. A
+    /// per-line signature search starts the span one line late and keys
+    /// the notice differently from the same text wrapped wider.
+    #[test]
+    fn a_signature_split_across_a_line_break_still_opens_the_span() {
+        let wrapped = "// This file is part of the GNU ISO C++ Library. This library is free\n\
+                       // software; you can redistribute it under the terms of the GNU General\n\
+                       // Public License as published by the Free Software Foundation.";
+        let wide = "// This file is part of the GNU ISO C++ Library. This library is free software; \
+                    you can redistribute it under the terms of the GNU General Public License as \
+                    published by the Free Software Foundation.";
+        assert_eq!(grant_key(wrapped), grant_key(wide));
+        // Opens at the grant verb, so the project identity ahead of it
+        // does not key libstdc++'s GPL apart from anyone else's.
+        assert!(
+            grant_key(wrapped).starts_with("free software; you can redistribute"),
+            "span opened late: {}",
+            grant_key(wrapped)
+        );
+        assert!(!grant_key(wrapped).contains("iso c++"));
+    }
+
+    #[test]
+    fn project_identity_ahead_of_the_grant_does_not_split_a_group() {
+        let cxx = "// This file is part of the GNU ISO C++ Library. This library is free\n\
+                   // software; you can redistribute it under the terms of the GNU GPL.";
+        let other = "// This file is part of Some Other Project. This library is free\n\
+                     // software; you can redistribute it under the terms of the GNU GPL.";
+        assert_eq!(grant_key(cxx), grant_key(other));
+    }
+
     #[test]
     fn grant_key_is_empty_when_nothing_grants() {
         assert_eq!(
@@ -377,7 +431,8 @@ mod tests {
             "span not capped: {}",
             key.len()
         );
-        assert!(key.starts_with("this software comes with no warranty"));
+        assert!(key.starts_with("warranty"), "{key}");
+        assert!(!key.contains("line 199"), "span ran to the far grant word");
     }
 
     #[test]
