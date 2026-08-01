@@ -603,6 +603,56 @@ mod tests {
         assert_eq!(spec.sysroot, Some(sysroot));
     }
 
+    // RECONSTRUCTED from pkg-build/STATUS.toml's 2026-07-26 note, which
+    // names this test and what it pins. The original was lost; see the
+    // commit that restored fs_root.
+    //
+    // The finding: fs_allow_for_phase and working_dir were both derived
+    // from `source_tree`, so a `[build] subdir` recipe -- where
+    // autobuilder-core narrows source_tree to the member dir purely for
+    // cwd -- also narrowed the landlock RW grant to that subdir. perf's
+    // tools/perf build writes kbuild's shared tools/build/ fixdep
+    // infrastructure one level up, which then sat outside the grant and
+    // under the blanket `/` RO rule: "Permission denied" opening
+    // .fixdep.o.d, deterministically, on every attempt.
+    #[test]
+    fn phase_spec_fs_root_widens_fs_allow_without_moving_working_dir() {
+        use std::path::PathBuf;
+        let subdir = PathBuf::from("/build/tools/perf");
+        let fs_root = PathBuf::from("/build");
+        let spec = phase_spec(
+            &Phase::Build(c()),
+            NetMode::None,
+            &subdir,
+            &fs_root,
+            &PathBuf::from("/build/staging/perf"),
+            vec![],
+            None,
+            None,
+            PHASE_TIMEOUT,
+            None,
+            SeccompDenyAction::Fatal,
+        )
+        .expect("Build phase is infallible");
+
+        // The grant widens to the source root, so a sibling of the
+        // member dir (tools/build/) is writable.
+        let rw = |p: &str| {
+            spec.fs_allow
+                .iter()
+                .any(|r| r.path == Path::new(p) && r.access == FsAccess::RW)
+        };
+        assert!(rw("/build"), "fs_allow must grant the source root RW");
+        assert!(
+            !rw("/build/tools/perf"),
+            "the narrowed subdir must not be what bounds the grant"
+        );
+
+        // ... and the cwd does not move: `[build] subdir` narrows
+        // source_tree for exactly that purpose.
+        assert_eq!(spec.working_dir, subdir);
+    }
+
     #[test]
     fn phase_spec_none_sysroot_means_no_sysroot() {
         // The Option<PathBuf> shape is preserved end-to-end: None
