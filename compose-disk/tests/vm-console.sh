@@ -10,16 +10,23 @@
 #   vm-console.sh run  <cmd> [secs]  attach to a running VM, type <cmd>, capture
 #
 # Output goes to stdout and to $LOG.
+#
+# NOT --force. A console is single-holder, and --force takes it from whoever
+# has it -- which means silently killing the maintainer's own `virsh console`
+# session mid-use. Without it an attach while someone else is connected fails
+# with "Active console session exists", which is the correct answer. Set
+# FORCE=1 deliberately if you really do need to evict a stale holder.
 set -u
 export LIBVIRT_DEFAULT_URI=qemu:///system
 DOMAIN=${DOMAIN:-urlinux-disk}
 LOG=${LOG:-/var/tmp/urlinux-disk/console.log}
+FORCE_ARG=${FORCE:+ --force}
 
 attach() { # $1 = seconds, stdin = what to type
     # Hold stdin open for the whole window: socat exits the moment it sees EOF,
     # which would end the capture before the guest has said anything.
     { cat; sleep "$1"; } |
-        timeout "$1" socat - "EXEC:virsh console $DOMAIN --force,pty,setsid,ctty" \
+        timeout "$1" socat - "EXEC:virsh console $DOMAIN${FORCE_ARG},pty,setsid,ctty" \
             2>&1 | tee "$LOG"
 }
 
