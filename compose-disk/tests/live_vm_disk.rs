@@ -55,50 +55,45 @@ use compose_core::{run_prebake_triggers, Composer, TriggerResult};
 use compose_disk::GptLayout;
 use compose_fhs::FhsComposer;
 use pkg_install::PayloadStore;
+use std::collections::BTreeSet;
+
 use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, Resolver};
 
-/// Top-level selection. The closure resolver expands the link closure from
-/// these; only deliberate top-level intent is listed.
-const SELECTION: &[(&str, &str)] = &[
-    // FHS skeleton, identity, users.
-    ("filesystem", "data"),
-    ("os-release", "data"),
-    ("sysusers", "data"),
-    // PID 1 and the login chain.
-    ("systemd", "bin"),
-    // sd-boot and sd-stub, for install_bootloader to write onto the ESP.
-    ("systemd", "boot"),
-    ("util-linux", "bin"),
-    ("shadow", "bin"),
-    ("linux-pam", "bin"),
-    ("bash", "bin"),
-    ("coreutils", "bin"),
-    ("kmod", "bin"),
-    ("glibc", "bin"),
-    ("tzdata", "data"),
-    ("dbus-broker", "bin"),
-    ("dbus-broker", "data"),
-    // The package manager, so the VM can update itself.
-    ("pkg", "bin"),
+/// Top-level selection, in the same grammar an operator would type at
+/// `pkg install`: `+set`, a bare name, or an explicit `name/subpkg`.
+///
+/// `+sys` is the boot-critical floor -- init, identity, the bootloader, the
+/// runtime nothing else starts without. It is defined once in the Base
+/// registry and published in `metadata/sets.json`, so pulling it in by
+/// reference means this image tracks that definition instead of drifting from
+/// a hand-copied list.
+const SELECTION: &[&str] = &[
+    "+sys",
     // The kernel, per the boot-manager contract: the erofs image + .meta +
     // default-stable tip. `mod` rides along transitionally so the *running*
-    // kernel has modules before boot-manager owns that mount.
-    ("linux-kernel-stable", "boot"),
-    ("linux-kernel-stable", "mod"),
-    // The thing under test.
-    ("boot-manager", "bin"),
-    // A usable shell.
-    ("procps-ng", "bin"),
-    ("grep", "bin"),
-    ("sed", "bin"),
-    ("gawk", "bin"),
-    ("findutils", "bin"),
-    ("which", "bin"),
-    ("less", "bin"),
-    // /etc/profile, /etc/bashrc, /etc/inputrc and /etc/skel, shipped as factory
-    // content and wired into /etc by the tmpfiles trigger. Without it a login
-    // shell gets no prompt and `useradd -m` creates an empty home.
-    ("shell-defaults", "data"),
+    // kernel has modules before boot-manager owns that mount. Named by subpkg
+    // because a bare name would also drag in the unpacked `data` tree.
+    "linux-kernel-stable/boot",
+    "linux-kernel-stable/mod",
+    // The package manager, so the VM can update itself.
+    "pkg",
+    // Enough shell to debug in. shell-defaults supplies /etc/profile,
+    // /etc/bashrc, /etc/inputrc and /etc/skel as factory content, which the
+    // tmpfiles trigger copies into /etc; without it a login shell gets no
+    // prompt and `useradd -m` creates an empty home.
+    "shell-defaults",
+    "procps-ng",
+    "grep",
+    "sed",
+    "gawk",
+    "findutils",
+    "which",
+    "less",
+    // Administration. `openssh/server` is spelled out because a bare name
+    // deliberately withholds `server` subpkgs -- installing openssh for `ssh`
+    // must not also start listening. Here we do want sshd.
+    "sudo",
+    "openssh/server",
 ];
 
 /// crypt(5) SHA-512 hash of the password `pass`, fixed salt for reproducibility.
@@ -204,9 +199,12 @@ fn build_bootable_disk() {
     let _pk = pkg_sign::decode_pubkey(trust_hex.trim()).expect("decode trust key");
 
     // --- resolve ------------------------------------------------------------
-    let goals: Vec<Goal> = SELECTION
-        .iter()
-        .map(|(name, sub)| Goal::Install(PackageSpec::any(PackageId::new(*name, *sub))))
+    let sets = load_sets(&dirs);
+    let ids = expand_selection(SELECTION, &sets, &repo);
+    eprintln!("selection expands to {} package(s)", ids.len());
+    let goals: Vec<Goal> = ids
+        .into_iter()
+        .map(|id| Goal::Install(PackageSpec::any(id)))
         .collect();
     let closure = Resolver::from_repo(&repo)
         .resolve(&goals)
@@ -620,6 +618,90 @@ fn rewrite_line(path: &Path, key: &str, newline: &str) {
 /// Warns rather than fails while the systemd recipe still builds with
 /// `-Dbootloader=disabled`: the image is still useful, it just has to be
 /// handed a kernel from outside instead of booting itself.
+/// The union of every repo's published `metadata/sets.json`, lowest repo
+/// first -- the same chain order the client uses.
+fn load_sets(dirs: &[PathBuf]) -> pkg_set::MergedSets {
+    let chain: Vec<pkg_set::SetsJson> = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_to_string(d.join("metadata/sets.json")).ok())
+        .map(|s| pkg_set::SetsJson::from_json(&s).expect("parse sets.json"))
+        .collect();
+    assert!(!chain.is_empty(), "no repo in the chain publishes metadata/sets.json");
+    pkg_set::MergedSets::union_chain(&chain)
+}
+
+/// Subpkg classes a bare name never expands to.
+///
+/// NOTE: this mirrors `pkg-cli`'s `NON_RUNTIME`, which is the authority. The
+/// duplication is deliberate and temporary -- pkg-cli is a binary crate and
+/// this is a test, so there is nothing shared to depend on yet. The grammar
+/// already lives in pkg-set (`split_package_member`); the runtime-class rule
+/// belongs beside it, and this copy should go when it moves.
+const NON_RUNTIME: &[&str] = &[
+    "debug", "debugsrc", "source", "man", "doc", "info", "lang", "dev", "staticdev", "server",
+];
+
+fn is_runtime(subpkg: &str) -> bool {
+    !NON_RUNTIME.contains(&subpkg.split('/').next().unwrap_or(subpkg))
+}
+
+/// Turn the selection into concrete package ids: `+set` expands through
+/// pkg-set, `name/subpkg` is taken as written, and a bare `name` takes every
+/// runtime subpkg the repo carries for it.
+///
+/// Every spec must resolve to at least one package. A selection entry that
+/// silently expands to nothing is how this image came to ship without
+/// /etc/skel for weeks.
+fn expand_selection(
+    selection: &[&str],
+    sets: &pkg_set::MergedSets,
+    repo: &RepoIndex,
+) -> Vec<PackageId> {
+    let mut out: Vec<PackageId> = Vec::new();
+    let mut specs: Vec<String> = Vec::new();
+    for spec in selection {
+        match pkg_set::set_ref_name(spec) {
+            Some(name) => specs.extend(
+                sets.expand(name)
+                    .unwrap_or_else(|e| panic!("expand +{name}: {e}")),
+            ),
+            None => specs.push((*spec).to_string()),
+        }
+    }
+    for spec in &specs {
+        let (name, subpkg) = pkg_set::split_package_member(spec);
+        let present: BTreeSet<&str> = repo
+            .ids()
+            .filter(|id| id.name == name)
+            .map(|id| id.subpkg.as_str())
+            .collect();
+        assert!(!present.is_empty(), "no package named {name} in the repo chain");
+        let chosen: Vec<&str> = match subpkg {
+            Some(s) => {
+                assert!(
+                    present.contains(s),
+                    "{name} has no subpackage {s}; it ships {}",
+                    present.iter().copied().collect::<Vec<_>>().join(", ")
+                );
+                vec![s]
+            }
+            None => present.iter().copied().filter(|s| is_runtime(s)).collect(),
+        };
+        assert!(
+            !chosen.is_empty(),
+            "{name} expands to no runtime subpackage (ships {})",
+            present.iter().copied().collect::<Vec<_>>().join(", ")
+        );
+        for s in chosen {
+            let id = PackageId::new(name, s);
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
 /// Stop before destroying an image someone is using.
 ///
 /// A rebuild is not an update: `create_raw` unlinks the disk and lays down a
