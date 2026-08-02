@@ -127,6 +127,7 @@ mod tests {
     fn res(name: &str, status: ExecStatus) -> TriggerResult {
         TriggerResult {
             rule_name: name.to_string(),
+            argv: Vec::new(),
             status,
             stdout: Vec::new(),
             stderr: Vec::new(),

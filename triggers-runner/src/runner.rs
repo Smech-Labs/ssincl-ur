@@ -212,6 +212,13 @@ impl std::error::Error for ExecError {}
 #[derive(Debug, Clone)]
 pub struct TriggerResult {
     pub rule_name: String,
+    /// The argv that actually ran, program first, including the arguments
+    /// the resolver derived for a parameterized rule. Reporting the rule's
+    /// static command instead hides exactly the part a reader needs --
+    /// whether `depmod` got a kernel version, which configs `systemd-sysusers`
+    /// was handed. Falls back to the static command when the run never got
+    /// as far as building one.
+    pub argv: Vec<String>,
     pub status: ExecStatus,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -245,7 +252,20 @@ impl Runner {
     ) -> Vec<TriggerResult> {
         let mut out: Vec<TriggerResult> = Vec::with_capacity(affected.len());
         for rule in affected {
+            let start = Instant::now();
+            // Every rule handed in gets exactly one outcome unless it fans
+            // out, including the ones that do not run. Dropping a rule
+            // silently made the report unreconcilable: the caller announces
+            // how many rules it selected, and a run of 17 that printed 16
+            // outcomes gave a reader no way to tell which two were considered
+            // and no way to tell it had happened at all.
             if self.mode == RunMode::Prebake && ONLINE_ONLY.contains(&rule.name.as_str()) {
+                out.push(result(
+                    rule.name.clone(),
+                    static_argv(rule),
+                    ExecStatus::Skipped("online-only rule, not run offline".into()),
+                    start,
+                ));
                 continue;
             }
             let matched: Vec<&Path> = changed
@@ -254,6 +274,12 @@ impl Runner {
                 .map(|p| p.as_path())
                 .collect();
             match resolver::derive(&rule.name, &matched) {
+                Some(invocations) if invocations.is_empty() => out.push(result(
+                    rule.name.clone(),
+                    static_argv(rule),
+                    ExecStatus::Skipped("no matching paths to act on".into()),
+                    start,
+                )),
                 Some(invocations) => {
                     for inv in &invocations {
                         out.push(self.dispatch(rule, inv));
@@ -282,11 +308,18 @@ impl Runner {
         let name = result_name(&rule.name, inv);
         let cmd = match self.build_command(rule, inv) {
             Ok(cmd) => cmd,
-            Err(e) => return escape_result(name, e, start),
+            Err(e) => return escape_result(name, static_argv(rule), e, start),
+        };
+        let argv = {
+            let mut v = Vec::with_capacity(1 + cmd.args.len());
+            v.push(cmd.program.display().to_string());
+            v.extend(cmd.args.iter().cloned());
+            v
         };
         if !self.staged(&cmd.program).exists() {
             return result(
                 name,
+                argv,
                 ExecStatus::Skipped(format!("command not installed: {}", cmd.program.display())),
                 start,
             );
@@ -294,7 +327,7 @@ impl Runner {
         let (status, stdout, stderr) = if self.confined() {
             let spec = match self.build_spec(rule) {
                 Ok(spec) => spec,
-                Err(e) => return escape_result(name, e, start),
+                Err(e) => return escape_result(name, argv, e, start),
             };
             match spawn_command(spec, cmd) {
                 Ok(o) => {
@@ -319,6 +352,7 @@ impl Runner {
         };
         TriggerResult {
             rule_name: name,
+            argv,
             status,
             stdout,
             stderr,
@@ -536,18 +570,30 @@ fn is_under_bind(p: &Path) -> bool {
     }
 }
 
-fn escape_result(name: String, e: ExecError, start: Instant) -> TriggerResult {
-    result(name, ExecStatus::Error(e), start)
+fn escape_result(name: String, argv: Vec<String>, e: ExecError, start: Instant) -> TriggerResult {
+    result(name, argv, ExecStatus::Error(e), start)
 }
 
-fn result(name: String, status: ExecStatus, start: Instant) -> TriggerResult {
+fn result(name: String, argv: Vec<String>, status: ExecStatus, start: Instant) -> TriggerResult {
     TriggerResult {
         rule_name: name,
+        argv,
         status,
         stdout: Vec::new(),
         stderr: Vec::new(),
         duration: start.elapsed(),
     }
+}
+
+/// The rule's command as written in the ruleset, with none of the resolver's
+/// per-match arguments. Used for outcomes recorded without building a real
+/// command -- a rule that never dispatched, or one that failed while
+/// canonicalizing its own arguments.
+fn static_argv(rule: &TriggerRule) -> Vec<String> {
+    let mut v = Vec::with_capacity(1 + rule.command.args.len());
+    v.push(rule.command.program.clone());
+    v.extend(rule.command.args.iter().cloned());
+    v
 }
 
 fn push_or_upgrade(fs: &mut Vec<FsRule>, path: PathBuf, access: FsAccess) {
@@ -1011,7 +1057,15 @@ mod tests {
             let mut rule = stage_rule(vec![], vec![]);
             rule.name = (*name).to_string();
             let mut prebake = open(RunMode::Prebake, &stage);
-            assert!(prebake.run(&[&rule]).is_empty(), "{name} should not fire offline");
+            let out = prebake.run(&[&rule]);
+            // Reported, not dropped -- the outcome says it was considered
+            // and deliberately not run, which a missing entry cannot.
+            assert_eq!(out.len(), 1, "{name} should still report");
+            assert!(
+                matches!(out[0].status, ExecStatus::Skipped(_)),
+                "{name} should not fire offline"
+            );
+            assert!(out[0].stdout.is_empty(), "{name} must not have executed");
         }
 
         // The same rule still runs where the live state it addresses exists.

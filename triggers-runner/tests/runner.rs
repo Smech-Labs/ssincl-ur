@@ -55,8 +55,9 @@ fn online_true_succeeds() {
     let r = rule_for("/bin/true", &[], Duration::from_secs(10));
     let results = runner.run(&[&r]);
     assert_eq!(results.len(), 1);
-    let TriggerResult { rule_name, status, stdout, stderr, duration } = &results[0];
+    let TriggerResult { rule_name, argv, status, stdout, stderr, duration } = &results[0];
     assert_eq!(rule_name, "test:/bin/true");
+    assert_eq!(argv, &vec!["/bin/true".to_string()]);
     assert_eq!(*status, ExecStatus::Success);
     assert!(stdout.is_empty());
     assert!(stderr.is_empty());
@@ -438,24 +439,59 @@ fn install_info_appends_canonical_dir_argument() {
     );
 }
 
+// Nothing executes, but the rule still reports. Returning no result at all
+// made the run unreconcilable: a caller that selected N rules and got back
+// fewer results had no way to say which were dropped, or that any were.
 #[test]
-fn parameterized_rule_with_no_matches_fires_zero_times() {
+fn parameterized_rule_with_no_matches_reports_a_skip_without_executing() {
     let rule = echo_rule("gtk-update-icon-cache", &["/usr/share/icons/**"], &[]);
     let changed = vec![PathBuf::from("/etc/elsewhere/file")];
     let mut runner = open(RunMode::Online, Path::new("/"));
     let results = runner.run_with_changes(&[&rule], &changed);
-    assert!(results.is_empty());
+    assert_eq!(results.len(), 1);
+    assert!(matches!(results[0].status, ExecStatus::Skipped(_)));
+    assert!(results[0].stdout.is_empty(), "the command must not have run");
 }
 
 #[test]
 fn run_shorthand_skips_parameterized_rules() {
     // run() == run_with_changes(_, &[]). gtk-update-icon-cache is
     // parameterized; with no changed paths the resolver returns zero
-    // invocations and the rule fires zero times.
+    // invocations, so the rule reports a skip and never executes.
     let rule = echo_rule("gtk-update-icon-cache", &["/usr/share/icons/**"], &[]);
     let mut runner = open(RunMode::Online, Path::new("/"));
     let results = runner.run(&[&rule]);
-    assert!(results.is_empty());
+    assert_eq!(results.len(), 1);
+    assert!(matches!(results[0].status, ExecStatus::Skipped(_)));
+    assert!(results[0].stdout.is_empty(), "the command must not have run");
+}
+
+// The report has to close: every rule handed in accounts for at least one
+// outcome, so `selected.len()` and the outcome tally can be reconciled.
+#[test]
+fn every_selected_rule_yields_at_least_one_outcome() {
+    let fires = echo_rule("ldconfig", &["/usr/lib*/lib*.so*"], &["hello"]);
+    let no_match = echo_rule("gtk-update-icon-cache", &["/usr/share/icons/**"], &[]);
+    let mut runner = open(RunMode::Online, Path::new("/"));
+    let results = runner.run_with_changes(&[&fires, &no_match], &[]);
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].rule_name, "ldconfig");
+    assert_eq!(results[1].rule_name, "gtk-update-icon-cache");
+}
+
+// The argv is what actually ran, derived arguments included -- a reader of
+// `depmod -a` cannot otherwise tell whether a kernel version was appended.
+#[test]
+fn result_argv_carries_the_derived_arguments() {
+    let rule = echo_rule("depmod", &["/usr/lib/modules/**"], &["-a"]);
+    let changed = vec![PathBuf::from("/usr/lib/modules/7.1.5-stable/kernel/fs/xfs/xfs.ko")];
+    let mut runner = open(RunMode::Online, Path::new("/"));
+    let results = runner.run_with_changes(&[&rule], &changed);
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        results[0].argv,
+        vec!["/usr/bin/echo".to_string(), "-a".to_string(), "7.1.5-stable".to_string()]
+    );
 }
 
 #[test]

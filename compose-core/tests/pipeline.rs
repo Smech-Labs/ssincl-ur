@@ -390,6 +390,7 @@ fn finalize_returning_populated_triggers_is_not_overridden() {
                 triggers: TriggerResults {
                     results: vec![TR {
                         rule_name: "from-finalize".into(),
+                        argv: vec!["/bin/true".into()],
                         status: ExecStatus::Success,
                         stdout: Vec::new(),
                         stderr: Vec::new(),

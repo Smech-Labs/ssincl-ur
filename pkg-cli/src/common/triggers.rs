@@ -34,7 +34,7 @@ pub fn report(results: &[TriggerResult]) {
                 format!("  {} {} ({:.3}s)", verdict(&r.status), r.rule_name, r.duration.as_secs_f64()),
             );
             if verbose::enabled(2) {
-                if let Some(cmd) = command_for(&r.rule_name) {
+                if let Some(cmd) = command_line(r) {
                     verbose::log(2, format!("    $ {cmd}"));
                 }
             }
@@ -102,6 +102,19 @@ pub fn verdict(s: &ExecStatus) -> String {
 /// The program + args a rule runs, looked up from the default ruleset by the
 /// result's (possibly path-suffixed) `rule_name`. Used for the `-vv` line;
 /// `None` if the name is not a known rule.
+/// The command line to show for one outcome. Prefer the argv the runner
+/// actually built: for a parameterized rule the derived arguments are the
+/// interesting part, and reconstructing from the ruleset drops them --
+/// `depmod -a` reads as "the running kernel" whether or not it was handed a
+/// version. Falls back to the rule's static command for a result that
+/// predates the field or names a rule with no argv recorded.
+fn command_line(r: &TriggerResult) -> Option<String> {
+    if let Some((program, args)) = r.argv.split_first() {
+        return Some(render_command(program, args));
+    }
+    command_for(&r.rule_name)
+}
+
 fn command_for(rule_name: &str) -> Option<String> {
     let base = rule_name.split('(').next().unwrap_or(rule_name);
     triggers_core::default_ruleset()
@@ -158,6 +171,7 @@ mod tests {
     fn result_with(status: ExecStatus) -> TriggerResult {
         TriggerResult {
             rule_name: "r".to_string(),
+            argv: Vec::new(),
             status,
             stdout: Vec::new(),
             stderr: Vec::new(),
