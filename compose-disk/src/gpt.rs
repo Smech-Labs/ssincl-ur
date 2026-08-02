@@ -180,16 +180,66 @@ pub fn partition(image: &Path, layout: &GptLayout) -> Result<(), Error> {
     )
 }
 
+/// Below this, a volume is not FAT32 no matter what its BPB says. The FAT
+/// type is *derived* from the cluster count (Microsoft's FAT spec, and what
+/// edk2's FatPkg implements); it is not a field anyone gets to declare.
+const FAT32_MIN_CLUSTERS: u64 = 65525;
+
+/// 8 sectors = 4 KiB per cluster. Stated rather than left to mkfs.fat: on a
+/// 512 MiB ESP it picks 32 sectors (16 KiB), which yields 32750 clusters --
+/// under [`FAT32_MIN_CLUSTERS`], so the volume claims FAT32 in the BPB while
+/// its geometry says FAT16.
+///
+/// Linux's vfat mounts that contradiction without complaint, so the guest
+/// gets a working /boot and mtools and libguestfs both read it. Firmware does
+/// not: edk2 recomputes the type, decides FAT16, finds `RootEntCnt == 0` and
+/// `FATSz16 == 0` (impossible for FAT16) and refuses the volume. With no
+/// filesystem there is no partition node to boot from, and OVMF reports the
+/// disk as a bare "UEFI Misc Device ... Not Found" -- which reads like a
+/// missing bootloader rather than an unreadable filesystem, and cost an
+/// evening chasing the GPT, the PE and libvirt in turn.
+const ESP_SECTORS_PER_CLUSTER: u64 = 8;
+
+/// Data clusters a FAT32 of `esp_len` bytes holds at [`ESP_SECTORS_PER_CLUSTER`].
+///
+/// Deliberately an underestimate: the FAT itself is sized from the cluster
+/// count it describes, so solving exactly is circular. Charging the whole
+/// reservation against the data area errs toward reporting fewer clusters
+/// than exist, which is the safe direction for a floor check.
+fn esp_cluster_estimate(esp_len: u64) -> u64 {
+    const RESERVED_SECTORS: u64 = 32;
+    const FATS: u64 = 2;
+    let sectors = esp_len / SECTOR;
+    let clusters = sectors / ESP_SECTORS_PER_CLUSTER;
+    // 4 bytes per FAT entry, rounded up to whole sectors, once per FAT.
+    let fat_sectors = FATS * clusters.div_ceil(SECTOR / 4);
+    sectors
+        .saturating_sub(RESERVED_SECTORS + fat_sectors)
+        / ESP_SECTORS_PER_CLUSTER
+}
+
 /// Format the ESP in place as FAT32.
 ///
 /// `mkfs.fat`'s block count is in 1 KiB units, and `--offset` is in 512-byte
 /// sectors -- two different units in one command line, hence the conversions.
 pub fn format_esp(image: &Path, layout: &GptLayout, label: &str) -> Result<(), Error> {
+    let clusters = esp_cluster_estimate(layout.esp_len());
+    if clusters < FAT32_MIN_CLUSTERS {
+        return Err(Error::Layout(format!(
+            "ESP of {} MiB holds only ~{clusters} clusters at {} KiB each, under the \
+             {FAT32_MIN_CLUSTERS} a FAT32 must have; firmware would refuse the volume even \
+             though Linux would mount it. Grow the ESP or shrink the cluster size.",
+            layout.esp_len() / (1024 * 1024),
+            ESP_SECTORS_PER_CLUSTER * SECTOR / 1024,
+        )));
+    }
     run(
         "mkfs.fat",
         &[
             "-F".into(),
             "32".into(),
+            "-s".into(),
+            ESP_SECTORS_PER_CLUSTER.to_string(),
             "-n".into(),
             label.into(),
             "-i".into(),
@@ -402,6 +452,27 @@ mod tests {
         let l = GptLayout::new(64 * ALIGN, 16 * ALIGN).unwrap();
         create_raw(&img, &l).unwrap();
         assert_eq!(std::fs::metadata(&img).unwrap().len(), 64 * ALIGN);
+    }
+
+    // The shipped ESP must clear the FAT32 floor. At mkfs.fat's own default
+    // cluster size (32 sectors) a 512 MiB ESP lands on 32750 clusters, which
+    // is a FAT16 volume with a FAT32 BPB: Linux mounts it, edk2 refuses it,
+    // and the image looks like it has no bootloader.
+    #[test]
+    fn default_esp_clears_the_fat32_cluster_floor() {
+        let clusters = esp_cluster_estimate(GptLayout::DEFAULT_ESP_BYTES);
+        assert!(
+            clusters >= FAT32_MIN_CLUSTERS,
+            "default ESP holds only {clusters} clusters, under {FAT32_MIN_CLUSTERS}"
+        );
+    }
+
+    // The floor is a real constraint, not a formality -- a small ESP must be
+    // rejected rather than formatted into something firmware cannot read.
+    #[test]
+    fn a_too_small_esp_falls_under_the_fat32_floor() {
+        assert!(esp_cluster_estimate(64 * 1024 * 1024) < FAT32_MIN_CLUSTERS);
+        assert!(esp_cluster_estimate(512 * 1024 * 1024) >= FAT32_MIN_CLUSTERS);
     }
 
     #[test]
