@@ -89,6 +89,10 @@ const SELECTION: &[&str] = &[
     "findutils",
     "which",
     "less",
+    // An editor. Named by subpkg because `minimal` and `enhanced` are
+    // alternative builds of the same binary, and a bare `vim` would take
+    // both -- the same reason the `console` set spells it this way.
+    "vim/minimal",
     // Administration. `openssh/server` is spelled out because a bare name
     // deliberately withholds `server` subpkgs -- installing openssh for `ssh`
     // must not also start listening. Here we do want sshd.
