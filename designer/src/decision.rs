@@ -83,6 +83,61 @@ pub struct TopologyRepo {
     pub root: PathBuf,
     #[serde(default)]
     pub buildroot_repo: Option<String>,
+    /// Registries this repo realizes, and whether it is the primary
+    /// realizer. Together with [`TopologyWatch`] these answer "is this
+    /// registry's malware criterion switched on", which the promotion
+    /// gate asks before refusing a candidate.
+    #[serde(default)]
+    pub realizes: Option<String>,
+    #[serde(default)]
+    pub primary: bool,
+    #[serde(default)]
+    pub watch: TopologyWatch,
+}
+
+/// Per-repo criterion/watcher switches from the layout snapshot.
+///
+/// `malware` defaults to TRUE so a dispatcher too old to report the
+/// field, or a snapshot that omits it, leaves the criterion ON. An
+/// opt-out that applied itself by absence would be the wrong direction
+/// for a security gate.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct TopologyWatch {
+    #[serde(default = "topology_watch_default")]
+    pub malware: bool,
+}
+
+impl Default for TopologyWatch {
+    fn default() -> Self {
+        Self { malware: true }
+    }
+}
+
+fn topology_watch_default() -> bool {
+    true
+}
+
+/// Whether the malware criterion applies to `registry`, per the repo
+/// that primarily realizes it.
+///
+/// Unknown registry, no primary realizer, or no topology at all -> the
+/// criterion applies. Fail toward scanning: a gate that switches itself
+/// off because a lookup missed is worse than one that occasionally
+/// scans something it need not.
+pub fn malware_enabled_for_registry(view: Option<&TopologyView>, registry: &str) -> bool {
+    let Some(view) = view else {
+        return true;
+    };
+    view.repos
+        .iter()
+        .find(|r| {
+            r.primary
+                && r.realizes
+                    .as_deref()
+                    .is_some_and(|reg| reg == registry)
+        })
+        .map(|r| r.watch.malware)
+        .unwrap_or(true)
 }
 
 /// The transitive floor chain of `target_repo` as on-disk roots, nearest
@@ -324,6 +379,10 @@ pub fn decide_proposal(
                 data_dirs: ctx.data_dirs,
                 stage_roots: &stage_roots,
                 malware_journal_dir: ctx.malware_journal_dir.as_deref(),
+                malware_enabled: malware_enabled_for_registry(
+                    ctx.topology.as_ref(),
+                    &registry_name,
+                ),
             };
             let promote = crate::promote::promote_proposal(ctx.journal, &root, id, actor, note, gate)
                 .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
@@ -755,6 +814,66 @@ pub fn retire_curation_rule(
 }
 
 #[cfg(test)]
+mod malware_flag_tests {
+    use super::*;
+
+    fn repo(name: &str, realizes: Option<&str>, primary: bool, malware: bool) -> TopologyRepo {
+        TopologyRepo {
+            name: name.into(),
+            root: PathBuf::from("/r").join(name),
+            buildroot_repo: None,
+            realizes: realizes.map(str::to_string),
+            primary,
+            watch: TopologyWatch { malware },
+        }
+    }
+
+    #[test]
+    fn the_primary_realizers_flag_decides() {
+        let view = TopologyView {
+            repos: vec![
+                repo("Base", Some("base"), true, false),
+                repo("Common", Some("common"), true, true),
+            ],
+        };
+        assert!(!malware_enabled_for_registry(Some(&view), "base"));
+        assert!(malware_enabled_for_registry(Some(&view), "common"));
+    }
+
+    /// Every miss fails toward scanning. A gate that switches itself off
+    /// because a lookup came up empty is worse than one that
+    /// occasionally scans something it need not have.
+    #[test]
+    fn every_unknown_leaves_the_criterion_on() {
+        let view = TopologyView {
+            repos: vec![
+                // Realizes the registry but is NOT primary: not the
+                // repo whose flag speaks for it.
+                repo("Mirror", Some("base"), false, false),
+            ],
+        };
+        assert!(malware_enabled_for_registry(Some(&view), "base"));
+        assert!(malware_enabled_for_registry(Some(&view), "no-such-registry"));
+        assert!(malware_enabled_for_registry(None, "base"));
+        assert!(malware_enabled_for_registry(
+            Some(&TopologyView::default()),
+            "base"
+        ));
+    }
+
+    /// A dispatcher too old to report `watch` must not read as opted
+    /// out -- absence is not a decision.
+    #[test]
+    fn a_snapshot_without_the_field_stays_on() {
+        let view: TopologyView = serde_json::from_str(
+            r#"{"repos":[{"name":"Base","root":"/r/Base","realizes":"base","primary":true}]}"#,
+        )
+        .unwrap();
+        assert!(malware_enabled_for_registry(Some(&view), "base"));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -835,13 +954,19 @@ mod tests {
                     name: "Common".into(),
                     root: "/data/repo/Common".into(),
                     buildroot_repo: Some("Base".into()),
+                    realizes: None,
+                    primary: false,
+                    watch: TopologyWatch::default(),
                 },
                 TopologyRepo {
                     name: "Base".into(),
                     root: "/data/repo/Base".into(),
                     buildroot_repo: Some("BR".into()),
+                    realizes: None,
+                    primary: false,
+                    watch: TopologyWatch::default(),
                 },
-                TopologyRepo { name: "BR".into(), root: "/data/repo/BR".into(), buildroot_repo: None },
+                TopologyRepo { name: "BR".into(), root: "/data/repo/BR".into(), buildroot_repo: None, realizes: None, primary: false, watch: TopologyWatch::default() },
             ],
         };
         let common_root = Path::new("/data/repo/Common");
@@ -884,21 +1009,33 @@ mod tests {
                     name: "stage-dev".into(),
                     root: "/data/repo/stage-dev".into(),
                     buildroot_repo: Some("Common".into()),
+                    realizes: None,
+                    primary: false,
+                    watch: TopologyWatch::default(),
                 },
                 TopologyRepo {
                     name: "Common".into(),
                     root: "/data/repo/Common".into(),
                     buildroot_repo: Some("Base".into()),
+                    realizes: None,
+                    primary: false,
+                    watch: TopologyWatch::default(),
                 },
                 TopologyRepo {
                     name: "Base".into(),
                     root: "/data/repo/Base".into(),
                     buildroot_repo: Some("Buildroot-2.5".into()),
+                    realizes: None,
+                    primary: false,
+                    watch: TopologyWatch::default(),
                 },
                 TopologyRepo {
                     name: "Buildroot-2.5".into(),
                     root: "/data/repo/Buildroot-2.5".into(),
                     buildroot_repo: None,
+                    realizes: None,
+                    primary: false,
+                    watch: TopologyWatch::default(),
                 },
             ],
         };
@@ -949,16 +1086,25 @@ mod tests {
                     name: "Common".into(),
                     root: "/data/repo/Common".into(),
                     buildroot_repo: Some("Base".into()),
+                    realizes: None,
+                    primary: false,
+                    watch: TopologyWatch::default(),
                 },
                 TopologyRepo {
                     name: "Base".into(),
                     root: "/data/repo/Base".into(),
                     buildroot_repo: Some("Buildroot-3.4".into()),
+                    realizes: None,
+                    primary: false,
+                    watch: TopologyWatch::default(),
                 },
                 TopologyRepo {
                     name: "Buildroot-3.4".into(),
                     root: "/data/repo/Buildroot-3.4".into(),
                     buildroot_repo: None,
+                    realizes: None,
+                    primary: false,
+                    watch: TopologyWatch::default(),
                 },
             ],
         };
@@ -982,8 +1128,8 @@ mod tests {
     fn floor_chain_roots_walks_and_cycle_guards() {
         let topo = TopologyView {
             repos: vec![
-                TopologyRepo { name: "A".into(), root: "/r/A".into(), buildroot_repo: Some("B".into()) },
-                TopologyRepo { name: "B".into(), root: "/r/B".into(), buildroot_repo: Some("A".into()) },
+                TopologyRepo { name: "A".into(), root: "/r/A".into(), buildroot_repo: Some("B".into()), realizes: None, primary: false, watch: TopologyWatch::default() },
+                TopologyRepo { name: "B".into(), root: "/r/B".into(), buildroot_repo: Some("A".into()), realizes: None, primary: false, watch: TopologyWatch::default() },
             ],
         };
         // A -> B -> A: each visited once, then the guard stops.

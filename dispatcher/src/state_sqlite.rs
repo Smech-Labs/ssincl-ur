@@ -233,6 +233,11 @@ const MIGRATIONS: &[&str] = &[
     // the top-level `scratch_buildroot_repo` scalar so a rollover repoints it
     // live in the graph editor. See docs/design/topology-store.md.
     "ALTER TABLE topology_repos ADD COLUMN scratch_floor INTEGER NOT NULL DEFAULT 0;",
+    // v17: per-repo malware-scan opt-out (the fourth ingest criterion).
+    // Defaults to 1 so every existing repo stays covered -- an opt-out that
+    // silently applied itself on upgrade would be the wrong direction for a
+    // security gate. See docs/design/malware.md.
+    "ALTER TABLE topology_repos ADD COLUMN watch_malware INTEGER NOT NULL DEFAULT 1;",
 ];
 
 impl SqliteStateStore {
@@ -1177,7 +1182,7 @@ impl StateStore for SqliteStateStore {
             .collect::<rusqlite::Result<_>>()?;
         let mut sstmt = conn.prepare(
             "SELECT name, root, url, trust_root_path, retention_days, kind, signing_key_seed_hex, \
-             realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump, scratch_floor \
+             realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump, scratch_floor, watch_malware \
              FROM topology_repos ORDER BY ord",
         )?;
         let stage_repos: Vec<StageRepoConfig> = sstmt
@@ -1197,6 +1202,7 @@ impl StateStore for SqliteStateStore {
                     watch_cve: row.get::<_, i64>(11)? != 0,
                     watch_bump: row.get::<_, i64>(12)? != 0,
                     scratch_floor: row.get::<_, i64>(13)? != 0,
+                    watch_malware: row.get::<_, i64>(14)? != 0,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1230,9 +1236,9 @@ impl StateStore for SqliteStateStore {
             tx.execute(
                 "INSERT INTO topology_repos \
                  (name, root, url, trust_root_path, retention_days, kind, signing_key_seed_hex, \
-                  realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump, \
+                  realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump, watch_malware, \
                   scratch_floor, ord) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
                 params![
                     s.name,
                     s.root.to_string_lossy(),
@@ -1247,6 +1253,7 @@ impl StateStore for SqliteStateStore {
                     s.watch_upstream as i64,
                     s.watch_cve as i64,
                     s.watch_bump as i64,
+                    s.watch_malware as i64,
                     s.scratch_floor as i64,
                     i as i64,
                 ],
@@ -1353,6 +1360,7 @@ mod tests {
                 watch_upstream: true,
                 watch_cve: false,
                 watch_bump: true,
+                watch_malware: true,
                 scratch_floor: false,
             }],
         };

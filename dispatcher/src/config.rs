@@ -977,6 +977,14 @@ pub struct StageRepoConfig {
     pub watch_cve: bool,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub watch_bump: bool,
+    /// Malware scanning (the fourth ingest criterion). Unlike the three
+    /// above -- which gate *watchers* -- this gates designer's malware
+    /// scan and promotion gate for recipes whose registry this repo
+    /// primarily realizes. `false` opts the repo out of the criterion
+    /// entirely: no pre-build scan, and promotion is not blocked on one.
+    /// See docs/design/malware.md.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub watch_malware: bool,
     /// The single repo that scratch / closure-designer builds -- which name no
     /// target repo of their own -- floor on. At most one repo across the
     /// topology carries this; the graph editor moves it during a buildroot
@@ -1156,7 +1164,7 @@ mod tests {
     }
 
     fn stage(name: &str, root: &str) -> StageRepoConfig {
-        StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false,
+        StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false,
             name: name.into(),
             root: PathBuf::from(root),
             url: None,

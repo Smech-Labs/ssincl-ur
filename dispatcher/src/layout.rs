@@ -115,7 +115,7 @@ mod tests {
                 default_mode: BuildMode::Release,
                 closure: None,
             }],
-            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
+            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
                 name: "Base".into(),
                 root: PathBuf::from("/data/repo/Base"),
                 url: None,

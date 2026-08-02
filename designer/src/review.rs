@@ -1026,6 +1026,11 @@ fn approve_proposal(
         data_dirs: dirs,
         stage_roots: &stage_roots,
         malware_journal_dir,
+        // The TUI holds no layout snapshot, so it cannot resolve the
+        // per-repo opt-out and does not guess: the criterion stays on.
+        // Approving through dispatch-web (which does resolve it) is the
+        // path that honors the flag.
+        malware_enabled: true,
     };
     match promote_proposal(journal, &root, proposal_id, DECIDED_BY, note, gate) {
         Ok(outcome) if outcome.staged => {

@@ -184,7 +184,8 @@ mod tests {
             buildroot_repo: floor.map(Into::into),
             watch_upstream: true,
             watch_cve: true,
-            watch_bump: true, scratch_floor: false,
+            watch_bump: true,
+            watch_malware: true, scratch_floor: false,
             }
     }
 

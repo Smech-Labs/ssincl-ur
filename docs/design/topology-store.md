@@ -216,6 +216,23 @@ the fragile inference (see the bump-watcher `discover_layers` migration-lag bug
 in `buildroot-wave-automation.md`), and it is independently shippable ahead of
 the rest of this design. It is the recommended first concrete step.
 
+A fourth flag, `watch_malware`, joined them (schema v17) for the malware
+criterion -- see [`malware.md`](malware.md). It rides the same node checkbox and
+the same `PATCH /api/v1/layout/repos/{name}` field, but it differs from its three
+siblings in what it switches: they gate *watchers*, which only ever propose work,
+whereas this one gates a *criterion* that can refuse a promotion. So it is
+resolved differently at both ends. Unchecking it opts the repo's recipes out of
+designer's pre-build scan and out of the promotion gate, keyed on the registry
+whose **primary realizer** the repo is -- the same resolution `watch_upstream`
+uses, since both act per-recipe rather than per-repo.
+
+Every ambiguity resolves toward the criterion being ON: an unknown registry, a
+registry with no primary realizer, a missing layout snapshot, and a dispatcher
+too old to report the field all leave scanning enabled, and the v17 migration
+defaults existing rows to 1. A security gate that switches itself off because a
+lookup came up empty is worse than one that occasionally scans something it need
+not have.
+
 ## Tensions and how they resolve (the pressure test)
 
 The split was stress-tested against the real workflows before committing to it.

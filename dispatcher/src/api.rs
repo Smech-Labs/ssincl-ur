@@ -1433,7 +1433,7 @@ mod tests {
             default_mode: BuildMode::Release,
             closure: None,
         }];
-        let repos = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: false, scratch_floor: false,
+        let repos = vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: false, watch_malware: true, scratch_floor: false,
             name: "Common".into(),
             root: PathBuf::from("/data/repo/Common"),
             url: None,
@@ -1578,6 +1578,10 @@ struct LayoutWatch {
     upstream: bool,
     cve: bool,
     bump: bool,
+    /// Malware scanning. Unlike its three siblings this gates a
+    /// *criterion* rather than a watcher: false opts the repo's
+    /// recipes out of the pre-build scan and the promotion gate.
+    malware: bool,
 }
 
 /// Trust material is read-only metadata here -- never the signing seed,
@@ -1634,6 +1638,7 @@ fn build_layout_snapshot(
                     upstream: s.watch_upstream,
                     cve: s.watch_cve,
                     bump: s.watch_bump,
+                    malware: s.watch_malware,
                 },
                 trust: LayoutTrust {
                     trust_root_path: s.trust_root_path.display().to_string(),
@@ -1857,6 +1862,8 @@ struct RepoPatch {
     watch_cve: Option<bool>,
     #[serde(default)]
     watch_bump: Option<bool>,
+    #[serde(default)]
+    watch_malware: Option<bool>,
 }
 
 /// PATCH /api/v1/layout/repos/{name} -- mutate one stage repo's routing
@@ -1918,6 +1925,9 @@ fn mutate_repo(
     }
     if let Some(w) = patch.watch_bump {
         repo.watch_bump = w;
+    }
+    if let Some(w) = patch.watch_malware {
+        repo.watch_malware = w;
     }
     if repo.url.is_some() {
         federated_floors_only(repo.realizes.as_deref(), repo.primary)?;
@@ -2410,6 +2420,7 @@ async fn create_repo(
         realizes: new.realizes,
         primary: new.primary,
         buildroot_repo: new.buildroot_repo,
+        watch_malware: true,
         watch_upstream: new.watch_upstream,
         watch_cve: new.watch_cve,
         watch_bump: new.watch_bump,

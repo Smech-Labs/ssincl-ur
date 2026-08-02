@@ -512,6 +512,7 @@ mod tests {
             watch_upstream: false,
             watch_cve: false,
             watch_bump: false,
+            watch_malware: true,
             scratch_floor: false,
         }
     }

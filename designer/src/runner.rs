@@ -4285,11 +4285,17 @@ recipe_path = "/abs/libxcrypt"
                     name: "Common".into(),
                     root: "/data/repo/Common".into(),
                     buildroot_repo: Some("Base".into()),
+                    realizes: None,
+                    primary: false,
+                    watch: crate::decision::TopologyWatch::default(),
                 },
                 crate::decision::TopologyRepo {
                     name: "Base".into(),
                     root: "/data/repo/Base".into(),
                     buildroot_repo: None,
+                    realizes: None,
+                    primary: false,
+                    watch: crate::decision::TopologyWatch::default(),
                 },
             ],
         };

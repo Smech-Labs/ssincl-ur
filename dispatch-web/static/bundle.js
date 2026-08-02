@@ -15549,11 +15549,15 @@
         ),
       ];
       if (!fed) {
-        const w = r.watch || { upstream: true, cve: true, bump: true };
+        const w = r.watch || { upstream: true, cve: true, bump: true, malware: true };
         [
           ["upstream", "watch_upstream", w.upstream],
           ["cve", "watch_cve", w.cve],
           ["bump", "watch_bump", w.bump],
+          // Not a watcher like the three above: this one gates the
+          // malware criterion itself -- unchecking it skips the
+          // pre-build scan AND stops promotion being blocked on one.
+          ["malware", "watch_malware", w.malware !== false],
         ].forEach(([label, field, val]) =>
           rows.push(
             insRow(
