@@ -15,8 +15,17 @@
          kernel handed to it. Delete these two elements once boot-manager
          writes real BLS entries that a systemd-boot on the ESP can read; the
          cmdline below is the same string baked into /etc/kernel/cmdline. -->
+    <!-- No nomodeset, and that is deliberate. It came from the SeaBIOS era,
+         where it stopped bochs-drm from displacing a working vgacon text mode.
+         Under UEFI the reasoning inverts: the firmware hands over a linear GOP
+         framebuffer and there is no text mode to protect, so nomodeset only
+         removes the DRM drivers that could render a console at all. Needs
+         linux-kernel-stable 7.1.5-2 or newer (DRM_FBDEV_EMULATION +
+         FRAMEBUFFER_CONSOLE + SYSFB_SIMPLEFB + builtin SIMPLEDRM); against an
+         older kernel the graphical console stays on the firmware logo either
+         way, and serial is unaffected. -->
     <kernel>/var/tmp/urlinux-disk/boot/vmlinuz-7.1.5-stable</kernel>
-    <cmdline>root=PARTUUID=55524c49-4e55-4d00-0000-000000000002 rw console=ttyS0,115200 console=tty0 nomodeset systemd.firstboot=off</cmdline>
+    <cmdline>root=PARTUUID=55524c49-4e55-4d00-0000-000000000002 rw console=ttyS0,115200 console=tty0 systemd.firstboot=off</cmdline>
     <boot dev='hd'/>
   </os>
   <features>

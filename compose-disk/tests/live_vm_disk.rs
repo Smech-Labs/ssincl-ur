@@ -107,13 +107,22 @@ const MACHINE_ID: &str = "0ec1a5d4b7f24c0e9a3b6d8f10245c37";
 const ROOT_LABEL: &str = "urlinux-root";
 const ESP_LABEL: &str = "URLINUXESP";
 
-/// What the guest boots with, once it boots itself. `PARTUUID`, not `LABEL`:
-/// there is no initramfs, and a bare kernel cannot resolve a filesystem label
-/// (that needs udev) -- it can resolve a partition UUID. `systemd.firstboot=off`
-/// keeps the interactive timezone prompt from blocking an unattended boot.
+/// What the guest boots with, once it boots itself, and what boot-manager
+/// stamps into each BLS entry.
+///
+/// `PARTUUID`, not `LABEL`: there is no initramfs, and a bare kernel cannot
+/// resolve a filesystem label (that needs udev) -- it can resolve a partition
+/// UUID. `systemd.firstboot=off` keeps the interactive timezone prompt from
+/// blocking an unattended boot.
+///
+/// No `nomodeset`. It belonged to the SeaBIOS era, where it stopped bochs-drm
+/// from displacing a working vgacon text mode; under UEFI there is no text mode
+/// to protect and it only removes the DRM drivers that could render a console
+/// at all. Wants linux-kernel-stable 7.1.5-2 or newer, which is the first with
+/// a framebuffer console configured.
 fn cmdline() -> String {
     format!(
-        "root=PARTUUID={} rw console=ttyS0,115200 console=tty0 nomodeset systemd.firstboot=off",
+        "root=PARTUUID={} rw console=ttyS0,115200 console=tty0 systemd.firstboot=off",
         compose_disk::ROOT_PARTUUID
     )
 }
