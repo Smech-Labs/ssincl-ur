@@ -250,7 +250,7 @@ usage:
 
     designer malware-gaps <data-root> [--registry PATH] [--scan] [--limit N]
                           [--registry-only | --candidates-only]
-                                                      walk the canonical registry AND every pending
+                                                      walk EVERY declared registry AND every pending
                                                       proposal's candidate, reporting each recipe
                                                       whose current source sha-set has no malware
                                                       scan recorded. --scan runs and records them.
@@ -261,8 +261,10 @@ usage:
                                                       gate keys on the CANDIDATE version, which by
                                                       definition is not the registry's -- sweeping
                                                       only the registry leaves every pending
-                                                      proposal refused for want of a scan. --limit
-                                                      bounds each phase separately.
+                                                      proposal refused for want of a scan.
+                                                      --registry PATH sweeps just that root. --limit
+                                                      bounds each registry and the candidate phase
+                                                      separately.
 
     designer license-gaps <data-root> [--registry PATH] [--scan | --rescan-needs-review]
                                                       walk the canonical registry and report
@@ -2723,30 +2725,44 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // --candidates-only, which is why resolution lives inside the
     // branch: demanding a canonical_recipes_root to sweep candidates
     // that do not live under one would be gratuitous.
-    let registry: Option<(PathBuf, Vec<String>)> = if candidates_only {
-        None
+    // Registry roots to sweep. Every declared registry by default: the
+    // question this command answers is whether the criterion can be
+    // armed, and the gate is not per-registry. Sweeping only the
+    // default would report full coverage while a whole registry sat
+    // unscanned -- and on a multi-registry deployment
+    // canonical_recipes_root is unset entirely, so the old single-root
+    // resolution simply failed. `registry_set` synthesizes a one-entry
+    // set from the legacy key, so single-registry hosts are unchanged.
+    let roots: Vec<(String, PathBuf)> = if candidates_only {
+        Vec::new()
+    } else if let Some(p) = &registry_arg {
+        vec![("--registry".to_string(), PathBuf::from(p))]
     } else {
-        let registry_root = match registry_arg {
-            Some(p) => PathBuf::from(p),
-            None => match std::fs::read_to_string(&dirs.config_path)
-                .ok()
-                .and_then(|t| toml::from_str::<designer::config::Config>(&t).ok())
-                .and_then(|c| c.canonical_recipes_root)
-            {
-                Some(r) => PathBuf::from(r),
-                None => {
-                    eprintln!(
-                        "designer malware-gaps: no canonical_recipes_root in {} and no \
-                         --registry given",
-                        dirs.config_path.display()
-                    );
-                    return ExitCode::from(2);
-                }
-            },
-        };
-        let registry_toml = registry_root.join("registry.toml");
-        let names = match designer::reconcile::read_registered_recipe_names(&registry_toml) {
-            Ok(Some(n)) if !n.is_empty() => n,
+        let set = std::fs::read_to_string(&dirs.config_path)
+            .ok()
+            .and_then(|t| toml::from_str::<designer::config::Config>(&t).ok())
+            .map(|c| c.registry_set())
+            .unwrap_or_default();
+        let roots: Vec<(String, PathBuf)> = set
+            .roots()
+            .map(|(n, r)| (n.to_string(), r.to_path_buf()))
+            .collect();
+        if roots.is_empty() {
+            eprintln!(
+                "designer malware-gaps: no [[registries]] and no canonical_recipes_root \
+                 in {}, and no --registry given",
+                dirs.config_path.display()
+            );
+            return ExitCode::from(2);
+        }
+        roots
+    };
+
+    let mut registries: Vec<(String, PathBuf, Vec<String>)> = Vec::new();
+    for (name, root) in roots {
+        let registry_toml = root.join("registry.toml");
+        match designer::reconcile::read_registered_recipe_names(&registry_toml) {
+            Ok(Some(n)) if !n.is_empty() => registries.push((name, root, n)),
             Ok(_) => {
                 eprintln!(
                     "designer malware-gaps: {} lists no recipes (missing or empty); \
@@ -2759,9 +2775,8 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
                 eprintln!("designer malware-gaps: read {}: {e}", registry_toml.display());
                 return ExitCode::FAILURE;
             }
-        };
-        Some((registry_root, names))
-    };
+        }
+    }
 
     // Subjects for the candidate phase: exactly what a pending proposal
     // would promote, at the version the gate will ask about.
@@ -2787,7 +2802,10 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
     }
 
     let mut tally = MalwareSweepTally::default();
-    if let Some((registry_root, names)) = &registry {
+    for (registry_name, registry_root, names) in &registries {
+        // --limit bounds each registry separately, so a bounded first
+        // run still touches every registry instead of exhausting itself
+        // on whichever one happens to be declared first.
         let mut considered = 0usize;
         for name in names {
             if limit.is_some_and(|l| considered >= l) {
@@ -2804,7 +2822,7 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
             );
         }
         println!(
-            "  registry:   {considered}/{} considered",
+            "  {registry_name:<11} {considered}/{} considered",
             names.len()
         );
     }
@@ -2851,7 +2869,8 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         flagged,
         gaps,
     } = tally;
-    let total = registry.as_ref().map_or(0, |(_, n)| n.len()) + candidates.len();
+    let total: usize =
+        registries.iter().map(|(_, _, n)| n.len()).sum::<usize>() + candidates.len();
     let considered = covered + scanned + gaps;
     println!(
         "malware-gaps: {considered}/{total} considered -- {covered} covered, \
