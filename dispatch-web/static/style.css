@@ -396,6 +396,8 @@ nav a:hover { text-decoration: underline; }
   text-overflow: ellipsis;
 }
 .topo-node.repo .topo-name { color: var(--c-repo); }
+/* Room for the watch flags in the corner; a federated repo has none. */
+.topo-node.repo:not(.federated) .topo-name { padding-right: 38px; }
 .topo-node.repo.federated .topo-name { color: var(--c-remote); }
 .topo-node.registry .topo-name { color: var(--c-registry); }
 /* Must follow the per-type rules: same specificity, so source order decides
@@ -500,7 +502,17 @@ nav a:hover { text-decoration: underline; }
 .topo-badge.signed { color: var(--ok); }
 .topo-badge.unsigned { color: var(--fail); }
 .topo-badge.mode-bootstrap { color: var(--blocked); }
-.topo-watch { font-size: 10px; letter-spacing: 2px; font-family: var(--mono); }
+/* Corner of the node, out of the badge row's way: a blessed tip carries four
+   badges and the flags used to wrap out of the fixed-height box. */
+.topo-watch {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font-size: 10px;
+  line-height: 1.3;
+  letter-spacing: 2px;
+  font-family: var(--mono);
+}
 .topo-watch .on { color: var(--ok); font-weight: 700; }
 .topo-watch .off { color: var(--fg-mute); opacity: 0.4; }
 .topo-graph-err { color: var(--fail); padding: 12px; }

@@ -14842,10 +14842,28 @@
     // un-coerced data, so the graph reads floors-only before the daemon
     // normalizes the stored shape.
     const fed = !!r.url;
-    const w = r.watch || { upstream: true, cve: true, bump: true };
+    const w = r.watch || { upstream: true, cve: true, bump: true, malware: true };
     return h(
       "div",
       { class: `topo-node repo${fed ? " federated" : ""}`, style: `left:${x}px;top:${y}px` },
+      // Pinned to the node's top-right corner rather than queued behind the
+      // badges: a blessed tip already fills the badge row, which pushed the
+      // flags out of the fixed-height box entirely.
+      fed
+        ? null
+        : h(
+            "span",
+            {
+              class: "topo-watch",
+              // `m` is absent-means-on, matching the inspector: an old
+              // topology row that predates the field still scans.
+              title: "watched by upstream / cve / bump / malware (dim = off)",
+            },
+            h("span", { class: w.upstream ? "on" : "off" }, "u"),
+            h("span", { class: w.cve ? "on" : "off" }, "c"),
+            h("span", { class: w.bump ? "on" : "off" }, "b"),
+            h("span", { class: w.malware !== false ? "on" : "off" }, "m"),
+          ),
       h("div", { class: "topo-name" }, r.name),
       h(
         "div",
@@ -14890,15 +14908,6 @@
           },
           r.trust.has_signing_key ? "key" : "no-key",
         ),
-        fed
-          ? null
-          : h(
-              "span",
-              { class: "topo-watch", title: "watched by upstream / cve / bump (dim = off)" },
-              h("span", { class: w.upstream ? "on" : "off" }, "u"),
-              h("span", { class: w.cve ? "on" : "off" }, "c"),
-              h("span", { class: w.bump ? "on" : "off" }, "b"),
-            ),
       ),
     );
   }
