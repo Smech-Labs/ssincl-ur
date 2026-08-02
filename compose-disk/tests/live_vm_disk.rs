@@ -93,6 +93,10 @@ const SELECTION: &[(&str, &str)] = &[
     ("findutils", "bin"),
     ("which", "bin"),
     ("less", "bin"),
+    // /etc/profile, /etc/bashrc, /etc/inputrc and /etc/skel, shipped as factory
+    // content and wired into /etc by the tmpfiles trigger. Without it a login
+    // shell gets no prompt and `useradd -m` creates an empty home.
+    ("shell-defaults", "data"),
 ];
 
 /// crypt(5) SHA-512 hash of the password `pass`, fixed salt for reproducibility.
@@ -205,17 +209,10 @@ fn build_bootable_disk() {
     // Packages that are proposed but not yet in the repo. Optional rather than
     // listed in SELECTION so the builder keeps working against a repo that
     // predates them; drop each conditional once its package has landed.
-    for (id, missing) in [
-        (
-            PackageId::new("systemd", "boot"),
-            "the ESP will have no bootloader",
-        ),
-        (
-            PackageId::new("shell-defaults", "data"),
-            "no /etc/skel, /etc/profile or /etc/bashrc, so login shells get no \
-             prompt and useradd -m creates an empty home",
-        ),
-    ] {
+    for (id, missing) in [(
+        PackageId::new("systemd", "boot"),
+        "the ESP will have no bootloader",
+    )] {
         if repo.candidates(&id).is_empty() {
             eprintln!("note: no {}/{} in the repo yet -- {missing}", id.name, id.subpkg);
         } else {
