@@ -1,0 +1,274 @@
+.TH PKG\-INSTALL 1 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-install \- install packages and sets
+.SH SYNOPSIS
+.B pkg install
+.RI [ options ]
+.I spec
+.RI [ spec ...]
+.br
+.B pkg add
+.RI [ options ]
+.I spec
+.RI [ spec ...]
+.SH DESCRIPTION
+Resolves the named specs against the repository chain, computes a plan, prints
+it, and applies it.
+.PP
+Each spec is one of:
+.TP
+.I name
+The package's runtime content -- every subpackage the winning repository
+carries, minus build-derived output, development content and server daemons.
+See
+.BR pkg-subpkgs (7).
+.TP
+.IR name / subpkg
+One subpackage, validated against the repository. A subpackage the winning
+repository does not carry is refused by name, listing what is on offer.
+.TP
+.IR name = version
+An explicit version. This is the only form that folds in superseded builds, so
+it can name an artifact that is no longer current. Without it, resolution stays
+on the bounded current set, which is the fast path.
+.TP
+.BI + set
+A set, expanded chain-wide to its members before the ordinary spec pipeline
+runs. See
+.BR pkg-sets (7).
+A member no repository pins is held and reported; the install proceeds with the
+rest.
+.SH SELECTION ROOTS
+Everything named on the command line is recorded as a selection root: set
+references as set roots, package names (with any
+.BI = version
+stripped) as package roots.
+.PP
+This is also the "mark manual" valve. Running
+.B "pkg install"
+on a package that is already installed as a dependency is not a no-op -- it
+promotes that package to an explicit root, so a later
+.BR pkg-autoremove (1)
+will not sweep it.
+.SH OPTIONS
+.TP
+.B \-\-dry\-run
+Compute and print the plan; do not apply. No confirmation is asked, since
+nothing changes.
+.TP
+.B \-\-force
+Proceed even when the pre-flight scan flags a removal as unsafe: a running
+process maps an outgoing file, an installed binary still needs a soname, a
+kernel module is loaded. Bypassed blockers are reported afterwards, never
+silenced.
+.PP
+All global options apply; see
+.BR pkg (1).
+.SH OUTPUT
+The plan is printed first:
+.PP
+.EX
+Plan:
+  install:
+    + vim/bin 9.1.1-2
+    + vim/data 9.1.1-2
+  upgrade:
+    ~ libc/lib 2.41-3 \-> 2.41-4
+  remove:
+    \- oldthing/bin 1.0-1
+  fetch: 3 blob(s), 8123456 byte(s) estimated
+.EE
+.PP
+An upgrade line between two identical version-releases is a move between
+repositories or a rebuild, and shows the payload digests that actually differ:
+.PP
+.EX
+    ~ expect/bin 5.45.4-6 \-> 5.45.4-6 (rebuild a1b2c3d4e5f6 \-> 0f9e8d7c6b5a)
+.EE
+.PP
+Then, after applying:
+.PP
+.EX
+Transaction complete: 4 installed, 1 removed
+.EE
+.PP
+Two things can follow that line. Processes still running the replaced files are
+named, because a process on the old inode keeps running the old code:
+.PP
+.EX
+needs restart (still running the replaced files):
+  pid 1421 /usr/sbin/sshd
+.EE
+.PP
+And, under
+.BR \-\-force ,
+whatever was bypassed:
+.PP
+.EX
+\-\-force bypassed 1 blocker(s):
+  libc RunningProcess
+.EE
+.PP
+Any triggers the transaction fired are reported after that; see
+.BR pkg-triggers (1).
+.SH CONFIRMATION
+The prompt is governed by the
+.B confirm
+key in
+.BR pkg.toml (5).
+At the default
+.BR destructive ,
+a plain install does not prompt but
+.B \-\-force
+does. The gate runs after the plan is printed and after the
+.B \-\-dry\-run
+early return, so you have already seen exactly what would apply. A plan that
+changes nothing never prompts.
+.SH JSON
+.B \-\-json
+replaces the human plan with:
+.PP
+.EX
+{
+  "ok": true,
+  "kind": "plan",
+  "install": [ { "name":..., "subpkg":..., "version":..., "release":...,
+                 "digest":... } ],
+  "remove":  [ ... ],
+  "upgrade": [ { "from": {...}, "to": {...} } ],
+  "fetches": [ { "sha256":..., "size":... } ],
+  "estimated_disk_bytes": 8123456
+}
+.EE
+.PP
+and the completion line with:
+.PP
+.EX
+{
+  "ok": true,
+  "kind": "tx-result",
+  "installed_count": 4,
+  "removed_count": 1,
+  "needs_restart": [ { "pid":..., "command":..., "stale":... } ],
+  "overridden_blockers": 0
+}
+.EE
+.PP
+A
+.B \-\-json
+run cannot answer a prompt, so add
+.B \-\-yes
+whenever the confirm level would ask.
+.SH EXAMPLES
+.SS The common case
+.PP
+.EX
+pkg install vim
+pkg install vim git htop
+.EE
+.SS Look before you leap
+.PP
+.EX
+pkg install vim \-\-dry\-run
+.EE
+.SS Development content
+A bare name never brings headers or static archives:
+.PP
+.EX
+pkg install openssl/dev zlib/dev
+.EE
+.PP
+To make that the default for the machine, use
+.B "[install] include_subpkgs"
+in
+.BR pkg.toml (5).
+.SS Manual pages
+.PP
+.EX
+pkg install vim/man coreutils/man
+.EE
+.SS A daemon
+.PP
+.EX
+pkg install openssh          # client tools only
+pkg install openssh/server   # sshd as well
+.EE
+.SS A specific version
+.PP
+.EX
+pkg install openssl=3.5.4
+.EE
+.PP
+This is the only spec form that searches superseded builds. Note that a later
+.B "pkg upgrade"
+will converge it back onto the pin; an explicit version is a point-in-time
+selection, not a hold.
+.SS A set
+.PP
+.EX
+pkg set show +console
+pkg install +console
+.EE
+.SS Marking an existing dependency as wanted
+.PP
+.EX
+pkg install libxml2
+.EE
+.PP
+If it is already installed as a dependency, nothing is installed but
+.I libxml2
+becomes a selection root and survives
+.BR pkg-autoremove (1).
+.SS Installing over a blocker
+.PP
+.EX
+pkg install libc \-\-dry\-run
+pkg install libc \-\-force
+.EE
+.PP
+Read the reported blockers afterwards. Under the default confirm level,
+.B \-\-force
+prompts.
+.SS Non-interactive
+.PP
+.EX
+pkg \-\-yes install vim
+pkg \-\-json \-\-yes install vim | jq .installed_count
+.EE
+.SS Seeing which subpackages a bare name expanded to
+.PP
+.EX
+pkg \-vvv install vim \-\-dry\-run 2>&1 | grep 'goal:'
+.EE
+.SS Seeing where the time went
+.PP
+.EX
+pkg \-v install vim
+.EE
+.SS Installing against a repository that is not configured
+.PP
+.EX
+pkg \-\-repo\-url http://staging:8082/Common \e
+    \-\-tuf\-root /etc/pkg/common.root.json \e
+    install vim \-\-dry\-run
+.EE
+.SS Installing into a fixture state root
+.PP
+.EX
+pkg \-\-state\-root /tmp/fixture \-\-repo /srv/local install vim
+.EE
+.SH EXIT STATUS
+0 on success, 1 on any failure, including a declined confirmation.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-remove (1),
+.BR pkg-upgrade (1),
+.BR pkg-autoremove (1),
+.BR pkg-search (1),
+.BR pkg-info (1),
+.BR pkg-triggers (1),
+.BR pkg.toml (5),
+.BR pkg-state (5),
+.BR pkg-chain (7),
+.BR pkg-sets (7),
+.BR pkg-subpkgs (7)

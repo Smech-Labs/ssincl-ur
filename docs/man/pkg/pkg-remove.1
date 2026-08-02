@@ -1,0 +1,167 @@
+.TH PKG\-REMOVE 1 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-remove \- remove installed packages, or drop a set root
+.SH SYNOPSIS
+.B pkg remove
+.RI [ options ]
+.I name
+.RI [ name ...]
+.br
+.B "pkg delete" " | " "pkg uninstall" " | " "pkg erase"
+.SH DESCRIPTION
+Removes installed packages, or drops set roots, or both. Each argument is
+either a package name (optionally
+.IR name / subpkg )
+or a set reference
+.BI + set \fR.
+.PP
+The two kinds behave differently, deliberately.
+.TP
+.B A package name
+is expanded to its installed subpackages and removed. The selection root, if
+there was one, is dropped. No orphan sweep runs -- pruning what the removal
+orphaned is a separate decision, made with
+.BR pkg-autoremove (1).
+.TP
+.B A set reference
+drops the set root only. Nothing is removed directly; instead the orphan sweep
+runs on the same command against the post-drop root set, so members that no
+other root reaches go with it. That is the whole point of a set root: its
+members are held alive by the root, not by having been named.
+.PP
+A set never takes a repository qualifier;
+.B +dev-tools@Common
+is a grammar error.
+.PP
+Removing a package that was never a selection root is fine. Dropping a set that
+was never a root prints
+.RB \(dq "+name was not a selection root" \(dq
+on stderr and continues.
+.SH SAFETY
+Removal is refused when an installed package still needs a soname the outgoing
+package provides. The refusal names the dependent.
+.PP
+Two ways past it:
+.B \-\-cascade
+removes the dependents too, listing the full set in the plan first; or
+.B \-\-force
+bypasses the pre-flight scan and reports what it bypassed.
+.SH OPTIONS
+.TP
+.B \-\-dry\-run
+Compute and print the plan, including the orphan sweep a set drop would
+trigger; change nothing. The root drop is simulated in memory, so the preview
+is accurate without persisting anything.
+.TP
+.B \-\-cascade
+Also remove every installed package that depends on the named ones -- their
+reverse-dependency closure -- instead of refusing when a dependent still
+needs a removed soname. The full set is listed in the plan before anything is
+applied.
+.TP
+.B \-\-force
+Proceed even when the pre-flight scan flags a removal as unsafe: a running
+process maps an outgoing file, an installed binary still needs a soname, a
+kernel module is loaded. Bypassed blockers are reported, never silenced.
+.PP
+All global options apply; see
+.BR pkg (1).
+.SH CONFIRMATION
+.B remove
+is an explicit deletion, so it prompts at the default
+.B confirm
+level of
+.BR destructive .
+Pass
+.B \-\-yes
+or set a looser level in
+.BR pkg.toml (5).
+.SH EXAMPLES
+.SS Removing a package
+.PP
+.EX
+pkg remove htop
+pkg remove htop \-\-dry\-run
+.EE
+.SS Removing one subpackage
+.PP
+.EX
+pkg remove vim/man
+.EE
+.SS Removing something with dependents
+.PP
+.EX
+pkg remove libfoo
+.EE
+.PP
+Refused, naming what still needs it. Then either:
+.PP
+.EX
+pkg remove libfoo \-\-cascade \-\-dry\-run
+pkg remove libfoo \-\-cascade
+.EE
+.PP
+or, if you know better than the scan:
+.PP
+.EX
+pkg remove libfoo \-\-force
+.EE
+.SS Dropping a set
+.PP
+.EX
+pkg remove +xfce \-\-dry\-run
+pkg remove +xfce
+.EE
+.PP
+The dry run shows both halves: the root that would be dropped, and the sweep
+that would follow.
+.SS Keeping one member of a set you are dropping
+.PP
+.EX
+pkg install thunar     # promote it to an explicit root
+pkg remove +xfce       # the rest goes; thunar stays
+.EE
+.SS Removing a package and pruning what it orphaned
+.PP
+.EX
+pkg remove build\-toolchain
+pkg autoremove \-\-dry\-run
+pkg autoremove
+.EE
+.SS Mixed arguments
+.PP
+.EX
+pkg remove +monitoring htop
+.EE
+.PP
+The package is removed directly; the set root is dropped and swept.
+.SS Non-interactive
+.PP
+.EX
+pkg \-\-yes remove htop
+pkg \-\-json \-\-yes remove htop | jq .removed_count
+.EE
+.SS Seeing what a cascade would take
+.PP
+.EX
+pkg \-vvv remove libfoo \-\-cascade \-\-dry\-run 2>&1 | grep 'closure'
+.EE
+.SH JSON
+The plan and the completion line use the same shapes as
+.BR pkg-install (1):
+.B "kind: plan"
+then
+.BR "kind: tx-result" .
+.SH EXIT STATUS
+0 on success, 1 on any failure, including a refused removal and a declined
+confirmation.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-install (1),
+.BR pkg-autoremove (1),
+.BR pkg-upgrade (1),
+.BR pkg-list-sets (1),
+.BR pkg.toml (5),
+.BR pkg-state (5),
+.BR pkg-sets (7),
+.BR pkg-subpkgs (7)

@@ -1,0 +1,194 @@
+.TH PKG\-QUERY 1 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-query \- print details of an installed package
+.SH SYNOPSIS
+.B pkg query
+.RI [ options ]
+.I name
+.br
+.B pkg show
+.RI [ options ]
+.I name
+.SH DESCRIPTION
+Prints what the local state database knows about an installed package. This
+reads the
+.I installed
+manifest, never the repository, so it answers "what is on this machine" rather
+than "what is on offer". For the latter, use
+.BR pkg-info (1).
+.PP
+.I name
+may be a bare name, which prints every installed subpackage of it, or
+.IR name / subpkg ,
+which prints one. A name that is not installed is an error.
+.PP
+With no flags, one header line per subpackage. Each flag adds a section.
+.SH OPTIONS
+.TP
+.B \-\-files
+List the files the package ships, one per line, with type and mode.
+.TP
+.B \-\-provides
+List the package's
+.I provides
+capabilities.
+.TP
+.B \-\-requires
+List the package's
+.I requires
+capabilities.
+.TP
+.B \-\-conflicts
+List the package's
+.I conflicts
+capabilities.
+.PP
+All global options apply; see
+.BR pkg (1).
+.SH OUTPUT
+.PP
+.EX
+gzip/bin 1.13-4 x86_64
+  requires soname:libc.so.6
+  provides file:/usr/bin/gzip
+  f 0755 /usr/bin/gzip
+  l 0777 /usr/bin/gunzip \-> gzip
+  d 0755 /usr/share/doc/gzip
+.EE
+.PP
+File lines are
+.IR "type mode path" .
+Type is
+.B f
+(regular),
+.B l
+(symlink) or
+.B d
+(directory). Mode is four-digit octal; symlinks always report
+.BR 0777 ,
+matching their fixed on-disk permission. A symlink appends
+.BI "\-> " target \fR.
+.PP
+A multi-installable package appends its discriminator:
+.PP
+.EX
+linux\-kernel\-stable/mod 6.12.4-1 x86_64 (variant 6.12.4-1)
+.EE
+.SH JSON
+.PP
+.EX
+{
+  "ok": true,
+  "hits": [ { "name":..., "subpkg":..., "variant":..., "version":...,
+              "release":..., "arch":...,
+              "provides": [...], "requires": [...], "conflicts": [...],
+              "files": [...] } ]
+}
+.EE
+.PP
+The
+.BR provides ", " requires ", " conflicts " and " files
+keys appear only when the corresponding flag was passed. Capabilities are
+strings. A file entry is one of:
+.PP
+.EX
+{ "type": "file",    "path":..., "mode": "0755", "size":..., "sha256":... }
+{ "type": "symlink", "path":..., "target":... }
+{ "type": "dir",     "path":..., "mode": "0755" }
+.EE
+.SH EXAMPLES
+.SS What is installed under this name
+.PP
+.EX
+pkg query gzip
+.EE
+.SS Everything about one subpackage
+.PP
+.EX
+pkg query gzip/bin \-\-files \-\-provides \-\-requires \-\-conflicts
+.EE
+.SS What files does this package own
+.PP
+.EX
+pkg query coreutils \-\-files
+pkg query coreutils \-\-files | grep '^  f'
+.EE
+.SS Just the paths
+.PP
+.EX
+pkg \-\-json query coreutils \-\-files | jq \-r '.hits[].files[].path'
+.EE
+.SS Executables only
+.PP
+.EX
+pkg query coreutils \-\-files | awk '$1 == "f" && $2 ~ /7..$/ {print $3}'
+.EE
+.SS Symlinks and their targets
+.PP
+.EX
+pkg query gzip \-\-files | grep ' \-> '
+.EE
+.SS What does this package need
+.PP
+.EX
+pkg query curl \-\-requires
+.EE
+.PP
+And who could satisfy one of those:
+.PP
+.EX
+pkg search \-\-provides soname:libssl.so.3
+.EE
+.SS What does this package offer
+.PP
+.EX
+pkg query openssl/lib \-\-provides
+.EE
+.SS Before removing something, who needs it
+.PP
+.EX
+pkg query libfoo/lib \-\-provides
+pkg search \-\-requires soname:libfoo.so.1
+.EE
+.SS Which kernel variants are installed
+.PP
+.EX
+pkg query linux\-kernel\-stable
+.EE
+.SS Reconciling the manifest against the disk
+.B query
+prints what
+.I should
+be there;
+.BR pkg-verify (1)
+checks whether it is:
+.PP
+.EX
+pkg query gzip \-\-files
+pkg verify gzip
+.EE
+.SS Total size a package claims
+.PP
+.EX
+pkg \-\-json query coreutils \-\-files \e
+  | jq '[.hits[].files[] | select(.type == "file") | .size] | add'
+.EE
+.SS Querying a mounted image
+.PP
+.EX
+pkg \-\-state\-root /mnt/image/var/lib/urlinux query coreutils \-\-files
+.EE
+.SH EXIT STATUS
+0 on success, 1 when the name is not installed.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-info (1),
+.BR pkg-list (1),
+.BR pkg-search (1),
+.BR pkg-verify (1),
+.BR pkg-repair (1),
+.BR pkg-state (5),
+.BR pkg-subpkgs (7)
+.PP
+.IR docs/design/format.md ,
+.IR docs/design/dependency-kinds.md

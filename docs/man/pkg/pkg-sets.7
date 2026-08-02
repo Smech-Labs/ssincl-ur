@@ -1,0 +1,192 @@
+.TH PKG\-SETS 7 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-sets \- package sets and selection roots
+.SH DESCRIPTION
+A
+.I set
+is a named, unversioned member list published by a repository and resolved
+against the chain. It is referenced with a leading plus:
+.BR +console ,
+.BR +xfce .
+.PP
+A
+.I "selection root"
+is what the operator explicitly asked for. Everything installed that no root
+reaches is a dependency, eligible for the orphan sweep. Roots are stored
+locally, in
+.IR /var/lib/urlinux/roots.toml ;
+sets are published remotely, in each repository's
+.IR metadata/sets.json .
+The two are different things that meet in
+.BR pkg-autoremove (1).
+.SH SETS
+.SS Union across the chain, not shadowed
+Every repository whose
+.I sets.json
+defines
+.B +name
+contributes members;
+.B pkg
+unions them, then resolves each
+.I member
+through the ordinary position-decides pins chain. Set union and package
+shadowing are orthogonal: two repositories defining
+.B +dev-tools
+are contributors, not alternatives.
+.PP
+Scalar metadata (the description) comes from the highest-precedence repository
+that defines the set.
+.SS Version-blind until the last step
+Reading
+.IR sets.json ,
+unioning, expanding nested
+.B +set
+references (cycle-checked) and flattening to a member list involve no version
+knowledge at all. Only then does each member go through the pins chain.
+.PP
+A set with no definition in any repository is a hard error: unknown set. A
+.I member
+with no pin is
+.I held
+and reported, the same treatment any unpinned name gets. Held is fatal only
+where a deterministic result is required, which means
+.BR pkg-compose (1)
+and
+.BR pkg-bundle (1).
+.SS A member may narrow to one subpackage
+.B vim
+as a member means the package's whole runtime content;
+.B vim/minimal
+means that subpackage alone. Both are the same
+.IR name / subpkg
+grammar
+.B pkg
+already accepts as a spec, and the two are different selections that never
+deduplicate each other. The package name still resolves through the chain; the
+coordinate only picks a subpackage out of the winner. A coordinate whose
+winning repository ships no such subpackage is held, not a hard error.
+.SS No repository qualifier
+A set is inherently a chain-wide union, so
+.B +dev-tools@Common
+is a grammar error, not "Common's slice of it".
+.SH SELECTION ROOTS
+.SS Intent, never a frozen expansion
+Installing
+.B +console
+records the intent
+.BR console ,
+not the eleven package names it expanded to today. Every converge re-derives
+membership from the current
+.IR sets.json ,
+so a producer-side edit reaches the machine with no per-machine action.
+.PP
+A package root is likewise a bare name with no version: converge follows the
+pin, up or down.
+.SS Mark manual
+.B "pkg install <name>"
+on a package that is already installed as a dependency is not a no-op: it
+records the root. That is the escape valve for keeping something after it
+leaves a set.
+.SS Never act on absence of information
+Two safeguards, both of which decline rather than delete:
+.IP \(bu 3
+A machine with
+.I no
+recorded roots does not get swept. An empty roots file means "we do not know
+what was wanted", not "nothing was wanted".
+.BR pkg-autoremove (1)
+removes nothing and says so.
+.IP \(bu 3
+A set root the chain cannot resolve -- its
+.I sets.json
+is unreachable, or the set was removed --
+.I holds
+the whole converge. Letting the set contribute nothing would wrongly orphan
+everything it wanted.
+.SS Where roots live
+.IR /var/lib/urlinux/roots.toml ,
+written atomically and independently of the manifest transaction. A crash
+between a manifest commit and a roots write leaves only a benign skew: an
+unrooted install is a dependency, and a root naming a not-yet-installed package
+is resolved on the next converge. See
+.BR pkg-state (5).
+.SH EXAMPLES
+.SS Discovering what sets exist
+.PP
+.EX
+pkg set list
+pkg list\-sets \-\-all
+.EE
+.SS Inspecting one before installing it
+.PP
+.EX
+pkg set show +console
+pkg set show console
+.EE
+.PP
+The plus is optional at the command line. Output names each member, the
+repository that contributed it, and the version-release it resolves to -- or
+.RB \(dq "held (no pin in chain)" \(dq.
+.SS Installing a set
+.PP
+.EX
+pkg install +console
+.EE
+.PP
+This records
+.B console
+as a set root. Members no other root reaches become removable when the set
+root goes away.
+.SS Which sets is this machine rooted on
+.PP
+.EX
+pkg list\-sets
+.EE
+.SS Keeping one member after leaving the set
+.PP
+.EX
+pkg install htop        # promote htop to an explicit package root
+pkg remove +monitoring  # drop the set root; htop survives the sweep
+.EE
+.SS Removing a set
+.PP
+.EX
+pkg remove +xfce \-\-dry\-run
+pkg remove +xfce
+.EE
+.PP
+Dropping a set root runs the orphan sweep on the same command, so members no
+other root reaches go with it. A plain package removal deliberately does not
+prune.
+.SS Composing from a set
+.PP
+.EX
+pkg compose root \-\-output /srv/roots/console \e
+    \-\-closure +console \-\-trust\-key "$PUBKEY"
+.EE
+.PP
+Compose refuses held members: an image assembled from a set that could not be
+fully resolved would not be reproducible.
+.SS Inspecting the roots file directly
+.PP
+.EX
+cat /var/lib/urlinux/roots.toml
+.EE
+.PP
+.EX
+packages = ["vim", "htop"]
+sets = ["console"]
+.EE
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-install (1),
+.BR pkg-remove (1),
+.BR pkg-autoremove (1),
+.BR pkg-set (1),
+.BR pkg-list-sets (1),
+.BR pkg-state (5),
+.BR pkg-chain (7),
+.BR pkg-subpkgs (7)
+.PP
+.IR docs/design/package-sets.md ,
+.IR docs/design/naming.md

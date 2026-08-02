@@ -1,0 +1,210 @@
+.TH PKG\-UPGRADE 1 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-upgrade \- converge the installed set onto what the chain pins
+.SH SYNOPSIS
+.B pkg upgrade
+.RI [ options ]
+.RI [ name ...]
+.SH DESCRIPTION
+Converges the installed set onto the artifacts the repository chain pins.
+.PP
+With no names, every installed package is converged. With names, only those are
+-- and they must already be installed:
+.B upgrade
+never installs a fresh name. A bare name means the package, not one guessed
+subpackage of it.
+.PP
+.B update
+is an undocumented alias with identical behaviour.
+.SH CONVERGENCE IS NOT COMPARISON
+The pin is a named pointer, not a version floor. Convergence asks whether the
+installed artifact
+.I is
+the one the pin names, comparing payload digests. It never asks whether
+something is newer.
+.PP
+Three consequences that a version comparison cannot express:
+.IP \(bu 3
+Moving a package between repositories in the chain is real work even at an
+identical version-release, because the payloads differ. Two repositories can
+publish the same version-release built against different buildroots.
+.IP \(bu 3
+A release bump that reproduced identical bytes is not work at all, and is left
+alone.
+.IP \(bu 3
+A downgrade needs no special case. The pin points where it points.
+.PP
+Every installed target is converged, including one already at its pin digest.
+That emits no work for the package itself, but it still walks its requirements
+-- which is the only thing that pulls in a dependency the package gained, or
+one an earlier install left behind, or a replacement provider for a subpackage
+that was split out upstream.
+.SH SHED SUBPACKAGES AND HELD NAMES
+The two failure modes are handled differently, and the difference matters.
+.TP
+.B A subpackage the pin no longer carries is removed.
+Its files belong to a version-release that is no longer current. This happens
+only when the winning repository demonstrably carries the pinned build without
+it.
+.TP
+.B A name no repository in the chain pins is held.
+No pin means no answer, and guessing one is how a system silently loses a
+package that merely moved between repositories. Held names are reported and
+left alone:
+.IP
+.EX
+held (no repo in the chain pins these): foo/bin, foo/lib
+.EE
+.IP
+A repository that cannot answer for the name
+.I at all
+is a reason to hold, never to remove.
+.SH OPTIONS
+.TP
+.B \-\-dry\-run
+Compute and print the plan; do not apply.
+.TP
+.B \-\-provisional
+Converge onto the staged pins
+.RI ( metadata/provisional_pins.json )
+instead of the blessed ones
+.RI ( metadata/pins.json ).
+This is how a staged promotion is tested before it is blessed. See
+.BR pkg-chain (7).
+.TP
+.B \-\-force
+Proceed even when the pre-flight scan flags a removal as unsafe: a running
+process maps an outgoing file, an installed binary still needs a soname, a
+kernel module is loaded. Bypassed blockers are reported, never silenced.
+.PP
+All global options apply; see
+.BR pkg (1).
+.SH CONFIRMATION
+At the default
+.B confirm
+level of
+.BR destructive ,
+an upgrade does
+.I not
+prompt: removals incidental to an upgrade -- a shed subpackage, a replaced
+provider -- are not treated as destructive.
+.B \-\-force
+does prompt. Set
+.B confirm = "all"
+in
+.BR pkg.toml (5)
+to be asked every time.
+.SH OUTPUT
+The plan uses the shape described in
+.BR pkg-install (1).
+Rebuild-in-place and repository moves are shown with their digests:
+.PP
+.EX
+Plan:
+  upgrade:
+    ~ openssl/lib 3.5.4-2 \-> 3.5.5-1
+    ~ expect/bin 5.45.4-6 \-> 5.45.4-6 (rebuild a1b2c3d4e5f6 \-> 0f9e8d7c6b5a)
+  remove:
+    \- util\-linux/lib 2.42.2-7
+.EE
+.PP
+Watch for the
+.B "needs restart"
+block after the transaction: a process still mapping the replaced files keeps
+running the old code, and this is the only notice you get.
+.SH EXAMPLES
+.SS The everyday loop
+.PP
+.EX
+pkg upgrade \-\-dry\-run
+pkg upgrade
+.EE
+.SS Upgrading one package
+.PP
+.EX
+pkg upgrade openssl
+pkg upgrade openssl curl
+.EE
+.SS Upgrading one subpackage
+.PP
+.EX
+pkg upgrade openssl/lib
+.EE
+.SS Testing a staged promotion before it is blessed
+.PP
+.EX
+pkg upgrade \-\-provisional \-\-dry\-run
+pkg upgrade \-\-provisional
+.EE
+.SS Understanding a "held" report
+.PP
+.EX
+pkg upgrade \-\-dry\-run
+pkg repo list \-\-all
+pkg set show +console
+.EE
+.PP
+A held name usually means a repository is disabled that should not be. If the
+package genuinely left the distribution, remove it deliberately:
+.PP
+.EX
+pkg remove foo
+.EE
+.SS Understanding a same-version upgrade
+.PP
+.EX
+pkg upgrade \-\-dry\-run | grep rebuild
+pkg info expect/bin
+.EE
+.PP
+The two digests differ, so the artifacts differ, so it is real work. This is
+normal after a package moves from one repository to another in the chain.
+.SS Non-interactive
+.PP
+.EX
+pkg \-\-yes upgrade
+pkg \-\-json upgrade \-\-dry\-run | jq '.upgrade | length'
+.EE
+.SS Finding out what will be fetched, and how much
+.PP
+.EX
+pkg \-\-json upgrade \-\-dry\-run | jq '.estimated_disk_bytes'
+pkg \-\-json upgrade \-\-dry\-run | jq '.fetches | length'
+.EE
+.SS Watching the resolve
+.PP
+.EX
+pkg \-v upgrade \-\-dry\-run
+pkg \-vvv upgrade \-\-dry\-run 2>&1 | grep 'closure ~'
+.EE
+.SS Converging against a repository that is not configured
+.PP
+.EX
+pkg \-\-repo\-url http://staging:8082/Common \e
+    \-\-tuf\-root /etc/pkg/common.root.json \e
+    upgrade \-\-dry\-run
+.EE
+.SS Finding processes that need restarting afterwards
+.PP
+.EX
+pkg \-\-json \-\-yes upgrade | jq \-r '.needs_restart[] | "\e(.pid) \e(.command)"'
+.EE
+.SH EXIT STATUS
+0 on success, 1 on any failure or a declined confirmation. Held names are not a
+failure.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-install (1),
+.BR pkg-remove (1),
+.BR pkg-autoremove (1),
+.BR pkg-repo (1),
+.BR pkg-triggers (1),
+.BR pkg.toml (5),
+.BR pkg-repos.d (5),
+.BR pkg-chain (7),
+.BR pkg-subpkgs (7)
+.PP
+.IR docs/design/repo.md ,
+.IR docs/design/downgrades.md ,
+.IR docs/design/staged-promotion.md ,
+.IR docs/design/abi-rebuild.md

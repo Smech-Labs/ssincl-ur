@@ -1,0 +1,174 @@
+.TH PKG.TOML 5 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg.toml \- system-wide client configuration for pkg
+.SH SYNOPSIS
+.I /etc/pkg.toml
+.SH DESCRIPTION
+.I /etc/pkg.toml
+is the system-wide client configuration for
+.BR pkg (1).
+It is TOML. A missing file means the defaults, which is a supported and common
+state -- nothing has to be configured for
+.B pkg
+to work.
+.PP
+The path is overridable per invocation with
+.BR "pkg \-\-config" .
+.PP
+Unknown keys are an
+.IR error ,
+not a warning. A typo in this file makes every
+.B pkg
+command fail with the parse error rather than silently doing something other
+than what was meant.
+.PP
+This file configures the client's
+.I behaviour
+only. Repositories are configured in
+.BR pkg-repos.d (5),
+not here.
+.SH TOP-LEVEL KEYS
+.TP
+.BI confirm " = " \(dqLEVEL\(dq
+How much confirmation system-modifying operations need. The levels form a
+monotone dial: each notch confirms a superset of what the looser one does.
+Default
+.BR destructive .
+.RS
+.TP
+.B none
+Never prompt.
+.TP
+.B dangerous
+Prompt only when
+.B \-\-force
+is in play.
+.TP
+.B destructive
+Prompt for
+.B \-\-force
+and for explicit deletions
+.RB ( "pkg remove" ,
+.BR "pkg autoremove" ).
+Removals incidental to an install or an upgrade -- a shed subpackage, a
+replaced provider -- do not prompt.
+.TP
+.B all
+Prompt for every system-modifying command.
+.RE
+.IP
+The gate runs
+.I after
+the plan is printed and after the
+.B \-\-dry\-run
+early return, so you have already seen exactly what would apply. A plan that
+mutates nothing never prompts, whatever the level.
+.IP
+.B \-\-yes
+skips the prompt for one invocation.
+.SH THE [install] TABLE
+.TP
+.BI include_subpkgs " = " [ ... ]
+Subpackage selectors added to every bare-name expansion, on top of the runtime
+content a bare name already means. Default: empty.
+.IP
+Each entry is either a bare class
+.RB ( man ,
+which matches that class and every one of its
+.IB class / variant
+forms) or a class/variant pair
+.RB ( lang/zh_CN ,
+which matches only that variant).
+.IP
+This is the machine-wide counterpart to typing
+.IB name / subpkg
+by hand. See
+.BR pkg-subpkgs (7)
+for what a bare name drops and why.
+.SH EXAMPLES
+.SS A workstation that wants manual pages and headers
+.PP
+.EX
+confirm = "destructive"
+
+[install]
+include_subpkgs = ["man", "doc", "dev"]
+.EE
+.SS A build machine that wants development content but no documentation
+.PP
+.EX
+[install]
+include_subpkgs = ["dev", "staticdev"]
+.EE
+.SS A machine with one locale
+.PP
+.EX
+[install]
+include_subpkgs = ["man", "lang/en_US"]
+.EE
+.SS A server that deliberately opts into daemons
+.PP
+.EX
+[install]
+include_subpkgs = ["server"]
+.EE
+.PP
+This makes
+.B "pkg install openssh"
+land
+.I sshd
+as well. Consider carefully: the reason
+.B server
+is excluded by default is that a listening daemon changes what the machine is.
+.SS An unattended machine
+.PP
+.EX
+confirm = "none"
+.EE
+.PP
+Equivalent to passing
+.B \-\-yes
+to everything. Prefer
+.B \-\-yes
+in the automation itself, so an interactive operator on the same machine still
+gets the prompt.
+.SS A cautious machine
+.PP
+.EX
+confirm = "all"
+.EE
+.PP
+Every install, upgrade, remove, autoremove and repair that would change
+anything asks first.
+.SS The default, spelled out
+The following file is exactly equivalent to no file at all:
+.PP
+.EX
+confirm = "destructive"
+
+[install]
+include_subpkgs = []
+.EE
+.SS Testing a configuration without installing it
+.PP
+.EX
+pkg \-\-config /tmp/candidate\-pkg.toml install vim \-\-dry\-run
+.EE
+.SS Confirming a typo is caught
+.PP
+.EX
+printf 'confrim = "none"\en' > /tmp/bad.toml
+pkg \-\-config /tmp/bad.toml list
+.EE
+.PP
+Fails with a parse error naming the file and the unknown key.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-install (1),
+.BR pkg-remove (1),
+.BR pkg-repos.d (5),
+.BR pkg-state (5),
+.BR pkg-subpkgs (7)
+.PP
+.IR docs/design/install.md ,
+.IR docs/design/naming.md

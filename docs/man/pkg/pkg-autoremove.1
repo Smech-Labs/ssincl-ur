@@ -1,0 +1,139 @@
+.TH PKG\-AUTOREMOVE 1 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-autoremove \- remove installed packages no selection root still reaches
+.SH SYNOPSIS
+.B pkg autoremove
+.RI [ options ]
+.SH DESCRIPTION
+Computes the closure of the recorded selection roots and removes everything
+installed that the closure does not reach.
+.PP
+The rule is
+.IR "remove = installed - closure(roots)" .
+Roots are what you explicitly asked for; see
+.BR pkg-sets (7)
+for what records them and where they live.
+.SH DECLINING RATHER THAN GUESSING
+Two cases where
+.B autoremove
+does nothing at all, on purpose.
+.TP
+.B No roots recorded
+An empty roots file means "we do not know what was wanted", not "nothing was
+wanted". Applying the rule literally would remove everything installed. Instead
+nothing is removed and the command says:
+.IP
+.EX
+no selection roots recorded \-\- nothing to converge against (0 removed).
+Mark what you want kept with `pkg install <name>`.
+.EE
+.IP
+This is the safe posture for a machine that predates root tracking, or one
+whose last root was just dropped.
+.TP
+.B An unresolvable set root
+If a set root cannot be resolved against the current chain -- its
+.I sets.json
+is unreachable, or the set was removed upstream -- the whole converge is
+held, and nothing is removed. Letting the set contribute no members would
+wrongly orphan everything it wanted.
+.IP
+Fix the chain (re-enable a repository, restore connectivity) and run again, or
+drop the stale root with
+.BR "pkg remove +name" .
+.SH OPTIONS
+.TP
+.B \-\-dry\-run
+Compute and print the sweep; remove nothing.
+.TP
+.B \-\-force
+Proceed even when the pre-flight scan flags a removal as unsafe: a running
+process maps an outgoing file, an installed binary still needs a soname, a
+kernel module is loaded.
+.PP
+All global options apply; see
+.BR pkg (1).
+.SH CONFIRMATION
+.B autoremove
+is an explicit deletion, so it prompts at the default
+.B confirm
+level of
+.BR destructive .
+.SH JSON
+When nothing is swept:
+.PP
+.EX
+{ "ok": true, "kind": "autoremove", "removed": [] }
+.EE
+.PP
+Otherwise the plan and completion shapes of
+.BR pkg-install (1).
+.SH EXAMPLES
+.SS The safe loop
+.PP
+.EX
+pkg autoremove \-\-dry\-run
+pkg autoremove
+.EE
+.SS After removing something big
+.PP
+.EX
+pkg remove build\-toolchain
+pkg autoremove \-\-dry\-run
+.EE
+.SS Checking what is keeping something alive
+There is no direct query for this; the two halves are:
+.PP
+.EX
+cat /var/lib/urlinux/roots.toml
+pkg set show +console
+.EE
+.PP
+A package reachable from a package root, or from any member of any set root, is
+kept.
+.SS Bootstrapping roots on a machine that has none
+.PP
+.EX
+pkg autoremove \-\-dry\-run
+.EE
+.PP
+If it reports no roots, mark what the machine is for before sweeping:
+.PP
+.EX
+pkg install +console
+pkg install vim htop
+pkg autoremove \-\-dry\-run
+.EE
+.SS Non-interactive
+.PP
+.EX
+pkg \-\-yes autoremove
+pkg \-\-json \-\-yes autoremove | jq '.removed_count // 0'
+.EE
+.SS Seeing the keep set size
+.PP
+.EX
+pkg \-v autoremove \-\-dry\-run
+.EE
+.PP
+The
+.B \-v
+line reports how many names the roots expanded to.
+.SS Sweeping a mounted image rather than the live system
+.PP
+.EX
+pkg \-\-state\-root /mnt/image/var/lib/urlinux autoremove \-\-dry\-run
+.EE
+.SH EXIT STATUS
+0 on success, including the two declining cases above. 1 on failure or a
+declined confirmation.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-remove (1),
+.BR pkg-install (1),
+.BR pkg-list-sets (1),
+.BR pkg-set (1),
+.BR pkg-state (5),
+.BR pkg-sets (7)
+.PP
+.IR docs/design/package-sets.md

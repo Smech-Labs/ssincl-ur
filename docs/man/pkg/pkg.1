@@ -1,0 +1,484 @@
+.TH PKG 1 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg \- urlinux package and composition CLI
+.SH SYNOPSIS
+.B pkg
+.RI [ global-options ]
+.I command
+.RI [ command-options ]
+.RI [ args ...]
+.SH DESCRIPTION
+.B pkg
+is the single client-facing binary of urlinux. It installs, removes, upgrades,
+inspects and verifies packages on a running system, manages the repositories
+those packages come from, and composes closures into deployable artifacts
+(filesystem trees, immutable slices, OCI images, bootable disk images).
+.PP
+The binary is a thin presentation layer. Resolution, transaction application,
+state tracking, signature verification and composition all live in library
+crates; every rule described in these pages is enforced there, not in the
+argument parser.
+.PP
+Three ideas run through the whole tool and are worth reading before anything
+else:
+.TP
+.B The chain, not the version
+Repositories are stacked in a precedence order. The first repository in the
+chain that pins a name answers for that name, full stop. Nothing anywhere in
+.B pkg
+picks a package by comparing version numbers. See
+.BR pkg-chain (7).
+.TP
+.B Convergence, not comparison
+.B "pkg upgrade"
+asks whether the installed artifact
+.I is
+the artifact the pin names, comparing payload digests. A move between
+repositories at an identical version is real work; a rebuild that reproduced
+identical bytes is not; a downgrade needs no special case. See
+.BR pkg-upgrade (1).
+.TP
+.B Selection roots, not a manual flag
+What you explicitly asked for is recorded as a
+.IR "selection root" .
+Everything installed that no root reaches is a dependency, and
+.BR pkg-autoremove (1)
+sweeps it. Roots record intent (a bare name, a bare set name), never a frozen
+expansion. See
+.BR pkg-sets (7).
+.SH GLOBAL OPTIONS
+These are accepted before or after the subcommand and apply to every command.
+.TP
+.B \-\-json
+Emit JSON on stdout instead of human text. Errors become
+.RB \(dq {\(dqok\(dq:\ false,\ \(dqerror\(dq:\ \(dq...\(dq} \(dq
+on stderr. Schemas are documented per command and in
+.IR pkg-cli/JSON.md .
+A
+.B \-\-json
+run can never answer a confirmation prompt, so system-modifying commands also
+need
+.BR \-\-yes .
+.TP
+.BR \-y ", " \-\-yes
+Assume yes: skip the confirmation prompt for system-modifying operations. What
+is prompted for is governed by the top-level
+.B confirm
+key in
+.BR pkg.toml (5)
+.RB ( none " | " dangerous " | " destructive " | " all ;
+default
+.BR destructive ).
+.B \-\-yes
+is also how a script or a
+.B \-\-json
+run proceeds non-interactively, since a prompt cannot be answered without a
+terminal.
+.B \-\-yes
+does
+.I not
+bypass the trust-on-first-use prompt in
+.BR pkg-repo (1).
+.TP
+.BR \-v ", " \-vv ", " \-vvv
+Trace what
+.B pkg
+is doing, on stderr. stdout stays clean, so
+.B "\-\-json | jq"
+works at any level. Cumulative:
+.RS
+.IP \(bu 3
+.BR \-v :
+outcome. One line per phase with its duration and the counts it produced.
+.IP \(bu 3
+.BR \-vv :
+progress. The same phases announced as they start, plus per-repo and
+per-package step detail.
+.IP \(bu 3
+.BR \-vvv :
+per-item waterfall. Every manifest read, goal, closure member, blob and fetch
+URL. Deliberately voluminous.
+.RE
+.IP
+Levels past
+.B \-vvv
+behave as
+.BR \-vvv .
+Verbosity never changes behaviour, exit codes or stdout bytes. The full
+contract and a per-command map live in
+.IR pkg-cli/VERBOSITY.md .
+.TP
+.BI \-\-state\-root " DIR"
+Root directory holding the client state database. Default
+.IR /var/lib/urlinux .
+See
+.BR pkg-state (5).
+.TP
+.BI \-\-repo " DIR"
+Directory containing package manifests for a single local repository. Default
+.IR /var/lib/urlinux/repo .
+Used when no repositories are configured and no
+.B \-\-repo\-url
+is given. See
+.BR pkg-repository-layout (7).
+.TP
+.BI \-\-payload\-dir " DIR"
+Directory holding payload blobs. Canonical layout is
+.IR <dir>/data/<sha[0:2]>/<sha[2:4]>/<sha> ;
+a flat development layout
+.RI ( <dir>/<sha>.pkg-data )
+is tried as a fallback. Defaults to
+.BR \-\-repo ,
+so a single canonical-layout root works without passing both flags.
+.TP
+.BI \-\-repos\-dir " DIR"
+Directory of drop-in repository definitions. Default
+.IR /etc/pkg/repos.d .
+This is the normal way to configure repositories. A missing directory simply
+means no configured repositories. See
+.BR pkg-repos.d (5).
+.TP
+.BI \-\-repo\-url " URL"
+Base URL of a remote repository. Repeatable. Combined with
+.BR \-\-tuf\-root ,
+builds a TUF client that fetches and verifies signed metadata from
+.IR <url>/metadata/ .
+The Nth
+.B \-\-repo\-url
+is verified by the Nth
+.BR \-\-tuf\-root ,
+highest precedence first. Overrides
+.B \-\-repos\-dir
+entirely.
+.TP
+.BI \-\-tuf\-root " FILE"
+Path to a TUF
+.I 1.root.json
+holding the trust anchor for the correspondingly-positioned
+.BR \-\-repo\-url .
+The root must be obtained out-of-band, never over the same URL the metadata
+lives at.
+.TP
+.BI \-\-config " FILE"
+System client configuration. Default
+.IR /etc/pkg.toml .
+A missing file means the defaults. See
+.BR pkg.toml (5).
+.TP
+.BR \-h ", " \-\-help
+Print help. Works per subcommand:
+.BR "pkg install \-\-help" .
+.TP
+.BR \-V ", " \-\-version
+Print the version. Derived from the git tag at build time.
+.SH COMMANDS
+.SS Managing the installed system
+.TP
+.BR pkg-install (1)
+Install one or more packages or sets. Alias:
+.BR add .
+.TP
+.BR pkg-remove (1)
+Remove installed packages, or drop a set root. Aliases:
+.BR delete ", " uninstall ", " erase .
+.TP
+.BR pkg-autoremove (1)
+Remove installed packages no selection root still reaches.
+.TP
+.BR pkg-upgrade (1)
+Converge the installed set onto what the repository chain pins.
+.TP
+.BR pkg-repair (1)
+Restore an installed package's drifted files from its payload.
+.TP
+.BR pkg-triggers (1)
+Run or list the system trigger ruleset (cache and preset regeneration).
+.SS Inspecting
+.TP
+.BR pkg-search (1)
+Search the chain by name, capability, or shipped file.
+.TP
+.BR pkg-list (1)
+List installed packages, or every package the chain makes current.
+.TP
+.BR pkg-query (1)
+Print details of an installed package: files, provides, requires, conflicts.
+Alias:
+.BR show .
+.TP
+.BR pkg-info (1)
+Print details of a manifest, by name or by path.
+.TP
+.BR pkg-verify (1)
+Verify the on-disk state of an installed package against its manifest. Alias:
+.BR check .
+.TP
+.BR pkg-list-sets (1)
+List installed sets, or every set in the chain.
+.TP
+.BR pkg-set (1)
+Inspect sets published across the chain: membership, contributors, resolution.
+.SS Configuring repositories
+.TP
+.BR pkg-repo (1)
+Add, remove, enable, disable and list configured repositories.
+.SS Provenance and signatures
+.TP
+.BR pkg-provenance (1)
+Verify a published package's buildroot-attestation record, reproduce it
+offline, or download the upstream sources it was built from.
+.TP
+.BR pkg-sign (1)
+Sign a manifest with an Ed25519 key.
+.TP
+.BR pkg-verify-sig (1)
+Verify the signature on a manifest.
+.SS Producing artifacts
+.TP
+.BR pkg-compose (1)
+Compose a closure into a filesystem root, an immutable slice, an OCI image, or
+a bootable disk image.
+.TP
+.BR pkg-bundle (1)
+Produce or install an offline
+.I .pkgtar
+bundle.
+.SS Shell integration
+.TP
+.BR pkg-completion (1)
+Print a shell completion script.
+.SH SPECS
+Every command that names packages accepts the same grammar.
+.TP
+.I name
+The package's runtime content: every subpackage the winning repository carries
+for that name, minus build-derived output, development content and server
+daemons. There is no
+.I main
+subpackage to default to. See
+.BR pkg-subpkgs (7).
+.TP
+.IR name / subpkg
+One subpackage, validated against the repository. A subpackage the winning
+repository does not carry is refused by name, listing what is on offer.
+.TP
+.IR name = version
+An explicit version. This is the only form that folds in superseded builds,
+so it can name an artifact that is no longer current.
+.TP
+.BI + set
+A set: a named, unversioned member list resolved chain-wide. See
+.BR pkg-sets (7).
+A set never takes an
+.BI @ repo
+qualifier.
+.SH FILES
+.TP
+.I /etc/pkg.toml
+System client configuration:
+.BR confirm ,
+.BR "[install] include_subpkgs" .
+See
+.BR pkg.toml (5).
+.TP
+.I /etc/pkg/repos.d/*.toml
+Repository drop-ins, one file per repository. See
+.BR pkg-repos.d (5).
+.TP
+.I /etc/pkg/*.root.json
+TUF trust anchors, one per remote repository, named after the repository in
+lowercase. Written by
+.BR "pkg repo add" .
+.TP
+.I /var/lib/urlinux/
+Client state root:
+.IR installed/ ,
+.IR installed.staging/ ,
+.IR index/ ,
+.IR roots.toml ,
+.IR .lock .
+See
+.BR pkg-state (5).
+.TP
+.I /var/lib/urlinux/repo/
+Default single local repository, used when nothing is configured.
+.TP
+.I ~/.cache/pkg/rebuild/
+Scratch space for
+.BR "pkg provenance rebuild" ,
+honouring
+.BR $XDG_CACHE_HOME .
+.TP
+.I /usr/share/bash-completion/completions/pkg
+Where a generated bash completion script belongs.
+.SH ENVIRONMENT
+.TP
+.B XDG_CACHE_HOME
+Base for the
+.B "pkg provenance rebuild"
+scratch directory. Falls back to
+.IR ~/.cache .
+.SH EXIT STATUS
+.B pkg
+exits 0 on success and 1 on any failure. There are no other exit codes; the
+message on stderr is the discriminator.
+.PP
+Some commands treat a non-empty result as failure by design:
+.BR "pkg verify" ,
+which exits non-zero when any file fails verification;
+.BR "pkg triggers run" ,
+which exits non-zero when any trigger failed; and
+.BR "pkg provenance rebuild" ,
+which exits non-zero when the rebuild diverged.
+.SH EXAMPLES
+.SS First contact with a machine
+What is configured, what is installed, and what the chain offers:
+.PP
+.EX
+pkg repo list
+pkg list
+pkg list \-\-all \-\-main
+pkg list\-sets \-\-all
+.EE
+.SS Adding a repository and installing from it
+.PP
+.EX
+pkg repo add http://repo.example:8082/Base \e
+    \-\-fingerprint 4f3c...9a1b
+pkg repo add http://repo.example:8082/Common \e
+    \-\-fingerprint 71de...02c4
+pkg install vim git
+.EE
+.SS The everyday loop
+.PP
+.EX
+pkg upgrade \-\-dry\-run
+pkg upgrade
+pkg autoremove \-\-dry\-run
+pkg autoremove
+.EE
+.SS Finding things
+.PP
+.EX
+pkg search compress
+pkg search \-\-provides soname:libz.so.1
+pkg search \-\-file /usr/bin/gzip
+pkg search \-\-file '*.so.6'
+.EE
+.SS Asking what a package is and what it owns
+.PP
+.EX
+pkg info gzip
+pkg query gzip \-\-files
+pkg query gzip \-\-requires \-\-provides
+.EE
+.SS Checking a machine has not drifted
+.PP
+.EX
+pkg verify coreutils \-\-quiet
+pkg repair coreutils \-\-dry\-run
+pkg repair coreutils
+.EE
+.SS Installing more than the runtime content
+Manual pages and headers are not part of a bare name:
+.PP
+.EX
+pkg install vim/man
+pkg install openssl/dev
+pkg install openssh/server
+.EE
+.PP
+To opt a whole machine in, use
+.B "[install] include_subpkgs"
+in
+.BR pkg.toml (5).
+.SS Scripting
+Every command takes
+.BR \-\-json ,
+and system-modifying ones also need
+.BR \-\-yes :
+.PP
+.EX
+pkg \-\-json list | jq \-r '.packages[].name' | sort \-u
+pkg \-\-json \-\-yes install vim | jq '.installed_count'
+pkg \-\-json upgrade \-\-dry\-run | jq '.upgrade[] | .from.name'
+.EE
+.SS Working against a repository that is not configured
+Explicit flags override
+.I repos.d
+entirely. Useful for testing a staging repository without touching the
+machine's configuration:
+.PP
+.EX
+pkg \-\-repo /srv/mirror/Common \-\-repos\-dir /nonexistent list \-\-all
+pkg \-\-repo\-url http://staging:8082/Common \e
+    \-\-tuf\-root /tmp/common.root.json search vim
+.EE
+.SS Composing an artifact instead of installing
+.PP
+.EX
+pkg compose root \-\-output /srv/roots/minimal \e
+    \-\-closure +console \-\-trust\-key "$PUBKEY"
+pkg compose image \-\-output /srv/images/urlinux.raw \e
+    \-\-closure +console \-\-trust\-key "$PUBKEY"
+.EE
+.SS Seeing where the time goes
+.PP
+.EX
+pkg \-v upgrade \-\-dry\-run
+pkg \-vv install vim
+pkg \-vvv install vim 2> /tmp/pkg\-trace.log
+.EE
+.SS Auditing what you are actually running
+.PP
+.EX
+pkg provenance verify openssl
+pkg provenance download\-sources openssl \-\-out /tmp/src
+pkg provenance rebuild openssl
+.EE
+.SH SEE ALSO
+.SS Commands
+.BR pkg-install (1),
+.BR pkg-remove (1),
+.BR pkg-autoremove (1),
+.BR pkg-upgrade (1),
+.BR pkg-search (1),
+.BR pkg-list (1),
+.BR pkg-list-sets (1),
+.BR pkg-query (1),
+.BR pkg-verify (1),
+.BR pkg-repair (1),
+.BR pkg-info (1),
+.BR pkg-set (1),
+.BR pkg-repo (1),
+.BR pkg-compose (1),
+.BR pkg-bundle (1),
+.BR pkg-sign (1),
+.BR pkg-verify-sig (1),
+.BR pkg-provenance (1),
+.BR pkg-triggers (1),
+.BR pkg-completion (1)
+.SS File formats
+.BR pkg.toml (5),
+.BR pkg-repos.d (5),
+.BR pkg-state (5)
+.SS Concepts
+.BR pkg-chain (7),
+.BR pkg-sets (7),
+.BR pkg-subpkgs (7),
+.BR pkg-repository-layout (7)
+.SS Project documentation
+.IR docs/ARCHITECTURE.md ,
+.IR docs/design/repo.md ,
+.IR docs/design/trust.md ,
+.IR docs/design/package-sets.md ,
+.IR docs/design/naming.md ,
+.IR docs/design/install.md ,
+.IR docs/design/triggers.md ,
+.IR docs/design/composition.md ,
+.IR docs/design/buildroot-attestation.md ,
+.IR docs/components/pkg-cli.md ,
+.IR pkg-cli/JSON.md ,
+.IR pkg-cli/VERBOSITY.md
+.SH AUTHOR
+Auke Kok <sofar@foo\-projects.org>

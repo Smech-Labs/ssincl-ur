@@ -1,0 +1,165 @@
+.TH PKG\-LIST\-SETS 1 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-list-sets \- list installed package sets, or every set in the chain
+.SH SYNOPSIS
+.B pkg list\-sets
+.RI [ \-\-all ]
+.SH DESCRIPTION
+With no options, lists the sets this machine is rooted on: the set selection
+roots recorded in
+.IR /var/lib/urlinux/roots.toml .
+.PP
+With
+.BR \-\-all ,
+lists every set published across the repository chain as well, annotated with
+whether it is installed.
+.PP
+An installed root the chain no longer defines is listed either way. A set that
+vanished upstream is exactly what an operator needs to see, so it is never
+silently dropped; it shows a
+.B \-
+member count and a note explaining why it did not resolve.
+.PP
+.B "pkg set list"
+is an older spelling of
+.BR "pkg list\-sets \-\-all" .
+.SH OPTIONS
+.TP
+.B \-\-all
+List every set published in the chain, not just the installed ones.
+.PP
+All global options apply; see
+.BR pkg (1).
+.SH STATE HANDLING
+Listing the installed sets
+.I is
+a state query, so an unreadable state database is fatal there. Under
+.B \-\-all
+the chain is the answer and the installed state only annotates it, so an
+unreadable state (the common non-root case) degrades to a warning and a
+.B ?
+in the state column.
+.SH OUTPUT
+Installed only:
+.PP
+.EX
+set        members  description
++console   22/22    Standard console tools
+.EE
+.PP
+With
+.BR \-\-all ,
+a state column appears:
+.PP
+.EX
+set          state      members  description
++archive     available  0/13     Archive and compression format tools
++console     installed  22/22    Standard console tools
++xfce        available  0/36     XFCE desktop environment
+.EE
+.PP
+The member count is
+.IR installed / total ,
+or just
+.I total
+when the installed state is unknown, or
+.B \-
+for a set that does not expand.
+.PP
+With nothing to show:
+.PP
+.EX
+(no sets installed)
+(no sets published in the chain)
+.EE
+.SH JSON
+.PP
+.EX
+{
+  "ok": true,
+  "source": "installed" | "chain",
+  "sets": [ { "name":..., "description":..., "installed": true|false|null,
+              "member_count":..., "members_total":...,
+              "members_installed":..., "unresolved": null } ]
+}
+.EE
+.PP
+.B member_count
+is the direct member count;
+.B members_total
+is after nested set references are expanded.
+.B unresolved
+carries the reason string when a set could not be expanded.
+.SH EXAMPLES
+.SS What is this machine rooted on
+.PP
+.EX
+pkg list\-sets
+.EE
+.SS What could it be rooted on
+.PP
+.EX
+pkg list\-sets \-\-all
+pkg set list
+.EE
+.SS Before installing a set
+.PP
+.EX
+pkg list\-sets \-\-all
+pkg set show +xfce
+pkg install +xfce
+.EE
+.SS Sets that are partially installed
+.PP
+.EX
+pkg \-\-json list\-sets \-\-all \e
+  | jq \-r '.sets[] | select(.members_installed > 0 and
+                            .members_installed < .members_total)
+           | "\e(.name) \e(.members_installed)/\e(.members_total)"'
+.EE
+.PP
+A partially installed set that is not a root is just a coincidence of
+dependencies. A partially installed set that
+.I is
+a root means members are held; see
+.BR pkg-upgrade (1).
+.SS Sets that no longer resolve
+.PP
+.EX
+pkg \-\-json list\-sets | jq \-r '.sets[] | select(.unresolved) | .name'
+.EE
+.PP
+A root in this state holds the orphan sweep; see
+.BR pkg-autoremove (1).
+Either fix the chain or drop the root:
+.PP
+.EX
+pkg repo list \-\-all
+pkg remove +stale\-set
+.EE
+.SS Just the names
+.PP
+.EX
+pkg \-\-json list\-sets \-\-all | jq \-r '.sets[].name'
+.EE
+.SS On a mounted image
+.PP
+.EX
+pkg \-\-state\-root /mnt/image/var/lib/urlinux list\-sets
+.EE
+.SH EXIT STATUS
+0 on success, including an empty list. 1 when the installed state cannot be
+read and
+.B \-\-all
+was not given.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-set (1),
+.BR pkg-install (1),
+.BR pkg-remove (1),
+.BR pkg-autoremove (1),
+.BR pkg-state (5),
+.BR pkg-sets (7),
+.BR pkg-chain (7)
+.PP
+.IR docs/design/package-sets.md

@@ -1,0 +1,249 @@
+.TH PKG\-REPOSITORY\-LAYOUT 7 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-repository-layout \- on-disk and URL layout of an urlinux repository
+.SH DESCRIPTION
+A repository is a directory tree. The same tree is what a local
+.B path
+repository points at and what an HTTP server exposes as a
+.B url
+repository, so a mirror is a file copy and nothing more. Every path below is
+relative to the repository root.
+.PP
+Content-addressed stores shard by the first two bytes of the hex digest:
+.IR <store>/<sha[0:2]>/<sha[2:4]>/<sha> .
+A digest is always 64 lowercase hex characters; anything else is refused rather
+than turned into a malformed path.
+.SH TREES
+.TP
+.I metadata/
+Signed repository metadata. See
+.B METADATA
+below.
+.TP
+.I pkgs/
+Package manifests, addressed by identity:
+.IP
+.I pkgs/<name>/<subpkg>/<version>/<release>/<arch>/pkg-meta
+.IP
+Every published build has a directory here, superseded ones included, which is
+why
+.IB name = version
+can still resolve an artifact that is no longer current.
+.IP
+A subpackage's logical name may contain characters a path cannot carry; the
+directory component is the escaped form, for example
+.I lang/en@boldquot
+as
+.IR lang/en\ex40boldquot .
+Note that the subpackage component can itself be several path segments deep
+.RI ( lang/de ).
+.TP
+.I pkgs/.../provenance.toml
+A small unsigned pointer sitting beside each
+.IR pkg-meta ,
+naming the content address of that build's signed buildroot-attestation
+record. It shares the manifest's directory so it inherits the package's
+lifetime and needs no index.
+.BR pkg-provenance (1)
+starts here.
+.TP
+.I data/
+Payload blobs, content-addressed:
+.IP
+.I data/<sha[0:2]>/<sha[2:4]>/<sha>
+.IP
+No suffix. This is the canonical layout.
+.B pkg
+also accepts a flat development layout,
+.IR <dir>/<sha>.pkg-data ,
+as a fallback when reading a local directory; the error message when a blob is
+missing names the canonical path, because that is the layout to be pointing at.
+.TP
+.I provenance/
+Signed buildroot-attestation records, content-addressed. Not TUF targets:
+trust flows through each record's own signature, and its digest is both its
+address and its integrity check.
+.TP
+.I sources/
+Upstream source archives, content-addressed. This is what
+.B "pkg provenance download\-sources"
+fetches from, and what makes an offline reproduction possible.
+.TP
+.I recipes/
+Recipe bundles, content-addressed. A schema-5 provenance record pins the recipe
+by content address, so
+.B "pkg provenance rebuild"
+can read the exact recipe tree out of the repository instead of being handed
+one.
+.TP
+.I license-refs/
+SPDX reference texts, content-addressed. A record carries the license texts it
+used, so a rebuild assembles the corpus from the repository rather than
+depending on an operator-supplied one.
+.SH METADATA
+.TP
+.I metadata/1.root.json
+The TUF root: the trust anchor. This is the file
+.B "pkg repo add"
+fetches and, with
+.BR \-\-fingerprint ,
+checks. It must be obtained out-of-band to actually authenticate anything --
+fetching it over the URL it would authenticate proves nothing. See
+.BR pkg-repos.d (5).
+.TP
+.I metadata/timestamp.json
+.TP
+.I metadata/snapshot.json
+.TP
+.I metadata/targets.json
+The rest of the TUF chain. A client refresh walks timestamp, then snapshot,
+then targets.
+.I targets.json
+names one build per identifier and doubles as the current-version pointer of
+last resort.
+.IP
+Target keys mirror the tree exactly, with forward slashes and no leading
+slash: for instance
+.IR pkgs/<name>/<subpkg>/<version>/<release>/<arch>/pkg-meta ,
+.IR data/<sha[0:2]>/<sha[2:4]>/<sha> .
+.IP
+A
+.I pkgs
+target may carry
+.B payload_size
+and
+.B uncompressed_size
+in its
+.B custom
+object, denormalized at publish so a catalog view can render sizes without
+parsing every manifest.
+.TP
+.I metadata/pins.json
+The blessed pins: for each package name, the version and release that is
+current. This is the named pointer the chain reads first.
+.TP
+.I metadata/provisional_pins.json
+The staged pins, plus the repository's attested
+.B consumes
+edge. Read when no blessed
+.I pins.json
+has been published, and read deliberately by
+.BR "pkg upgrade \-\-provisional" .
+The attested edge here is what outranks the local
+.B consumes
+configuration when the chain is ordered.
+.TP
+.I metadata/sets.json
+Published set definitions: name, description, members. Ungated, and unioned
+across the chain rather than shadowed. See
+.BR pkg-sets (7).
+.TP
+.I metadata/archive.json
+Full publication history. When a build is superseded,
+.I targets.json
+keeps only the current key and the superseded ones move here, so
+.I targets.json
+stays a bounded current set while nothing is lost.
+.B pkg
+reads it only when a command needs history -- which in practice means an
+explicit
+.IB name = version
+spec.
+.SH READING ORDER
+Given a package name,
+.B pkg
+resolves it like this:
+.IP 1. 3
+Order the configured repositories into a chain
+.RB ( pkg-chain (7)).
+.IP 2. 3
+For each repository, load pins from
+.IR pins.json ,
+else
+.IR provisional_pins.json ,
+else
+.IR targets.json .
+.IP 3. 3
+Take the first repository in the chain that pins the name. That repository
+answers for every subpackage of the name.
+.IP 4. 3
+Read the manifest at the pinned
+.I pkgs/...
+path.
+.IP 5. 3
+Fetch the payload from
+.I data/...
+by the digest the manifest carries.
+.SH EXAMPLES
+.SS Anatomy of a local repository
+.PP
+.EX
+ls /data/repo/Common
+ls /data/repo/Common/metadata
+.EE
+.SS Finding one build's manifest by hand
+.PP
+.EX
+find /data/repo/Common/pkgs/gzip \-name pkg\-meta
+.EE
+.PP
+The supported way:
+.PP
+.EX
+pkg \-\-repo /data/repo/Common info gzip/bin
+.EE
+.SS Reading a manifest that is not in any repository
+.B "pkg info"
+takes a path when the argument names an existing file:
+.PP
+.EX
+pkg info /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg\-meta
+.EE
+.SS Locating a payload blob from a manifest
+.PP
+.EX
+sha=$(pkg \-\-repo /data/repo/Common \-\-json info gzip/bin \e
+      | jq \-r .payload.sha256)
+ls \-l /data/repo/Common/data/${sha:0:2}/${sha:2:2}/$sha
+.EE
+.SS Serving a repository over HTTP
+Any static file server rooted at the repository directory is a complete
+repository. Clients then use:
+.PP
+.EX
+pkg \-\-repo\-url http://host:8082/Common \e
+    \-\-tuf\-root /etc/pkg/common.root.json list \-\-all
+.EE
+.SS Mirroring
+.PP
+.EX
+rsync \-a \-\-delete host::repo/Common/ /srv/mirror/Common/
+.EE
+.PP
+Then configure it as a
+.B path
+repository; see
+.BR pkg-repos.d (5).
+.SS Following a build back to its sources
+.PP
+.EX
+pkg provenance verify gzip
+pkg provenance download\-sources gzip \-\-out /tmp/gzip\-src
+.EE
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-info (1),
+.BR pkg-repo (1),
+.BR pkg-provenance (1),
+.BR pkg-bundle (1),
+.BR pkg-repos.d (5),
+.BR pkg-state (5),
+.BR pkg-chain (7),
+.BR pkg-sets (7),
+.BR pkg-subpkgs (7)
+.PP
+.IR docs/design/repo.md ,
+.IR docs/design/format.md ,
+.IR docs/design/trust.md ,
+.IR docs/design/buildroot-attestation.md ,
+.IR docs/components/repo-layout.md

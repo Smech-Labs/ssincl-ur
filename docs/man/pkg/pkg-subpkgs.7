@@ -1,0 +1,224 @@
+.TH PKG\-SUBPKGS 7 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-subpkgs \- subpackages, content classes, and what a bare name means
+.SH DESCRIPTION
+A source build produces several
+.IR subpackages ,
+each a content class carved out of the build's output. A subpackage is
+addressed as
+.IR name / subpkg
+and is the unit
+.B pkg
+installs, removes, verifies and tracks.
+.PP
+There is no
+.I main
+subpackage.
+.I bin
+is a content class (things under
+.IR /usr/bin ),
+assigned by classification rules, so a package that ships no executables has no
+.I bin
+subpackage at all. Defaulting a bare name to
+.IB name /bin
+would refuse zlib, bash-completion, the kernel, and every Rust library crate.
+.SH CONTENT CLASSES
+Common classes, in rough order of how often they matter:
+.TP
+.B bin
+Executables and their direct data.
+.TP
+.B lib
+Shared libraries.
+.TP
+.B data
+Architecture-independent runtime data.
+.TP
+.B boot
+Boot-time artifacts (kernels, initrd content).
+.TP
+.B mod
+Kernel modules.
+.TP
+.B dev
+Headers, pkg-config files, unversioned linker symlinks.
+.TP
+.B staticdev
+Static archives.
+.TP
+.B man
+Manual pages.
+.TP
+.B doc
+Documentation.
+.TP
+.B info
+GNU info pages.
+.TP
+.B lang
+Translations. Carries a variant suffix, one per locale:
+.IR lang/de ,
+.IR lang/zh_CN .
+.TP
+.B debug
+Detached debug symbols.
+.TP
+.B debugsrc
+The sources those symbols point at.
+.TP
+.B source
+Source content shipped as a package.
+.TP
+.B server
+A listening daemon.
+.SH BARE NAMES
+A bare
+.I name
+expands to the package's
+.IR "runtime content" :
+every subpackage the winning repository carries for that name, minus three
+groups.
+.TP
+.B Build-derived output
+.BR debug ,
+.BR debugsrc ,
+.BR source ,
+.BR man ,
+.BR doc ,
+.BR info ,
+.BR lang .
+.TP
+.B Development content
+.BR dev ,
+.BR staticdev .
+.TP
+.B Server daemons
+.BR server .
+.PP
+.B server
+is on that list because a daemon is the one content class whose mere presence
+changes what the machine
+.IR is .
+Installing samba for
+.IR smbclient ,
+or openssh for
+.IR ssh ,
+must not also land
+.I smbd
+or
+.IR sshd .
+Ask for
+.IB name /server
+by name, or opt the whole machine in with
+.B "[install] include_subpkgs"
+in
+.BR pkg.toml (5).
+.PP
+The class is the part before the first slash, so every
+.IB lang / locale
+variant is excluded by the single
+.B lang
+entry.
+.SH ADDING BACK WHAT A BARE NAME DROPS
+Two mechanisms, with different scope.
+.TP
+.B Per invocation
+Name the subpackage:
+.BR "pkg install vim/man openssl/dev" .
+.TP
+.B Per machine
+.B "[install] include_subpkgs"
+in
+.BR pkg.toml (5)
+adds selectors to every bare-name expansion. An entry is a bare class
+.RB ( man ,
+matching that class and all its variants) or a class/variant pair
+.RB ( lang/zh_CN ,
+matching only that variant).
+.PP
+An explicit
+.IB name / subpkg
+is validated against the repository, never passed through. A subpackage the
+winning repository does not carry is refused by name, listing what is on offer,
+rather than becoming a resolver goal with no candidates.
+.SH MULTI-INSTALLABLE PACKAGES
+A package marked multi-installable (the kernel is the canonical case) is
+tracked per version-release rather than per name. Its state directory carries a
+.I variant
+component, and
+.BR pkg-query (1)
+prints
+.RB \(dq "(variant <version>-<release>)" \(dq
+next to it. Several versions coexist by design.
+.SH PATH ENCODING
+A subpackage name can contain characters a path cannot carry verbatim. On disk
+and in target keys the logical name is escaped: for example
+.I lang/en@boldquot
+becomes
+.IR lang/en\ex40boldquot .
+This affects
+.BR pkg-repository-layout (7)
+and nothing an operator types.
+.SH EXAMPLES
+.SS Seeing what a name actually carries
+.PP
+.EX
+pkg list \-\-all | grep '^gzip'
+.EE
+.PP
+Or collapsed to one row per package, with the runtime classes in brackets:
+.PP
+.EX
+pkg list \-\-all \-\-main | grep '^gzip'
+.EE
+.SS Seeing which subpackages a bare install would pick
+.PP
+.EX
+pkg install gzip \-\-dry\-run
+pkg \-vvv install gzip \-\-dry\-run 2>&1 | grep '^.*goal:'
+.EE
+.SS Installing development content
+.PP
+.EX
+pkg install openssl/dev zlib/dev
+.EE
+.SS Making manual pages the default on this machine
+In
+.IR /etc/pkg.toml :
+.PP
+.EX
+[install]
+include_subpkgs = ["man"]
+.EE
+.SS Adding one locale, not all of them
+.PP
+.EX
+[install]
+include_subpkgs = ["lang/en_US", "lang/nl"]
+.EE
+.SS Installing a daemon deliberately
+.PP
+.EX
+pkg install openssh          # ssh, scp, ssh\-keygen
+pkg install openssh/server   # and sshd
+.EE
+.SS Asking for a subpackage that does not exist
+.PP
+.EX
+pkg install zlib/bin
+.EE
+.PP
+Fails by name and lists the subpackages zlib actually has.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-install (1),
+.BR pkg-list (1),
+.BR pkg-query (1),
+.BR pkg.toml (5),
+.BR pkg-chain (7),
+.BR pkg-sets (7),
+.BR pkg-repository-layout (7)
+.PP
+.IR docs/design/naming.md ,
+.IR docs/design/classification-rules.md ,
+.IR docs/design/debuginfo.md

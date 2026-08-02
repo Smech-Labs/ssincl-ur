@@ -1,0 +1,225 @@
+.TH PKG\-REPOS.D 5 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-repos.d \- repository drop-in configuration for pkg
+.SH SYNOPSIS
+.I /etc/pkg/repos.d/*.toml
+.br
+.I /etc/pkg/*.root.json
+.SH DESCRIPTION
+Repositories are configured as drop-in TOML files under
+.IR /etc/pkg/repos.d ,
+one file per repository, so a repository can be added or parked by adding or
+editing a single file.
+.PP
+Only files whose name ends in
+.B .toml
+are read. Files are read in filename order, which is why the conventional name
+carries a numeric prefix; the actual precedence order is computed afterwards
+from consume edges and priorities (see
+.BR pkg-chain (7)).
+.PP
+A missing directory is not an error. It means "no configured repositories",
+which lets
+.B "pkg \-\-repo"
+or
+.B "pkg \-\-repo\-url"
+stand alone.
+.PP
+The directory is overridable per invocation with
+.BR "pkg \-\-repos\-dir" .
+.PP
+Hand-editing works, but
+.BR pkg-repo (1)
+is the supported way to manage these files: it derives the name, fetches and
+checks the trust anchor, picks a priority, validates the resulting chain, and
+writes both files atomically.
+.SH KEYS
+Unknown keys are an error.
+.TP
+.BI name " = " \(dqSTRING\(dq
+Required. The repository's name, as the chain and error messages refer to it,
+and as other drop-ins name it in
+.BR consumes .
+Must not be empty. Two enabled drop-ins carrying the same name are refused.
+.TP
+.BI url " = " \(dqSTRING\(dq
+Base URL of a remote repository, for example
+.IR http://host:8082/Common .
+Metadata is expected under
+.IR <url>/metadata/ .
+Requires
+.BR tuf_root .
+Mutually exclusive with
+.BR path .
+.TP
+.BI tuf_root " = " \(dqPATH\(dq
+Path to the TUF trust anchor
+.RI ( 1.root.json
+content) for this repository. Required whenever
+.B url
+is set: remote manifests need a trust anchor. The anchor must be obtained
+out-of-band, never over the same URL the metadata lives at. See
+.B TRUST ANCHORS
+below.
+.TP
+.BI path " = " \(dqPATH\(dq
+Filesystem path to a local repository root. Mutually exclusive with
+.BR url .
+No trust anchor is involved.
+.TP
+.BI priority " = " INTEGER
+Chain priority. Higher sorts earlier among repositories that no consume edge
+relates. Default 0. A consumed repository can never outrank its consumer,
+whatever the priorities say.
+.TP
+.BI enabled " = " true | false
+Whether the repository participates. Default
+.BR true .
+A disabled drop-in keeps its URL, anchor, priority and edges, so parking a
+repository costs nothing to undo.
+.TP
+.BI consumes " = " [ \(dqNAME\(dq ", " ...]
+Repositories this one sits on top of. Default: empty.
+.IP
+This is a
+.I fallback
+only. A repository that attests its own consume edge in its signed metadata
+.RI ( metadata/provisional_pins.json )
+outranks whatever the local configuration guesses. The key exists for
+repositories that publish no edge.
+.IP
+Every name listed must be configured. An edge to an absent repository is a
+dangling consume, which refuses every later
+.B pkg
+command.
+.SH EXACTLY ONE OF url OR path
+Setting both, or neither, is refused. So is
+.B url
+without
+.BR tuf_root .
+These are hard errors at load time, so they surface on the very next
+.B pkg
+command rather than as a silent misresolution.
+.SH FILE NAMING CONVENTION
+.B "pkg repo add"
+writes:
+.TP
+.I /etc/pkg/repos.d/<priority>-<lowercase-name>.toml
+The drop-in, with the priority zero-padded to two digits.
+.TP
+.I /etc/pkg/<lowercase-name>.root.json
+The trust anchor, one directory above
+.IR repos.d .
+.PP
+This matches what an image bake writes, so a machine installed from an image
+and a machine configured by hand end up with the same layout. Nothing enforces
+the convention; the chain is computed from the file contents, not the names.
+.SH TRUST ANCHORS
+The anchor is the operator's root of trust for a remote repository. Everything
+the client accepts from that repository -- metadata, manifests, payload
+digests -- is verified back to it.
+.PP
+An anchor cannot be authenticated by fetching it. The bytes arrive from the
+very server they would authenticate, and these base URLs are routinely plain
+HTTP, so a machine-in-the-middle hands back its own root and every later check
+verifies happily against it. The root must arrive already trusted: with the
+installer, on removable media, baked into a release image, or as a
+fingerprint compared out-of-band.
+.PP
+.B "pkg repo add \-\-fingerprint"
+is the authenticated path. Without it,
+.B add
+is trust-on-first-use, says so, and requires an interactive confirmation that
+.B \-\-yes
+will not satisfy. See
+.BR pkg-repo (1).
+.SH EXAMPLES
+.SS A two-repository machine
+.I /etc/pkg/repos.d/10-base.toml
+.PP
+.EX
+name = "Base"
+url = "http://repo.example:8082/Base"
+tuf_root = "/etc/pkg/base.root.json"
+priority = 10
+enabled = true
+.EE
+.PP
+.I /etc/pkg/repos.d/20-common.toml
+.PP
+.EX
+name = "Common"
+url = "http://repo.example:8082/Common"
+tuf_root = "/etc/pkg/common.root.json"
+priority = 20
+enabled = true
+consumes = ["Base"]
+.EE
+.PP
+Common sits above Base. If Common attests the same edge in its own metadata,
+the
+.B consumes
+line here is redundant but harmless.
+.SS A local mirror
+.PP
+.EX
+name = "Mirror"
+path = "/srv/mirror/Common"
+priority = 30
+enabled = true
+.EE
+.SS A parked repository
+.PP
+.EX
+name = "Staging"
+url = "http://staging:8082/Common"
+tuf_root = "/etc/pkg/staging.root.json"
+priority = 90
+enabled = false
+.EE
+.PP
+Re-enable it without re-fetching or re-pinning the anchor:
+.PP
+.EX
+pkg repo enable Staging
+.EE
+.SS Listing what is configured
+.PP
+.EX
+pkg repo list
+pkg repo list \-\-all
+.EE
+.SS Checking a hand-edit before it bites
+Any read-only command loads and validates the whole directory, so this is a
+cheap syntax and chain check:
+.PP
+.EX
+pkg repo list \-\-all
+.EE
+.PP
+A dangling edge, a cycle, a duplicate name, a missing
+.BR tuf_root ,
+or an unknown key all fail here, naming the file.
+.SS Adding a repository properly
+.PP
+.EX
+pkg repo add http://repo.example:8082/Common \-\-dry\-run
+pkg repo add http://repo.example:8082/Common \e
+    \-\-fingerprint 71de...02c4
+.EE
+.SS Pointing one invocation somewhere else entirely
+.PP
+.EX
+pkg \-\-repos\-dir /tmp/alt\-repos.d list \-\-all
+pkg \-\-repos\-dir /nonexistent \-\-repo /srv/local list \-\-all
+.EE
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-repo (1),
+.BR pkg.toml (5),
+.BR pkg-chain (7),
+.BR pkg-repository-layout (7)
+.PP
+.IR docs/design/repo.md ,
+.IR docs/design/trust.md ,
+.IR docs/design/federation.md

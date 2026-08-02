@@ -1,0 +1,167 @@
+.TH PKG\-BUNDLE 1 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-bundle \- produce or install an offline .pkgtar bundle
+.SH SYNOPSIS
+.B pkg bundle create
+.BI \-\-output " PATH"
+.BI \-\-closure " SPEC"
+.BI \-\-tuf\-dir " DIR"
+.br
+.B pkg bundle install
+.I bundle
+.SH DESCRIPTION
+A
+.I .pkgtar
+bundle is a self-contained transfer format: the manifests of a resolved
+closure, their payload blobs, and the TUF metadata needed to verify them, in
+one file.
+.PP
+This is how packages cross a boundary that a repository URL cannot: an air gap,
+removable media, a machine on a network that cannot reach the repository
+server.
+.SS create
+Resolves the closure from the local repository, collects every manifest and
+payload, and writes them alongside the TUF metadata into one archive.
+.PP
+Because a bundle must be complete to be useful, a held set member -- one no
+repository in the chain pins -- is fatal, exactly as for
+.BR pkg-compose (1):
+.PP
+.EX
+error: bundle: set member(s) no repo in the chain pins: bzip2, tar
+.EE
+.SS install
+Extracts a bundle into the repository. This populates a repository; it does not
+install anything onto the system. Follow it with
+.BR pkg-install (1)
+or
+.BR pkg-upgrade (1).
+.SH OPTIONS
+.SS create
+.TP
+.BI \-\-output " PATH"
+Required. The
+.I .pkgtar
+file to write.
+.TP
+.BI \-\-closure " SPEC"
+Required, repeatable. The specs forming the closure, using the grammar of
+.BR pkg-install (1),
+including
+.BI + set
+references.
+.TP
+.BI \-\-tuf\-dir " DIR"
+Required. Directory holding
+.IR targets.json ,
+.I snapshot.json
+and
+.IR timestamp.json
+to embed.
+.SS install
+Takes one positional argument: the bundle path.
+.PP
+All global options apply; see
+.BR pkg (1).
+Note that
+.B create
+reads from
+.B \-\-repo
+and
+.BR \-\-payload\-dir ,
+and
+.B install
+writes into
+.BR \-\-repo .
+.SH EXAMPLES
+.SS Creating a bundle
+.PP
+.EX
+pkg \-\-repo /data/repo/Common bundle create \e
+    \-\-output /mnt/usb/console.pkgtar \e
+    \-\-closure +console \e
+    \-\-tuf\-dir /data/repo/Common/metadata
+.EE
+.SS Bundling explicit packages
+.PP
+.EX
+pkg \-\-repo /data/repo/Common bundle create \e
+    \-\-output /mnt/usb/vim.pkgtar \e
+    \-\-closure vim \-\-closure vim/man \e
+    \-\-tuf\-dir /data/repo/Common/metadata
+.EE
+.SS Bundling a specific version
+.PP
+.EX
+pkg \-\-repo /data/repo/Common bundle create \e
+    \-\-output /mnt/usb/openssl\-3.5.4.pkgtar \e
+    \-\-closure openssl=3.5.4 \e
+    \-\-tuf\-dir /data/repo/Common/metadata
+.EE
+.SS The full air-gap round trip
+On the connected side:
+.PP
+.EX
+pkg \-\-repo /data/repo/Common bundle create \e
+    \-\-output /mnt/usb/console.pkgtar \e
+    \-\-closure +console \e
+    \-\-tuf\-dir /data/repo/Common/metadata
+.EE
+.PP
+On the isolated side:
+.PP
+.EX
+pkg \-\-repo /var/lib/urlinux/repo bundle install /mnt/usb/console.pkgtar
+pkg \-\-repo /var/lib/urlinux/repo list \-\-all \-\-main
+pkg \-\-repo /var/lib/urlinux/repo install +console
+.EE
+.SS Checking a bundle before trusting it
+.PP
+.EX
+tar \-tvf /mnt/usb/console.pkgtar | head
+.EE
+.PP
+Then, after installing it into a scratch repository:
+.PP
+.EX
+pkg \-\-repo /tmp/scratch\-repo bundle install /mnt/usb/console.pkgtar
+pkg \-\-repo /tmp/scratch\-repo list \-\-all
+pkg \-\-repo /tmp/scratch\-repo verify\-sig \e
+    /tmp/scratch\-repo/pkgs/bash/bin/5.3/4/x86_64/pkg\-meta
+.EE
+.SS Seeing what would go in
+.PP
+.EX
+pkg \-vvv \-\-repo /data/repo/Common bundle create \e
+    \-\-output /tmp/probe.pkgtar \e
+    \-\-closure +console \e
+    \-\-tuf\-dir /data/repo/Common/metadata 2>&1 | grep 'bundle +'
+.EE
+.SS Sizing a bundle before building it
+.PP
+.EX
+pkg \-\-json compose root \-\-output /tmp/x \e
+    \-\-closure +console \-\-trust\-key "$PUBKEY" \-\-dry\-run \e
+  | jq '.install | length'
+.EE
+.SS Seeding a fresh machine from media
+.PP
+.EX
+pkg \-\-repo /var/lib/urlinux/repo bundle install /mnt/usb/base.pkgtar
+pkg \-\-repo /var/lib/urlinux/repo bundle install /mnt/usb/console.pkgtar
+pkg \-\-repo /var/lib/urlinux/repo install +console
+.EE
+.SH EXIT STATUS
+0 on success, 1 on any failure: an unresolvable closure, a held set member, a
+missing payload, a malformed bundle, or a write error.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-compose (1),
+.BR pkg-install (1),
+.BR pkg-repo (1),
+.BR pkg-verify-sig (1),
+.BR pkg-repository-layout (7),
+.BR pkg-sets (7)
+.PP
+.IR docs/components/pkg-tar.md ,
+.IR docs/design/repo.md

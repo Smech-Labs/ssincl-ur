@@ -1,0 +1,141 @@
+.TH PKG\-VERIFY\-SIG 1 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-verify-sig \- verify the signature on a package manifest
+.SH SYNOPSIS
+.B pkg verify\-sig
+.I manifest
+.SH DESCRIPTION
+Reads a manifest, decodes the public key and signature from its signature
+block, and verifies the signature over the manifest's canonical byte form.
+.PP
+.B "This checks internal consistency, not identity."
+The manifest names the key that signed it, and that key is what is verified
+against. A manifest signed by an attacker's key verifies perfectly.
+.PP
+Establishing that the key is
+.I the right key
+is a separate question, answered elsewhere:
+.IP \(bu 3
+For a remote repository, by the TUF trust anchor; see
+.BR pkg-repo (1)
+and
+.BR pkg-repos.d (5).
+.IP \(bu 3
+For a composition, by
+.BR "pkg compose \-\-trust\-key" ,
+which fails a manifest that is not signed by a key you named.
+.IP \(bu 3
+For a published build, by
+.BR pkg-provenance (1),
+which verifies the signed record binding the outputs to their inputs.
+.PP
+Use this command to answer "is this file intact and internally consistent, and
+which key claims it".
+.SH OPTIONS
+No command-specific options. All global options apply; see
+.BR pkg (1).
+.SH OUTPUT
+.PP
+.EX
+signature valid: /srv/build/pkg\-meta (pubkey 3a7f...c2e1)
+.EE
+.PP
+On failure, exit 1 with a message on stderr naming what went wrong: an
+undecodable public key, an undecodable signature, or a signature that does not
+verify.
+.SH JSON
+.PP
+.EX
+{
+  "ok": true,
+  "manifest": "/srv/build/pkg\-meta",
+  "public_key": "3a7f...c2e1",
+  "valid": true
+}
+.EE
+.SH EXAMPLES
+.SS Verifying one manifest
+.PP
+.EX
+pkg verify\-sig /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg\-meta
+.EE
+.SS Which key signed it
+.PP
+.EX
+pkg \-\-json verify\-sig \e
+    /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg\-meta \e
+  | jq \-r .public_key
+.EE
+.SS Verifying a whole repository
+.PP
+.EX
+find /data/repo/Common/pkgs \-name pkg\-meta \-print0 \e
+  | xargs \-0 \-n1 pkg verify\-sig > /dev/null
+.EE
+.PP
+Or, keeping only the failures:
+.PP
+.EX
+find /data/repo/Common/pkgs \-name pkg\-meta \-print0 \e
+  | while IFS= read \-r \-d '' m; do
+      pkg verify\-sig "$m" > /dev/null 2>&1 || echo "FAIL $m"
+    done
+.EE
+.SS Checking that a repository is signed by one key only
+.PP
+.EX
+find /data/repo/Common/pkgs \-name pkg\-meta \-print0 \e
+  | xargs \-0 \-n1 pkg \-\-json verify\-sig \e
+  | jq \-r .public_key | sort \-u
+.EE
+.PP
+More than one line during a rotation is expected; more than one line otherwise
+is worth investigating.
+.SS After signing
+.PP
+.EX
+pkg sign /srv/build/gzip/bin/pkg\-meta \-\-key /etc/pkg/keys/release.key
+pkg verify\-sig /srv/build/gzip/bin/pkg\-meta
+.EE
+.SS Auditing a bundle you were handed
+.PP
+.EX
+pkg \-\-repo /tmp/scratch bundle install /mnt/usb/console.pkgtar
+find /tmp/scratch/pkgs \-name pkg\-meta \-print0 \e
+  | xargs \-0 \-n1 pkg \-\-json verify\-sig | jq \-r .public_key | sort \-u
+.EE
+.PP
+Compare that key against the one you expect. This is the step that turns "the
+file is intact" into "the file is ours".
+.SS Detecting tampering
+.PP
+.EX
+printf '\en# tampered\en' >> /tmp/scratch/pkgs/bash/bin/5.3/4/x86_64/pkg\-meta
+pkg verify\-sig /tmp/scratch/pkgs/bash/bin/5.3/4/x86_64/pkg\-meta
+.EE
+.PP
+Any byte change outside the signature block invalidates the signature.
+.SS The complete trust chain for one package
+.PP
+.EX
+pkg verify\-sig /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg\-meta
+pkg provenance verify gzip
+pkg verify gzip
+.EE
+.PP
+In order: the manifest is intact and names a key; the build is bound to signed,
+hash-intact inputs; and the files on disk match the manifest.
+.SH EXIT STATUS
+0 when the signature verifies, 1 otherwise.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-sign (1),
+.BR pkg-verify (1),
+.BR pkg-provenance (1),
+.BR pkg-info (1),
+.BR pkg-repo (1),
+.BR pkg-repos.d (5),
+.BR pkg-repository-layout (7)
+.PP
+.IR docs/design/trust.md ,
+.IR docs/components/pkg-sign.md

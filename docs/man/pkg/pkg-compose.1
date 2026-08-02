@@ -1,0 +1,279 @@
+.TH PKG\-COMPOSE 1 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-compose \- compose a closure into a deployable artifact
+.SH SYNOPSIS
+.B pkg compose root
+.BI \-\-output " DIR"
+.BI \-\-closure " SPEC"
+.BI \-\-trust\-key " HEX"
+.RB [ \-\-state\-dir
+.IR DIR ]
+.RB [ \-\-dry\-run ]
+.br
+.B pkg compose slice
+.BI \-\-output " PATH"
+.BI \-\-closure " SPEC"
+.BI \-\-trust\-key " HEX"
+.RB [ \-\-dry\-run ]
+.br
+.B pkg compose oci
+.BI \-\-output " PATH"
+.BI \-\-closure " SPEC"
+.BI \-\-trust\-key " HEX"
+.RB [ \-\-layout
+.IR MODE ]
+.RB [ \-\-dry\-run ]
+.br
+.B pkg compose image
+.BI \-\-output " PATH"
+.BI \-\-closure " SPEC"
+.BI \-\-trust\-key " HEX"
+.RB [ \-\-dry\-run ]
+.SH DESCRIPTION
+Resolves a closure from the given specs and materializes it into a deployable
+shape. All four backends share the same front half -- expand specs, resolve
+the closure, verify signatures against the trusted keys -- and differ only in
+what they write.
+.PP
+Composition is not installation. Nothing about the running system changes, and
+the local state database is not touched (except that
+.B "compose root"
+writes a fresh one
+.I inside
+its output).
+.SH BACKENDS
+.TP
+.B root
+Materializes the closure into a target directory as an ordinary FHS tree. The
+composed tree carries its own package database at
+.I <output>/var/lib/pkg
+by default, so the result is self-contained: chroot it, tar it, or boot it.
+.TP
+.B slice
+Composes an immutable signed erofs slice.
+.TP
+.B oci
+Composes an OCI image.
+.B \-\-layout
+selects the layer layout:
+.B merged
+(default) or
+.BR per-slice .
+.TP
+.B image
+Composes a bootable disk image: GPT with an ESP, systemd-boot, default
+partition layout. The closure is materialized into a staging tree beside the
+image, named
+.IR <output>.staging .
+.SH OPTIONS
+.TP
+.BI \-\-output " PATH"
+Required. Where to write. A directory for
+.BR root ,
+a file for the others.
+.TP
+.BI \-\-closure " SPEC"
+Required, repeatable. The specs forming the closure. Accepts the same grammar
+as
+.BR pkg-install (1),
+including
+.BI + set
+references.
+.TP
+.BI \-\-trust\-key " HEX"
+Required, repeatable. A hex-encoded Ed25519 public key to trust. Every manifest
+in the closure must verify against one of them.
+.TP
+.BI \-\-state\-dir " DIR"
+.RB ( root
+only) Where to put the composed tree's package database. Defaults to
+.IR <output>/var/lib/pkg .
+.TP
+.BI \-\-layout " MODE"
+.RB ( oci
+only)
+.B merged
+or
+.BR per-slice .
+Default
+.BR merged .
+.TP
+.B \-\-dry\-run
+Print the resolved closure; write nothing.
+.PP
+All global options apply; see
+.BR pkg (1).
+.SH HELD MEMBERS ARE FATAL HERE
+An interactive
+.BR pkg-install (1)
+proceeds when a set member is held, reporting it and installing the rest. A
+composition does not:
+.PP
+.EX
+error: compose: set member(s) no repo in the chain pins: bzip2, tar
+.EE
+.PP
+An image assembled from a set that could not be fully resolved is not the image
+anyone asked for, and is not reproducible. Fix the chain, or name the members
+you want explicitly.
+.SH OUTPUT
+.PP
+.EX
+compose closure (94 package(s)) \-> /srv/roots/console
+  + bash/bin 5.3\-4
+  + coreutils/bin 9.8\-2
+  ...
+composed target root: /srv/roots/console
+  pkg\-state: /srv/roots/console/var/lib/pkg
+.EE
+.SH JSON
+.PP
+.EX
+{
+  "ok": true,
+  "kind": "compose\-plan",
+  "output": "/srv/roots/console",
+  "install": [ { "name":..., "subpkg":..., "version":... } ]
+}
+.EE
+.SH EXAMPLES
+.SS A minimal filesystem tree
+.PP
+.EX
+PUBKEY=$(cat /etc/pkg/signing.pub)
+pkg compose root \-\-output /srv/roots/console \e
+    \-\-closure +console \-\-trust\-key "$PUBKEY"
+.EE
+.SS Looking before writing
+.PP
+.EX
+pkg compose root \-\-output /srv/roots/console \e
+    \-\-closure +console \-\-trust\-key "$PUBKEY" \-\-dry\-run
+.EE
+.SS Building a closure from explicit packages
+.PP
+.EX
+pkg compose root \-\-output /srv/roots/tiny \e
+    \-\-closure bash \-\-closure coreutils \-\-closure util\-linux \e
+    \-\-trust\-key "$PUBKEY"
+.EE
+.SS Mixing sets and packages
+.PP
+.EX
+pkg compose root \-\-output /srv/roots/dev \e
+    \-\-closure +console \-\-closure git \-\-closure vim \e
+    \-\-trust\-key "$PUBKEY"
+.EE
+.SS Including development content deliberately
+Compose does not read
+.BR "[install] include_subpkgs" ,
+so name what you want:
+.PP
+.EX
+pkg compose root \-\-output /srv/roots/build \e
+    \-\-closure +console \-\-closure gcc \-\-closure glibc/dev \e
+    \-\-trust\-key "$PUBKEY"
+.EE
+.SS Inspecting what came out
+.PP
+.EX
+pkg \-\-state\-root /srv/roots/console/var/lib/pkg list \-\-main
+pkg \-\-state\-root /srv/roots/console/var/lib/pkg \e
+    verify coreutils \-\-root /srv/roots/console
+.EE
+.SS Entering it
+.PP
+.EX
+chroot /srv/roots/console /bin/bash
+.EE
+.SS Keeping the database outside the tree
+.PP
+.EX
+pkg compose root \-\-output /srv/roots/console \e
+    \-\-state\-dir /var/lib/composed/console \e
+    \-\-closure +console \-\-trust\-key "$PUBKEY"
+.EE
+.SS An immutable slice
+.PP
+.EX
+pkg compose slice \-\-output /srv/slices/base.erofs \e
+    \-\-closure +console \-\-trust\-key "$PUBKEY"
+.EE
+.SS An OCI image
+.PP
+.EX
+pkg compose oci \-\-output /srv/oci/console \e
+    \-\-closure +console \-\-trust\-key "$PUBKEY"
+pkg compose oci \-\-output /srv/oci/console \e
+    \-\-layout per\-slice \e
+    \-\-closure +console \-\-trust\-key "$PUBKEY"
+.EE
+.SS A bootable disk image
+.PP
+.EX
+pkg compose image \-\-output /srv/images/urlinux.raw \e
+    \-\-closure +console \-\-trust\-key "$PUBKEY"
+ls \-d /srv/images/urlinux.staging
+.EE
+.SS Trusting more than one key
+During a key rollover both are accepted:
+.PP
+.EX
+pkg compose root \-\-output /srv/roots/console \e
+    \-\-closure +console \e
+    \-\-trust\-key "$OLD_PUBKEY" \-\-trust\-key "$NEW_PUBKEY"
+.EE
+.SS Composing from an unconfigured repository
+.PP
+.EX
+pkg \-\-repo /srv/mirror/Common \-\-repos\-dir /nonexistent \e
+    compose root \-\-output /srv/roots/mirror\-test \e
+    \-\-closure +console \-\-trust\-key "$PUBKEY"
+.EE
+.SS Extracting the closure list for review
+.PP
+.EX
+pkg \-\-json compose root \-\-output /tmp/x \e
+    \-\-closure +console \-\-trust\-key "$PUBKEY" \-\-dry\-run \e
+  | jq \-r '.install[] | "\e(.name)/\e(.subpkg) \e(.version)"'
+.EE
+.SS Watching the materialize
+.PP
+.EX
+pkg \-v compose root \-\-output /srv/roots/console \e
+    \-\-closure +console \-\-trust\-key "$PUBKEY"
+.EE
+.SH NOTES
+.B "compose slice" ", " "compose oci" " and " "compose image"
+read the single
+.B \-\-repo
+directory rather than the configured chain.
+.B "compose root"
+uses the chain.
+.PP
+Triggers are prebaked into composed artifacts rather than run against the live
+system; see
+.BR pkg-triggers (1)
+and
+.IR docs/design/triggers.md .
+.SH EXIT STATUS
+0 on success, 1 on any failure: an unresolvable closure, a held set member, a
+manifest that does not verify against the trusted keys, or a write error.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-bundle (1),
+.BR pkg-install (1),
+.BR pkg-set (1),
+.BR pkg-sign (1),
+.BR pkg-triggers (1),
+.BR pkg-state (5),
+.BR pkg-sets (7),
+.BR pkg-chain (7)
+.PP
+.IR docs/design/composition.md ,
+.IR docs/design/images.md ,
+.IR docs/components/compose-core.md ,
+.IR docs/components/compose-fhs.md ,
+.IR docs/components/compose-slice.md ,
+.IR docs/components/compose-oci.md ,
+.IR docs/components/compose-disk.md

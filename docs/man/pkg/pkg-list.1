@@ -1,0 +1,177 @@
+.TH PKG\-LIST 1 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-list \- list installed packages, or everything the chain makes current
+.SH SYNOPSIS
+.B pkg list
+.RI [ \-\-all ]
+.RI [ \-\-main ]
+.SH DESCRIPTION
+With no options, lists the installed set: one row per installed subpackage,
+with its version-release and the repository it came from.
+.PP
+With
+.BR \-\-all ,
+lists every package the configured repositories make current instead -- the
+chain's answer, after position-decides and name-level shadowing have been
+applied. See
+.BR pkg-chain (7).
+.SH OPTIONS
+.TP
+.B \-\-all
+List every package the chain makes current, not just the installed set.
+.TP
+.B \-\-main
+Collapse each package's runtime subpackages into one row, with the classes it
+carries in brackets. Non-runtime subpackages
+.RB ( dev ,
+.BR man ,
+.BR doc ,
+.BR lang ,
+.BR debug ,
+.BR debugsrc ,
+.BR source )
+stay on their own
+.IR name / subpkg
+row. This is a presentation flag only; JSON is always the flat per-subpackage
+list.
+.PP
+All global options apply; see
+.BR pkg (1).
+.SH OUTPUT
+Flat, one row per subpackage:
+.PP
+.EX
+alsa\-lib/bin        1.2.16.1-2   Common
+alsa\-lib/data       1.2.16.1-2   Common
+alsa\-lib/dev        1.2.16.1-2   Common
+alsa\-lib/lib        1.2.16.1-2   Common
+.EE
+.PP
+Collapsed with
+.BR \-\-main :
+.PP
+.EX
+alsa\-lib            1.2.16.1-2   Common  [/bin, /data, /lib]
+alsa\-lib/dev        1.2.16.1-2   Common
+.EE
+.PP
+With nothing to show:
+.PP
+.EX
+(no packages)
+.EE
+.PP
+The third column is the repository in the chain that answers for the name. It
+reads
+.B local
+when the invocation used a bare
+.B \-\-repo
+directory rather than configured repositories, and
+.B \-
+when no configured repository answers for that name at all -- which for an
+installed package means it is held; see
+.BR pkg-upgrade (1).
+.SH JSON
+.PP
+.EX
+{
+  "ok": true,
+  "source": "installed" | "repo",
+  "packages": [ { "name":..., "subpkg":..., "variant":..., "version":...,
+                  "release":..., "arch":..., "repo":... } ]
+}
+.EE
+.PP
+.B repo
+is null when no configured repository answers.
+.B variant
+is null except for multi-installable packages. JSON is always the flat
+per-subpackage list, whether or not
+.B \-\-main
+was passed.
+.SH EXAMPLES
+.SS What is installed
+.PP
+.EX
+pkg list
+pkg list \-\-main
+.EE
+.SS What is on offer
+.PP
+.EX
+pkg list \-\-all
+pkg list \-\-all \-\-main
+.EE
+.SS Counting
+.PP
+.EX
+pkg list | wc \-l
+pkg list \-\-main | wc \-l
+pkg \-\-json list | jq '.packages | length'
+.EE
+.SS Distinct package names, ignoring subpackages
+.PP
+.EX
+pkg \-\-json list | jq \-r '.packages[].name' | sort \-u
+.EE
+.SS Which repository each installed package came from
+.PP
+.EX
+pkg \-\-json list | jq \-r '.packages[] | "\e(.repo)\et\e(.name)"' \e
+  | sort | uniq \-c | sort \-rn
+.EE
+.SS What is installed that the chain no longer offers
+.PP
+.EX
+pkg \-\-json list \-\-all | jq \-r '.packages[] | "\e(.name)/\e(.subpkg)"' \e
+  | sort \-u > /tmp/offered
+pkg \-\-json list | jq \-r '.packages[] | "\e(.name)/\e(.subpkg)"' \e
+  | sort \-u > /tmp/installed
+comm \-23 /tmp/installed /tmp/offered
+.EE
+.PP
+.B "pkg upgrade \-\-dry\-run"
+reports the same thing as held names, with the reasoning attached.
+.SS Which debug symbols are installed
+.PP
+.EX
+pkg list | grep '/debug'
+.EE
+.SS Which locales are installed
+.PP
+.EX
+pkg list | grep '/lang/' | sed 's|.*/lang/||' | awk '{print $1}' | sort \-u
+.EE
+.SS Everything at a given version
+.PP
+.EX
+pkg \-\-json list | jq \-r '.packages[] | select(.version == "1.13")'
+.EE
+.SS Listing a mounted image instead of the live system
+.PP
+.EX
+pkg \-\-state\-root /mnt/image/var/lib/urlinux list \-\-main
+.EE
+.SS Listing what one unconfigured repository carries
+.PP
+.EX
+pkg \-\-repo /srv/mirror/Common \-\-repos\-dir /nonexistent list \-\-all \-\-main
+.EE
+.SS Diffing two machines
+.PP
+.EX
+ssh hostA 'pkg \-\-json list' | jq \-r '.packages[] | "\e(.name)/\e(.subpkg) \e(.version)-\e(.release)"' | sort > /tmp/a
+ssh hostB 'pkg \-\-json list' | jq \-r '.packages[] | "\e(.name)/\e(.subpkg) \e(.version)-\e(.release)"' | sort > /tmp/b
+diff \-u /tmp/a /tmp/b
+.EE
+.SH EXIT STATUS
+0 on success, including an empty list.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-search (1),
+.BR pkg-query (1),
+.BR pkg-info (1),
+.BR pkg-list-sets (1),
+.BR pkg-state (5),
+.BR pkg-chain (7),
+.BR pkg-subpkgs (7)

@@ -1,0 +1,193 @@
+.TH PKG\-VERIFY 1 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-verify \- verify the on-disk state of an installed package
+.SH SYNOPSIS
+.B pkg verify
+.RI [ options ]
+.I name
+.br
+.B pkg check
+.RI [ options ]
+.I name
+.SH DESCRIPTION
+Checks every file an installed package's manifest claims against what is
+actually on disk.
+.PP
+.I name
+may be a bare name, which verifies every installed subpackage of it, or
+.IR name / subpkg .
+.PP
+Each file gets one verdict. For a regular file: existence, that it is a regular
+file, size, permission bits, then sha256. For a symlink: existence, that it is
+a symlink, and its target. For a directory: existence and that it is a
+directory.
+.PP
+This detects drift, whether accidental (a hand-edit, a failed write) or not (a
+tampered binary). It is not a substitute for signature verification of the
+repository -- the manifest itself is what is being trusted here. See
+.BR pkg-verify-sig (1).
+.SH OPTIONS
+.TP
+.BI \-\-root " DIR"
+Filesystem root the package's absolute paths are checked against. Defaults to
+.BR / ,
+the live system. Point it at a staged tree or a mounted image to verify
+offline.
+.TP
+.B \-\-quiet
+Report only files that fail; omit the
+.B ok
+lines.
+.PP
+All global options apply; see
+.BR pkg (1).
+.SH OUTPUT
+One block per subpackage, one line per file:
+.PP
+.EX
+gzip/bin
+  ok    f /usr/bin/gzip
+  ok    l /usr/bin/gunzip
+  FAIL  sha256 /usr/bin/zcat
+  FAIL  missing /usr/share/man/man1/gzip.1
+.EE
+.PP
+The token after
+.B ok
+is the file type
+.RB ( f ", " l ", " d ).
+The token after
+.B FAIL
+is why:
+.TP
+.B missing
+Not present at all.
+.TP
+.B type
+Present, but not the expected kind.
+.TP
+.B mode
+Permission bits differ.
+.TP
+.B size
+Size differs.
+.TP
+.B sha256
+Content differs.
+.TP
+.B target
+Symlink points somewhere else.
+.TP
+.B io
+Unreadable.
+.PP
+When anything failed, the command exits non-zero with:
+.PP
+.EX
+error: verify: 2 of 47 files failed verification;
+run 'pkg repair gzip' to restore them from the package
+.EE
+.SH JSON
+.PP
+.EX
+{
+  "ok": false,
+  "checked": 47,
+  "failed": 2,
+  "packages": [ { "package": "gzip/bin",
+                  "problems": [ "FAIL  sha256 /usr/bin/zcat", ... ] } ]
+}
+.EE
+.PP
+Note that
+.B ok
+here reflects the verification result, not command success. Only failing lines
+appear in
+.BR problems .
+.SH EXAMPLES
+.SS Verify one package
+.PP
+.EX
+pkg verify gzip
+pkg verify gzip \-\-quiet
+.EE
+.SS Verify one subpackage
+.PP
+.EX
+pkg verify gzip/bin
+.EE
+.SS Verify everything installed
+.PP
+.EX
+pkg \-\-json list | jq \-r '.packages[].name' | sort \-u \e
+  | while read \-r p; do pkg verify "$p" \-\-quiet || true; done
+.EE
+.PP
+Or, keeping only the failures:
+.PP
+.EX
+pkg \-\-json list | jq \-r '.packages[].name' | sort \-u \e
+  | while read \-r p; do
+      pkg verify "$p" \-\-quiet 2>/dev/null | grep FAIL
+    done
+.EE
+.SS Verify a mounted image
+Both flags are needed:
+.B \-\-state\-root
+picks the database,
+.B \-\-root
+picks the filesystem.
+.PP
+.EX
+pkg \-\-state\-root /mnt/image/var/lib/urlinux \e
+    verify coreutils \-\-root /mnt/image
+.EE
+.SS Verify a composed root
+.PP
+.EX
+pkg \-\-state\-root /srv/roots/minimal/var/lib/pkg \e
+    verify coreutils \-\-root /srv/roots/minimal
+.EE
+.SS Just the count
+.PP
+.EX
+pkg \-\-json verify coreutils | jq '{checked, failed}'
+.EE
+.SS Just the drifted paths
+.PP
+.EX
+pkg \-\-json verify coreutils \e
+  | jq \-r '.packages[].problems[]' | awk '{print $3}'
+.EE
+.SS Distinguishing config drift from tampering
+Permission and content changes on a binary are worth investigating; content
+changes on a configuration file usually are not, since that is what
+configuration is for:
+.PP
+.EX
+pkg verify openssh \-\-quiet | grep \-v ' /etc/'
+.EE
+.SS Fixing what verify found
+.PP
+.EX
+pkg repair gzip \-\-dry\-run
+pkg repair gzip
+pkg verify gzip \-\-quiet
+.EE
+.SS Watching the scan
+.PP
+.EX
+pkg \-v verify coreutils
+pkg \-vvv verify coreutils 2>&1 | grep FAIL
+.EE
+.SH EXIT STATUS
+0 when every file verified. 1 when any file failed, or when the name is not
+installed.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-repair (1),
+.BR pkg-query (1),
+.BR pkg-verify-sig (1),
+.BR pkg-provenance (1),
+.BR pkg-state (5),
+.BR pkg-subpkgs (7)

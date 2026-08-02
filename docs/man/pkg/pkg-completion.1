@@ -1,0 +1,98 @@
+.TH PKG\-COMPLETION 1 "2026-08-02" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-completion \- print a shell completion script
+.SH SYNOPSIS
+.B pkg completion
+.I shell
+.SH DESCRIPTION
+Prints a completion script for
+.I shell
+on stdout. Nothing is installed; redirect it where your shell expects it.
+.PP
+.I shell
+is one of
+.BR bash ,
+.BR zsh ,
+.BR fish ,
+.BR elvish ,
+.BR powershell .
+.PP
+The script is generated from the command definition, so it always matches the
+binary that produced it. Regenerate it after upgrading
+.BR pkg .
+.PP
+Completion covers subcommands, aliases and flags. It does not complete package
+names, which would require querying the repository chain on every keystroke.
+.SH OPTIONS
+No command-specific options.
+.SH EXAMPLES
+.SS bash, system-wide
+.PP
+.EX
+pkg completion bash > /usr/share/bash\-completion/completions/pkg
+.EE
+.SS bash, for one user
+.PP
+.EX
+mkdir \-p ~/.local/share/bash\-completion/completions
+pkg completion bash > ~/.local/share/bash\-completion/completions/pkg
+.EE
+.SS bash, in the current shell only
+.PP
+.EX
+source <(pkg completion bash)
+.EE
+.SS zsh, system-wide
+.PP
+.EX
+pkg completion zsh > /usr/share/zsh/site\-functions/_pkg
+.EE
+.SS zsh, for one user
+.PP
+.EX
+mkdir \-p ~/.zfunc
+pkg completion zsh > ~/.zfunc/_pkg
+.EE
+.PP
+With
+.B "fpath=(~/.zfunc $fpath)"
+before
+.B compinit
+in
+.IR ~/.zshrc .
+.SS fish
+.PP
+.EX
+pkg completion fish > ~/.config/fish/completions/pkg.fish
+.EE
+.SS elvish
+.PP
+.EX
+pkg completion elvish > ~/.config/elvish/lib/pkg.elv
+.EE
+.SS Regenerating after an upgrade
+.PP
+.EX
+pkg upgrade pkg\-cli
+pkg completion bash > /usr/share/bash\-completion/completions/pkg
+.EE
+.SS Checking what was generated
+.PP
+.EX
+pkg completion bash | head \-20
+pkg completion bash | wc \-l
+.EE
+.SS In a package recipe or an image bake
+.PP
+.EX
+install \-Dm0644 <(pkg completion bash) \e
+    "$DESTDIR/usr/share/bash\-completion/completions/pkg"
+install \-Dm0644 <(pkg completion zsh) \e
+    "$DESTDIR/usr/share/zsh/site\-functions/_pkg"
+.EE
+.SH EXIT STATUS
+0 on success. 1 when
+.I shell
+is not one of the supported values.
+.SH SEE ALSO
+.BR pkg (1)
