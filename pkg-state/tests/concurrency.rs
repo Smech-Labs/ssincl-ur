@@ -46,12 +46,47 @@ fn lock_is_free(state_root: &std::path::Path) -> bool {
     }
 }
 
+/// "The lock is free" with a bounded wait, for assertions that expect it.
+///
+/// A single probe is not reliable here, and the reason is not this crate's
+/// doing. `Command::spawn` forks, and the child inherits a duplicate of every
+/// open file description in the process; `O_CLOEXEC` does not close them until
+/// `exec`. An flock lives on the description, so a fork in ANY thread briefly
+/// extends the lifetime of a lock held in ANY other thread -- past the point
+/// where the holder dropped its `File`.
+///
+/// This binary has a test that spawns a helper process, so a sibling test
+/// probing its own store lock would fail about one run in three, seeing
+/// EWOULDBLOCK on a lock nobody holds. Measured: the lock came free 262us
+/// later, which is the fork-to-exec window, not a leak. With that test
+/// skipped, 30 runs passed.
+///
+/// The one-second bound is four orders of magnitude above that window, so a
+/// genuinely stranded lock still fails the assertion rather than hanging.
+///
+/// Only the free direction needs this. A lock a live transaction really holds
+/// is held continuously, so the `!lock_is_free` assertions can probe once.
+fn wait_for_free_lock(state_root: &std::path::Path, timeout: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        if lock_is_free(state_root) {
+            return true;
+        }
+        if start.elapsed() >= timeout {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+const LOCK_FREE_TIMEOUT: Duration = Duration::from_secs(1);
+
 #[test]
 fn a_live_transaction_holds_the_store_lock() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let mut state = pkg_state::open(root).unwrap();
-    assert!(lock_is_free(root), "no transaction yet");
+    assert!(wait_for_free_lock(root, LOCK_FREE_TIMEOUT), "no transaction yet");
 
     let mut txn = state.begin_transaction().unwrap();
     txn.add(manifest("held", "main", vec![regular("/usr/bin/held")]))
@@ -62,7 +97,7 @@ fn a_live_transaction_holds_the_store_lock() {
     );
 
     txn.commit().unwrap();
-    assert!(lock_is_free(root), "commit must release the lock");
+    assert!(wait_for_free_lock(root, LOCK_FREE_TIMEOUT), "commit must release the lock");
 }
 
 #[test]
@@ -81,7 +116,7 @@ fn a_rolled_back_transaction_releases_the_store_lock() {
     drop(txn);
 
     assert!(
-        lock_is_free(root),
+        wait_for_free_lock(root, LOCK_FREE_TIMEOUT),
         "dropping a transaction must release the lock, not strand it"
     );
     // And the store is still usable afterwards.
