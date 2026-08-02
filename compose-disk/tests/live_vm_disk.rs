@@ -66,6 +66,8 @@ const SELECTION: &[(&str, &str)] = &[
     ("sysusers", "data"),
     // PID 1 and the login chain.
     ("systemd", "bin"),
+    // sd-boot and sd-stub, for install_bootloader to write onto the ESP.
+    ("systemd", "boot"),
     ("util-linux", "bin"),
     ("shadow", "bin"),
     ("linux-pam", "bin"),
@@ -202,23 +204,10 @@ fn build_bootable_disk() {
     let _pk = pkg_sign::decode_pubkey(trust_hex.trim()).expect("decode trust key");
 
     // --- resolve ------------------------------------------------------------
-    let mut goals: Vec<Goal> = SELECTION
+    let goals: Vec<Goal> = SELECTION
         .iter()
         .map(|(name, sub)| Goal::Install(PackageSpec::any(PackageId::new(*name, *sub))))
         .collect();
-    // Packages that are proposed but not yet in the repo. Optional rather than
-    // listed in SELECTION so the builder keeps working against a repo that
-    // predates them; drop each conditional once its package has landed.
-    for (id, missing) in [(
-        PackageId::new("systemd", "boot"),
-        "the ESP will have no bootloader",
-    )] {
-        if repo.candidates(&id).is_empty() {
-            eprintln!("note: no {}/{} in the repo yet -- {missing}", id.name, id.subpkg);
-        } else {
-            goals.push(Goal::Install(PackageSpec::any(id)));
-        }
-    }
     let closure = Resolver::from_repo(&repo)
         .resolve(&goals)
         .expect("resolve VM closure");
