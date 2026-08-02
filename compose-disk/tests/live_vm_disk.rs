@@ -649,6 +649,56 @@ fn is_runtime(subpkg: &str) -> bool {
     !NON_RUNTIME.contains(&subpkg.split('/').next().unwrap_or(subpkg))
 }
 
+/// Newest (version, release) offered for one id.
+///
+/// Ordered with `cmp_nvr`, never by deriving Ord on the tuple: version
+/// strings do not compare lexically. "9.11" sorts BELOW "9.7" that way, which
+/// would invert coreutils and mark its current 9.11-6 subpkgs as the stale
+/// ones. That is the same trap `cmp_nvr`'s own doc records dispatch-web
+/// falling into with releases.
+fn newest_nvr(repo: &RepoIndex, id: &PackageId) -> Option<(String, u32)> {
+    repo.candidates(id)
+        .iter()
+        .map(|m| (m.package.version.clone(), m.package.release))
+        .max_by(|a, b| pkg_resolve::cmp_nvr(&a.0, a.1 as u64, &b.0, b.1 as u64))
+}
+
+/// Has this subpkg been left behind by its own package?
+///
+/// `load_repos` indexes by walking `pkgs/`, which still holds every artifact
+/// ever published -- including subpkgs the current build no longer produces.
+/// `coreutils/lib` stops at 9.7-5 while coreutils is 9.11-6; `util-linux/lib`
+/// stops at 2.42.2-4 because the libraries moved to the separate
+/// `util-linux-lib` package. `metadata/targets.json` pins neither, and it is
+/// the authority -- a tree walk is not.
+///
+/// Without this a bare name drags those corpses in, they install, and the
+/// first `pkg update` reconciles against the pins and removes six packages
+/// nobody asked it to touch (harmless here, but it also unlinks files running
+/// processes had mapped, so it reports a spurious-looking "needs restart").
+/// The dispatcher's sysroot assembler has guarded against exactly this for
+/// ages: "skipping stale subpkg data (newest 5.3-12, recipe build is 5.3-15)".
+///
+/// Compares against the newest N-V-R across the package's own subpkgs, since
+/// there is no recipe here to ask what the current build produces.
+fn is_stale(repo: &RepoIndex, name: &str, subpkg: &str) -> bool {
+    let this = newest_nvr(repo, &PackageId::new(name, subpkg));
+    let best = repo
+        .ids()
+        .filter(|id| id.name == name)
+        .filter_map(|id| newest_nvr(repo, id))
+        .max_by(|a, b| pkg_resolve::cmp_nvr(&a.0, a.1 as u64, &b.0, b.1 as u64));
+    match (this, best) {
+        (Some(t), Some(b))
+            if pkg_resolve::cmp_nvr(&t.0, t.1 as u64, &b.0, b.1 as u64).is_lt() =>
+        {
+            eprintln!("note: skipping stale {name}/{subpkg} {}-{} (package is at {}-{})", t.0, t.1, b.0, b.1);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Turn the selection into concrete package ids: `+set` expands through
 /// pkg-set, `name/subpkg` is taken as written, and a bare `name` takes every
 /// runtime subpkg the repo carries for it.
@@ -689,7 +739,12 @@ fn expand_selection(
                 );
                 vec![s]
             }
-            None => present.iter().copied().filter(|s| is_runtime(s)).collect(),
+            None => present
+                .iter()
+                .copied()
+                .filter(|s| is_runtime(s))
+                .filter(|s| !is_stale(repo, name, s))
+                .collect(),
         };
         assert!(
             !chosen.is_empty(),
