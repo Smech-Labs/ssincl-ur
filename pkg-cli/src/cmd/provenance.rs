@@ -440,7 +440,7 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
         });
     }
 
-    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let state = pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     let mut installed: Vec<(String, pkg_format::Manifest)> = state
         .list()
         .filter(|(id, _)| id.name == target)

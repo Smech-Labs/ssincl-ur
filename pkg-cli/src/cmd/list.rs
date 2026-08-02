@@ -43,7 +43,7 @@ pub fn run(ctx: &Ctx, args: ListArgs) -> Result<(), Error> {
 /// Installed set from pkg-state, each subpkg attributed to the repo that pins
 /// its name (from the cheap [`repo_owners`] map).
 fn gather_installed(ctx: &Ctx, owners: &BTreeMap<String, String>) -> Result<Vec<Row>, Error> {
-    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let state = pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     Ok(state
         .list()
         .map(|(id, m)| Row {

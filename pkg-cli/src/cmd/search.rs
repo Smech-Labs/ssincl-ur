@@ -101,7 +101,7 @@ fn repo_file_hits(
 /// non-root case) degrades to a warning and repo-only results rather than
 /// failing the whole query.
 fn installed_file_hits(ctx: &Ctx, query: &str) -> Vec<FileHit> {
-    let state = match pkg_state::open(&ctx.state_root) {
+    let state = match pkg_state::open_readonly(&ctx.state_root) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("warning: cannot read installed state: {e}");

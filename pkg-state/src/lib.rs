@@ -19,6 +19,13 @@ pub fn open(root: &std::path::Path) -> Result<State, Error> {
     State::open(root)
 }
 
+/// Open for reading without touching the store. See [`State::open_readonly`];
+/// this is what a command that only answers questions should call, so it
+/// works for an unprivileged user.
+pub fn open_readonly(root: &std::path::Path) -> Result<State, Error> {
+    State::open_readonly(root)
+}
+
 const INSTALLED_DIR: &str = "installed";
 const STAGING_DIR: &str = "installed.staging";
 const INDEX_DIR: &str = "index";

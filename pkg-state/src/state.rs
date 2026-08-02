@@ -37,6 +37,32 @@ impl State {
             recover_orphan_txns(&root.join(STAGING_DIR), &root.join(INSTALLED_DIR))?;
         }
 
+        Self::load(root)
+    }
+
+    /// Open for reading, touching nothing.
+    ///
+    /// `open` creates directories, takes the store lock and runs orphan
+    /// recovery, all of which need write access to a root-owned store. That
+    /// is right for anything that will go on to modify the store, and wrong
+    /// for `list`, `query`, `search` and `verify`, which only read: it made
+    /// them fail for an ordinary user with
+    ///
+    ///   error: state: io error at "/var/lib/urlinux/.lock": Permission denied
+    ///
+    /// because the lock file is opened for write. Asking what is installed is
+    /// not a privileged question, and answering it must not depend on being
+    /// able to repair the store.
+    ///
+    /// Skipping recovery is safe for a reader: an interrupted transaction
+    /// leaves the previous manifests in place, so the worst case is reporting
+    /// the pre-transaction state, which is exactly what a reader that ran a
+    /// moment earlier would have seen anyway. The next writer recovers.
+    pub fn open_readonly(root: &Path) -> Result<Self, Error> {
+        Self::load(root)
+    }
+
+    fn load(root: &Path) -> Result<Self, Error> {
         let manifests = load_all(&root.join(INSTALLED_DIR))?;
         let index = PathIndex::build(&manifests);
         let roots = Roots::load(&root.join(ROOTS_FILE))?;
@@ -276,6 +302,42 @@ fn walk_subpkgs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Asking what is installed is not a privileged question. `open` needs
+    // write access for recovery, so on a root-owned store an ordinary user
+    // got "io error at .../.lock: Permission denied" from `pkg list`.
+    #[test]
+    fn open_readonly_works_where_the_lock_is_unwritable() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join(INSTALLED_DIR)).unwrap();
+        let lock = root.join(LOCK_FILE);
+        std::fs::write(&lock, b"").unwrap();
+        let mut perms = std::fs::metadata(&lock).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&lock, perms).unwrap();
+
+        State::open_readonly(root).expect("a reader must not need the lock");
+        // Running as root defeats the permission bit, so only assert the
+        // writer's failure when the bit actually bites.
+        if std::fs::OpenOptions::new().write(true).open(&lock).is_err() {
+            assert!(State::open(root).is_err(), "the writer path does need it");
+        }
+    }
+
+    // An interrupted transaction leaves the previous manifests in place, so
+    // a reader that skips recovery reports the pre-transaction state -- the
+    // same answer it would have given a moment earlier. The next writer
+    // recovers.
+    #[test]
+    fn open_readonly_does_not_create_anything() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("store");
+        std::fs::create_dir_all(&root).unwrap();
+        State::open_readonly(&root).expect("empty store reads as empty");
+        assert!(!root.join(INSTALLED_DIR).exists(), "reader must not mkdir");
+        assert!(!root.join(LOCK_FILE).exists(), "reader must not make a lock");
+    }
 
     #[test]
     fn load_all_returns_empty_for_missing_dir() {

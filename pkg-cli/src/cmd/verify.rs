@@ -18,7 +18,7 @@ pub(crate) struct Line {
 }
 
 pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
-    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let state = pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     let installed: BTreeSet<PackageId> = state
         .list()
         .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))

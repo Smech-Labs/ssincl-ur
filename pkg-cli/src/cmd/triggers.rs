@@ -55,7 +55,7 @@ pub fn run(ctx: &Ctx, args: TriggersRunArgs) -> Result<(), Error> {
 /// a state error degrades to "no paths" -- the unparameterized rules,
 /// which is all such a system has, still run.
 fn installed_paths(ctx: &Ctx) -> Vec<PathBuf> {
-    let Ok(state) = pkg_state::open(&ctx.state_root) else {
+    let Ok(state) = pkg_state::open_readonly(&ctx.state_root) else {
         verbose::log(1, "no package state; parameterized rules have nothing to name");
         return Vec::new();
     };

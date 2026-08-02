@@ -8,7 +8,7 @@ use crate::cmd::{Ctx, Error};
 use crate::common::subpkg::expand_installed;
 
 pub fn run(ctx: &Ctx, args: QueryArgs) -> Result<(), Error> {
-    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let state = pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     // A bare name reports every installed subpkg of it. Nothing is filtered:
     // query is introspection, so hiding an installed debug subpkg would lie.
     let installed: BTreeSet<PackageId> = state
