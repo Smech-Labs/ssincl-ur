@@ -286,6 +286,7 @@ fn build_bootable_disk() {
     let layout = GptLayout::new(size_gib * GIB, GptLayout::DEFAULT_ESP_BYTES)
         .expect("disk layout");
     let raw = out_dir.join("disk.raw");
+    refuse_to_clobber(&out_dir.join("urlinux.qcow2"));
     compose_disk::create_raw(&raw, &layout).expect("create raw image");
     compose_disk::partition(&raw, &layout).expect("write GPT");
     compose_disk::format_esp(&raw, &layout, ESP_LABEL).expect("format ESP");
@@ -619,6 +620,39 @@ fn rewrite_line(path: &Path, key: &str, newline: &str) {
 /// Warns rather than fails while the systemd recipe still builds with
 /// `-Dbootloader=disabled`: the image is still useful, it just has to be
 /// handed a kernel from outside instead of booting itself.
+/// Stop before destroying an image someone is using.
+///
+/// A rebuild is not an update: `create_raw` unlinks the disk and lays down a
+/// fresh one, so everything done inside the guest -- an account added, a
+/// package installed, a config edited while debugging -- is gone with no
+/// warning and no way back. `COMPOSE_DISK_REUSE_STAGING` does not help; it
+/// only skips package extraction.
+///
+/// That is exactly what happened on 2026-08-01: a rebuild run to pick up
+/// unrelated fixes silently discarded a guest that had been configured by
+/// hand over an afternoon, while its domain was still running.
+///
+/// So an existing image now has to be given up deliberately. Snapshot it
+/// (`virsh snapshot-create-as`), move it aside, or set `COMPOSE_DISK_CLOBBER=1`
+/// to say the contents are known to be disposable.
+fn refuse_to_clobber(qcow2: &Path) {
+    if !qcow2.exists() || std::env::var_os("COMPOSE_DISK_CLOBBER").is_some() {
+        return;
+    }
+    panic!(
+        "{} already exists, and rebuilding replaces it wholesale -- every change \
+         made inside that guest would be lost.\n\
+         \n\
+         Keep it:      virsh -c qemu:///system snapshot-create-as urlinux-disk pre-rebuild\n\
+         Or move it:   mv {0} {0}.bak\n\
+         Or discard:   COMPOSE_DISK_CLOBBER=1 <the same command again>\n\
+         \n\
+         Shut the domain down first either way; overwriting a disk an active \
+         qemu has open corrupts it.",
+        qcow2.display()
+    );
+}
+
 fn install_bootloader(raw: &Path, layout: &GptLayout, staging: &Path) {
     let src = staging.join("usr/lib/systemd/boot/efi/systemd-bootx64.efi");
     if !src.exists() {
