@@ -11597,7 +11597,7 @@
     // itself rather than dragging the whole page sideways with it.
     wrap.appendChild(h("div", { class: "table-scroll" }, h("table", { class: "malware-rules" }, [
       h("thead", null, h("tr", null, [
-        h("th", null, "rule"), h("th", null, "severity"), h("th", null, "status"),
+        h("th", null, "rule"), h("th", null, "status"), h("th", null, "severity"),
         h("th", { class: "num" }, "packages"), h("th", { class: "num" }, "spread"),
         h("th", { class: "num" }, "hits"), h("th", { class: "num" }, "waived"),
         h("th", null, ""),
@@ -11605,8 +11605,11 @@
       h("tbody", null, sorted.map((r) =>
         h("tr", null, [
           h("td", { class: "mono rule-id" }, r.rule_id),
-          h("td", null, malSevBadge(r.severity)),
+          // Disposition sits beside the name: whether a rule gates is
+          // the first thing to know about it, and severity only says
+          // how loud a hit would be if it did.
           h("td", null, malRuleStatus(r)),
+          h("td", null, malSevBadge(r.severity)),
           h("td", { class: "mono num" }, String(r.packages_this_ruleset || 0)),
           h("td", { class: "mono num spread" }, malSpread(r)),
           h("td", { class: "mono num muted" }, String(r.hits_this_ruleset || 0)),
