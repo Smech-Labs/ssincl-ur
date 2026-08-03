@@ -156,32 +156,166 @@ impl PayloadStore for MultiStore {
     }
 }
 
-fn load_repos(dirs: &[PathBuf]) -> RepoIndex {
+/// One repo's *current set*: the artifacts its signed pointer names, nothing
+/// else.
+struct ChainRepo {
+    name: String,
+    index: RepoIndex,
+}
+
+/// Index exactly the `pkg-meta` targets `metadata/targets.json` names.
+///
+/// This is a pointer read, not a search. The repo's `pkgs/` tree holds every
+/// artifact ever published; the pointer names the current one, so reading it
+/// is the only way to learn what the repo *offers* as opposed to what it still
+/// *stores*. Mirrors `pkg-cli`'s `common::repo::load_pointer`, which is the
+/// authority, and inherits its loudness: a target naming a pkg-meta that is
+/// missing from disk is a repo inconsistency and fails here rather than
+/// quietly shrinking the closure.
+///
+/// The pointer carries at most one N-V-R per package id, so nothing downstream
+/// compares versions.
+fn load_pinned(dir: &Path) -> RepoIndex {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        signed: pkg_tuf::Targets,
+    }
+    let path = dir.join("metadata/targets.json");
+    let bytes = std::fs::read(&path)
+        .unwrap_or_else(|e| panic!("read {} ({e}): not a published repo?", path.display()));
+    let env: Envelope = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
+
     let mut idx = RepoIndex::new();
-    for dir in dirs {
-        let mut stack = vec![dir.join("pkgs")];
-        while let Some(d) = stack.pop() {
-            let rd = match std::fs::read_dir(&d) {
-                Ok(rd) => rd,
-                Err(_) => continue,
-            };
-            for entry in rd {
-                let entry = entry.unwrap();
-                let path = entry.path();
-                let ft = entry.file_type().unwrap();
-                if ft.is_dir() {
-                    stack.push(path);
-                } else if path.file_name().and_then(|s| s.to_str()) == Some("pkg-meta") {
-                    let bytes = std::fs::read(&path).unwrap();
-                    match pkg_format::parse(&bytes) {
-                        Ok(m) => idx.insert(m),
-                        Err(e) => eprintln!("skip unparseable {}: {e}", path.display()),
-                    }
-                }
+    for key in env.signed.targets.keys() {
+        if !(key.starts_with("pkgs/") && key.ends_with("/pkg-meta")) {
+            continue;
+        }
+        let meta = dir.join(key);
+        let bytes = std::fs::read(&meta)
+            .unwrap_or_else(|e| panic!("{} names {key}, which is not on disk: {e}", path.display()));
+        idx.insert(
+            pkg_format::parse(&bytes).unwrap_or_else(|e| panic!("parse {}: {e}", meta.display())),
+        );
+    }
+    idx
+}
+
+/// Hold the pointer we composed from to the pin file the *guest* will resolve
+/// against, and fail if they disagree.
+///
+/// They answer the same question through different files. `pkg upgrade` walks
+/// a tier order (`pins.json`, then `provisional_pins.json`, then
+/// `targets.json` -- `pkg-cli`'s `load_current_tiered`), so a guest built from
+/// the pointer but updating from a pin file that has moved on would reconcile
+/// against a set it was never composed from, and the first `pkg update` would
+/// churn. Checking it here turns that into a build failure instead of an image
+/// that misbehaves once it is running.
+///
+/// Name-level, because that is what a pin is: one N-V-R per package name,
+/// covering every subpkg of it.
+fn check_pins_agree(dir: &Path, repo: &str, index: &RepoIndex) {
+    #[derive(serde::Deserialize)]
+    struct PinFile {
+        pins: std::collections::BTreeMap<String, PinEntry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct PinEntry {
+        version: String,
+        release: u32,
+    }
+    let Some((path, bytes)) = ["pins.json", "provisional_pins.json"]
+        .iter()
+        .map(|f| dir.join("metadata").join(f))
+        .find_map(|p| std::fs::read(&p).ok().map(|b| (p, b)))
+    else {
+        eprintln!("note: {repo} publishes no pin file; the guest will resolve by targets.json too");
+        return;
+    };
+    let pf: PinFile = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
+
+    let mut disagree = Vec::new();
+    for m in index.manifests() {
+        let Some(pin) = pf.pins.get(&m.package.name) else {
+            disagree.push(format!(
+                "{}: pointer has {}-{}, pin file names it not at all",
+                m.package.name, m.package.version, m.package.release
+            ));
+            continue;
+        };
+        if (&m.package.version, m.package.release) != (&pin.version, pin.release) {
+            disagree.push(format!(
+                "{}: pointer has {}-{}, pin file names {}-{}",
+                m.package.name, m.package.version, m.package.release, pin.version, pin.release
+            ));
+        }
+    }
+    disagree.sort();
+    disagree.dedup();
+    assert!(
+        disagree.is_empty(),
+        "{repo}: {} disagrees with metadata/targets.json, so the image and the \
+         guest would not resolve the same current set:\n  {}",
+        path.file_name().unwrap().to_string_lossy(),
+        disagree.join("\n  ")
+    );
+}
+
+/// The chain's visible index, highest-precedence repo first.
+///
+/// Shadowing is **name-level**: every subpkg of a name comes from the one repo
+/// that wins that name, never assembled from two at once. Common ships
+/// `expect/debugsrc` where Base does not, and their `expect/bin` payloads
+/// differ at an identical N-V-R, so falling through per-subpkg would build a
+/// package out of two different builds. `pkg-cli`'s `common::chain` is the
+/// authority for this rule; this is the same rule over pointer-loaded indexes,
+/// where "carries the name" and "pins the name" are the same thing.
+fn chain_index(repos: &[ChainRepo]) -> RepoIndex {
+    let mut out = RepoIndex::new();
+    let mut winner: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    for repo in repos {
+        for m in repo.index.manifests() {
+            winner.entry(m.package.name.as_str()).or_insert(&repo.name);
+        }
+    }
+    let mut shadowed = 0usize;
+    for repo in repos {
+        for m in repo.index.manifests() {
+            if winner.get(m.package.name.as_str()) == Some(&repo.name.as_str()) {
+                out.insert(m.clone());
+            } else {
+                shadowed += 1;
             }
         }
     }
-    idx
+    eprintln!(
+        "index: {} ids current across the chain, {shadowed} shadowed by a higher repo",
+        out.ids().count()
+    );
+    out
+}
+
+/// Load the repo chain from `COMPOSE_DISK_LIVE_REPO`, which is written
+/// lowest-precedence first (`Base:Common`) to match the `consumes` edges baked
+/// into the guest's `/etc/pkg/repos.d`. The chain itself runs highest first.
+fn load_chain(dirs: &[PathBuf]) -> RepoIndex {
+    let repos: Vec<ChainRepo> = dirs
+        .iter()
+        .rev()
+        .map(|d| {
+            let name = d
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("repo")
+                .to_string();
+            let index = load_pinned(d);
+            check_pins_agree(d, &name, &index);
+            eprintln!("{name}: {} current package(s)", index.ids().count());
+            ChainRepo { name, index }
+        })
+        .collect();
+    chain_index(&repos)
 }
 
 #[test]
@@ -197,7 +331,7 @@ fn build_bootable_disk() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(20);
 
-    let repo = load_repos(&dirs);
+    let repo = load_chain(&dirs);
     let store = MultiStore { dirs: dirs.clone() };
     let trust_hex = std::fs::read_to_string(&trust_path).unwrap();
     let _pk = pkg_sign::decode_pubkey(trust_hex.trim()).expect("decode trust key");
@@ -649,56 +783,6 @@ fn is_runtime(subpkg: &str) -> bool {
     !NON_RUNTIME.contains(&subpkg.split('/').next().unwrap_or(subpkg))
 }
 
-/// Newest (version, release) offered for one id.
-///
-/// Ordered with `cmp_nvr`, never by deriving Ord on the tuple: version
-/// strings do not compare lexically. "9.11" sorts BELOW "9.7" that way, which
-/// would invert coreutils and mark its current 9.11-6 subpkgs as the stale
-/// ones. That is the same trap `cmp_nvr`'s own doc records dispatch-web
-/// falling into with releases.
-fn newest_nvr(repo: &RepoIndex, id: &PackageId) -> Option<(String, u32)> {
-    repo.candidates(id)
-        .iter()
-        .map(|m| (m.package.version.clone(), m.package.release))
-        .max_by(|a, b| pkg_resolve::cmp_nvr(&a.0, a.1 as u64, &b.0, b.1 as u64))
-}
-
-/// Has this subpkg been left behind by its own package?
-///
-/// `load_repos` indexes by walking `pkgs/`, which still holds every artifact
-/// ever published -- including subpkgs the current build no longer produces.
-/// `coreutils/lib` stops at 9.7-5 while coreutils is 9.11-6; `util-linux/lib`
-/// stops at 2.42.2-4 because the libraries moved to the separate
-/// `util-linux-lib` package. `metadata/targets.json` pins neither, and it is
-/// the authority -- a tree walk is not.
-///
-/// Without this a bare name drags those corpses in, they install, and the
-/// first `pkg update` reconciles against the pins and removes six packages
-/// nobody asked it to touch (harmless here, but it also unlinks files running
-/// processes had mapped, so it reports a spurious-looking "needs restart").
-/// The dispatcher's sysroot assembler has guarded against exactly this for
-/// ages: "skipping stale subpkg data (newest 5.3-12, recipe build is 5.3-15)".
-///
-/// Compares against the newest N-V-R across the package's own subpkgs, since
-/// there is no recipe here to ask what the current build produces.
-fn is_stale(repo: &RepoIndex, name: &str, subpkg: &str) -> bool {
-    let this = newest_nvr(repo, &PackageId::new(name, subpkg));
-    let best = repo
-        .ids()
-        .filter(|id| id.name == name)
-        .filter_map(|id| newest_nvr(repo, id))
-        .max_by(|a, b| pkg_resolve::cmp_nvr(&a.0, a.1 as u64, &b.0, b.1 as u64));
-    match (this, best) {
-        (Some(t), Some(b))
-            if pkg_resolve::cmp_nvr(&t.0, t.1 as u64, &b.0, b.1 as u64).is_lt() =>
-        {
-            eprintln!("note: skipping stale {name}/{subpkg} {}-{} (package is at {}-{})", t.0, t.1, b.0, b.1);
-            true
-        }
-        _ => false,
-    }
-}
-
 /// Turn the selection into concrete package ids: `+set` expands through
 /// pkg-set, `name/subpkg` is taken as written, and a bare `name` takes every
 /// runtime subpkg the repo carries for it.
@@ -739,12 +823,7 @@ fn expand_selection(
                 );
                 vec![s]
             }
-            None => present
-                .iter()
-                .copied()
-                .filter(|s| is_runtime(s))
-                .filter(|s| !is_stale(repo, name, s))
-                .collect(),
+            None => present.iter().copied().filter(|s| is_runtime(s)).collect(),
         };
         assert!(
             !chosen.is_empty(),

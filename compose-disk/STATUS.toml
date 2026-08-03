@@ -2,8 +2,32 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-disk.md"
 progress_pct = 35
-last_updated = "2026-08-01"
+last_updated = "2026-08-03"
 notes = """
+2026-08-03: the bring-up builder resolves from the repos' signed
+pointers instead of walking pkgs/. load_pinned() indexes exactly the
+pkg-meta targets metadata/targets.json names, so the index carries one
+N-V-R per id by construction and nothing downstream compares versions
+-- newest_nvr(), is_stale() and the cmp_nvr calls are gone. The tree
+walk saw every artifact ever published, including subpkgs the current
+build no longer produces (coreutils/lib stopped at 9.7-5 while
+coreutils is 9.11-6; util-linux/lib moved out to util-linux-lib), so a
+bare name dragged those corpses in and the guest's first `pkg update`
+removed six packages nobody asked it to touch. A pointer simply does
+not name them.
+
+Repos are now a chain rather than a union, highest precedence last in
+COMPOSE_DISK_LIVE_REPO, with name-level shadowing (pkg-cli's
+common::chain is the authority for that rule). On the live repos this
+is load-bearing for exactly one name: Common shadows all six of Base's
+expect subpkgs, whose bin payloads differ at an identical N-V-R.
+
+check_pins_agree() holds the pointer we composed from against the pin
+file the guest will resolve against (pins.json, else
+provisional_pins.json -- pkg-cli's tier order), and fails the build if
+they disagree, so a divergence surfaces here instead of as an image
+that churns on its first update. Base and Common agree today.
+
 2026-08-01: GPT + ESP assembly landed as real, reusable API (src/gpt.rs):
 GptLayout (pure, unit-tested offsets) plus create_raw / partition /
 format_esp / esp_mkdir / esp_copy / esp_list / build_root_ext4 /

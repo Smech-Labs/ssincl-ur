@@ -23,5 +23,8 @@ compose-fhs = { path = "../compose-fhs" }
 pkg-format = { path = "../pkg-format" }
 pkg-set = { path = "../pkg-set" }
 pkg-sign = { path = "../pkg-sign" }
+pkg-tuf = { path = "../pkg-tuf" }
 repo-layout = { path = "../repo-layout" }
+serde = { workspace = true }
+serde_json = { workspace = true }
 test-vm = { path = "../test-vm" }
