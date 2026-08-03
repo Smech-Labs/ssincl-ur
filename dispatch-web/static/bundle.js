@@ -7845,6 +7845,26 @@
           cve.error = String((e && e.message) || e);
         }
       }
+      // The malware scan for this target's (name, version) -- the fourth
+      // ingest criterion's row in the review overview. Same shape as the
+      // CVE fetch above: separate journal, viewer-gated, degrades to
+      // "unavailable" rather than failing the page.
+      //
+      // The row renders whether or not a scan exists, and that is the
+      // point: "not scanned" is a real state with a consequence, not an
+      // absence to hide. Once the criterion is armed a missing scan
+      // refuses promotion, so an operator has to be able to see the hole
+      // before it becomes a refusal.
+      const malware = { scan: null, error: null };
+      if (tname && tver) {
+        try {
+          const q = new URLSearchParams({ name: tname, version: tver, subject: "source" });
+          const rows = (await apiGet(`/malware/v1/scans?${q.toString()}`)) || [];
+          malware.scan = rows.length ? rows[0] : null;
+        } catch (e) {
+          malware.error = String((e && e.message) || e);
+        }
+      }
       // The target repo's baseline package-check counts -- the build a
       // promotion would replace. The dispatcher keys it by the canonical
       // N-V-R (+ registry, == repo 1:1). Proxied + viewer-gated; degrades
@@ -7901,7 +7921,7 @@
             ),
         });
       }
-      slot.appendChild(renderTargetDetail(d, targetId, openContents, cve, testing));
+      slot.appendChild(renderTargetDetail(d, targetId, openContents, cve, testing, malware));
       // A deep link (?scratch=&subpkg= in the hash, set by a modifier-
       // click or a bookmark) opens the modal on first paint; every
       // open/close after that is DOM-only.
@@ -8335,7 +8355,7 @@
     ];
   }
 
-  function renderTargetReview(d, cve, testing, targetId) {
+  function renderTargetReview(d, cve, testing, targetId, malware) {
     const t = d.target;
 
     // 1. License -- state word + [resolve] when the daemon flagged the
@@ -8403,7 +8423,55 @@
       }
     }
 
-    // 3. Testing -- the candidate's package-check counts (FROM = source
+    // 3. Malware -- the fourth ingest criterion. Always rendered, even
+    //    with no scan: "not scanned" is the state that will refuse a
+    //    promotion once the criterion is armed, so it has to be visible
+    //    before it starts biting rather than after.
+    const ms = malware && malware.scan;
+    let malState;
+    let malDetail = null;
+    let malFree = null;
+    if (malware && malware.error) {
+      malState = h("span", { class: "muted", title: malware.error }, "unavailable");
+      malFree = h("span", { class: "muted" }, "set token to load");
+    } else if (!ms) {
+      malState = h("span", { class: "empty" }, "not scanned");
+      malFree = h(
+        "span",
+        {
+          class: "muted",
+          title:
+            "The scan runs before a first build, or via `designer malware-gaps --scan`. " +
+            "Once the criterion is armed, a candidate with no scan is refused at promotion: " +
+            "a criterion that passes when it did not run is not a criterion.",
+        },
+        "will refuse promotion once armed",
+      );
+    } else {
+      malState = malStatusBadge(ms.status);
+      malDetail = h(
+        "a",
+        { href: `#/malware/scans/${encodeURIComponent(ms.id)}` },
+        "scan",
+      );
+      const n = ms.finding_count || 0;
+      malFree =
+        n > 0
+          ? h("span", { title: `max severity ${ms.max_severity}` }, [
+              `${n} gating finding${n === 1 ? "" : "s"} `,
+              malSevBadge(ms.max_severity),
+            ])
+          : h(
+              "span",
+              {
+                class: "muted",
+                title: `ruleset ${ms.ruleset_version}, engine ${ms.engine}`,
+              },
+              "no gating findings",
+            );
+    }
+
+    // 4. Testing -- the candidate's package-check counts (FROM = source
     //    closure) vs the target repo's baseline (TO, fetched by the
     //    caller). Regression = more failures or fewer passes; equal-or-
     //    better, a new package, or no suite disposition automatically. A
@@ -8507,7 +8575,7 @@
       testFree = freeSummaryCell();
     }
 
-    // 4. Code and outputs -- the designer proposal decision (the recipe +
+    // 5. Code and outputs -- the designer proposal decision (the recipe +
     //    build-outputs review). approve/reject/withdraw when there is an
     //    open proposal; state falls back to the target state; detail jumps
     //    to the diff/recipe/outputs sections below; freeform is the
@@ -8581,6 +8649,7 @@
           null,
           review5Row("License", licDispo, licState, licDetail, licFree),
           review5Row("Vulnerabilities", cveDispo, cveState, cveDetail, cveFree),
+          review5Row("Malware", null, malState, malDetail, malFree),
           review5Row("Testing", testDispo, testState, testDetail, testFree),
           review5Row("Code and outputs", codeDispo, codeState, codeDetail, codeFree),
         ),
@@ -8588,7 +8657,7 @@
     );
   }
 
-  function renderTargetDetail(d, targetId, onSubpkgClick, cve, testing) {
+  function renderTargetDetail(d, targetId, onSubpkgClick, cve, testing, malware) {
     const wrap = h("div", { class: "designer-target-detail" });
     const t = d.target;
 
@@ -8673,7 +8742,7 @@
 
     // Unified review overview (License / Vulnerabilities / Code and
     // outputs) -- the quick-action summary, right under the meta table.
-    wrap.appendChild(renderTargetReview(d, cve, testing, targetId));
+    wrap.appendChild(renderTargetReview(d, cve, testing, targetId, malware));
 
     // The pending-proposal decision (approve/reject/withdraw + rationale)
     // now lives in the review overview above (Code and outputs row). The
