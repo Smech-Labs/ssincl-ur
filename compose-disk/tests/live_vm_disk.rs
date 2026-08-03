@@ -125,9 +125,27 @@ const ESP_LABEL: &str = "URLINUXESP";
 /// to protect and it only removes the DRM drivers that could render a console
 /// at all. Wants linux-kernel-stable 7.1.5-2 or newer, which is the first with
 /// a framebuffer console configured.
+///
+/// `audit=0` is what keeps the guest out of `degraded`. The kernel is built
+/// CONFIG_AUDIT=y, so its audit netlink accepts user messages -- and rejects
+/// systemd-update-utmp's with EINVAL, because that message's body is empty and
+/// the kernel refuses a user record with under two characters of text. systemd
+/// tolerates EPERM from that call and nothing else, so it logs an error and
+/// exits 1 having *already written the utmp record*: `who -b` and `last` are
+/// correct, one unit is failed, and the whole system reports degraded.
+///
+/// Turning the subsystem off makes the kernel accept-and-drop user messages
+/// instead, which is the honest state here: we ship no auditd, so nothing
+/// consumes audit records and the subsystem has no reader. Measured both ways
+/// on this image -- with it, one failed unit and `degraded`; without it, zero
+/// failed units and `running`, utmp unaffected.
+///
+/// This is a workaround, not the fix. The fix is upstream-shaped: systemd
+/// should treat EINVAL from that send like EPERM. Revisit if we ever ship
+/// auditd, since then the subsystem needs to be on and the failure returns.
 fn cmdline() -> String {
     format!(
-        "root=PARTUUID={} rw console=ttyS0,115200 console=tty0 systemd.firstboot=off",
+        "root=PARTUUID={} rw console=ttyS0,115200 console=tty0 systemd.firstboot=off audit=0",
         compose_disk::ROOT_PARTUUID
     )
 }

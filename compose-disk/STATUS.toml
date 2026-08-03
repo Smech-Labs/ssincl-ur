@@ -4,6 +4,22 @@ spec = "docs/components/compose-disk.md"
 progress_pct = 40
 last_updated = "2026-08-03"
 notes = """
+2026-08-03: the guest reaches `running`, not `degraded`. One failed unit
+caused it: systemd-update-utmp.service. It fails on the AUDIT side, not
+the utmp side -- /run/utmp, /var/log/wtmp, the utmp group and
+systemd-tmpfiles are all correct, and `who -b` and `last` show the boot
+record, because on_reboot() sends the audit message first and writes the
+utmp record afterwards regardless. The kernel is CONFIG_AUDIT=y and
+rejects that message with EINVAL (its body is empty, and a user record
+needs two characters of text); systemd tolerates EPERM from that send
+and nothing else, so it exits 1 having already done its job. Booting
+audit=0 makes the kernel accept-and-drop user messages instead, which
+matches reality here -- no auditd ships, so nothing reads them.
+Measured both ways: with audit, 1 failed unit + degraded; without, 0
+failed + running, utmp unaffected. A workaround; the fix is upstream
+(systemd should treat EINVAL like EPERM) and this must be revisited if
+auditd ever ships.
+
 2026-08-03: the composed image BOOTS ITSELF. Proven with nothing handed
 to qemu but the disk: OVMF -> sd-boot -> the seeded BLS entry -> kernel
 -> autologin root shell. Every earlier boot was seeded from outside via
