@@ -577,6 +577,8 @@ table.catalog-list,
 table.build-failures-table,
 table.license-patterns,
 table.layer-jobs,
+table.malware-scans,
+table.malware-rules,
 table.runs {
   table-layout: auto;
 }
@@ -614,6 +616,91 @@ table.license-patterns td.reason {
 .license-corpus .muted { color: var(--fg-mute); font-style: italic; }
 .license-corpus td.muted { color: var(--fg-mute); font-style: italic; }
 .license-corpus .license-section { margin-top: 1.4em; }
+
+/* Malware review tables.
+ *
+ * All four opted out of fixed layout above. Under fixed layout the
+ * rules table gave each of its eight columns 12.5%: "hits" and
+ * "waived" bathed in whitespace holding a three-digit number while
+ * rule ids like obfuscation.encoded-payload truncated, and the
+ * findings table gave a third of the page to an empty button column
+ * while the evidence -- the only thing there worth reading -- ellipsed
+ * after a few characters.
+ *
+ * Auto layout alone is not enough, because the browser then sizes to
+ * the widest cell and a 512-byte evidence string would push the table
+ * off the page. So the wide columns are capped and the narrow ones
+ * pinned; everything still truncates per the universal nowrap rule,
+ * but it truncates from the column that has words to spare. */
+/* Content-sized rather than stretched to 100%. Every column here holds
+   a short token, so a full-width table spends its slack on one dead gap
+   between the rule id and the severity instead of on anything. */
+/* A content-sized table has a floor: eight columns of mono text will
+   not fit a narrow window, and without this the document itself gets a
+   horizontal scrollbar and the promote buttons end up off-screen. The
+   table scrolls inside its own box instead. */
+.table-scroll { overflow-x: auto; }
+table.malware-rules { width: auto; }
+/* No max-width on the rule id: under auto layout a max-width reads as
+   a PREFERRED width, so capping it at 22em widened the column to 22em
+   and reintroduced the gap it was meant to prevent. Rule ids are
+   compiled constants and the longest is 27 characters, so content
+   sizing is already bounded. */
+table.malware-rules td.num, table.malware-rules th.num { text-align: right; }
+/* Counts are read by scanning down a column, and ragged-left digits
+   defeat that.
+   No `width: 1%` here, though it is the usual shrink-this-column
+   idiom: a percentage has to resolve against a definite table width,
+   so it silently cancels the `width: auto` above and the table snaps
+   back to filling its container. Content sizing already makes these
+   columns as narrow as their contents. */
+table.malware-rules th.num, table.malware-rules td.actions { white-space: nowrap; }
+/* Hits and waived are deliberately muted and last: the header text
+   says spread decides promotion, and the column order should not
+   argue with it. */
+table.malware-rules td.muted { color: var(--fg-mute); }
+
+/* Spread reads as a bar plus its digits. Fixed width so the bars share
+   a baseline -- a bar you cannot compare against its neighbour is just
+   decoration. */
+.spread-cell { display: inline-flex; align-items: center; gap: 0.5em; justify-content: flex-end; }
+.spread-pct { min-width: 3.4em; text-align: right; }
+.spread-bar {
+  display: inline-block; width: 6em; height: 0.55em;
+  background: var(--border); border-radius: 1px; overflow: hidden;
+}
+.spread-bar i { display: block; height: 100%; background: var(--fg-mute); }
+
+/* Findings and verdicts KEEP the default fixed layout, unlike the two
+   above. Evidence is head-capped at 512 bytes and never wraps, so under
+   auto layout the table sizes to the longest one and runs off the right
+   of the page -- measured at 1400px wide, the evidence column pushed a
+   horizontal scrollbar onto the whole document. Fixed layout plus a
+   pinned path and button column leaves the remainder to evidence, which
+   then ellipses inside the viewport the way every other list here
+   does. The full text is on the row's title attribute. */
+table.malware-findings td:first-child, table.malware-findings th:first-child {
+  width: 24em;
+}
+table.malware-findings td:last-child, table.malware-findings th:last-child {
+  width: 6em;
+}
+table.malware-verdicts td:first-child, table.malware-verdicts th:first-child {
+  width: 8em;
+}
+table.malware-verdicts td:nth-child(3), table.malware-verdicts th:nth-child(3) {
+  width: 10em;
+}
+table.malware-verdicts td:last-child, table.malware-verdicts th:last-child {
+  width: 13em;
+}
+
+/* Scans: the package name and the timestamp are fixed-shape, the rest
+   are badges. Nothing here needs to grow, so let the table size to its
+   content instead of stretching seven columns across the page. */
+table.malware-scans { width: auto; min-width: 60%; }
+table.malware-scans td:first-child { max-width: 20em; }
+
 /* Scan-verdict status word: hue carries the distinction (Dark Reader
    remaps lightness), no backgrounds. auto = machine-clean (green),
    resolved = human-decided (blue), attached = legacy grandfathered

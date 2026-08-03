@@ -11378,7 +11378,7 @@
       const d = (MAL_SEV_ORDER[b.max_severity] || 0) - (MAL_SEV_ORDER[a.max_severity] || 0);
       return d || String(b.scanned_at).localeCompare(String(a.scanned_at));
     });
-    return h("table", { class: "grid" }, [
+    return h("table", { class: "malware-scans" }, [
       h("thead", null, h("tr", null, [
         h("th", null, "package"),
         h("th", null, "version"),
@@ -11450,7 +11450,7 @@
     const verdicts = scan.verdicts || [];
     if (verdicts.length) {
       wrap.appendChild(h("h3", null, "verdict history"));
-      wrap.appendChild(h("table", { class: "grid" }, [
+      wrap.appendChild(h("table", { class: "malware-verdicts" }, [
         h("thead", null, h("tr", null, [
           h("th", null, "status"), h("th", null, "rationale"),
           h("th", null, "by"), h("th", null, "at"),
@@ -11481,7 +11481,7 @@
     const out = h("div");
     for (const [ruleId, rows] of byRule) {
       out.appendChild(h("h4", null, [ruleId, " ", malSevBadge(rows[0].severity), ` (${rows.length})`]));
-      out.appendChild(h("table", { class: "grid" }, [
+      out.appendChild(h("table", { class: "malware-findings" }, [
         h("thead", null, h("tr", null, [
           h("th", null, "path"), h("th", null, "evidence"), h("th", null, ""),
         ])),
@@ -11592,26 +11592,41 @@
     );
     // Ascending spread: the promotable candidates surface first.
     const sorted = rules.slice().sort((a, b) => (a.packages_this_ruleset || 0) - (b.packages_this_ruleset || 0));
-    wrap.appendChild(h("table", { class: "grid" }, [
+    // The rules table cannot shrink below its content: eight columns of
+    // mono text. On a narrow window it has to scroll, and it scrolls
+    // itself rather than dragging the whole page sideways with it.
+    wrap.appendChild(h("div", { class: "table-scroll" }, h("table", { class: "malware-rules" }, [
       h("thead", null, h("tr", null, [
         h("th", null, "rule"), h("th", null, "severity"), h("th", null, "status"),
-        h("th", null, "hits"), h("th", null, "packages"), h("th", null, "spread"),
-        h("th", null, "waived"), h("th", null, ""),
+        h("th", { class: "num" }, "packages"), h("th", { class: "num" }, "spread"),
+        h("th", { class: "num" }, "hits"), h("th", { class: "num" }, "waived"),
+        h("th", null, ""),
       ])),
       h("tbody", null, sorted.map((r) =>
         h("tr", null, [
-          h("td", { class: "mono" }, r.rule_id),
+          h("td", { class: "mono rule-id" }, r.rule_id),
           h("td", null, malSevBadge(r.severity)),
           h("td", null, malRuleStatus(r)),
-          h("td", { class: "mono" }, String(r.hits_this_ruleset || 0)),
-          h("td", { class: "mono" }, String(r.packages_this_ruleset || 0)),
-          h("td", { class: "mono" }, `${r.spread_pct || 0}%`),
-          h("td", { class: "mono muted" }, String(r.waived_count || 0)),
-          h("td", null, malRuleActions(r)),
+          h("td", { class: "mono num" }, String(r.packages_this_ruleset || 0)),
+          h("td", { class: "mono num spread" }, malSpread(r)),
+          h("td", { class: "mono num muted" }, String(r.hits_this_ruleset || 0)),
+          h("td", { class: "mono num muted" }, String(r.waived_count || 0)),
+          h("td", { class: "actions" }, malRuleActions(r)),
         ]),
       )),
-    ]));
+    ])));
     return wrap;
+  }
+
+  // Spread is the number the promotion decision turns on, and thirteen
+  // bare percentages do not sort themselves by eye. The bar carries the
+  // comparison; the digits stay for the exact value.
+  function malSpread(r) {
+    const pct = Number(r.spread_pct || 0);
+    return h("span", { class: "spread-cell", title: `${pct}% of scanned packages` }, [
+      h("span", { class: "spread-pct" }, `${pct.toFixed(1)}%`),
+      h("span", { class: "spread-bar" }, h("i", { style: `width:${Math.min(100, pct)}%` })),
+    ]);
   }
 
   function malRuleStatus(r) {
