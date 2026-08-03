@@ -184,7 +184,7 @@ fn build_fixture() -> Fixture {
 /// A stage repo realizing `realizes`; `primary` marks it the registry's
 /// primary target (what a dispatch with no named repo resolves to).
 fn api_stage_repo(name: &str, root: std::path::PathBuf, realizes: &str, primary: bool) -> StageRepoConfig {
-    StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
+    StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
         name: name.into(),
         url: None,
         trust_root_path: root.join("metadata/1.root.json"),
@@ -547,7 +547,7 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
+            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
                 name: "Base".into(),
                 root: tmp.path().join("repo/Base"),
                 url: None,
@@ -653,7 +653,8 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
             stage_repos: vec![StageRepoConfig {
                 watch_upstream: true,
                 watch_cve: true,
-                watch_bump: true, scratch_floor: false,
+                watch_bump: true,
+                watch_malware: true, scratch_floor: false,
                 name: "Base".into(),
                 root: tmp.path().join("repo/Base"),
                 url: None,
@@ -765,7 +766,8 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
     let repo = |name: &str, primary: bool, realizes: Option<&str>| StageRepoConfig {
         watch_upstream: true,
         watch_cve: true,
-        watch_bump: true, scratch_floor: false,
+        watch_bump: true,
+        watch_malware: true, scratch_floor: false,
         name: name.into(),
         root: tmp.path().join("repo").join(name),
         url: None,
@@ -916,7 +918,8 @@ async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
     let base = StageRepoConfig {
         watch_upstream: true,
         watch_cve: true,
-        watch_bump: true, scratch_floor: false,
+        watch_bump: true,
+        watch_malware: true, scratch_floor: false,
         name: "Base".into(),
         root: tmp.path().join("repo/Base"),
         url: None,
@@ -1321,7 +1324,7 @@ async fn create_registry_standalone_then_realize_it() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
+            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
                 name: "Base".into(),
                 root: tmp.path().join("repo/Base"),
                 url: None,
@@ -1413,7 +1416,7 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
         default_mode: BuildMode::Bootstrap,
         closure: None,
     }];
-    let mk = |name: &str, primary: bool, floor: Option<&str>| StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
+    let mk = |name: &str, primary: bool, floor: Option<&str>| StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
         name: name.into(),
         root: tmp.path().join("repo").join(name),
         url: None,
@@ -1545,7 +1548,7 @@ async fn create_repo_set_primary_then_move_the_scratch_floor() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
+            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
                 name: "Buildroot-2.5".into(),
                 root: tmp.path().join("repo/Buildroot-2.5"),
                 url: None,
@@ -1752,7 +1755,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
+            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
                 name: "test-stage".into(),
                 root: stage_root,
                 url: None,
@@ -1835,7 +1838,8 @@ async fn converge_status_flags_a_keyless_repo_instead_of_planning_work() {
             stage_repos: vec![StageRepoConfig {
                 watch_upstream: true,
                 watch_cve: true,
-                watch_bump: true, scratch_floor: false,
+                watch_bump: true,
+                watch_malware: true, scratch_floor: false,
                 name: "Stage".into(),
                 root: stage_root,
                 url: None,
@@ -2004,7 +2008,7 @@ async fn converge_status_reports_built_buildable_blocked() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
+            stage_repos: vec![StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
                 name: "test-stage".into(),
                 root: stage_root,
                 url: None,
@@ -2103,7 +2107,7 @@ async fn converge_realizes_two_repos_independently() {
         bus.clone(),
         usize::MAX,
     ));
-    let stage = |name: &str, root: std::path::PathBuf, primary: bool| StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, scratch_floor: false, 
+    let stage = |name: &str, root: std::path::PathBuf, primary: bool| StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
         name: name.into(),
         url: None,
         trust_root_path: root.join("metadata/1.root.json"),
@@ -3821,6 +3825,7 @@ fn federated_fixture(base_url: &str) -> (Fixture, std::path::PathBuf) {
             watch_upstream: false,
             watch_cve: false,
             watch_bump: false,
+            watch_malware: true,
             scratch_floor: false,
             name: "Remote".into(),
             url: Some(base_url.to_string()),
