@@ -11393,8 +11393,14 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
+      // The queue is fetched BY STATUS, not sliced out of a page of
+      // every scan ever recorded. With five rulesets of history the
+      // journal holds 3,167 rows, so a `?limit=500` window covered only
+      // part of the newest sweep and the review queue silently showed 8
+      // of 10 packages. A review surface that truncates is worse than
+      // one that errors: it reads as "you are done".
       const [scans, stats] = await Promise.all([
-        apiGet("/malware/v1/scans?limit=500"),
+        apiGet("/malware/v1/scans?status=NeedsReview&limit=500"),
         apiGet("/malware/v1/stats").catch(() => null),
       ]);
       clear(slot);
@@ -11408,6 +11414,12 @@
 
   function renderMalwareScans(scans, stats) {
     const wrap = h("div", { class: "license-corpus" });
+    // The link is navigation, not commentary, so it renders in every
+    // state. It used to live inside the "nothing is gating" note below,
+    // which meant promoting the first rule flipped `gating` to true and
+    // took the only route to the rules page away with it -- the
+    // affordance disappeared exactly when it started being used.
+    const rulesLink = h("a", { href: "#/malware/rules" }, "review rules");
     if (stats && stats.gating === false) {
       // The single most important thing an operator can be told here.
       // Without it, a queue of findings reads as a queue of blocked
@@ -11417,29 +11429,62 @@
           "nothing is gating: all ",
           String(stats.rules_total || 0),
           " rules are in shadow, so findings are recorded and no build or promotion is blocked. ",
-          h("a", { href: "#/malware/rules" }, "review rules"),
+          rulesLink,
           " to promote one.",
         ]),
       );
+    } else if (stats) {
+      wrap.appendChild(
+        h("p", { class: "muted" }, [
+          String(stats.rules_active || 0),
+          ` rule${stats.rules_active === 1 ? "" : "s"} gating, `,
+          String(stats.rules_shadow || 0),
+          " in shadow (recording only). ",
+          rulesLink,
+          " to promote or retire one.",
+        ]),
+      );
+    } else {
+      // Stats unavailable: still show the way through.
+      wrap.appendChild(h("p", { class: "muted" }, rulesLink));
     }
-    const open = scans.filter((s) => s.status === "NeedsReview");
-    const settled = scans.filter(
-      (s) => s.status === "AcceptedRisk" || s.status === "Waived" || s.status === "Rejected",
-    );
-    const clean = scans.filter((s) => s.status === "Clean").length;
+    const open = malCurrentOnly(scans);
 
     wrap.appendChild(h("h2", null, `needs review (${open.length})`));
     wrap.appendChild(
       open.length ? malScanTable(open) : h("p", { class: "muted" }, "review queue is clear."),
     );
-    if (settled.length) {
-      wrap.appendChild(h("h2", null, `settled (${settled.length})`));
-      wrap.appendChild(malScanTable(settled));
+    if (stats) {
+      const st = stats.per_status || {};
+      const settled =
+        (st.AcceptedRisk || 0) + (st.Waived || 0) + (st.Rejected || 0);
+      wrap.appendChild(
+        h("p", { class: "muted" }, [
+          `${st.Clean || 0} package(s) scanned clean, ${settled} settled `,
+          `(ruleset ${stats.ruleset_version}).`,
+        ]),
+      );
     }
-    wrap.appendChild(
-      h("p", { class: "muted" }, `${clean} package(s) scanned clean.`),
-    );
     return wrap;
+  }
+
+  // One row per subject, newest ruleset wins -- the same view the
+  // promotion gate takes. A ruleset bump re-scans the same bytes, so
+  // listing every ruleset's row showed each of the 10 flagged packages
+  // twice and made the queue look twice as deep as it was.
+  function malCurrentOnly(scans) {
+    const best = new Map();
+    for (const s of scans) {
+      const key = `${s.subject_kind}\u0000${s.source_name}\u0000${s.version}`;
+      const cur = best.get(key);
+      const newer =
+        !cur ||
+        (s.ruleset_version || 0) > (cur.ruleset_version || 0) ||
+        ((s.ruleset_version || 0) === (cur.ruleset_version || 0) &&
+          String(s.scanned_at) > String(cur.scanned_at));
+      if (newer) best.set(key, s);
+    }
+    return [...best.values()];
   }
 
   function malScanTable(scans) {
@@ -11527,7 +11572,7 @@
         h("tbody", null, verdicts.map((v) =>
           h("tr", null, [
             h("td", null, malStatusBadge(v.status)),
-            h("td", null, v.rationale),
+            h("td", { title: v.rationale }, v.rationale),
             h("td", { class: "mono" }, v.decided_by),
             h("td", { class: "mono muted" }, String(v.decided_at || "").slice(0, 19)),
           ]),
@@ -11556,8 +11601,16 @@
         ])),
         h("tbody", null, rows.map((f) =>
           h("tr", null, [
-            h("td", { class: "mono" }, f.path),
-            h("td", { class: "mono" }, f.evidence),
+            // Both columns truncate with an ellipsis, so both carry the
+            // untruncated text as a title. The base stylesheet already
+            // promises "hover the cell for the full value via the title
+            // attribute set by the SPA" -- this table never set one, so
+            // the evidence was readable only up to the column width.
+            // What the title shows is everything the journal holds: the
+            // engine head-caps evidence at MAX_EVIDENCE_BYTES when it
+            // records the finding, so there is nothing further to reveal.
+            h("td", { class: "mono", title: f.path }, f.path),
+            h("td", { class: "mono", title: f.evidence }, f.evidence),
             h("td", null, malWaiveBtn(f, scan)),
           ]),
         )),
