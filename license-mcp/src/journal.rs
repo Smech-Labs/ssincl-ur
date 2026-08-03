@@ -542,22 +542,39 @@ impl Journal {
     /// Rows whose `group_key` is empty grant nothing to key on and stay
     /// grouped by exact snippet, one entry each -- they are not fused
     /// into a single meaningless "no evidence" bucket.
-    pub fn list_unresolved_groups(&self) -> Result<Vec<UnknownGroup>, Error> {
+    /// `limit` caps the returned entries; the ordering means a cap keeps
+    /// the decisions that clear the most work. Pass `None` for all of
+    /// them (34k-odd on the live journal -- fine for a batch tool, too
+    /// much for a page).
+    pub fn list_unresolved_groups(&self, limit: Option<i64>) -> Result<Vec<UnknownGroup>, Error> {
+        // The representative's own columns come from a join back onto
+        // the aggregate's MIN(id); a correlated subquery cannot
+        // reference an aggregate, and re-querying per group would be
+        // 34k round trips.
         let mut stmt = self.conn.prepare(
-            "SELECT CASE WHEN group_key = '' THEN 'snippet:' || snippet \
-                         ELSE 'grant:' || group_key END AS k, \
-                    COUNT(*), SUM(occurrences), MIN(id), \
-                    COUNT(DISTINCT COALESCE(suggested_spdx, '')) \
-             FROM unknowns WHERE resolved_at IS NULL \
-             GROUP BY k ORDER BY SUM(occurrences) DESC, k ASC",
+            "WITH g AS ( \
+                 SELECT CASE WHEN group_key = '' THEN 'snippet:' || snippet \
+                             ELSE 'grant:' || group_key END AS k, \
+                        COUNT(*) AS n_rows, SUM(occurrences) AS n_files, MIN(id) AS repr, \
+                        COUNT(DISTINCT COALESCE(suggested_spdx, '')) AS n_sugg \
+                 FROM unknowns WHERE resolved_at IS NULL GROUP BY k \
+             ) \
+             SELECT g.k, g.n_rows, g.n_files, g.repr, g.n_sugg, \
+                    u.label, u.snippet, u.suggested_spdx \
+             FROM g JOIN unknowns u ON u.id = g.repr \
+             ORDER BY g.n_files DESC, g.k ASC \
+             LIMIT ?1",
         )?;
-        let mapped = stmt.query_map([], |r| {
+        let mapped = stmt.query_map([limit.unwrap_or(-1)], |r| {
             Ok(UnknownGroup {
                 group_key: r.get::<_, String>(0)?,
                 rows: r.get(1)?,
                 files: r.get(2)?,
                 representative: r.get(3)?,
                 distinct_suggestions: r.get(4)?,
+                label: r.get(5)?,
+                snippet: r.get(6)?,
+                suggested_spdx: r.get(7)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1880,7 +1897,7 @@ See the accompanying LICENSE file for the full text.
         j.insert_unknown(&scan_id, "ring.c", a, None, None).unwrap();
         j.insert_unknown(&scan_id, "sha.c", b, None, None).unwrap();
 
-        let groups = j.list_unresolved_groups().unwrap();
+        let groups = j.list_unresolved_groups(None).unwrap();
         assert_eq!(groups.len(), 1, "{groups:#?}");
         assert_eq!(groups[0].rows, 2);
         assert_eq!(groups[0].files, 2);
@@ -1896,7 +1913,7 @@ See the accompanying LICENSE file for the full text.
             .unwrap();
         j.insert_unknown(&scan_id, "b.c", "/* Permission is hereby granted, free of charge */", None, None)
             .unwrap();
-        assert_eq!(j.list_unresolved_groups().unwrap().len(), 2);
+        assert_eq!(j.list_unresolved_groups(None).unwrap().len(), 2);
     }
 
     /// Evidence that grants nothing has no notice to key on. It must
@@ -1911,7 +1928,7 @@ See the accompanying LICENSE file for the full text.
             .unwrap();
         j.insert_unknown(&scan_id, "b.spec", "Summary: goodbye\nVersion: 2.0\n", None, None)
             .unwrap();
-        let groups = j.list_unresolved_groups().unwrap();
+        let groups = j.list_unresolved_groups(None).unwrap();
         assert_eq!(groups.len(), 2, "{groups:#?}");
         assert!(groups.iter().all(|g| g.group_key.starts_with("snippet:")));
     }
@@ -1924,7 +1941,7 @@ See the accompanying LICENSE file for the full text.
         let apache = "/* Licensed under the Apache License, Version 2.0 */";
         j.insert_unknown_grouped(&scan_id, "a.c", mit, None, None, 3).unwrap();
         j.insert_unknown_grouped(&scan_id, "b.c", apache, None, None, 40).unwrap();
-        let groups = j.list_unresolved_groups().unwrap();
+        let groups = j.list_unresolved_groups(None).unwrap();
         assert_eq!(groups[0].files, 40);
         assert_eq!(groups[1].files, 3);
     }
@@ -1935,10 +1952,10 @@ See the accompanying LICENSE file for the full text.
         let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
         let text = "/* Licensed under the Apache License, Version 2.0 */";
         let uid = j.insert_unknown(&scan_id, "a.c", text, None, None).unwrap();
-        assert_eq!(j.list_unresolved_groups().unwrap().len(), 1);
+        assert_eq!(j.list_unresolved_groups(None).unwrap().len(), 1);
         j.resolve_unknown_curation(&uid, "Apache-2.0", "tester", None)
             .unwrap();
-        assert!(j.list_unresolved_groups().unwrap().is_empty());
+        assert!(j.list_unresolved_groups(None).unwrap().is_empty());
     }
 
     #[test]
@@ -1959,7 +1976,7 @@ See the accompanying LICENSE file for the full text.
         assert_eq!(j.backfill_group_keys().unwrap(), (1, 1));
         assert_eq!(j.backfill_group_keys().unwrap(), (1, 0));
 
-        let groups = j.list_unresolved_groups().unwrap();
+        let groups = j.list_unresolved_groups(None).unwrap();
         assert_eq!(groups.len(), 1);
         assert!(groups[0].group_key.contains("apache"));
         assert!(!groups[0].group_key.contains("foo"), "holder leaked: {}", groups[0].group_key);
@@ -1974,7 +1991,7 @@ See the accompanying LICENSE file for the full text.
             .unwrap();
         j.insert_unknown(&scan_id, "b.c", text, Some("MIT"), Some(0.6))
             .unwrap();
-        let groups = j.list_unresolved_groups().unwrap();
+        let groups = j.list_unresolved_groups(None).unwrap();
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].distinct_suggestions, 2);
     }

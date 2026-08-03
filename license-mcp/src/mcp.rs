@@ -253,6 +253,18 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "unknown_group_list",
+                "description":
+                    "The unresolved review queue, collapsed: one entry per distinct license notice rather than one per file, ordered so the entry with the most files behind it comes first. Each entry carries `representative` -- the unknown id that resolve_unknown / exclude_unknown take -- plus the notice, the representative's path and full stored evidence, and the scanner's suggestion. `distinct_suggestions` above 1 means the scanner guessed inconsistently across files sharing this notice; read the evidence before deciding. Deciding an entry acts on the representative row only: it books a pattern that catches the rest on their next scan, it does not clear the other queued rows in place. `limit` defaults to 50, 0 means no cap.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "limit": { "type": "integer" }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "pattern_inspect",
                 "description":
                     "Read one pattern row plus its full audit trail (pattern_events) ordered oldest first.",
@@ -395,6 +407,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "exclude_unknown" => tool_exclude_unknown(ctx, &args),
         "corpus_stats" => tool_corpus_stats(journal),
         "pattern_list" => tool_pattern_list(journal, &args),
+        "unknown_group_list" => tool_unknown_group_list(journal, &args),
         "pattern_inspect" => tool_pattern_inspect(journal, &args),
         "pattern_promote" => tool_pattern_promote(journal, &args),
         "pattern_retire" => tool_pattern_retire(journal, &args),
@@ -623,6 +636,33 @@ fn tool_corpus_stats(journal: &Journal) -> Result<Value, String> {
     }
     by_status.insert("total".to_string(), json!(total));
     Ok(Value::Object(by_status))
+}
+
+/// The collapsed review queue. Default cap of 50: the live journal
+/// holds ~34k groups, and the ordering means the head of the list is
+/// where the work is.
+fn tool_unknown_group_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let limit = match args.get("limit").and_then(Value::as_i64) {
+        Some(0) => None,
+        Some(n) if n > 0 => Some(n),
+        _ => Some(50),
+    };
+    let groups = journal
+        .list_unresolved_groups(limit)
+        .map_err(|e| format!("sqlite: {e}"))?;
+    Ok(json!({
+        "count": groups.len(),
+        "groups": groups.iter().map(|g| json!({
+            "representative": g.representative.to_string(),
+            "rows": g.rows,
+            "files": g.files,
+            "label": g.label,
+            "notice": g.group_key,
+            "snippet": g.snippet,
+            "suggested_spdx": g.suggested_spdx,
+            "distinct_suggestions": g.distinct_suggestions,
+        })).collect::<Vec<_>>(),
+    }))
 }
 
 fn tool_pattern_list(journal: &Journal, args: &Value) -> Result<Value, String> {
@@ -998,6 +1038,7 @@ mod tests {
             "exclude_unknown",
             "corpus_stats",
             "pattern_list",
+            "unknown_group_list",
             "pattern_inspect",
             "pattern_promote",
             "pattern_retire",
@@ -1895,6 +1936,103 @@ copies or substantial portions of the Software.
         assert_eq!(stats["curated"], 0);
         assert_eq!(stats["retired"], 0);
         assert_eq!(stats["total"], 0);
+    }
+
+    fn seed_unknown(j: &Journal, label: &str, snippet: &str, occurrences: i64) {
+        let scan_id = j
+            .insert_scan(&NewScan {
+                started_at: "2026-08-01T00:00:00.000Z".into(),
+                finished_at: "2026-08-01T00:00:01.000Z".into(),
+                submission_count: 1,
+                matched_count: 0,
+                unknown_count: 1,
+            })
+            .unwrap();
+        j.insert_unknown_grouped(&scan_id, label, snippet, None, None, occurrences)
+            .unwrap();
+    }
+
+    /// Before this tool the backlog was unreachable: resolve_unknown and
+    /// exclude_unknown take an id the agent had no way to enumerate.
+    #[test]
+    fn unknown_group_list_collapses_shared_notices_biggest_first() {
+        let j = fresh();
+        seed_unknown(
+            &j,
+            "ring.c",
+            "/* ring.c -- buffers.\n * Copyright (c) 2019 Alice.\n \
+             * Licensed under the Apache License, Version 2.0 */",
+            5,
+        );
+        seed_unknown(
+            &j,
+            "sha.c",
+            "/* sha.c -- hashing.\n * Copyright 2024 Bob Corp.\n \
+             * Licensed under the Apache License, Version 2.0 */",
+            7,
+        );
+        seed_unknown(
+            &j,
+            "mit.c",
+            "/* Permission is hereby granted, free of charge, to any person */",
+            2,
+        );
+
+        let result = call_tool(&ctx(&j), "unknown_group_list", json!({}));
+        let out = parse_tool_success(&result);
+        assert_eq!(out["count"], 2, "{out}");
+        let groups = out["groups"].as_array().unwrap();
+        assert_eq!(groups[0]["files"], 12);
+        assert_eq!(groups[0]["rows"], 2);
+        assert!(groups[0]["notice"].as_str().unwrap().contains("apache"));
+        // Evidence keeps its holder; the key drops both, which is why
+        // the two files share a group at all. Which member represents
+        // it is MIN(id) over ULIDs, so don't assert on which one.
+        let evidence = groups[0]["snippet"].as_str().unwrap();
+        assert!(evidence.contains("Alice") || evidence.contains("Bob"), "{evidence}");
+        let notice = groups[0]["notice"].as_str().unwrap();
+        assert!(!notice.contains("alice") && !notice.contains("bob"), "{notice}");
+        assert_eq!(groups[1]["files"], 2);
+        assert!(!groups[0]["representative"].as_str().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unknown_group_list_limit_caps_and_zero_lifts_the_cap() {
+        let j = fresh();
+        for (i, notice) in [
+            "/* Licensed under the Apache License, Version 2.0 */",
+            "/* Permission is hereby granted, free of charge */",
+            "/* This Source Code Form is subject to the terms of the Mozilla Public License */",
+        ]
+        .iter()
+        .enumerate()
+        {
+            seed_unknown(&j, &format!("f{i}.c"), notice, 1);
+        }
+        let capped = parse_tool_success(&call_tool(
+            &ctx(&j),
+            "unknown_group_list",
+            json!({"limit": 2}),
+        ));
+        assert_eq!(capped["count"], 2);
+        let all = parse_tool_success(&call_tool(
+            &ctx(&j),
+            "unknown_group_list",
+            json!({"limit": 0}),
+        ));
+        assert_eq!(all["count"], 3);
+    }
+
+    /// Residue that grants nothing has no notice to key on, so it must
+    /// stay one entry per distinct snippet rather than fusing into a
+    /// single bucket a curator could mis-decide wholesale.
+    #[test]
+    fn unknown_group_list_does_not_fuse_evidence_without_a_grant() {
+        let j = fresh();
+        seed_unknown(&j, "a.spec", "Summary: hello\nVersion: 1.0\n", 1);
+        seed_unknown(&j, "b.spec", "Summary: goodbye\nVersion: 2.0\n", 1);
+        let out = parse_tool_success(&call_tool(&ctx(&j), "unknown_group_list", json!({})));
+        assert_eq!(out["count"], 2, "{out}");
     }
 
     #[test]

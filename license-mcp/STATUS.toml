@@ -2,8 +2,48 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-08-01"
+last_updated = "2026-08-02"
 notes = """
+2026-08-02: the review queue is reachable. Until now nothing could
+enumerate unresolved unknowns: license-api had POST
+/unknowns/<id>/resolve and /exclude but no GET, no MCP tool listed
+them, and journal::list_unresolved_unknowns had only test callers. The
+only moment an unknown was resolvable was inline in the scan session
+that produced it; anything not handled there fell into a write-only
+pile. That, not queue length, is the better explanation for resolution
+sitting at 0.9%.
+
+Added, both over list_unresolved_groups(limit):
+  GET /license/v1/unknowns/groups   Viewer. ?limit= (default 200,
+    0 = uncapped). dispatch-web already proxies /license/v1/*, so the
+    web surface reaches it without a dispatch-web change.
+  unknown_group_list (MCP)          limit default 50, 0 = uncapped.
+
+Each entry carries the representative unknown id -- the handle
+resolve_unknown / exclude_unknown already take -- plus files, rows, the
+notice, the representative's path and full stored evidence, its
+suggestion, and distinct_suggestions.
+
+KNOWN LIMIT, called out in the tool description: deciding an entry acts
+on the representative row only. It books a pattern that catches the
+rest on their next scan; it does NOT clear the other queued rows in
+place. So "19 decisions clear 50% of files" describes the grouping, not
+what one resolve call currently does. Clearing a group in place is the
+same mass-resolve decision still open from 2026-08-01 --
+mark_unknown_resolved wants a pattern_id, and exclude_unknown's
+clear_unknowns_with_snippet is the only precedent for mass-clearing.
+
+list_unresolved_groups gained a limit parameter and now joins back to
+the representative row for its label/snippet/suggestion (a correlated
+subquery cannot reference MIN(id), and re-querying per group would be
+34k round trips). Representative is MIN(id) over ULIDs -- deterministic
+for a given database, but not necessarily the first-inserted member,
+since ULIDs are not monotonic within a millisecond.
+
+Tests: 6 new (route ordering + evidence-vs-key, limit and auth, query
+param parsing, MCP collapse, MCP limit, MCP no-grant residue not
+fusing). Suite 268 lib green.
+
 2026-08-01: review queue collapsed by license notice, and a
 standard-header store evaluated and rejected as an auto-accept tier.
 

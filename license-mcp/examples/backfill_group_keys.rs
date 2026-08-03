@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (visited, changed) = journal.backfill_group_keys()?;
     println!("visited {visited} unresolved rows, rewrote {changed} keys");
 
-    let groups = journal.list_unresolved_groups()?;
+    let groups = journal.list_unresolved_groups(None)?;
     let files: i64 = groups.iter().map(|g| g.files).sum();
     let rows: i64 = groups.iter().map(|g| g.rows).sum();
     let inconsistent = groups.iter().filter(|g| g.distinct_suggestions > 1).count();

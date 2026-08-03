@@ -123,8 +123,9 @@ impl HttpResponse {
 
 /// Route + authorize + dispatch one request. Pure: no sockets, no
 /// globals. `auth_header` is the raw `Authorization` value (may carry
-/// the `Bearer ` prefix). `path` may carry a query string, which is
-/// ignored here (the routes take no query parameters).
+/// the `Bearer ` prefix). `path` may carry a query string; only
+/// `GET /unknowns/groups` reads one (`?limit=`), and every other route
+/// ignores it.
 pub fn handle_request(
     state: &ApiState,
     method: &str,
@@ -187,6 +188,12 @@ pub fn handle_request(
         ("POST", ["patterns", id, "retire"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
                 pattern_retire(st, claims, id, &body_json)
+            })
+        }
+        ("GET", ["unknowns", "groups"]) => {
+            let limit = query_param(path, "limit").and_then(|v| v.parse::<i64>().ok());
+            guarded(state, auth_header, Role::Viewer, move |_c, st| {
+                unknown_groups_list(st, limit)
             })
         }
         ("POST", ["unknowns", id, "resolve"]) => {
@@ -834,6 +841,53 @@ fn excluded_retire(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
 }
 
 /// First `n` chars of `s`, with an ellipsis marker when truncated.
+/// Read one query parameter off a raw request path. Deliberately tiny:
+/// the only caller wants an integer, so no unescaping and no repeated
+/// keys. Returns `None` when there is no query string or no such key.
+fn query_param<'a>(path: &'a str, key: &str) -> Option<&'a str> {
+    path.split_once('?')?
+        .1
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v)
+}
+
+/// The collapsed review queue: one entry per distinct license notice,
+/// ordered so the decision clearing the most files comes first.
+///
+/// Default cap of 200 -- the live journal holds ~34k groups, and the
+/// point of the ordering is that the head of the list is where the work
+/// is. `?limit=0` lifts the cap for a batch caller.
+fn unknown_groups_list(state: &ApiState, limit: Option<i64>) -> HttpResponse {
+    let limit = match limit {
+        Some(0) => None,
+        Some(n) if n > 0 => Some(n),
+        _ => Some(200),
+    };
+    let groups = match state.journal().list_unresolved_groups(limit) {
+        Ok(v) => v,
+        Err(e) => return HttpResponse::err(500, format!("sqlite: {e}")),
+    };
+    let items: Vec<Value> = groups
+        .iter()
+        .map(|g| {
+            json!({
+                // The id the resolve / exclude endpoints take.
+                "representative": g.representative.to_string(),
+                "rows": g.rows,
+                "files": g.files,
+                "label": g.label,
+                "notice": head(&g.group_key, 400),
+                "snippet_head": head(&g.snippet, 1200),
+                "suggested_spdx": g.suggested_spdx,
+                "distinct_suggestions": g.distinct_suggestions,
+            })
+        })
+        .collect();
+    HttpResponse::ok(json!({ "groups": items }))
+}
+
 fn head(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
@@ -1596,6 +1650,130 @@ mod tests {
             .find(|r| r.snippet.starts_with("This gizmo"))
             .expect("distinct evidence persisted");
         assert_eq!(lone_row.occurrences, 1);
+    }
+
+    /// The backlog had no listing surface at all before this route:
+    /// resolve/exclude take an id you must already hold, so anything not
+    /// dealt with during the scan that produced it was unreachable.
+    #[test]
+    fn unknown_groups_route_lists_the_collapsed_queue_biggest_first() {
+        let st = state();
+        let sid = open_session(&st);
+        let scan_id = crate::id::ScanId::from(
+            post_op(
+                &st,
+                "/license/v1/scan/finish",
+                &json!({ "session_id": sid }).to_string(),
+            )
+            .body["scan_id"]
+                .as_str()
+                .unwrap(),
+        );
+        let apache = "/* ring.c -- buffers.\n * Copyright (c) 2019 Alice.\n \
+                      * Licensed under the Apache License, Version 2.0 */";
+        let apache2 = "/* sha.c -- hashing.\n * Copyright 2024 Bob Corp.\n \
+                       * Licensed under the Apache License, Version 2.0 */";
+        let mit = "/* Permission is hereby granted, free of charge, to any person */";
+        // Scoped: journal() hands out a MutexGuard, and handle_request
+        // takes the same lock. Holding one across a request deadlocks.
+        {
+            let j = st.journal();
+            j.insert_unknown_grouped(&scan_id, "a/ring.c", apache, None, None, 5)
+                .unwrap();
+            j.insert_unknown_grouped(&scan_id, "a/sha.c", apache2, None, None, 7)
+                .unwrap();
+            j.insert_unknown_grouped(&scan_id, "a/mit.c", mit, Some("MIT"), Some(0.6), 2)
+                .unwrap();
+        }
+
+        let tok = token(Role::Viewer, "reader");
+        let r = handle_request(&st, "GET", "/license/v1/unknowns/groups", Some(&tok), "");
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let groups = r.body["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 2, "{:?}", r.body);
+
+        // Apache first: 12 files behind it against MIT's 2.
+        assert_eq!(groups[0]["files"], 12);
+        assert_eq!(groups[0]["rows"], 2);
+        assert!(groups[0]["notice"].as_str().unwrap().contains("apache"));
+        // Holder and year are out of the key but stay in the evidence.
+        // Which member represents the group is MIN(id) over ULIDs, so
+        // assert the invariant, not which of the two won.
+        let evidence = groups[0]["snippet_head"].as_str().unwrap();
+        assert!(evidence.contains("Alice") || evidence.contains("Bob"), "{evidence}");
+        let notice = groups[0]["notice"].as_str().unwrap();
+        assert!(!notice.contains("alice") && !notice.contains("bob"), "{notice}");
+        assert_eq!(groups[1]["files"], 2);
+        assert_eq!(groups[1]["suggested_spdx"], "MIT");
+
+        // The representative is the handle resolve/exclude accept.
+        let repr = groups[1]["representative"].as_str().unwrap();
+        let resolved = handle_request(
+            &st,
+            "POST",
+            &format!("/license/v1/unknowns/{repr}/resolve"),
+            Some(&token(Role::Curator, "sofar")),
+            &json!({ "spdx": "MIT" }).to_string(),
+        );
+        assert_eq!(resolved.status, 200, "{:?}", resolved.body);
+    }
+
+    #[test]
+    fn unknown_groups_route_honors_limit_and_requires_auth() {
+        let st = state();
+        let anon = handle_request(&st, "GET", "/license/v1/unknowns/groups", None, "");
+        assert_eq!(anon.status, 401, "{:?}", anon.body);
+
+        let sid = open_session(&st);
+        let scan_id = crate::id::ScanId::from(
+            post_op(
+                &st,
+                "/license/v1/scan/finish",
+                &json!({ "session_id": sid }).to_string(),
+            )
+            .body["scan_id"]
+                .as_str()
+                .unwrap(),
+        );
+        {
+            let j = st.journal();
+            for (i, notice) in [
+                "/* Licensed under the Apache License, Version 2.0 */",
+                "/* Permission is hereby granted, free of charge */",
+                "/* This Source Code Form is subject to the terms of the Mozilla Public License */",
+            ]
+            .iter()
+            .enumerate()
+            {
+                j.insert_unknown_grouped(&scan_id, &format!("f{i}.c"), notice, None, None, 1)
+                    .unwrap();
+            }
+        }
+        let tok = token(Role::Viewer, "reader");
+        let capped = handle_request(
+            &st,
+            "GET",
+            "/license/v1/unknowns/groups?limit=2",
+            Some(&tok),
+            "",
+        );
+        assert_eq!(capped.body["groups"].as_array().unwrap().len(), 2);
+        let uncapped = handle_request(
+            &st,
+            "GET",
+            "/license/v1/unknowns/groups?limit=0",
+            Some(&tok),
+            "",
+        );
+        assert_eq!(uncapped.body["groups"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn query_param_reads_only_what_it_needs() {
+        assert_eq!(query_param("/a/b?limit=5", "limit"), Some("5"));
+        assert_eq!(query_param("/a/b?x=1&limit=7&y=2", "limit"), Some("7"));
+        assert_eq!(query_param("/a/b", "limit"), None);
+        assert_eq!(query_param("/a/b?other=1", "limit"), None);
     }
 
     /// The finish handler groups on the notice, not the header. Three

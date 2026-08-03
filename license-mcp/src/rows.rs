@@ -133,11 +133,20 @@ pub struct UnknownGroup {
     /// is the number that says how much work one decision clears.
     pub files: i64,
     /// Lowest-id member, as a stable handle for the reviewer to open.
+    /// This is the id the resolve / exclude endpoints take.
     pub representative: UnknownId,
     /// Distinct `suggested_spdx` values among the members. Anything
     /// above 1 means the scanner guessed inconsistently across files
     /// that share a notice -- worth a look before deciding the group.
     pub distinct_suggestions: i64,
+    /// Representative's file path, so the reviewer can see what kind of
+    /// file this notice came off.
+    pub label: String,
+    /// Representative's full stored evidence -- the header as captured,
+    /// not the stripped key. What a reviewer should actually read.
+    pub snippet: String,
+    /// Representative's scanner suggestion, if it had one.
+    pub suggested_spdx: Option<String>,
 }
 
 /// A row from the `blacklist` table -- vague SPDX-looking
