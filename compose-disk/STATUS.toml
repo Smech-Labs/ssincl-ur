@@ -1,9 +1,38 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-disk.md"
-progress_pct = 35
+progress_pct = 40
 last_updated = "2026-08-03"
 notes = """
+2026-08-03: the composed image BOOTS ITSELF. Proven with nothing handed
+to qemu but the disk: OVMF -> sd-boot -> the seeded BLS entry -> kernel
+-> autologin root shell. Every earlier boot was seeded from outside via
+-kernel, which proved the kernel worked and proved nothing about the
+image's custody of it.
+
+The gap was that only a running `boot-manager update` writes BLS
+entries, and nothing ran boot-manager at compose time, so a fresh image
+had an empty /loader/entries and firmware fell through to "no bootable
+option or device was found". seed_boot_entries() now runs the real
+boot-manager in its new --offline mode (boot-manager 3f4c45c: no running
+kernel, and the kernel read out of its erofs with fsck.erofs rather than
+loop-mounted, which is what makes it work inside our user namespace).
+copy_boot_to_esp() then mirrors <staging>/boot onto the FAT ESP through
+mtools and CLEARS the staging copy -- the ESP mounts over /boot, so
+anything left behind is baked into the ext4 root permanently shadowed,
+16 MiB of it a kernel.
+
+validate_boot_menu() asserts loader.conf, the BLS entry and the kernel
+directory are on the ESP itself, not in the staging tree, since that is
+exactly the distinction between booting and being booted.
+
+BOOT_MANAGER_BIN overrides which binary runs; it defaults to the staged
+/usr/bin/boot-manager, which is what the guest will run. Until the
+recipe carries --offline the test warns and leaves the menu unseeded
+rather than failing -- the same rule install_bootloader follows for the
+missing sd-boot -- but any other failure is fatal, since a silently
+unseeded menu is the bug being fixed.
+
 2026-08-03: the bring-up builder resolves from the repos' signed
 pointers instead of walking pkgs/. load_pinned() indexes exactly the
 pkg-meta targets metadata/targets.json names, so the index carries one

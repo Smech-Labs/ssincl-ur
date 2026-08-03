@@ -417,6 +417,7 @@ fn build_bootable_disk() {
 
     validate_triggers(&staging, &kver);
     validate_boot_manager_inputs(&staging, &kver);
+    let seeded = seed_boot_entries(&staging, &out_dir);
 
     // --- assemble the disk --------------------------------------------------
     let layout = GptLayout::new(size_gib * GIB, GptLayout::DEFAULT_ESP_BYTES)
@@ -431,6 +432,10 @@ fn build_bootable_disk() {
     compose_disk::esp_mkdir(&raw, &layout, &["/EFI", "/EFI/BOOT", "/loader", "/loader/entries"])
         .expect("seed ESP directories");
     install_bootloader(&raw, &layout, &staging);
+    if seeded {
+        copy_boot_to_esp(&raw, &layout, &staging);
+        validate_boot_menu(&raw, &layout, &kver);
+    }
     compose_disk::build_root_ext4(&raw, &layout, &staging, ROOT_LABEL).expect("build root ext4");
     eprintln!("ESP:\n{}", compose_disk::esp_list(&raw, &layout).unwrap());
 
@@ -871,6 +876,155 @@ fn refuse_to_clobber(qcow2: &Path) {
          qemu has open corrupts it.",
         qcow2.display()
     );
+}
+
+/// Seed the boot menu at compose time, so the image boots itself the *first*
+/// time rather than needing a kernel handed to it.
+///
+/// The gap this closes: sd-boot on the ESP finds entries under
+/// `/loader/entries`, and only a running `boot-manager update` writes them --
+/// but nothing runs boot-manager at compose time, so a freshly built image had
+/// an empty menu and firmware fell through to "no bootable option". Every boot
+/// until now was seeded by handing qemu a `-kernel`, which proves the kernel
+/// works and proves nothing about the image's own custody of it.
+///
+/// So run the real `boot-manager update` here, in its `--offline` mode: no
+/// running kernel (ensure the keep-set, reap nothing), and the kernel read out
+/// of its erofs with `fsck.erofs` instead of loop-mounted, which is what makes
+/// it work unprivileged inside our user namespace. It writes into
+/// `<staging>/boot`, which [`copy_boot_to_esp`] then mirrors onto the real ESP.
+///
+/// Returns false, with a warning, when the packaged boot-manager predates
+/// `--offline` -- the image is still useful, it just has to be handed a kernel.
+/// Any *other* failure is fatal: a silently unseeded menu is exactly the bug
+/// being fixed. Same rule `install_bootloader` follows for the missing sd-boot.
+fn seed_boot_entries(staging: &Path, out_dir: &Path) -> bool {
+    // The packaged binary is what the guest will run, so it is what we run --
+    // but it lags this flag until the recipe catches up, hence the override.
+    let bin = std::env::var_os("BOOT_MANAGER_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| staging.join("usr/bin/boot-manager"));
+
+    // A config of its own: the guest's /etc/boot-manager.toml points boot_root
+    // at /boot (correct in the guest, meaningless here), and --offline refuses
+    // to fall back to the host's machine-id and cmdline.
+    let cfg = out_dir.join("boot-manager.offline.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "boot_root   = \"{}\"\n\
+             entry_token = \"{MACHINE_ID}\"\n\
+             cmdline     = \"{}\"\n\
+             timeout     = 5\n\
+             extra       = 3\n\
+             \n\
+             [initrd]\n\
+             tier = \"none\"\n",
+            staging.join("boot").display(),
+            cmdline(),
+        ),
+    )
+    .unwrap();
+
+    let out = Command::new(&bin)
+        .arg("update")
+        .arg("--offline")
+        .arg("--usr")
+        .arg(staging.join("usr/lib/kernels"))
+        .arg("--state")
+        .arg(staging.join("var/lib/boot-manager"))
+        .arg("--config")
+        .arg(&cfg)
+        .output();
+
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("warn: cannot run {} ({e}); boot menu not seeded", bin.display());
+            return false;
+        }
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        assert!(
+            stderr.contains("unknown flag"),
+            "boot-manager update --offline failed: {}\n{stderr}",
+            out.status
+        );
+        eprintln!(
+            "warn: packaged boot-manager predates --offline; boot menu not seeded, \
+             so this image still needs a kernel handed to it"
+        );
+        return false;
+    }
+    eprint!("{}", String::from_utf8_lossy(&out.stdout));
+    true
+}
+
+/// Mirror the seeded `<staging>/boot` onto the real ESP, then clear it.
+///
+/// Two filesystems, one directory tree: boot-manager wrote to an ordinary
+/// directory, and the ESP is a FAT filesystem inside the raw image reachable
+/// only through mtools. Clearing the staging copy afterwards matters -- the ESP
+/// mounts over `/boot`, so anything left behind is baked into the ext4 root
+/// where it is permanently shadowed, unreachable and 16 MiB of it a kernel.
+fn copy_boot_to_esp(raw: &Path, layout: &GptLayout, staging: &Path) {
+    let boot = staging.join("boot");
+    let mut dirs: Vec<String> = Vec::new();
+    let mut files: Vec<(PathBuf, String)> = Vec::new();
+    walk_boot(&boot, &boot, &mut dirs, &mut files);
+
+    // Parents before children: mtools' mmd does not create intermediates.
+    dirs.sort();
+    for d in &dirs {
+        // /EFI and /loader already exist from the initial seeding.
+        let _ = compose_disk::esp_mkdir(raw, layout, &[d.as_str()]);
+    }
+    files.sort();
+    for (src, dest) in &files {
+        compose_disk::esp_copy(raw, layout, src, dest)
+            .unwrap_or_else(|e| panic!("copy {} to ESP:{dest}: {e}", src.display()));
+    }
+    eprintln!("seeded ESP with {} boot file(s)", files.len());
+
+    std::fs::remove_dir_all(&boot).unwrap();
+    std::fs::create_dir(&boot).unwrap();
+}
+
+/// What sd-boot needs to find on the ESP to offer a menu at all: `loader.conf`,
+/// one BLS entry, and the kernel that entry's `linux` line points at.
+///
+/// Asserting on the ESP itself rather than on the staging tree is the point --
+/// the staging copy has been cleared by now, and every previous "it boots" was
+/// really "qemu was handed a kernel". This is the check that distinguishes the
+/// two.
+fn validate_boot_menu(raw: &Path, layout: &GptLayout, kver: &str) {
+    let listing = compose_disk::esp_list(raw, layout).expect("list ESP");
+    for want in [
+        "loader.conf".to_string(),
+        format!("{MACHINE_ID}-{kver}.conf"),
+        // mdir renders the kernel copy in 8.3 form; the directory it sits in is
+        // the stable thing to look for.
+        kver.to_string(),
+    ] {
+        assert!(
+            listing.contains(&want),
+            "the seeded ESP has no {want}; sd-boot would find no entry to boot:\n{listing}"
+        );
+    }
+}
+
+fn walk_boot(root: &Path, dir: &Path, dirs: &mut Vec<String>, files: &mut Vec<(PathBuf, String)>) {
+    for ent in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = ent.path();
+        let rel = format!("/{}", path.strip_prefix(root).unwrap().display());
+        if ent.file_type().unwrap().is_dir() {
+            dirs.push(rel);
+            walk_boot(root, &path, dirs, files);
+        } else {
+            files.push((path, rel));
+        }
+    }
 }
 
 fn install_bootloader(raw: &Path, layout: &GptLayout, staging: &Path) {
