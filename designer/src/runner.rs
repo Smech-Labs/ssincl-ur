@@ -2760,7 +2760,10 @@ impl Runner {
         if !recipe_toml.is_file() {
             return Ok(());
         }
-        let sha_set = crate::promote::source_sha_set(&recipe_toml)?;
+        // Patch-aware: the scan reads the patch series too, so editing
+        // a patch without touching the tarball has to invalidate
+        // coverage. See malware_scan::scan_subject_digest.
+        let sha_set = crate::malware_scan::scan_subject_digest(&recipe_toml)?;
         if crate::malware_scan::already_scanned(&journal_dir, &target.name, &sha_set)? {
             return Ok(());
         }
