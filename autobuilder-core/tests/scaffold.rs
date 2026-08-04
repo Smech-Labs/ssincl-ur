@@ -321,11 +321,7 @@ impl Probe for RecordingProbe {
             source_tree: source_tree.to_path_buf(),
             phases: vec![
                 Phase::Configure(Command::new("/usr/bin/true")),
-                Phase::Install(Command::new("/usr/bin/touch").arg(format!(
-                    "{}/installed-marker-{}",
-                    env.staging.display(),
-                    self.name
-                ))),
+                Phase::Install(marker_install(&env.staging, self.name)),
             ],
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
@@ -333,6 +329,20 @@ impl Probe for RecordingProbe {
             work_dir: None,
         }
     }
+}
+
+/// Stage an empty marker file for a probe that has nothing real to
+/// install. It goes under /usr/share (not the staging root) because the
+/// manifest gate denies any shipped path outside the FHS roots, and it
+/// stays a non-ELF empty file so classify keeps routing it to `data`.
+fn marker_install(staging: &Path, probe: &str) -> Command {
+    let target = staging.join(format!("usr/share/hello/installed-marker-{probe}"));
+    Command::new("/usr/bin/install")
+        .arg("-D")
+        .arg("-m")
+        .arg("0644")
+        .arg("/dev/null")
+        .arg(target.to_str().unwrap())
 }
 
 #[test]
@@ -727,10 +737,7 @@ impl Probe for BackoffRecorder {
         self.plans_seen.lock().unwrap().push(env.probe_args.clone());
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
-            phases: vec![Phase::Install(
-                Command::new("/usr/bin/touch")
-                    .arg(format!("{}/installed-marker-make", env.staging.display())),
-            )],
+            phases: vec![Phase::Install(marker_install(&env.staging, "make"))],
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,
             sysroot: None,
@@ -817,11 +824,7 @@ impl Probe for OwnsProbe {
             source_tree: source_tree.to_path_buf(),
             phases: vec![
                 Phase::Configure(Command::new("/usr/bin/true")),
-                Phase::Install(Command::new("/usr/bin/touch").arg(format!(
-                    "{}/installed-marker-{}",
-                    env.staging.display(),
-                    self.name
-                ))),
+                Phase::Install(marker_install(&env.staging, self.name)),
             ],
             env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
             net: NetMode::None,

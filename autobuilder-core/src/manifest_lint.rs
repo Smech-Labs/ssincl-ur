@@ -25,8 +25,9 @@
 //!      let each package self-compress non-deterministically).
 //!
 //!   4. [`lint`] matches what remains against the [`SPECS`] policy
-//!      table. Every hit hard-fails the build (`Error::Manifest-
-//!      Policy`).
+//!      table, then holds whatever no spec claimed against the
+//!      [`FHS_ROOTS`] allow-list. Every hit hard-fails the build
+//!      (`Error::ManifestPolicy`).
 //!
 //! The split is deliberate. Prune is for *noise* -- files that are
 //! never wanted and whose correct fix is deletion. The gate is for
@@ -37,8 +38,13 @@
 //!
 //! The glob alphabet is `autobuilder-classify`'s `Pattern` (`*`, `**`,
 //! leading `/` normalized away); `/usr/local/**` also matches the bare
-//! `/usr/local` directory entry. Both [`SPECS`] and [`DEFAULT_PRUNE`]
-//! are the extension points.
+//! `/usr/local` directory entry. [`SPECS`], [`FHS_ROOTS`] and
+//! [`DEFAULT_PRUNE`] are the extension points.
+//!
+//! A glob deny-list only catches misplacements someone already named.
+//! [`FHS_ROOTS`] closes that off from the other side: a path whose
+//! first component is not a real root directory is a leak whatever it
+//! is called.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -117,6 +123,21 @@ const SPECS: &[Spec] = &[
         hint: "architecture-independent data belongs under /usr/share, not the root /share; force --prefix=/usr (a bare ${exec_prefix}/share leak)",
     },
 ];
+
+/// Top-level directories a package may ship into. Everything else at
+/// the filesystem root is a build whose install prefix resolved to the
+/// empty string: `$(DESTDIR)$(INSTALLVENDORLIB)` with `INSTALLVENDORLIB`
+/// unset drops `URI.pm` at `/URI.pm`, which no [`SPECS`] glob can name
+/// in advance. `/opt` is absent deliberately -- `opt-dir` already denies
+/// it with a better hint.
+const FHS_ROOTS: &[&str] = &[
+    "bin", "boot", "dev", "etc", "home", "lib", "lib64", "media", "mnt", "proc", "root", "run",
+    "sbin", "srv", "sys", "tmp", "usr", "var",
+];
+
+const ROOT_LEAK_HINT: &str = "path sits at the filesystem root, outside every FHS top-level \
+     directory; an install prefix resolved to the empty string (the perl case: INSTALLDIRS=vendor \
+     against a perl built with usevendorprefix='undef'). Fix the build so the files land under /usr";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Violation {
@@ -224,6 +245,13 @@ struct Rule {
     hint: &'static str,
 }
 
+/// First path component, or `None` for the bare root itself (`/`, or an
+/// empty path) -- nothing to hold against the allow-list there.
+fn root_component(path: &str) -> Option<&str> {
+    let head = path.strip_prefix('/').unwrap_or(path).split('/').next()?;
+    (!head.is_empty()).then_some(head)
+}
+
 fn rules() -> Vec<Rule> {
     SPECS
         .iter()
@@ -321,9 +349,11 @@ fn collapse_emptied_dirs(
 }
 
 /// Match every shipped path across all subpackages against the policy
-/// gate. First matching rule wins per path (so a path never produces
-/// two violations). Output is sorted by `(path, code)` for
-/// deterministic reporting.
+/// gate: the [`SPECS`] globs first, then the [`FHS_ROOTS`] allow-list
+/// for whatever no glob claimed. First matching rule wins per path (so
+/// a path never produces two violations, and a named misplacement keeps
+/// its specific hint instead of the generic root-leak one). Output is
+/// sorted by `(path, code)` for deterministic reporting.
 pub fn lint(subpackages: &BTreeMap<String, Vec<FileEntry>>) -> Vec<Violation> {
     let rules = rules();
     let mut out = Vec::new();
@@ -335,6 +365,12 @@ pub fn lint(subpackages: &BTreeMap<String, Vec<FileEntry>>) -> Vec<Violation> {
                     code: rule.code,
                     path: path.to_string(),
                     hint: rule.hint,
+                });
+            } else if root_component(path).is_some_and(|head| !FHS_ROOTS.contains(&head)) {
+                out.push(Violation {
+                    code: "root-leak",
+                    path: path.to_string(),
+                    hint: ROOT_LEAK_HINT,
                 });
             }
         }
@@ -523,6 +559,50 @@ mod tests {
             reg("/usr/share/foo/data"),
         ]));
         assert!(v.is_empty(), "{v:?}");
+    }
+
+    #[test]
+    fn empty_install_prefix_lands_at_root_and_is_denied() {
+        // perl-URI built with INSTALLDIRS=vendor against a perl whose
+        // usevendorprefix is undef: $(DESTDIR)$(INSTALLVENDORLIB) with an
+        // empty INSTALLVENDORLIB puts the whole module at /.
+        let v = lint(&pkg(vec![
+            reg("/URI.pm"),
+            dir("/URI"),
+            reg("/URI/Escape.pm"),
+            reg("/usr/share/doc/perl-URI/README"),
+        ]));
+        assert_eq!(codes(&v), vec!["root-leak", "root-leak", "root-leak"]);
+        assert_eq!(
+            v.iter().map(|x| x.path.as_str()).collect::<Vec<_>>(),
+            vec!["/URI", "/URI.pm", "/URI/Escape.pm"]
+        );
+    }
+
+    #[test]
+    fn every_fhs_root_is_clean() {
+        let mut files: Vec<FileEntry> = FHS_ROOTS.iter().map(|r| dir(&format!("/{r}"))).collect();
+        files.push(reg("/usr/bin/foo"));
+        files.push(reg("/etc/foo.conf"));
+        files.push(reg("/var/lib/foo/state"));
+        let v = lint(&pkg(files));
+        assert!(v.is_empty(), "{v:?}");
+    }
+
+    #[test]
+    fn named_misplacement_beats_the_generic_root_leak() {
+        // /share and /man are root-level too; their specific specs must
+        // win so the operator gets the prefix hint, not "root leak".
+        let v = lint(&pkg(vec![reg("/share/foo/data"), reg("/man/man1/foo.1")]));
+        assert_eq!(codes(&v), vec!["root-man", "root-share"]);
+    }
+
+    #[test]
+    fn root_component_handles_degenerate_paths() {
+        assert_eq!(root_component("/usr/bin/foo"), Some("usr"));
+        assert_eq!(root_component("/URI.pm"), Some("URI.pm"));
+        assert_eq!(root_component("/"), None);
+        assert_eq!(root_component(""), None);
     }
 
     #[test]
