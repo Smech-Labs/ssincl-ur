@@ -30,7 +30,7 @@ use crate::id::{PatternEventId, PatternId, ScanId, UnknownId};
 use crate::model::PatternStatus;
 use crate::rows::{
     BlacklistEntry, ExcludedEntry, NewPattern, NewScan, Pattern, PatternEvent, Scan,
-    TranslationEntry, UnknownGroup, UnknownRow,
+    RetriageReport, TranslationEntry, UnknownGroup, UnknownRow,
 };
 use crate::store_match::TemplateStore;
 
@@ -40,7 +40,7 @@ use crate::store_match::TemplateStore;
 /// if it is older. A journal newer than this constant is treated
 /// as a read-only foreign artifact -- the binary refuses to
 /// downgrade-modify it. Bump in lockstep with each new migration file.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -60,6 +60,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         include_str!("../migrations/0007_excluded_snippets.sql"),
     ),
     (8, include_str!("../migrations/0008_unknown_group_key.sql")),
+    (9, include_str!("../migrations/0009_unknown_retriage.sql")),
 ];
 
 /// Snapshot returned by [`Journal::materialize_store`].
@@ -532,6 +533,100 @@ impl Journal {
         }
         tx.commit()?;
         Ok((visited, changed))
+    }
+
+    /// Replay the exact-parser tiers over stored evidence and book what
+    /// they answer, taking those rows out of the queue.
+    ///
+    /// Rows queued before a tier existed stay queued forever, because
+    /// nothing re-runs detection over stored snippets when the ladder
+    /// improves. They are not awaiting judgment -- a rescan today would
+    /// never produce them.
+    ///
+    /// Only `detect_spdx_tag` and `detect_gnu_notice` are replayed. Both
+    /// are exact parsers with no corpus state and no scoring, so their
+    /// answer does not depend on when they run. The askalono tiers are
+    /// deliberately excluded: they score against a corpus that changes,
+    /// so replaying them is a different operation with a different risk.
+    ///
+    /// Mints no pattern and records no curator decision -- see the 0009
+    /// migration. `apply == false` counts without writing.
+    ///
+    /// Note this sees only the stored snippet (the captured header), not
+    /// the original file, so it is strictly more conservative than a
+    /// rescan would be.
+    pub fn retriage_unresolved(&self, apply: bool) -> Result<RetriageReport, Error> {
+        let mut rows = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, snippet FROM unknowns WHERE resolved_at IS NULL")?;
+            let mapped = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in mapped {
+                rows.push(row?);
+            }
+        }
+
+        let mut report = RetriageReport {
+            visited: rows.len(),
+            ..Default::default()
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        let now = now_rfc3339(&tx)?;
+        for (id, snippet) in rows {
+            // Tag first: it is the ladder's own order, and a declared
+            // tag outranks anything inferred from the notice text.
+            let (tier, spdx) = match crate::spdx_tag::detect_spdx_tag(snippet.as_bytes()) {
+                crate::spdx_tag::SpdxTagOutcome::Found(expr) => ("spdx_tag", expr),
+                // A file declaring two different tags is a real review
+                // question, not residue. Leave it queued.
+                crate::spdx_tag::SpdxTagOutcome::Conflict(_) => {
+                    report.left_tag_conflict += 1;
+                    continue;
+                }
+                crate::spdx_tag::SpdxTagOutcome::None => {
+                    match crate::gnu_notice::detect_gnu_notice(snippet.as_bytes()) {
+                        Some(expr) => ("gnu_notice", expr),
+                        None => {
+                            report.left_unanswered += 1;
+                            continue;
+                        }
+                    }
+                }
+            };
+            match tier {
+                "spdx_tag" => report.by_spdx_tag += 1,
+                _ => report.by_gnu_notice += 1,
+            }
+            *report.by_spdx.entry(spdx.clone()).or_default() += 1;
+            if apply {
+                tx.execute(
+                    "UPDATE unknowns SET resolved_at = ?1, resolved_by_tier = ?2, \
+                                         resolved_spdx = ?3 \
+                     WHERE id = ?4 AND resolved_at IS NULL",
+                    params![&now, tier, &spdx, &id],
+                )?;
+            }
+        }
+        if apply {
+            tx.commit()?;
+        }
+        Ok(report)
+    }
+
+    /// Put every re-triaged row back in the queue. The whole operation
+    /// is one UPDATE because 0009 records which rows it touched; curator
+    /// resolutions carry a pattern id and a NULL tier, so they are never
+    /// caught by this.
+    pub fn undo_retriage(&self) -> Result<usize, Error> {
+        Ok(self.conn.execute(
+            "UPDATE unknowns SET resolved_at = NULL, resolved_by_tier = NULL, \
+                                 resolved_spdx = NULL \
+             WHERE resolved_by_tier IS NOT NULL",
+            [],
+        )?)
     }
 
     /// The review queue, collapsed: one entry per distinct notice
@@ -1955,6 +2050,126 @@ See the accompanying LICENSE file for the full text.
         assert_eq!(j.list_unresolved_groups(None).unwrap().len(), 1);
         j.resolve_unknown_curation(&uid, "Apache-2.0", "tester", None)
             .unwrap();
+        assert!(j.list_unresolved_groups(None).unwrap().is_empty());
+    }
+
+    const GNU_NOTICE: &str = "/* This program is free software; you can redistribute it \
+        and/or modify it under the terms of the GNU General Public License as published by \
+        the Free Software Foundation; either version 2 of the License, or (at your option) \
+        any later version. */";
+
+    #[test]
+    fn retriage_books_what_the_gnu_grammar_answers_and_leaves_the_rest() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        j.insert_unknown(&scan_id, "gnu.c", GNU_NOTICE, None, None)
+            .unwrap();
+        j.insert_unknown(&scan_id, "odd.c", "/* Licensed under the terms of planet zorp */", None, None)
+            .unwrap();
+
+        let r = j.retriage_unresolved(true).unwrap();
+        assert_eq!(r.visited, 2);
+        assert_eq!(r.by_gnu_notice, 1);
+        assert_eq!(r.by_spdx_tag, 0);
+        assert_eq!(r.left_unanswered, 1);
+        assert_eq!(r.by_spdx.get("GPL-2.0-or-later"), Some(&1));
+
+        let open = j.list_unresolved_unknowns().unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].label, "odd.c");
+    }
+
+    #[test]
+    fn retriage_dry_run_counts_without_writing() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        j.insert_unknown(&scan_id, "gnu.c", GNU_NOTICE, None, None)
+            .unwrap();
+        let r = j.retriage_unresolved(false).unwrap();
+        assert_eq!(r.by_gnu_notice, 1);
+        assert_eq!(j.list_unresolved_unknowns().unwrap().len(), 1, "dry run wrote");
+    }
+
+    #[test]
+    fn retriage_prefers_a_declared_tag_over_the_notice_grammar() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        // Both signals present: the declared tag is authoritative.
+        let both = format!("// SPDX-License-Identifier: MIT\n{GNU_NOTICE}");
+        j.insert_unknown(&scan_id, "both.c", &both, None, None).unwrap();
+        let r = j.retriage_unresolved(true).unwrap();
+        assert_eq!(r.by_spdx_tag, 1);
+        assert_eq!(r.by_gnu_notice, 0);
+        assert_eq!(r.by_spdx.get("MIT"), Some(&1));
+    }
+
+    /// A file declaring two different tags is a genuine review
+    /// question, not queue residue. Re-triage must not decide it.
+    #[test]
+    fn retriage_leaves_conflicting_tags_queued() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        j.insert_unknown(
+            &scan_id,
+            "conflict.c",
+            "// SPDX-License-Identifier: MIT\n// SPDX-License-Identifier: Apache-2.0\n",
+            None,
+            None,
+        )
+        .unwrap();
+        let r = j.retriage_unresolved(true).unwrap();
+        assert_eq!(r.left_tag_conflict, 1);
+        assert_eq!(r.by_spdx_tag, 0);
+        assert_eq!(j.list_unresolved_unknowns().unwrap().len(), 1);
+    }
+
+    /// The whole point of recording the tier: undo must put back what
+    /// re-triage cleared and nothing a curator decided.
+    #[test]
+    fn undo_restores_retriaged_rows_but_never_curator_resolutions() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        j.insert_unknown(&scan_id, "gnu.c", GNU_NOTICE, None, None)
+            .unwrap();
+        let curated = j
+            .insert_unknown(&scan_id, "mit.c", "/* Permission is hereby granted */", None, None)
+            .unwrap();
+        j.resolve_unknown_curation(&curated, "MIT", "sofar", None)
+            .unwrap();
+
+        assert_eq!(j.retriage_unresolved(true).unwrap().by_gnu_notice, 1);
+        assert!(j.list_unresolved_unknowns().unwrap().is_empty());
+
+        assert_eq!(j.undo_retriage().unwrap(), 1);
+        let open = j.list_unresolved_unknowns().unwrap();
+        assert_eq!(open.len(), 1, "only the re-triaged row comes back");
+        assert_eq!(open[0].label, "gnu.c");
+        // The curator's row keeps its pattern and stays resolved.
+        let still = j.get_unknown(&curated).unwrap().unwrap();
+        assert!(still.resolved_at.is_some());
+        assert!(still.resolved_by_pattern_id.is_some());
+    }
+
+    #[test]
+    fn retriage_is_idempotent() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        j.insert_unknown(&scan_id, "gnu.c", GNU_NOTICE, None, None)
+            .unwrap();
+        assert_eq!(j.retriage_unresolved(true).unwrap().by_gnu_notice, 1);
+        let second = j.retriage_unresolved(true).unwrap();
+        assert_eq!(second.visited, 0);
+        assert_eq!(second.by_gnu_notice, 0);
+    }
+
+    #[test]
+    fn retriaged_rows_leave_the_group_queue() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        j.insert_unknown_grouped(&scan_id, "gnu.c", GNU_NOTICE, None, None, 900)
+            .unwrap();
+        assert_eq!(j.list_unresolved_groups(None).unwrap().len(), 1);
+        j.retriage_unresolved(true).unwrap();
         assert!(j.list_unresolved_groups(None).unwrap().is_empty());
     }
 

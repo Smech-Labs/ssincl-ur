@@ -36,7 +36,7 @@ pub use journal::{CustomStoreSnapshot, Journal, SCHEMA_VERSION};
 pub use model::PatternStatus;
 pub use rows::{
     BlacklistEntry, NewPattern, NewScan, Pattern, PatternEvent, Scan, TranslationEntry,
-    UnknownGroup, UnknownRow,
+    RetriageReport, UnknownGroup, UnknownRow,
 };
 pub use scan::{
     DetectionSource, LowConfidenceHit, MAX_FILE_BYTES, PerFile, ScanReport, ScanStats,

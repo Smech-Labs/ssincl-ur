@@ -2,8 +2,47 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-08-02"
+last_updated = "2026-08-03"
 notes = """
+2026-08-03: re-triage (schema 9). Replays the exact-parser tiers
+over stored evidence and books what they answer, taking those rows out
+of the queue.
+
+Nothing re-ran detection over stored snippets when the ladder gained a
+tier, so rows queued before a tier existed stayed queued forever even
+though a rescan today would never produce them. Live journal:
+detect_gnu_notice answers 57323 unresolved rows and 57292 of them
+(99.95%) predate tier 1.5 landing 2026-06-07.
+
+Dry-run verified against a copy of the live journal, then apply/undo
+round-tripped: 251974 -> 194651 -> 251974. Booked as GPL-3.0-or-later
+27791, LGPL-2.1-or-later 21688, GPL-2.0-or-later 4349, LGPL-3.0-or-later
+1322, plus duals; GPL-1.0 appears 6 times total, which is a handful of
+genuinely ancient notices rather than the 2573 the rejected header
+store produced. 0 answered by SPDX tag -- that short-circuit predates
+the whole queue.
+
+Only detect_spdx_tag and detect_gnu_notice are replayed: exact parsers,
+no corpus state, no scoring, so their answer does not depend on when
+they run. The askalono tiers are deliberately excluded -- they score
+against a corpus that changes over time, so replaying them is a
+different operation with a different risk. A declared tag outranks the
+grammar; two conflicting tags stay queued as a real review question.
+
+Mints NO pattern and records NO curator decision. resolved_by_tier /
+resolved_spdx record which parser answered and what it said;
+curator resolutions keep using resolved_by_pattern_id with a NULL tier,
+so the two paths are distinguishable forever and undo_retriage reverses
+the whole operation with one UPDATE without touching a single curator
+decision. This is NOT the mass-resolve question (may one human decision
+clear its siblings?) -- that stays open.
+
+Sees only the stored snippet, not the original file, so it is strictly
+more conservative than a rescan.
+
+retriage_backlog example: dry run by default, --apply, --undo.
+7 tests. Suite 275 lib green.
+
 2026-08-02: the review queue is reachable. Until now nothing could
 enumerate unresolved unknowns: license-api had POST
 /unknowns/<id>/resolve and /exclude but no GET, no MCP tool listed

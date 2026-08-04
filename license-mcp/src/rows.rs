@@ -149,6 +149,28 @@ pub struct UnknownGroup {
     pub suggested_spdx: Option<String>,
 }
 
+/// Outcome of [`crate::Journal::retriage_unresolved`]: how much of the
+/// queue an exact parser can already answer, broken down by which tier
+/// answered and what it said.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RetriageReport {
+    /// Unresolved rows examined.
+    pub visited: usize,
+    /// Answered by the `SPDX-License-Identifier:` short-circuit.
+    pub by_spdx_tag: usize,
+    /// Answered by the GNU notice grammar.
+    pub by_gnu_notice: usize,
+    /// Left queued because the evidence declares two different SPDX
+    /// tags. That is a genuine review question, not residue.
+    pub left_tag_conflict: usize,
+    /// Left queued because no exact parser had an answer. The bulk --
+    /// these are what curation is actually for.
+    pub left_unanswered: usize,
+    /// Counts per SPDX expression booked, for eyeballing the result
+    /// before trusting it.
+    pub by_spdx: std::collections::BTreeMap<String, usize>,
+}
+
 /// A row from the `blacklist` table -- vague SPDX-looking
 /// tokens that the resolve_unknown gate rejects. Lifted in
 /// shape from autospec's `license_blacklist` file.
