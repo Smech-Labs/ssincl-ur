@@ -2,8 +2,49 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-08-03"
+last_updated = "2026-08-05"
 notes = """
+2026-08-05: chased the GPL-shaped residue re-triage left behind.
+Found a version-mapping bug and, behind it, a licensing bug that the
+version fix alone would have triggered.
+
+find_version now drops an exact trailing .0: 4892 rows say "version
+2.0" where the id table is keyed on "2". Only .0 -- the minor is the
+identity for GFDL 1.1/1.2/1.3 and LGPL 2.1.
+
+But every one of those 4895 files is Oracle/MySQL boilerplate carrying
+"grant you an additional permission to link". EXCEPTION_CUES had
+"additional permissions" (plural); MySQL writes it singular, so the cue
+missed and the version fix would have booked bare GPL-2.0-only across
+4895 files, erasing the linking grant -- the same failure the header
+store was rejected for. Auditing the already-applied re-triage found 64
+more of the class live: glibc's "In addition to the permissions ...
+unlimited permission to link", booked as bare LGPL-2.1-or-later.
+
+EXCEPTION_CUES broadened deliberately: "additional permission"
+(singular also catches plural), "in addition to the permissions",
+"unlimited permission to link", "licensed under separate terms",
+"separately licensed software". A missed rider mis-licenses a file; an
+over-broad cue only sends it to review.
+
+Live journal corrected in place -- undo, re-apply with the fixed
+parser. 57323 -> 56972 booked, 195308 unresolved, 2210 curator
+resolutions untouched. glibc/csu/gmon-start.c back in the queue.
+Audited after: no booked row carries rider language the cues catch.
+
+Remaining declines are correct or low-value: 14545 files with real
+riders, 11080 where the notice never says "the terms of the GNU
+<family>" (mostly versionless "may be distributed under the GNU GPL",
+which cannot be resolved anyway), 3333 naming no version at all
+("incorporated herein by reference"), 1341 sloppy "Lesser version 2",
+and 188 multi-grant. One known small gap left unfixed: 31 rows phrase
+it "under the terms of either the GNU ..." which the anchor misses, and
+resolving them would also need "terms of either" accepted as dual
+phrasing.
+
+normalize_notice is pub so diagnose_gnu_gap buckets against the
+parser's own text. Suite 278 lib green.
+
 2026-08-03: re-triage (schema 9). Replays the exact-parser tiers
 over stored evidence and books what they answer, taking those rows out
 of the queue.
