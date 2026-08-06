@@ -18,10 +18,14 @@
 //!
 //! Conservative by design -- it abstains (`None`, fall through to
 //! the askalono tiers) whenever:
-//! - exception language is present ("as a special exception",
-//!   "additional permissions", "runtime library exception"): the
-//!   notice carries a WITH rider this parser does not identify, and
-//!   claiming the bare license would erase it;
+//! - exception language is present -- "as a special exception",
+//!   "additional permission", "in addition to the permissions",
+//!   "unlimited permission to link", "runtime library exception",
+//!   "licensed under separate terms", "separately licensed software":
+//!   the notice carries a WITH rider this parser does not identify,
+//!   and claiming the bare license would erase it. The list is broad
+//!   on purpose; a missed rider mis-licenses a file, an over-broad
+//!   cue only sends it to review;
 //! - the version is missing or unmapped (e.g. the sloppy gnulib
 //!   "Lesser ... version 2" -- Lesser v2 does not exist);
 //! - more than one grant is found without dual-licensing phrasing.
@@ -39,33 +43,25 @@ pub fn detect_gnu_notice(bytes: &[u8]) -> Option<String> {
         }
         Err(_) => return None,
     };
-    // Normalize: lowercase, every non-alphanumeric run becomes one
-    // space. Comment markers, line breaks, and punctuation all
-    // disappear, so `## the terms of the GNU ...` parses the same
-    // as prose. Version dots survive via a special case.
-    let mut norm = String::with_capacity(text.len());
-    let mut last_space = true;
-    let chars: Vec<char> = text.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
-        let keep_dot = c == '.'
-            && i > 0
-            && i + 1 < chars.len()
-            && chars[i - 1].is_ascii_digit()
-            && chars[i + 1].is_ascii_digit();
-        if c.is_ascii_alphanumeric() || keep_dot {
-            norm.push(c.to_ascii_lowercase());
-            last_space = false;
-        } else if !last_space {
-            norm.push(' ');
-            last_space = true;
-        }
-    }
+    let norm = normalize_notice(text);
 
     // A WITH rider we cannot identify: abstain rather than erase it.
+    //
+    // Phrased many ways in the wild, and the cue has to catch all of
+    // them -- a missed rider means booking the bare license and losing
+    // the grant. "additional permission" is singular on purpose: it
+    // also matches the plural, and MySQL's "grant you an additional
+    // permission to link" is 4895 files on its own. glibc writes "in
+    // addition to the permissions in the GNU LGPL ... unlimited
+    // permission to link".
     const EXCEPTION_CUES: &[&str] = &[
         "as a special exception",
-        "additional permissions",
+        "additional permission",
+        "in addition to the permissions",
+        "unlimited permission to link",
         "runtime library exception",
+        "licensed under separate terms",
+        "separately licensed software",
     ];
     if EXCEPTION_CUES.iter().any(|cue| norm.contains(cue)) {
         return None;
@@ -148,6 +144,34 @@ enum Family {
     Gfdl,
 }
 
+/// Lowercase, and collapse every non-alphanumeric run to one space, so
+/// comment markers, line breaks, and punctuation all disappear and
+/// `## the terms of the GNU ...` parses the same as prose. Version dots
+/// survive via a special case.
+///
+/// Public so diagnostics can bucket notices this parser declines
+/// against the same text the parser saw, rather than a lookalike.
+pub fn normalize_notice(text: &str) -> String {
+    let mut norm = String::with_capacity(text.len());
+    let mut last_space = true;
+    let chars: Vec<char> = text.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        let keep_dot = c == '.'
+            && i > 0
+            && i + 1 < chars.len()
+            && chars[i - 1].is_ascii_digit()
+            && chars[i + 1].is_ascii_digit();
+        if c.is_ascii_alphanumeric() || keep_dot {
+            norm.push(c.to_ascii_lowercase());
+            last_space = false;
+        } else if !last_space {
+            norm.push(' ');
+            last_space = true;
+        }
+    }
+    norm
+}
+
 /// `Some(len)` when `text` starts with `prefix`.
 fn prefix_len(text: &str, prefix: &str) -> Option<usize> {
     text.starts_with(prefix).then_some(prefix.len())
@@ -155,6 +179,11 @@ fn prefix_len(text: &str, prefix: &str) -> Option<usize> {
 
 /// First `version <digits[.digits]>` in `window`; "either version
 /// 3 of the license" and bare "version 2.1" both parse.
+///
+/// A trailing `.0` is dropped: upstreams write "version 2" and
+/// "version 2.0" for the same license, and the id table is keyed on the
+/// short form. Only an exact `.0` goes -- GFDL 1.1 / 1.2 / 1.3 and
+/// LGPL 2.1 keep their minor, which is the whole identity of those ids.
 fn find_version(window: &str) -> Option<String> {
     let idx = window.find("version ")?;
     let digits: String = window[idx + "version ".len()..]
@@ -162,12 +191,76 @@ fn find_version(window: &str) -> Option<String> {
         .take_while(|c| c.is_ascii_digit() || *c == '.')
         .collect();
     let trimmed = digits.trim_end_matches('.');
+    let trimmed = trimmed.strip_suffix(".0").unwrap_or(trimmed);
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rider is phrased many ways, and a missed one means booking
+    /// the bare license and losing the grant. These three shapes are
+    /// live-journal cases the original plural-only cue let through:
+    /// MySQL 4895 files, glibc 64 already mis-booked before this.
+    #[test]
+    fn linking_riders_abstain_however_they_are_phrased() {
+        let mysql = b"/* This program is free software; you can redistribute it and/or \
+modify it under the terms of the GNU General Public License, version 2.0, as \
+published by the Free Software Foundation. This program is also distributed with \
+certain software that is licensed under separate terms. The authors of MySQL hereby \
+grant you an additional permission to link the program. */";
+        let glibc = b"/* The GNU C Library is free software; you can redistribute it and/or \
+modify it under the terms of the GNU Lesser General Public License as published by \
+the Free Software Foundation; either version 2.1 of the License, or (at your \
+option) any later version. In addition to the permissions in the GNU Lesser General \
+Public License, the Free Software Foundation gives you unlimited permission to link \
+the compiled version of this file with other programs. */";
+        let libtool = b"/* As a special exception to the GNU General Public License, if you \
+distribute this file as part of a program that is built using GNU Libtool, you may \
+include this file under the same distribution terms that you use for the rest of \
+that program. This program is free software; you can redistribute it and/or modify \
+it under the terms of the GNU General Public License as published by the Free \
+Software Foundation; either version 2 of the License, or (at your option) any later \
+version. */";
+        for (name, bytes) in [("mysql", &mysql[..]), ("glibc", &glibc[..]), ("libtool", &libtool[..])] {
+            assert_eq!(detect_gnu_notice(bytes), None, "{name} rider was not caught");
+        }
+    }
+
+    /// Upstreams write "version 2" and "version 2.0" for the same
+    /// license. The id table is keyed on the short form, so the long
+    /// form used to fall through and land in the review queue -- 4917
+    /// rows of it on the live journal.
+    #[test]
+    fn dotted_zero_version_is_the_same_license() {
+        let short = b"/* This program is free software; you can redistribute it and/or \
+modify it under the terms of the GNU General Public License as published by the \
+Free Software Foundation; either version 2 of the License, or (at your option) \
+any later version. */";
+        let dotted = b"/* This program is free software; you can redistribute it and/or \
+modify it under the terms of the GNU General Public License as published by the \
+Free Software Foundation; either version 2.0 of the License, or (at your option) \
+any later version. */";
+        assert_eq!(detect_gnu_notice(short), Some("GPL-2.0-or-later".into()));
+        assert_eq!(detect_gnu_notice(dotted), detect_gnu_notice(short));
+    }
+
+    /// Only an exact trailing .0 goes: the minor IS the identity for
+    /// GFDL 1.1/1.2/1.3 and LGPL 2.1, and stripping it would book the
+    /// wrong license.
+    #[test]
+    fn a_meaningful_minor_version_is_never_stripped() {
+        let lgpl = b"/* This library is free software; you can redistribute it and/or \
+modify it under the terms of the GNU Lesser General Public License as published by \
+the Free Software Foundation; either version 2.1 of the License, or (at your \
+option) any later version. */";
+        assert_eq!(detect_gnu_notice(lgpl), Some("LGPL-2.1-or-later".into()));
+        let gfdl = b"/* Permission is granted to copy, distribute and/or modify this \
+document under the terms of the GNU Free Documentation License, Version 1.3 or any \
+later version published by the Free Software Foundation. */";
+        assert_eq!(detect_gnu_notice(gfdl), Some("GFDL-1.3-or-later".into()));
+    }
 
     #[test]
     fn lgpl3_or_later_hash_comments() {
