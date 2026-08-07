@@ -116,12 +116,15 @@ usage:
                                                       converger/approve race, then resume.
     designer resume       <data-root> <closure>       resume a paused closure (Paused -> Active)
                                                       so the runner claims its targets again.
-    designer abandon      <data-root> <closure> --reason TEXT
+    designer abandon      <data-root> <closure> --reason TEXT [--force]
                                                       drive a closure terminal (Active|Paused ->
                                                       Abandoned) so its on-disk artifacts become
                                                       reapable. --reason is recorded on the row;
                                                       stranded pending seed suggestions are
                                                       rejected. Follow with `designer reap`.
+                                                      REFUSES while the closure holds staged
+                                                      (accepted, unflushed) members -- flush them
+                                                      or withdraw them first; --force discards.
     designer add-seed     <data-root> <closure> <name>
                           [--upstream URL] [--recipe-path PATH]
                           [--from-url URL --license SPDX
@@ -748,11 +751,12 @@ fn set_state<I: Iterator<Item = String>>(
     }
 }
 
-/// `designer abandon [<data-root>] <closure> --reason TEXT`. Drive a
-/// closure terminal (from Active or Paused) so its disk artifacts
-/// become reapable via `designer reap`. CLI twin of the
+/// `designer abandon [<data-root>] <closure> --reason TEXT [--force]`.
+/// Drive a closure terminal (from Active or Paused) so its disk
+/// artifacts become reapable via `designer reap`. CLI twin of the
 /// `closure_abandon` MCP tool. `--reason` is required and recorded on
 /// the row; stranded pending seed suggestions are reaped to `rejected`.
+/// Refuses while the closure holds staged members unless `--force`.
 fn abandon<I: Iterator<Item = String>>(args: I) -> ExitCode {
     let args: Vec<String> = args.collect();
     let (data_dir, closure, consumed) = match split_root_closure(&args, "abandon") {
@@ -760,6 +764,7 @@ fn abandon<I: Iterator<Item = String>>(args: I) -> ExitCode {
         Err(code) => return code,
     };
     let mut reason: Option<String> = None;
+    let mut force = false;
     let mut it = args[consumed..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -770,6 +775,7 @@ fn abandon<I: Iterator<Item = String>>(args: I) -> ExitCode {
                     return ExitCode::from(2);
                 }
             },
+            "--force" => force = true,
             other => {
                 eprintln!("designer abandon: unexpected argument {other:?}");
                 return ExitCode::from(2);
@@ -792,12 +798,7 @@ fn abandon<I: Iterator<Item = String>>(args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match j.set_closure_state(
-        &closure,
-        ClosureState::Abandoned,
-        &[ClosureState::Active, ClosureState::Paused],
-        Some(&reason),
-    ) {
+    match j.abandon_closure(&closure, &reason, force) {
         Ok(after) => {
             println!(
                 "designer abandon: ok\n  closure:      {closure}\n  state:        {}\n  reap with:    designer reap {closure}",

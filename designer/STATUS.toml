@@ -2,8 +2,67 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-08-01"
+last_updated = "2026-08-07"
 notes = """
+2026-08-07 (abandoning a closure no longer discards its staged members):
+Third instance of the "disappearing recipe" class, and the first where the
+work was never written at all. flagger 0.1.0-2 was accepted into the
+stage-mode plan closure flagger-0.1.0-common at 22:27:06; the closure was
+abandoned "completed work" at 22:27:13, seven seconds later. Accept could not
+land it -- a plan member's try_flush returns Staged unconditionally -- so it
+sat at TargetState::Accepted, reviewed and built but absent from Common, and
+the abandon made that unreachable through every normal surface. The journal
+still showed accepted=1, promoted=0; nothing on disk said a decision had been
+made. Convergence was never involved: it had no flagger in canonical to see.
+
+The hole was that abandon had NO notion of staged. All three entry points
+(http closure_abandon, mcp tool_closure_abandon, `designer abandon`) called
+set_closure_state(Abandoned) directly. Ironic detail: that same terminal
+transition already took care to reap stranded pending seed suggestions, so
+the collateral nobody could lose money on was handled and the collateral
+carrying real build output was not.
+
+NOW: Journal::abandon_closure(name, reason, force) is the single path, and
+all three surfaces route through it. It refuses with the new
+Error::ClosureHasStagedMembers naming the members (capped at 10 + "and N
+more" -- a 232-member plan set makes an unreadable one-liner), and points at
+the two clean exits: flush the closure to land them, or withdraw them with
+target_abandon first (an Abandoned member does not hold its plan). HTTP
+returns 409.
+
+Deliberately in ONE transaction with the state write. The check-then-write
+shape would let a concurrent accept stage a member into the gap, which is
+exactly the "while convergence was going" condition that produced the
+original report.
+
+force is an escape, not a default: the 232-member rustc-epoch-1.97.1-2
+withdrawal is a real workflow and must stay one call, not 232. force
+abandons the closure only -- the target rows keep their Accepted state so
+the journal still shows what was thrown away.
+
+Only Accepted holds an abandon. Promoted passes through (already canonical,
+nothing to lose), as do pending/building/proposed/blocked/abandoned.
+
+Scope check against the live journal: no active or paused closure currently
+holds a staged member, so the guard changes nothing about present state --
+it only fires going forward. flagger itself is fully recoverable and NOT
+lost: the closure is unreaped, the candidate recipe is intact at
+candidates/flagger/01KZD7NHEGK6KYH3KWD5PDE664, and all five subpkgs are
+built in the closure store. Neither flush_closure nor the HTTP closure_flush
+gates on closure state, so a flush against the abandoned closure still lands
+it. That is a canonical write and stays the maintainer's call.
+
+11 new tests (7 journal, 2 mcp, 1 http, 1 cli-arg). 1087 lib + 19 + 9 green.
+No fmt run: the crate is hand-formatted throughout and a rustfmt pass would
+bury the change.
+
+NOT DONE, flagged not edited (shared docs/ lane): docs/design/staged-
+promotion.md's "Toggling off never flushes" paragraph is the natural home
+for the abandon rule, and the three-holder table there now has a fourth
+thing that can end a staged member's life. Separately, dispatch-web gives
+no signal that accept != promoted in a stage-mode closure -- that reading is
+what produced the 7-second gap, and it is that component's lane.
+
 2026-08-01 (malware gate -- the fourth ingest criterion):
 Pre-build source scan + promotion gate for docs/design/malware.md,
 over the new autobuilder-malware engine. Same chain of custody as the

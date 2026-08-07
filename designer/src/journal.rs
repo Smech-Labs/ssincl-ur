@@ -219,49 +219,59 @@ impl Journal {
         note: Option<&str>,
     ) -> Result<Closure, Error> {
         let now = now_rfc3339();
-        // sqlite doesn't parameterize IN clauses; the enum
-        // strings come from a closed Rust enum so concatenating
-        // them with single quotes is safe (no operator input).
-        let from_list = allowed_from
-            .iter()
-            .map(|s| format!("'{}'", s.as_str()))
-            .collect::<Vec<_>>()
-            .join(",");
-        let sql = format!(
-            "UPDATE closures SET state = ?1, note = COALESCE(?2, note), updated_at = ?3 \
-             WHERE name = ?4 AND state IN ({from_list})"
-        );
         let tx = self.conn.unchecked_transaction()?;
-        let updated = tx.execute(
-            &sql,
-            params![next.as_str(), note, &now, name],
+        transition_closure(&tx, name, next, allowed_from, note, &now)?;
+        tx.commit()?;
+        self.closure_by_name(name)?.ok_or_else(|| {
+            Error::NotImplemented("closure disappeared between update and read")
+        })
+    }
+
+    /// Abandon a closure, refusing while it still holds staged
+    /// (`Accepted`) members unless `force`.
+    ///
+    /// `Accepted` in a stage-mode or plan closure means reviewed,
+    /// gated, built and journal-recorded but *not* in canonical -- it
+    /// is waiting on `flush_closure`, the only path that writes the
+    /// batch. A bare abandon neither flushes nor reopens, so the work
+    /// becomes unreachable through the normal review surfaces with
+    /// nothing on disk to show it was ever decided. That is how
+    /// `flagger` 0.1.0 vanished on 2026-08-07: accepted at 22:27:06,
+    /// closure abandoned "completed work" at 22:27:13, never landed.
+    ///
+    /// The two clean exits are a flush (land them) or a per-target
+    /// `abandon_target` (withdraw them -- an abandoned member does not
+    /// hold its plan). `force` records that the operator chose neither
+    /// and is discarding the staged set knowingly.
+    ///
+    /// The staged check shares one transaction with the state write so
+    /// a concurrent accept cannot slip a member in behind it.
+    pub fn abandon_closure(
+        &self,
+        name: &str,
+        reason: &str,
+        force: bool,
+    ) -> Result<Closure, Error> {
+        let now = now_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        if !force {
+            let staged = staged_member_names(&tx, name)?;
+            if !staged.is_empty() {
+                return Err(Error::ClosureHasStagedMembers {
+                    count: staged.len(),
+                    names: preview_names(&staged),
+                    name: name.to_string(),
+                });
+            }
+        }
+        transition_closure(
+            &tx,
+            name,
+            ClosureState::Abandoned,
+            &[ClosureState::Active, ClosureState::Paused],
+            Some(reason),
+            &now,
         )?;
-        if updated == 0 {
-            return Err(Error::ConfigInvalid {
-                field: "closure",
-                reason: format!(
-                    "closure {name:?} not found or not in {:?}",
-                    allowed_from.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
-                ),
-            });
-        }
-        // A closure going terminal (abandoned / completed) leaves its
-        // still-pending seed suggestions stranded: nothing will ever
-        // expand them, yet they keep blocking re-emission of the same
-        // dep name in a future closure via the global-name dedup. Reap
-        // them to `rejected`. Deliberately a bare UPDATE, not
-        // decide_suggestion: closure abandonment is no evidence about a
-        // rule's quality, so rule success/failure counters stay put.
-        if matches!(next, ClosureState::Abandoned | ClosureState::Completed) {
-            tx.execute(
-                "UPDATE seed_suggestions \
-                 SET state = 'rejected', decided_at = ?1, \
-                     decided_by = 'system:closure-terminal', decision_note = ?2 \
-                 WHERE state = 'pending' \
-                   AND closure_id = (SELECT id FROM closures WHERE name = ?3)",
-                params![&now, format!("parent closure {name} {}", next.as_str()), name],
-            )?;
-        }
         tx.commit()?;
         self.closure_by_name(name)?.ok_or_else(|| {
             Error::NotImplemented("closure disappeared between update and read")
@@ -2922,6 +2932,92 @@ impl Journal {
     }
 }
 
+// ---- closure state transition ----
+
+/// The `set_closure_state` body, minus transaction management, so the
+/// guarded `abandon_closure` can run the same write inside a
+/// transaction it already owns.
+fn transition_closure(
+    tx: &rusqlite::Transaction<'_>,
+    name: &str,
+    next: ClosureState,
+    allowed_from: &[ClosureState],
+    note: Option<&str>,
+    now: &str,
+) -> Result<(), Error> {
+    // sqlite doesn't parameterize IN clauses; the enum
+    // strings come from a closed Rust enum so concatenating
+    // them with single quotes is safe (no operator input).
+    let from_list = allowed_from
+        .iter()
+        .map(|s| format!("'{}'", s.as_str()))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "UPDATE closures SET state = ?1, note = COALESCE(?2, note), updated_at = ?3 \
+         WHERE name = ?4 AND state IN ({from_list})"
+    );
+    let updated = tx.execute(&sql, params![next.as_str(), note, now, name])?;
+    if updated == 0 {
+        return Err(Error::ConfigInvalid {
+            field: "closure",
+            reason: format!(
+                "closure {name:?} not found or not in {:?}",
+                allowed_from.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+            ),
+        });
+    }
+    // A closure going terminal (abandoned / completed) leaves its
+    // still-pending seed suggestions stranded: nothing will ever
+    // expand them, yet they keep blocking re-emission of the same
+    // dep name in a future closure via the global-name dedup. Reap
+    // them to `rejected`. Deliberately a bare UPDATE, not
+    // decide_suggestion: closure abandonment is no evidence about a
+    // rule's quality, so rule success/failure counters stay put.
+    if matches!(next, ClosureState::Abandoned | ClosureState::Completed) {
+        tx.execute(
+            "UPDATE seed_suggestions \
+             SET state = 'rejected', decided_at = ?1, \
+                 decided_by = 'system:closure-terminal', decision_note = ?2 \
+             WHERE state = 'pending' \
+               AND closure_id = (SELECT id FROM closures WHERE name = ?3)",
+            params![now, format!("parent closure {name} {}", next.as_str()), name],
+        )?;
+    }
+    Ok(())
+}
+
+/// Names of a closure's `Accepted` (staged, not yet flushed to
+/// canonical) members, by name so the caller can list them back.
+fn staged_member_names(
+    tx: &rusqlite::Transaction<'_>,
+    closure_name: &str,
+) -> Result<Vec<String>, Error> {
+    let mut stmt = tx.prepare(
+        "SELECT t.name FROM targets t JOIN closures c ON t.closure_id = c.id \
+         WHERE c.name = ?1 AND t.state = ?2 ORDER BY t.name ASC",
+    )?;
+    let rows = stmt.query_map(
+        params![closure_name, TargetState::Accepted.as_str()],
+        |r| r.get::<_, String>(0),
+    )?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+/// Cap a name list for an error message: a 232-member plan set makes
+/// an unreadable one-liner, and the count carries the scale anyway.
+fn preview_names(names: &[String]) -> String {
+    const MAX: usize = 10;
+    if names.len() <= MAX {
+        return names.join(", ");
+    }
+    format!("{}, and {} more", names[..MAX].join(", "), names.len() - MAX)
+}
+
 /// Column list shared by every license_scans SELECT so the row
 /// mapper's indices can't drift between queries.
 const LICENSE_SCAN_COLUMNS: &str =
@@ -4215,6 +4311,129 @@ mod tests {
             j.get_suggestion(&sid).unwrap().unwrap().state,
             SuggestionState::Pending
         );
+    }
+
+    /// The flagger regression: a staged member is reviewed, built work
+    /// that is NOT in canonical yet, so abandoning must not silently
+    /// drop it. The closure stays exactly where it was.
+    #[test]
+    fn abandon_closure_refuses_while_a_member_is_staged() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "flagger");
+        j.advance_target_state(&t, TargetState::Accepted).unwrap();
+
+        let err = j.abandon_closure("gnome", "completed work", false).unwrap_err();
+        match err {
+            Error::ClosureHasStagedMembers { name, count, names } => {
+                assert_eq!(name, "gnome");
+                assert_eq!(count, 1);
+                assert_eq!(names, "flagger");
+            }
+            other => panic!("expected ClosureHasStagedMembers, got {other:?}"),
+        }
+        // The refusal rolled back: still active, note untouched.
+        let after = j.closure_by_name("gnome").unwrap().unwrap();
+        assert_eq!(after.state, ClosureState::Active);
+        assert_eq!(after.note, None);
+        assert_eq!(
+            j.get_target(&t).unwrap().unwrap().state,
+            TargetState::Accepted
+        );
+    }
+
+    #[test]
+    fn abandon_closure_lists_every_staged_member() {
+        let j = open();
+        let c = seed_closure(&j);
+        for n in ["zlib", "m4", "bzip2"] {
+            let t = seed_target(&j, &c, n);
+            j.advance_target_state(&t, TargetState::Accepted).unwrap();
+        }
+        let err = j.abandon_closure("gnome", "x", false).unwrap_err();
+        match err {
+            Error::ClosureHasStagedMembers { count, names, .. } => {
+                assert_eq!(count, 3);
+                assert_eq!(names, "bzip2, m4, zlib");
+            }
+            other => panic!("expected ClosureHasStagedMembers, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn abandon_closure_with_force_discards_the_staged_set() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "flagger");
+        j.advance_target_state(&t, TargetState::Accepted).unwrap();
+
+        let after = j.abandon_closure("gnome", "discarding", true).unwrap();
+        assert_eq!(after.state, ClosureState::Abandoned);
+        assert_eq!(after.note.as_deref(), Some("discarding"));
+        // force abandons the closure, not the member: the target row is
+        // left as-is so the journal still shows what was thrown away.
+        assert_eq!(
+            j.get_target(&t).unwrap().unwrap().state,
+            TargetState::Accepted
+        );
+    }
+
+    /// Only `Accepted` holds an abandon. Every other state -- including
+    /// the terminal `Promoted` (already in canonical, nothing to lose)
+    /// -- passes straight through.
+    #[test]
+    fn abandon_closure_ignores_non_staged_states() {
+        let j = open();
+        let c = seed_closure(&j);
+        for (n, s) in [
+            ("a", TargetState::Pending),
+            ("b", TargetState::Building),
+            ("c", TargetState::Proposed),
+            ("d", TargetState::Promoted),
+            ("e", TargetState::Blocked),
+            ("f", TargetState::Abandoned),
+        ] {
+            let t = seed_target(&j, &c, n);
+            j.advance_target_state(&t, s).unwrap();
+        }
+        let after = j.abandon_closure("gnome", "done", false).unwrap();
+        assert_eq!(after.state, ClosureState::Abandoned);
+    }
+
+    #[test]
+    fn abandon_closure_reaps_pending_suggestions_like_set_closure_state() {
+        let j = open();
+        let gnome = seed_closure(&j);
+        let sid = insert_suggestion_in(&j, "a", Some(gnome), None);
+        j.abandon_closure("gnome", "done", false).unwrap();
+        let s = j.get_suggestion(&sid).unwrap().unwrap();
+        assert_eq!(s.state, SuggestionState::Rejected);
+        assert_eq!(s.decided_by.as_deref(), Some("system:closure-terminal"));
+    }
+
+    #[test]
+    fn abandon_closure_works_from_paused_but_not_from_terminal() {
+        let j = open();
+        seed_closure(&j);
+        j.set_closure_state("gnome", ClosureState::Paused, &[ClosureState::Active], None)
+            .unwrap();
+        assert_eq!(
+            j.abandon_closure("gnome", "done", false).unwrap().state,
+            ClosureState::Abandoned
+        );
+        // Already terminal: the allowed-from list rejects it.
+        assert!(j.abandon_closure("gnome", "again", false).is_err());
+    }
+
+    #[test]
+    fn preview_names_caps_the_list_and_reports_the_remainder() {
+        let short: Vec<String> = ["a", "b"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(preview_names(&short), "a, b");
+
+        let long: Vec<String> = (0..13).map(|i| format!("c{i:02}")).collect();
+        let out = preview_names(&long);
+        assert!(out.starts_with("c00, c01,"), "got {out}");
+        assert!(out.ends_with("c09, and 3 more"), "got {out}");
     }
 
     #[test]

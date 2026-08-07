@@ -579,16 +579,12 @@ fn closure_abandon(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
         Ok(s) => s,
         Err(r) => return r,
     };
+    let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
     let journal = state.journal();
     if let Some(r) = require_closure(&journal, name) {
         return r;
     }
-    match journal.set_closure_state(
-        name,
-        crate::model::ClosureState::Abandoned,
-        &[crate::model::ClosureState::Active, crate::model::ClosureState::Paused],
-        Some(&reason),
-    ) {
+    match journal.abandon_closure(name, &reason, force) {
         Ok(c) => {
             drop(journal);
             let woken = wake_after(state);
@@ -2484,6 +2480,49 @@ mod tests {
         assert_eq!(ok.status, 200, "body: {}", ok.body);
         assert_eq!(ok.body["closure"]["state"], "abandoned");
         assert_eq!(ok.body["closure"]["note"], "deprecated");
+    }
+
+    #[test]
+    fn abandon_with_a_staged_member_is_409_until_forced() {
+        let st = state_with(Some("dev"));
+        seed_closure_row(&st, "stage1");
+        {
+            use crate::rows::NewTarget;
+            let j = st.journal();
+            let c = j.closure_by_name("stage1").unwrap().unwrap().id;
+            let t = j
+                .insert_target(&NewTarget {
+                    closure_id: c,
+                    name: "flagger".into(),
+                    upstream: "https://example.com/f.tar.gz".into(),
+                    topo_rank: 0,
+                    recipe_path: None,
+                })
+                .unwrap();
+            j.advance_target_state(&t, crate::model::TargetState::Accepted)
+                .unwrap();
+        }
+        let refused = post(
+            &st,
+            "/designer/v1/closures/stage1/abandon",
+            Role::Curator,
+            r#"{"reason":"completed work"}"#,
+        );
+        assert_eq!(refused.status, 409, "body: {}", refused.body);
+        assert!(
+            refused.body.to_string().contains("flagger"),
+            "body: {}",
+            refused.body
+        );
+
+        let forced = post(
+            &st,
+            "/designer/v1/closures/stage1/abandon",
+            Role::Curator,
+            r#"{"reason":"discarding","force":true}"#,
+        );
+        assert_eq!(forced.status, 200, "body: {}", forced.body);
+        assert_eq!(forced.body["closure"]["state"], "abandoned");
     }
 
     #[test]

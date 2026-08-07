@@ -445,12 +445,13 @@ fn tools_list_result() -> Value {
             {
                 "name": "closure_abandon",
                 "description":
-                    "Mark a closure abandoned. The `reason` is recorded on the closure row. Targets inside the closure are not touched -- abandon them individually with `target_abandon` if needed. Still-pending seed suggestions for the closure are auto-rejected (decided_by 'system:closure-terminal') so they stop blocking re-emission of the same dep name in a future closure.",
+                    "Mark a closure abandoned. The `reason` is recorded on the closure row. REFUSES while the closure still holds staged (`accepted`) members: those are reviewed and built but not yet written to canonical, and abandoning would discard them silently. Flush the closure to land them, or withdraw them with `target_abandon` first; `force: true` discards them deliberately. Targets in any other state are not touched. Still-pending seed suggestions for the closure are auto-rejected (decided_by 'system:closure-terminal') so they stop blocking re-emission of the same dep name in a future closure.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "name":   { "type": "string" },
-                        "reason": { "type": "string" }
+                        "reason": { "type": "string" },
+                        "force":  { "type": "boolean" }
                     },
                     "required": ["name", "reason"],
                     "additionalProperties": false
@@ -2015,14 +2016,10 @@ fn tool_closure_resume(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
 fn tool_closure_abandon(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let name = arg_string(args, "name")?;
     let reason = arg_string(args, "reason")?;
+    let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
     let after = ctx
         .journal
-        .set_closure_state(
-            &name,
-            ClosureState::Abandoned,
-            &[ClosureState::Active, ClosureState::Paused],
-            Some(&reason),
-        )
+        .abandon_closure(&name, &reason, force)
         .map_err(|e| format!("{e}"))?;
     let woken = wake_designer_if_configured(ctx);
     Ok(json!({
@@ -4379,6 +4376,44 @@ mod tests {
         }));
         let body = payload(&v);
         assert_eq!(body["closure"]["state"], "abandoned");
+    }
+
+    #[test]
+    fn closure_abandon_refuses_a_staged_member_and_says_how_to_proceed() {
+        let j = fresh();
+        let c = seed_closure(&j, "stage1");
+        let t = seed_target(&j, &c, "flagger");
+        j.advance_target_state(&t, TargetState::Accepted).unwrap();
+
+        let v = call(&j, "closure_abandon", json!({
+            "name": "stage1",
+            "reason": "completed work",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+        let text = tool_text(&v);
+        assert!(text.contains("flagger"), "got {text}");
+        assert!(text.contains("staged"), "got {text}");
+        assert!(text.contains("force"), "got {text}");
+        // Refused, so the closure is still workable.
+        assert_eq!(
+            j.closure_by_name("stage1").unwrap().unwrap().state,
+            ClosureState::Active
+        );
+    }
+
+    #[test]
+    fn closure_abandon_force_discards_a_staged_member() {
+        let j = fresh();
+        let c = seed_closure(&j, "stage1");
+        let t = seed_target(&j, &c, "flagger");
+        j.advance_target_state(&t, TargetState::Accepted).unwrap();
+
+        let v = call(&j, "closure_abandon", json!({
+            "name": "stage1",
+            "reason": "discarding",
+            "force": true,
+        }));
+        assert_eq!(payload(&v)["closure"]["state"], "abandoned");
     }
 
     #[test]

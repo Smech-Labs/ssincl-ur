@@ -224,6 +224,20 @@ fn abandon_reason_without_value_exits_2() {
 }
 
 #[test]
+fn abandon_accepts_force_as_a_bare_flag() {
+    // --force is the documented escape from the staged-member guard, so
+    // it must parse rather than land in the unexpected-argument arm.
+    let t = tempfile::tempdir().unwrap();
+    let out = run(&["abandon", t.path().to_str().unwrap(), "c", "--force"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("--reason TEXT is required"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
 fn closure_lifecycle_create_resume_pause_abandon_reap() {
     // End-to-end state machine over the real binary: create (paused) ->
     // resume (active) -> pause (paused) -> abandon (terminal) -> reap.
