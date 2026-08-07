@@ -56,6 +56,11 @@ There are now three holders, all of them landing on the same
 `PromoteOutcome.staged_reason` says which one is holding, because only
 the last is waiting on the operator alone.
 
+Whichever holder applies, a staged member leaves `Accepted` in exactly
+two ways: a flush writes it to canonical, or it is abandoned as a
+target. Abandoning the closure around it is not a third way -- see
+[Abandoning a closure](#abandoning-a-closure).
+
 ### Planned sets
 
 A planner that files a whole dependency set stamps each target with a
@@ -204,6 +209,36 @@ flush as part of a cascade set when their dependency is accepted.
 Making the toggle flush would turn a mode change into a canonical-tree
 write, which is exactly the surprise the mode exists to prevent.
 
+## Abandoning a closure
+
+A staged target is the one state that carries reviewed, built work with
+nothing in the canonical tree to show a decision was ever made. Driving
+its closure terminal therefore has to be a deliberate act, not a
+side effect of housekeeping.
+
+`abandon_closure` **refuses while the closure holds any `Accepted`
+member**, naming them and pointing at the two clean exits: flush the
+closure to land them, or withdraw them individually first, since an
+abandoned member does not hold its plan. The refusal is the same on
+every route -- the HTTP API, the MCP tool, and the CLI all go through
+the one journal verb, so no surface can drop a staged set by taking a
+different path to the same state write.
+
+The check shares a transaction with the state write. Checking first and
+writing after would leave a window in which a concurrent accept stages
+a member behind the guard -- and an accept racing an operator's
+housekeeping is exactly the condition this protects.
+
+A `force` escape exists because withdrawing a large planned set is a
+real workflow and must stay one call rather than one call per member.
+It abandons the closure only: member rows keep their `Accepted` state,
+so the journal still records what was discarded rather than erasing the
+evidence that it existed.
+
+Only `Accepted` holds an abandon. A `Promoted` member is already in
+canonical and has nothing to lose; every other state has produced no
+landable artifact yet.
+
 ## Operator surface
 
 The closure view carries a stage-mode toggle and, while the mode is
@@ -228,4 +263,6 @@ written. A flush is a canonical-tree write and is gated on the
 - **Un-staging.** There is no verb that moves a target from
   `Accepted` back to `proposed`. The journal is append-mostly and a
   reviewed-and-approved decision is durable; a staged target the
-  operator no longer wants is handled by abandoning the target.
+  operator no longer wants is handled by abandoning the target -- and
+  it must be abandoned as a target, because abandoning the closure
+  around it is refused while it is still staged.
