@@ -125,7 +125,8 @@ export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key designer-init prime-recipes \
         seed-recipes seed-suggest init import-stage0 mcp install-units enable restart shutdown build \
-        web-auth-token designer-token gpg-cache-bootstrap license-corpus export pkg-dist clean-work clean
+        web-auth-token designer-token gpg-cache-bootstrap license-corpus \
+        license-corpus-custom export pkg-dist clean-work clean
 
 # --- help (default) --------------------------------------------------
 
@@ -354,8 +355,16 @@ designer-init:
 # compare-and-book reference picker (so no eyeball dance against
 # spdx.org). Idempotent; re-run to refresh. Restart license-api
 # afterwards to pick the texts up.
+#
+# The checked-in `autobuilder-license/licenses-custom/` bodies land in
+# the same directory: licenses SPDX does not publish (nmap's NPSL, ...)
+# under `LicenseRef-<id>`. They ride the same four consumers as the SPDX
+# texts -- scan store, review picker, autobuilder-core's license_ref
+# pinning, `pkg-cli provenance` -- and are copied last so a refreshed
+# SPDX drop can never shadow them.
 
 LICENSE_LIST_TARBALL := https://github.com/spdx/license-list-data/archive/refs/heads/main.tar.gz
+LICENSE_CUSTOM_DIR   := autobuilder-license/licenses-custom
 
 license-corpus:
 	mkdir -p "$(DATA_ROOT)/license/reference"
@@ -367,7 +376,17 @@ license-corpus:
 	if [ "$$count" -eq 0 ]; then echo "license-corpus: no texts extracted" >&2; exit 1; fi; \
 	find "$$tmp" -path '*/text/*.txt' -exec cp -t "$(DATA_ROOT)/license/reference/" {} +; \
 	echo "license-corpus: $$count reference texts in $(DATA_ROOT)/license/reference/"; \
+	$(MAKE) --no-print-directory license-corpus-custom
 	echo "restart license-api to load them: systemctl --user restart license-api.service"
+
+# Split out so custom texts can be re-seeded without the network fetch.
+license-corpus-custom:
+	mkdir -p "$(DATA_ROOT)/license/reference"
+	custom=$$(find "$(LICENSE_CUSTOM_DIR)" -name 'LicenseRef-*.txt' | wc -l); \
+	if [ "$$custom" -eq 0 ]; then echo "license-corpus: no custom LicenseRef texts" >&2; exit 1; fi; \
+	find "$(LICENSE_CUSTOM_DIR)" -name 'LicenseRef-*.txt' \
+	    -exec cp -t "$(DATA_ROOT)/license/reference/" {} +; \
+	echo "license-corpus: $$custom custom LicenseRef text(s) from $(LICENSE_CUSTOM_DIR)/"
 
 # --- prime-recipes: (re)register data/recipes/dev into the cache ----
 #
