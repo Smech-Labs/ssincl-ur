@@ -12733,19 +12733,21 @@
         let idx = 0;
         let noiseShown = false;
         // Every tab IS a comparison: snippet vs the best-matching
-        // reference, ranked immediately on view (cheap; cached per
-        // file). Reference list/texts cache at modal scope; license
+        // reference. Reference texts cache at modal scope; license
         // toggling mutates text content only, so the fixed-size
         // dialog never reflows or jumps.
-        let refIds = null;
-        let refExtra = [];
         let refIdx = 0;
         const refTexts = new Map();
-        // Per-unknown commonality ranking: every bundled reference
-        // scored against the snippet with the same LCS machinery
-        // the highlighter uses, best match first. Cached so
-        // re-entering book mode is instant.
+        // Per-unknown candidate shortlist, straight from the server:
+        // it scores the snippet against every reference body it holds
+        // (~740, the whole SPDX list plus the exception texts and any
+        // LicenseRef- drop-in) and returns the best handful. The
+        // client used to assemble candidates itself out of the 14
+        // bundled ids plus name-guesses, which could not see the ~770
+        // other texts at all. Cached so re-entering book mode is
+        // instant.
         const rankCache = new Map();
+        const RANK_LIMIT = 20;
 
         const strip = h("div", { class: "scan-tabs" });
         const panel = h("div", { class: "scan-tab-panel" });
@@ -12909,73 +12911,68 @@
             return total ? hit / total : 0;
           }
 
+          // Fetch (once) the wrapped reference body for an id. "" for
+          // an id the server has no text for -- a missing reference
+          // must degrade to an unhighlighted pane, never an exception
+          // that kills the whole panel.
+          async function referenceText(id) {
+            if (refTexts.has(id)) return refTexts.get(id);
+            let text = "";
+            try {
+              const dd = await apiGet(
+                `/license/v1/reference/${encodeURIComponent(id)}`);
+              text = cmpWrap(dd.text || "", CMP_WRAP_COLS);
+            } catch (_e) {
+              text = "";
+            }
+            refTexts.set(id, text);
+            return text;
+          }
+
+          // The word-level alignment is O(snippet x reference) and is
+          // the expensive part of this pane, so it runs for the
+          // candidate actually on screen and nowhere else -- one
+          // alignment per view instead of one per candidate in the
+          // shortlist. Memoized on the candidate.
+          async function ensureSegments(c) {
+            if (c.segA) return c;
+            const text = await referenceText(c.id);
+            const { segA, segB } = cmpHighlight(u.snippet || "", text);
+            c.segA = segA;
+            c.segB = segB;
+            // Both directions, reported separately: how much of the
+            // snippet the reference accounts for, and how much of the
+            // reference the snippet used up. A BSD-3 snippet covers
+            // itself against both BSD-3 and BSD-4 references, but only
+            // the BSD-3 body is itself ~fully consumed.
+            c.a = commonalityScore(segA);
+            c.b = commonalityScore(segB);
+            return c;
+          }
+
           async function ensureRanking() {
             if (rankCache.has(u.id)) return rankCache.get(u.id);
-            if (!refIds) {
-              const dd = await apiGet("/license/v1/reference");
-              refIds = (dd && dd.licenses) || [];
-              refExtra = (dd && dd.extra) || [];
-            }
             const snippet = u.snippet || "";
-            // Rank the bundled set, plus any full-corpus reference
-            // that names itself in the snippet (a bzip2 LICENSE
-            // mentions bzip2; GFDL text says "Free Documentation").
-            // The remaining ~700 stay reachable by typing the id.
-            const lower = snippet.toLowerCase();
-            const selfNamed = refExtra.filter((id) => {
-              const stem = id.toLowerCase().replace(/[-._]?[0-9.]+(only|or later)?$/g, "");
-              return stem.length >= 3 && lower.includes(stem);
-            }).slice(0, 25);
-            // Ask the scanner what this snippet resembles: the
-            // server runs the same askalono store the scan ladder
-            // uses (bundled + full corpus), so the right pane can
-            // reach FSFULLR-class answers that are neither bundled,
-            // self-named, nor pre-suggested.
-            let nominated = [];
-            try {
-              const n = await apiPost("/license/v1/reference/nominate", { snippet });
-              nominated = (n.nominations || []).map((x) => x.spdx);
-            } catch (_e) {
-              /* nomination unavailable -- heuristics still apply */
-            }
-            // The scan's own suggestion is ALWAYS a candidate too.
-            const candidates = [...new Set(refIds.concat(selfNamed, nominated))];
+            const r = await apiPost("/license/v1/reference/rank", {
+              snippet,
+              limit: RANK_LIMIT,
+            });
+            const ranked = (r.candidates || []).map((c) => ({
+              id: c.spdx,
+              score: c.score,
+              contained: !!c.contained,
+              exception: !!c.exception,
+            }));
+            // The scan's own suggestion is ALWAYS a candidate, even
+            // when whole-text similarity ranked it off the shortlist.
             const sid = (u.suggested_spdx || "").trim();
-            if (sid && /^[A-Za-z0-9.+_-]+$/.test(sid) && !candidates.includes(sid)) {
-              candidates.push(sid);
+            if (sid && /^[A-Za-z0-9.+_-]+$/.test(sid)
+                && !ranked.some((c) => c.id === sid)) {
+              ranked.push({ id: sid, score: u.suggested_score || 0, suggested: true });
             }
-            const ranked = [];
-            for (const id of candidates) {
-              let text = refTexts.get(id);
-              if (text == null) {
-                // One missing reference must not abort the whole
-                // ranking; it just doesn't compete.
-                try {
-                  const dd = await apiGet(
-                    `/license/v1/reference/${encodeURIComponent(id)}`);
-                  text = cmpWrap(dd.text || "", CMP_WRAP_COLS);
-                } catch (_e) {
-                  text = "";
-                }
-                refTexts.set(id, text);
-              }
-              if (!text) continue;
-              const { segA, segB } = cmpHighlight(snippet, text);
-              // Rank on BOTH directions (harmonic mean): a BSD-3
-              // snippet covers itself equally against BSD-3 and
-              // BSD-4 references (BSD-3 is a subset), but only the
-              // BSD-3 reference is itself ~fully consumed -- the
-              // unmatched advertising clause must count against
-              // BSD-4 or the worse match wins ties.
-              const a = commonalityScore(segA);
-              const b = commonalityScore(segB);
-              const score = a + b > 0 ? (2 * a * b) / (a + b) : 0;
-              ranked.push({ id, a, b, score, segA, segB });
-            }
-            ranked.sort((a, b) => b.score - a.score);
             // GNU-family usage correction: -only and -or-later share
             // ONE body (the "any later version" phrase is in the
-            // license's own how-to-apply appendix), so commonality
+            // license's own how-to-apply appendix), so similarity
             // cannot distinguish them -- the discriminator is the
             // SNIPPET's grant. A header saying "or (at your option)
             // any later version" books -or-later; one without books
@@ -13000,31 +12997,29 @@
             return deduped;
           }
 
-          // Typing any SPDX id into the field pulls that reference
-          // into the pane directly -- the full `make license-corpus`
-          // set is addressable without toggling through it.
+          // Typing any id into the field pulls that reference into
+          // the pane directly -- including one the shortlist did not
+          // rank, and including a `LicenseRef-` body SPDX never
+          // published.
           spdxInput.addEventListener("change", async () => {
             const id = spdxInput.value.trim();
             if (!id) return;
-            try {
-              const dd = await apiGet(
-                `/license/v1/reference/${encodeURIComponent(id)}`);
-              const text = cmpWrap(dd.text || "", CMP_WRAP_COLS);
-              refTexts.set(id, text);
-              const { segA, segB } = cmpHighlight(u.snippet || "", text);
-              highlightAggregate(id);
-              navLabel.textContent =
-                `${id}  ${Math.round(commonalityScore(segA) * 100)}% of snippet / ` +
-                `${Math.round(commonalityScore(segB) * 100)}% of reference  (typed)`;
-              renderCompareSegments(snippetPre, segA);
-              renderCompareSegments(referencePre, segB);
-              scrollToFirstHit(snippetPre);
-              scrollToFirstHit(referencePre);
-            } catch (_e) {
+            const text = await referenceText(id);
+            if (!text) {
               navLabel.textContent = `${id}  (no reference text)`;
               referencePre.textContent =
                 "no reference text for this id -- run `make license-corpus` to seed the full SPDX set";
+              return;
             }
+            const { segA, segB } = cmpHighlight(u.snippet || "", text);
+            highlightAggregate(id);
+            navLabel.textContent =
+              `${id}  ${Math.round(commonalityScore(segA) * 100)}% of snippet / ` +
+              `${Math.round(commonalityScore(segB) * 100)}% of reference  (typed)`;
+            renderCompareSegments(snippetPre, segA);
+            renderCompareSegments(referencePre, segB);
+            scrollToFirstHit(snippetPre);
+            scrollToFirstHit(referencePre);
           });
 
           let ranked = null;
@@ -13038,22 +13033,29 @@
             { class: "act scan-tab-nav", title: "next reference (Right)" },
             ">",
           );
-          // Exception texts compare fine but do not book alone:
-          // SPDX exceptions ride `<license> WITH <exception>`.
+          // Exception texts compare fine but do not book alone: SPDX
+          // exceptions ride `<license> WITH <exception>`. The server
+          // flags them (it has the real SPDX exception list); the
+          // name test only has to cover a typed id.
           const isException = (id) =>
             /exception/i.test(id) || /^Linux-syscall-note$/.test(id);
-          function showCandidate() {
+          // Guards against an out-of-order render: a slow alignment
+          // for a candidate the reviewer has already arrowed past
+          // must not paint over the current one.
+          let showToken = 0;
+          async function showCandidate() {
             if (!ranked || !ranked.length) {
               highlightAggregate(null);
+              navLabel.textContent = "no reference candidates";
+              referencePre.textContent = "";
               return;
             }
             const c = ranked[refIdx];
+            const mine = ++showToken;
             highlightAggregate(c.id);
-            const exc = isException(c.id);
+            const exc = c.exception != null ? c.exception : isException(c.id);
             navLabel.textContent =
-              `${c.id}  ${Math.round(c.a * 100)}% of snippet / ` +
-              `${Math.round(c.b * 100)}% of reference  (${refIdx + 1}/${ranked.length})` +
-              (exc ? "  [exception]" : "");
+              `${c.id}  (${refIdx + 1}/${ranked.length})` + (exc ? "  [exception]" : "");
             navLabel.title = exc
               ? `${c.id} is a license EXCEPTION -- book as <license> WITH ${c.id}`
               : c.usage
@@ -13072,6 +13074,13 @@
             }
             refPrev.disabled = refIdx === 0;
             refNext.disabled = refIdx >= ranked.length - 1;
+            await ensureSegments(c);
+            if (mine !== showToken) return;
+            navLabel.textContent =
+              `${c.id}  ${Math.round(c.a * 100)}% of snippet / ` +
+              `${Math.round(c.b * 100)}% of reference  (${refIdx + 1}/${ranked.length})` +
+              (c.contained ? "  [contained]" : "") +
+              (exc ? "  [exception]" : "");
             renderCompareSegments(snippetPre, c.segA);
             renderCompareSegments(referencePre, c.segB);
             scrollToFirstHit(snippetPre);
@@ -13186,7 +13195,7 @@
           ensureRanking()
             .then((r) => {
               ranked = r;
-              refIdx = 0; // best commonality first
+              refIdx = 0; // server's best-scoring candidate first
               showCandidate();
             })
             .catch((e) => {
