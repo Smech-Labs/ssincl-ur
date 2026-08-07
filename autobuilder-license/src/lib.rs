@@ -23,9 +23,9 @@ pub use detect::{
     HIGH_CONFIDENCE, LOW_CONFIDENCE, MAX_FILE_BYTES, MatchOutcome, PreparedText, detect,
     detect_with_store, detect_with_store_filtered, match_prepared, match_prepared_with_thresholds,
     match_text,
-    match_text_with_thresholds, scan_contained, scan_contained_prepared,
+    match_text_with_thresholds, rank_prepared, scan_contained, scan_contained_prepared,
 };
-pub use store::{Store, builtin_store};
+pub use store::{Store, builtin_store, ranking_store};
 
 /// Whether `spdx` names a license whose reference text is bundled into this
 /// binary (a [`CORPUS`] template). The buildroot attestation uses this to

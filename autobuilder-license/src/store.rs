@@ -35,6 +35,19 @@ impl Store {
         self.seen_texts.insert(text.to_string());
     }
 
+    /// Like [`Store::add`] but keeps only askalono's n-gram match data,
+    /// dropping the normalized and processed text copies. Scoring
+    /// ([`crate::rank_prepared`], `analyze`) reads the n-grams alone;
+    /// only `optimize_bounds` / `white_out` need the text back. A
+    /// ranking-only store built this way costs a fraction of the
+    /// resident memory of a full one -- material when a long-lived
+    /// server holds a second copy of the whole SPDX list.
+    pub fn add_match_only(&mut self, name: &str, text: &str) {
+        self.inner
+            .add_license(name.to_string(), TextData::from(text).without_text());
+        self.seen_texts.insert(text.to_string());
+    }
+
     pub fn len(&self) -> usize {
         self.inner.len()
     }
@@ -75,6 +88,31 @@ impl Store {
     /// `-or-later` is autobuilder-core's preamble-reader job, not the
     /// matcher's.
     pub fn extend_from_reference_dir(&mut self, dir: &std::path::Path) -> usize {
+        self.extend_from_reference_dir_inner(dir, false, true)
+    }
+
+    /// [`Store::extend_from_reference_dir`] for a *ranking* store rather
+    /// than the scan ladder: exception texts are kept and templates are
+    /// stored match-data-only.
+    ///
+    /// The exception skip above exists because a bare exception id is
+    /// not a valid license expression and must never become a file's
+    /// verdict. A ranking store never produces a verdict -- it offers a
+    /// human a shortlist of reference texts to eyeball -- and there the
+    /// exceptions are exactly what is wanted: a source file carrying
+    /// `BSD-3-Clause WITH PCRE2-exception` needs the reviewer to reach
+    /// the `PCRE2-exception` body, and the review UI already composes
+    /// the `WITH` rider rather than booking the exception alone.
+    pub fn extend_from_reference_dir_for_ranking(&mut self, dir: &std::path::Path) -> usize {
+        self.extend_from_reference_dir_inner(dir, true, false)
+    }
+
+    fn extend_from_reference_dir_inner(
+        &mut self,
+        dir: &std::path::Path,
+        include_exceptions: bool,
+        keep_text: bool,
+    ) -> usize {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return 0;
         };
@@ -91,7 +129,7 @@ impl Store {
             if id.starts_with("deprecated_") {
                 continue;
             }
-            if spdx::exception_id(id).is_some() {
+            if !include_exceptions && spdx::exception_id(id).is_some() {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(dir.join(&name)) else {
@@ -100,7 +138,11 @@ impl Store {
             if self.seen_texts.contains(&text) {
                 continue;
             }
-            self.add(id, &text);
+            if keep_text {
+                self.add(id, &text);
+            } else {
+                self.add_match_only(id, &text);
+            }
             loaded += 1;
         }
         loaded
@@ -111,6 +153,17 @@ pub fn builtin_store() -> Store {
     let mut store = Store::empty();
     for (name, text) in CORPUS {
         store.add(name, text);
+    }
+    store
+}
+
+/// The bundled corpus as a *ranking* store: match-data only, and the
+/// seed for [`Store::extend_from_reference_dir_for_ranking`]. Feeds
+/// [`crate::rank_prepared`]; never a scan verdict.
+pub fn ranking_store() -> Store {
+    let mut store = Store::empty();
+    for (name, text) in CORPUS {
+        store.add_match_only(name, text);
     }
     store
 }

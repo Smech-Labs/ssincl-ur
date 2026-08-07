@@ -207,3 +207,88 @@ fn extend_from_reference_dir_missing_dir_is_noop() {
     assert_eq!(loaded, 0);
     assert_eq!(store.len(), before);
 }
+
+// The ranking store is the reviewer's shortlist source, not a verdict
+// source: it must carry the exception bodies the scan store drops, so a
+// `<license> WITH <exception>` file can be compared against the
+// exception text the review UI offers to compose in.
+#[test]
+fn ranking_store_keeps_exceptions_the_scan_store_drops() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("Linux-syscall-note.txt"),
+        "NOTE! This copyright does *not* cover user programs that use kernel \
+services by normal system calls.\n",
+    )
+    .unwrap();
+
+    let mut scan = builtin_store();
+    assert_eq!(scan.extend_from_reference_dir(dir.path()), 0);
+
+    let mut ranking = autobuilder_license::ranking_store();
+    assert_eq!(ranking.extend_from_reference_dir_for_ranking(dir.path()), 1);
+    let names: std::collections::BTreeSet<_> = ranking.inner().licenses().cloned().collect();
+    assert!(names.contains("Linux-syscall-note"), "names were {names:?}");
+}
+
+#[test]
+fn rank_prepared_orders_the_whole_store_without_a_confidence_floor() {
+    let mit = include_str!("../licenses/MIT.txt");
+    let store = autobuilder_license::ranking_store();
+    let prepared = autobuilder_license::PreparedText::from_bytes(mit.as_bytes()).unwrap();
+
+    let ranked = autobuilder_license::rank_prepared(&store, &prepared, 5);
+    assert_eq!(ranked.len(), 5, "limit is honoured: {ranked:?}");
+    assert_eq!(ranked[0].0, "MIT", "best match leads: {ranked:?}");
+    for pair in ranked.windows(2) {
+        assert!(pair[0].1 >= pair[1].1, "not descending: {ranked:?}");
+    }
+    // The point of the endpoint: entries that no confidence threshold
+    // would ever surface still come back, ranked.
+    assert!(
+        ranked[4].1 < autobuilder_license::LOW_CONFIDENCE,
+        "tail was {:?}",
+        ranked[4]
+    );
+}
+
+// A snippet resembling nothing in the corpus (nmap's NPSL header) must
+// still produce a full shortlist -- the review UI has nothing else to
+// offer the reviewer, and an empty list is what sent them to spdx.org.
+#[test]
+fn rank_prepared_still_ranks_when_nothing_matches() {
+    let store = autobuilder_license::ranking_store();
+    let snippet = "This program is distributed under the terms of the Nmap \
+Public Source License (NPSL). The exact license text applying to a \
+particular Nmap release is contained in the LICENSE file.";
+    let prepared = autobuilder_license::PreparedText::from_bytes(snippet.as_bytes()).unwrap();
+
+    let ranked = autobuilder_license::rank_prepared(&store, &prepared, 8);
+    assert_eq!(ranked.len(), 8, "ranked {ranked:?}");
+    assert!(
+        ranked.iter().all(|(_, s)| *s < autobuilder_license::HIGH_CONFIDENCE),
+        "nothing should match confidently: {ranked:?}"
+    );
+}
+
+#[test]
+fn rank_prepared_is_deterministic_across_runs() {
+    let store = autobuilder_license::ranking_store();
+    let prepared =
+        autobuilder_license::PreparedText::from_bytes(b"Copyright (c) nobody. All rights reserved.")
+            .unwrap();
+    let a = autobuilder_license::rank_prepared(&store, &prepared, 14);
+    let b = autobuilder_license::rank_prepared(&store, &prepared, 14);
+    assert_eq!(a, b, "HashMap iteration order must not leak into the result");
+}
+
+#[test]
+fn rank_prepared_empty_store_or_zero_limit_is_empty() {
+    let empty = autobuilder_license::Store::empty();
+    let prepared = autobuilder_license::PreparedText::from_bytes(b"anything").unwrap();
+    assert!(autobuilder_license::rank_prepared(&empty, &prepared, 5).is_empty());
+    assert!(
+        autobuilder_license::rank_prepared(&autobuilder_license::ranking_store(), &prepared, 0)
+            .is_empty()
+    );
+}

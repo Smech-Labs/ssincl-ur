@@ -103,6 +103,43 @@ pub fn match_prepared_with_thresholds(
     }
 }
 
+/// Score `prepared` against EVERY template in `store` and return the
+/// `limit` best as `(name, score)`, highest first.
+///
+/// This is `askalono::Store::analyze` with the argmax replaced by a
+/// top-`limit` cut: same per-template n-gram Dice score, no threshold,
+/// no early exit. The caller is a human-facing reference picker that
+/// wants a shortlist of "closest bodies in the whole corpus" for a
+/// snippet that by construction matched nothing -- a confidence floor
+/// would hand back an empty list precisely when the reviewer needs
+/// help. Callers that want a *verdict* want [`match_prepared`].
+///
+/// Cost is one Dice comparison per template (n-gram set intersection,
+/// no text alignment), so it scales with corpus size, not with the
+/// square of the input -- ranking the full ~800-entry SPDX list runs
+/// in single-digit milliseconds. `store` iteration order is a HashMap's,
+/// so ties break on the id to keep the result deterministic.
+pub fn rank_prepared(store: &Store, prepared: &PreparedText, limit: usize) -> Vec<(String, f32)> {
+    if store.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let inner = store.inner();
+    let mut scored: Vec<(String, f32)> = inner
+        .licenses()
+        .filter_map(|name| {
+            let data = inner.get_original(name)?;
+            Some((name.clone(), data.match_score(&prepared.0)))
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    scored.truncate(limit);
+    scored
+}
+
 /// Find every license CONTAINED in `bytes` -- the concatenated-file
 /// case (a NOTICE that is a custom preamble plus one or more full
 /// license texts appended). Whole-text `analyze` scores such files
