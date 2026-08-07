@@ -272,6 +272,17 @@ pub struct CrateNames {
     /// regenerated recipe never drops a hand-added fix (`rust-spdx`'s
     /// `license_scan_exclude`).
     build: BTreeMap<String, toml::Value>,
+    /// recipe name -> its canonical `[rust] features`, carried forward so a
+    /// re-cut never NARROWS a published crate's feature set.
+    ///
+    /// cargo unifies features across every consumer *within one lock*. A crate
+    /// shared by several app locks is filed once, from whichever lock plans it
+    /// first -- so re-cutting `rust-rustix` from a lock that only wants `fs`
+    /// drops the `mount`/`process`/`thread` the registry already carries, and
+    /// the next consumer that needs them fails to compile against a rlib whose
+    /// API silently shrank. Features are additive, so the union is always the
+    /// safe direction.
+    features: BTreeMap<String, Vec<String>>,
 }
 
 impl CrateNames {
@@ -311,6 +322,20 @@ impl CrateNames {
             out.current.insert(name.clone(), (version.to_string(), release));
             if let Some(b) = doc.get("build") {
                 out.build.insert(name.clone(), b.clone());
+            }
+            if let Some(f) = doc
+                .get("rust")
+                .and_then(|r| r.get("features"))
+                .and_then(toml::Value::as_array)
+            {
+                let feats: Vec<String> = f
+                    .iter()
+                    .filter_map(toml::Value::as_str)
+                    .map(str::to_string)
+                    .collect();
+                if !feats.is_empty() {
+                    out.features.insert(name.clone(), feats);
+                }
             }
             if !name.starts_with("rust-") {
                 continue;
@@ -381,6 +406,21 @@ impl CrateNames {
     /// The canonical `[build]` table to carry forward onto `recipe_name`.
     pub fn build_table(&self, recipe_name: &str) -> Option<&toml::Value> {
         self.build.get(recipe_name)
+    }
+
+    /// The canonical `[rust] features` to union into a re-cut of
+    /// `recipe_name`, but only when the registry carries the SAME `version`.
+    ///
+    /// The version gate is the whole safety argument: carrying features across
+    /// a version bump could name a feature the new upstream dropped, which
+    /// fails the build outright. Within one version -- the epoch case, where
+    /// only the release moves -- the feature set can only be under-rendered,
+    /// never over-rendered, so the union is strictly corrective.
+    pub fn features_for(&self, recipe_name: &str, version: &str) -> Option<&[String]> {
+        match self.current.get(recipe_name) {
+            Some((v, _)) if v == version => self.features.get(recipe_name).map(Vec::as_slice),
+            _ => None,
+        }
     }
 
     /// The `(version, release)` the registry carries under `recipe_name`.
@@ -1013,11 +1053,14 @@ pub fn parse_lock_checksums(lock_text: &str) -> Result<BTreeMap<String, String>,
 /// root; `None` synthesizes the crates.io `.crate` source from the crate
 /// name/version + the lockfile sha. `build` is the canonical `[build]` table to
 /// carry forward, if the registry already carries one for this recipe.
+/// `carry_features` is the canonical `[rust] features` for this same version,
+/// unioned in so a re-cut never narrows a published crate's feature set.
 pub fn render_recipe(
     plan: &CratePkgPlan,
     source_override: Option<(&str, &str)>,
     release: u32,
     build: Option<&toml::Value>,
+    carry_features: Option<&[String]>,
 ) -> toml::Value {
     let s = |v: &str| toml::Value::String(v.to_string());
     let arr = |xs: &[String]| toml::Value::Array(xs.iter().map(|x| s(x)).collect());
@@ -1078,7 +1121,13 @@ pub fn render_recipe(
         rust.insert("crate_type".into(), s("lib"));
     }
     rust.insert("default_features".into(), toml::Value::Boolean(false));
-    rust.insert("features".into(), arr(&plan.features));
+    let mut features = plan.features.clone();
+    if let Some(carry) = carry_features {
+        features.extend(carry.iter().cloned());
+        features.sort();
+        features.dedup();
+    }
+    rust.insert("features".into(), arr(&features));
     if !plan.dep_externs.is_empty() {
         let mut externs = toml::value::Table::new();
         for (pkg_ident, import_ident) in &plan.dep_externs {
@@ -1227,8 +1276,13 @@ pub fn write_plan_recipes(
         };
         // Every workspace member shares the app's one release tarball.
         let source_override = if entry.needs_app_source() { app_source } else { None };
-        let doc =
-            render_recipe(entry, source_override, planned.release, names.build_table(&entry.package_name));
+        let doc = render_recipe(
+            entry,
+            source_override,
+            planned.release,
+            names.build_table(&entry.package_name),
+            names.features_for(&entry.package_name, &entry.version),
+        );
         let raw = toml::to_string(&doc)
             .map_err(|e| Error::RustLock(format!("serialize {} recipe: {e}", entry.package_name)))?;
         let canonical = crate::recipe_fmt::format_recipe(&raw)?;
@@ -1412,7 +1466,7 @@ mod tests {
         assert!(plan.root().unwrap().is_bin);
 
         // render_recipe emits the forcing knob.
-        let doc = render_recipe(wrap, None, 1, None);
+        let doc = render_recipe(wrap, None, 1, None, None);
         assert_eq!(
             doc.get("rust").and_then(|r| r.get("crate_type")).and_then(|v| v.as_str()),
             Some("lib")
@@ -1432,7 +1486,7 @@ mod tests {
         assert!(dbg.crate_type_lib == false && !dbg.is_bin);
 
         // render_recipe emits [rust].dep_externs as a table.
-        let doc = render_recipe(wrap, None, 1, None);
+        let doc = render_recipe(wrap, None, 1, None, None);
         let ext = doc.get("rust").and_then(|r| r.get("dep_externs")).and_then(|v| v.as_table());
         assert_eq!(
             ext.and_then(|t| t.get("new_debug_unreachable")).and_then(|v| v.as_str()),
@@ -1446,7 +1500,7 @@ mod tests {
         let sha2 = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
         assert!(!sha2.crate_type_lib);
         assert!(sha2.dep_externs.is_empty(), "cfg_if/derive_thing lib names match their package idents");
-        let doc = render_recipe(sha2, None, 1, None);
+        let doc = render_recipe(sha2, None, 1, None, None);
         assert!(doc.get("rust").and_then(|r| r.get("crate_type")).is_none());
         assert!(doc.get("rust").and_then(|r| r.get("dep_externs")).is_none());
     }
@@ -1509,10 +1563,57 @@ mod tests {
     }
 
     #[test]
+    fn a_re_cut_unions_the_canonical_feature_set_instead_of_narrowing_it() {
+        // The rustix wedge. cargo unifies features across consumers within ONE
+        // lock, so re-cutting a shared crate from a lock that wants less than
+        // the registry already carries silently shrinks the published rlib's
+        // API -- and the next consumer fails to compile against it. Features
+        // are additive; the union is the only safe render.
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let sha2 = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
+        assert_eq!(sha2.features, vec!["std"]);
+
+        let carried: Vec<String> =
+            ["mount", "process", "thread"].iter().map(|s| s.to_string()).collect();
+        let doc = render_recipe(sha2, None, 1, None, Some(&carried));
+        let feats: Vec<&str> = doc["rust"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(feats, vec!["mount", "process", "std", "thread"]);
+    }
+
+    #[test]
+    fn features_carry_forward_only_within_the_same_version() {
+        // A version bump may drop a feature upstream, and naming a feature that
+        // no longer exists fails the build outright -- so the carry is gated on
+        // the registry holding this exact version.
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path().join("recipes").join("rust-rustix");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            "[recipe]\nname = \"rust-rustix\"\nversion = \"1.1.4\"\nrelease = 6\n\n\
+             [rust]\nfeatures = [\"fs\", \"mount\", \"process\", \"thread\"]\n",
+        )
+        .unwrap();
+        let names = CrateNames::load(td.path());
+
+        assert_eq!(
+            names.features_for("rust-rustix", "1.1.4"),
+            Some(["fs", "mount", "process", "thread"].map(String::from).as_slice()),
+        );
+        assert_eq!(names.features_for("rust-rustix", "1.2.0"), None);
+        assert_eq!(names.features_for("rust-nonesuch", "1.1.4"), None);
+    }
+
+    #[test]
     fn render_recipe_emits_crate_source_features_and_hostonly() {
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let sha2 = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
-        let doc = render_recipe(sha2, None, 1, None);
+        let doc = render_recipe(sha2, None, 1, None, None);
         let get = |path: &[&str]| -> Option<&toml::Value> {
             let mut v = &doc;
             for k in path {
@@ -1537,7 +1638,7 @@ mod tests {
     #[test]
     fn render_recipe_bin_gets_probes_preferred() {
         let plan = plan_from_metadata(META, &sums()).unwrap();
-        let doc = render_recipe(plan.root().unwrap(), None, 1, None);
+        let doc = render_recipe(plan.root().unwrap(), None, 1, None, None);
         assert_eq!(
             doc.get("probes").and_then(|p| p.get("preferred")).and_then(|v| v.as_str()),
             Some("rustcrate")
@@ -1552,7 +1653,7 @@ mod tests {
         let plan = plan_from_metadata(META, &sums()).unwrap();
         let lib = plan.packages.iter().find(|p| p.package_name == "rust-sha2").unwrap();
         assert!(!lib.is_bin);
-        let doc = render_recipe(lib, Some(("https://app/librsvg-2.62.1.crate", "deadbeef")), 1, None);
+        let doc = render_recipe(lib, Some(("https://app/librsvg-2.62.1.crate", "deadbeef")), 1, None, None);
         assert_eq!(
             doc.get("probes").and_then(|p| p.get("preferred")).and_then(|v| v.as_str()),
             Some("rustcrate"),
@@ -1749,7 +1850,7 @@ mod tests {
             .expect("rust-glib-sys in plan");
         assert_eq!(glib.pkgconfig, vec!["pkgconfig:glib-2.0".to_string()]);
 
-        let doc = render_recipe(glib, None, 1, None);
+        let doc = render_recipe(glib, None, 1, None, None);
         let needed = doc
             .get("build_deps")
             .and_then(|b| b.get("needed"))
@@ -2229,7 +2330,7 @@ mod tests {
     fn an_internal_crate_renders_the_shared_tarball_and_a_subdir() {
         let plan = plan_from_metadata(WS_META, &ws_sums()).unwrap();
         let helper = plan.packages.iter().find(|p| p.crate_name == "helper").unwrap();
-        let doc = render_recipe(helper, Some(("https://x/app-0.3.0.tar.gz", "abcd")), 2, None);
+        let doc = render_recipe(helper, Some(("https://x/app-0.3.0.tar.gz", "abcd")), 2, None, None);
         let get = |path: &[&str]| -> Option<&toml::Value> {
             let mut cur = &doc;
             for k in path {
@@ -2255,7 +2356,7 @@ mod tests {
         let bin = plan.packages.iter().find(|p| p.package_name == "mytool").unwrap();
         let carried: toml::Value =
             toml::from_str("subdir = \"stale\"\npost_install = [\"do a thing\"]").unwrap();
-        let doc = render_recipe(bin, Some(("https://x/a.tar.gz", "abcd")), 1, Some(&carried));
+        let doc = render_recipe(bin, Some(("https://x/a.tar.gz", "abcd")), 1, Some(&carried), None);
         let build = doc.get("build").unwrap().as_table().unwrap();
         let keys: Vec<&str> = build.keys().map(String::as_str).collect();
         assert_eq!(keys, vec!["subdir", "post_install"]);
