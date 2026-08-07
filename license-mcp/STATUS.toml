@@ -2,8 +2,36 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-08-05"
+last_updated = "2026-08-06"
 notes = """
+2026-08-06: POST /license/v1/reference/rank -- the review picker's
+candidate shortlist, ranked server-side against every reference body.
+
+The picker used to assemble candidates in the browser: the 14 bundled
+ids, plus ids whose *name* appeared in the snippet, plus one or two
+thresholded nominations. It could not see the other ~770 SPDX texts at
+all; they were reachable only by typing the exact id, which is no use
+to a reviewer who does not already know the answer. Measured on nmap
+7.991's queue, 13 of 40 rows got zero nominations and none got more
+than one. Every row now gets 20 candidates.
+
+Two signals merged: whole-text Dice ranks the corpus, a containment
+pass rescues the concatenated case, containment sorting first. ~10-16ms
+per row over the socket (2ms of it ranking); the client fetches bodies
+for the shortlist only. Replaces /reference/nominate, whose thresholds
+(0.3 whole-text / 0.75 containment) returned nothing precisely when the
+reviewer needed help; the UI was its only caller.
+
+State carries a second store for this (autobuilder-license's ranking
+store: exceptions kept, match-data-only, +40 MiB) so the scan ladder's
+exception exclusion and its determinism are untouched. Falls back to
+the scan store when no ranking store was supplied.
+
+LicenseRef- bodies now resolve too: the nmap NPSL text is seeded into
+the reference dir from autobuilder-license/licenses-custom/, so the
+LICENSE file matches at scan time instead of queueing, and the id is
+typeable in the picker with a real text behind it.
+
 2026-08-05: chased the GPL-shaped residue re-triage left behind.
 Found a version-mapping bug and, behind it, a licensing bug that the
 version fix alone would have triggered.

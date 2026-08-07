@@ -2,8 +2,31 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-license.md"
 progress_pct = 100
-last_updated = "2026-08-01"
+last_updated = "2026-08-06"
 notes = """
+2026-08-06: ranking store + rank_prepared, for license-mcp's review
+picker (which could only see the 14 bundled ids plus name-guesses).
+rank_prepared is analyze with the argmax replaced by a top-N cut: same
+per-template Dice, no confidence floor, ties broken on the id so a
+HashMap's order cannot leak out. A snippet that matches nothing still
+gets a shortlist -- an empty list is what sent reviewers to spdx.org.
+
+The ranking store is separate from the scan store on purpose. It keeps
+the SPDX exception bodies the scan store must drop (a bare exception id
+is not a license expression and must never become a verdict; a picker
+never produces a verdict) and holds templates match-data-only via
+add_match_only. Measured against the live 815-file reference dir: 741
+match-only templates cost 40 MiB against the scan store's 49 MiB for
+657 full ones, +716ms one-time at startup. Ranking a 2 KiB snippet
+against all 741: ~2ms.
+
+licenses-custom/ holds reference bodies SPDX does not publish
+(LicenseRef-NPSL-0.95, nmap). Not compiled in -- `make license-corpus`
+copies them into the reference dir, where the scan store, the picker,
+autobuilder-core's license_ref pinning and pkg-cli provenance already
+read. nmap shipped declaring LicenseRef-NPSL-0.95 with no text pinned
+in license-refs/ because the file did not exist; it does now.
+
 2026-08-01: grant-span grouping keys (src/normalize.rs).
 normalize_for_grouping and grant_key fold a license notice to a stable
 key so equivalent evidence collapses into one review item. Neither is a
