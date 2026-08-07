@@ -67,6 +67,12 @@ pub struct ApiState {
     /// operator ran `make license-corpus` -- every official SPDX
     /// reference text from the on-disk reference dir.
     pub builtin_store: TemplateStore,
+    /// Every reference body the picker can offer, scored but never
+    /// used for a verdict: the tier-2 set plus the SPDX *exception*
+    /// texts the scan store deliberately drops, held match-data-only.
+    /// Empty until a caller supplies one -- the ranking endpoint then
+    /// falls back to `builtin_store`.
+    pub ranking_store: TemplateStore,
     /// `<data-dir>/reference/` holding `<SPDX-id>.txt` bodies
     /// (the `make license-corpus` assets). Serves the
     /// compare-and-book picker beyond the bundled set.
@@ -80,6 +86,7 @@ impl ApiState {
             journal: Mutex::new(journal),
             verifier,
             builtin_store,
+            ranking_store: TemplateStore::empty(),
             reference_dir: None,
             sessions: Mutex::new(HashMap::new()),
         }
@@ -88,6 +95,22 @@ impl ApiState {
     pub fn with_reference_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
         self.reference_dir = Some(dir.into());
         self
+    }
+
+    pub fn with_ranking_store(mut self, store: TemplateStore) -> Self {
+        self.ranking_store = store;
+        self
+    }
+
+    /// The store the reference picker ranks against: the dedicated
+    /// ranking store when one was built, else the scan store (tests
+    /// and any caller that skipped the second load).
+    fn picker_store(&self) -> &TemplateStore {
+        if self.ranking_store.is_empty() {
+            &self.builtin_store
+        } else {
+            &self.ranking_store
+        }
     }
 
     /// Acquire the single-writer journal, recovering from a poisoned
@@ -175,9 +198,9 @@ pub fn handle_request(
         ("GET", ["reference", id]) => {
             guarded(state, auth_header, Role::Viewer, |_c, st| reference_detail(st, id))
         }
-        ("POST", ["reference", "nominate"]) => {
+        ("POST", ["reference", "rank"]) => {
             guarded(state, auth_header, Role::Viewer, |_c, st| {
-                reference_nominate(st, &body_json)
+                reference_rank(st, &body_json)
             })
         }
         ("POST", ["patterns", id, "promote"]) => {
@@ -628,47 +651,76 @@ fn resolve_reference_text(state: &ApiState, spdx: &str) -> Option<String> {
     None
 }
 
-/// Ask the scanner which references a snippet resembles: the same
-/// askalono store the scan ladder uses (bundled + full corpus),
-/// whole-text match plus containment, floor 0.3. The review UI
-/// folds nominations into its candidate set so the right pane can
-/// reach FSFULLR-class answers that are neither bundled, self-
-/// named, nor pre-suggested.
-fn reference_nominate(state: &ApiState, body: &Value) -> HttpResponse {
+/// Rank EVERY reference body against a snippet and return the best
+/// `limit` -- the review UI's candidate shortlist.
+///
+/// The picker used to assemble its own candidates client-side (the
+/// bundled 14, plus ids whose name appeared in the snippet, plus a
+/// thresholded nomination or two) and could not see the ~770 remaining
+/// SPDX texts at all: they were reachable only by typing the exact id,
+/// which is no use to a reviewer who does not already know the answer.
+/// Ranking belongs here, where the whole corpus is one HashMap away and
+/// scoring is an n-gram Dice per entry -- single-digit milliseconds for
+/// the full list. The client fetches bodies for the shortlist only, so
+/// the expensive part (its O(n*m) highlight alignment) shrinks too.
+///
+/// Two signals, merged: whole-text similarity ranks the corpus, and a
+/// containment pass rescues the concatenated case (a snippet that is a
+/// custom preamble with a full license appended scores low against
+/// every single template but *contains* one). Containment hits sort
+/// first -- an exact embedded body beats any similarity score.
+fn reference_rank(state: &ApiState, body: &Value) -> HttpResponse {
     let snippet = match body.get("snippet").and_then(|v| v.as_str()) {
         Some(s) if !s.trim().is_empty() => s,
         _ => return HttpResponse::err(400, "missing required string field \"snippet\""),
     };
+    let limit = body
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(RANK_DEFAULT_LIMIT) as usize;
+    let limit = limit.clamp(1, RANK_MAX_LIMIT);
     let bytes = snippet.as_bytes();
-    let bytes = &bytes[..bytes.len().min(64 * 1024)];
-    let mut noms: Vec<(String, f32)> = Vec::new();
-    match autobuilder_license::match_text_with_thresholds(
-        &state.builtin_store,
-        bytes,
-        0.3,
-        autobuilder_license::HIGH_CONFIDENCE,
-    ) {
-        autobuilder_license::MatchOutcome::Found { spdx, score }
-        | autobuilder_license::MatchOutcome::LowConfidence { spdx, score } => {
-            noms.push((spdx, score));
-        }
-        autobuilder_license::MatchOutcome::None => {}
-    }
-    for (spdx, score) in
-        autobuilder_license::scan_contained(&state.builtin_store, bytes, 0.75)
-    {
-        if !noms.iter().any(|(n, _)| n == &spdx) {
-            noms.push((spdx, score));
+    let bytes = &bytes[..bytes.len().min(RANK_MAX_SNIPPET_BYTES)];
+    let Some(prepared) = autobuilder_license::PreparedText::from_bytes(bytes) else {
+        return HttpResponse::ok(json!({ "candidates": [] }));
+    };
+    let store = state.picker_store();
+    let ranked = autobuilder_license::rank_prepared(store, &prepared, limit);
+    let contained = autobuilder_license::scan_contained_prepared(store, &prepared, 0.75);
+
+    let mut out: Vec<Value> = Vec::with_capacity(limit);
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for (spdx, score) in &contained {
+        if seen.insert(spdx.as_str()) {
+            out.push(rank_candidate(spdx, *score, true));
         }
     }
-    noms.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    noms.truncate(5);
-    HttpResponse::ok(json!({
-        "nominations": noms
-            .iter()
-            .map(|(spdx, score)| json!({ "spdx": spdx, "score": score }))
-            .collect::<Vec<_>>(),
-    }))
+    for (spdx, score) in &ranked {
+        if seen.insert(spdx.as_str()) {
+            out.push(rank_candidate(spdx, *score, false));
+        }
+    }
+    out.truncate(limit);
+    HttpResponse::ok(json!({ "candidates": out }))
+}
+
+/// Shortlist size. The client pays an O(snippet x reference) alignment
+/// per candidate it displays, so this is a budget, not a maximum-recall
+/// knob: 20 covers the plausible answers for a header snippet without
+/// making the reviewer arrow through noise.
+const RANK_DEFAULT_LIMIT: u64 = 20;
+const RANK_MAX_LIMIT: usize = 50;
+const RANK_MAX_SNIPPET_BYTES: usize = 64 * 1024;
+
+fn rank_candidate(spdx: &str, score: f32, contained: bool) -> Value {
+    json!({
+        "spdx": spdx,
+        "score": score,
+        "contained": contained,
+        // A bare exception id is not a license expression; the UI
+        // composes `<license> WITH <id>` instead of booking it alone.
+        "exception": spdx::exception_id(spdx).is_some(),
+    })
 }
 
 /// One reference text by SPDX id, bundled or on-disk.
@@ -1995,11 +2047,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn reference_nominate_names_the_resembling_license() {
-        // State whose store carries MIT; a real-world MIT instance
-        // must come back as the nomination.
-        let st = ApiState::new(
+    fn mit_state() -> ApiState {
+        ApiState::new(
             Journal::open_in_memory().unwrap(),
             verifier(),
             {
@@ -2018,28 +2067,134 @@ KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF \
 MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.");
                 store
             },
-        );
-        let tok = token(Role::Viewer, "alice");
-        let r = handle_request(
-            &st,
+        )
+    }
+
+    const MIT_INSTANCE: &str = "MIT License\n\nCopyright (c) 2024 Example\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.";
+
+    /// A state whose picker sees the bundled corpus -- enough entries
+    /// for the shortlist behaviours to be observable.
+    fn corpus_state() -> ApiState {
+        ApiState::new(
+            Journal::open_in_memory().unwrap(),
+            verifier(),
+            TemplateStore::empty(),
+        )
+        .with_ranking_store(crate::ranking_store())
+    }
+
+    fn post_rank(st: &ApiState, body: Value) -> HttpResponse {
+        handle_request(
+            st,
             "POST",
-            "/license/v1/reference/nominate",
-            Some(&tok),
-            &json!({ "snippet": "MIT License\n\nCopyright (c) 2024 Example\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT." }).to_string(),
-        );
-        assert_eq!(r.status, 200, "{:?}", r.body);
-        let noms = r.body["nominations"].as_array().unwrap();
-        assert!(!noms.is_empty(), "{:?}", r.body);
-        assert_eq!(noms[0]["spdx"], "MIT");
-        // Empty snippet is a 400.
-        let bad = handle_request(
-            &st,
-            "POST",
-            "/license/v1/reference/nominate",
+            "/license/v1/reference/rank",
             Some(&token(Role::Viewer, "alice")),
-            &json!({ "snippet": "  " }).to_string(),
-        );
+            &body.to_string(),
+        )
+    }
+
+    #[test]
+    fn reference_rank_leads_with_the_resembling_license() {
+        let st = mit_state();
+        let r = post_rank(&st, json!({ "snippet": MIT_INSTANCE }));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let cands = r.body["candidates"].as_array().unwrap();
+        assert!(!cands.is_empty(), "{:?}", r.body);
+        assert_eq!(cands[0]["spdx"], "MIT");
+        assert_eq!(cands[0]["exception"], false);
+
+        let bad = post_rank(&st, json!({ "snippet": "  " }));
         assert_eq!(bad.status, 400);
+    }
+
+    // The whole point of ranking server-side: a snippet that matches
+    // nothing (nmap's NPSL header -- NPSL is not an SPDX id at all)
+    // still comes back with the closest bodies to eyeball, where the
+    // old thresholded nomination returned an empty list.
+    #[test]
+    fn reference_rank_returns_candidates_when_nothing_matches() {
+        let st = corpus_state();
+        let r = post_rank(&st, json!({
+            "snippet": "This program is distributed under the terms of the Nmap \
+Public Source License (NPSL). The exact license text applying to a particular \
+Nmap release is contained in the LICENSE file distributed with that version.",
+        }));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let cands = r.body["candidates"].as_array().unwrap();
+        assert!(!cands.is_empty(), "a shortlist is always offered: {:?}", r.body);
+        for c in cands {
+            let score = c["score"].as_f64().unwrap();
+            assert!(score < 0.9, "unexpected confident match: {c:?}");
+        }
+    }
+
+    #[test]
+    fn reference_rank_honours_and_clamps_limit() {
+        let st = corpus_state();
+        let body = json!({ "snippet": MIT_INSTANCE, "limit": 3 });
+        let cands = post_rank(&st, body).body["candidates"].as_array().unwrap().len();
+        assert_eq!(cands, 3);
+
+        // Above the cap the corpus size is the only remaining bound.
+        let r = post_rank(&st, json!({ "snippet": MIT_INSTANCE, "limit": 10_000 }));
+        let n = r.body["candidates"].as_array().unwrap().len();
+        assert!(n <= RANK_MAX_LIMIT, "returned {n}");
+
+        // Zero clamps up to one rather than returning nothing.
+        let r = post_rank(&st, json!({ "snippet": MIT_INSTANCE, "limit": 0 }));
+        assert_eq!(r.body["candidates"].as_array().unwrap().len(), 1);
+    }
+
+    // A snippet that is a preamble with a full license appended scores
+    // low against every single template; containment must still find
+    // the embedded body and sort it ahead of the similarity ranking.
+    #[test]
+    fn reference_rank_surfaces_a_contained_license() {
+        let st = mit_state();
+        let snippet = format!(
+            "This package is a collection of unrelated notes about the build \
+system, the release process and the maintainers, none of which is a licence \
+grant of any kind.\n\n{MIT_INSTANCE}"
+        );
+        let r = post_rank(&st, json!({ "snippet": snippet }));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let cands = r.body["candidates"].as_array().unwrap();
+        assert_eq!(cands[0]["spdx"], "MIT", "{cands:?}");
+        assert_eq!(cands[0]["contained"], true, "{cands:?}");
+    }
+
+    // Exceptions are rankable (the scan store drops them) but flagged,
+    // so the UI composes `<license> WITH <id>` instead of booking one
+    // alone -- a bare exception id is not a license expression.
+    #[test]
+    fn reference_rank_flags_exception_candidates() {
+        let note = "NOTE! This copyright does *not* cover user programs that use \
+kernel services by normal system calls - this is merely considered normal use \
+of the kernel, and does *not* fall under the heading of derived work.";
+        let mut store = TemplateStore::empty();
+        store.add_match_only("Linux-syscall-note", note);
+        let st = ApiState::new(Journal::open_in_memory().unwrap(), verifier(), TemplateStore::empty())
+            .with_ranking_store(store);
+
+        let r = post_rank(&st, json!({ "snippet": note }));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let cands = r.body["candidates"].as_array().unwrap();
+        assert_eq!(cands[0]["spdx"], "Linux-syscall-note");
+        assert_eq!(cands[0]["exception"], true, "{cands:?}");
+    }
+
+    // The ranking store is what the picker sees; the scan store must
+    // not be consulted when one was supplied.
+    #[test]
+    fn reference_rank_prefers_the_ranking_store_over_the_scan_store() {
+        let mut ranking = TemplateStore::empty();
+        ranking.add_match_only("Beerware", "THE BEER-WARE LICENSE: as long as you retain this notice you can do whatever you want with this stuff. If we meet some day, and you think this stuff is worth it, you can buy me a beer in return.");
+        let st = mit_state().with_ranking_store(ranking);
+
+        let r = post_rank(&st, json!({ "snippet": MIT_INSTANCE }));
+        let cands = r.body["candidates"].as_array().unwrap();
+        assert_eq!(cands.len(), 1, "{cands:?}");
+        assert_eq!(cands[0]["spdx"], "Beerware", "{cands:?}");
     }
 
     #[test]

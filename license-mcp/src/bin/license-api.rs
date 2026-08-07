@@ -114,8 +114,21 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     if loaded > 0 {
         eprintln!("license-api serve: loaded {loaded} SPDX reference texts from {}", reference_dir.display());
     }
+    // Ranking store: the same texts plus the SPDX exception bodies the
+    // scan store drops, held match-data-only (no normalized/processed
+    // text copies -- a fraction of the resident cost of the tier-2
+    // store). It only ever feeds the review UI's reference shortlist,
+    // never a verdict, so the exception exclusion that protects the
+    // scan ladder does not apply.
+    let mut ranking = license_mcp::ranking_store();
+    let ranked = ranking.extend_from_reference_dir_for_ranking(&reference_dir);
+    if ranked > 0 {
+        eprintln!("license-api serve: {ranked} reference texts rankable by the review picker");
+    }
     let state = Arc::new(
-        ApiState::new(journal, verifier, store).with_reference_dir(&reference_dir),
+        ApiState::new(journal, verifier, store)
+            .with_ranking_store(ranking)
+            .with_reference_dir(&reference_dir),
     );
 
     eprintln!("license-api serve: listening on {}", socket.display());

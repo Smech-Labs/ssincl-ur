@@ -25,7 +25,7 @@
 
 pub use autobuilder_license::{
     HIGH_CONFIDENCE, LOW_CONFIDENCE, MatchOutcome as StoreMatchOutcome, PreparedText,
-    Store as TemplateStore, builtin_store,
+    Store as TemplateStore, builtin_store, ranking_store,
 };
 
 /// Match `bytes` (a single file's contents) against `store` and classify

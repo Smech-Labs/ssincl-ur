@@ -45,6 +45,7 @@ pub use scan::{
 pub use spdx_tag::{SpdxTagOutcome, detect_spdx_tag};
 pub use store_match::{
     HIGH_CONFIDENCE, LOW_CONFIDENCE, StoreMatchOutcome, TemplateStore, builtin_store, match_store,
+    ranking_store,
 };
 
 /// Crate version, exposed so external smoke tests can prove the
