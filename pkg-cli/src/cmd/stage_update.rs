@@ -18,6 +18,26 @@
 //! like any other payload; nothing here is trusted for having been downloaded
 //! earlier.
 //!
+//! ### Incremental
+//!
+//! Staging is keyed on the payload digest, so a second run re-fetches only
+//! what actually changed: a repo that rolled one package of fifty costs one
+//! blob, not fifty. An already-staged blob is checked for damage as well as
+//! presence -- see [`staged_ok`] -- so a truncated file is re-fetched rather
+//! than counted as done.
+//!
+//! What is NOT incremental is the plan itself. Payload digests live in the
+//! manifests, so every run pays a full index build -- against a remote chain
+//! that is one GET per pkg-meta, which dwarfs the blob saving whenever few
+//! packages moved. The metadata cache in `pkg-fetch-blob` covers pin files
+//! only; caching manifests is what would make this genuinely cheap to repeat,
+//! and is not done. Until then, run `pkg check-update` (which is cheap) to
+//! decide whether running this at all is worth it.
+//!
+//! There is also no resume within a blob: an interrupted download restarts
+//! that blob from zero. Whole blobs already written are still kept, so the
+//! granularity of a retry is one payload, not the whole plan.
+//!
 //! ### Bounding it
 //!
 //! Staging pins bytes for a plan that may never be applied: the repo rolls
@@ -53,10 +73,11 @@ pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
         return Ok(());
     }
 
-    // Already-staged blobs are the whole point of running this twice.
+    // Already-staged blobs are the whole point of running this twice: a repo
+    // that rolled one package re-stages one blob, not the whole plan.
     let missing: Vec<(String, u64)> = wanted
         .iter()
-        .filter(|(sha, _)| !staged_path(&dir, sha).map(|p| p.is_file()).unwrap_or(false))
+        .filter(|(sha, size)| !staged_ok(&dir, sha, *size, args.verify))
         .cloned()
         .collect();
     let bytes: u64 = missing.iter().map(|(_, n)| n).sum();
@@ -118,6 +139,71 @@ fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Erro
 
 fn staged_path(dir: &std::path::Path, sha256: &str) -> Option<std::path::PathBuf> {
     repo_layout::data_path(dir, sha256).ok()
+}
+
+/// Whether a staged blob can be trusted to stand in for a fetch.
+///
+/// Presence alone is not enough. A staged file that is damaged -- truncated by
+/// a full disk, corrupted on the media, edited by hand -- would otherwise be
+/// counted as done, `stage-update` would report success, and the failure would
+/// surface much later as a digest mismatch during an upgrade's extraction.
+/// That is the worst place to find out, because the whole point of staging was
+/// to make that step reliable.
+///
+/// The size check is free and catches truncation, which is the realistic
+/// damage. `--verify` re-hashes instead, which is the only way to catch a
+/// same-size corruption but costs a full read of everything staged. A manifest
+/// declaring no size (0) leaves nothing cheap to compare, so presence is all
+/// there is unless `--verify` is on.
+fn staged_ok(dir: &std::path::Path, sha256: &str, size: u64, verify: bool) -> bool {
+    let Some(path) = staged_path(dir, sha256) else {
+        return false;
+    };
+    let Ok(md) = std::fs::metadata(&path) else {
+        return false;
+    };
+    if !md.is_file() {
+        return false;
+    }
+    if size > 0 && md.len() != size {
+        verbose::log(
+            2,
+            format!(
+                "restaging {}: staged {} bytes, manifest declares {size}",
+                &sha256[..12.min(sha256.len())],
+                md.len()
+            ),
+        );
+        return false;
+    }
+    if !verify {
+        return true;
+    }
+    match file_sha256(&path) {
+        Some(actual) if actual == sha256 => true,
+        _ => {
+            verbose::log(
+                2,
+                format!("restaging {}: digest mismatch", &sha256[..12.min(sha256.len())]),
+            );
+            false
+        }
+    }
+}
+
+fn file_sha256(path: &std::path::Path) -> Option<String> {
+    use sha2::Digest;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(hex::encode(hasher.finalize()))
 }
 
 /// Fetch one blob into the cache. Written through an atomic rename so an

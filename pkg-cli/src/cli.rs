@@ -621,6 +621,13 @@ pub struct StageUpdateArgs {
                 how the cache stays bounded."
     )]
     pub prune: bool,
+    #[arg(
+        long,
+        help = "Re-hash every already-staged blob instead of trusting its \
+                size. Catches same-size corruption a size check cannot, at \
+                the cost of reading everything staged."
+    )]
+    pub verify: bool,
 }
 
 #[derive(Args, Debug)]

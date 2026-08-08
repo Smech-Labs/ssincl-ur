@@ -363,3 +363,73 @@ fn nothing_to_stage_when_everything_is_at_pin() {
     let out = ok(&repo.run(&["stage-update"]));
     assert!(out.contains("nothing to stage"), "{out}");
 }
+
+/// The incremental case, which is the normal one: a repo that rolled a single
+/// package must re-stage that package's blob and reuse everything else.
+#[test]
+fn a_second_run_only_fetches_what_actually_changed() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("aaa", "1.0", 1, b"aaa-old"));
+    repo.install(&repo.publish("bbb", "1.0", 1, b"bbb-old"));
+    let aaa = repo.publish("aaa", "2.0", 1, b"aaa-new");
+    repo.publish("bbb", "2.0", 1, b"bbb-new");
+    repo.provisional(&[("aaa", "2.0", 1), ("bbb", "2.0", 1)]);
+    assert!(ok(&repo.run(&["stage-update"])).contains("staged 2 of 2"));
+
+    // Only bbb moves.
+    repo.publish("bbb", "3.0", 1, b"bbb-newer");
+    repo.provisional(&[("aaa", "2.0", 1), ("bbb", "3.0", 1)]);
+
+    let out = ok(&repo.run(&["stage-update"]));
+    assert!(
+        out.contains("staged 1 of 2"),
+        "only the rolled package re-stages: {out}"
+    );
+    // aaa's blob is the same file from round one, untouched.
+    assert_eq!(
+        std::fs::read(repo_layout::data_path(&repo.blobs_dir(), &aaa.payload.sha256).unwrap())
+            .unwrap(),
+        b"aaa-new"
+    );
+}
+
+/// A staged blob that is the wrong size is damaged, not done. Trusting it
+/// would make stage-update report success and push the failure out to the
+/// upgrade's extraction, which is the one place staging exists to protect.
+#[test]
+fn a_truncated_staged_blob_is_restaged() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("grep", "3.11", 1, b"old-bytes"));
+    let newer = repo.publish("grep", "3.12", 11, b"the-full-payload");
+    repo.provisional(&[("grep", "3.12", 11)]);
+    ok(&repo.run(&["stage-update"]));
+
+    let staged = repo_layout::data_path(&repo.blobs_dir(), &newer.payload.sha256).unwrap();
+    std::fs::write(&staged, b"trunc").unwrap();
+
+    let out = ok(&repo.run(&["stage-update"]));
+    assert!(out.contains("staged 1 of 1"), "the damaged blob is re-fetched: {out}");
+    assert_eq!(std::fs::read(&staged).unwrap(), b"the-full-payload");
+}
+
+/// Same-size corruption survives the cheap size check by construction, so
+/// --verify exists to re-hash and catch it.
+#[test]
+fn verify_restages_a_same_size_corruption() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("grep", "3.11", 1, b"old-bytes"));
+    let newer = repo.publish("grep", "3.12", 11, b"abcdefgh");
+    repo.provisional(&[("grep", "3.12", 11)]);
+    ok(&repo.run(&["stage-update"]));
+
+    let staged = repo_layout::data_path(&repo.blobs_dir(), &newer.payload.sha256).unwrap();
+    std::fs::write(&staged, b"ABCDEFGH").unwrap(); // same length, different bytes
+
+    // The default tier cannot see this -- that is what makes --verify a
+    // separate flag rather than the default.
+    assert!(ok(&repo.run(&["stage-update"])).contains("nothing to stage"));
+
+    let out = ok(&repo.run(&["stage-update", "--verify"]));
+    assert!(out.contains("staged 1 of 1"), "--verify re-hashes and refetches: {out}");
+    assert_eq!(std::fs::read(&staged).unwrap(), b"abcdefgh");
+}
