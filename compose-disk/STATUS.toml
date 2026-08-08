@@ -1,9 +1,32 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-disk.md"
-progress_pct = 40
-last_updated = "2026-08-03"
+progress_pct = 45
+last_updated = "2026-08-08"
 notes = """
+2026-08-08: pointer-loaded repo indexing is library API, not test-private.
+src/repo.rs carries RepoChain (load a chain lowest-precedence-first,
+resolve highest-first), load_pinned, check_pins_agree, chain_index and
+ChainStore -- lifted verbatim in behaviour out of tests/live_vm_disk.rs,
+which drops 178 lines and now builds on it. The rule that a repo's
+pkgs/ tree is not its offer is now enforced somewhere other than one
+gated test: Base still stores linux-kernel-stable 7.0.11 while its
+targets.json names no kernel at all, so a tree walk composes an
+obsolete kernel and a pointer read cannot. 6 unit tests, including the
+name-level shadowing rule split out as a pure function over names so it
+is testable without building manifests.
+
+Verified end-to-end after the lift: COMPOSE_DISK_LIVE_REPO=Base:Common
+composed a 4 GiB qcow2 in 98s -- GPT + 512 MiB ESP + ext4 root, kernel
+7.1.5-stable out of the packaged erofs, loader.conf and a seeded BLS
+entry on the ESP. Same pipeline as before, now through the library.
+
+progress_pct 40 -> 45: no new capability, but the first piece of the
+bring-up builder to become reusable API. The remaining ~900 lines of
+tests/live_vm_disk.rs (selection expansion, guest config bakes, boot
+custody, disk assembly) are the rest of that lift, and the spec disk
+layout (erofs /usr + UKI) is still scaffold.
+
 2026-08-03: the guest reaches `running`, not `degraded`. One failed unit
 caused it: systemd-update-utmp.service. It fails on the AUDIT side, not
 the utmp side -- /run/utmp, /var/log/wtmp, the utmp group and

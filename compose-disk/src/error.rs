@@ -43,6 +43,25 @@ pub enum Error {
         stderr: String,
     },
 
+    /// A repo file exists but does not parse as what it claims to be.
+    #[error("compose-disk: parse {path}: {detail}")]
+    RepoParse { path: PathBuf, detail: String },
+
+    /// The signed pointer names a target that is not on disk. A repo
+    /// inconsistency, and loud on purpose: silently skipping it would shrink
+    /// the closure without saying so.
+    #[error("{pointer} names {target}, which is not on disk")]
+    RepoInconsistent { pointer: PathBuf, target: String },
+
+    /// The repo's pin file and its pointer name different builds, so the image
+    /// and the guest would not resolve the same current set.
+    #[error("compose-disk: {repo}: {file} disagrees with metadata/targets.json:\n  {detail}")]
+    PinsDisagree {
+        repo: String,
+        file: String,
+        detail: String,
+    },
+
     /// A filesystem operation on the partition staging tree or the image
     /// file failed.
     #[error("compose-disk: io on {path}: {source}")]

@@ -37,10 +37,12 @@ use compose_core::{
 };
 
 mod error;
+mod repo;
 mod gpt;
 mod writable_root;
 
 pub use error::Error;
+pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore, RepoChain};
 pub use gpt::{
     build_root_ext4, create_raw, esp_copy, esp_list, esp_mkdir, format_esp, partition, to_qcow2,
     GptLayout, ALIGN, ROOT_PARTUUID, SECTOR,

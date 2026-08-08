@@ -15,16 +15,18 @@ compose-slice = { path = "../compose-slice" }
 pkg-install = { path = "../pkg-install" }
 pkg-payload = { path = "../pkg-payload" }
 pkg-resolve = { path = "../pkg-resolve" }
+# Repo pointers are read in the library now, not only in the gated test:
+# src/repo.rs indexes metadata/targets.json and parses the pkg-meta it names.
+pkg-format = { path = "../pkg-format" }
+pkg-tuf = { path = "../pkg-tuf" }
+repo-layout = { path = "../repo-layout" }
+serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
 compose-fhs = { path = "../compose-fhs" }
-pkg-format = { path = "../pkg-format" }
 pkg-set = { path = "../pkg-set" }
 pkg-sign = { path = "../pkg-sign" }
-pkg-tuf = { path = "../pkg-tuf" }
-repo-layout = { path = "../repo-layout" }
-serde = { workspace = true }
-serde_json = { workspace = true }
 test-vm = { path = "../test-vm" }
