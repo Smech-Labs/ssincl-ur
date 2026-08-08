@@ -1,9 +1,30 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-disk.md"
-progress_pct = 55
+progress_pct = 60
 last_updated = "2026-08-08"
 notes = """
+2026-08-08 (later): selection expansion is library API too (src/selection.rs),
+so `[packages].needed` in an image.toml has something to deserialize into
+rather than the descriptor parser growing its own grammar. `+set`, bare name
+and name/subpkg all resolve here; panics became Error::Selection so a
+descriptor-driven build reports a bad entry instead of aborting. The rule
+that a bare name takes only runtime subpkgs -- and that `server` is opt-in,
+so installing openssh for the client does not start a listener -- is now
+unit-tested. tests/live_vm_disk.rs is down to 794 lines from 1095.
+
+docs/design/images.md amended per the maintainer: filesystem_root takes
+ext4 (what compose-disk builds today) as well as erofs (the spec layout,
+still scaffold), and [disk] gained esp_mib, esp_label, root_label,
+machine_id and cmdline -- the knobs that were hardcoded consts in the live
+builder. cmdline is not optional in practice: no initramfs means the root
+must be named by PARTUUID, since a bare kernel cannot resolve a label.
+
+Direction set: `pkg compose` will read that image.toml rather than a new
+composition.toml, so there is one descriptor and it keeps the registry and
+drop-in design already specified. Remaining lift before the parser is
+worth writing: the guest-config bakes and seed_boot_entries.
+
 2026-08-08: write_image() and Composer::finalize() are real. src/assemble.rs
 carries the sequence -- create_raw -> partition -> format_esp -> ESP dirs ->
 bootloader -> /boot onto the ESP -> root ext4 -- and write_image adds the

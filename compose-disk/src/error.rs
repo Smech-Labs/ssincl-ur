@@ -43,6 +43,10 @@ pub enum Error {
         stderr: String,
     },
 
+    /// A selection entry names something the repo chain cannot satisfy.
+    #[error("compose-disk: selection {spec:?}: {detail}")]
+    Selection { spec: String, detail: String },
+
     /// A repo file exists but does not parse as what it claims to be.
     #[error("compose-disk: parse {path}: {detail}")]
     RepoParse { path: PathBuf, detail: String },

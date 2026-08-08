@@ -38,12 +38,14 @@ use compose_core::{
 
 mod assemble;
 mod error;
+mod selection;
 mod repo;
 mod gpt;
 mod writable_root;
 
 pub use assemble::{assemble_raw, copy_boot_to_esp, install_bootloader};
 pub use error::Error;
+pub use selection::{expand_selection, is_runtime, NON_RUNTIME};
 pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore, RepoChain};
 pub use gpt::{
     build_root_ext4, create_raw, esp_copy, esp_list, esp_mkdir, format_esp, partition, to_qcow2,

@@ -74,10 +74,15 @@ base = "os-base@2026.05"             # image ref, required for additive
 
 [disk]
 size_mib         = 4096
+esp_mib          = 512               # holds the kernel, bootloader, BLS entries
 firmware         = "uefi"            # uefi | bios | hybrid
 bootloader       = "systemd-boot"    # systemd-boot | grub
-filesystem_root  = "erofs"
+filesystem_root  = "ext4"            # ext4 | erofs
 overlay_size_mib = 256
+esp_label        = "URLINUXESP"
+root_label       = "urlinux-root"
+machine_id       = "0ec1a5d4b7f24c0e9a3b6d8f10245c37"
+cmdline          = "root=PARTUUID=... rw console=ttyS0,115200"
 
 [oci]
 layer_strategy = "merged"            # merged | per-slice
@@ -125,8 +130,22 @@ owned by exactly one slice) happen at compose time per
 The kernel and initramfs must appear in the resolved closure (either
 directly in `[packages].needed` or transitively). `bootloader = "grub"`
 is supported only for BIOS legacy; new designs default to
-systemd-boot + UEFI. `filesystem_root = "erofs"` is the only value
-supported in v0.
+systemd-boot + UEFI.
+
+`filesystem_root` takes `ext4` or `erofs`. **`ext4` is what compose-disk
+builds today**: a single writable root, the Milestone A shape that boots.
+`erofs` is the spec layout (signed read-only `/usr` + writable `/etc`,`/var`)
+and is still scaffold, so an image asking for it is refused by name rather
+than silently given ext4. `overlay_size_mib` applies only to `erofs`.
+
+`esp_mib` is sized independently of the disk because the ESP carries the
+kernel -- 16 MiB of it -- alongside the bootloader and the BLS entries.
+
+`cmdline` is not optional in practice for `ext4` + UEFI. These images carry no
+initramfs, and a bare kernel cannot resolve a filesystem label (that needs
+udev), so the root must be named by `PARTUUID`. `machine_id` is pinned because
+it is boot-manager's default entry token: leaving it to chance renames every
+BLS entry on each rebuild and breaks the reproducibility contract below.
 
 #### `[oci]`
 

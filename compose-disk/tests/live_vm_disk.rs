@@ -53,9 +53,8 @@ use std::process::Command;
 use compose_core::{run_prebake_triggers, Composer, TriggerResult};
 use compose_disk::{DiskImageSpec, DiskSize, GptLayout, RepoChain};
 use compose_fhs::FhsComposer;
-use std::collections::BTreeSet;
 
-use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, Resolver};
+use pkg_resolve::{Goal, PackageSpec, Resolver};
 
 /// Top-level selection, in the same grammar an operator would type at
 /// `pkg install`: `+set`, a bare name, or an explicit `name/subpkg`.
@@ -178,7 +177,8 @@ fn build_bootable_disk() {
 
     // --- resolve ------------------------------------------------------------
     let sets = load_sets(&dirs);
-    let ids = expand_selection(SELECTION, &sets, repo);
+    let selection: Vec<String> = SELECTION.iter().map(|s| (*s).to_string()).collect();
+    let ids = compose_disk::expand_selection(&selection, &sets, repo).expect("expand selection");
     eprintln!("selection expands to {} package(s)", ids.len());
     let goals: Vec<Goal> = ids
         .into_iter()
@@ -612,77 +612,8 @@ fn load_sets(dirs: &[PathBuf]) -> pkg_set::MergedSets {
     pkg_set::MergedSets::union_chain(&chain)
 }
 
-/// Subpkg classes a bare name never expands to.
-///
-/// NOTE: this mirrors `pkg-cli`'s `NON_RUNTIME`, which is the authority. The
-/// duplication is deliberate and temporary -- pkg-cli is a binary crate and
-/// this is a test, so there is nothing shared to depend on yet. The grammar
-/// already lives in pkg-set (`split_package_member`); the runtime-class rule
-/// belongs beside it, and this copy should go when it moves.
-const NON_RUNTIME: &[&str] = &[
-    "debug", "debugsrc", "source", "man", "doc", "info", "lang", "dev", "staticdev", "server",
-];
 
-fn is_runtime(subpkg: &str) -> bool {
-    !NON_RUNTIME.contains(&subpkg.split('/').next().unwrap_or(subpkg))
-}
 
-/// Turn the selection into concrete package ids: `+set` expands through
-/// pkg-set, `name/subpkg` is taken as written, and a bare `name` takes every
-/// runtime subpkg the repo carries for it.
-///
-/// Every spec must resolve to at least one package. A selection entry that
-/// silently expands to nothing is how this image came to ship without
-/// /etc/skel for weeks.
-fn expand_selection(
-    selection: &[&str],
-    sets: &pkg_set::MergedSets,
-    repo: &RepoIndex,
-) -> Vec<PackageId> {
-    let mut out: Vec<PackageId> = Vec::new();
-    let mut specs: Vec<String> = Vec::new();
-    for spec in selection {
-        match pkg_set::set_ref_name(spec) {
-            Some(name) => specs.extend(
-                sets.expand(name)
-                    .unwrap_or_else(|e| panic!("expand +{name}: {e}")),
-            ),
-            None => specs.push((*spec).to_string()),
-        }
-    }
-    for spec in &specs {
-        let (name, subpkg) = pkg_set::split_package_member(spec);
-        let present: BTreeSet<&str> = repo
-            .ids()
-            .filter(|id| id.name == name)
-            .map(|id| id.subpkg.as_str())
-            .collect();
-        assert!(!present.is_empty(), "no package named {name} in the repo chain");
-        let chosen: Vec<&str> = match subpkg {
-            Some(s) => {
-                assert!(
-                    present.contains(s),
-                    "{name} has no subpackage {s}; it ships {}",
-                    present.iter().copied().collect::<Vec<_>>().join(", ")
-                );
-                vec![s]
-            }
-            None => present.iter().copied().filter(|s| is_runtime(s)).collect(),
-        };
-        assert!(
-            !chosen.is_empty(),
-            "{name} expands to no runtime subpackage (ships {})",
-            present.iter().copied().collect::<Vec<_>>().join(", ")
-        );
-        for s in chosen {
-            let id = PackageId::new(name, s);
-            if !out.contains(&id) {
-                out.push(id);
-            }
-        }
-    }
-    out
-}
 
 /// Stop before destroying an image someone is using.
 ///
