@@ -2,8 +2,23 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
 progress_pct = 78
-last_updated = "2026-07-25"
+last_updated = "2026-08-08"
 notes = """
+2026-08-08 (revert/downgrade design, maintainer-sanctioned): documented two
+UNIMPLEMENTED producer-side pieces in the crate module doc. (1) The revert
+horizon is currently unbounded BY ACCIDENT: gc() reaps only orphans, and a
+superseded build keeps its pkg-meta (demoted to archive.json) so its payload
+never orphans; retract_package_nvra is the only thing that drops one and
+nothing calls it on a schedule. Base is at 19,567 archive targets vs 1,671
+current -- ~17,900 superseded builds, ~187 GB in data/. Whoever first wires up
+periodic retraction sets the distro revert guarantee, so it needs a STATED
+policy (N generations / T days), expressed like the existing source-retention
+windows. (2) Whole-system revert is inexpressible: provisional_pins.json is a
+single mutable file describing only now, with no generation counter. Proposed
+metadata/pins/<generation>.json retained immutably, making whole-system revert
+one Converge per entry. The two must agree -- a snapshot naming retracted
+artifacts is worse than none. Nothing built yet; no API change.
+
 2026-07-25 (package sets, cross-lane, maintainer-sanctioned): added
 Repo::publish_sets(&SetsJson, signer) + SETS_FILE ("metadata/sets.json")
 for the +name package-sets model (docs/design/repo.md "sets.json",

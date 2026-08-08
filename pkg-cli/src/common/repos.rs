@@ -9,6 +9,52 @@
 //! Order comes from the repos' own `consumes` edges when they declare them
 //! (Common consumes Base, so Common sits above Base). `priority` is the
 //! fallback for repos that declare no edge.
+//!
+//! ### What's not in here (yet): local pin overrides
+//!
+//! Every pin in the chain is producer-side. The operator can order repos and
+//! disable them, but cannot say "for this one name, I decide". That gap is why
+//! reverting a package does not currently stick.
+//!
+//! Reverting itself already works: `pkg install foo=<N-V-R>` routes through
+//! the history index and resolves against `archive.json`, and the resolver
+//! converges downward as readily as upward (`pkg_resolve::Goal::Converge` is
+//! directionless by construction). But the move survives only until the next
+//! `pkg upgrade`, which converges every installed package onto its repo pin
+//! and puts the newer build straight back -- silently, because from the
+//! chain's point of view nothing unusual happened. A revert that quietly
+//! evaporates on the next update is worse than a refused one.
+//!
+//! The proposed mechanism is a local pin source, `/etc/pkg/pins.d/*.toml`,
+//! sitting above every configured repo in the same precedence order this
+//! module already builds. It is not a new concept, just the existing
+//! first-repo-that-pins-wins rule with the operator at the top of the chain:
+//! an entry names a package and the exact artifact it must be, and the chain
+//! stops there. `pkg upgrade` then leaves it alone by ordinary precedence
+//! rather than by a special case.
+//!
+//! Pinning by digest, not N-V-R -- two repos publish the same N-V-R with
+//! different payloads, so an N-V-R does not name an artifact.
+//!
+//! Why this rather than reusing `pkg_resolve::Goal::Hold` (which exists,
+//! is tested, and is currently unreachable -- no CLI surface, no
+//! persistence): a hold says "do not touch this", an override says "this is
+//! what it must be". The override is strictly more expressive, it survives
+//! the package being absent from every repo, and it needs no new vocabulary.
+//! A hold is then just an override at the currently-installed digest.
+//!
+//! Two things this must get right:
+//!
+//! - **Never silently fail to hold.** A revert either takes the override or
+//!   says it will not stick. `--transient` is a legitimate opt-in for "does
+//!   the older build fix my bug?", but it must be asked for, never the
+//!   default surprise.
+//! - **Stay loud afterwards.** An override is how a machine stops receiving
+//!   security fixes for a package while every command keeps reporting
+//!   success. Anything answering "is this system current?" has to report
+//!   overridden-below-current as its own outcome class, ideally cross-checked
+//!   against the CVE feed. This is the standard `versionlock` failure mode and
+//!   it is a reporting problem, not a mechanism problem.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

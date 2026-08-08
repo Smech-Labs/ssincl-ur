@@ -2,8 +2,21 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-state.md"
 progress_pct = 95
-last_updated = "2026-07-27"
+last_updated = "2026-08-08"
 notes = """
+2026-08-08 (revert/downgrade design, maintainer-sanctioned): documented an
+UNIMPLEMENTED transaction ledger in the crate module doc. This crate records
+what IS installed, never what WAS -- the journal module is crash recovery only
+(plan.toml + applied marker, discarded on commit; no timestamp, no outcome, no
+digests). So "undo my last transaction" is unanswerable locally, which is the
+gap blocking machine-local revert. Proposed shape: append-only, bounded and
+prunable, one record per committed txn holding txn id, wall-clock, and the
+(id, digest) pairs on both sides of every add/remove/replace -- digests, not
+N-V-Rs, since two repos publish the same N-V-R with different payloads. Ledger
+pruning sets how far back a local revert reaches. Also noted: no hold
+persistence, so pkg_resolve::Goal::Hold has no durable source. Nothing built
+yet; no API change.
+
 2026-07-27 (review sweep, BLOCKER): added a store-wide advisory lock.
 State::open() ran recover_orphan_txns unconditionally, and recovery
 classified a txn-* directory purely by its contents: applied marker ->

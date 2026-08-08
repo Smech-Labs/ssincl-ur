@@ -2,8 +2,24 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 83
-last_updated = "2026-08-01"
+last_updated = "2026-08-08"
 notes = """
+2026-08-08 (revert/downgrade design, maintainer-sanctioned): documented an
+UNIMPLEMENTED local pin override (/etc/pkg/pins.d/) in common::repos. Reverting
+a package already WORKS -- install foo=<N-V-R> routes through the history index
+and Converge moves downward -- but the move survives only until the next
+upgrade, which converges every package onto its repo pin and silently undoes
+it. Every pin in the chain is producer-side; the operator can order and disable
+repos but cannot say "for this name, I decide". Proposal: a local pin source
+above every repo in the existing precedence order, pinning by DIGEST not N-V-R,
+so upgrade leaves it alone by ordinary precedence rather than a special case.
+Preferred over wiring up Goal::Hold (which exists, is tested, and is unreachable
+-- no CLI surface, no persistence): an override is strictly more expressive, and
+a hold is just an override at the installed digest. Two requirements recorded:
+never silently fail to hold (--transient must be opt-in), and report
+overridden-below-current as its own class against the CVE feed, since this is
+the versionlock rot mode. Nothing built yet.
+
 2026-08-01 (`pkg repo enable|disable` -- park a repo without discarding it):
 the drop-in already carried `enabled`, and `add --disabled` could park a repo
 at creation, but nothing could flip it afterwards short of hand-editing the

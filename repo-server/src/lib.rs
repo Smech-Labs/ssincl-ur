@@ -1,3 +1,71 @@
+//! Repo writer: publish, retract, GC, and the signed TUF metadata roll.
+//!
+//! ### What's not in here (yet): the revert horizon
+//!
+//! A client can only revert to an artifact this repo still serves, so the
+//! producer sets how far back a revert can reach. Right now that bound is
+//! "everything ever published", and it is emergent rather than chosen.
+//!
+//! [`Repo::gc`] reaps only ORPHANS -- `data/` payloads no pkg-meta references.
+//! A superseded build keeps its pkg-meta (demoted from `targets.json` to the
+//! cold `archive.json`, but still on disk and still referencing its payload),
+//! so it is never an orphan and never reaps.
+//! [`Repo::retract_package_nvra`] is the only thing that drops a pkg-meta and
+//! thereby lets a payload orphan, and nothing calls it on a schedule. Base
+//! currently carries 19,567 archive targets against 1,671 current -- roughly
+//! 17,900 superseded builds, every payload retained, ~187 GB in `data/`.
+//!
+//! So revert depth is unbounded by accident. The hazard is that whoever first
+//! wires up periodic retraction will be setting the distro's revert guarantee
+//! without necessarily realising that is what they are choosing.
+//!
+//! What is needed is a stated retention policy -- N generations, or T days, or
+//! "every pin ever blessed" -- expressed the way source retention already is
+//! ([`DEFAULT_SOURCES_COPYLEFT`] / [`DEFAULT_SOURCES_OTHER`]), driving
+//! scheduled retraction of superseded builds. That policy IS the revert
+//! guarantee; everything client-side is machinery on top of it. It also wants
+//! to interact with the CVE lane: retaining a build known to be vulnerable is
+//! a deliberate act, and a revert onto one should be answerable rather than
+//! merely possible.
+//!
+//! ### What's not in here (yet): generation-stamped pin snapshots
+//!
+//! [`PROVISIONAL_PINS_FILE`] is a single mutable file: it always describes
+//! now, and each roll overwrites the previous answer. Nothing records what the
+//! pin set WAS, and the pin files carry no generation counter -- the only
+//! monotonic value in the repo is the TUF `targets.json` version, which counts
+//! rolls rather than naming a coherent published state.
+//!
+//! That makes whole-system revert inexpressible. Reverting one package needs
+//! one artifact; reverting a system needs a POINT to converge onto, and a
+//! client cannot reconstruct "what this repo pinned last Tuesday" from a file
+//! that only ever holds today's answer.
+//!
+//! The proposal is to retain each rolled pin set immutably under
+//! `metadata/pins/<generation>.json`, generation monotonic per repo, with the
+//! current file becoming a pointer to the newest. Whole-system revert is then
+//! one `Converge` per entry of generation N-1 -- no new client capability, no
+//! new resolver goal, and the snapshot is signed and identical across every
+//! machine consuming the repo. Retention of old generations is the same policy
+//! question as above, and the two must agree: a pin snapshot naming artifacts
+//! that have been retracted is worse than no snapshot, because it promises a
+//! state the repo can no longer serve.
+//!
+//! This answers "go back to what the distro shipped on Tuesday". It does not
+//! answer "undo what I just did" -- that one is machine-local and belongs to a
+//! `pkg-state` transaction ledger. Both are wanted; neither subsumes the other.
+//! `docs/design/downgrades.md` already recommends a monotonic
+//! registry-generation along these lines.
+//!
+//! One limit worth stating wherever this gets a user-facing name: on an FHS
+//! install, reverting the files does not revert the system. Triggers have
+//! already run and a service that migrated its on-disk data format is not
+//! un-migrated by restoring older binaries. The no-scriptlets install model
+//! keeps this bounded -- there are no arbitrary `%post` scripts to un-run --
+//! but "best-effort converge onto generation N" is the honest promise. Real
+//! atomic rollback is what slices and images are for; see
+//! `docs/design/install.md` on FHS trading atomicity for compatibility.
+
 #![forbid(unsafe_code)]
 
 pub mod error;

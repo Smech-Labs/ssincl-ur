@@ -2,8 +2,18 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
-last_updated = "2026-07-25"
+last_updated = "2026-08-08"
 notes = """
+2026-08-08 (revert/downgrade design, maintainer-sanctioned): removed
+Goal::Upgrade (max-over-repo, strictly-higher-than-installed) -- it contradicted
+the pin model and nothing outside tests constructed it. Documented in the crate
+module doc that reverting needs NO new goal: Converge is directionless, so a
+downgrade is just a converge onto an older digest, and a Goal::Downgrade would
+re-introduce exactly the asymmetry Converge erases. Resolver work here is DONE;
+what revert still needs is durability (pkg-cli local pin override), a point to
+converge onto (pkg-state ledger / repo-server pin snapshots), and a retention
+policy (repo-server). See those crates.
+
 2026-07-25 (package sets, cross-lane, maintainer-sanctioned): added
 Resolver::orphans(keep_names) -- the sweep behind remove = installed -
 closure(roots) for the +name package-sets model (docs/design/package-sets.md).
