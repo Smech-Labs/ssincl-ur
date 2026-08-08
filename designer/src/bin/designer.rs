@@ -3364,11 +3364,9 @@ fn review<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
     // <data-root>/malware when it exists. Resolved here, at the edge that
     // already loaded config -- resolving inside the gate is what made
     // library code read the real data root.
-    let malware_journal_dir = cfg
-        .as_ref()
-        .and_then(|c| c.malware_journal_dir.clone())
-        .and_then(|d| designer::malware_scan::resolve_journal_dir(Some(&d)))
-        .or_else(designer::malware_scan::resolve_from_deploy_env);
+    let malware_journal_dir = designer::malware_scan::resolve_journal_dir_at_edge(
+        cfg.as_ref().and_then(|c| c.malware_journal_dir.as_deref()),
+    );
     if let Err(e) = designer::run_review(
         &journal,
         Some(dirs),
@@ -3461,6 +3459,23 @@ fn run<I: Iterator<Item = String>>(args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // The pre-build malware gate resolves its journal HERE, at the
+    // startup edge, because library resolution deliberately ignores the
+    // environment. Without this the runner saw None and
+    // ensure_malware_scan returned Ok(()) for every target -- the gate
+    // never ran, while designer-api's promotion gate was live against
+    // the same journal and would refuse those same packages for having
+    // no scan. Log the verdict either way: the failure mode was silent.
+    runner.config.malware_journal_dir = designer::malware_scan::resolve_journal_dir_at_edge(
+        runner.config.malware_journal_dir.as_deref(),
+    )
+    .map(|d| {
+        eprintln!("designer run: malware gate active against {}", d.display());
+        d.to_string_lossy().into_owned()
+    });
+    if runner.config.malware_journal_dir.is_none() {
+        eprintln!("designer run: malware gate inactive (no journal directory)");
+    }
     if watch {
         // Wire SIGTERM / SIGINT into the runner's wait loops so an
         // operator stop signal interrupts long in-flight polls (not

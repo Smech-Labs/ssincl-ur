@@ -138,11 +138,9 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // at a binary's startup, where config is already loaded -- is the
     // whole point: doing it inside the gate made library code read the
     // real data root, and designer's own tests then wrote to it.
-    let malware_journal_dir = config
-        .as_ref()
-        .and_then(|c| c.malware_journal_dir.clone())
-        .and_then(|d| designer::malware_scan::resolve_journal_dir(Some(&d)))
-        .or_else(designer::malware_scan::resolve_from_deploy_env);
+    let malware_journal_dir = designer::malware_scan::resolve_journal_dir_at_edge(
+        config.as_ref().and_then(|c| c.malware_journal_dir.as_deref()),
+    );
     match &malware_journal_dir {
         Some(d) => eprintln!("designer-api: malware gate active against {}", d.display()),
         None => eprintln!("designer-api: malware gate inactive (no journal directory)"),
