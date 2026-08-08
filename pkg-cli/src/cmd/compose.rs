@@ -157,11 +157,11 @@ pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
     if args.dry_run {
         return Ok(());
     }
-    let spec = compose_disk::DiskImageSpec {
-        size: compose_disk::DiskSize::Smallest,
-        bootloader: compose_disk::Bootloader::SystemdBoot,
-        layout: compose_disk::PartitionLayout::Default,
-    };
+    // A pinned default size, not DiskSize::Smallest: sizing an image to its
+    // content needs a measured staging tree, and compose-disk refuses Smallest
+    // by name rather than guessing. The rest of the spec (ESP size, labels)
+    // comes from the same default.
+    let spec = compose_disk::DiskImageSpec::default();
     // The staging tree the closure materializes into, alongside the image the
     // backend will build from it.
     let staging = args.output.with_extension("staging");
