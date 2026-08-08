@@ -62,6 +62,7 @@ use std::io::Read;
 use std::time::Duration;
 
 use crate::error::Error;
+use crate::meta_cache::{CachedTarget, MetadataCache};
 use crate::{
     DEFAULT_MAX_BYTES, DEFAULT_READ_TIMEOUT_SECS, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF,
     VerifyingReader, get_with_retry,
@@ -103,9 +104,42 @@ impl ArchiveView {
     }
 }
 
+/// Where a set of bytes came from. Reported so a caller can say what an
+/// invocation actually cost instead of guessing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetSource {
+    /// Served from [`MetadataCache`]; the repo had not moved.
+    Cache,
+    /// Fetched over the network and cached.
+    Network,
+}
+
+/// The result of [`TufClient::fetch_target_cached`].
+#[derive(Debug, Clone)]
+pub struct CachedFetch {
+    pub bytes: Vec<u8>,
+    pub source: TargetSource,
+    /// The version of the `timestamp.json` this call verified, cached or not.
+    pub timestamp_version: u64,
+}
+
+/// The sha256 a verified timestamp pins `snapshot.json` at. `None` for a repo
+/// whose timestamp carries no hash for it -- legal in TUF, and simply means
+/// there is nothing cheap to compare against.
+pub fn snapshot_sha256(timestamp: &pkg_tuf::Timestamp) -> Option<String> {
+    timestamp
+        .meta
+        .get("snapshot.json")?
+        .hashes
+        .as_ref()?
+        .get("sha256")
+        .cloned()
+}
+
 /// HTTP TUF client rooted at `base_url`. Stateless except for the
 /// already-verified [`Root`]; every [`TufClient::refresh`] call
-/// re-fetches and re-verifies the chain from scratch.
+/// re-fetches and re-verifies the chain from scratch. See
+/// [`TufClient::fetch_target_cached`] for the path that does not.
 #[derive(Debug, Clone)]
 pub struct TufClient {
     base_url: String,
@@ -218,16 +252,111 @@ impl TufClient {
 
     pub fn refresh(&self) -> Result<TufView, Error> {
         let timestamp_bytes = self.fetch_metadata("timestamp.json")?;
+        self.refresh_from_timestamp(&timestamp_bytes)
+    }
+
+    /// [`Self::refresh`] with `timestamp.json` already in hand, so a caller
+    /// that fetched it to check freshness does not pay for it twice.
+    fn refresh_from_timestamp(&self, timestamp_bytes: &[u8]) -> Result<TufView, Error> {
         let snapshot_bytes = self.fetch_metadata("snapshot.json")?;
         let targets_bytes = self.fetch_metadata("targets.json")?;
         let verified = pkg_tuf::verify_chain(
             &self.root,
-            &timestamp_bytes,
+            timestamp_bytes,
             &snapshot_bytes,
             &targets_bytes,
         )
         .map_err(|e| Error::TufChain(e.to_string()))?;
         Ok(TufView { verified })
+    }
+
+    /// Fetch and signature-verify `timestamp.json` alone -- 475 bytes against
+    /// the live repos. This is the whole freshness question: its `version` is
+    /// monotonic per repo and the snapshot hash it pins determines every byte
+    /// downstream, so one small signed GET answers "has anything changed?".
+    ///
+    /// Returns the raw bytes alongside the parsed role so a caller that needs
+    /// the full chain can hand them straight to the rest of the verify.
+    pub fn fetch_timestamp(&self) -> Result<(Vec<u8>, pkg_tuf::Timestamp), Error> {
+        let bytes = self.fetch_metadata("timestamp.json")?;
+        let envelope: pkg_tuf::Signed<pkg_tuf::Timestamp> =
+            pkg_tuf::Signed::parse(&bytes).map_err(|e| Error::TufChain(e.to_string()))?;
+        pkg_tuf::verify_role::<pkg_tuf::Timestamp>(&self.root, &envelope)
+            .map_err(|e| Error::TufChain(e.to_string()))?;
+        Ok((bytes, envelope.signed))
+    }
+
+    /// Fetch a metadata target, reusing cached bytes when the repo has not
+    /// moved. Returns `None` when the repo publishes no such target (an older
+    /// repo with no pin file), in which case any stale entry is dropped.
+    ///
+    /// Cheap path: verify `timestamp.json`, compare the snapshot hash it pins
+    /// against the one recorded with the cached entry, and on a match return
+    /// the cached bytes. One GET. Otherwise the full chain is fetched, the
+    /// target with it, and the cache rewritten.
+    pub fn fetch_target_cached(
+        &self,
+        cache: &MetadataCache,
+        key: &str,
+    ) -> Result<Option<CachedFetch>, Error> {
+        let (timestamp_bytes, timestamp) = self.fetch_timestamp()?;
+        let cached = cache.load(&self.base_url, key);
+
+        // Rollback resistance, which only exists because something is now
+        // remembered between runs: a repo's timestamp version never decreases,
+        // so a server serving an older one is replaying, not answering.
+        if let Some(c) = &cached {
+            if timestamp.version < c.timestamp_version {
+                return Err(Error::TufChain(format!(
+                    "timestamp rollback for {}: trusted version {}, server offered {}",
+                    self.base_url, c.timestamp_version, timestamp.version
+                )));
+            }
+        }
+
+        let snapshot_sha = snapshot_sha256(&timestamp);
+        if let (Some(c), Some(sha)) = (&cached, &snapshot_sha) {
+            if &c.snapshot_sha256 == sha {
+                return Ok(Some(CachedFetch {
+                    bytes: c.bytes.clone(),
+                    source: TargetSource::Cache,
+                    timestamp_version: timestamp.version,
+                }));
+            }
+        }
+
+        let view = self.refresh_from_timestamp(&timestamp_bytes)?;
+        let Some(target) = view.target(key) else {
+            // The repo stopped publishing it. Serving the old bytes back
+            // forever would be worse than having no answer.
+            cache.forget(&self.base_url, key);
+            return Ok(None);
+        };
+        let target_sha = target
+            .hashes
+            .get("sha256")
+            .ok_or_else(|| Error::TargetNoSha256 {
+                key: key.to_string(),
+            })?
+            .clone();
+        let bytes = self.fetch_target_bytes(&view, key)?;
+        // Without a snapshot hash there is nothing to compare next time, so
+        // skip the write rather than store an entry that can never hit.
+        if let Some(sha) = snapshot_sha {
+            cache.store(&CachedTarget {
+                base_url: self.base_url.clone(),
+                target_key: key.to_string(),
+                timestamp_version: timestamp.version,
+                snapshot_sha256: sha,
+                target_sha256: target_sha,
+                bytes: bytes.clone(),
+            })?;
+        }
+        Ok(Some(CachedFetch {
+            bytes,
+            source: TargetSource::Network,
+            timestamp_version: timestamp.version,
+        }))
     }
 
     /// Fetch a target by its TUF path-key. The returned reader

@@ -108,6 +108,10 @@ fn fresh_signer() -> pkg_tuf::Signer {
 struct StaticServer {
     base_url: String,
     overrides: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    /// Every URL path served, in order. The metadata cache's whole claim is
+    /// "one small GET when nothing moved", which is only checkable by
+    /// counting what actually crossed the wire.
+    hits: Arc<Mutex<Vec<String>>>,
     _shutdown: mpsc::Sender<()>,
 }
 
@@ -119,6 +123,8 @@ impl StaticServer {
         let overrides: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>> =
             Arc::new(Mutex::new(std::collections::HashMap::new()));
         let overrides_thread = overrides.clone();
+        let hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let hits_thread = hits.clone();
         let (tx, rx) = mpsc::channel::<()>();
         thread::spawn(move || loop {
             if rx.try_recv().is_ok() {
@@ -131,6 +137,7 @@ impl StaticServer {
                         continue;
                     }
                     let url = req.url().to_string();
+                    hits_thread.lock().unwrap().push(url.clone());
                     let maybe_override = overrides_thread.lock().unwrap().get(&url).cloned();
                     if let Some(bytes) = maybe_override {
                         let _ = req.respond(Response::from_data(bytes));
@@ -154,6 +161,7 @@ impl StaticServer {
         Self {
             base_url,
             overrides,
+            hits,
             _shutdown: tx,
         }
     }
@@ -163,6 +171,10 @@ impl StaticServer {
             .lock()
             .unwrap()
             .insert(url_path.to_string(), bytes);
+    }
+
+    fn take_hits(&self) -> Vec<String> {
+        std::mem::take(&mut *self.hits.lock().unwrap())
     }
 }
 
@@ -459,4 +471,139 @@ fn archived_non_current_target_is_fetchable_via_archive_json() {
         client.fetch_archived_bytes(&archive, "pkgs/nope/bin/9/9/x86_64/pkg-meta"),
         Err(pkg_fetch_blob::Error::ArchiveTargetMissing { .. })
     ));
+}
+
+// ---------------------------------------------------------------------------
+// Metadata cache. The claim under test is not "the bytes are right" but "the
+// second call does not go back to the network", so every test here counts the
+// URLs the server actually served.
+// ---------------------------------------------------------------------------
+
+const PINS_KEY: &str = "metadata/provisional_pins.json";
+
+#[test]
+fn cached_fetch_reuses_bytes_after_one_small_get() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let first = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    assert_eq!(first.source, pkg_fetch_blob::TargetSource::Network);
+    let cold = server.take_hits();
+    assert!(
+        cold.len() >= 4,
+        "cold fetch walks the chain plus the target, got {cold:?}"
+    );
+
+    // Nothing has moved, so the second call must cost exactly one GET of
+    // timestamp.json and return byte-identical content.
+    let second = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    assert_eq!(second.source, pkg_fetch_blob::TargetSource::Cache);
+    assert_eq!(second.bytes, first.bytes);
+    assert_eq!(server.take_hits(), vec!["/metadata/timestamp.json".to_string()]);
+}
+
+#[test]
+fn cached_fetch_goes_back_to_the_network_once_the_repo_rolls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let first = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+
+    // A second package moves the pin set, which re-rolls snapshot + timestamp.
+    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+    server.take_hits();
+
+    let after = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    assert_eq!(after.source, pkg_fetch_blob::TargetSource::Network);
+    assert_ne!(after.bytes, first.bytes, "the pin set gained libbar");
+    assert!(after.timestamp_version > first.timestamp_version);
+
+    // And the refreshed bytes are what the next run reuses.
+    server.take_hits();
+    let third = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    assert_eq!(third.source, pkg_fetch_blob::TargetSource::Cache);
+    assert_eq!(third.bytes, after.bytes);
+    assert_eq!(server.take_hits(), vec!["/metadata/timestamp.json".to_string()]);
+}
+
+// A repo that publishes no such target is not an error -- an older repo simply
+// has no pin file -- but a previously-cached entry must not be served forever.
+#[test]
+fn cached_fetch_returns_none_and_forgets_when_the_target_is_gone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+
+    assert!(client.fetch_target_cached(&cache, "metadata/nope.json").unwrap().is_none());
+    assert!(cache.load(&server.base_url, "metadata/nope.json").is_none());
+}
+
+// The cache is what makes rollback detectable at all: without a remembered
+// version there is nothing to compare a replayed timestamp against.
+#[test]
+fn cached_fetch_refuses_a_timestamp_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let stale_timestamp = std::fs::read(tmp.path().join("metadata/timestamp.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+
+    // Roll forward, cache the newer state, then have the server replay the
+    // older signed timestamp. It verifies fine -- it is genuinely signed --
+    // and is caught only because the cache remembers a higher version.
+    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+    client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    server.override_route("/metadata/timestamp.json", stale_timestamp);
+
+    let err = client.fetch_target_cached(&cache, PINS_KEY).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("rollback"), "expected a rollback refusal, got: {msg}");
+}
+
+// A cache entry whose payload no longer hashes to what it claims is a miss,
+// not a corruption that propagates.
+#[test]
+fn corrupt_cache_entry_falls_back_to_the_network() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+
+    let first = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    for entry in std::fs::read_dir(cache_dir.path()).unwrap() {
+        let p = entry.unwrap().path();
+        if p.extension().and_then(|e| e.to_str()) == Some("bin") {
+            std::fs::write(&p, b"garbage").unwrap();
+        }
+    }
+
+    let again = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    assert_eq!(again.source, pkg_fetch_blob::TargetSource::Network);
+    assert_eq!(again.bytes, first.bytes);
 }

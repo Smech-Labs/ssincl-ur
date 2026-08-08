@@ -47,10 +47,13 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+pub mod meta_cache;
 pub mod tuf_client;
 
+pub use meta_cache::{CACHE_SCHEMA, CachedTarget, MetadataCache};
 pub use tuf_client::{
-    ARCHIVE_TARGET_KEY, ArchiveView, TufClient, TufView, fetch_trust_root,
+    ARCHIVE_TARGET_KEY, ArchiveView, CachedFetch, TargetSource, TufClient, TufView,
+    fetch_trust_root, snapshot_sha256,
 };
 
 use std::io::{BufReader, Read, Write};
