@@ -10,6 +10,43 @@ use crate::common::{
     subpkg::expand_goals, verbose,
 };
 
+/// The repo's *current* index, honoring the named-pointer discipline.
+///
+/// Every `pkg compose` backend builds an artifact that someone will then run
+/// and update, so it must be composed from the same set the guest will resolve
+/// against -- `pins.json`, then `provisional_pins.json`, then the
+/// `targets.json` pointer, then sole-or-refuse
+/// (`common::repo::load_current_tiered`, per `docs/design/repo.md`).
+///
+/// The tree walk this replaces indexed every artifact the repo has ever
+/// published, not the set it currently offers. Observed composing
+/// `coreutils/lib 9.7` beside `coreutils/bin 9.11` -- an obsolete subpkg the
+/// store still holds and no pointer names -- which then produces an image
+/// whose first `pkg update` removes packages nobody asked it to touch.
+///
+/// A repo with no pointer that holds one id at several coexisting N-V-Rs is
+/// refused by name rather than resolved by comparison: picking a maximum is
+/// the very thing the pointer discipline exists to prevent.
+fn current_index(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
+    let loaded = repo::load_current_tiered(&ctx.repo_dir, false)?;
+    if !loaded.ambiguous.is_empty() {
+        let detail = loaded
+            .ambiguous
+            .iter()
+            .map(|(id, nvrs)| format!("{}/{} at {}", id.name, id.subpkg, nvrs.join(", ")))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(Error::Compose(format!(
+            "{} publishes no current pointer and holds several builds of: {detail}. \
+             Compose from a repo with metadata/pins.json or metadata/targets.json, \
+             or remove the stale builds -- picking one by version is what the \
+             pointer discipline forbids.",
+            ctx.repo_dir.display()
+        )));
+    }
+    Ok(loaded.index)
+}
+
 fn parse_keys(hex_keys: &[String]) -> Result<Vec<PublicKey>, Error> {
     hex_keys
         .iter()
@@ -91,7 +128,7 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
 }
 
 pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
-    let repo_idx = repo::load(&ctx.repo_dir)?;
+    let repo_idx = current_index(ctx)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx.json, &args.output);
@@ -123,7 +160,7 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
 }
 
 pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
-    let repo_idx = repo::load(&ctx.repo_dir)?;
+    let repo_idx = current_index(ctx)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx.json, &args.output);
@@ -150,7 +187,7 @@ pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
 }
 
 pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
-    let repo_idx = repo::load(&ctx.repo_dir)?;
+    let repo_idx = current_index(ctx)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx.json, &args.output);
@@ -169,7 +206,7 @@ pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
     let store = FilesystemStore { dir: ctx.payload_dir.clone() };
     let composer = compose_disk::open(spec, &staging, &repo_idx, &store);
     let p = verbose::phase("materialize");
-    let _out = compose_core::compose(
+    let out = compose_core::compose(
         composer,
         closure,
         compose_core::TriggerMode::Prebake,
@@ -177,7 +214,22 @@ pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
         &trusted,
     )
     .map_err(|e| Error::Compose(e.to_string()))?;
+    p.done_with(out.artifact.display().to_string());
+
+    // finalize writes the raw image beside the staging tree, that being the
+    // one place guaranteed not to be inside the tree it is imaging. It is an
+    // intermediate: convert it to qcow2 at the path the operator actually
+    // asked for, which --output previously did not name at all. Driving this
+    // through compose_core rather than calling compose_disk::write_image
+    // directly is deliberate -- compose() is what verifies the signatures.
+    let p = verbose::phase("qcow2");
+    compose_disk::to_qcow2(&out.artifact, &args.output)
+        .map_err(|e| Error::Compose(e.to_string()))?;
     p.done_with(args.output.display().to_string());
+    if !ctx.json {
+        println!("composed disk image: {}", args.output.display());
+        println!("  raw intermediate: {}", out.artifact.display());
+    }
     Ok(())
 }
 
