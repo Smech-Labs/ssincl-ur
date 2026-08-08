@@ -138,6 +138,14 @@ pub enum Command {
     // generated shell completions; `upgrade` remains the documented name.
     #[command(about = "Upgrade installed packages", alias = "update")]
     Upgrade(UpgradeArgs),
+    #[command(
+        about = "Report whether updates are available, changing nothing \
+                 (exit 0 none, 100 available)",
+        alias = "check-updates"
+    )]
+    CheckUpdate(CheckUpdateArgs),
+    #[command(about = "Pre-download the payloads an upgrade would install")]
+    StageUpdate(StageUpdateArgs),
     #[command(about = "Search the repo by name", alias = "find")]
     Search(SearchArgs),
     #[command(about = "List installed packages, or every known package with --all")]
@@ -561,6 +569,58 @@ pub struct UpgradeArgs {
                 Bypassed blockers are reported, never silenced."
     )]
     pub force: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct CheckUpdateArgs {
+    #[arg(help = "Optional package names to limit the check to")]
+    pub names: Vec<String>,
+    #[arg(
+        long,
+        help = "Resolve the full plan instead of diffing pins. Authoritative \
+                -- it sees dependency closures, shed subpkgs and payload \
+                digests -- but costs a complete index build, which is what the \
+                default exists to avoid."
+    )]
+    pub exact: bool,
+    #[arg(
+        long,
+        help = "Compare against the staged provisional pins \
+                (provisional_pins.json) instead of the blessed current pins"
+    )]
+    pub provisional: bool,
+    #[arg(
+        long,
+        help = "Ignore the cached metadata and re-fetch every repo's chain. \
+                A cache hit is already signature-verified, so this is for \
+                diagnosing the cache itself, not for trusting the answer more."
+    )]
+    pub no_cache: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct StageUpdateArgs {
+    #[arg(help = "Optional package names to limit the staging to")]
+    pub names: Vec<String>,
+    #[arg(
+        long,
+        help = "Compare against the staged provisional pins \
+                (provisional_pins.json) instead of the blessed current pins"
+    )]
+    pub provisional: bool,
+    #[arg(
+        long,
+        help = "Report what would be downloaded, and how much, without \
+                fetching anything"
+    )]
+    pub dry_run: bool,
+    #[arg(
+        long,
+        help = "Delete staged blobs no current plan needs, then exit. Staging \
+                pins bytes for a plan that may never be applied, so this is \
+                how the cache stays bounded."
+    )]
+    pub prune: bool,
 }
 
 #[derive(Args, Debug)]

@@ -1,31 +1,23 @@
 //! Payload stores: where `apply` pulls blob bytes from.
 //!
-//! ### What's not in here (yet): a persistent blob cache
+//! [`FilesystemStore`] and [`MultiHttpStore`] are pass-through: bytes stream
+//! straight into extraction and are never retained. [`StagedStore`] layers a
+//! local content-addressed cache in front, populated only by
+//! `pkg stage-update` (see `cmd::stage_update`) -- so nothing is
+//! kept unless an operator asked for it.
 //!
-//! Every store here is pass-through. Bytes stream from HTTP (or a local
-//! directory) straight into extraction and are never retained, so a payload
-//! fetched for a dry run that the operator then confirms is fetched again,
-//! and an interrupted upgrade re-downloads everything it had already pulled.
+//! ### What's not in here (yet): an eviction policy
 //!
-//! This is what a `pkg stage-update` would need: pre-download the payloads an
-//! upgrade would install, so the upgrade itself is fast and offline. The hook
-//! is already there -- `pkg_install::Plan::fetches` enumerates exactly the
-//! payload digests and sizes a plan would pull, and nothing materializes
-//! them. A staging store would be a `PayloadStore` that reads a local
-//! content-addressed directory and falls through to the remote on a miss,
-//! which composes with the existing stores rather than replacing them.
+//! The staged cache is bounded only by `stage-update --prune`, which an
+//! operator has to run. There is no disk budget and no automatic eviction,
+//! because both need a number nobody has picked: how much of a machine's
+//! disk may staged bytes occupy before something is dropped, and which
+//! blobs go first when the answer is "too much". A wrong guess here is
+//! worse than the explicit flag -- silently evicting what an operator staged
+//! for an offline upgrade defeats the point of staging it.
 //!
-//! Deliberately kept separate from a `check-update` query (see
-//! `crate::cmd::upgrade`). Asking whether updates exist is cheap, read-only,
-//! and unprivileged; downloading them is none of those. Conflating the two
-//! into one verb would mean a timer that quietly consumes disk and bandwidth
-//! on a metered link. `check-update` asks, `stage-update` downloads.
-//!
-//! What makes this bigger than it looks is that a cache needs a disk budget
-//! and an eviction policy, and staged blobs are pinned by a plan that may
-//! never be applied -- the repo can move on, leaving staged bytes for an
-//! N-V-R nothing points at any more. Those need answers before this is worth
-//! building; the pass-through stores are correct until then, just wasteful.
+//! Until then the failure mode is bounded and visible: staged bytes for a
+//! plan that was never applied sit there until pruned.
 
 use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
@@ -67,6 +59,38 @@ impl FilesystemStore {
 
     fn flat_path(&self, sha256: &str) -> PathBuf {
         self.dir.join(format!("{}.pkg-data", sha256))
+    }
+}
+
+/// A [`FilesystemStore`] over the staged-blob cache, falling through to an
+/// inner store on a miss.
+///
+/// This is the "caching wrapper one layer up" the crate's transport layer
+/// deliberately does not provide: `pkg_fetch_blob::HttpStore` streams and
+/// retains nothing, which is right for it. Staging is a separate decision an
+/// operator opts into with `pkg stage-update`, so the cache is consulted only
+/// because something deliberately populated it.
+///
+/// A hit still gets hashed: `pkg-payload` verifies every blob against the
+/// manifest digest during extraction regardless of which store produced it, so
+/// a corrupt staged file fails the transaction rather than installing.
+pub struct StagedStore {
+    pub staged: FilesystemStore,
+    pub fallback: Box<dyn PayloadStore>,
+}
+
+impl PayloadStore for StagedStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        match self.staged.open(sha256) {
+            Ok(r) => {
+                blob(sha256, "staged");
+                Ok(r)
+            }
+            // Any staged-side failure falls through: the bytes are an
+            // optimization, and a torn or unreadable staged file must not be
+            // the reason an upgrade fails when the repo still has them.
+            Err(_) => self.fallback.open(sha256),
+        }
     }
 }
 
@@ -134,6 +158,77 @@ mod tests {
     use super::*;
 
     const SHA: &str = "1122334455667788990011223344556677889900112233445566778899001122";
+
+    fn write_canonical(dir: &std::path::Path, sha: &str, bytes: &[u8]) {
+        let p = repo_layout::data_path(dir, sha).unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+
+    fn read_all(mut r: Box<dyn Read + '_>) -> Vec<u8> {
+        let mut v = Vec::new();
+        r.read_to_end(&mut v).unwrap();
+        v
+    }
+
+    #[test]
+    fn staged_store_prefers_the_staged_copy() {
+        let staged = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        write_canonical(staged.path(), SHA, b"staged");
+        write_canonical(repo.path(), SHA, b"from-repo");
+        let s = StagedStore {
+            staged: FilesystemStore { dir: staged.path().to_path_buf() },
+            fallback: Box::new(FilesystemStore { dir: repo.path().to_path_buf() }),
+        };
+        assert_eq!(read_all(s.open(SHA).unwrap()), b"staged");
+    }
+
+    #[test]
+    fn staged_store_falls_through_on_a_miss() {
+        let staged = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        write_canonical(repo.path(), SHA, b"from-repo");
+        let s = StagedStore {
+            staged: FilesystemStore { dir: staged.path().to_path_buf() },
+            fallback: Box::new(FilesystemStore { dir: repo.path().to_path_buf() }),
+        };
+        assert_eq!(read_all(s.open(SHA).unwrap()), b"from-repo");
+    }
+
+    // Staged bytes are an optimization, so a staged side that errors for a
+    // reason other than "not there" must still fall through rather than fail
+    // an upgrade the repo could have served. Here the cache root is a regular
+    // file, so every lookup under it fails with ENOTDIR -- deterministic, and
+    // independent of the uid the tests run as.
+    #[test]
+    fn a_broken_staged_side_falls_through_rather_than_failing() {
+        let staged = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let not_a_dir = staged.path().join("blobs");
+        std::fs::write(&not_a_dir, b"this is a file").unwrap();
+        write_canonical(repo.path(), SHA, b"from-repo");
+        let s = StagedStore {
+            staged: FilesystemStore { dir: not_a_dir },
+            fallback: Box::new(FilesystemStore { dir: repo.path().to_path_buf() }),
+        };
+        assert_eq!(read_all(s.open(SHA).unwrap()), b"from-repo");
+    }
+
+    #[test]
+    fn staged_store_surfaces_the_fallback_error_when_neither_has_it() {
+        let staged = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let s = StagedStore {
+            staged: FilesystemStore { dir: staged.path().to_path_buf() },
+            fallback: Box::new(FilesystemStore { dir: repo.path().to_path_buf() }),
+        };
+        let err = match s.open(SHA) {
+            Ok(_) => panic!("neither store has the blob"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+    }
 
     #[test]
     fn opens_canonical_layout_first() {

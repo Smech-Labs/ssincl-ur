@@ -26,36 +26,22 @@
 //! - **Root rotation.** `1.root.json` is consumed verbatim; the
 //!   client does not fetch `N.root.json` over HTTP and verify the
 //!   rotation chain. Add when keys actually rotate.
-//! - **A persistent metadata cache.** Nothing survives between
-//!   invocations. Every [`TufClient::refresh`] re-fetches and
-//!   re-verifies the whole chain, and every `open_target` re-fetches
-//!   its pkg-meta, so a client asking the same question twice pays
-//!   twice. `pkg upgrade` against Common currently costs the metadata
-//!   chain plus one GET per pkg-meta target -- ~5,500 requests and
-//!   tens of MB -- on every run.
+//! - **Conditional GET.** [`TufClient::fetch_target_cached`] avoids
+//!   re-fetching by comparing the snapshot hash a verified
+//!   `timestamp.json` pins (see [`crate::meta_cache`]), which is
+//!   cheaper than a revalidation round trip and needs nothing of the
+//!   server. `If-None-Match` / `If-Modified-Since` would additionally
+//!   save the timestamp GET itself; `docs/design/repo.md` already
+//!   specifies the server half (short TTL plus `must-revalidate` with
+//!   an ETag). Worth doing only if 475 bytes per repo per check ever
+//!   matters.
 //!
-//!   This is the substrate a cheap "are there updates?" query needs.
-//!   `metadata/timestamp.json` is 475 bytes, signed, and carries a
-//!   monotonic `signed.version` bumped on every roll (Base is at 1390,
-//!   Common 3658 as of this writing). Persist the last-seen version
-//!   and one small signed GET answers "did anything change?" without
-//!   touching a single manifest -- and answers it under the same trust
-//!   chain, so the cheap path is not an unverified shortcut. Only when
-//!   the version moves does anything else need fetching.
-//!
-//!   Proposed shape: a cache keyed per repo under a caller-supplied
-//!   directory (`/var/cache/pkg/<repo>/metadata/`), holding the
-//!   verified role files plus `pins.json`/`sets.json`, with
-//!   `If-None-Match`/`If-Modified-Since` on revalidation.
-//!   `docs/design/repo.md` already specifies the server half of that
-//!   contract (short TTL plus `must-revalidate` with an ETag); only
-//!   the client half is missing. Caching verified metadata is also
-//!   what gives rollback resistance somewhere to keep its
-//!   previously-trusted state, so the two wants above are one change.
-//!
-//!   The cache must stay a cache: it holds bytes that were verified
-//!   when written, and every read still runs the chain check. A cached
-//!   `timestamp.json` that has since expired is stale, not trusted.
+//! - **Caching on the plain paths.** [`TufClient::refresh`] and
+//!   `open_target` are still uncached, so a full index build re-fetches
+//!   every pkg-meta. Only the metadata-target path
+//!   ([`TufClient::fetch_target_cached`], used for pin files) reuses
+//!   anything today. Caching manifests too is the change that would
+//!   make `pkg upgrade --dry-run` cheap, not just `pkg check-update`.
 
 use std::collections::BTreeMap;
 use std::io::Read;

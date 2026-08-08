@@ -1,0 +1,307 @@
+//! `pkg stage-update` -- pre-download the payloads an upgrade would install.
+//!
+//! The counterpart to `check-update`, and deliberately a separate verb.
+//! Asking whether updates exist is cheap, read-only and unprivileged; pulling
+//! them is none of those. One verb doing both would mean a timer that quietly
+//! consumes disk and bandwidth on a metered link, so the operator opts into
+//! the expensive half explicitly.
+//!
+//! Staging costs the full plan by nature -- payload digests live in the
+//! manifests, and there is no way to know which bytes an upgrade needs
+//! without resolving what it would do. That is fine here: this command exists
+//! to spend time and bandwidth up front so the eventual `pkg upgrade` is fast
+//! and works offline.
+//!
+//! Blobs land in the shared content-addressed cache, in the canonical repo
+//! layout, which `payload_store_for` consults ahead of the network. Staged
+//! bytes are still verified against the manifest digest at extraction time
+//! like any other payload; nothing here is trusted for having been downloaded
+//! earlier.
+//!
+//! ### Bounding it
+//!
+//! Staging pins bytes for a plan that may never be applied: the repo rolls
+//! on, and what was staged is suddenly for an N-V-R nothing points at.
+//! `--prune` is the answer -- it drops every staged blob the current plan
+//! does not name. Without a periodic prune the cache grows without limit,
+//! which is why the flag exists rather than an implicit eviction policy that
+//! would have to guess at a disk budget.
+
+use std::collections::BTreeSet;
+use std::io::Read;
+
+use pkg_install::PayloadStore;
+use pkg_resolve::{Goal, PackageId, Selected};
+
+use crate::cli::StageUpdateArgs;
+use crate::cmd::{Ctx, Error};
+use crate::common::{build_chain, cache, payload_store_uncached, verbose};
+
+pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
+    let plan = plan_for(ctx, &args)?;
+    let wanted: Vec<(String, u64)> = plan
+        .fetches
+        .iter()
+        .map(|f| (f.data_sha256.clone(), f.data_size))
+        .collect();
+    let dir = cache::blobs_dir();
+
+    if args.prune {
+        let keep: BTreeSet<&str> = wanted.iter().map(|(s, _)| s.as_str()).collect();
+        let (dropped, freed) = prune(&dir, &keep)?;
+        report_prune(ctx, dropped, freed);
+        return Ok(());
+    }
+
+    // Already-staged blobs are the whole point of running this twice.
+    let missing: Vec<(String, u64)> = wanted
+        .iter()
+        .filter(|(sha, _)| !staged_path(&dir, sha).map(|p| p.is_file()).unwrap_or(false))
+        .cloned()
+        .collect();
+    let bytes: u64 = missing.iter().map(|(_, n)| n).sum();
+    verbose::log(
+        1,
+        format!(
+            "stage: {} blob(s) in plan, {} already staged, {} to fetch",
+            wanted.len(),
+            wanted.len() - missing.len(),
+            missing.len()
+        ),
+    );
+
+    if args.dry_run {
+        report_plan(ctx, missing.len(), wanted.len(), bytes, true);
+        return Ok(());
+    }
+
+    let store = payload_store_uncached(ctx)?;
+    let mut fetched = 0usize;
+    let mut fetched_bytes = 0u64;
+    for (sha, _) in &missing {
+        let n = stage_one(&*store, &dir, sha)?;
+        fetched += 1;
+        fetched_bytes += n;
+    }
+    report_plan(ctx, fetched, wanted.len(), fetched_bytes, false);
+    Ok(())
+}
+
+/// The plan `pkg upgrade` would apply, which is where the payload digests
+/// come from. Mirrors upgrade's goal construction so the staged set is the
+/// set that will actually be needed.
+fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Error> {
+    let chain = build_chain(ctx, args.provisional)?;
+    let state = pkg_state::open_readonly(&ctx.state_root)
+        .map_err(|e| Error::State(e.to_string()))?;
+    let wanted: BTreeSet<&str> = args.names.iter().map(|s| s.as_str()).collect();
+    let mut goals = Vec::new();
+    for (id, _) in state.list() {
+        if !wanted.is_empty() && !wanted.contains(id.name.as_str()) {
+            continue;
+        }
+        let id = PackageId::new(id.name.clone(), id.subpkg.clone());
+        if let Some(pinned) = chain.pinned(&id) {
+            goals.push(Goal::Converge(Selected::from_manifest(pinned)));
+        }
+    }
+    let repo_idx = chain.shadowed_index();
+    // Staging must not read the staged cache, or a blob already present would
+    // look like it needs no fetch for the wrong reason.
+    let store = payload_store_uncached(ctx)?;
+    let engine = pkg_install::open(&ctx.state_root, &repo_idx, &*store)
+        .map_err(|e| Error::Install(e.to_string()))?;
+    verbose::timed("resolve + plan", || {
+        engine.plan(&goals).map_err(|e| Error::Install(e.to_string()))
+    })
+}
+
+fn staged_path(dir: &std::path::Path, sha256: &str) -> Option<std::path::PathBuf> {
+    repo_layout::data_path(dir, sha256).ok()
+}
+
+/// Fetch one blob into the cache. Written through an atomic rename so an
+/// interrupted stage never leaves a short file that later looks complete.
+fn stage_one(
+    store: &dyn PayloadStore,
+    dir: &std::path::Path,
+    sha256: &str,
+) -> Result<u64, Error> {
+    let path = staged_path(dir, sha256).ok_or_else(|| {
+        Error::InvalidArg(format!("not a valid payload digest: {sha256}"))
+    })?;
+    let mut reader = store.open(sha256).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let mut written = 0u64;
+    repo_layout::atomic_write_streamed(&path, |f| {
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            std::io::Write::write_all(f, &buf[..n])?;
+            written += n as u64;
+        }
+        Ok(())
+    })
+    .map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    verbose::log(3, format!("staged {} ({written} bytes)", &sha256[..12.min(sha256.len())]));
+    Ok(written)
+}
+
+/// Drop staged blobs the current plan does not name. Returns (count, bytes).
+fn prune(dir: &std::path::Path, keep: &BTreeSet<&str>) -> Result<(usize, u64), Error> {
+    let data = dir.join("data");
+    if !data.is_dir() {
+        return Ok((0, 0));
+    }
+    let mut dropped = 0usize;
+    let mut freed = 0u64;
+    // Canonical layout is data/<2>/<2>/<sha>; walk exactly that depth rather
+    // than recursing blindly over whatever else may be under the cache.
+    for a in read_dir(&data)? {
+        for b in read_dir(&a)? {
+            for blob in read_dir(&b)? {
+                let Some(name) = blob.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.len() != 64 || !name.bytes().all(|c| c.is_ascii_hexdigit()) {
+                    continue;
+                }
+                if keep.contains(name) {
+                    continue;
+                }
+                let size = std::fs::metadata(&blob).map(|m| m.len()).unwrap_or(0);
+                if std::fs::remove_file(&blob).is_ok() {
+                    dropped += 1;
+                    freed += size;
+                }
+            }
+        }
+    }
+    Ok((dropped, freed))
+}
+
+fn read_dir(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Error> {
+    match std::fs::read_dir(dir) {
+        Ok(rd) => Ok(rd.flatten().map(|e| e.path()).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(source) => Err(Error::Io {
+            path: dir.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+fn report_plan(ctx: &Ctx, count: usize, total: usize, bytes: u64, dry_run: bool) {
+    if ctx.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": true,
+                "dry_run": dry_run,
+                "blobs_total": total,
+                "blobs": count,
+                "bytes": bytes,
+            })
+        );
+        return;
+    }
+    if count == 0 {
+        println!("nothing to stage ({total} blob(s) already present)");
+        return;
+    }
+    let verb = if dry_run { "would stage" } else { "staged" };
+    println!("{verb} {count} of {total} blob(s), {}", human(bytes));
+}
+
+fn report_prune(ctx: &Ctx, dropped: usize, freed: u64) {
+    if ctx.json {
+        println!(
+            "{}",
+            serde_json::json!({ "ok": true, "pruned": dropped, "bytes_freed": freed })
+        );
+        return;
+    }
+    if dropped == 0 {
+        println!("nothing to prune");
+        return;
+    }
+    println!("pruned {dropped} staged blob(s), freed {}", human(freed));
+}
+
+fn human(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut v = bytes as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", UNITS[i])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_blob(dir: &std::path::Path, sha: &str, bytes: &[u8]) {
+        let p = repo_layout::data_path(dir, sha).unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+
+    #[test]
+    fn prune_keeps_wanted_and_drops_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let keep_sha = "aa".repeat(32);
+        let drop_sha = "bb".repeat(32);
+        write_blob(tmp.path(), &keep_sha, b"keep me");
+        write_blob(tmp.path(), &drop_sha, b"drop me!!");
+
+        let keep: BTreeSet<&str> = [keep_sha.as_str()].into_iter().collect();
+        let (dropped, freed) = prune(tmp.path(), &keep).unwrap();
+        assert_eq!(dropped, 1);
+        assert_eq!(freed, 9);
+        assert!(repo_layout::data_path(tmp.path(), &keep_sha).unwrap().is_file());
+        assert!(!repo_layout::data_path(tmp.path(), &drop_sha).unwrap().is_file());
+    }
+
+    #[test]
+    fn prune_on_an_empty_cache_is_a_noop() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(prune(tmp.path(), &BTreeSet::new()).unwrap(), (0, 0));
+    }
+
+    // Anything that is not a 64-hex blob name is left alone, so a stray file
+    // under the cache is never swept up by a prune.
+    #[test]
+    fn prune_ignores_non_blob_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sha = "cc".repeat(32);
+        write_blob(tmp.path(), &sha, b"blob");
+        let stray = repo_layout::data_path(tmp.path(), &sha).unwrap();
+        let stray = stray.parent().unwrap().join("README");
+        std::fs::write(&stray, b"not a blob").unwrap();
+        prune(tmp.path(), &BTreeSet::new()).unwrap();
+        assert!(stray.is_file(), "a non-blob file must survive a prune");
+    }
+
+    #[test]
+    fn human_sizes_read_naturally() {
+        assert_eq!(human(0), "0 B");
+        assert_eq!(human(512), "512 B");
+        assert_eq!(human(2048), "2.0 KiB");
+        assert_eq!(human(5 * 1024 * 1024), "5.0 MiB");
+    }
+}

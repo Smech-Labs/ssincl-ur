@@ -4,6 +4,23 @@ spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
 last_updated = "2026-08-08"
 notes = """
+2026-08-08 (metadata cache LANDED, maintainer-sanctioned): implemented the
+persistent metadata cache documented as unimplemented earlier today. New
+meta_cache module (MetadataCache, CachedTarget) plus TufClient::fetch_timestamp
+and TufClient::fetch_target_cached. Fast path compares the snapshot sha256 a
+freshly-verified timestamp.json pins against the one recorded with the cached
+entry; a match means every byte downstream is unchanged, so the call costs ONE
+475-byte signed GET. Integration test asserts the served URL list is exactly
+["/metadata/timestamp.json"] on the second call. Cached bytes are re-hashed
+against the stored targets.json entry on load, so a hit asserts nothing the
+signature chain did not. Rollback resistance now has somewhere to live: an
+entry keeps the highest timestamp version seen and a replayed older (genuinely
+signed) timestamp is refused. Cache degrades to a miss on missing/corrupt/
+wrong-schema/hash-mismatch, and forgets a target the repo stopped publishing.
+Expiry checking remains unwired, unchanged. refresh() and open_target() are
+still uncached -- caching manifests too is what would make a full index build
+cheap, and is not done.
+
 2026-08-08 (update-availability design, maintainer-sanctioned): documented an
 UNIMPLEMENTED persistent metadata cache in tuf_client, added to the existing
 "what is not in here (yet)" list. Nothing survives between invocations: every

@@ -1,0 +1,220 @@
+//! The repo chain reduced to its pin maps -- no manifests, no index.
+//!
+//! [`super::chain::RepoChain`] answers "what artifact does the chain name for
+//! this package?", which needs every manifest to be parsed. Answering the
+//! weaker question "what N-V-R does the chain name?" needs only each repo's
+//! pin file: 4 KB for Base, 25 KB for Common, against ~1.2 MB of
+//! `targets.json` plus one GET per pkg-meta.
+//!
+//! Precedence is identical to the full chain, and must stay that way -- the
+//! first repo that pins a name answers for it, position deciding rather than
+//! version. A cheap answer that ordered repos differently from `pkg upgrade`
+//! would be worse than no answer.
+//!
+//! What this deliberately cannot do is see inside a package. Subpkgs,
+//! dependency closures, and payload digests all live in the manifests, so a
+//! pin diff is advisory: it reports that a package's pointer moved, not the
+//! full set of work converging onto it would imply. `--exact` is the
+//! authoritative answer.
+
+use std::collections::BTreeMap;
+
+use super::chain::Pins;
+
+/// Where a repo's pin map came from, for `-v` reporting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinSource {
+    /// Read off local disk.
+    Local,
+    /// Served from the verified metadata cache; the repo had not moved.
+    Cache,
+    /// Fetched over the network.
+    Network,
+}
+
+#[derive(Debug, Clone)]
+pub struct PinnedRepo {
+    pub name: String,
+    pub pins: Pins,
+    /// False when the repo published no pin file at all. Such a repo answers
+    /// for nothing here, which is not the same as pinning nothing -- the
+    /// caller warns, because the cheap tier's answer is then incomplete.
+    pub pin_backed: bool,
+    pub source: PinSource,
+}
+
+/// Repos in precedence order, highest first.
+#[derive(Debug, Clone, Default)]
+pub struct PinChain {
+    pub repos: Vec<PinnedRepo>,
+}
+
+impl PinChain {
+    /// The (repo, version, release) the chain names for `name`, or `None`
+    /// when no repo pins it. Position decides: the first repo that pins the
+    /// name answers, whether or not a lower repo has something higher.
+    pub fn pinned(&self, name: &str) -> Option<(&str, &(String, u32))> {
+        self.repos
+            .iter()
+            .find_map(|r| r.pins.get(name).map(|nvr| (r.name.as_str(), nvr)))
+    }
+
+    /// Repos that published no pin file. Their names cannot be answered
+    /// cheaply, so the caller says so rather than reporting them as unpinned.
+    pub fn unbacked(&self) -> Vec<&str> {
+        self.repos
+            .iter()
+            .filter(|r| !r.pin_backed)
+            .map(|r| r.name.as_str())
+            .collect()
+    }
+
+    pub fn from_repos(repos: Vec<PinnedRepo>) -> Self {
+        Self { repos }
+    }
+}
+
+/// One installed package measured against the chain's pins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinVerdict {
+    /// Installed N-V-R equals the pinned one.
+    Current,
+    /// The pin names a different N-V-R than what is installed. Advisory: the
+    /// move may be up, down, or sideways, and only a plan says what work it
+    /// implies.
+    Moved {
+        repo: String,
+        from: String,
+        to: String,
+    },
+    /// No repo in the chain pins this name. Held, never guessed at.
+    Held,
+}
+
+/// Classify each installed `(name, version, release)` against the chain.
+/// Keyed by package name, since a pin names a name, not a subpkg -- every
+/// subpkg of a name rides its one pointer.
+pub fn classify(
+    chain: &PinChain,
+    installed: &BTreeMap<String, (String, u32)>,
+) -> BTreeMap<String, PinVerdict> {
+    installed
+        .iter()
+        .map(|(name, (version, release))| {
+            let verdict = match chain.pinned(name) {
+                None => PinVerdict::Held,
+                Some((_, (pv, pr))) if pv == version && pr == release => PinVerdict::Current,
+                Some((repo, (pv, pr))) => PinVerdict::Moved {
+                    repo: repo.to_string(),
+                    from: format!("{version}-{release}"),
+                    to: format!("{pv}-{pr}"),
+                },
+            };
+            (name.clone(), verdict)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo(name: &str, pins: &[(&str, &str, u32)]) -> PinnedRepo {
+        PinnedRepo {
+            name: name.into(),
+            pins: pins
+                .iter()
+                .map(|(n, v, r)| ((*n).to_string(), ((*v).to_string(), *r)))
+                .collect(),
+            pin_backed: true,
+            source: PinSource::Local,
+        }
+    }
+
+    fn installed(items: &[(&str, &str, u32)]) -> BTreeMap<String, (String, u32)> {
+        items
+            .iter()
+            .map(|(n, v, r)| ((*n).to_string(), ((*v).to_string(), *r)))
+            .collect()
+    }
+
+    #[test]
+    fn position_decides_not_version() {
+        // Base pins a HIGHER version, but Common is above it in the chain.
+        // The cheap tier must agree with upgrade, which follows position.
+        let chain = PinChain::from_repos(vec![
+            repo("Common", &[("zlib", "1.3.1", 1)]),
+            repo("Base", &[("zlib", "9.9.9", 1)]),
+        ]);
+        let (r, nvr) = chain.pinned("zlib").unwrap();
+        assert_eq!(r, "Common");
+        assert_eq!(nvr.0, "1.3.1");
+    }
+
+    #[test]
+    fn a_name_only_the_lower_repo_pins_still_resolves() {
+        let chain = PinChain::from_repos(vec![
+            repo("Common", &[("openssh", "10.4p1", 4)]),
+            repo("Base", &[("openssl", "3.5.7", 3)]),
+        ]);
+        assert_eq!(chain.pinned("openssl").unwrap().0, "Base");
+    }
+
+    #[test]
+    fn at_pin_is_current_and_a_moved_pin_reports_both_sides() {
+        let chain = PinChain::from_repos(vec![repo("Base", &[
+            ("at-pin", "1.0", 2),
+            ("moved", "2.0", 1),
+        ])]);
+        let got = classify(&chain, &installed(&[("at-pin", "1.0", 2), ("moved", "1.5", 3)]));
+        assert_eq!(got["at-pin"], PinVerdict::Current);
+        assert_eq!(
+            got["moved"],
+            PinVerdict::Moved {
+                repo: "Base".into(),
+                from: "1.5-3".into(),
+                to: "2.0-1".into()
+            }
+        );
+    }
+
+    // A release bump alone is a move: two builds of one version are different
+    // artifacts, and the release is what tells them apart.
+    #[test]
+    fn a_release_bump_alone_is_a_move() {
+        let chain = PinChain::from_repos(vec![repo("Base", &[("expect", "5.45.4", 8)])]);
+        let got = classify(&chain, &installed(&[("expect", "5.45.4", 6)]));
+        assert!(matches!(got["expect"], PinVerdict::Moved { .. }));
+    }
+
+    // Convergence is symmetric, so a pin BELOW what is installed is a move to
+    // report, not something to filter out for sorting lower.
+    #[test]
+    fn a_pin_below_the_installed_version_is_still_a_move() {
+        let chain = PinChain::from_repos(vec![repo("Base", &[("rolled-back", "1.0", 1)])]);
+        let got = classify(&chain, &installed(&[("rolled-back", "2.0", 1)]));
+        assert_eq!(
+            got["rolled-back"],
+            PinVerdict::Moved {
+                repo: "Base".into(),
+                from: "2.0-1".into(),
+                to: "1.0-1".into()
+            }
+        );
+    }
+
+    #[test]
+    fn an_unpinned_name_is_held_never_guessed_at() {
+        let chain = PinChain::from_repos(vec![repo("Base", &[("other", "1.0", 1)])]);
+        let got = classify(&chain, &installed(&[("orphan", "1.0", 1)]));
+        assert_eq!(got["orphan"], PinVerdict::Held);
+    }
+
+    #[test]
+    fn unbacked_repos_are_reported() {
+        let mut dev = repo("Dev", &[]);
+        dev.pin_backed = false;
+        let chain = PinChain::from_repos(vec![repo("Base", &[("a", "1.0", 1)]), dev]);
+        assert_eq!(chain.unbacked(), vec!["Dev"]);
+    }
+}

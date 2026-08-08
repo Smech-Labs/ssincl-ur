@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use crate::cli::{
     BundleAction, Cli, Command, ComposeBackend, ListSetsArgs, ProvenanceCmd, RepoCmd, SetCmd,
@@ -6,6 +7,7 @@ use crate::cli::{
 
 mod autoremove;
 mod bundle;
+mod check_update;
 mod completion;
 mod compose;
 mod info;
@@ -19,6 +21,7 @@ mod repo;
 mod search;
 mod set;
 mod sign;
+mod stage_update;
 mod triggers;
 mod upgrade;
 mod verify;
@@ -107,7 +110,7 @@ pub struct Ctx {
     pub json: bool,
 }
 
-pub fn dispatch(cli: Cli) -> Result<(), Error> {
+pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
     crate::common::verbose::set_level(cli.verbose);
     let payload_dir = cli.payload_dir.unwrap_or_else(|| cli.repo.clone());
     // Explicit flags win outright: a caller naming repos on the command line
@@ -133,52 +136,66 @@ pub fn dispatch(cli: Cli) -> Result<(), Error> {
         assume_yes: cli.yes,
         json: cli.json,
     };
+    // Most commands answer "did it work?", which is the two-value question
+    // ExitCode::SUCCESS/FAILURE already covers. `check-update` answers a
+    // three-value one -- no updates / updates / could not tell -- so it owns
+    // its exit code rather than having one inferred from Ok vs Err.
     match cli.command {
-        Command::Install(a) => install::run(&ctx, a),
-        Command::Remove(a) => remove::run(&ctx, a),
-        Command::Autoremove(a) => autoremove::run(&ctx, a),
-        Command::Upgrade(a) => upgrade::run(&ctx, a),
-        Command::Search(a) => search::run(&ctx, a),
-        Command::List(a) => list::run(&ctx, a),
-        Command::ListSets(a) => set::list(&ctx, a),
-        Command::Query(a) => query::run(&ctx, a),
-        Command::Verify(a) => verify::run(&ctx, a),
-        Command::Repair(a) => repair::run(&ctx, a),
-        Command::Info(a) => info::run(&ctx, a),
+        Command::CheckUpdate(a) => return check_update::run(&ctx, a),
+        other => dispatch_unit(other, &ctx).map(|()| ExitCode::SUCCESS),
+    }
+}
+
+fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
+    match command {
+        // Handled by `dispatch`, which owns the exit code.
+        Command::CheckUpdate(_) => unreachable!("check-update is dispatched with its exit code"),
+        Command::Install(a) => install::run(ctx, a),
+        Command::Remove(a) => remove::run(ctx, a),
+        Command::Autoremove(a) => autoremove::run(ctx, a),
+        Command::Upgrade(a) => upgrade::run(ctx, a),
+        Command::StageUpdate(a) => stage_update::run(ctx, a),
+        Command::Search(a) => search::run(ctx, a),
+        Command::List(a) => list::run(ctx, a),
+        Command::ListSets(a) => set::list(ctx, a),
+        Command::Query(a) => query::run(ctx, a),
+        Command::Verify(a) => verify::run(ctx, a),
+        Command::Repair(a) => repair::run(ctx, a),
+        Command::Info(a) => info::run(ctx, a),
         Command::Compose(a) => match a.backend {
-            ComposeBackend::Root(r) => compose::root(&ctx, r),
-            ComposeBackend::Slice(s) => compose::slice(&ctx, s),
-            ComposeBackend::Oci(o) => compose::oci(&ctx, o),
-            ComposeBackend::Image(i) => compose::image(&ctx, i),
+            ComposeBackend::Root(r) => compose::root(ctx, r),
+            ComposeBackend::Slice(s) => compose::slice(ctx, s),
+            ComposeBackend::Oci(o) => compose::oci(ctx, o),
+            ComposeBackend::Image(i) => compose::image(ctx, i),
         },
         Command::Bundle(a) => match a.action {
-            BundleAction::Create(c) => bundle::create(&ctx, c),
-            BundleAction::Install(i) => bundle::install(&ctx, i),
+            BundleAction::Create(c) => bundle::create(ctx, c),
+            BundleAction::Install(i) => bundle::install(ctx, i),
         },
-        Command::Sign(a) => sign::run(&ctx, a),
-        Command::VerifySig(a) => verify_sig::run(&ctx, a),
+        Command::Sign(a) => sign::run(ctx, a),
+        Command::VerifySig(a) => verify_sig::run(ctx, a),
         Command::Set(a) => match a.cmd {
             // `pkg set list` is the older spelling of `pkg list-sets --all`.
-            SetCmd::List => set::list(&ctx, ListSetsArgs { all: true }),
-            SetCmd::Show(s) => set::show(&ctx, s),
+            SetCmd::List => set::list(ctx, ListSetsArgs { all: true }),
+            SetCmd::Show(s) => set::show(ctx, s),
         },
         Command::Repo(a) => match a.cmd {
-            RepoCmd::List(l) => repo::list(&ctx, l),
-            RepoCmd::Add(r) => repo::add(&ctx, r),
-            RepoCmd::Remove(r) => repo::remove(&ctx, r),
-            RepoCmd::Enable(t) => repo::enable(&ctx, t),
-            RepoCmd::Disable(t) => repo::disable(&ctx, t),
+            RepoCmd::List(l) => repo::list(ctx, l),
+            RepoCmd::Add(r) => repo::add(ctx, r),
+            RepoCmd::Remove(r) => repo::remove(ctx, r),
+            RepoCmd::Enable(t) => repo::enable(ctx, t),
+            RepoCmd::Disable(t) => repo::disable(ctx, t),
         },
         Command::Provenance(a) => match a.cmd {
-            ProvenanceCmd::Verify(v) => provenance::verify(&ctx, v),
-            ProvenanceCmd::Rebuild(r) => provenance::rebuild(&ctx, r),
-            ProvenanceCmd::DownloadSources(d) => provenance::download_sources(&ctx, d),
+            ProvenanceCmd::Verify(v) => provenance::verify(ctx, v),
+            ProvenanceCmd::Rebuild(r) => provenance::rebuild(ctx, r),
+            ProvenanceCmd::DownloadSources(d) => provenance::download_sources(ctx, d),
         },
         Command::Triggers(a) => match a.cmd {
-            crate::cli::TriggersCmd::Run(r) => triggers::run(&ctx, r),
-            crate::cli::TriggersCmd::List => triggers::list(&ctx),
+            crate::cli::TriggersCmd::Run(r) => triggers::run(ctx, r),
+            crate::cli::TriggersCmd::List => triggers::list(ctx),
         },
-        Command::Completion(a) => completion::run(&ctx, a),
+        Command::Completion(a) => completion::run(ctx, a),
     }
 }
 

@@ -4,6 +4,36 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 83
 last_updated = "2026-08-08"
 notes = """
+2026-08-08 (check-update + stage-update LANDED, maintainer-sanctioned):
+implemented both commands documented as unimplemented earlier today.
+
+`pkg check-update` -- read-only, unprivileged (pkg_state::open_readonly), two
+tiers. Default diffs the chain pin maps against installed N-V-Rs with ZERO
+pkg-meta fetches, via the new common::pins PinChain and common::pin_chain
+(ordered exactly like build_chain -- position decides -- but reading only pin
+files). Against the live repos that is 96 pins for Base / 546 for Common read
+in ~2ms. --exact resolves the real plan. Exit 0 none / 100 available per the
+dnf convention; --json carries the tier so an advisory answer is never mistaken
+for an authoritative one. Three classes, not a count: available, held (no repo
+pins the name), and current. A repo publishing no pin file is warned about
+rather than having its names silently reported as held.
+
+`pkg stage-update` -- pre-downloads Plan.fetches into a content-addressed
+cache; new store::StagedStore layers it in front of the repo store so upgrade
+and compose consult it first, falling through on any staged-side failure since
+the bytes are only an optimization. --dry-run, --prune (the bound on the
+cache), --json. Round-trip test stages a blob, deletes the repo copy, and
+proves a real `compose root` materializes from staged bytes, with a control
+proving it fails without them.
+
+common::cache centralizes the per-user cache base (XDG, never /tmp, never under
+the root-owned state root). cmd::dispatch now returns ExitCode so a command can
+own its code; every other command still maps to SUCCESS.
+
+Not done: the notification surface (systemd timer + /run/pkg/update-available
+.json) is packaging, not code; and the staged cache has no automatic eviction,
+only --prune.
+
 2026-08-08 (update-availability design, maintainer-sanctioned): documented two
 UNIMPLEMENTED pieces. (1) `pkg check-update` in cmd::upgrade -- there is no way
 to ask "are there updates?" short of the full chain build; --dry-run is a plan,

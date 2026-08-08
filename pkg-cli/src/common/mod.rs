@@ -1,6 +1,8 @@
+pub mod cache;
 pub mod chain;
 pub mod config;
 pub mod confirm;
+pub mod pins;
 pub mod repo;
 pub mod repos;
 pub mod roots;
@@ -29,6 +31,23 @@ use crate::cmd::{Ctx, Error};
 /// boxes the chosen variant so the engine doesn't care which
 /// transport landed the bytes.
 pub fn payload_store_for(ctx: &Ctx) -> Result<Box<dyn PayloadStore>, Error> {
+    let inner = payload_store_uncached(ctx)?;
+    // Blobs staged by `pkg stage-update` short-circuit the fetch. The
+    // directory only exists if something deliberately populated it, so this
+    // costs one stat on the miss path and nothing otherwise.
+    let staged = cache::blobs_dir();
+    if staged.is_dir() {
+        return Ok(Box::new(store::StagedStore {
+            staged: store::FilesystemStore { dir: staged },
+            fallback: inner,
+        }));
+    }
+    Ok(inner)
+}
+
+/// The store without the staged-blob layer: what actually reaches the repo.
+/// `stage-update` populates the cache and so must not read from it.
+pub fn payload_store_uncached(ctx: &Ctx) -> Result<Box<dyn PayloadStore>, Error> {
     let urls = blob_urls(ctx);
     if urls.is_empty() {
         return Ok(Box::new(store::FilesystemStore {
@@ -430,6 +449,16 @@ pub fn repo_owners(ctx: &Ctx) -> Result<std::collections::BTreeMap<String, Strin
 /// the single local `--repo`), but reading only the small consume edge, never
 /// a manifest index.
 fn ordered_repo_srcs(ctx: &Ctx) -> Result<Vec<(String, RepoSrc)>, Error> {
+    ordered_repo_srcs_cached(ctx, None)
+}
+
+/// [`ordered_repo_srcs`] with a metadata cache for the consume-edge read. The
+/// edge lives in the pin file, so ordering the chain otherwise costs a full
+/// TUF refresh per repo -- which would sink the cheap path before it started.
+fn ordered_repo_srcs_cached(
+    ctx: &Ctx,
+    cache: Option<&pkg_fetch_blob::MetadataCache>,
+) -> Result<Vec<(String, RepoSrc)>, Error> {
     if !ctx.repo_url.is_empty() {
         if ctx.repo_url.len() != ctx.tuf_root.len() {
             return Err(Error::InvalidArg(format!(
@@ -454,7 +483,7 @@ fn ordered_repo_srcs(ctx: &Ctx) -> Result<Vec<(String, RepoSrc)>, Error> {
             ctx.configured.iter().map(|c| c.name.as_str()).collect();
         let mut cfgs = ctx.configured.clone();
         for cfg in &mut cfgs {
-            let attested = src_consumes(&src_of_cfg(cfg)?);
+            let attested = src_consumes(&src_of_cfg(cfg)?, cache);
             if let Some(kept) = attested_among_configured(&attested, &configured_names) {
                 cfg.consumes = kept;
             }
@@ -486,16 +515,15 @@ fn src_of_cfg(cfg: &repos::RepoConfig) -> Result<RepoSrc, Error> {
 }
 
 /// The attested consume edge from a repo's pin file, or empty.
-fn src_consumes(src: &RepoSrc) -> Vec<String> {
+fn src_consumes(src: &RepoSrc, cache: Option<&pkg_fetch_blob::MetadataCache>) -> Vec<String> {
     match src {
         RepoSrc::Local(dir) => std::fs::read(dir.join("metadata").join("provisional_pins.json"))
             .map(|b| chain::parse_consumes(&b))
             .unwrap_or_default(),
-        RepoSrc::Remote { url, root } => remote_pins_bytes(url, root)
+        RepoSrc::Remote { url, root } => remote_pins_cached(url, root, cache)
             .ok()
             .flatten()
-            .as_deref()
-            .map(chain::parse_consumes)
+            .map(|(b, _)| chain::parse_consumes(&b))
             .unwrap_or_default(),
     }
 }
@@ -587,19 +615,101 @@ fn remote_pins_bytes(
     url: &str,
     root_path: &std::path::Path,
 ) -> Result<Option<Vec<u8>>, Error> {
+    Ok(remote_pins_cached(url, root_path, None)?.map(|(b, _)| b))
+}
+
+/// The pin file plus where it came from. With a [`pkg_fetch_blob::MetadataCache`] the common
+/// case -- repo has not rolled -- costs one 475-byte GET of `timestamp.json`
+/// instead of the whole chain. Without one, the previous full-refresh
+/// behaviour, unchanged.
+fn remote_pins_cached(
+    url: &str,
+    root_path: &std::path::Path,
+    cache: Option<&pkg_fetch_blob::MetadataCache>,
+) -> Result<Option<(Vec<u8>, pins::PinSource)>, Error> {
     let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
         path: root_path.to_path_buf(),
         source,
     })?;
     let client = pkg_fetch_blob::TufClient::with_root_bytes(url.to_string(), &root_bytes)
         .map_err(|e| Error::InvalidArg(e.to_string()))?;
+    if let Some(cache) = cache {
+        // A rollback refusal is a real trust failure and must surface; a
+        // missing pin target is just an older repo.
+        let got = client
+            .fetch_target_cached(cache, repo_server_pins_key())
+            .map_err(|e| Error::Resolve(format!("tuf: {e}")))?;
+        return Ok(got.map(|f| {
+            let src = match f.source {
+                pkg_fetch_blob::TargetSource::Cache => pins::PinSource::Cache,
+                pkg_fetch_blob::TargetSource::Network => pins::PinSource::Network,
+            };
+            (f.bytes, src)
+        }));
+    }
     let view = client
         .refresh()
         .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
     let Ok(bytes) = client.fetch_target_bytes(&view, repo_server_pins_key()) else {
         return Ok(None);
     };
-    Ok(Some(bytes))
+    Ok(Some((bytes, pins::PinSource::Network)))
+}
+
+/// The chain's pin maps alone, in the same precedence order [`build_chain`]
+/// produces, without parsing a single manifest. This is what answers "what
+/// N-V-R does the chain name?" cheaply; see [`pins`] for what that can and
+/// cannot conclude.
+pub fn pin_chain(
+    ctx: &Ctx,
+    cache: Option<&pkg_fetch_blob::MetadataCache>,
+) -> Result<pins::PinChain, Error> {
+    let mut repos = Vec::new();
+    for (name, src) in ordered_repo_srcs_cached(ctx, cache)? {
+        let p = verbose::phase(format!("pins {name}"));
+        let (map, backed, source) = src_pins(&src, cache)?;
+        p.done_with(format!("{} pin(s) [{source:?}]", map.len()));
+        repos.push(pins::PinnedRepo {
+            name,
+            pins: map,
+            pin_backed: backed,
+            source,
+        });
+    }
+    verbose::log(
+        1,
+        format!(
+            "pin chain: {}",
+            repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(" -> ")
+        ),
+    );
+    Ok(pins::PinChain::from_repos(repos))
+}
+
+/// One repo's pin map, whether it published one at all, and where it came from.
+fn src_pins(
+    src: &RepoSrc,
+    cache: Option<&pkg_fetch_blob::MetadataCache>,
+) -> Result<(chain::Pins, bool, pins::PinSource), Error> {
+    match src {
+        RepoSrc::Local(dir) => {
+            let meta = dir.join("metadata");
+            // Blessed pins outrank staged ones, matching local_chain_repo.
+            match read_pins(&meta.join("pins.json"))
+                .or_else(|| read_pins(&meta.join("provisional_pins.json")))
+            {
+                Some(p) => Ok((p, true, pins::PinSource::Local)),
+                None => Ok((chain::Pins::new(), false, pins::PinSource::Local)),
+            }
+        }
+        RepoSrc::Remote { url, root } => match remote_pins_cached(url, root, cache)? {
+            Some((bytes, source)) => match chain::parse_pins(&bytes) {
+                Some(p) => Ok((p, true, source)),
+                None => Ok((chain::Pins::new(), false, source)),
+            },
+            None => Ok((chain::Pins::new(), false, pins::PinSource::Network)),
+        },
+    }
 }
 
 fn repo_server_pins_key() -> &'static str {

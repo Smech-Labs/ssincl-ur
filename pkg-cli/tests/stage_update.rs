@@ -1,0 +1,365 @@
+//! `pkg stage-update` end-to-end against the real binary.
+//!
+//! The claim worth testing is not "bytes were downloaded" but the round trip:
+//! staged blobs actually satisfy a later install, so the expensive half really
+//! did move off the upgrade's critical path.
+
+use std::process::Output;
+
+use pkg_format::Manifest;
+
+mod support;
+use support::{fixture_manifest, pkg_bin};
+
+/// A repo whose payload blobs really exist, so a plan can be materialized.
+struct Repo {
+    _tmp: tempfile::TempDir,
+    root: std::path::PathBuf,
+    state_root: std::path::PathBuf,
+    repos_dir: std::path::PathBuf,
+    cache_home: std::path::PathBuf,
+}
+
+impl Repo {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        let state_root = tmp.path().join("state");
+        let repos_dir = tmp.path().join("repos.d");
+        let cache_home = tmp.path().join("cache");
+        for d in [&root.join("metadata"), &state_root, &repos_dir, &cache_home] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        Self { _tmp: tmp, root, state_root, repos_dir, cache_home }
+    }
+
+    /// Publish a manifest plus a real payload blob whose digest matches.
+    fn publish(&self, name: &str, version: &str, release: u32, body: &[u8]) -> Manifest {
+        let mut m = fixture_manifest(name, version);
+        m.package.release = release;
+        m.payload.sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(body));
+        m.payload.size = body.len() as u64;
+        support::write_manifest_canonical(&self.root, &m);
+        let p = repo_layout::data_path(&self.root, &m.payload.sha256).unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+        m
+    }
+
+    /// Publish with a REAL tar.zst payload and a signature, so the manifest
+    /// can be extracted and verified rather than merely resolved. Returns the
+    /// manifest and the trust-anchor pubkey for `--trust-key`.
+    fn publish_real(
+        &self,
+        name: &str,
+        version: &str,
+        release: u32,
+        abs_path: &str,
+        content: &[u8],
+    ) -> (Manifest, String) {
+        use pkg_format::{FileEntry, RegularFile};
+        let mut m = fixture_manifest(name, version);
+        m.package.release = release;
+        m.files = vec![FileEntry::Regular(RegularFile {
+            path: abs_path.into(),
+            mode: 0o755,
+            sha256: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(content)),
+            size: content.len() as u64,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        })];
+
+        let staging = tempfile::tempdir().unwrap();
+        let staged = staging.path().join(abs_path.trim_start_matches('/'));
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, content).unwrap();
+        let mut buf: Vec<u8> = Vec::new();
+        pkg_payload::write_payload(staging.path(), &m, &mut buf).unwrap();
+        m.payload.size = buf.len() as u64;
+        m.payload.sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&buf));
+
+        let (pk, sk) = pkg_sign::generate();
+        m.signature.public_key = pkg_sign::encode_pubkey(&pk);
+        m.signature.value = pkg_sign::sign(&sk, &m).to_hex();
+
+        support::write_manifest_canonical(&self.root, &m);
+        support::write_payload_canonical(&self.root, &m.payload.sha256, &buf);
+        (m, pkg_sign::encode_pubkey(&pk))
+    }
+
+    fn install(&self, m: &Manifest) {
+        let mut state = pkg_state::open(&self.state_root).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        tx.add(m.clone()).unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn provisional(&self, pins: &[(&str, &str, u32)]) {
+        let entries: Vec<String> = pins
+            .iter()
+            .map(|(n, v, r)| format!("\"{n}\":{{\"version\":\"{v}\",\"release\":{r}}}"))
+            .collect();
+        std::fs::write(
+            self.root.join("metadata/provisional_pins.json"),
+            format!("{{\"pins\":{{{}}}}}", entries.join(",")),
+        )
+        .unwrap();
+    }
+
+    fn run(&self, sub: &[&str]) -> Output {
+        let mut args: Vec<String> = vec![
+            "--repo".into(),
+            self.root.to_str().unwrap().into(),
+            "--state-root".into(),
+            self.state_root.to_str().unwrap().into(),
+            "--repos-dir".into(),
+            self.repos_dir.to_str().unwrap().into(),
+        ];
+        args.extend(sub.iter().map(|s| s.to_string()));
+        std::process::Command::new(pkg_bin())
+            .args(&args)
+            // Pins the staged-blob cache into the tempdir so the test never
+            // touches (or is influenced by) the developer's real cache.
+            .env("XDG_CACHE_HOME", &self.cache_home)
+            .output()
+            .expect("spawn pkg")
+    }
+
+    fn blobs_dir(&self) -> std::path::PathBuf {
+        self.cache_home.join("pkg/blobs")
+    }
+
+    fn staged_count(&self) -> usize {
+        let data = self.blobs_dir().join("data");
+        let mut n = 0;
+        let mut stack = vec![data];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+}
+
+fn stdout_of(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn ok(out: &Output) -> String {
+    assert!(
+        out.status.success(),
+        "expected success\nstdout: {}\nstderr: {}",
+        stdout_of(out),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout_of(out)
+}
+
+/// A dry run reports the work and writes nothing -- the flag exists so an
+/// operator on a metered link can find out the size first.
+#[test]
+fn dry_run_reports_without_downloading() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("grep", "3.11", 1, b"old-bytes"));
+    repo.publish("grep", "3.12", 11, b"new-bytes-are-longer");
+    repo.provisional(&[("grep", "3.12", 11)]);
+
+    let out = ok(&repo.run(&["stage-update", "--dry-run"]));
+    assert!(out.contains("would stage"), "{out}");
+    assert_eq!(repo.staged_count(), 0, "dry run must not write blobs");
+}
+
+#[test]
+fn staging_writes_the_blobs_the_plan_needs() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("grep", "3.11", 1, b"old-bytes"));
+    let newer = repo.publish("grep", "3.12", 11, b"new-bytes");
+    repo.provisional(&[("grep", "3.12", 11)]);
+
+    let out = ok(&repo.run(&["stage-update"]));
+    assert!(out.contains("staged"), "{out}");
+    let staged = repo_layout::data_path(&repo.blobs_dir(), &newer.payload.sha256).unwrap();
+    assert!(staged.is_file(), "the pinned payload is staged");
+    assert_eq!(std::fs::read(staged).unwrap(), b"new-bytes");
+}
+
+/// Running it twice must not re-download: already-staged blobs are the whole
+/// reason to keep them.
+#[test]
+fn staging_is_idempotent() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("grep", "3.11", 1, b"old-bytes"));
+    repo.publish("grep", "3.12", 11, b"new-bytes");
+    repo.provisional(&[("grep", "3.12", 11)]);
+
+    ok(&repo.run(&["stage-update"]));
+    let after_first = repo.staged_count();
+    let out = ok(&repo.run(&["stage-update"]));
+    assert!(out.contains("nothing to stage"), "{out}");
+    assert_eq!(repo.staged_count(), after_first);
+}
+
+/// The round trip that justifies the feature: stage the bytes, take the
+/// repo's copy away, and a real materialization still succeeds from the
+/// staged cache alone.
+///
+/// Driven through `compose root`, which extracts real payloads into a target
+/// directory. `pkg upgrade` would be the more obvious verb but has no
+/// `--root`, so an apply would run against the live filesystem -- not
+/// something a test may do.
+#[test]
+fn a_staged_blob_satisfies_a_later_materialization_without_the_repo_payload() {
+    let repo = Repo::new();
+    let content = b"#!/bin/sh\necho staged\n";
+    // The older build is only ever in local state, never published: `compose`
+    // resolves the current set by sole-or-refuse rather than through the pin
+    // file, so a second published N-V-R of one name would read as ambiguous.
+    let mut old = fixture_manifest("hello", "1.0.0");
+    old.payload.sha256 = support::placeholder_digest("hello", "1.0.0");
+    repo.install(&old);
+    let (newer, trust_key) = repo.publish_real("hello", "2.0.0", 1, "/usr/bin/hello", content);
+    repo.provisional(&[("hello", "2.0.0", 1)]);
+
+    ok(&repo.run(&["stage-update"]));
+
+    // Only the staged copy remains, so a successful compose proves the staged
+    // bytes are what satisfied it.
+    std::fs::remove_file(repo_layout::data_path(&repo.root, &newer.payload.sha256).unwrap())
+        .unwrap();
+
+    let target = repo._tmp.path().join("rootfs");
+    let out = repo.run(&[
+        "compose",
+        "root",
+        "--output",
+        target.to_str().unwrap(),
+        "--closure",
+        "hello",
+        "--trust-key",
+        &trust_key,
+    ]);
+    assert!(
+        out.status.success(),
+        "compose should materialize from staged bytes\nstdout: {}\nstderr: {}",
+        stdout_of(&out),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read(target.join("usr/bin/hello")).unwrap(),
+        content,
+        "the staged payload is what landed"
+    );
+}
+
+/// Control for the test above: with neither a repo payload nor a staged copy,
+/// the same compose must fail. Without this, the round trip could be passing
+/// for some unrelated reason.
+#[test]
+fn without_staging_the_same_materialization_fails() {
+    let repo = Repo::new();
+    let content = b"#!/bin/sh\necho staged\n";
+    let (newer, trust_key) = repo.publish_real("hello", "2.0.0", 1, "/usr/bin/hello", content);
+    repo.provisional(&[("hello", "2.0.0", 1)]);
+    std::fs::remove_file(repo_layout::data_path(&repo.root, &newer.payload.sha256).unwrap())
+        .unwrap();
+
+    let target = repo._tmp.path().join("rootfs");
+    let out = repo.run(&[
+        "compose",
+        "root",
+        "--output",
+        target.to_str().unwrap(),
+        "--closure",
+        "hello",
+        "--trust-key",
+        &trust_key,
+    ]);
+    // And it must fail for the RIGHT reason -- missing payload bytes, not a
+    // resolution problem that would make the round trip above prove nothing.
+    assert!(!out.status.success(), "no bytes anywhere must fail: {}", stdout_of(&out));
+    let err = String::from_utf8_lossy(&out.stderr).to_lowercase();
+    assert!(
+        err.contains("payload") || err.contains(&newer.payload.sha256),
+        "expected a payload-not-found failure, got: {err}"
+    );
+}
+
+/// Staging pins bytes for a plan that may never be applied, so the cache has
+/// to be shrinkable. --prune drops what the current plan does not name.
+#[test]
+fn prune_drops_blobs_the_current_plan_no_longer_needs() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("grep", "3.11", 1, b"old-bytes"));
+    let superseded = repo.publish("grep", "3.12", 11, b"staged-then-superseded");
+    repo.provisional(&[("grep", "3.12", 11)]);
+    ok(&repo.run(&["stage-update"]));
+    assert!(repo_layout::data_path(&repo.blobs_dir(), &superseded.payload.sha256)
+        .unwrap()
+        .is_file());
+
+    // The repo rolls on: the pin now names a build whose bytes were never
+    // staged, stranding what was.
+    repo.publish("grep", "3.13", 1, b"the-new-current");
+    repo.provisional(&[("grep", "3.13", 1)]);
+
+    let out = ok(&repo.run(&["stage-update", "--prune"]));
+    assert!(out.contains("pruned"), "{out}");
+    assert!(
+        !repo_layout::data_path(&repo.blobs_dir(), &superseded.payload.sha256)
+            .unwrap()
+            .is_file(),
+        "the stranded blob is gone"
+    );
+}
+
+#[test]
+fn prune_keeps_what_the_plan_still_needs() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("grep", "3.11", 1, b"old-bytes"));
+    let wanted = repo.publish("grep", "3.12", 11, b"still-wanted");
+    repo.provisional(&[("grep", "3.12", 11)]);
+    ok(&repo.run(&["stage-update"]));
+
+    ok(&repo.run(&["stage-update", "--prune"]));
+    assert!(
+        repo_layout::data_path(&repo.blobs_dir(), &wanted.payload.sha256)
+            .unwrap()
+            .is_file(),
+        "a blob the plan still names must survive"
+    );
+}
+
+#[test]
+fn json_reports_counts_and_bytes() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("grep", "3.11", 1, b"old-bytes"));
+    repo.publish("grep", "3.12", 11, b"0123456789");
+    repo.provisional(&[("grep", "3.12", 11)]);
+
+    let out = ok(&repo.run(&["stage-update", "--json"]));
+    let doc: serde_json::Value = serde_json::from_str(out.trim()).expect("json");
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["dry_run"], false);
+    assert_eq!(doc["blobs"], 1);
+    assert_eq!(doc["bytes"], 10);
+}
+
+/// Nothing to do is a clean exit, not an error.
+#[test]
+fn nothing_to_stage_when_everything_is_at_pin() {
+    let repo = Repo::new();
+    let m = repo.publish("grep", "3.12", 11, b"current");
+    repo.install(&m);
+    repo.provisional(&[("grep", "3.12", 11)]);
+
+    let out = ok(&repo.run(&["stage-update"]));
+    assert!(out.contains("nothing to stage"), "{out}");
+}
