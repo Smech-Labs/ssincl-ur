@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod chain;
+pub mod composition_toml;
 pub mod config;
 pub mod confirm;
 pub mod pins;

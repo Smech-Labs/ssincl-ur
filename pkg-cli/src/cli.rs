@@ -768,8 +768,23 @@ pub struct InfoArgs {
 
 #[derive(Args, Debug)]
 pub struct ComposeArgs {
+    /// A composition.toml describing what to build, per docs/design/images.md.
+    /// `[composition].type` names the backend, so no subcommand is needed --
+    /// the descriptor is self-describing and reproducible from git.
+    #[arg(
+        long,
+        help = "composition.toml describing the artifact: [composition].type names the backend, [packages].needed the selection"
+    )]
+    pub composition: Option<PathBuf>,
+    #[arg(long, help = "Where to write the artifact (default: beside the descriptor)")]
+    pub output: Option<PathBuf>,
+    #[arg(long, help = "Hex-encoded Ed25519 public key to trust (repeatable)")]
+    pub trust_key: Vec<String>,
+    #[arg(long, help = "Compute plan only; do not write")]
+    pub dry_run: bool,
+    /// The explicit per-backend form. Mutually exclusive with --composition.
     #[command(subcommand)]
-    pub backend: ComposeBackend,
+    pub backend: Option<ComposeBackend>,
 }
 
 #[derive(Subcommand, Debug)]

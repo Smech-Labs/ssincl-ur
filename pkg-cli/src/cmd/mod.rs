@@ -162,11 +162,12 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
         Command::Verify(a) => verify::run(ctx, a),
         Command::Repair(a) => repair::run(ctx, a),
         Command::Info(a) => info::run(ctx, a),
-        Command::Compose(a) => match a.backend {
-            ComposeBackend::Root(r) => compose::root(ctx, r),
-            ComposeBackend::Slice(s) => compose::slice(ctx, s),
-            ComposeBackend::Oci(o) => compose::oci(ctx, o),
-            ComposeBackend::Image(i) => compose::image(ctx, i),
+        Command::Compose(mut a) => match a.backend.take() {
+            None => compose::from_composition(ctx, a),
+            Some(ComposeBackend::Root(r)) => compose::root(ctx, r),
+            Some(ComposeBackend::Slice(s)) => compose::slice(ctx, s),
+            Some(ComposeBackend::Oci(o)) => compose::oci(ctx, o),
+            Some(ComposeBackend::Image(i)) => compose::image(ctx, i),
         },
         Command::Bundle(a) => match a.action {
             BundleAction::Create(c) => bundle::create(ctx, c),

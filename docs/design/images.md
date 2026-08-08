@@ -28,23 +28,30 @@ behavior; this doc only specifies the declarative input.
 
 ```
 images/<name>/
-+-- image.toml
++-- composition.toml
 +-- STATUS.toml
 +-- README.md
 +-- triggers.d/           (optional, rarely used)
 +-- firstboot.d/          (optional, disk and oci kinds only)
 ```
 
-### `image.toml`
+### `composition.toml`
 
-Identity and kind first; packages next; backend-specific config in its
-own table.
+Identity and type first; packages next; backend-specific config in its
+own table. `pkg compose --composition=<file>` reads it and dispatches on
+`[composition].type`, so the descriptor is self-describing and needs no
+backend subcommand.
+
+The table was `[image]` with a `kind` field in the first draft of this
+document. Renamed to `[composition]`/`type` before anything was written
+against it, so there is one vocabulary rather than a file called a
+composition whose contents call it an image.
 
 ```toml
-[image]
+[composition]
 name        = "gnome-desktop"
 description = "GNOME 46 desktop session, base slice"
-kind        = "slice"                # slice | disk | oci | pkgtar | fhs
+type        = "slice"                # slice | disk | oci | pkgtar | fhs
 arch        = "x86_64"
 version     = "2026.05"
 
@@ -65,7 +72,7 @@ needed = [
 excluded = []
 ```
 
-Backend-specific tables. Exactly one is required, matching `[image].kind`:
+Backend-specific tables. Exactly one is required, matching `[composition].type`:
 
 ```toml
 [slice]
@@ -252,7 +259,7 @@ identical artifacts (modulo per-backend reproducibility, owned by
 
 Given an image registry, the runner produces a set of composition jobs:
 
-1. **Parse** every `image.toml`. Cross-check against `registry.toml`
+1. **Parse** every `composition.toml`. Cross-check against `registry.toml`
    (name, version, presence on disk or at the federated ref).
 2. **Resolve** `repo_snapshot` to a concrete TUF root via `pkg-tuf`.
    Refuse to start if the snapshot is unreadable or unsigned.
@@ -305,7 +312,7 @@ already expect.
 
 ```
 images/<name>/
-+-- image.toml           # kind + packages.needed populated
++-- composition.toml           # kind + packages.needed populated
 +-- STATUS.toml          # phase = "scaffolded"
 +-- README.md            # one-paragraph description, intended audience
 ```

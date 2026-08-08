@@ -152,6 +152,16 @@ pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
 }
 
 pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
+    image_with(ctx, args, compose_disk::DiskImageSpec::default())
+}
+
+/// The disk backend with an explicit spec, so a composition.toml's `[disk]`
+/// table reaches compose-disk instead of every knob being a built-in default.
+pub fn image_with(
+    ctx: &Ctx,
+    args: ComposeImageArgs,
+    spec: compose_disk::DiskImageSpec,
+) -> Result<(), Error> {
     let repo_idx = crate::common::current_index(ctx)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
@@ -159,11 +169,6 @@ pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
     if args.dry_run {
         return Ok(());
     }
-    // A pinned default size, not DiskSize::Smallest: sizing an image to its
-    // content needs a measured staging tree, and compose-disk refuses Smallest
-    // by name rather than guessing. The rest of the spec (ESP size, labels)
-    // comes from the same default.
-    let spec = compose_disk::DiskImageSpec::default();
     // The staging tree the closure materializes into, alongside the image the
     // backend will build from it.
     let staging = args.output.with_extension("staging");
@@ -214,5 +219,125 @@ fn print_closure(c: &pkg_resolve::Closure, json: bool, output: &Path) {
     println!("compose closure ({} package(s)) -> {}", c.install.len(), output.display());
     for s in &c.install {
         println!("  + {}/{} {}", s.id.name, s.id.subpkg, s.version);
+    }
+}
+
+/// Compose from a `composition.toml` rather than from argv.
+///
+/// The descriptor names its own backend in `[composition].type`, so this
+/// dispatches rather than requiring a subcommand. The point is repeatability:
+/// the same file produces the same artifact, reviewable in git, instead of a
+/// command line someone has to retype correctly.
+pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), Error> {
+    use crate::common::composition_toml::{default_output, CompositionToml, Kind};
+
+    let Some(path) = args.composition.as_deref() else {
+        return Err(Error::InvalidArg(
+            "compose needs either --composition=<file.toml> or a backend subcommand \
+             (root | slice | oci | image); see `pkg compose --help`"
+                .into(),
+        ));
+    };
+    let doc = CompositionToml::load(path)?;
+    let name = doc.meta.name.clone();
+    let closure = doc.packages.needed.clone();
+
+    if !doc.packages.excluded.is_empty() {
+        // Named rather than ignored: a descriptor that lists exclusions and
+        // gets none applied is worse than one that refuses.
+        return Err(Error::InvalidArg(format!(
+            "{}: [packages].excluded is not implemented yet ({} entry/entries)",
+            path.display(),
+            doc.packages.excluded.len()
+        )));
+    }
+
+    let ext = match doc.meta.kind {
+        Kind::Disk => "qcow2",
+        Kind::Oci => "oci",
+        Kind::Slice => "erofs",
+        Kind::Fhs => "root",
+        Kind::Pkgtar => "pkgtar",
+    };
+    let output = args
+        .output
+        .clone()
+        .unwrap_or_else(|| default_output(path, &name, ext));
+
+    if !ctx.json {
+        println!(
+            "composition {} ({}) -> {}",
+            name,
+            doc.meta.kind.as_str(),
+            output.display()
+        );
+    }
+
+    match doc.meta.kind {
+        Kind::Disk => {
+            let d = doc.disk_or_default();
+            let spec = compose_disk::DiskImageSpec {
+                size: compose_disk::DiskSize::Bytes(d.size_mib * 1024 * 1024),
+                esp_bytes: d.esp_mib * 1024 * 1024,
+                esp_label: d.esp_label.clone(),
+                root_label: d.root_label.clone(),
+                ..compose_disk::DiskImageSpec::default()
+            };
+            image_with(
+                ctx,
+                crate::cli::ComposeImageArgs {
+                    output,
+                    closure,
+                    trust_key: args.trust_key,
+                    dry_run: args.dry_run,
+                },
+                spec,
+            )
+        }
+        Kind::Slice => slice(
+            ctx,
+            crate::cli::ComposeSliceArgs {
+                output,
+                closure,
+                trust_key: args.trust_key,
+                dry_run: args.dry_run,
+            },
+        ),
+        Kind::Oci => {
+            let layout = doc
+                .oci
+                .as_ref()
+                .map(|o| o.layer_strategy.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "merged".to_string());
+            oci(
+                ctx,
+                crate::cli::ComposeOciArgs {
+                    output,
+                    closure,
+                    trust_key: args.trust_key,
+                    layout,
+                    dry_run: args.dry_run,
+                },
+            )
+        }
+        Kind::Fhs => root(
+            ctx,
+            crate::cli::ComposeRootArgs {
+                output,
+                closure,
+                trust_key: args.trust_key,
+                state_dir: None,
+                dry_run: args.dry_run,
+            },
+        ),
+        // pkgtar is `pkg bundle create`, which needs a --tuf-dir this
+        // descriptor has no field for. Refused by name rather than composed
+        // into something else.
+        Kind::Pkgtar => Err(Error::InvalidArg(format!(
+            "{}: type = \"pkgtar\" is produced by `pkg bundle create`, which needs a \
+             --tuf-dir; it is not composable from a descriptor yet",
+            path.display()
+        ))),
     }
 }
