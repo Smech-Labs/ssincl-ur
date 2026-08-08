@@ -788,7 +788,7 @@ pub enum ComposeBackend {
 pub struct ComposeRootArgs {
     #[arg(long, required = true, help = "Target root directory to materialize the closure into")]
     pub output: PathBuf,
-    #[arg(long = "closure", required = true, help = "Package specs forming the closure")]
+    #[arg(long = "closure", required = true, help = "Package specs to compose from: a bare name, name/subpkg, or +set. No version pins -- an artifact is built from the repo's current set")]
     pub closure: Vec<String>,
     #[arg(long, required = true, help = "Hex-encoded Ed25519 public key to trust (repeatable)")]
     pub trust_key: Vec<String>,
@@ -805,7 +805,7 @@ pub struct ComposeRootArgs {
 pub struct ComposeSliceArgs {
     #[arg(long, required = true)]
     pub output: PathBuf,
-    #[arg(long = "closure", required = true, help = "Package specs forming the closure")]
+    #[arg(long = "closure", required = true, help = "Package specs to compose from: a bare name, name/subpkg, or +set. No version pins -- an artifact is built from the repo's current set")]
     pub closure: Vec<String>,
     #[arg(long, required = true, help = "Hex-encoded Ed25519 public key to trust (repeatable)")]
     pub trust_key: Vec<String>,

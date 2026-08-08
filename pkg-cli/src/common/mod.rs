@@ -92,30 +92,41 @@ fn local_payload_dir(ctx: &Ctx) -> std::path::PathBuf {
         .unwrap_or_else(|| ctx.payload_dir.clone())
 }
 
-/// Build the [`pkg_resolve::RepoIndex`] backing `ctx`'s repo
-/// discovery.
+/// Refuse `name=version` in an artifact's selection.
 ///
-/// Routing rules:
+/// `install` accepts a pinned version, and should: an operator asking for a
+/// specific build of something on a running system is a real request, served
+/// by the history index.
 ///
-/// - `ctx.repo_url = Some(url)` + `ctx.tuf_root = Some(path)`
-///   -> TUF discovery. Loads the root from `path`, builds a
-///   [`pkg_fetch_blob::TufClient`], calls [`TufClient::refresh`],
-///   walks every `pkgs/<...>/pkg-meta` target key, fetches +
-///   verifies each, parses with `pkg_format::parse`, and inserts
-///   into a fresh [`RepoIndex`].
+/// Building an artifact is not that. An image, slice, OCI layer or bundle is
+/// composed from the *current* set -- the one its consumer will resolve
+/// against -- and that index carries at most one N-V-R per id. A pin can
+/// therefore only ever name the version already current (in which case it says
+/// nothing) or one that is not (in which case it fails to resolve, with an
+/// error about a missing package rather than about the pin). Neither is
+/// useful, and the second is actively misleading.
 ///
-/// - `ctx.repo_url = Some(url)` + `ctx.tuf_root = None`
-///   -> [`Error::InvalidArg`]. `--repo-url` for blob fetches is
-///   fine without `--tuf-root`, but if the operator is asking
-///   for *manifest* discovery from a remote there must be a
-///   trust anchor.
-///
-/// - `ctx.repo_url = None` + `ctx.tuf_root = Some(_)`
-///   -> [`Error::InvalidArg`]. A trust anchor with no remote
-///   to anchor against is a misconfiguration.
-///
-/// - both `None` -> local FS via [`repo::load(&ctx.repo_dir)`].
-///   Same behaviour as the pre-TUF slice.
+/// Rejected by name here rather than left to fail downstream, so the message
+/// says what is actually wrong.
+pub fn reject_version_pins(specs: &[String]) -> Result<(), Error> {
+    let pinned: Vec<&String> = specs.iter().filter(|s| s.contains('=')).collect();
+    if pinned.is_empty() {
+        return Ok(());
+    }
+    Err(Error::InvalidArg(format!(
+        "version-pinned spec(s) in a composition selection: {}. \
+         An artifact is composed from the repo's current set, so a pin can \
+         only restate what is already current or name something the current \
+         set does not carry. Drop the version; use `pkg install name=version` \
+         if you mean to pin on a running system.",
+        pinned
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    )))
+}
+
 /// The repo's *current* index, for commands that build an artifact.
 ///
 /// An artifact -- an image, a slice, an OCI layer, an offline bundle -- is
@@ -155,6 +166,30 @@ pub fn current_index(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
     Ok(loaded.index)
 }
 
+/// Build the [`pkg_resolve::RepoIndex`] backing `ctx`'s repo
+/// discovery.
+///
+/// Routing rules:
+///
+/// - `ctx.repo_url = Some(url)` + `ctx.tuf_root = Some(path)`
+///   -> TUF discovery. Loads the root from `path`, builds a
+///   [`pkg_fetch_blob::TufClient`], calls [`TufClient::refresh`],
+///   walks every `pkgs/<...>/pkg-meta` target key, fetches +
+///   verifies each, parses with `pkg_format::parse`, and inserts
+///   into a fresh [`RepoIndex`].
+///
+/// - `ctx.repo_url = Some(url)` + `ctx.tuf_root = None`
+///   -> [`Error::InvalidArg`]. `--repo-url` for blob fetches is
+///   fine without `--tuf-root`, but if the operator is asking
+///   for *manifest* discovery from a remote there must be a
+///   trust anchor.
+///
+/// - `ctx.repo_url = None` + `ctx.tuf_root = Some(_)`
+///   -> [`Error::InvalidArg`]. A trust anchor with no remote
+///   to anchor against is a misconfiguration.
+///
+/// - both `None` -> local FS via [`repo::load(&ctx.repo_dir)`].
+///   Same behaviour as the pre-TUF slice.
 pub fn repo_index_for(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
     repo_index_inner(ctx, false)
 }
@@ -868,6 +903,41 @@ fn union<I: IntoIterator<Item = pkg_resolve::RepoIndex>>(indexes: I) -> pkg_reso
         }
     }
     merged
+}
+
+#[cfg(test)]
+mod version_pin_tests {
+    use super::reject_version_pins;
+
+    #[test]
+    fn a_plain_selection_is_accepted() {
+        let specs: Vec<String> = ["bash", "openssh/server", "+sys"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(reject_version_pins(&specs).is_ok());
+        assert!(reject_version_pins(&[]).is_ok());
+    }
+
+    /// The message has to name the offending spec and point at install, or
+    /// the operator is left guessing which of twenty entries is wrong.
+    #[test]
+    fn a_pinned_spec_is_refused_and_named() {
+        let specs = vec!["bash".to_string(), "coreutils=9.11".to_string()];
+        let err = reject_version_pins(&specs).expect_err("should refuse");
+        let msg = format!("{err}");
+        assert!(msg.contains("coreutils=9.11"), "{msg}");
+        assert!(msg.contains("pkg install"), "{msg}");
+        // and it must not blame the spec that was fine
+        assert!(!msg.contains("bash,"), "{msg}");
+    }
+
+    #[test]
+    fn every_pinned_spec_is_reported_not_just_the_first() {
+        let specs = vec!["a=1".to_string(), "b".to_string(), "c=2".to_string()];
+        let msg = format!("{}", reject_version_pins(&specs).expect_err("refuse"));
+        assert!(msg.contains("a=1") && msg.contains("c=2"), "{msg}");
+    }
 }
 
 #[cfg(test)]

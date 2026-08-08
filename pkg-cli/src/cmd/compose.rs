@@ -33,6 +33,8 @@ fn resolve_closure(
             expansion.held.join(", ")
         )));
     }
+    // After set expansion, so a pin hiding inside a set member is caught too.
+    crate::common::reject_version_pins(&expansion.specs)?;
     let p = verbose::phase(format!("expand {} spec(s)", expansion.specs.len()));
     let goals: Vec<Goal> = expand_goals(repo_idx, &expansion.specs, repos, &[])?;
     p.done_with(format!("{} goal(s)", goals.len()));
