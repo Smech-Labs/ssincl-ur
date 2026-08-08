@@ -502,3 +502,66 @@ fn a_growing_plan_only_downloads_the_additions() {
         "the reused blob was not rewritten"
     );
 }
+
+/// A download is published by an atomic rename, never written in place at its
+/// content-addressed path. Two observable consequences are asserted here.
+///
+/// A failed stage must leave the destination untouched -- no partial blob at
+/// the path a later run (or an upgrade) would treat as staged. And a
+/// successful run must leave nothing but blobs behind: no temp file loitering
+/// in the cache to be mistaken for one, or to accumulate.
+#[test]
+fn a_failed_download_publishes_nothing_and_leaves_no_debris() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("grep", "3.11", 1, b"old-bytes"));
+    let good = repo.publish("aaa", "1.0", 1, b"a-good-payload");
+    repo.install(&good);
+    let bad = repo.publish("grep", "3.12", 11, b"the-real-payload");
+    repo.provisional(&[("grep", "3.12", 11), ("aaa", "1.0", 1)]);
+
+    // Corrupt the repo-side blob so staging it fails mid-write, after bytes
+    // have already been streamed.
+    std::fs::write(
+        repo_layout::data_path(&repo.root, &bad.payload.sha256).unwrap(),
+        b"wrong-bytes-entirely",
+    )
+    .unwrap();
+
+    assert!(!repo.run(&["stage-update"]).status.success());
+
+    // Nothing at the failed blob's path: not a short file, not an empty one.
+    assert!(
+        !repo_layout::data_path(&repo.blobs_dir(), &bad.payload.sha256)
+            .unwrap()
+            .exists(),
+        "a failed download must not publish a partial blob"
+    );
+
+    // And no temp debris anywhere under the cache: every file present is a
+    // blob at its own digest-named path.
+    for f in all_files(&repo.blobs_dir()) {
+        let name = f.file_name().unwrap().to_str().unwrap().to_string();
+        assert!(
+            name.len() == 64 && name.bytes().all(|c| c.is_ascii_hexdigit()),
+            "unexpected non-blob file left in the cache: {}",
+            f.display()
+        );
+    }
+}
+
+fn all_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}

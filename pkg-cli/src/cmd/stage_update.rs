@@ -40,9 +40,13 @@
 //! and is not done. Until then, run `pkg check-update` (which is cheap) to
 //! decide whether running this at all is worth it.
 //!
-//! There is also no resume within a blob: an interrupted download restarts
-//! that blob from zero. Whole blobs already written are still kept, so the
-//! granularity of a retry is one payload, not the whole plan.
+//! There is deliberately no resume within a blob. A partial download is not
+//! trustworthy -- the digest is a property of the whole payload, not of a
+//! prefix -- so a half-finished blob is worth nothing and is never published:
+//! each one is streamed to a temp file and moved into place by a single
+//! rename, complete or not at all. An interrupted download therefore restarts
+//! that one payload; whole blobs already staged are kept, so the granularity
+//! of a retry is one payload rather than the whole plan.
 //!
 //! ### Bounding it
 //!
@@ -212,17 +216,28 @@ fn file_sha256(path: &std::path::Path) -> Option<String> {
     Some(hex::encode(hasher.finalize()))
 }
 
-/// Fetch one blob into the cache, hashing it on the way in.
+/// Fetch one blob into the cache, hashing it on the way in and publishing it
+/// only once it is complete and correct.
 ///
-/// A blob is named by its digest, so bytes that do not hash to it are not that
-/// blob. The check happens inside the atomic write, which means a mismatch
-/// removes the temp file and lands nothing: the cache never holds bytes that
-/// were already known to be wrong when written. That is what lets a later run
-/// treat a present blob as a valid one.
+/// A download is never written at its final path. It streams into a temp file
+/// beside it and is moved into place by a single `rename(2)`, so the
+/// content-addressed path only ever names a whole, digest-checked payload --
+/// there is no window in which a reader could open a half-written blob, and an
+/// interrupted or failed download leaves the destination untouched. Same
+/// filesystem by construction (the temp sits in the destination's own
+/// directory), which is what makes the rename atomic rather than a copy.
 ///
-/// Belt and braces against a remote, where `pkg_fetch_blob`'s reader already
-/// verifies at EOF -- but the only check at all when staging from a local repo
-/// directory, which does no verification of its own.
+/// The digest check happens inside that write, so a mismatch lands nothing at
+/// all: the cache never holds bytes that were known wrong on arrival. That is
+/// what lets a later run treat a present blob as a valid one. Belt and braces
+/// against a remote, where `pkg_fetch_blob`'s reader already verifies at EOF --
+/// but the only check at all when staging from a local repo directory, which
+/// does no verification of its own.
+///
+/// A hard kill can still strand the temp file itself (`O_TMPFILE` would avoid
+/// even that, at the cost of a syscall dependency here). It is inert: it does
+/// not sit at any blob's path, so nothing will ever read it or mistake it for
+/// a staged payload.
 fn stage_one(
     store: &dyn PayloadStore,
     dir: &std::path::Path,
