@@ -52,6 +52,15 @@ built in the closure store. Neither flush_closure nor the HTTP closure_flush
 gates on closure state, so a flush against the abandoned closure still lands
 it. That is a canonical write and stays the maintainer's call.
 
+LANDED the same day: the maintainer flushed the abandoned closure at
+22:40:44Z and flagger 0.1.0-2 is now in Common (target promoted, registry
+entry present). The recovery path above is proven rather than theoretical --
+a flush against an abandoned closure does write. Two older closures still
+carry stranded Accepted rows (rustc-epoch-1.97.1-2 232, xfce-gap-ristretto
+2), both already abandoned AND reaped, and both benign: the rustc-epoch set
+was re-cut as -2b and xfce's libexif/ristretto are in Common by another
+route. The guard cannot retroactively help those; it prevents the next one.
+
 11 new tests (7 journal, 2 mcp, 1 http, 1 cli-arg). 1087 lib + 19 + 9 green.
 No fmt run: the crate is hand-formatted throughout and a rustfmt pass would
 bury the change.
