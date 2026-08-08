@@ -4,6 +4,26 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 83
 last_updated = "2026-08-08"
 notes = """
+2026-08-08 (update-availability design, maintainer-sanctioned): documented two
+UNIMPLEMENTED pieces. (1) `pkg check-update` in cmd::upgrade -- there is no way
+to ask "are there updates?" short of the full chain build; --dry-run is a plan,
+not a query, and costs ~5,500 requests against Common to usually answer "no".
+Proposed read-only two-tier: default diffs provisional_pins.json (4 KB Base /
+25 KB Common) against installed with ZERO pkg-meta fetches and short-circuits
+when the timestamp version has not moved; --exact builds the full plan. Exit
+0/100 per dnf convention, --json, must run unprivileged. Output needs three
+classes, not a count: available, held (no repo pins the name), and
+pinned-below-current once local overrides land. Notification surface stays
+boring: systemd timer + /run/pkg/update-available.json, no daemon, no D-Bus,
+no server push. BLOCKED on pkg-fetch-blob metadata cache -- without a persisted
+timestamp version the cheap tier collapses into the expensive one. (2) A
+persistent blob cache in common::store, the substrate for a `pkg stage-update`
+pre-download; Plan.fetches already enumerates the digests and nothing
+materializes them. Kept as a separate verb from check-update deliberately:
+asking is cheap and unprivileged, downloading is neither. Open questions
+recorded (disk budget, eviction, blobs staged for a plan never applied).
+Nothing built yet.
+
 2026-08-08 (revert/downgrade design, maintainer-sanctioned): documented an
 UNIMPLEMENTED local pin override (/etc/pkg/pins.d/) in common::repos. Reverting
 a package already WORKS -- install foo=<N-V-R> routes through the history index

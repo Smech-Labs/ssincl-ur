@@ -1,3 +1,32 @@
+//! Payload stores: where `apply` pulls blob bytes from.
+//!
+//! ### What's not in here (yet): a persistent blob cache
+//!
+//! Every store here is pass-through. Bytes stream from HTTP (or a local
+//! directory) straight into extraction and are never retained, so a payload
+//! fetched for a dry run that the operator then confirms is fetched again,
+//! and an interrupted upgrade re-downloads everything it had already pulled.
+//!
+//! This is what a `pkg stage-update` would need: pre-download the payloads an
+//! upgrade would install, so the upgrade itself is fast and offline. The hook
+//! is already there -- `pkg_install::Plan::fetches` enumerates exactly the
+//! payload digests and sizes a plan would pull, and nothing materializes
+//! them. A staging store would be a `PayloadStore` that reads a local
+//! content-addressed directory and falls through to the remote on a miss,
+//! which composes with the existing stores rather than replacing them.
+//!
+//! Deliberately kept separate from a `check-update` query (see
+//! `crate::cmd::upgrade`). Asking whether updates exist is cheap, read-only,
+//! and unprivileged; downloading them is none of those. Conflating the two
+//! into one verb would mean a timer that quietly consumes disk and bandwidth
+//! on a metered link. `check-update` asks, `stage-update` downloads.
+//!
+//! What makes this bigger than it looks is that a cache needs a disk budget
+//! and an eviction policy, and staged blobs are pinned by a plan that may
+//! never be applied -- the repo can move on, leaving staged bytes for an
+//! N-V-R nothing points at any more. Those need answers before this is worth
+//! building; the pass-through stores are correct until then, just wasteful.
+
 use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
 

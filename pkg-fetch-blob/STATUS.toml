@@ -2,8 +2,22 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
-last_updated = "2026-07-23"
+last_updated = "2026-08-08"
 notes = """
+2026-08-08 (update-availability design, maintainer-sanctioned): documented an
+UNIMPLEMENTED persistent metadata cache in tuf_client, added to the existing
+"what is not in here (yet)" list. Nothing survives between invocations: every
+refresh re-fetches and re-verifies the whole chain and every open_target
+re-fetches its pkg-meta, so `pkg upgrade` against Common pays the chain plus
+~5,500 pkg-meta GETs on EVERY run. This blocks a cheap update-available query:
+timestamp.json is 475 signed bytes with a monotonic version (Base 1390, Common
+3658), so persisting the last-seen version answers "did anything change?" under
+the same trust chain -- but there is nowhere to persist it. Proposed
+/var/cache/pkg/<repo>/metadata/ with If-None-Match; docs/design/repo.md already
+specifies the server half (short TTL + must-revalidate + ETag). Same change
+gives rollback resistance somewhere to keep its previously-trusted state.
+Nothing built yet; no API change.
+
 2026-07-23: fetch_trust_root(base_url) -- GET a repo's metadata/1.root.json
 verbatim, size-capped, for an operator deciding whether to pin it as a trust
 anchor. Deliberately returns raw bytes and verifies nothing: the blob arrives

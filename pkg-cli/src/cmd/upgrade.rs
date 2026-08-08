@@ -23,6 +23,63 @@ use crate::common::{build_chain, payload_store_for, subpkg::expand_installed};
 ///   not work at all and is left alone.
 /// - A subpkg the pin no longer carries is removed, since its files belong to
 ///   an N-V-R that is no longer current.
+///
+/// ### What's not in here (yet): asking without converging
+///
+/// There is no way to ask "are there updates?" short of building the whole
+/// chain. `--dry-run` is a plan, not a query: it pays the full index build
+/// (every repo's pins, sets, and one GET per pkg-meta -- ~5,500 requests
+/// against Common) to answer a question that is usually "no". Nothing an
+/// operator would run from a timer can afford that, so today there is no
+/// update-available signal at all.
+///
+/// A cheap answer exists in the metadata already. `metadata/timestamp.json`
+/// is 475 signed bytes carrying a monotonic version, and
+/// `provisional_pins.json` is 4 KB (Base) / 25 KB (Common) and IS the
+/// `name -> current N-V-R` map -- `docs/design/repo.md` says it exists so a
+/// client can answer "what is current?" without parsing per-target hashes.
+/// Diffing that against the installed set costs well under 60 KB for both
+/// repos, and near zero when the timestamp version has not moved.
+///
+/// Proposed as `pkg check-update`, read-only, writing nothing, in two tiers:
+///
+/// - **Default (advisory).** Refresh the timestamp; if the version is
+///   unchanged since the cached one, exit immediately. Otherwise fetch pins
+///   and diff pinned N-V-R against installed. Zero pkg-meta fetches. Answers
+///   "23 packages have moved."
+/// - **`--exact`.** Build the full plan, dependency-complete, digest-identity
+///   truth. Costs what `--dry-run` costs today.
+///
+/// Exit 0 for none / 100 for available (the `dnf check-update` convention),
+/// plus `--json`. It must run unprivileged -- an operator's timer and a
+/// desktop applet are the whole point -- which argues for
+/// `pkg_state::open_readonly` and a cache directory it can actually write.
+///
+/// Two things the output has to carry beyond a count. Names no repo in the
+/// chain pins are held, never dropped, so they are their own class rather
+/// than silently absent. And once local pin overrides exist (see
+/// `crate::common::repos`), pinned-below-current is a third class and the one
+/// that rots a system quietly -- reporting it, ideally against the CVE feed,
+/// is what keeps an override from becoming permanent by accident.
+///
+/// The tier-1 answer is a pin diff, so it is strictly advisory: convergence
+/// is digest identity, and a same-N-V-R rebuild with different bytes would
+/// not show up. Under the rebuild = N-V-R-only policy that is a non-case,
+/// but the tiers differ in kind and `--exact` is the authoritative one.
+///
+/// The notification surface on top wants to stay boring: a systemd timer
+/// (`Persistent=true` for machines that were asleep, `RandomizedDelaySec` so
+/// a fleet does not stampede one repo server) running the query and writing
+/// `/run/pkg/update-available.json`, which anything -- a motd drop-in, an
+/// applet, a monitoring check -- reads as a plain file. Deliberately not a
+/// daemon and not a D-Bus service: nothing here needs a resident process, and
+/// the server stays a dumb static tree (`docs/design/repo.md`: no list or
+/// search endpoint, so no push).
+///
+/// Blocked on the persistent metadata cache in `pkg-fetch-blob`'s
+/// `tuf_client`. Without somewhere to keep the last-seen timestamp version,
+/// the cheap tier has nothing to compare against and collapses into the
+/// expensive one.
 pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     let chain = build_chain(ctx, args.provisional)?;
 
