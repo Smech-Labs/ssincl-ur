@@ -1,9 +1,35 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-disk.md"
-progress_pct = 45
+progress_pct = 55
 last_updated = "2026-08-08"
 notes = """
+2026-08-08: write_image() and Composer::finalize() are real. src/assemble.rs
+carries the sequence -- create_raw -> partition -> format_esp -> ESP dirs ->
+bootloader -> /boot onto the ESP -> root ext4 -- and write_image adds the
+qcow2 conversion. finalize and write_image share one private assemble(), so
+they cannot drift. tests/live_vm_disk.rs drops another 55 lines and now calls
+compose_disk::write_image instead of carrying the steps itself.
+
+DiskImageSpec gained esp_bytes, esp_label and root_label plus a Default impl,
+since a caller cannot assemble an image without them. DiskSize::Smallest and
+Bootloader::Grub are refused by name rather than silently substituting a
+default: sizing to content needs a measured tree, and a silent GRUB fallback
+would produce an image with no bootloader on it.
+
+The ESP-shadowing rule is now enforced in one place with the reasoning
+attached: /boot is mirrored to the ESP and cleared *before* the root fs is
+built, because the ESP mounts over /boot and anything left behind is baked in
+permanently invisible.
+
+Verified end-to-end, not just compiled: Base:Common composed a 4 GiB qcow2 in
+53s through write_image, and the result boots (direct kernel, no initrd,
+kernel 7.1.5-3) and provisions from an attached config-2 CD-ROM.
+
+progress_pct 45 -> 55: finalize was the last Unimplemented on the Composer
+impl. Still test-side and next to lift: selection expansion, the guest-config
+bakes, and seed_boot_entries.
+
 2026-08-08: pointer-loaded repo indexing is library API, not test-private.
 src/repo.rs carries RepoChain (load a chain lowest-precedence-first,
 resolve highest-first), load_pinned, check_pins_agree, chain_index and

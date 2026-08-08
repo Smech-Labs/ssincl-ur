@@ -36,11 +36,13 @@ use compose_core::{
     Closure, Composer, CompositionOutput, TriggerMode, TriggerResults,
 };
 
+mod assemble;
 mod error;
 mod repo;
 mod gpt;
 mod writable_root;
 
+pub use assemble::{assemble_raw, copy_boot_to_esp, install_bootloader};
 pub use error::Error;
 pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore, RepoChain};
 pub use gpt::{
@@ -86,7 +88,31 @@ pub struct DiskImageSpec {
     pub size: DiskSize,
     pub bootloader: Bootloader,
     pub layout: PartitionLayout,
+    /// ESP size in bytes. The ESP holds the kernel (16 MiB of it) plus the
+    /// bootloader and BLS entries, so it is sized independently of the disk.
+    pub esp_bytes: u64,
+    /// Filesystem labels. The root label is what a `root=LABEL=` cmdline would
+    /// resolve, though the images this produces boot by PARTUUID because a
+    /// bare kernel with no initramfs cannot resolve a label.
+    pub esp_label: String,
+    pub root_label: String,
 }
+
+impl Default for DiskImageSpec {
+    fn default() -> Self {
+        DiskImageSpec {
+            size: DiskSize::Bytes(DEFAULT_DISK_BYTES),
+            bootloader: Bootloader::SystemdBoot,
+            layout: PartitionLayout::Default,
+            esp_bytes: GptLayout::DEFAULT_ESP_BYTES,
+            esp_label: "URLINUXESP".to_string(),
+            root_label: "urlinux-root".to_string(),
+        }
+    }
+}
+
+/// Default total image size when the caller does not pin one.
+pub const DEFAULT_DISK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// Disk-image composer. Drives the pipeline via the [`Composer`]
 /// trait; the produced artifact is a single image file.
@@ -98,7 +124,14 @@ pub struct DiskImageComposer<'r, 's> {
     pub size: DiskSize,
     pub bootloader: Bootloader,
     pub layout: PartitionLayout,
+    pub esp_bytes: u64,
+    pub esp_label: String,
+    pub root_label: String,
     staging_dir: PathBuf,
+    /// Where `finalize` writes the raw image: a sibling of `staging_dir`, so
+    /// it is never nested inside the tree being imaged. Same rule as
+    /// `WritableRootComposer`.
+    output: PathBuf,
     repo: &'r RepoIndex,
     store: &'s dyn PayloadStore,
 }
@@ -119,15 +152,66 @@ pub fn open<'r, 's>(
         size: spec.size,
         bootloader: spec.bootloader,
         layout: spec.layout,
+        esp_bytes: spec.esp_bytes,
+        esp_label: spec.esp_label,
+        root_label: spec.root_label,
+        output: raw_output_path(staging_dir),
         staging_dir: staging_dir.to_path_buf(),
         repo,
         store,
     }
 }
 
+/// Where the raw image lands for a given staging tree: a sibling named
+/// `<name>.raw`. Never inside `staging_dir`, which is about to be imaged.
+fn raw_output_path(staging_dir: &Path) -> PathBuf {
+    let name = staging_dir
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "disk".to_string());
+    match staging_dir.parent() {
+        Some(parent) => parent.join(format!("{name}.raw")),
+        None => PathBuf::from(format!("{name}.raw")),
+    }
+}
+
 impl DiskImageComposer<'_, '_> {
     pub fn staging_dir(&self) -> &Path {
         &self.staging_dir
+    }
+
+    /// Where `finalize` will write the raw image.
+    pub fn output_path(&self) -> &Path {
+        &self.output
+    }
+
+    /// The partition layout this spec resolves to.
+    ///
+    /// `DiskSize::Smallest` is not implemented: sizing an image to its content
+    /// needs a measured staging tree, and guessing would produce an image that
+    /// fails to build at the last step. Rejected explicitly rather than
+    /// silently substituting a default.
+    /// Lay out and fill the raw image. Shared by [`Composer::finalize`] and
+    /// [`write_image`] so the two cannot drift.
+    fn assemble(&self) -> Result<PathBuf, Error> {
+        let layout = self.gpt_layout()?;
+        assemble::assemble_raw(
+            &self.output,
+            &layout,
+            &self.staging_dir,
+            self.bootloader,
+            &self.esp_label,
+            &self.root_label,
+        )?;
+        Ok(self.output.clone())
+    }
+
+    pub fn gpt_layout(&self) -> Result<GptLayout, Error> {
+        let total = match self.size {
+            DiskSize::Bytes(n) => n,
+            DiskSize::Smallest => return Err(Error::Unimplemented("DiskSize::Smallest")),
+        };
+        GptLayout::new(total, self.esp_bytes)
     }
 
     /// Run the ruleset against the staged tree. Rules match FHS paths, so the
@@ -164,14 +248,30 @@ impl Composer for DiskImageComposer<'_, '_> {
         self.prebake().map_err(Error::into_compose_core)
     }
 
+    /// Lay out and fill the raw disk image from the staged tree.
+    ///
+    /// Everything boot-related must already be in `<staging>/boot`: this
+    /// mirrors it onto the ESP and clears it, and anything arriving later is
+    /// baked into the root filesystem where the ESP mount permanently shadows
+    /// it. Seeding the boot menu is the caller's step, run before this one --
+    /// it writes into the staging tree, not the image.
     fn finalize(self) -> Result<CompositionOutput, compose_core::Error> {
-        Err(Error::Unimplemented("finalize").into_compose_core())
+        let artifact = self.assemble().map_err(Error::into_compose_core)?;
+        Ok(CompositionOutput {
+            artifact,
+            triggers: TriggerResults::default(),
+        })
     }
 }
 
-/// Write the produced image to `out`. Scaffold-only signature; the
-/// real shape may move this into `finalize` (slice precedent) once
-/// the design is settled.
-pub fn write_image(_out: &Path, _composer: DiskImageComposer<'_, '_>) -> Result<(), Error> {
-    Err(Error::Unimplemented("write_image"))
+/// Assemble the image and write it to `out` as qcow2.
+///
+/// `finalize` produces the raw image beside the staging tree; this converts it
+/// to qcow2 at `out`, which is what a VM actually consumes and what keeps a
+/// mostly-empty 20 GiB disk from costing 20 GiB on disk. The raw file is left
+/// in place: it is the thing `mtools` and `debugfs` can still inspect at an
+/// offset, which is how the image is verified.
+pub fn write_image(out: &Path, composer: DiskImageComposer<'_, '_>) -> Result<(), Error> {
+    let raw = composer.assemble()?;
+    gpt::to_qcow2(&raw, out)
 }

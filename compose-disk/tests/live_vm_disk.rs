@@ -51,7 +51,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use compose_core::{run_prebake_triggers, Composer, TriggerResult};
-use compose_disk::{GptLayout, RepoChain};
+use compose_disk::{DiskImageSpec, DiskSize, GptLayout, RepoChain};
 use compose_fhs::FhsComposer;
 use std::collections::BTreeSet;
 
@@ -260,27 +260,26 @@ fn build_bootable_disk() {
     let seeded = seed_boot_entries(&staging, &out_dir);
 
     // --- assemble the disk --------------------------------------------------
-    let layout = GptLayout::new(size_gib * GIB, GptLayout::DEFAULT_ESP_BYTES)
-        .expect("disk layout");
-    let raw = out_dir.join("disk.raw");
-    refuse_to_clobber(&out_dir.join("urlinux.qcow2"));
-    compose_disk::create_raw(&raw, &layout).expect("create raw image");
-    compose_disk::partition(&raw, &layout).expect("write GPT");
-    compose_disk::format_esp(&raw, &layout, ESP_LABEL).expect("format ESP");
-    // The directories systemd-boot and boot-manager expect to find; boot-manager
-    // writes loader.conf and the per-kernel entries into them at runtime.
-    compose_disk::esp_mkdir(&raw, &layout, &["/EFI", "/EFI/BOOT", "/loader", "/loader/entries"])
-        .expect("seed ESP directories");
-    install_bootloader(&raw, &layout, &staging);
+    // Through the library now: compose_disk::write_image drives create_raw ->
+    // partition -> format_esp -> ESP dirs -> bootloader -> /boot onto the ESP
+    // -> root ext4 -> qcow2. This test's job is to prove it against real
+    // artifacts, not to carry the sequence.
+    let qcow2 = out_dir.join("urlinux.qcow2");
+    refuse_to_clobber(&qcow2);
+    let spec = DiskImageSpec {
+        size: DiskSize::Bytes(size_gib * GIB),
+        esp_label: ESP_LABEL.to_string(),
+        root_label: ROOT_LABEL.to_string(),
+        ..DiskImageSpec::default()
+    };
+    let composer = compose_disk::open(spec, &staging, repo, &store);
+    let raw = composer.output_path().to_path_buf();
+    let layout = composer.gpt_layout().expect("disk layout");
+    compose_disk::write_image(&qcow2, composer).expect("write image");
     if seeded {
-        copy_boot_to_esp(&raw, &layout, &staging);
         validate_boot_menu(&raw, &layout, &kver);
     }
-    compose_disk::build_root_ext4(&raw, &layout, &staging, ROOT_LABEL).expect("build root ext4");
     eprintln!("ESP:\n{}", compose_disk::esp_list(&raw, &layout).unwrap());
-
-    let qcow2 = out_dir.join("urlinux.qcow2");
-    compose_disk::to_qcow2(&raw, &qcow2).expect("convert to qcow2");
 
     // --- transitional direct-boot kernel ------------------------------------
     let vmlinuz = extract_vmlinuz(&staging, &out_dir, &kver);
@@ -801,35 +800,6 @@ fn seed_boot_entries(staging: &Path, out_dir: &Path) -> bool {
     true
 }
 
-/// Mirror the seeded `<staging>/boot` onto the real ESP, then clear it.
-///
-/// Two filesystems, one directory tree: boot-manager wrote to an ordinary
-/// directory, and the ESP is a FAT filesystem inside the raw image reachable
-/// only through mtools. Clearing the staging copy afterwards matters -- the ESP
-/// mounts over `/boot`, so anything left behind is baked into the ext4 root
-/// where it is permanently shadowed, unreachable and 16 MiB of it a kernel.
-fn copy_boot_to_esp(raw: &Path, layout: &GptLayout, staging: &Path) {
-    let boot = staging.join("boot");
-    let mut dirs: Vec<String> = Vec::new();
-    let mut files: Vec<(PathBuf, String)> = Vec::new();
-    walk_boot(&boot, &boot, &mut dirs, &mut files);
-
-    // Parents before children: mtools' mmd does not create intermediates.
-    dirs.sort();
-    for d in &dirs {
-        // /EFI and /loader already exist from the initial seeding.
-        let _ = compose_disk::esp_mkdir(raw, layout, &[d.as_str()]);
-    }
-    files.sort();
-    for (src, dest) in &files {
-        compose_disk::esp_copy(raw, layout, src, dest)
-            .unwrap_or_else(|e| panic!("copy {} to ESP:{dest}: {e}", src.display()));
-    }
-    eprintln!("seeded ESP with {} boot file(s)", files.len());
-
-    std::fs::remove_dir_all(&boot).unwrap();
-    std::fs::create_dir(&boot).unwrap();
-}
 
 /// What sd-boot needs to find on the ESP to offer a menu at all: `loader.conf`,
 /// one BLS entry, and the kernel that entry's `linux` line points at.
@@ -854,32 +824,7 @@ fn validate_boot_menu(raw: &Path, layout: &GptLayout, kver: &str) {
     }
 }
 
-fn walk_boot(root: &Path, dir: &Path, dirs: &mut Vec<String>, files: &mut Vec<(PathBuf, String)>) {
-    for ent in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = ent.path();
-        let rel = format!("/{}", path.strip_prefix(root).unwrap().display());
-        if ent.file_type().unwrap().is_dir() {
-            dirs.push(rel);
-            walk_boot(root, &path, dirs, files);
-        } else {
-            files.push((path, rel));
-        }
-    }
-}
 
-fn install_bootloader(raw: &Path, layout: &GptLayout, staging: &Path) {
-    let src = staging.join("usr/lib/systemd/boot/efi/systemd-bootx64.efi");
-    if !src.exists() {
-        eprintln!(
-            "warn: no {} -- the ESP has no bootloader, so the VM needs a kernel \
-             handed to it (systemd is still built with -Dbootloader=disabled)",
-            src.display()
-        );
-        return;
-    }
-    compose_disk::esp_copy(raw, layout, &src, "/EFI/BOOT/BOOTX64.EFI").expect("install sd-boot");
-    eprintln!("installed sd-boot at ESP:/EFI/BOOT/BOOTX64.EFI");
-}
 
 /// Pull `/vmlinuz` out of the packaged kernel erofs for the transitional
 /// direct-kernel boot. Sourcing it from the image (rather than a host copy)

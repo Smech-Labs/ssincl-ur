@@ -1,0 +1,253 @@
+//! Turning a staged tree into a disk image.
+//!
+//! The staging tree is a plain FHS root by the time this runs: the closure is
+//! extracted, the triggers are prebaked, and whatever guest configuration the
+//! caller wanted is in place. What is left is mechanical -- lay out the
+//! partitions, format them, move `/boot` onto the ESP, and write the root
+//! filesystem in place.
+//!
+//! One ordering rule is load-bearing and easy to get backwards. The ESP mounts
+//! over `/boot` in the booted system, so anything still in `<staging>/boot`
+//! when the root filesystem is built is baked into the ext4 *and permanently
+//! shadowed* -- invisible, unreachable, and 16 MiB of it a kernel. `/boot` is
+//! therefore mirrored to the ESP and then cleared before the root image is
+//! built, never after.
+//!
+//! Lifted from `tests/live_vm_disk.rs`, which proved the sequence against real
+//! images before it was API.
+
+use std::path::{Path, PathBuf};
+
+use crate::error::Error;
+use crate::gpt::{self, GptLayout};
+use crate::Bootloader;
+
+/// Directories systemd-boot and boot-manager expect to find on the ESP.
+/// boot-manager writes loader.conf and the per-kernel entries into them.
+const ESP_DIRS: [&str; 4] = ["/EFI", "/EFI/BOOT", "/loader", "/loader/entries"];
+
+/// Where sd-boot lives in a staged tree, and where it has to land on the ESP
+/// for the firmware's fallback path to find it.
+const SD_BOOT_SRC: &str = "usr/lib/systemd/boot/efi/systemd-bootx64.efi";
+const SD_BOOT_DEST: &str = "/EFI/BOOT/BOOTX64.EFI";
+
+/// Mirror `<staging>/boot` onto the ESP, then clear it.
+///
+/// Returns how many files were copied. Clearing is not tidiness: see the
+/// module note on shadowing.
+pub fn copy_boot_to_esp(raw: &Path, layout: &GptLayout, staging: &Path) -> Result<usize, Error> {
+    let boot = staging.join("boot");
+    if !boot.is_dir() {
+        return Ok(0);
+    }
+
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    walk_boot(&boot, &boot, &mut dirs, &mut files)?;
+
+    // Parents before children: mtools' mmd does not create intermediates.
+    dirs.sort();
+    for d in &dirs {
+        // /EFI and /loader already exist from the initial ESP seeding, so a
+        // failure to create them is expected rather than fatal.
+        let _ = gpt::esp_mkdir(raw, layout, &[d.as_str()]);
+    }
+
+    files.sort();
+    for (src, dest) in &files {
+        gpt::esp_copy(raw, layout, src, dest)?;
+    }
+
+    std::fs::remove_dir_all(&boot).map_err(|source| Error::Io {
+        path: boot.clone(),
+        source,
+    })?;
+    std::fs::create_dir(&boot).map_err(|source| Error::Io {
+        path: boot.clone(),
+        source,
+    })?;
+
+    Ok(files.len())
+}
+
+/// Collect every directory and file under `dir`, as ESP-rooted paths.
+fn walk_boot(
+    root: &Path,
+    dir: &Path,
+    dirs: &mut Vec<String>,
+    files: &mut Vec<(PathBuf, String)>,
+) -> Result<(), Error> {
+    let entries = std::fs::read_dir(dir).map_err(|source| Error::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    for ent in entries.flatten() {
+        let path = ent.path();
+        let Ok(rel) = path.strip_prefix(root) else {
+            continue;
+        };
+        let rel = format!("/{}", rel.display());
+        let is_dir = ent.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if is_dir {
+            dirs.push(rel);
+            walk_boot(root, &path, dirs, files)?;
+        } else {
+            files.push((path, rel));
+        }
+    }
+    Ok(())
+}
+
+/// Lay out, format and fill a raw disk image from a staged tree.
+///
+/// The steps in order: create the backing file, write the GPT, format the ESP,
+/// mirror `/boot` onto it, then build the root filesystem in place at its
+/// partition offset. Each filesystem is written at an offset rather than built
+/// separately and copied, so a 20 GiB image costs no 20 GiB copy.
+pub fn assemble_raw(
+    raw: &Path,
+    layout: &GptLayout,
+    staging: &Path,
+    bootloader: Bootloader,
+    esp_label: &str,
+    root_label: &str,
+) -> Result<(), Error> {
+    gpt::create_raw(raw, layout)?;
+    gpt::partition(raw, layout)?;
+    gpt::format_esp(raw, layout, esp_label)?;
+    gpt::esp_mkdir(raw, layout, &ESP_DIRS)?;
+    install_bootloader(raw, layout, staging, bootloader)?;
+    copy_boot_to_esp(raw, layout, staging)?;
+    gpt::build_root_ext4(raw, layout, staging, root_label)?;
+    Ok(())
+}
+
+/// Put the bootloader on the ESP, if the staged tree carries one.
+///
+/// Returns whether one was installed. A missing sd-boot is **not** an error:
+/// systemd is still built `-Dbootloader=disabled`, so a tree without it is the
+/// expected case today, and the image is still usable by handing a kernel to
+/// the VM directly. It becomes a real problem only when something expects the
+/// image to boot itself, which `validate_boot_menu` is what checks.
+pub fn install_bootloader(
+    raw: &Path,
+    layout: &GptLayout,
+    staging: &Path,
+    bootloader: Bootloader,
+) -> Result<bool, Error> {
+    match bootloader {
+        Bootloader::SystemdBoot => {}
+        // Tracked in the spec, not MVP. Refused by name rather than silently
+        // producing an image with no bootloader on it.
+        Bootloader::Grub => return Err(Error::Unimplemented("Bootloader::Grub")),
+    }
+    let src = staging.join(SD_BOOT_SRC);
+    if !src.exists() {
+        return Ok(false);
+    }
+    gpt::esp_copy(raw, layout, &src, SD_BOOT_DEST)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Scratch {
+            let dir = std::env::temp_dir().join(format!(
+                "compose-disk-assemble-{tag}-{}-{:?}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            std::fs::create_dir_all(&dir).expect("scratch");
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn walk_reports_esp_rooted_paths_parents_included() {
+        let s = Scratch::new("walk");
+        let boot = s.0.join("boot");
+        std::fs::create_dir_all(boot.join("EFI/BOOT")).expect("mkdir");
+        std::fs::write(boot.join("EFI/BOOT/BOOTX64.EFI"), b"x").expect("write");
+        std::fs::write(boot.join("loader.conf"), b"y").expect("write");
+
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        walk_boot(&boot, &boot, &mut dirs, &mut files).expect("walk");
+        dirs.sort();
+        files.sort();
+
+        assert_eq!(dirs, vec!["/EFI".to_string(), "/EFI/BOOT".to_string()]);
+        let dests: Vec<&str> = files.iter().map(|(_, d)| d.as_str()).collect();
+        assert_eq!(dests, vec!["/EFI/BOOT/BOOTX64.EFI", "/loader.conf"]);
+    }
+
+    /// Sorting is what puts parents before children, since mtools will not
+    /// create intermediates. Assert the property rather than the sort call.
+    #[test]
+    fn sorted_dirs_place_every_parent_before_its_children() {
+        let s = Scratch::new("order");
+        let boot = s.0.join("boot");
+        std::fs::create_dir_all(boot.join("a/b/c")).expect("mkdir");
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        walk_boot(&boot, &boot, &mut dirs, &mut files).expect("walk");
+        dirs.sort();
+        for (i, d) in dirs.iter().enumerate() {
+            if let Some((parent, _)) = d.rsplit_once('/') {
+                if !parent.is_empty() {
+                    assert!(
+                        dirs[..i].iter().any(|p| p == parent),
+                        "{d} precedes its parent {parent} in {dirs:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grub_is_refused_by_name_rather_than_silently_skipped() {
+        let s = Scratch::new("grub");
+        let layout = GptLayout::new(64 * 1024 * 1024, 16 * 1024 * 1024).expect("layout");
+        let r = install_bootloader(&s.0.join("disk.raw"), &layout, &s.0, Bootloader::Grub);
+        assert!(matches!(&r, Err(Error::Unimplemented(w)) if w.contains("Grub")), "{r:?}");
+    }
+
+    /// systemd still builds -Dbootloader=disabled, so a tree with no sd-boot
+    /// is the expected case and must not fail the build.
+    #[test]
+    fn a_tree_without_sd_boot_installs_nothing_and_says_so() {
+        let s = Scratch::new("nosdboot");
+        let layout = GptLayout::new(64 * 1024 * 1024, 16 * 1024 * 1024).expect("layout");
+        let installed =
+            install_bootloader(&s.0.join("disk.raw"), &layout, &s.0, Bootloader::SystemdBoot)
+                .expect("no bootloader is not an error");
+        assert!(!installed);
+    }
+
+    /// A tree with no /boot is not an error: not every staged tree has one.
+    #[test]
+    fn a_staging_tree_without_boot_copies_nothing() {
+        let s = Scratch::new("noboot");
+        let layout = GptLayout::new(64 * 1024 * 1024, 16 * 1024 * 1024).expect("layout");
+        let raw = s.0.join("disk.raw");
+        assert_eq!(
+            copy_boot_to_esp(&raw, &layout, &s.0).expect("copy"),
+            0,
+            "no /boot means nothing to mirror"
+        );
+    }
+}

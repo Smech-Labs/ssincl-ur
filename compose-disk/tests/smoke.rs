@@ -1,5 +1,6 @@
-//! Backend-level tests: the staged half of the pipeline is real, the spec
-//! disk layout (`finalize`) is still scaffold.
+//! Backend-level tests. The staged half of the pipeline and the image
+//! assembly are both real now; what remains scaffold is `DiskSize::Smallest`,
+//! which needs a measured staging tree to size against.
 
 use std::io::Read;
 
@@ -7,11 +8,12 @@ use compose_disk::{
     open, Bootloader, DiskImageSpec, DiskSize, Error, PartitionLayout, RepoIndex,
 };
 
+/// A spec that does not pin a size, so assembly stops at the one step still
+/// unimplemented without needing mke2fs or a populated tree.
 fn spec() -> DiskImageSpec {
     DiskImageSpec {
         size: DiskSize::Smallest,
-        bootloader: Bootloader::SystemdBoot,
-        layout: PartitionLayout::Default,
+        ..DiskImageSpec::default()
     }
 }
 
@@ -48,9 +50,10 @@ fn write_image_is_unimplemented_in_scaffold() {
     assert!(matches!(r, Err(Error::Unimplemented(_))));
 }
 
-// The staged half runs; only the image layout is missing.
+// The staged half runs end to end; finalize then stops only on the unpinned
+// size, not because assembly is missing.
 #[test]
-fn the_staged_half_of_the_pipeline_runs_and_only_finalize_is_scaffold() {
+fn the_staged_half_of_the_pipeline_runs() {
     use compose_core::{Closure, Composer, TriggerMode};
 
     let t = tempfile::tempdir().unwrap();
