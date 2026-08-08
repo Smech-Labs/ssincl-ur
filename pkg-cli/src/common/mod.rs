@@ -116,6 +116,45 @@ fn local_payload_dir(ctx: &Ctx) -> std::path::PathBuf {
 ///
 /// - both `None` -> local FS via [`repo::load(&ctx.repo_dir)`].
 ///   Same behaviour as the pre-TUF slice.
+/// The repo's *current* index, for commands that build an artifact.
+///
+/// An artifact -- an image, a slice, an OCI layer, an offline bundle -- is
+/// something someone will later run and update, so it must be built from the
+/// same set that consumer will resolve against: `pins.json`, then
+/// `provisional_pins.json`, then the `targets.json` pointer, then
+/// sole-or-refuse ([`repo::load_current_tiered`], per `docs/design/repo.md`).
+///
+/// This exists separately from [`repo_index_for`] because that seam serves
+/// interactive commands and has a history mode; an artifact build never wants
+/// history. Building from the `pkgs/` tree walk instead indexes every artifact
+/// the repo has ever published rather than the set it currently offers --
+/// observed putting `coreutils/lib 9.7` beside `coreutils/bin 9.11`, an
+/// obsolete subpkg no pointer names, whose presence makes the artifact fight
+/// its own first update.
+///
+/// A pointerless repo holding one id at several coexisting N-V-Rs is refused
+/// by name rather than resolved by comparison: picking a maximum over the
+/// content store is exactly what the pointer discipline forbids.
+pub fn current_index(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
+    let loaded = repo::load_current_tiered(&ctx.repo_dir, false)?;
+    if !loaded.ambiguous.is_empty() {
+        let detail = loaded
+            .ambiguous
+            .iter()
+            .map(|(id, nvrs)| format!("{}/{} at {}", id.name, id.subpkg, nvrs.join(", ")))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(Error::InvalidArg(format!(
+            "{} publishes no current pointer and holds several builds of: {detail}. \
+             Build from a repo with metadata/pins.json or metadata/targets.json, \
+             or remove the stale builds -- picking one by version is what the \
+             pointer discipline forbids.",
+            ctx.repo_dir.display()
+        )));
+    }
+    Ok(loaded.index)
+}
+
 pub fn repo_index_for(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
     repo_index_inner(ctx, false)
 }

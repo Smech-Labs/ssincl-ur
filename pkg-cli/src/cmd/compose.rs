@@ -6,46 +6,9 @@ use pkg_sign::PublicKey;
 use crate::cli::{ComposeImageArgs, ComposeOciArgs, ComposeRootArgs, ComposeSliceArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::{
-    payload_store_for, repo, repo_index_for, sets::expand_set_specs, store::FilesystemStore,
+    payload_store_for, repo_index_for, sets::expand_set_specs, store::FilesystemStore,
     subpkg::expand_goals, verbose,
 };
-
-/// The repo's *current* index, honoring the named-pointer discipline.
-///
-/// Every `pkg compose` backend builds an artifact that someone will then run
-/// and update, so it must be composed from the same set the guest will resolve
-/// against -- `pins.json`, then `provisional_pins.json`, then the
-/// `targets.json` pointer, then sole-or-refuse
-/// (`common::repo::load_current_tiered`, per `docs/design/repo.md`).
-///
-/// The tree walk this replaces indexed every artifact the repo has ever
-/// published, not the set it currently offers. Observed composing
-/// `coreutils/lib 9.7` beside `coreutils/bin 9.11` -- an obsolete subpkg the
-/// store still holds and no pointer names -- which then produces an image
-/// whose first `pkg update` removes packages nobody asked it to touch.
-///
-/// A repo with no pointer that holds one id at several coexisting N-V-Rs is
-/// refused by name rather than resolved by comparison: picking a maximum is
-/// the very thing the pointer discipline exists to prevent.
-fn current_index(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
-    let loaded = repo::load_current_tiered(&ctx.repo_dir, false)?;
-    if !loaded.ambiguous.is_empty() {
-        let detail = loaded
-            .ambiguous
-            .iter()
-            .map(|(id, nvrs)| format!("{}/{} at {}", id.name, id.subpkg, nvrs.join(", ")))
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Err(Error::Compose(format!(
-            "{} publishes no current pointer and holds several builds of: {detail}. \
-             Compose from a repo with metadata/pins.json or metadata/targets.json, \
-             or remove the stale builds -- picking one by version is what the \
-             pointer discipline forbids.",
-            ctx.repo_dir.display()
-        )));
-    }
-    Ok(loaded.index)
-}
 
 fn parse_keys(hex_keys: &[String]) -> Result<Vec<PublicKey>, Error> {
     hex_keys
@@ -128,7 +91,7 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
 }
 
 pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
-    let repo_idx = current_index(ctx)?;
+    let repo_idx = crate::common::current_index(ctx)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx.json, &args.output);
@@ -160,7 +123,7 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
 }
 
 pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
-    let repo_idx = current_index(ctx)?;
+    let repo_idx = crate::common::current_index(ctx)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx.json, &args.output);
@@ -187,7 +150,7 @@ pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
 }
 
 pub fn image(ctx: &Ctx, args: ComposeImageArgs) -> Result<(), Error> {
-    let repo_idx = current_index(ctx)?;
+    let repo_idx = crate::common::current_index(ctx)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx.json, &args.output);

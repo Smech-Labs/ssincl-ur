@@ -9,15 +9,20 @@ use pkg_tar::{Closure, Sha256, TufSnapshot};
 
 use crate::cli::{BundleCreateArgs, BundleInstallArgs};
 use crate::cmd::{Ctx, Error};
-use crate::common::repo;
 use crate::common::sets::expand_set_specs;
 use crate::common::subpkg::expand_goals;
 use crate::common::store::FilesystemStore;
 use crate::common::verbose;
 
 pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
-    let p = verbose::phase(format!("repo local {} (full history)", ctx.repo_dir.display()));
-    let repo_idx = repo::load(&ctx.repo_dir)?;
+    // Current-only, not the full-history walk. A bundle is an offline
+    // artifact someone unpacks and then updates, so it must carry the set the
+    // pointer names -- the walk also sees every superseded subpkg still in the
+    // store, and bundling those ships corpses that the first update removes.
+    // BundleCreateArgs has no version-pinning flag, so nothing here wants
+    // history.
+    let p = verbose::phase(format!("repo local {} (current)", ctx.repo_dir.display()));
+    let repo_idx = crate::common::current_index(ctx)?;
     p.done_with(format!("{} ids", repo_idx.ids().count()));
     // Expand `+name` set references. An offline bundle must be complete, so a
     // held member (no repo pins it) is fatal, as for compose.
@@ -46,9 +51,14 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     for selected in &resolved.install {
         verbose::log(3, format!("bundle + {}/{} {}", selected.id.name, selected.id.subpkg, selected.nvr()));
         let mset = repo_idx.candidates(&selected.id);
+        // Version *and* release: two builds of one version can coexist in a
+        // store, and matching on version alone picks whichever the index
+        // happens to yield first -- putting the wrong build's payload in the
+        // bundle. The current-only index above makes this near-unambiguous,
+        // but the resolver selected an exact N-V-R and this should honour it.
         let m = mset
             .iter()
-            .find(|m| m.package.version == selected.version)
+            .find(|m| m.package.version == selected.version && m.package.release == selected.release)
             .ok_or_else(|| {
                 Error::Resolve(format!(
                     "selected {}/{} {} missing from repo index",
