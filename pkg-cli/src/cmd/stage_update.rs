@@ -22,9 +22,15 @@
 //!
 //! Staging is keyed on the payload digest, so a second run re-fetches only
 //! what actually changed: a repo that rolled one package of fifty costs one
-//! blob, not fifty. An already-staged blob is checked for damage as well as
-//! presence -- see [`staged_ok`] -- so a truncated file is re-fetched rather
-//! than counted as done.
+//! blob, not fifty. Nothing already present and valid is downloaded again.
+//!
+//! "Valid" is load-bearing, and rests on two checks rather than one. Every
+//! blob is hashed as it is written ([`stage_one`]), and a mismatch lands
+//! nothing -- so the cache never contains bytes that were wrong on arrival,
+//! including when staging from a local repo directory, which does no
+//! verification of its own. A blob already on disk is then checked for later
+//! damage before being reused ([`staged_ok`]): size by default, which catches
+//! truncation for free, or a full re-hash under `--verify`.
 //!
 //! What is NOT incremental is the plan itself. Payload digests live in the
 //! manifests, so every run pays a full index build -- against a remote chain
@@ -206,8 +212,17 @@ fn file_sha256(path: &std::path::Path) -> Option<String> {
     Some(hex::encode(hasher.finalize()))
 }
 
-/// Fetch one blob into the cache. Written through an atomic rename so an
-/// interrupted stage never leaves a short file that later looks complete.
+/// Fetch one blob into the cache, hashing it on the way in.
+///
+/// A blob is named by its digest, so bytes that do not hash to it are not that
+/// blob. The check happens inside the atomic write, which means a mismatch
+/// removes the temp file and lands nothing: the cache never holds bytes that
+/// were already known to be wrong when written. That is what lets a later run
+/// treat a present blob as a valid one.
+///
+/// Belt and braces against a remote, where `pkg_fetch_blob`'s reader already
+/// verifies at EOF -- but the only check at all when staging from a local repo
+/// directory, which does no verification of its own.
 fn stage_one(
     store: &dyn PayloadStore,
     dir: &std::path::Path,
@@ -222,14 +237,24 @@ fn stage_one(
     })?;
     let mut written = 0u64;
     repo_layout::atomic_write_streamed(&path, |f| {
+        use sha2::Digest;
+        let mut hasher = sha2::Sha256::new();
         let mut buf = [0u8; 64 * 1024];
         loop {
             let n = reader.read(&mut buf)?;
             if n == 0 {
                 break;
             }
+            hasher.update(&buf[..n]);
             std::io::Write::write_all(f, &buf[..n])?;
             written += n as u64;
+        }
+        let actual = hex::encode(hasher.finalize());
+        if actual != sha256 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("payload digest mismatch: expected {sha256}, got {actual}"),
+            ));
         }
         Ok(())
     })

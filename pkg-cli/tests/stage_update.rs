@@ -433,3 +433,72 @@ fn verify_restages_a_same_size_corruption() {
     assert!(out.contains("staged 1 of 1"), "--verify re-hashes and refetches: {out}");
     assert_eq!(std::fs::read(&staged).unwrap(), b"abcdefgh");
 }
+
+/// A blob whose bytes do not hash to the digest the manifest names is not
+/// that blob. Staging must refuse it and leave nothing behind, or the cache
+/// would hold known-bad bytes that every later run then treats as "present,
+/// nothing to do".
+///
+/// The local-repo case is the one that matters: fetching from a remote runs
+/// through a verifying reader already, but a local repo directory is copied
+/// byte-for-byte with no check of its own.
+#[test]
+fn a_repo_blob_that_does_not_match_its_digest_is_refused() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("grep", "3.11", 1, b"old-bytes"));
+    let newer = repo.publish("grep", "3.12", 11, b"the-real-payload");
+    repo.provisional(&[("grep", "3.12", 11)]);
+
+    // Corrupt the repo-side blob, leaving the manifest's digest untouched.
+    let repo_blob = repo_layout::data_path(&repo.root, &newer.payload.sha256).unwrap();
+    std::fs::write(&repo_blob, b"not-the-real-payload").unwrap();
+
+    let out = repo.run(&["stage-update"]);
+    assert!(!out.status.success(), "staging bad bytes must fail: {}", stdout_of(&out));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("digest mismatch"), "and say why: {err}");
+
+    // Nothing landed, so a later run cannot mistake the corruption for a hit.
+    assert!(
+        !repo_layout::data_path(&repo.blobs_dir(), &newer.payload.sha256)
+            .unwrap()
+            .exists(),
+        "a rejected blob must not be left in the cache"
+    );
+    assert_eq!(repo.staged_count(), 0);
+}
+
+/// The reuse contract in one test: a valid staged blob is never downloaded
+/// again, even across a plan that grows.
+#[test]
+fn a_growing_plan_only_downloads_the_additions() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("aaa", "1.0", 1, b"aaa-old"));
+    let aaa_new = repo.publish("aaa", "2.0", 1, b"aaa-new");
+    repo.provisional(&[("aaa", "2.0", 1)]);
+    assert!(ok(&repo.run(&["stage-update"])).contains("staged 1 of 1"));
+    let aaa_mtime = std::fs::metadata(
+        repo_layout::data_path(&repo.blobs_dir(), &aaa_new.payload.sha256).unwrap(),
+    )
+    .unwrap()
+    .modified()
+    .unwrap();
+
+    // A second package joins the installed set, so the plan grows.
+    repo.install(&repo.publish("bbb", "1.0", 1, b"bbb-old"));
+    repo.publish("bbb", "2.0", 1, b"bbb-new");
+    repo.provisional(&[("aaa", "2.0", 1), ("bbb", "2.0", 1)]);
+
+    let out = ok(&repo.run(&["stage-update"]));
+    assert!(out.contains("staged 1 of 2"), "only the addition downloads: {out}");
+    assert_eq!(
+        std::fs::metadata(
+            repo_layout::data_path(&repo.blobs_dir(), &aaa_new.payload.sha256).unwrap()
+        )
+        .unwrap()
+        .modified()
+        .unwrap(),
+        aaa_mtime,
+        "the reused blob was not rewritten"
+    );
+}
