@@ -322,11 +322,37 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
     match doc.meta.kind {
         Kind::Disk => {
             let d = doc.disk_or_default();
+            // [guest] absent means compose the packages and nothing else. For
+            // a disk that is rarely what anyone wants, but it is a real shape
+            // (an image someone configures later), so it is not forced.
+            let guest = doc.guest.as_ref().map(|g| {
+                let mut gc = compose_disk::GuestConfig {
+                    esp_label: d.esp_label.clone(),
+                    root_shell: g.root_shell.clone(),
+                    dhcp: g.dhcp,
+                    boot_timeout: g.boot_timeout,
+                    boot_extra: g.boot_extra,
+                    seed_boot_entries: g.seed_boot_entries,
+                    root_password_hash: g.root_password_hash.clone(),
+                    autologin_console: g.autologin_console.clone(),
+                    ..compose_disk::GuestConfig::default()
+                };
+                if let Some(id) = &g.machine_id {
+                    gc.machine_id = id.clone();
+                }
+                // [disk].cmdline and [guest].cmdline mean the same thing;
+                // the guest table wins because that is where boot policy is.
+                if let Some(c) = g.cmdline.clone().or_else(|| d.cmdline.clone()) {
+                    gc.cmdline = c;
+                }
+                gc
+            });
             let spec = compose_disk::DiskImageSpec {
                 size: compose_disk::DiskSize::Bytes(d.size_mib * 1024 * 1024),
                 esp_bytes: d.esp_mib * 1024 * 1024,
                 esp_label: d.esp_label.clone(),
                 root_label: d.root_label.clone(),
+                guest,
                 ..compose_disk::DiskImageSpec::default()
             };
             image_with(

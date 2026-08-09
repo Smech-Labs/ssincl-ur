@@ -110,6 +110,51 @@ impl Default for DiskTable {
     }
 }
 
+/// `[guest]`: the per-image identity and policy no package can know.
+///
+/// Absent means compose the packages and nothing else -- no machine-id, no
+/// fstab, no boot menu -- which produces a tree that will not boot itself.
+/// That is a legitimate thing to want (a slice, an OCI layer), so it is the
+/// default rather than an error.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct GuestTable {
+    /// boot-manager's entry token. Pinned so BLS entry names are stable
+    /// across rebuilds; a random one breaks reproducibility.
+    pub machine_id: Option<String>,
+    /// Defaults to a PARTUUID-rooted cmdline. Not a label: these images have
+    /// no initramfs and a bare kernel cannot resolve one.
+    pub cmdline: Option<String>,
+    /// crypt(5) hash. Absent leaves whatever the packages shipped, which for
+    /// a locked-root image is the point.
+    pub root_password_hash: Option<String>,
+    /// Console to autologin root on, e.g. "ttyS0". Absent installs no drop-in.
+    pub autologin_console: Option<String>,
+    pub root_shell: String,
+    pub dhcp: bool,
+    pub boot_timeout: u32,
+    pub boot_extra: u32,
+    /// Run the staged boot-manager to write loader.conf and the BLS entries.
+    /// Without this the ESP has no menu and firmware finds no boot option.
+    pub seed_boot_entries: bool,
+}
+
+impl Default for GuestTable {
+    fn default() -> Self {
+        GuestTable {
+            machine_id: None,
+            cmdline: None,
+            root_password_hash: None,
+            autologin_console: None,
+            root_shell: "/bin/bash".into(),
+            dhcp: true,
+            boot_timeout: 5,
+            boot_extra: 3,
+            seed_boot_entries: true,
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct OciTable {
@@ -172,6 +217,8 @@ pub struct CompositionToml {
     pub oci: Option<OciTable>,
     #[serde(default)]
     pub slice: Option<SliceTable>,
+    #[serde(default)]
+    pub guest: Option<GuestTable>,
     /// Where packages come from. Empty means fall back to the command line
     /// (`--repo` / `--repos-dir` / `--repo-url`), so an existing invocation
     /// keeps working and a descriptor can pin its own repos.

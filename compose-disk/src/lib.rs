@@ -38,6 +38,7 @@ use compose_core::{
 
 mod assemble;
 mod error;
+mod guest;
 mod selection;
 mod repo;
 mod gpt;
@@ -45,6 +46,7 @@ mod writable_root;
 
 pub use assemble::{assemble_raw, copy_boot_to_esp, install_bootloader};
 pub use error::Error;
+pub use guest::{apply as apply_guest_config, default_cmdline, seed_boot_entries, GuestConfig};
 pub use selection::{expand_selection, is_runtime, NON_RUNTIME};
 pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore, RepoChain};
 pub use gpt::{
@@ -98,6 +100,8 @@ pub struct DiskImageSpec {
     /// bare kernel with no initramfs cannot resolve a label.
     pub esp_label: String,
     pub root_label: String,
+    /// Guest configuration and boot-menu seeding. `None` skips both.
+    pub guest: Option<GuestConfig>,
 }
 
 impl Default for DiskImageSpec {
@@ -109,6 +113,7 @@ impl Default for DiskImageSpec {
             esp_bytes: GptLayout::DEFAULT_ESP_BYTES,
             esp_label: "URLINUXESP".to_string(),
             root_label: "urlinux-root".to_string(),
+            guest: None,
         }
     }
 }
@@ -129,6 +134,10 @@ pub struct DiskImageComposer<'r, 's> {
     pub esp_bytes: u64,
     pub esp_label: String,
     pub root_label: String,
+    /// Per-image identity and policy, applied to the staged tree just before
+    /// assembly. `None` composes the packages and nothing else -- a tree with
+    /// no machine-id, no fstab and no boot menu, which will not boot itself.
+    pub guest: Option<GuestConfig>,
     staging_dir: PathBuf,
     /// Where `finalize` writes the raw image: a sibling of `staging_dir`, so
     /// it is never nested inside the tree being imaged. Same rule as
@@ -157,6 +166,7 @@ pub fn open<'r, 's>(
         esp_bytes: spec.esp_bytes,
         esp_label: spec.esp_label,
         root_label: spec.root_label,
+        guest: spec.guest,
         output: raw_output_path(staging_dir),
         staging_dir: staging_dir.to_path_buf(),
         repo,
@@ -197,6 +207,19 @@ impl DiskImageComposer<'_, '_> {
     /// [`write_image`] so the two cannot drift.
     fn assemble(&self) -> Result<PathBuf, Error> {
         let layout = self.gpt_layout()?;
+
+        // Guest facts and the boot menu go in before assembly, because both
+        // write into <staging>/boot and the assembly mirrors that onto the ESP
+        // and clears it. Anything written afterwards is baked into the root
+        // filesystem where the ESP mount permanently shadows it.
+        if let Some(guest) = &self.guest {
+            guest::apply(&self.staging_dir, guest)?;
+            if guest.seed_boot_entries {
+                let work = self.output.parent().unwrap_or(Path::new("."));
+                guest::seed_boot_entries(&self.staging_dir, work, guest)?;
+            }
+        }
+
         assemble::assemble_raw(
             &self.output,
             &layout,

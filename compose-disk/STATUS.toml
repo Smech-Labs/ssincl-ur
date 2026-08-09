@@ -1,9 +1,35 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-disk.md"
-progress_pct = 60
+progress_pct = 70
 last_updated = "2026-08-08"
 notes = """
+2026-08-08 (guest config): src/guest.rs carries the per-image identity and
+policy the bring-up builder used to bake by hand -- fstab, machine-id, the
+kernel cmdline, boot-manager.toml, the DHCP network, the serial autologin
+drop, the root password hash -- plus seed_boot_entries, which runs the staged
+boot-manager in --offline mode to write loader.conf and the BLS entries.
+DiskImageSpec.guest carries it; finalize applies it before assembly, which is
+the only correct point: both write into <staging>/boot, and the assembly
+mirrors that onto the ESP and clears it.
+
+Verified by booting, not by inspection: `pkg compose --composition` produced a
+4 GiB qcow2 from Base+Common that boots ITSELF under OVMF -- sd-boot menu, the
+seeded BLS entry, kernel 7.1.5-stable, systemd, autologin root shell, with
+nothing handed to qemu but the disk.
+
+progress_pct 55 -> 70. tests/live_vm_disk.rs has now given up its repo
+indexing, selection expansion, disk assembly and guest configuration; what
+remains there is the bring-up harness itself (TUF root baking, qcow2/libvirt
+emission, boot-menu validation).
+
+NOTE for the next lane: the maintainer wants instance-setup packaged and used
+INSTEAD of the [guest] identity knobs. That is the right split -- baking a
+root password and a hostname into an image is exactly what instance-setup
+exists to avoid. What should stay in [guest] is the boot chain (fstab,
+machine-id, cmdline, boot entries); what should move to a seed is per-instance
+identity (users, passwords, ssh keys, hostname, network).
+
 2026-08-08 (later): selection expansion is library API too (src/selection.rs),
 so `[packages].needed` in an image.toml has something to deserialize into
 rather than the descriptor parser growing its own grammar. `+set`, bare name
