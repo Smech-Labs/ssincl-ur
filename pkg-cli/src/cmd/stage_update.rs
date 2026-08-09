@@ -74,7 +74,7 @@ pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
         .iter()
         .map(|f| (f.data_sha256.clone(), f.data_size))
         .collect();
-    let dir = cache::blobs_dir();
+    let dir = cache::blobs_dir(&ctx.state_root);
 
     if args.prune {
         let keep: BTreeSet<&str> = wanted.iter().map(|(s, _)| s.as_str()).collect();

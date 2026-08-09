@@ -36,7 +36,7 @@ pub fn payload_store_for(ctx: &Ctx) -> Result<Box<dyn PayloadStore>, Error> {
     // Blobs staged by `pkg stage-update` short-circuit the fetch. The
     // directory only exists if something deliberately populated it, so this
     // costs one stat on the miss path and nothing otherwise.
-    let staged = cache::blobs_dir();
+    let staged = cache::blobs_dir(&ctx.state_root);
     if staged.is_dir() {
         return Ok(Box::new(store::StagedStore {
             staged: store::FilesystemStore { dir: staged },

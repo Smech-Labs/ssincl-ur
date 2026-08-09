@@ -1,14 +1,30 @@
-//! Where pkg keeps its per-user caches.
+//! Where pkg keeps its caches. There are two, scoped differently on purpose.
 //!
-//! Deliberately per-user and never under `--state-root`: asking what is
-//! current, and pre-downloading what an upgrade would install, are both
-//! read-only questions an operator must be able to ask without being root.
-//! A system timer running as root simply gets root's cache.
+//! **Metadata** is per-user. `pkg check-update` must work for an unprivileged
+//! operator, a desktop applet, and a user timer, so its cache follows `$HOME`.
+//! A system timer running as root simply gets root's copy; the files are a few
+//! KB and duplicating them costs nothing.
 //!
-//! Also deliberately never `/tmp`, which is frequently a small tmpfs -- a
-//! staged upgrade is measured in hundreds of MB.
+//! **Staged blobs follow the state root**, not `$HOME`. They are written by
+//! one invocation and read by another, and the two are routinely different
+//! users: staging is something an operator does, applying is something root
+//! does. Keying that cache on `$HOME` meant `pkg stage-update` wrote to
+//! `~/.cache` while `sudo pkg upgrade` looked in `/root/.cache` -- sudo sets
+//! HOME from the target user under the default `env_reset` -- so the staged
+//! bytes were silently invisible and the upgrade re-fetched everything. The
+//! cache has to be keyed on something both invocations already agree about,
+//! and `--state-root` is exactly that: it identifies the system being
+//! operated on, which is what the blobs are for.
+//!
+//! The consequence is that staging needs write access to the state root. That
+//! is correct rather than unfortunate -- pre-loading bytes for a system
+//! upgrade is a system operation, and the command that consumes them needs
+//! the same privilege anyway.
+//!
+//! Neither cache is ever `/tmp`, which is frequently a small tmpfs; a staged
+//! upgrade is measured in hundreds of MB.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Disk-backed per-user base: `$XDG_CACHE_HOME/pkg`, else `~/.cache/pkg`,
 /// else `$PWD/.pkg-cache`.
@@ -32,9 +48,16 @@ pub fn metadata_dir() -> PathBuf {
     base().join("metadata")
 }
 
-/// Content-addressed payload blobs staged by `pkg stage-update`.
-pub fn blobs_dir() -> PathBuf {
-    base().join("blobs")
+/// Content-addressed payload blobs staged by `pkg stage-update`, for the
+/// system rooted at `state_root`.
+///
+/// Follows the state root rather than `$HOME` so that whoever stages and
+/// whoever applies land on the same directory. Under `/var/lib/urlinux`
+/// rather than `/var/cache` because the binding that matters is to the state
+/// being operated on: a second state root (a staged tree, a test, an image
+/// being composed) must get its own blobs, not share one global cache.
+pub fn blobs_dir(state_root: &Path) -> PathBuf {
+    state_root.join("cache/blobs")
 }
 
 #[cfg(test)]
@@ -48,7 +71,6 @@ mod tests {
         temp_env(&[("XDG_CACHE_HOME", Some("/xdg")), ("HOME", Some("/home/u"))], || {
             assert_eq!(base(), PathBuf::from("/xdg/pkg"));
             assert_eq!(metadata_dir(), PathBuf::from("/xdg/pkg/metadata"));
-            assert_eq!(blobs_dir(), PathBuf::from("/xdg/pkg/blobs"));
         });
         temp_env(&[("XDG_CACHE_HOME", None), ("HOME", Some("/home/u"))], || {
             assert_eq!(base(), PathBuf::from("/home/u/.cache/pkg"));
@@ -57,6 +79,23 @@ mod tests {
         temp_env(&[("XDG_CACHE_HOME", Some("")), ("HOME", Some("/home/u"))], || {
             assert_eq!(base(), PathBuf::from("/home/u/.cache/pkg"));
         });
+    }
+
+    // Staged blobs must follow the state root, not the user: this is the
+    // property that makes `stage-update` as an operator and `sudo upgrade`
+    // agree on one directory.
+    #[test]
+    fn blobs_follow_the_state_root_not_the_environment() {
+        let a = blobs_dir(Path::new("/var/lib/urlinux"));
+        temp_env(&[("HOME", Some("/root")), ("XDG_CACHE_HOME", None)], || {
+            assert_eq!(blobs_dir(Path::new("/var/lib/urlinux")), a);
+        });
+        temp_env(&[("HOME", Some("/home/u")), ("XDG_CACHE_HOME", Some("/xdg"))], || {
+            assert_eq!(blobs_dir(Path::new("/var/lib/urlinux")), a);
+        });
+        assert_eq!(a, PathBuf::from("/var/lib/urlinux/cache/blobs"));
+        // A different system gets different blobs.
+        assert_ne!(blobs_dir(Path::new("/other/root")), a);
     }
 
     /// Env is process-global; these tests are serialized by a mutex so a

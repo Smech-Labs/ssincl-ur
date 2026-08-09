@@ -108,6 +108,12 @@ impl Repo {
     }
 
     fn run(&self, sub: &[&str]) -> Output {
+        self.run_as(None, sub)
+    }
+
+    /// `home` overrides $HOME and clears XDG_CACHE_HOME, standing in for a
+    /// different user running the command -- which is what `sudo` produces.
+    fn run_as(&self, home: Option<&std::path::Path>, sub: &[&str]) -> Output {
         let mut args: Vec<String> = vec![
             "--repo".into(),
             self.root.to_str().unwrap().into(),
@@ -117,17 +123,25 @@ impl Repo {
             self.repos_dir.to_str().unwrap().into(),
         ];
         args.extend(sub.iter().map(|s| s.to_string()));
-        std::process::Command::new(pkg_bin())
-            .args(&args)
-            // Pins the staged-blob cache into the tempdir so the test never
-            // touches (or is influenced by) the developer's real cache.
-            .env("XDG_CACHE_HOME", &self.cache_home)
-            .output()
-            .expect("spawn pkg")
+        let mut cmd = std::process::Command::new(pkg_bin());
+        cmd.args(&args);
+        match home {
+            // Metadata cache still follows $HOME; pin it into the tempdir so
+            // the test never touches the developer's real cache.
+            None => {
+                cmd.env("XDG_CACHE_HOME", &self.cache_home);
+            }
+            Some(h) => {
+                cmd.env_remove("XDG_CACHE_HOME").env("HOME", h);
+            }
+        }
+        cmd.output().expect("spawn pkg")
     }
 
+    /// Staged blobs follow the state root, so an operator staging and root
+    /// applying land on the same directory regardless of whose HOME is set.
     fn blobs_dir(&self) -> std::path::PathBuf {
-        self.cache_home.join("pkg/blobs")
+        self.state_root.join("cache/blobs")
     }
 
     fn staged_count(&self) -> usize {
@@ -564,4 +578,53 @@ fn all_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+/// The staged cache must not be keyed on the user. Staging is something an
+/// operator does; applying is something root does, and `sudo` sets HOME from
+/// the target user under the default `env_reset`. A cache under $HOME meant
+/// the bytes were staged to one directory and looked for in another, so the
+/// staged copy was silently invisible and everything was re-fetched.
+#[test]
+fn staged_blobs_are_visible_to_a_different_user_than_staged_them() {
+    let repo = Repo::new();
+    let content = b"#!/bin/sh\necho staged\n";
+    let mut old = fixture_manifest("hello", "1.0.0");
+    old.payload.sha256 = support::placeholder_digest("hello", "1.0.0");
+    repo.install(&old);
+    let (newer, trust_key) = repo.publish_real("hello", "2.0.0", 1, "/usr/bin/hello", content);
+    repo.provisional(&[("hello", "2.0.0", 1)]);
+
+    let as_operator = repo._tmp.path().join("home-operator");
+    let as_root = repo._tmp.path().join("home-root");
+    std::fs::create_dir_all(&as_operator).unwrap();
+    std::fs::create_dir_all(&as_root).unwrap();
+
+    ok(&repo.run_as(Some(&as_operator), &["stage-update"]));
+
+    // Only the staged copy can satisfy what follows.
+    std::fs::remove_file(repo_layout::data_path(&repo.root, &newer.payload.sha256).unwrap())
+        .unwrap();
+
+    let target = repo._tmp.path().join("rootfs");
+    let out = repo.run_as(
+        Some(&as_root),
+        &[
+            "compose",
+            "root",
+            "--output",
+            target.to_str().unwrap(),
+            "--closure",
+            "hello",
+            "--trust-key",
+            &trust_key,
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "a different user must still find the staged bytes\nstdout: {}\nstderr: {}",
+        stdout_of(&out),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read(target.join("usr/bin/hello")).unwrap(), content);
 }
