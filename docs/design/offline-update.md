@@ -63,6 +63,7 @@ hostname = "airgap-1"
 generated = "2026-08-09T14:03:11Z"
 arch     = "x86_64"
 repos    = ["Common", "Base"]
+trust_keys = ["543df494...", "9c8084eb..."]
 
 [[installed]]
 name    = "coreutils"
@@ -88,6 +89,12 @@ consistent.
 
 `generated` is informational and never compared. Nothing in this flow gates on a
 clock; an air-gapped machine's clock is exactly the thing not to trust.
+
+`trust_keys` is the distinct set of keys that signed what the system runs -- one
+per repo in practice. It is advisory here for a reason given under "Trust"
+below: this file crosses the same untrusted media as the bundle, so a field that
+*conferred* trust would be attacker-controlled. What the copy buys is a
+prediction on the connected side.
 
 The file is unsigned and carries nothing secret in the cryptographic sense --
 but it *is* a complete inventory of what a system runs, which is a disclosure an
@@ -148,8 +155,8 @@ here only because of the name-granularity rule above.
 
 ### Trust
 
-Every manifest in the bundle must verify under an operator-supplied Ed25519 key
-before anything is planned.
+Every manifest in the bundle must verify under an Ed25519 key the system
+already trusts, before anything is planned.
 
 Online, transport trust comes from TUF: the client holds a root, refreshes, and
 every manifest arrives through a verified chain. A bundle on removable media has
@@ -158,15 +165,54 @@ bundle that carried its own trust anchor would verify against itself, which is
 not verification -- so pkg-tar checks structure, digests and sizes, and stops
 there ([`pkg-tar.md`](../components/pkg-tar.md)).
 
-That leaves the per-manifest signature as the only trust left on this path,
-which is why `pkg offline upgrade` requires `--trust-key` (or
-`--trust-key-file`) and refuses without one. The keys are named per invocation
-rather than read from a keyring, matching how `pkg compose` and
-`composition.toml` name theirs: trust is a decision visible at the point it is
-made.
+That leaves the per-manifest signature as the only trust left on this path. It
+does *not* follow that an operator must supply the key.
 
-`--no-verify` exists for lab use, warns on stderr, and is the only way to skip
-this.
+**The anchors come from the system's own installed state.** Every installed
+manifest records the key that signed it, and in practice that is one key per
+repo in the chain. A system therefore already holds the anchors for the software
+it is running, and `pkg offline upgrade` reads them straight out of pkg-state.
+Accepting a bundle signed by one of them extends no new trust: whoever holds
+that key could already have shipped this machine anything through its own repo.
+An attacker who can rewrite media still cannot sign.
+
+So the normal air-gapped update needs no flag and no configuration at all.
+
+**What still stops and asks** is the case that genuinely is a new decision: a
+rotated signing key, a repo the system has never installed from, or a first
+bundle onto a machine with nothing installed and so nothing to learn from.
+`--trust-key` and `--trust-key-file` name those, *adding* to the state-derived
+set rather than replacing it. Trust stays a decision visible at the point it is
+made -- the same shape `pkg compose` and `composition.toml` use.
+
+**Why the pins file does not carry the answer.** The obvious shortcut is for
+`export-pins` to write its key set and `upgrade` to read it back. It cannot: the
+pins file makes the same round trip through the same untrusted media as the
+bundle, so an attacker rewrites the key list and re-signs the bundle to match,
+and the check passes. Re-deriving from local state costs nothing and is immune.
+
+The file records the set anyway, for the connected side. `bundle-create` warns
+when it is about to bundle a manifest signed by a key the air-gapped system has
+never installed from -- the bundle will be refused on arrival, and saying so
+here is the last point where a rotated key can still be handed over
+deliberately, rather than after the media has been walked across. A warning,
+never a refusal: the copy is untrusted, so it is evidence about what will
+happen, not a trust decision.
+
+`--no-verify` exists for lab use, discards even the state-derived keys, warns on
+stderr, and is the only way to skip this.
+
+### What a full TUF chain would take
+
+Verifying the bundle's own metadata against a `root.json` the system holds
+out-of-band would be strictly stronger -- it is bit-for-bit the online
+guarantee, and `pkg_tuf::verify_chain` plus `verify_target` already implement it
+offline. It is not done, for a structural reason: a `.pkgtar` carries exactly
+one TUF snapshot, while a delta legitimately spans the whole chain (a system
+running Base + Common gets manifests from both). Binding every manifest to
+targets.json would mean the bundle carrying per-repo metadata, which is a
+`.pkgtar` format change. Worth doing when the format next moves; the
+state-derived anchors are what make it unnecessary for the flow to work today.
 
 ## What this deliberately does not do
 

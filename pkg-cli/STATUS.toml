@@ -34,15 +34,37 @@ upgrade reads the bundle in memory -- new store::BundleStore, no extraction, so
 the system accumulates no superseded N-V-Rs -- builds a one-repo chain with
 pins_from_index, and goes through the same planner/gate/triggers as an online
 upgrade via the new upgrade::apply_goals seam. A name the bundle does not carry
-is left alone, NOT held. Requires --trust-key: sneakernet has no TUF transport
-and root.json never travels inside a .pkgtar, so the per-manifest Ed25519
-signature is the only trust left; --no-verify skips it loudly.
+is left alone, NOT held.
+
+TRUST NEEDS NO FLAG. Sneakernet has no TUF transport and root.json never
+travels inside a .pkgtar, so the per-manifest Ed25519 signature is the only
+trust left on this path -- but the system already holds the anchors. Every
+installed manifest records its signing key, and the live repos are one key per
+repo (Base 9c8084eb.., Common 543df494..), so upgrade reads that set out of
+pkg-state. Accepting a bundle signed by one of them extends no new trust:
+whoever holds the key could already ship this machine anything through its own
+repo. --trust-key / --trust-key-file ADD to the set and are needed only for a
+genuine new decision -- rotated key, unfamiliar repo, or a bare system with
+nothing to learn from; --no-verify discards everything, loudly.
+
+Deliberately NOT read back out of the pins file, though the file records the
+set: it crosses the same untrusted media as the bundle, so a key list that
+conferred trust would just be rewritten alongside the signatures it was meant
+to check. The copy exists so bundle-create can WARN that a bundle will be
+refused on arrival -- on the connected host, where a rotated key can still be
+handed over deliberately.
+
+Stronger option deferred: verify the bundle's own metadata chain against a
+root.json held out-of-band. pkg_tuf::verify_chain + verify_target already do
+this offline and targets.json binds every pkg-meta by sha256, so it is bounded
+work -- but blocked on a format change, since a .pkgtar carries ONE TufSnapshot
+while a delta legitimately spans Base+Common. Recorded in the design doc.
 
 No pkg-tar change: bundles stay self-contained (every manifest carries its
 blob), which is why there is no blob-level dedup against the receiver's store.
 
-Tests: 19 integration (tests/offline.rs, real binary, full round trip) + 23
-unit; llvm-cov 91.0/91.8/91.2% lines on cmd/offline.rs, common/offline_pins.rs
+Tests: 20 integration (tests/offline.rs, real binary, full round trip) + 25
+unit; llvm-cov 91.8/92.2/91.2% lines on cmd/offline.rs, common/offline_pins.rs
 and common/store.rs. The apply step is --dry-run throughout, as every other pkg-cli
 integration test is -- `pkg upgrade` has no --root, so a real apply would write
 to the test host. Manual VM round trip still outstanding.

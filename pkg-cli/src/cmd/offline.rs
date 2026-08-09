@@ -153,6 +153,7 @@ pub fn bundle_create(ctx: &Ctx, args: OfflineBundleCreateArgs) -> Result<(), Err
     let p = verbose::phase(format!("collect {} payload(s)", selected.len()));
     let (manifests, data_blobs) = collect(ctx, &repo_idx, &selected)?;
     p.done_with(format!("{} blob(s)", data_blobs.len()));
+    warn_on_unknown_signer(&manifests, &pins);
     let bytes: u64 = data_blobs.values().map(|b| b.len() as u64).sum();
 
     let snapshot = super::bundle::read_tuf(&args.tuf_dir)?;
@@ -348,6 +349,46 @@ fn warn_on_chain_mismatch(ctx: &Ctx, pins: &PinsFile) {
     }
 }
 
+/// Say so when this bundle is signed by a key the receiving system has never
+/// seen, because that bundle will be refused on arrival.
+///
+/// The receiving side trusts the keys that signed its own installed packages;
+/// the pins file carries a copy of that set, which is exactly enough to
+/// predict the refusal here -- on the connected host, where a rotated key can
+/// still be handed over deliberately, instead of after the media has been
+/// walked across.
+///
+/// A warning, never a refusal: the copy came over untrusted media, so it is
+/// evidence about what will happen, not a trust decision. An empty list means
+/// an older pins file with nothing to say.
+fn warn_on_unknown_signer(manifests: &[Manifest], pins: &PinsFile) {
+    if pins.trust_keys.is_empty() {
+        return;
+    }
+    let known: BTreeSet<&str> = pins.trust_keys.iter().map(String::as_str).collect();
+    let unknown: BTreeSet<&str> = manifests
+        .iter()
+        .map(|m| m.signature.public_key.as_str())
+        .filter(|k| !known.contains(k))
+        .collect();
+    if unknown.is_empty() {
+        return;
+    }
+    let short: Vec<&str> = unknown.iter().map(|k| &k[..16.min(k.len())]).collect();
+    eprintln!(
+        "warning: {} of this bundle's manifests are signed by {} key(s) {} has \
+         never installed from ({}). It will refuse them unless that host is \
+         given the key: pkg offline upgrade --trust-key <hex>.",
+        manifests
+            .iter()
+            .filter(|m| !known.contains(m.signature.public_key.as_str()))
+            .count(),
+        unknown.len(),
+        pins.hostname,
+        short.join(", ")
+    );
+}
+
 fn report_held(held: &[String], json: bool) {
     if held.is_empty() || json {
         return;
@@ -384,7 +425,18 @@ fn report_empty(ctx: &Ctx, pins: &PinsFile) {
 // ---------------------------------------------------------------- leg 3: A
 
 pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
-    let trusted = trust_keys(&args)?;
+    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let installed: BTreeMap<PackageId, ()> = state
+        .list()
+        .map(|(id, _)| (PackageId::new(id.name.clone(), id.subpkg.clone()), ()))
+        .collect();
+    // The keys that signed what this system already runs. Deriving them here
+    // rather than reading them back out of the pins file is the whole trick:
+    // the file crosses untrusted media, this does not.
+    let known = crate::common::offline_pins::PinsFile::keys_of(state.list().map(|(_, m)| m));
+    drop(state);
+
+    let trusted = trust_keys(&args, &known)?;
     let f = std::fs::File::open(&args.bundle).map_err(|source| Error::Io {
         path: args.bundle.clone(),
         source,
@@ -415,13 +467,6 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
         pins,
         sets: Default::default(),
     }]);
-
-    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-    let installed: BTreeMap<PackageId, ()> = state
-        .list()
-        .map(|(id, _)| (PackageId::new(id.name.clone(), id.subpkg.clone()), ()))
-        .collect();
-    drop(state);
 
     let (goals, untouched) = converge_installed(&chain, installed.keys());
     verbose::log(
@@ -475,14 +520,28 @@ where
     (goals, untouched)
 }
 
-/// The keys a bundled manifest may be signed with.
+/// The keys a bundled manifest may be signed with: the ones that already
+/// signed what this system runs, plus anything the operator names.
 ///
-/// Refused when empty, because that is the whole point: online, every manifest
-/// arrives through a verified TUF chain, and a bundle on removable media has
-/// none of that. `root.json` deliberately does not travel inside a `.pkgtar` --
-/// a bundle carrying its own trust anchor would verify against itself -- so the
-/// per-manifest signature is the only trust left on this path.
-fn trust_keys(args: &OfflineUpgradeArgs) -> Result<Vec<PublicKey>, Error> {
+/// Online, every manifest arrives through a verified TUF chain. A bundle on
+/// removable media has none of that, and `root.json` deliberately does not
+/// travel inside a `.pkgtar` -- a bundle carrying its own trust anchor would
+/// verify against itself -- so the per-manifest signature is the only trust
+/// left on this path.
+///
+/// It does not follow that the operator must supply the key. Every installed
+/// manifest records the key that signed it, one per repo in practice, so a
+/// system already holds the anchors for the software it is running. Accepting
+/// a bundle signed by one of those extends no new trust: whoever holds that
+/// key could already have shipped this machine anything through its own repo.
+///
+/// So the flags are for the case that genuinely is a new decision -- a rotated
+/// signing key, a repo this system has never installed from, or a first bundle
+/// onto a bare system with no state to learn from. Those still stop and ask.
+fn trust_keys(
+    args: &OfflineUpgradeArgs,
+    from_state: &BTreeSet<String>,
+) -> Result<Vec<PublicKey>, Error> {
     let mut hex_keys = args.trust_key.clone();
     for path in &args.trust_key_file {
         let text = std::fs::read_to_string(path).map_err(|source| Error::Io {
@@ -504,15 +563,29 @@ fn trust_keys(args: &OfflineUpgradeArgs) -> Result<Vec<PublicKey>, Error> {
         );
         return Ok(Vec::new());
     }
+    let explicit = hex_keys.len();
+    hex_keys.extend(from_state.iter().cloned());
+    hex_keys.sort();
+    hex_keys.dedup();
     if hex_keys.is_empty() {
         return Err(Error::InvalidArg(
-            "no trust key: pass --trust-key <hex> or --trust-key-file <path>. \
-             A bundle crosses an air gap with no TUF transport to vouch for it, \
-             so the manifest signature is the only trust left on this path. \
-             --no-verify skips the check deliberately."
+            "nothing to verify against: this system has no installed packages to \
+             learn a signing key from, so pass --trust-key <hex> or \
+             --trust-key-file <path>. A bundle crosses an air gap with no TUF \
+             transport to vouch for it, which makes the manifest signature the \
+             only trust left on this path; --no-verify skips the check \
+             deliberately."
                 .into(),
         ));
     }
+    verbose::log(
+        1,
+        format!(
+            "trust: {} key(s) -- {} from installed state, {explicit} given",
+            hex_keys.len(),
+            from_state.len()
+        ),
+    );
     hex_keys
         .iter()
         .map(|s| {
@@ -642,6 +715,7 @@ mod tests {
             generated: String::new(),
             arch: "x86_64".into(),
             repos: Vec::new(),
+            trust_keys: Vec::new(),
             installed: entries
                 .iter()
                 .map(|(n, s, v, r, d)| crate::common::offline_pins::Entry {
@@ -729,35 +803,76 @@ mod tests {
         assert_eq!(delta_names(&selected, &pins), ["util-linux"].into_iter().collect());
     }
 
-    #[test]
-    fn no_trust_key_is_refused_with_a_reason() {
-        let args = OfflineUpgradeArgs {
+    fn upgrade_args(keys: &[&str], no_verify: bool) -> OfflineUpgradeArgs {
+        OfflineUpgradeArgs {
             bundle: PathBuf::from("b.pkgtar"),
-            trust_key: Vec::new(),
+            trust_key: keys.iter().map(|k| k.to_string()).collect(),
             trust_key_file: Vec::new(),
-            no_verify: false,
+            no_verify,
             dry_run: false,
             force: false,
-        };
-        let Err(e) = trust_keys(&args) else {
-            panic!("a bundle with no trust key must be refused");
+        }
+    }
+
+    fn key_hex() -> String {
+        pkg_sign::encode_pubkey(&pkg_sign::generate().0)
+    }
+
+    /// The common case: the system already runs software signed by this key,
+    /// so accepting a bundle signed by it extends no new trust and needs no
+    /// flag.
+    #[test]
+    fn a_key_from_installed_state_is_enough_on_its_own() {
+        let k = key_hex();
+        let from_state: BTreeSet<String> = [k.clone()].into_iter().collect();
+        let keys = trust_keys(&upgrade_args(&[], false), &from_state).expect("no flag needed");
+        assert_eq!(keys.len(), 1);
+        assert_eq!(pkg_sign::encode_pubkey(&keys[0]), k);
+    }
+
+    /// A rotated or foreign key is a real decision, so it comes from the
+    /// operator -- and joins the state's keys rather than replacing them.
+    #[test]
+    fn an_operator_key_adds_to_the_state_derived_set() {
+        let installed = key_hex();
+        let rotated = key_hex();
+        let from_state: BTreeSet<String> = [installed.clone()].into_iter().collect();
+        let keys = trust_keys(&upgrade_args(&[&rotated], false), &from_state).expect("both");
+        let got: BTreeSet<String> = keys.iter().map(pkg_sign::encode_pubkey).collect();
+        assert_eq!(got, [installed, rotated].into_iter().collect());
+    }
+
+    /// A duplicate between the two sources is one key, not two.
+    #[test]
+    fn a_key_given_that_state_already_knows_is_not_counted_twice() {
+        let k = key_hex();
+        let from_state: BTreeSet<String> = [k.clone()].into_iter().collect();
+        let keys = trust_keys(&upgrade_args(&[&k], false), &from_state).expect("ok");
+        assert_eq!(keys.len(), 1);
+    }
+
+    /// A bare system has no state to learn from, so there is nothing to
+    /// verify against and it has to stop and ask.
+    #[test]
+    fn a_system_with_no_state_and_no_key_is_refused_with_a_reason() {
+        let Err(e) = trust_keys(&upgrade_args(&[], false), &BTreeSet::new()) else {
+            panic!("nothing to verify against must be refused");
         };
         let msg = format!("{e}");
         assert!(msg.contains("--trust-key"), "{msg}");
-        assert!(msg.contains("air gap"), "{msg}");
+        assert!(msg.contains("no installed packages"), "{msg}");
     }
 
     #[test]
     fn no_verify_and_a_trust_key_together_are_refused() {
-        let args = OfflineUpgradeArgs {
-            bundle: PathBuf::from("b.pkgtar"),
-            trust_key: vec!["00".repeat(32)],
-            trust_key_file: Vec::new(),
-            no_verify: true,
-            dry_run: false,
-            force: false,
-        };
-        assert!(trust_keys(&args).is_err());
+        assert!(trust_keys(&upgrade_args(&["00".repeat(32).as_str()], true), &BTreeSet::new()).is_err());
+    }
+
+    /// --no-verify discards even the keys the state would have supplied.
+    #[test]
+    fn no_verify_yields_no_keys_at_all() {
+        let from_state: BTreeSet<String> = [key_hex()].into_iter().collect();
+        assert!(trust_keys(&upgrade_args(&[], true), &from_state).unwrap().is_empty());
     }
 
     #[test]

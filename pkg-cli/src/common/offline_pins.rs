@@ -41,6 +41,21 @@ pub struct PinsFile {
     /// Advisory: the connected side warns on a mismatch and proceeds.
     #[serde(default)]
     pub repos: Vec<String>,
+    /// The distinct keys that signed what this system runs -- in practice one
+    /// per repo in the chain.
+    ///
+    /// Advisory here, and deliberately so. This file crosses the same
+    /// untrusted media as the bundle, so anything in it that *conferred* trust
+    /// would be attacker-controlled: rewrite the list, re-sign the bundle to
+    /// match, and the check passes. The receiving side re-derives the same set
+    /// from its own installed state instead, which costs nothing and cannot be
+    /// tampered with in transit.
+    ///
+    /// What the copy is for is the connected side: it can say "this bundle is
+    /// signed by a key that system does not know" before an operator carries
+    /// it across, which is the one place the answer is still actionable.
+    #[serde(default)]
+    pub trust_keys: Vec<String>,
     #[serde(default)]
     pub installed: Vec<Entry>,
 }
@@ -66,9 +81,11 @@ impl PinsFile {
         I: IntoIterator<Item = &'a pkg_format::Manifest>,
     {
         let mut arches: BTreeSet<&str> = BTreeSet::new();
+        let mut keys: BTreeSet<&str> = BTreeSet::new();
         let mut entries: Vec<Entry> = Vec::new();
         for m in installed {
             arches.insert(m.package.arch.as_str());
+            keys.insert(m.signature.public_key.as_str());
             entries.push(Entry {
                 name: m.package.name.clone(),
                 subpkg: m.package.subpkg.clone(),
@@ -85,8 +102,21 @@ impl PinsFile {
             generated: now_utc(),
             arch: arches.into_iter().collect::<Vec<_>>().join(","),
             repos,
+            trust_keys: keys.into_iter().map(str::to_string).collect(),
             installed: entries,
         }
+    }
+
+    /// The keys that signed what a system runs, as the receiving side derives
+    /// them from its own state. One per repo in practice.
+    pub fn keys_of<'a, I>(installed: I) -> BTreeSet<String>
+    where
+        I: IntoIterator<Item = &'a pkg_format::Manifest>,
+    {
+        installed
+            .into_iter()
+            .map(|m| m.signature.public_key.clone())
+            .collect()
     }
 
     pub fn to_toml(&self) -> Result<String, Error> {
@@ -235,6 +265,7 @@ mod tests {
             generated: "2026-08-09T14:03:11Z".into(),
             arch: "x86_64".into(),
             repos: vec!["Common".into(), "Base".into()],
+            trust_keys: vec!["9c".repeat(32)],
             installed: vec![
                 entry("coreutils", "bin", "9.11", 3, 0xaa),
                 entry("coreutils", "lib", "9.11", 3, 0xbb),

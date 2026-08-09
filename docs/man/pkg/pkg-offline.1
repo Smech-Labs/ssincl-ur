@@ -15,7 +15,7 @@ pkg-offline \- update an air-gapped system by hand-carried bundle
 .br
 .B pkg offline upgrade
 .I bundle
-.BI \-\-trust\-key " HEX"
+.RI [ \-\-trust\-key " HEX" ]
 .RI [ \-\-dry\-run ]
 .SH DESCRIPTION
 A system with no route to a repository still has to be updatable. These three
@@ -28,8 +28,7 @@ C# pkg offline bundle-create \e              # connected system
        \-\-pins airgap-1.pins.toml \e
        \-\-tuf\-dir /var/lib/urlinux/repo/metadata
                                             #   -> airgap-1.pkgtar
-A# pkg offline upgrade airgap-1.pkgtar \e
-       \-\-trust\-key "$PUBKEY"
+A# pkg offline upgrade airgap-1.pkgtar
 .EE
 .PP
 The hostname stamped into both file names is operator convenience. Nothing
@@ -49,8 +48,8 @@ which names the bundle speaks for is what lets the air-gapped side leave the
 rest alone.
 .SS export-pins
 Writes one entry per installed subpackage -- name, subpackage, version, release
-and payload digest -- plus the chain this system follows. Read-only, so it
-needs no privilege.
+and payload digest -- plus the chain this system follows and the keys that
+signed what it runs. Read-only, so it needs no privilege.
 .PP
 The digest is not decoration. Convergence is identity against the pinned
 artifact's bytes, never a version comparison, so a rebuild at an unchanged
@@ -130,14 +129,16 @@ Build against the staged provisional pins rather than the blessed ones.
 .TP
 .BI \-\-trust\-key " HEX"
 Repeatable. A hex-encoded Ed25519 public key a bundled manifest may be signed
-with. Required unless
-.BR \-\-no\-verify .
+with, in addition to the keys that signed what this system already runs. See
+.B TRUST
+below.
 .TP
 .BI \-\-trust\-key\-file " PATH"
 Repeatable. A file holding one such key.
 .TP
 .B \-\-no\-verify
-Apply without checking manifest signatures. Warns on stderr.
+Apply without checking manifest signatures at all, including against the keys
+the system already runs software from. Warns on stderr.
 .TP
 .B \-\-dry\-run
 Print the plan and change nothing.
@@ -151,20 +152,48 @@ removable media has none of that, and
 .I root.json
 deliberately does not travel inside a
 .I .pkgtar
--- a bundle carrying its own trust anchor would verify against itself. So
+-- a bundle carrying its own trust anchor would verify against itself. That
+leaves the per-manifest signature as the only trust left on this path.
+.PP
+It does not follow that you have to supply the key. Every installed manifest
+records the key that signed it -- one per repository in practice -- so the
+system already holds the anchors for the software it is running, and
 .B pkg offline upgrade
-requires a trust key and refuses without one:
+reads them out of
+.BR pkg-state (5).
+Accepting a bundle signed by one of them extends no new trust: whoever holds
+that key could already ship this machine anything through its own repository.
+.PP
+So the ordinary update needs no flag:
 .PP
 .EX
-error: invalid argument: no trust key: pass \-\-trust\-key <hex> or
-\-\-trust\-key\-file <path>. ...
+pkg offline upgrade /mnt/usb/airgap\-1.pkgtar
 .EE
 .PP
-A manifest no supplied key vouches for is named:
+.B \-\-trust\-key
+is for the case that genuinely is a new decision -- a rotated signing key, a
+repository this system has never installed from, or a first bundle onto a
+machine with nothing installed. It adds to the keys the state supplies rather
+than replacing them. A manifest nothing vouches for is named:
 .PP
 .EX
 error: offline: openssl/lib 3.5.6-14 is not signed by any trusted key
 .EE
+.PP
+.B bundle-create
+predicts that refusal while it can still be fixed, from the key set the pins
+file carries:
+.PP
+.EX
+warning: 3 of this bundle's manifests are signed by 1 key(s) airgap-1 has
+never installed from (543df49455f62f44). It will refuse them unless that
+host is given the key: pkg offline upgrade \-\-trust\-key <hex>.
+.EE
+.PP
+The pins file's copy of that set is advisory only, and the receiving side does
+not read it. The file crosses the same media as the bundle, so a key list that
+conferred trust would be rewritten alongside the signatures it was meant to
+check; the receiving side re-derives the set locally instead.
 .SH EXIT STATUS
 0 on success, 1 on any failure: an unreadable or malformed pins file, an
 unresolvable closure, a missing payload, a bundle that fails verification, or a

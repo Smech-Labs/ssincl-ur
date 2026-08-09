@@ -228,7 +228,10 @@ fn the_round_trip_plans_the_upgrade() {
     assert!(built.contains("airgap-1.pkgtar"), "{built}");
     assert!(env.bundle_path().is_file(), "bundle not written");
 
-    let plan = ok(&env.offline_upgrade(&env.trusted()));
+    // No --trust-key: libfoo is already installed here, signed by this key, so
+    // the system already holds the anchor and accepting the bundle extends no
+    // new trust.
+    let plan = ok(&env.offline_upgrade(&[]));
     assert!(
         plan.contains("~ libfoo/bin 1.0.0-1 -> 2.0.0-1"),
         "the plan is the upgrade an online run would make: {plan}"
@@ -357,11 +360,12 @@ fn a_held_name_is_reported_by_bundle_create() {
     assert!(!plan.contains("liborphan"), "left alone by the apply: {plan}");
 }
 
-/// A bundle crosses an air gap with no TUF transport behind it, so the
-/// per-manifest signature is the only trust left. Applying with no key at all
-/// must not be the quiet default.
+/// The trust anchors come from the system's own installed manifests, which is
+/// why the common case needs no flag. That set is recorded in the pins file
+/// too, but the receiving side re-derives it: the file crossed untrusted
+/// media, and a set that conferred trust would be attacker-controlled.
 #[test]
-fn applying_without_a_trust_key_is_refused_with_a_reason() {
+fn the_trust_anchors_come_from_installed_state() {
     let env = Env::new();
     let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old");
     let new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new");
@@ -370,15 +374,26 @@ fn applying_without_a_trust_key_is_refused_with_a_reason() {
     env.install(&old);
     env.pin(&[("libfoo", "2.0.0", 1)]);
     ok(&env.export_pins(&[]));
+
+    let pins_text = std::fs::read_to_string(env.pins_path()).unwrap();
+    assert!(pins_text.contains(&env.trust_key), "the key is recorded: {pins_text}");
+
     ok(&env.bundle_create(&[]));
 
-    let err = failed(&env.offline_upgrade(&[]));
-    assert!(err.contains("--trust-key"), "{err}");
-    assert!(err.contains("air gap"), "{err}");
+    // Strip the key from the pins file: it is not what the apply consults.
+    std::fs::write(
+        env.pins_path(),
+        pins_text.replace(&env.trust_key, &"00".repeat(32)),
+    )
+    .unwrap();
+    let plan = ok(&env.offline_upgrade(&[]));
+    assert!(plan.contains("~ libfoo/bin 1.0.0-1 -> 2.0.0-1"), "{plan}");
 }
 
+/// A system with nothing installed has no key to learn from, and there is
+/// nothing to verify against. That is the one case that has to stop and ask.
 #[test]
-fn a_bundle_signed_by_an_untrusted_key_is_refused_and_named() {
+fn a_bare_system_with_no_key_is_refused_with_a_reason() {
     let env = Env::new();
     let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old");
     let new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new");
@@ -389,12 +404,49 @@ fn a_bundle_signed_by_an_untrusted_key_is_refused_and_named() {
     ok(&env.export_pins(&[]));
     ok(&env.bundle_create(&[]));
 
-    let (other, _) = pkg_sign::generate();
-    let other_hex = pkg_sign::encode_pubkey(&other);
-    let err = failed(&env.offline_upgrade(&["--trust-key", &other_hex]));
+    let bare = tempfile::tempdir().unwrap();
+    let state = bare.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let _ = pkg_state::open(&state).unwrap();
+    let err = failed(&env.offline_upgrade_at(&state, &[]));
+    assert!(err.contains("--trust-key"), "{err}");
+    assert!(err.contains("no installed packages"), "{err}");
+}
+
+/// A bundle signed by a key this system has never run anything from is
+/// refused, and the artifact is named -- "the bundle is bad" is not something
+/// an operator can act on.
+#[test]
+fn a_bundle_signed_by_an_unknown_key_is_refused_and_named() {
+    let env = Env::new();
+    let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old");
+    // Signed by someone else entirely.
+    let mut new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new");
+    let (pk, sk) = pkg_sign::generate();
+    new.manifest.signature.public_key = pkg_sign::encode_pubkey(&pk);
+    new.manifest.signature.value = pkg_sign::sign(&sk, &new.manifest).to_hex();
+    env.publish(&old);
+    env.publish(&new);
+    env.install(&old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+    ok(&env.export_pins(&[]));
+
+    // The connected side predicts the refusal while it can still be fixed.
+    let built = env.bundle_create(&[]);
+    ok(&built);
+    let warned = String::from_utf8_lossy(&built.stderr);
+    assert!(warned.contains("never installed from"), "{warned}");
+    assert!(warned.contains("airgap-1"), "{warned}");
+
+    let err = failed(&env.offline_upgrade(&[]));
     assert!(err.contains("libfoo/bin"), "the artifact is named: {err}");
     assert!(err.contains("2.0.0"), "{err}");
     assert!(err.contains("trusted key"), "{err}");
+
+    // ... and naming the rotated key deliberately is how it gets applied.
+    let rotated = pkg_sign::encode_pubkey(&pk);
+    let plan = ok(&env.offline_upgrade(&["--trust-key", &rotated]));
+    assert!(plan.contains("~ libfoo/bin 1.0.0-1 -> 2.0.0-1"), "{plan}");
 }
 
 #[test]

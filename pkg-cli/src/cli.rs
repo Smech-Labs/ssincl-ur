@@ -957,16 +957,20 @@ pub struct OfflineUpgradeArgs {
     #[arg(
         long,
         help = "Hex-encoded Ed25519 public key a bundled manifest may be signed \
-                with. Repeatable. Required unless --no-verify."
+                with, in addition to the keys that signed what this system \
+                already runs. Repeatable. Needed only for a key this system has \
+                never installed from -- a rotated signing key, a new repo, or a \
+                first bundle onto a system with nothing installed."
     )]
     pub trust_key: Vec<String>,
     #[arg(long, help = "File holding a hex-encoded trust key. Repeatable.")]
     pub trust_key_file: Vec<PathBuf>,
     #[arg(
         long,
-        help = "Apply without checking manifest signatures. A bundle crosses an \
-                air gap with no TUF transport to vouch for it, so this discards \
-                the only trust left on that path. Lab use."
+        help = "Apply without checking manifest signatures, including against \
+                the keys this system already runs software from. A bundle \
+                crosses an air gap with no TUF transport to vouch for it, so \
+                this discards the only trust left on that path. Lab use."
     )]
     pub no_verify: bool,
     #[arg(long, help = "Compute plan only; do not apply")]
