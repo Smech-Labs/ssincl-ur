@@ -51,6 +51,17 @@ pub fn payload_store_for(ctx: &Ctx) -> Result<Box<dyn PayloadStore>, Error> {
 pub fn payload_store_uncached(ctx: &Ctx) -> Result<Box<dyn PayloadStore>, Error> {
     let urls = blob_urls(ctx);
     if urls.is_empty() {
+        // Every configured local repo, in chain order, not just the first: a
+        // closure resolved across a chain has payloads in each of them.
+        let dirs = local_payload_dirs(ctx);
+        if dirs.len() > 1 {
+            return Ok(Box::new(store::MultiFsStore {
+                stores: dirs
+                    .into_iter()
+                    .map(|dir| store::FilesystemStore { dir })
+                    .collect(),
+            }));
+        }
         return Ok(Box::new(store::FilesystemStore {
             dir: local_payload_dir(ctx),
         }));
@@ -84,6 +95,12 @@ fn blob_urls(ctx: &Ctx) -> Vec<String> {
         return ctx.repo_url.clone();
     }
     ctx.configured.iter().filter_map(|r| r.url.clone()).collect()
+}
+
+/// Every configured local repo path, in chain order. Empty when none are
+/// configured, in which case the single `--payload-dir` applies.
+fn local_payload_dirs(ctx: &Ctx) -> Vec<std::path::PathBuf> {
+    ctx.configured.iter().filter_map(|r| r.path.clone()).collect()
 }
 
 fn local_payload_dir(ctx: &Ctx) -> std::path::PathBuf {
@@ -148,6 +165,11 @@ pub fn reject_version_pins(specs: &[String]) -> Result<(), Error> {
 /// by name rather than resolved by comparison: picking a maximum over the
 /// content store is exactly what the pointer discipline forbids.
 pub fn current_index(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
+    // A configured chain answers this itself, with name-level shadowing and
+    // each repo's own pin map -- the same path the interactive commands take.
+    if !ctx.configured.is_empty() {
+        return Ok(build_chain(ctx, false)?.shadowed_index());
+    }
     let loaded = repo::load_current_tiered(&ctx.repo_dir, false)?;
     if !loaded.ambiguous.is_empty() {
         let detail = loaded

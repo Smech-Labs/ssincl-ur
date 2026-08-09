@@ -124,6 +124,42 @@ pub struct SliceTable {
     pub base: Option<String>,
 }
 
+/// One repo the composition resolves against.
+///
+/// Deliberately the same shape as an `/etc/pkg/repos.d` drop-in
+/// ([`crate::common::repos::RepoConfig`]): a composition and a running system
+/// answer the same question about where packages come from, and two schemas
+/// for it would drift.
+///
+/// Order in the file is chain order, **lowest precedence first** -- `Base`
+/// then `Common` -- matching the `consumes` edges baked into a guest's
+/// `/etc/pkg/repos.d`. `priority` and `consumes` override that if given.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RepoEntry {
+    pub name: String,
+    /// Local repo directory. Mutually exclusive with `url`.
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+    /// Remote repo base URL. Needs `tuf_root`.
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub tuf_root: Option<PathBuf>,
+    /// Hex-encoded Ed25519 public key that signs this repo's packages.
+    ///
+    /// Per repo, because trust is: Base and Common are signed by different
+    /// keys here, and a composition spanning both needs each. Either give the
+    /// hex directly or point `trust_key_file` at a file holding it.
+    #[serde(default)]
+    pub trust_key: Option<String>,
+    #[serde(default)]
+    pub trust_key_file: Option<PathBuf>,
+    #[serde(default)]
+    pub priority: Option<i64>,
+    #[serde(default)]
+    pub consumes: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CompositionToml {
     #[serde(rename = "composition")]
@@ -136,6 +172,11 @@ pub struct CompositionToml {
     pub oci: Option<OciTable>,
     #[serde(default)]
     pub slice: Option<SliceTable>,
+    /// Where packages come from. Empty means fall back to the command line
+    /// (`--repo` / `--repos-dir` / `--repo-url`), so an existing invocation
+    /// keeps working and a descriptor can pin its own repos.
+    #[serde(default, rename = "repos")]
+    pub repos: Vec<RepoEntry>,
 }
 
 impl CompositionToml {
@@ -175,6 +216,31 @@ impl CompositionToml {
                      table. Exactly one backend table is allowed and it must match the kind, \
                      or everything in [{got}] would be ignored."
                 )));
+            }
+        }
+
+        for (i, r) in self.repos.iter().enumerate() {
+            match (&r.path, &r.url) {
+                (Some(_), Some(_)) => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [[repos]] #{i} ({}) sets both path and url; pick one",
+                        r.name
+                    )))
+                }
+                (None, None) => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [[repos]] #{i} ({}) sets neither path nor url",
+                        r.name
+                    )))
+                }
+                (None, Some(_)) if r.tuf_root.is_none() => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [[repos]] #{i} ({}) has url but no tuf_root; a remote repo \
+                         needs an out-of-band trust anchor",
+                        r.name
+                    )))
+                }
+                _ => {}
             }
         }
 
@@ -219,6 +285,58 @@ impl CompositionToml {
         Ok(())
     }
 
+    /// The repos this composition names, as `/etc/pkg/repos.d`-shaped configs.
+    ///
+    /// Relative `path`s resolve against the descriptor's own directory, so a
+    /// composition plus its repos can move as a unit. Chain order is file
+    /// order, lowest precedence first, expressed as descending `priority`
+    /// unless the entry states one.
+    pub fn repo_configs(&self, descriptor: &Path) -> Vec<crate::common::repos::RepoConfig> {
+        let dir = descriptor.parent().unwrap_or(Path::new("."));
+        self.repos
+            .iter()
+            .enumerate()
+            .map(|(i, r)| crate::common::repos::RepoConfig {
+                name: r.name.clone(),
+                url: r.url.clone(),
+                tuf_root: r.tuf_root.as_ref().map(|p| resolve_rel(dir, p)),
+                path: r.path.as_ref().map(|p| resolve_rel(dir, p)),
+                // repos::order sorts by priority DESCENDING, so a later entry
+                // needs a higher number to outrank an earlier one. Common
+                // shadows Base, matching the chain convention that a list is
+                // written lowest-precedence first.
+                priority: r.priority.unwrap_or(i as i64),
+                enabled: true,
+                consumes: r.consumes.clone(),
+            })
+            .collect()
+    }
+
+    /// Every trust key the descriptor's repos name, hex-encoded.
+    ///
+    /// Relative `trust_key_file` paths resolve against the descriptor, as
+    /// repo paths do, so a composition and its keys move together.
+    pub fn trust_keys(&self, descriptor: &Path) -> Result<Vec<String>, Error> {
+        let dir = descriptor.parent().unwrap_or(Path::new("."));
+        let mut out = Vec::new();
+        for r in &self.repos {
+            if let Some(hex) = &r.trust_key {
+                out.push(hex.trim().to_string());
+            }
+            if let Some(file) = &r.trust_key_file {
+                let path = resolve_rel(dir, file);
+                let hex = std::fs::read_to_string(&path).map_err(|source| Error::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+                out.push(hex.trim().to_string());
+            }
+        }
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
     /// The `[disk]` table, defaulted when the file omits it.
     pub fn disk_or_default(&self) -> DiskTable {
         match &self.disk {
@@ -241,6 +359,14 @@ impl CompositionToml {
             }
             None => DiskTable::default(),
         }
+    }
+}
+
+fn resolve_rel(dir: &Path, p: &Path) -> PathBuf {
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        dir.join(p)
     }
 }
 
@@ -387,6 +513,95 @@ layer_strategy = "merged"
             .expect("parse");
             assert_eq!(d.meta.kind.as_str(), k);
         }
+    }
+
+    const CHAINED: &str = r#"
+[composition]
+name = "x"
+type = "disk"
+[[repos]]
+name = "Base"
+path = "/data/repo/Base"
+trust_key = "aa"
+[[repos]]
+name = "Common"
+path = "rel/Common"
+trust_key = "bb"
+[packages]
+needed = ["bash"]
+"#;
+
+    /// File order is chain order, lowest precedence first, so the later entry
+    /// must outrank the earlier one.
+    #[test]
+    fn repo_order_in_the_file_is_chain_order() {
+        let d = parse(CHAINED).expect("parse");
+        let cfgs = d.repo_configs(Path::new("/img/composition.toml"));
+        assert_eq!(cfgs.len(), 2);
+        assert_eq!(cfgs[0].name, "Base");
+        assert_eq!(cfgs[1].name, "Common");
+        assert!(
+            cfgs[1].priority > cfgs[0].priority,
+            "later entry must outrank earlier: {:?}",
+            cfgs.iter().map(|c| (c.name.clone(), c.priority)).collect::<Vec<_>>()
+        );
+    }
+
+    /// A composition and its repos should move as a unit.
+    #[test]
+    fn relative_repo_paths_resolve_against_the_descriptor() {
+        let d = parse(CHAINED).expect("parse");
+        let cfgs = d.repo_configs(Path::new("/img/composition.toml"));
+        assert_eq!(cfgs[0].path.as_deref(), Some(Path::new("/data/repo/Base")));
+        assert_eq!(cfgs[1].path.as_deref(), Some(Path::new("/img/rel/Common")));
+    }
+
+    /// Trust is per repo because it is per repo in reality -- Base and Common
+    /// are signed by different keys.
+    #[test]
+    fn trust_keys_are_collected_from_every_repo() {
+        let d = parse(CHAINED).expect("parse");
+        let keys = d.trust_keys(Path::new("/img/composition.toml")).expect("keys");
+        assert_eq!(keys, vec!["aa".to_string(), "bb".to_string()]);
+    }
+
+    #[test]
+    fn a_repo_with_both_path_and_url_is_refused() {
+        let err = parse(
+            "[composition]\nname=\"x\"\ntype=\"oci\"\n[[repos]]\nname=\"r\"\n\
+             path=\"/a\"\nurl=\"https://b\"\n[packages]\nneeded=[\"bash\"]\n",
+        )
+        .expect_err("refuse");
+        assert!(format!("{err}").contains("both path and url"), "{err}");
+    }
+
+    #[test]
+    fn a_remote_repo_without_a_tuf_root_is_refused() {
+        let err = parse(
+            "[composition]\nname=\"x\"\ntype=\"oci\"\n[[repos]]\nname=\"r\"\n\
+             url=\"https://b\"\n[packages]\nneeded=[\"bash\"]\n",
+        )
+        .expect_err("refuse");
+        assert!(format!("{err}").contains("tuf_root"), "{err}");
+    }
+
+    #[test]
+    fn a_repo_with_neither_path_nor_url_is_refused() {
+        let err = parse(
+            "[composition]\nname=\"x\"\ntype=\"oci\"\n[[repos]]\nname=\"r\"\n\
+             [packages]\nneeded=[\"bash\"]\n",
+        )
+        .expect_err("refuse");
+        assert!(format!("{err}").contains("neither path nor url"), "{err}");
+    }
+
+    /// No [[repos]] means fall back to the command line, so existing
+    /// invocations keep working.
+    #[test]
+    fn a_descriptor_without_repos_names_none() {
+        let d = parse(MINIMAL).expect("parse");
+        assert!(d.repo_configs(Path::new("/img/c.toml")).is_empty());
+        assert!(d.trust_keys(Path::new("/img/c.toml")).expect("keys").is_empty());
     }
 
     #[test]

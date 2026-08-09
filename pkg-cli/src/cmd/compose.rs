@@ -6,7 +6,7 @@ use pkg_sign::PublicKey;
 use crate::cli::{ComposeImageArgs, ComposeOciArgs, ComposeRootArgs, ComposeSliceArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::{
-    payload_store_for, repo_index_for, sets::expand_set_specs, store::FilesystemStore,
+    payload_store_for, repo_index_for, sets::expand_set_specs,
     subpkg::expand_goals, verbose,
 };
 
@@ -100,12 +100,15 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
     if args.dry_run {
         return Ok(());
     }
-    let store = FilesystemStore { dir: ctx.payload_dir.clone() };
+    // Through the shared seam, not a bare FilesystemStore: that is what spans
+    // every repo in a chain (a closure resolved across Base+Common has
+    // payloads in both) and what consults the staged-blob cache.
+    let store = payload_store_for(ctx)?;
     let composer = compose_slice::open(
         &args.output,
         compose_slice::SliceMode::Base,
         &repo_idx,
-        &store,
+        &*store,
     )
     .map_err(|e| Error::Compose(e.to_string()))?;
     let p = verbose::phase("materialize");
@@ -173,8 +176,11 @@ pub fn image_with(
     // backend will build from it.
     let staging = args.output.with_extension("staging");
     std::fs::create_dir_all(&staging).map_err(|e| Error::Compose(e.to_string()))?;
-    let store = FilesystemStore { dir: ctx.payload_dir.clone() };
-    let composer = compose_disk::open(spec, &staging, &repo_idx, &store);
+    // Through the shared seam, not a bare FilesystemStore: that is what spans
+    // every repo in a chain (a closure resolved across Base+Common has
+    // payloads in both) and what consults the staged-blob cache.
+    let store = payload_store_for(ctx)?;
+    let composer = compose_disk::open(spec, &staging, &repo_idx, &*store);
     let p = verbose::phase("materialize");
     let out = compose_core::compose(
         composer,
@@ -240,6 +246,46 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
     };
     let doc = CompositionToml::load(path)?;
     let name = doc.meta.name.clone();
+
+    // Repos named by the descriptor replace whatever the command line
+    // configured, so a composition is reproducible from the file alone rather
+    // than depending on the invoking shell's --repo. An empty [[repos]] keeps
+    // the command-line behaviour, so existing invocations are unaffected.
+    let repo_cfgs = doc.repo_configs(path);
+    // Trust keys the descriptor names, plus any given on the command line. A
+    // composition that names its repos should be able to name their signers
+    // too, or it is only half reproducible from the file.
+    let mut trust_key = doc.trust_keys(path)?;
+    trust_key.extend(args.trust_key.iter().cloned());
+    trust_key.sort();
+    trust_key.dedup();
+    if trust_key.is_empty() {
+        return Err(Error::InvalidArg(format!(
+            "{}: no trust keys; give each [[repos]] entry a trust_key or \
+             trust_key_file, or pass --trust-key",
+            path.display()
+        )));
+    }
+    let owned_ctx;
+    let ctx = if repo_cfgs.is_empty() {
+        ctx
+    } else {
+        let mut c = ctx.clone();
+        if let Some(first) = repo_cfgs.iter().find_map(|r| r.path.clone()) {
+            // Keep the single-dir fields coherent for anything that still
+            // reads them; the chain is what actually resolves.
+            c.repo_dir = first.clone();
+            c.payload_dir = first;
+        }
+        c.configured = repo_cfgs;
+        // A descriptor's repos are the whole answer: leave the URL/tuf pair
+        // empty so build_chain takes the configured path rather than a
+        // half-inherited remote one.
+        c.repo_url.clear();
+        c.tuf_root.clear();
+        owned_ctx = c;
+        &owned_ctx
+    };
     let closure = doc.packages.needed.clone();
 
     if !doc.packages.excluded.is_empty() {
@@ -288,7 +334,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 crate::cli::ComposeImageArgs {
                     output,
                     closure,
-                    trust_key: args.trust_key,
+                    trust_key: trust_key.clone(),
                     dry_run: args.dry_run,
                 },
                 spec,
@@ -299,7 +345,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
             crate::cli::ComposeSliceArgs {
                 output,
                 closure,
-                trust_key: args.trust_key,
+                trust_key: trust_key.clone(),
                 dry_run: args.dry_run,
             },
         ),
@@ -315,7 +361,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 crate::cli::ComposeOciArgs {
                     output,
                     closure,
-                    trust_key: args.trust_key,
+                    trust_key: trust_key.clone(),
                     layout,
                     dry_run: args.dry_run,
                 },
@@ -326,7 +372,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
             crate::cli::ComposeRootArgs {
                 output,
                 closure,
-                trust_key: args.trust_key,
+                trust_key: trust_key.clone(),
                 state_dir: None,
                 dry_run: args.dry_run,
             },

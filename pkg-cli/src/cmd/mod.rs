@@ -86,6 +86,11 @@ pub enum Error {
     NotImplemented(&'static str),
 }
 
+/// Clone so a command can derive a variant of its own invocation context --
+/// `compose --composition` replaces `configured` with the repos the descriptor
+/// names, leaving the caller's Ctx untouched. Every field is owned data;
+/// cloning one is cheap relative to anything a command then does with it.
+#[derive(Clone)]
 pub struct Ctx {
     pub state_root: PathBuf,
     pub repo_dir: PathBuf,

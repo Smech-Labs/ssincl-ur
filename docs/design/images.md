@@ -55,6 +55,24 @@ type        = "slice"                # slice | disk | oci | pkgtar | fhs
 arch        = "x86_64"
 version     = "2026.05"
 
+# Where packages come from. Chain order is file order, LOWEST precedence
+# first, matching the `consumes` edges a guest bakes into /etc/pkg/repos.d.
+# Same shape as an /etc/pkg/repos.d drop-in, because a composition and a
+# running system answer the same question. Omit entirely to fall back to the
+# command line (--repo / --repos-dir / --repo-url).
+#
+# Trust is per repo because it is per repo in reality: Base and Common are
+# signed by different keys.
+[[repos]]
+name           = "Base"
+path           = "/data/repo/Base"
+trust_key_file = "/data/keys/stage-dev.pub.hex"
+
+[[repos]]
+name      = "Common"
+path      = "/data/repo/Common"
+trust_key = "543df494..."          # hex, or trust_key_file = "..."
+
 [packages]
 # Names match the `name` field of pkg-meta manifests. Subpackage
 # selection is implicit; pkg-resolve expands the closure.

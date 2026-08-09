@@ -101,6 +101,32 @@ impl PayloadStore for StagedStore {
 /// exactly one of the composed stage repos, so a `NotFound` (or any other
 /// error) from one repo just advances to the next; the last error is
 /// surfaced only when every repo fails.
+/// Local blobs across several repo directories.
+///
+/// A closure composed from a repo chain spans every repo in it -- Base carries
+/// bash, Common carries the kernel -- so a single-directory store finds only
+/// the first repo's payloads and fails the rest with NotFound. The HTTP side
+/// already had `MultiHttpStore` for exactly this; the local side did not, so a
+/// multi-repo local chain could resolve a closure it then could not fetch.
+pub struct MultiFsStore {
+    pub stores: Vec<FilesystemStore>,
+}
+
+impl PayloadStore for MultiFsStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        for (i, store) in self.stores.iter().enumerate() {
+            if let Ok(r) = store.open(sha256) {
+                blob(sha256, &format!("repo-dir #{i}"));
+                return Ok(r);
+            }
+        }
+        Err(std::io::Error::new(
+            ErrorKind::NotFound,
+            format!("blob {sha256} not found in any of {} repo dir(s)", self.stores.len()),
+        ))
+    }
+}
+
 pub struct MultiHttpStore {
     pub stores: Vec<pkg_fetch_blob::HttpStore>,
 }
