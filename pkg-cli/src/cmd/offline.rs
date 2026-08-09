@@ -1,0 +1,769 @@
+//! `pkg offline` -- updating a system with no route to a repository.
+//!
+//! Three legs of one round trip, specified in
+//! [`docs/design/offline-update.md`](../../../docs/design/offline-update.md):
+//!
+//! 1. `export-pins` on the air-gapped system (A) writes what it has.
+//! 2. `bundle-create` on a connected system (C) turns that into a delta bundle.
+//! 3. `upgrade` on A applies it.
+//!
+//! The hostname stamped into both file names is operator convenience. It is
+//! never parsed and never compared: a bundle applies because its contents
+//! verify, not because its name matches.
+//!
+//! ### Why this is not `pkg bundle create --closure` plus `pkg upgrade`
+//!
+//! It is the same primitives, but neither end knows what the other has, and
+//! that is the whole problem. `pkg upgrade` holds a package whose name no repo
+//! in the chain pins. Extract a delta bundle into A's repository and every
+//! *unchanged* package on the system becomes held -- hundreds of them,
+//! indistinguishable in the output from one that genuinely lost its pin. The
+//! pins file is what lets C compute a delta at all, and knowing which names the
+//! bundle speaks for is what lets A leave the rest alone instead of reporting
+//! them.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{BufWriter, Read};
+use std::path::{Path, PathBuf};
+
+use pkg_format::Manifest;
+use pkg_install::PayloadStore;
+use pkg_resolve::{Goal, PackageId, Selected};
+use pkg_sign::PublicKey;
+
+use crate::cli::{OfflineBundleCreateArgs, OfflineExportPinsArgs, OfflineUpgradeArgs};
+use crate::cmd::{Ctx, Error};
+use crate::common::offline_pins::PinsFile;
+use crate::common::store::BundleStore;
+use crate::common::{chain, payload_store_for, verbose};
+
+// ---------------------------------------------------------------- leg 1: A
+
+pub fn export_pins(ctx: &Ctx, args: OfflineExportPinsArgs) -> Result<(), Error> {
+    // Read-only, so this works unprivileged: an inventory is not a change.
+    let state = pkg_state::open_readonly(&ctx.state_root)
+        .map_err(|e| Error::State(e.to_string()))?;
+    let hostname = args
+        .hostname
+        .map(|h| crate::common::offline_pins::sanitize(&h))
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(crate::common::offline_pins::hostname);
+
+    let pins =
+        PinsFile::from_installed(hostname.clone(), chain_names(ctx), state.list().map(|(_, m)| m));
+    if pins.installed.is_empty() {
+        return Err(Error::Offline(format!(
+            "{} holds no installed packages; there is nothing to export",
+            ctx.state_root.display()
+        )));
+    }
+
+    let path = export_path(args.output.as_deref(), &hostname);
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|source| Error::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    std::fs::write(&path, pins.to_toml()?).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+
+    if ctx.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": true,
+                "path": path.display().to_string(),
+                "hostname": hostname,
+                "packages": pins.names().len(),
+                "subpkgs": pins.installed.len(),
+            })
+        );
+        return Ok(());
+    }
+    println!(
+        "wrote {} ({} package(s), {} subpkg(s))",
+        path.display(),
+        pins.names().len(),
+        pins.installed.len()
+    );
+    Ok(())
+}
+
+/// A directory argument (existing, or written with a trailing separator) names
+/// the destination directory; anything else is the file itself. No argument
+/// means the current directory, so the common case is a bare command.
+fn export_path(output: Option<&Path>, hostname: &str) -> PathBuf {
+    let default_name = format!("{hostname}.pins.toml");
+    match output {
+        None => PathBuf::from(default_name),
+        Some(p) if p.is_dir() || p.as_os_str().to_string_lossy().ends_with('/') => {
+            p.join(default_name)
+        }
+        Some(p) => p.to_path_buf(),
+    }
+}
+
+// ---------------------------------------------------------------- leg 2: C
+
+pub fn bundle_create(ctx: &Ctx, args: OfflineBundleCreateArgs) -> Result<(), Error> {
+    let pins = PinsFile::read(&args.pins)?;
+    warn_on_chain_mismatch(ctx, &pins);
+
+    let chain = crate::common::build_chain(ctx, args.provisional)?;
+    let p = verbose::phase(format!("converge {} name(s)", pins.names().len()));
+    let (goals, held) = converge_goals(&chain, &pins);
+    p.done_with(format!("{} goal(s), {} held", goals.len(), held.len()));
+    report_held(&held, ctx.json);
+
+    let repo_idx = chain.shadowed_index();
+    let p = verbose::phase("resolve closure");
+    // No installed state to resolve against, so the closure is complete: a
+    // dependency the air-gapped system has never seen arrives as an ordinary
+    // member instead of having to be inferred. This is also why nothing here
+    // has to reconstruct that system's manifests or pay for a history index.
+    let closure = pkg_resolve::Resolver::from_repo(&repo_idx)
+        .resolve(&goals)
+        .map_err(|e| Error::Resolve(e.to_string()))?;
+    p.done_with(format!("{} package(s)", closure.install.len()));
+
+    let ship = delta_names(&closure.install, &pins);
+    let selected: Vec<&Selected> = closure
+        .install
+        .iter()
+        .filter(|s| ship.contains(s.id.name.as_str()))
+        .collect();
+    verbose::log(
+        1,
+        format!(
+            "delta: {} name(s) of {} move, {} subpkg(s) to ship",
+            ship.len(),
+            pins.names().len(),
+            selected.len()
+        ),
+    );
+
+    if selected.is_empty() {
+        report_empty(ctx, &pins);
+        return Ok(());
+    }
+
+    let p = verbose::phase(format!("collect {} payload(s)", selected.len()));
+    let (manifests, data_blobs) = collect(ctx, &repo_idx, &selected)?;
+    p.done_with(format!("{} blob(s)", data_blobs.len()));
+    let bytes: u64 = data_blobs.values().map(|b| b.len() as u64).sum();
+
+    let snapshot = super::bundle::read_tuf(&args.tuf_dir)?;
+    let out_path = bundle_path(&args, &pins.hostname);
+    let out = std::fs::File::create(&out_path).map_err(|source| Error::Io {
+        path: out_path.clone(),
+        source,
+    })?;
+    pkg_tar::write_bundle(
+        &pkg_tar::Closure { manifests, data_blobs },
+        &snapshot,
+        BufWriter::new(out),
+    )
+    .map_err(|e| Error::Bundle(e.to_string()))?;
+
+    if ctx.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": true,
+                "path": out_path.display().to_string(),
+                "hostname": pins.hostname,
+                "packages": ship.len(),
+                "subpkgs": selected.len(),
+                "bytes": bytes,
+                "held": held,
+            })
+        );
+        return Ok(());
+    }
+    println!(
+        "wrote {} ({} package(s), {} subpkg(s), {})",
+        out_path.display(),
+        ship.len(),
+        selected.len(),
+        human(bytes)
+    );
+    Ok(())
+}
+
+/// Converge every name the pins file lists onto what the chain pins for it.
+/// Returns the goals plus the names no repo in the chain answers for.
+fn converge_goals(chain: &chain::RepoChain, pins: &PinsFile) -> (Vec<Goal>, Vec<String>) {
+    let mut goals = Vec::new();
+    let mut held = Vec::new();
+    for name in pins.names() {
+        // A pin names a name; the subpkg set comes from the pinned build, not
+        // from what the air-gapped system happens to have installed. That is
+        // what lets a build that gained a subpkg ship it.
+        let ids = chain.subpkgs_of(name);
+        if ids.is_empty() {
+            held.push(name.to_string());
+            continue;
+        }
+        for id in ids {
+            if let Some(pinned) = chain.pinned(&id) {
+                goals.push(Goal::Converge(Selected::from_manifest(pinned)));
+            }
+        }
+    }
+    (goals, held)
+}
+
+/// The package names whose bytes the air-gapped system does not already have.
+///
+/// Decided per name, then every subpkg of that name ships -- including the ones
+/// that did not change. A pin names a name and the receiving side derives the
+/// bundle's pin map from the bundle's own contents, so shipping `coreutils/bin`
+/// alone would make the bundle pin a `coreutils` that carries only `bin`, and
+/// the receiver would correctly conclude that `coreutils/lib` is a subpkg the
+/// pinned build sheds and remove it.
+///
+/// Identity is the payload digest, never the N-V-R alone: a rebuild at an
+/// unchanged N-V-R, and the same N-V-R built by a different repo, are both real
+/// work that a version comparison cannot see.
+fn delta_names<'a>(selected: &'a [Selected], pins: &PinsFile) -> BTreeSet<&'a str> {
+    let have = pins.by_id();
+    let mut ship = BTreeSet::new();
+    for s in selected {
+        let moved = match have.get(&(s.id.name.as_str(), s.id.subpkg.as_str())) {
+            None => true,
+            Some(e) => {
+                e.version != s.version || e.release != s.release || e.sha256 != s.digest
+            }
+        };
+        if moved {
+            ship.insert(s.id.name.as_str());
+        }
+    }
+    ship
+}
+
+/// What goes into a `.pkgtar`: the manifests, and every blob they reference.
+type BundleContents = (Vec<Manifest>, HashMap<[u8; 32], Vec<u8>>);
+
+/// Manifests plus their payload bytes, for the selected set.
+fn collect(
+    ctx: &Ctx,
+    repo_idx: &pkg_resolve::RepoIndex,
+    selected: &[&Selected],
+) -> Result<BundleContents, Error> {
+    let store = payload_store_for(ctx)?;
+    let mut manifests = Vec::with_capacity(selected.len());
+    let mut data_blobs: HashMap<[u8; 32], Vec<u8>> = HashMap::new();
+    for s in selected {
+        verbose::log(3, format!("bundle + {}/{} {}", s.id.name, s.id.subpkg, s.nvr()));
+        // Version *and* release: two builds of one version coexist in a store,
+        // and matching on version alone puts the wrong build's payload in the
+        // bundle.
+        let m = repo_idx
+            .candidates(&s.id)
+            .iter()
+            .find(|m| m.package.version == s.version && m.package.release == s.release)
+            .cloned()
+            .ok_or_else(|| {
+                Error::Resolve(format!(
+                    "selected {}/{} {} missing from repo index",
+                    s.id.name,
+                    s.id.subpkg,
+                    s.nvr()
+                ))
+            })?;
+        let key = digest_key(&m.payload.sha256)?;
+        let mut reader = store.open(&m.payload.sha256).map_err(|source| Error::Io {
+            path: ctx.payload_dir.clone(),
+            source,
+        })?;
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map_err(|source| Error::Io {
+            path: ctx.payload_dir.clone(),
+            source,
+        })?;
+        drop(reader);
+        data_blobs.insert(key, bytes);
+        manifests.push(m);
+    }
+    Ok((manifests, data_blobs))
+}
+
+fn digest_key(sha256: &str) -> Result<[u8; 32], Error> {
+    hex::decode(sha256)
+        .ok()
+        .and_then(|v| <[u8; 32]>::try_from(v.as_slice()).ok())
+        .ok_or_else(|| Error::Bundle(format!("not a payload digest: {sha256}")))
+}
+
+fn bundle_path(args: &OfflineBundleCreateArgs, hostname: &str) -> PathBuf {
+    if let Some(p) = &args.output {
+        return p.clone();
+    }
+    let dir = args.output_dir.clone().unwrap_or_else(|| PathBuf::from("."));
+    // The hostname reaches a path, so it goes through the same sanitizer that
+    // produced it -- a pins file is a hand-edited text file, and the field is
+    // whatever someone typed.
+    let stem = crate::common::offline_pins::sanitize(hostname);
+    let stem = if stem.is_empty() { "unknown".to_string() } else { stem };
+    dir.join(format!("{stem}.pkgtar"))
+}
+
+/// The names of the repos this host configures, or nothing.
+///
+/// Deliberately not [`crate::common::repo_labels`], which falls back to the
+/// bare `--repo` directory path. A path is not a chain name, and an air-gapped
+/// system normally configures no repos at all -- recording its local directory
+/// would make every bundle build warn about a mismatch that is not one.
+fn chain_names(ctx: &Ctx) -> Vec<String> {
+    if !ctx.configured.is_empty() {
+        return ctx.configured.iter().map(|r| r.name.clone()).collect();
+    }
+    ctx.repo_url.clone()
+}
+
+/// Which repos the two ends follow. Advisory: a bundle built from a chain the
+/// air-gapped system does not follow is a real operator mistake worth naming,
+/// but which repos this host configures is this host's business and the bundle
+/// is internally consistent either way.
+///
+/// Silent unless both ends name a chain: comparing a named chain against a
+/// system that configures none says nothing.
+fn warn_on_chain_mismatch(ctx: &Ctx, pins: &PinsFile) {
+    let here = chain_names(ctx);
+    if pins.repos.is_empty() || here.is_empty() {
+        return;
+    }
+    if here != pins.repos {
+        eprintln!(
+            "warning: {} follows [{}]; this host resolves against [{}]. \
+             The bundle will carry what this chain pins.",
+            pins.hostname,
+            pins.repos.join(", "),
+            here.join(", ")
+        );
+    }
+}
+
+fn report_held(held: &[String], json: bool) {
+    if held.is_empty() || json {
+        return;
+    }
+    println!(
+        "{} package(s) held -- no repo in this chain pins them: {}",
+        held.len(),
+        held.join(", ")
+    );
+}
+
+fn report_empty(ctx: &Ctx, pins: &PinsFile) {
+    if ctx.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": true,
+                "path": serde_json::Value::Null,
+                "hostname": pins.hostname,
+                "packages": 0,
+                "subpkgs": 0,
+                "bytes": 0,
+            })
+        );
+        return;
+    }
+    // Writing a bundle that does nothing is a worse way to say this.
+    println!(
+        "{} is already current against this chain; no bundle written",
+        pins.hostname
+    );
+}
+
+// ---------------------------------------------------------------- leg 3: A
+
+pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
+    let trusted = trust_keys(&args)?;
+    let f = std::fs::File::open(&args.bundle).map_err(|source| Error::Io {
+        path: args.bundle.clone(),
+        source,
+    })?;
+    let p = verbose::phase(format!("read {}", args.bundle.display()));
+    // Structure, digests and sizes are checked on construction.
+    let reader = pkg_tar::read_bundle(f).map_err(|e| Error::Bundle(e.to_string()))?;
+    let closure = reader.closure();
+    p.done_with(format!(
+        "{} manifest(s), {} blob(s)",
+        closure.manifests.len(),
+        closure.data_blobs.len()
+    ));
+
+    verify_manifests(&closure.manifests, &trusted)?;
+
+    let mut index = pkg_resolve::RepoIndex::new();
+    for m in &closure.manifests {
+        index.insert(m.clone());
+    }
+    // The bundle carries exactly one N-V-R per id by construction, so pins
+    // derived from its own contents are unambiguous and nothing extra has to
+    // travel inside it.
+    let pins = chain::pins_from_index(&index);
+    let chain = chain::RepoChain::new(vec![chain::ChainRepo {
+        name: "offline".to_string(),
+        index,
+        pins,
+        sets: Default::default(),
+    }]);
+
+    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let installed: BTreeMap<PackageId, ()> = state
+        .list()
+        .map(|(id, _)| (PackageId::new(id.name.clone(), id.subpkg.clone()), ()))
+        .collect();
+    drop(state);
+
+    let (goals, untouched) = converge_installed(&chain, installed.keys());
+    verbose::log(
+        1,
+        format!(
+            "bundle speaks for {} of {} installed subpkg(s); {untouched} left alone",
+            installed.len() - untouched,
+            installed.len()
+        ),
+    );
+    if goals.is_empty() {
+        println!("bundle names nothing this system has installed; nothing to do");
+        return Ok(());
+    }
+
+    let repo_idx = chain.shadowed_index();
+    let store = BundleStore { blobs: closure.data_blobs };
+    // `held` is zero by construction: a name the bundle does not carry is
+    // unchanged, not orphaned, and saying otherwise restates the exact failure
+    // this command exists to avoid.
+    super::upgrade::apply_goals(ctx, &repo_idx, &store as &dyn PayloadStore, goals, 0, args.dry_run, args.force)
+}
+
+/// Goals for the installed packages the bundle speaks for. Returns the goals
+/// plus how many installed subpkgs the bundle says nothing about.
+///
+/// A name the bundle does not carry is left alone: absence from a delta means
+/// unchanged. A name it carries but this system has not installed is not a goal
+/// either -- it is there because something converging onto it requires it, and
+/// arrives as a dependency. `pkg upgrade` never installs a fresh name, and
+/// neither does this.
+fn converge_installed<'a, I>(chain: &chain::RepoChain, installed: I) -> (Vec<Goal>, usize)
+where
+    I: IntoIterator<Item = &'a PackageId>,
+{
+    let mut goals = Vec::new();
+    let mut untouched = 0usize;
+    for id in installed {
+        if chain.subpkgs_of(&id.name).is_empty() {
+            untouched += 1;
+            continue;
+        }
+        match chain.pinned(id) {
+            Some(pinned) => goals.push(Goal::Converge(Selected::from_manifest(pinned))),
+            // The bundle carries this name but not this subpkg. Because a
+            // bundle is name-complete by construction, that means the pinned
+            // build sheds it.
+            None => goals.push(Goal::Remove(id.clone())),
+        }
+    }
+    (goals, untouched)
+}
+
+/// The keys a bundled manifest may be signed with.
+///
+/// Refused when empty, because that is the whole point: online, every manifest
+/// arrives through a verified TUF chain, and a bundle on removable media has
+/// none of that. `root.json` deliberately does not travel inside a `.pkgtar` --
+/// a bundle carrying its own trust anchor would verify against itself -- so the
+/// per-manifest signature is the only trust left on this path.
+fn trust_keys(args: &OfflineUpgradeArgs) -> Result<Vec<PublicKey>, Error> {
+    let mut hex_keys = args.trust_key.clone();
+    for path in &args.trust_key_file {
+        let text = std::fs::read_to_string(path).map_err(|source| Error::Io {
+            path: path.clone(),
+            source,
+        })?;
+        hex_keys.push(text.trim().to_string());
+    }
+    if args.no_verify {
+        if !hex_keys.is_empty() {
+            return Err(Error::InvalidArg(
+                "--no-verify with a trust key given: say one or the other".into(),
+            ));
+        }
+        eprintln!(
+            "warning: --no-verify: applying an unverified bundle. Nothing vouches \
+             for these manifests -- a bundle crosses an air gap with no TUF \
+             transport behind it."
+        );
+        return Ok(Vec::new());
+    }
+    if hex_keys.is_empty() {
+        return Err(Error::InvalidArg(
+            "no trust key: pass --trust-key <hex> or --trust-key-file <path>. \
+             A bundle crosses an air gap with no TUF transport to vouch for it, \
+             so the manifest signature is the only trust left on this path. \
+             --no-verify skips the check deliberately."
+                .into(),
+        ));
+    }
+    hex_keys
+        .iter()
+        .map(|s| {
+            pkg_sign::decode_pubkey(s).map_err(|e| Error::Offline(format!("trust key: {e}")))
+        })
+        .collect()
+}
+
+/// Every manifest must verify under at least one trusted key, before anything
+/// is planned. A failure names the artifact, since "the bundle is bad" is not
+/// something an operator can act on.
+fn verify_manifests(manifests: &[Manifest], trusted: &[PublicKey]) -> Result<(), Error> {
+    if trusted.is_empty() {
+        return Ok(());
+    }
+    let p = verbose::phase(format!("verify {} manifest(s)", manifests.len()));
+    // The algorithm is not re-checked here: pkg-format refuses any manifest
+    // whose signature is not ed25519 at parse time, which the bundle reader
+    // goes through, so a foreign algorithm never reaches this loop.
+    for m in manifests {
+        let sig = pkg_sign::Signature::from_hex(&m.signature.value).map_err(|e| {
+            Error::Offline(format!(
+                "{}/{} {}-{}: unreadable signature: {e}",
+                m.package.name, m.package.subpkg, m.package.version, m.package.release
+            ))
+        })?;
+        if !trusted.iter().any(|k| pkg_sign::verify(k, m, &sig).is_ok()) {
+            return Err(Error::Offline(format!(
+                "{}/{} {}-{} is not signed by any trusted key (signed by {})",
+                m.package.name,
+                m.package.subpkg,
+                m.package.version,
+                m.package.release,
+                &m.signature.public_key[..16.min(m.signature.public_key.len())]
+            )));
+        }
+    }
+    p.done_with(format!("{} ok", manifests.len()));
+    Ok(())
+}
+
+fn human(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut v = bytes as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", UNITS[i])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_path_treats_a_directory_as_one_and_a_file_as_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            export_path(Some(tmp.path()), "airgap-1"),
+            tmp.path().join("airgap-1.pins.toml")
+        );
+        assert_eq!(
+            export_path(Some(Path::new("out/")), "airgap-1"),
+            PathBuf::from("out/airgap-1.pins.toml")
+        );
+        assert_eq!(
+            export_path(Some(Path::new("somewhere.toml")), "airgap-1"),
+            PathBuf::from("somewhere.toml")
+        );
+        assert_eq!(export_path(None, "airgap-1"), PathBuf::from("airgap-1.pins.toml"));
+    }
+
+    fn args_with(output: Option<&str>, dir: Option<&str>) -> OfflineBundleCreateArgs {
+        OfflineBundleCreateArgs {
+            pins: PathBuf::from("x.pins.toml"),
+            output: output.map(PathBuf::from),
+            output_dir: dir.map(PathBuf::from),
+            tuf_dir: PathBuf::from("tuf"),
+            provisional: false,
+        }
+    }
+
+    #[test]
+    fn bundle_path_prefers_output_then_dir_then_cwd() {
+        assert_eq!(
+            bundle_path(&args_with(Some("/tmp/x.pkgtar"), Some("/other")), "h"),
+            PathBuf::from("/tmp/x.pkgtar")
+        );
+        assert_eq!(
+            bundle_path(&args_with(None, Some("/media")), "airgap-1"),
+            PathBuf::from("/media/airgap-1.pkgtar")
+        );
+        assert_eq!(
+            bundle_path(&args_with(None, None), "airgap-1"),
+            PathBuf::from("./airgap-1.pkgtar")
+        );
+    }
+
+    /// The hostname in a pins file is whatever someone typed into a text file,
+    /// and it reaches a path.
+    #[test]
+    fn bundle_path_defuses_a_hostile_hostname() {
+        assert_eq!(
+            bundle_path(&args_with(None, Some("/media")), "../../etc/cron.d/x"),
+            PathBuf::from("/media/etc-cron.d-x.pkgtar")
+        );
+        assert_eq!(
+            bundle_path(&args_with(None, Some("/media")), "..."),
+            PathBuf::from("/media/unknown.pkgtar")
+        );
+    }
+
+    fn sel(name: &str, subpkg: &str, version: &str, release: u32, digest: &str) -> Selected {
+        Selected::new(PackageId::new(name, subpkg), version, release, digest)
+    }
+
+    fn pins_of(entries: &[(&str, &str, &str, u32, &str)]) -> PinsFile {
+        PinsFile {
+            schema: crate::common::offline_pins::SCHEMA,
+            hostname: "h".into(),
+            generated: String::new(),
+            arch: "x86_64".into(),
+            repos: Vec::new(),
+            installed: entries
+                .iter()
+                .map(|(n, s, v, r, d)| crate::common::offline_pins::Entry {
+                    name: (*n).into(),
+                    subpkg: (*s).into(),
+                    version: (*v).into(),
+                    release: *r,
+                    sha256: (*d).into(),
+                })
+                .collect(),
+        }
+    }
+
+    const A: &str = "aa";
+    const B: &str = "bb";
+
+    fn d(seed: &str) -> String {
+        seed.repeat(32)
+    }
+
+    #[test]
+    fn an_unchanged_name_is_not_shipped() {
+        let pins = pins_of(&[("coreutils", "bin", "9.11", 3, &d(A))]);
+        let selected = [sel("coreutils", "bin", "9.11", 3, &d(A))];
+        assert!(delta_names(&selected, &pins).is_empty());
+    }
+
+    #[test]
+    fn a_release_bump_ships() {
+        let pins = pins_of(&[("coreutils", "bin", "9.11", 3, &d(A))]);
+        let selected = [sel("coreutils", "bin", "9.11", 4, &d(B))];
+        assert_eq!(delta_names(&selected, &pins), ["coreutils"].into_iter().collect());
+    }
+
+    /// Convergence is identity against the pinned bytes, so a rebuild that kept
+    /// its N-V-R but changed its payload is real work. An N-V-R comparison
+    /// alone would call this current and skip it forever.
+    #[test]
+    fn a_same_nvr_rebuild_with_different_bytes_ships() {
+        let pins = pins_of(&[("coreutils", "bin", "9.11", 3, &d(A))]);
+        let selected = [sel("coreutils", "bin", "9.11", 3, &d(B))];
+        assert_eq!(delta_names(&selected, &pins), ["coreutils"].into_iter().collect());
+    }
+
+    /// The delta decides per name, so an untouched sibling subpkg rides along.
+    /// Shipping only the moved subpkg would make the bundle pin a build that
+    /// carries only it, and the receiving side would remove the sibling.
+    #[test]
+    fn a_moved_name_ships_its_unchanged_siblings_too() {
+        let pins = pins_of(&[
+            ("coreutils", "bin", "9.11", 3, &d(A)),
+            ("coreutils", "lib", "9.11", 3, &d(B)),
+        ]);
+        let selected = [
+            sel("coreutils", "bin", "9.11", 4, &d("cc")),
+            sel("coreutils", "lib", "9.11", 4, &d(B)),
+        ];
+        let ship = delta_names(&selected, &pins);
+        assert_eq!(ship, ["coreutils"].into_iter().collect());
+        // and both subpkgs pass the filter the caller applies with it
+        assert_eq!(
+            selected.iter().filter(|s| ship.contains(s.id.name.as_str())).count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_name_the_system_does_not_have_ships() {
+        let pins = pins_of(&[("coreutils", "bin", "9.11", 3, &d(A))]);
+        let selected = [
+            sel("coreutils", "bin", "9.11", 3, &d(A)),
+            sel("libnew", "lib", "1.0", 1, &d(B)),
+        ];
+        assert_eq!(delta_names(&selected, &pins), ["libnew"].into_iter().collect());
+    }
+
+    /// A subpkg the pinned build gained is a move for the whole name.
+    #[test]
+    fn a_gained_subpkg_ships_the_name() {
+        let pins = pins_of(&[("util-linux", "bin", "2.42", 8, &d(A))]);
+        let selected = [
+            sel("util-linux", "bin", "2.42", 8, &d(A)),
+            sel("util-linux", "lib", "2.42", 8, &d(B)),
+        ];
+        assert_eq!(delta_names(&selected, &pins), ["util-linux"].into_iter().collect());
+    }
+
+    #[test]
+    fn no_trust_key_is_refused_with_a_reason() {
+        let args = OfflineUpgradeArgs {
+            bundle: PathBuf::from("b.pkgtar"),
+            trust_key: Vec::new(),
+            trust_key_file: Vec::new(),
+            no_verify: false,
+            dry_run: false,
+            force: false,
+        };
+        let Err(e) = trust_keys(&args) else {
+            panic!("a bundle with no trust key must be refused");
+        };
+        let msg = format!("{e}");
+        assert!(msg.contains("--trust-key"), "{msg}");
+        assert!(msg.contains("air gap"), "{msg}");
+    }
+
+    #[test]
+    fn no_verify_and_a_trust_key_together_are_refused() {
+        let args = OfflineUpgradeArgs {
+            bundle: PathBuf::from("b.pkgtar"),
+            trust_key: vec!["00".repeat(32)],
+            trust_key_file: Vec::new(),
+            no_verify: true,
+            dry_run: false,
+            force: false,
+        };
+        assert!(trust_keys(&args).is_err());
+    }
+
+    #[test]
+    fn human_sizes_read_naturally() {
+        assert_eq!(human(0), "0 B");
+        assert_eq!(human(512), "512 B");
+        assert_eq!(human(2048), "2.0 KiB");
+    }
+}

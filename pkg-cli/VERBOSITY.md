@@ -83,6 +83,9 @@ seam when it builds one.
 | `compose` (all four backends) | expand specs, resolve closure, materialize | announcements | each goal, each closure member |
 | `bundle create` | index, expand specs, resolve closure, collect payloads | announcements | each bundled package |
 | `bundle install` | extract bundle | announcement | -- |
+| `offline export-pins` | package + subpkg counts written | -- | -- |
+| `offline bundle-create` | converge N names, resolve closure, delta name/subpkg counts, collect payloads | announcements | each bundled package |
+| `offline upgrade` | manifest + blob counts read, verify count, how many installed subpkgs the bundle speaks for, goals, resolve + plan | announcements | closure members, each blob served from the bundle |
 | `search` | index, scan file lists (`--file`), hit counts | installed-vs-repo file hit split | every manifest read |
 | `list` / `list-sets` | index, row/set counts | -- | per-set member counts |
 | `query` / `info` | match counts, file counts | -- | each matching subpkg |

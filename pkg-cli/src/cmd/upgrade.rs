@@ -107,15 +107,33 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
 
     let repo_idx = chain.shadowed_index();
     let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
-    let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &*store)
+    apply_goals(ctx, &repo_idx, &*store, goals, orphaned.len(), args.dry_run, args.force)
+}
+
+/// Plan a set of convergence goals and apply it: the half of an upgrade that
+/// does not care where the pins came from.
+///
+/// `pkg offline upgrade` resolves against a hand-carried bundle rather than a
+/// repo chain, but everything from here on -- the plan, the report, the
+/// confirmation gate, the transaction, the triggers -- must be identical, or
+/// the two paths would drift into answering the same question differently.
+pub(crate) fn apply_goals(
+    ctx: &Ctx,
+    repo_idx: &pkg_resolve::RepoIndex,
+    store: &dyn PayloadStore,
+    goals: Vec<Goal>,
+    held: usize,
+    dry_run: bool,
+    force: bool,
+) -> Result<(), Error> {
+    let mut engine = pkg_install::open(&ctx.state_root, repo_idx, store)
         .map_err(|e| Error::Install(e.to_string()))?;
     crate::common::verbose::log(
         1,
         format!(
-            "goals: {} converge, {} remove, {} held",
+            "goals: {} converge, {} remove, {held} held",
             goals.iter().filter(|g| matches!(g, Goal::Converge(_))).count(),
             goals.iter().filter(|g| matches!(g, Goal::Remove(_))).count(),
-            orphaned.len(),
         ),
     );
     let plan = crate::common::verbose::timed("resolve + plan", || {
@@ -132,16 +150,13 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         ),
     );
     super::install::print_plan(&plan, ctx.json);
-    if args.dry_run {
+    if dry_run {
         return Ok(());
     }
     use crate::common::confirm;
-    confirm::gate(ctx, confirm::Op::Upgrade, args.force, confirm::plan_has_changes(&plan))?;
+    confirm::gate(ctx, confirm::Op::Upgrade, force, confirm::plan_has_changes(&plan))?;
     let result = engine
-        .apply_with(
-            plan,
-            pkg_install::ApplyOptions { force: args.force, skip_triggers: false },
-        )
+        .apply_with(plan, pkg_install::ApplyOptions { force, skip_triggers: false })
         .map_err(|e| Error::Install(e.to_string()))?;
     println!("{}", super::install::render_result(&result, ctx.json));
     crate::common::triggers::report(&result.triggers_run);

@@ -3,6 +3,7 @@ pub mod chain;
 pub mod composition_toml;
 pub mod config;
 pub mod confirm;
+pub mod offline_pins;
 pub mod pins;
 pub mod repo;
 pub mod repos;

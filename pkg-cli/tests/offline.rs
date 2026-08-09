@@ -1,0 +1,676 @@
+//! The air-gap round trip end to end, driving the real `pkg` binary:
+//! `offline export-pins` on the air-gapped system, `offline bundle-create` on
+//! the connected one, `offline upgrade` back on the air-gapped one.
+//!
+//! The apply step runs `--dry-run` throughout, as every other pkg-cli
+//! integration test does: `pkg upgrade` has no `--root`, so a real apply would
+//! write to the test host's filesystem. The plan it prints is the plan the
+//! transaction would run, and it is what these assertions are about.
+//!
+//! Specification: `docs/design/offline-update.md`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use pkg_format::Manifest;
+
+mod support;
+use support::{
+    build_payload, manifest_with_one_file, pkg_bin, write_manifest_canonical,
+    write_payload_canonical,
+};
+
+fn run(args: &[&str]) -> Output {
+    Command::new(pkg_bin()).args(args).output().expect("spawn pkg")
+}
+
+fn ok(out: &Output) -> String {
+    assert!(
+        out.status.success(),
+        "expected success\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn failed(out: &Output) -> String {
+    assert!(
+        !out.status.success(),
+        "expected failure\nstdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// One repo plus one system's state. The repo stands in for the connected
+/// host's chain and the state for the air-gapped system's; the round trip only
+/// ever passes files between them.
+struct Env {
+    _tmp: tempfile::TempDir,
+    repo: PathBuf,
+    state: PathBuf,
+    tuf: PathBuf,
+    media: PathBuf,
+    /// Every published manifest is signed with this one key, so a single
+    /// `--trust-key` covers a whole bundle.
+    trust_key: String,
+    secret: pkg_sign::PrivateKey,
+}
+
+impl Env {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let state = tmp.path().join("state");
+        let tuf = tmp.path().join("tuf");
+        let media = tmp.path().join("media");
+        std::fs::create_dir_all(repo.join("metadata")).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&media).unwrap();
+        write_tuf_dir(&tuf);
+        let _ = pkg_state::open(&state).unwrap();
+        let (pk, sk) = pkg_sign::generate();
+        Self {
+            _tmp: tmp,
+            repo,
+            state,
+            tuf,
+            media,
+            trust_key: pkg_sign::encode_pubkey(&pk),
+            secret: sk,
+        }
+    }
+
+    /// A manifest whose single file's content is `content`, signed. Distinct
+    /// content means a distinct payload digest, which is what identity is.
+    fn pkg(&self, name: &str, subpkg: &str, version: &str, release: u32, content: &[u8]) -> Pkg {
+        let path = format!("/usr/share/{name}/{subpkg}");
+        let mut m = manifest_with_one_file(name, version, &path, content);
+        m.package.subpkg = subpkg.into();
+        m.package.release = release;
+        let (mut m, bytes) = build_payload(m, &path, content);
+        m.signature.public_key = self.trust_key.clone();
+        m.signature.value = pkg_sign::sign(&self.secret, &m).to_hex();
+        Pkg { manifest: m, payload: bytes }
+    }
+
+    fn publish(&self, p: &Pkg) {
+        write_manifest_canonical(&self.repo, &p.manifest);
+        write_payload_canonical(&self.repo, &p.manifest.payload.sha256, &p.payload);
+    }
+
+    fn install(&self, p: &Pkg) {
+        let mut state = pkg_state::open(&self.state).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        tx.add(p.manifest.clone()).unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn pin(&self, pins: &[(&str, &str, u32)]) {
+        let entries: Vec<String> = pins
+            .iter()
+            .map(|(n, v, r)| format!("\"{n}\":{{\"version\":\"{v}\",\"release\":{r}}}"))
+            .collect();
+        std::fs::write(
+            self.repo.join("metadata").join("pins.json"),
+            format!("{{\"pins\":{{{}}}}}", entries.join(",")),
+        )
+        .unwrap();
+    }
+
+    /// Leg 1, on the air-gapped system.
+    fn export_pins(&self, extra: &[&str]) -> Output {
+        let mut args = vec![
+            "--state-root",
+            self.state.to_str().unwrap(),
+            "offline",
+            "export-pins",
+            "--hostname",
+            "airgap-1",
+            "--output",
+            self.media.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        run(&args)
+    }
+
+    fn pins_path(&self) -> PathBuf {
+        self.media.join("airgap-1.pins.toml")
+    }
+
+    fn bundle_path(&self) -> PathBuf {
+        self.media.join("airgap-1.pkgtar")
+    }
+
+    /// Leg 2, on the connected system.
+    fn bundle_create(&self, extra: &[&str]) -> Output {
+        let pins = self.pins_path();
+        let mut args = vec![
+            "--repo",
+            self.repo.to_str().unwrap(),
+            "offline",
+            "bundle-create",
+            "--pins",
+            pins.to_str().unwrap(),
+            "--output-dir",
+            self.media.to_str().unwrap(),
+            "--tuf-dir",
+            self.tuf.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        run(&args)
+    }
+
+    /// Leg 3, back on the air-gapped system. Deliberately does not pass
+    /// `--repo`: the bundle is the only source of packages there.
+    fn offline_upgrade(&self, extra: &[&str]) -> Output {
+        let state = self.state.clone();
+        self.offline_upgrade_at(&state, extra)
+    }
+
+    fn offline_upgrade_at(&self, state_root: &Path, extra: &[&str]) -> Output {
+        let bundle = self.bundle_path();
+        let mut args = vec![
+            "--state-root",
+            state_root.to_str().unwrap(),
+            "offline",
+            "upgrade",
+            bundle.to_str().unwrap(),
+            "--dry-run",
+        ];
+        args.extend_from_slice(extra);
+        run(&args)
+    }
+
+    fn trusted(&self) -> Vec<&str> {
+        vec!["--trust-key", &self.trust_key]
+    }
+}
+
+struct Pkg {
+    manifest: Manifest,
+    payload: Vec<u8>,
+}
+
+fn write_tuf_dir(dir: &Path) {
+    use pkg_tuf::{Sig, Signed, Snapshot, Targets, Timestamp};
+    std::fs::create_dir_all(dir).unwrap();
+    let expires = "2099-01-01T00:00:00Z".to_string();
+    let targets = Signed { signed: Targets::new(1, expires.clone()), signatures: Vec::<Sig>::new() };
+    let snapshot =
+        Signed { signed: Snapshot::new(1, expires.clone()), signatures: Vec::<Sig>::new() };
+    let timestamp = Signed { signed: Timestamp::new(1, expires), signatures: Vec::<Sig>::new() };
+    std::fs::write(dir.join("targets.json"), targets.to_json_bytes().unwrap()).unwrap();
+    std::fs::write(dir.join("snapshot.json"), snapshot.to_json_bytes().unwrap()).unwrap();
+    std::fs::write(dir.join("timestamp.json"), timestamp.to_json_bytes().unwrap()).unwrap();
+}
+
+/// The whole point: a system with no route to the repo ends up planning the
+/// same upgrade an online one would.
+#[test]
+fn the_round_trip_plans_the_upgrade() {
+    let env = Env::new();
+    let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old bytes");
+    let new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new bytes");
+    env.publish(&old);
+    env.publish(&new);
+    env.install(&old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+
+    let exported = ok(&env.export_pins(&[]));
+    assert!(exported.contains("airgap-1.pins.toml"), "{exported}");
+    let pins_text = std::fs::read_to_string(env.pins_path()).unwrap();
+    assert!(pins_text.contains("hostname = \"airgap-1\""), "{pins_text}");
+    assert!(pins_text.contains("version = \"1.0.0\""), "{pins_text}");
+
+    let built = ok(&env.bundle_create(&[]));
+    assert!(built.contains("airgap-1.pkgtar"), "{built}");
+    assert!(env.bundle_path().is_file(), "bundle not written");
+
+    let plan = ok(&env.offline_upgrade(&env.trusted()));
+    assert!(
+        plan.contains("~ libfoo/bin 1.0.0-1 -> 2.0.0-1"),
+        "the plan is the upgrade an online run would make: {plan}"
+    );
+}
+
+/// An empty delta is an answer, not a file. Writing a bundle that does nothing
+/// would leave the operator carrying it across the gap to find out.
+#[test]
+fn a_current_system_gets_no_bundle() {
+    let env = Env::new();
+    let p = env.pkg("libfoo", "bin", "1.0.0", 1, b"bytes");
+    env.publish(&p);
+    env.install(&p);
+    env.pin(&[("libfoo", "1.0.0", 1)]);
+
+    ok(&env.export_pins(&[]));
+    let out = ok(&env.bundle_create(&[]));
+    assert!(out.contains("already current"), "{out}");
+    assert!(!env.bundle_path().exists(), "no bundle should be written");
+}
+
+/// A package that did not move is absent from the bundle -- and must not then
+/// be reported held on the receiving side. Held means "no repo pins this any
+/// more"; absence from a delta means "unchanged", and conflating the two is the
+/// failure this whole design exists to avoid.
+#[test]
+fn an_unchanged_package_is_neither_shipped_nor_held() {
+    let env = Env::new();
+    let foo_old = env.pkg("libfoo", "bin", "1.0.0", 1, b"foo old");
+    let foo_new = env.pkg("libfoo", "bin", "2.0.0", 1, b"foo new");
+    let bar = env.pkg("libbar", "bin", "3.0.0", 1, b"bar");
+    env.publish(&foo_old);
+    env.publish(&foo_new);
+    env.publish(&bar);
+    env.install(&foo_old);
+    env.install(&bar);
+    env.pin(&[("libfoo", "2.0.0", 1), ("libbar", "3.0.0", 1)]);
+
+    ok(&env.export_pins(&[]));
+    let built = ok(&env.bundle_create(&[]));
+    assert!(built.contains("1 package(s)"), "only libfoo moves: {built}");
+
+    let plan = ok(&env.offline_upgrade(&env.trusted()));
+    assert!(plan.contains("libfoo"), "{plan}");
+    assert!(!plan.to_lowercase().contains("held"), "libbar is not held: {plan}");
+    assert!(!plan.contains("libbar"), "libbar is untouched: {plan}");
+}
+
+/// The name-granularity rule, which is the subtle one. `bin` moved and `lib`
+/// reproduced byte-identically at the new N-V-R. If the bundle carried `bin`
+/// alone, its derived pin would name a `libfoo` that has no `lib`, and the
+/// receiving side would correctly conclude the pinned build sheds `lib` and
+/// remove it.
+#[test]
+fn an_unchanged_sibling_subpkg_rides_along_instead_of_being_removed() {
+    let env = Env::new();
+    let bin_old = env.pkg("libfoo", "bin", "1.0.0", 1, b"bin v1");
+    let lib_old = env.pkg("libfoo", "lib", "1.0.0", 1, b"lib unchanged");
+    let bin_new = env.pkg("libfoo", "bin", "2.0.0", 1, b"bin v2");
+    // Same bytes as lib_old: a subpkg that reproduced identically across the
+    // version bump.
+    let lib_new = env.pkg("libfoo", "lib", "2.0.0", 1, b"lib unchanged");
+    for p in [&bin_old, &lib_old, &bin_new, &lib_new] {
+        env.publish(p);
+    }
+    env.install(&bin_old);
+    env.install(&lib_old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+
+    ok(&env.export_pins(&[]));
+    let built = ok(&env.bundle_create(&[]));
+    assert!(built.contains("2 subpkg(s)"), "both subpkgs ship: {built}");
+
+    let plan = ok(&env.offline_upgrade(&env.trusted()));
+    assert!(plan.contains("~ libfoo/bin 1.0.0-1 -> 2.0.0-1"), "{plan}");
+    assert!(
+        !plan.contains("remove:"),
+        "an unchanged sibling must not be removed: {plan}"
+    );
+}
+
+/// The other half of that rule: when the pinned build genuinely no longer
+/// carries a subpkg, it is removed.
+#[test]
+fn a_shed_subpkg_is_removed() {
+    let env = Env::new();
+    let bin_old = env.pkg("libfoo", "bin", "1.0.0", 1, b"bin v1");
+    let lib_old = env.pkg("libfoo", "lib", "1.0.0", 1, b"lib v1");
+    let bin_new = env.pkg("libfoo", "bin", "2.0.0", 1, b"bin v2");
+    for p in [&bin_old, &lib_old, &bin_new] {
+        env.publish(p);
+    }
+    env.install(&bin_old);
+    env.install(&lib_old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+
+    ok(&env.export_pins(&[]));
+    ok(&env.bundle_create(&[]));
+    let plan = ok(&env.offline_upgrade(&env.trusted()));
+    assert!(plan.contains("remove:"), "{plan}");
+    assert!(plan.contains("- libfoo/lib 1.0.0-1"), "the shed subpkg goes: {plan}");
+}
+
+/// A name the connected chain does not pin is reported there, never guessed at,
+/// and is simply not in the bundle.
+#[test]
+fn a_held_name_is_reported_by_bundle_create() {
+    let env = Env::new();
+    let foo_old = env.pkg("libfoo", "bin", "1.0.0", 1, b"foo old");
+    let foo_new = env.pkg("libfoo", "bin", "2.0.0", 1, b"foo new");
+    let orphan = env.pkg("liborphan", "bin", "1.0.0", 1, b"orphan");
+    env.publish(&foo_old);
+    env.publish(&foo_new);
+    env.install(&foo_old);
+    env.install(&orphan);
+    // liborphan is installed but no repo in the chain pins it.
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+
+    ok(&env.export_pins(&[]));
+    let built = ok(&env.bundle_create(&[]));
+    assert!(built.contains("liborphan"), "{built}");
+    assert!(built.contains("held"), "{built}");
+
+    let plan = ok(&env.offline_upgrade(&env.trusted()));
+    assert!(!plan.contains("liborphan"), "left alone by the apply: {plan}");
+}
+
+/// A bundle crosses an air gap with no TUF transport behind it, so the
+/// per-manifest signature is the only trust left. Applying with no key at all
+/// must not be the quiet default.
+#[test]
+fn applying_without_a_trust_key_is_refused_with_a_reason() {
+    let env = Env::new();
+    let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old");
+    let new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new");
+    env.publish(&old);
+    env.publish(&new);
+    env.install(&old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+    ok(&env.export_pins(&[]));
+    ok(&env.bundle_create(&[]));
+
+    let err = failed(&env.offline_upgrade(&[]));
+    assert!(err.contains("--trust-key"), "{err}");
+    assert!(err.contains("air gap"), "{err}");
+}
+
+#[test]
+fn a_bundle_signed_by_an_untrusted_key_is_refused_and_named() {
+    let env = Env::new();
+    let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old");
+    let new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new");
+    env.publish(&old);
+    env.publish(&new);
+    env.install(&old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+    ok(&env.export_pins(&[]));
+    ok(&env.bundle_create(&[]));
+
+    let (other, _) = pkg_sign::generate();
+    let other_hex = pkg_sign::encode_pubkey(&other);
+    let err = failed(&env.offline_upgrade(&["--trust-key", &other_hex]));
+    assert!(err.contains("libfoo/bin"), "the artifact is named: {err}");
+    assert!(err.contains("2.0.0"), "{err}");
+    assert!(err.contains("trusted key"), "{err}");
+}
+
+#[test]
+fn no_verify_applies_but_says_so() {
+    let env = Env::new();
+    let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old");
+    let new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new");
+    env.publish(&old);
+    env.publish(&new);
+    env.install(&old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+    ok(&env.export_pins(&[]));
+    ok(&env.bundle_create(&[]));
+
+    let out = env.offline_upgrade(&["--no-verify"]);
+    let plan = ok(&out);
+    assert!(plan.contains("libfoo/bin"), "{plan}");
+    let warned = String::from_utf8_lossy(&out.stderr);
+    assert!(warned.contains("--no-verify"), "the skip is announced: {warned}");
+}
+
+/// The two ends upgrade on different schedules, so "which pkg wrote this" is
+/// exactly the question a mismatch has to answer.
+#[test]
+fn a_pins_file_from_another_schema_is_refused_by_number() {
+    let env = Env::new();
+    let p = env.pkg("libfoo", "bin", "1.0.0", 1, b"bytes");
+    env.publish(&p);
+    env.install(&p);
+    env.pin(&[("libfoo", "1.0.0", 1)]);
+    ok(&env.export_pins(&[]));
+
+    let text = std::fs::read_to_string(env.pins_path()).unwrap();
+    std::fs::write(env.pins_path(), text.replace("schema = 1", "schema = 99")).unwrap();
+    let err = failed(&env.bundle_create(&[]));
+    assert!(err.contains("99"), "{err}");
+    assert!(err.contains("re-export"), "{err}");
+}
+
+#[test]
+fn export_pins_json_reports_counts() {
+    let env = Env::new();
+    let bin = env.pkg("libfoo", "bin", "1.0.0", 1, b"bin");
+    let lib = env.pkg("libfoo", "lib", "1.0.0", 1, b"lib");
+    env.install(&bin);
+    env.install(&lib);
+
+    let out = ok(&env.export_pins(&["--json"]));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["ok"], serde_json::Value::Bool(true));
+    assert_eq!(v["hostname"], "airgap-1");
+    assert_eq!(v["packages"], 1);
+    assert_eq!(v["subpkgs"], 2);
+}
+
+/// A pins file names its own host; the bundle is stamped from it rather than
+/// from whatever the connected host happens to be called.
+#[test]
+fn the_bundle_is_stamped_with_the_air_gapped_hostname() {
+    let env = Env::new();
+    let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old");
+    let new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new");
+    env.publish(&old);
+    env.publish(&new);
+    env.install(&old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+    ok(&env.export_pins(&[]));
+
+    let text = std::fs::read_to_string(env.pins_path()).unwrap();
+    std::fs::write(
+        env.pins_path(),
+        text.replace("hostname = \"airgap-1\"", "hostname = \"vault-7\""),
+    )
+    .unwrap();
+    ok(&env.bundle_create(&[]));
+    assert!(env.media.join("vault-7.pkgtar").is_file(), "stamped from the pins file");
+}
+
+#[test]
+fn bundle_create_json_reports_the_delta_and_the_empty_case() {
+    let env = Env::new();
+    let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old");
+    let new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new");
+    env.publish(&old);
+    env.publish(&new);
+    env.install(&old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+    ok(&env.export_pins(&[]));
+
+    let out = ok(&env.bundle_create(&["--json"]));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["ok"], serde_json::Value::Bool(true));
+    assert_eq!(v["hostname"], "airgap-1");
+    assert_eq!(v["packages"], 1);
+    assert_eq!(v["subpkgs"], 1);
+    assert!(v["bytes"].as_u64().unwrap() > 0);
+    assert!(v["path"].as_str().unwrap().ends_with("airgap-1.pkgtar"));
+
+    // Same host, now current: the empty delta has to be machine-readable too,
+    // and its null path is what says "no file was written".
+    let env2 = Env::new();
+    let p = env2.pkg("libbar", "bin", "1.0.0", 1, b"bytes");
+    env2.publish(&p);
+    env2.install(&p);
+    env2.pin(&[("libbar", "1.0.0", 1)]);
+    ok(&env2.export_pins(&[]));
+    let out = ok(&env2.bundle_create(&["--json"]));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["packages"], 0);
+    assert_eq!(v["path"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_trust_key_file_is_accepted() {
+    let env = Env::new();
+    let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old");
+    let new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new");
+    env.publish(&old);
+    env.publish(&new);
+    env.install(&old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+    ok(&env.export_pins(&[]));
+    ok(&env.bundle_create(&[]));
+
+    let key_file = env.media.join("release.pub");
+    // With a trailing newline, as any key file written by an editor has.
+    std::fs::write(&key_file, format!("{}\n", env.trust_key)).unwrap();
+    let plan = ok(&env.offline_upgrade(&["--trust-key-file", key_file.to_str().unwrap()]));
+    assert!(plan.contains("~ libfoo/bin 1.0.0-1 -> 2.0.0-1"), "{plan}");
+}
+
+/// The hostname stamp is convenience, so nothing stops a bundle reaching the
+/// wrong machine. It must then be inert, not destructive.
+#[test]
+fn a_bundle_for_another_system_touches_nothing() {
+    let env = Env::new();
+    let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old");
+    let new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new");
+    env.publish(&old);
+    env.publish(&new);
+    env.install(&old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+    ok(&env.export_pins(&[]));
+    ok(&env.bundle_create(&[]));
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let other_state = elsewhere.path().join("state");
+    std::fs::create_dir_all(&other_state).unwrap();
+    let mut state = pkg_state::open(&other_state).unwrap();
+    let mut tx = state.begin_transaction().unwrap();
+    tx.add(env.pkg("libother", "bin", "1.0.0", 1, b"other").manifest).unwrap();
+    tx.commit().unwrap();
+    drop(state);
+
+    let out = ok(&env.offline_upgrade_at(&other_state, &env.trusted()));
+    assert!(out.contains("nothing this system has installed"), "{out}");
+    assert!(!out.contains("libother"), "{out}");
+}
+
+#[test]
+fn export_pins_on_an_empty_state_root_is_refused() {
+    let env = Env::new();
+    let err = failed(&env.export_pins(&[]));
+    assert!(err.contains("nothing to export"), "{err}");
+}
+
+/// A bundle built from a chain the air-gapped system does not follow is a real
+/// operator mistake. It is named, but it does not stop the build: which repos
+/// the connected host configures is that host's business.
+///
+/// The warning needs both ends to name a chain. An air-gapped system usually
+/// configures no repos at all, and warning about that on every build would be
+/// noise, so it stays silent unless there is something to compare.
+#[test]
+fn a_chain_mismatch_warns_and_proceeds() {
+    let env = Env::new();
+    let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old");
+    let new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new");
+    env.publish(&old);
+    env.publish(&new);
+    env.install(&old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+    ok(&env.export_pins(&[]));
+
+    // The pins file claims a chain this host does not have.
+    let text = std::fs::read_to_string(env.pins_path()).unwrap();
+    let repos_line = text.lines().find(|l| l.starts_with("repos =")).unwrap().to_string();
+    std::fs::write(
+        env.pins_path(),
+        text.replace(&repos_line, "repos = [\"Base\"]"),
+    )
+    .unwrap();
+
+    // ... and this host configures a named one, so there is a comparison to make.
+    let repos_d = env.media.join("repos.d");
+    std::fs::create_dir_all(&repos_d).unwrap();
+    std::fs::write(
+        repos_d.join("common.toml"),
+        format!(
+            "name = \"Common\"\npath = \"{}\"\npriority = 20\nenabled = true\n",
+            env.repo.display()
+        ),
+    )
+    .unwrap();
+
+    let pins = env.pins_path();
+    let out = run(&[
+        "--repos-dir",
+        repos_d.to_str().unwrap(),
+        "offline",
+        "bundle-create",
+        "--pins",
+        pins.to_str().unwrap(),
+        "--output-dir",
+        env.media.to_str().unwrap(),
+        "--tuf-dir",
+        env.tuf.to_str().unwrap(),
+    ]);
+    ok(&out);
+    let warned = String::from_utf8_lossy(&out.stderr);
+    assert!(warned.contains("warning"), "{warned}");
+    assert!(warned.contains("Base"), "the chain it expected is named: {warned}");
+    assert!(warned.contains("Common"), "and the one in use: {warned}");
+    assert!(env.bundle_path().is_file(), "and the bundle is still built");
+}
+
+/// The routine air-gapped shape: the system configures no repos, so its pins
+/// file names no chain and nothing is warned about.
+#[test]
+fn no_configured_chain_means_no_mismatch_warning() {
+    let env = Env::new();
+    let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old");
+    let new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new");
+    env.publish(&old);
+    env.publish(&new);
+    env.install(&old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+    ok(&env.export_pins(&[]));
+
+    let text = std::fs::read_to_string(env.pins_path()).unwrap();
+    assert!(text.contains("repos = []"), "no chain to record: {text}");
+    let out = env.bundle_create(&[]);
+    ok(&out);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("warning"), "nothing to warn about: {stderr}");
+}
+
+/// The two file arguments an operator most plausibly gets wrong -- a bundle
+/// path off the media that was not mounted, and a key file that is not there --
+/// must name the path rather than failing somewhere downstream.
+#[test]
+fn a_missing_bundle_or_key_file_names_the_path() {
+    let env = Env::new();
+    let p = env.pkg("libfoo", "bin", "1.0.0", 1, b"bytes");
+    env.publish(&p);
+    env.install(&p);
+
+    let err = failed(&run(&[
+        "--state-root",
+        env.state.to_str().unwrap(),
+        "offline",
+        "upgrade",
+        env.media.join("not-here.pkgtar").to_str().unwrap(),
+        "--trust-key",
+        &env.trust_key,
+    ]));
+    assert!(err.contains("not-here.pkgtar"), "{err}");
+
+    let err = failed(&run(&[
+        "--state-root",
+        env.state.to_str().unwrap(),
+        "offline",
+        "upgrade",
+        env.media.join("not-here.pkgtar").to_str().unwrap(),
+        "--trust-key-file",
+        env.media.join("no-such.pub").to_str().unwrap(),
+    ]));
+    assert!(err.contains("no-such.pub"), "{err}");
+}

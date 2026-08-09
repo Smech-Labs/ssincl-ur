@@ -1,0 +1,181 @@
+.TH PKG\-OFFLINE 1 "2026-08-09" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-offline \- update an air-gapped system by hand-carried bundle
+.SH SYNOPSIS
+.B pkg offline export-pins
+.RI [ \-\-output " PATH" ]
+.RI [ \-\-hostname " NAME" ]
+.br
+.B pkg offline bundle-create
+.BI \-\-pins " FILE"
+.BI \-\-tuf\-dir " DIR"
+.RI [ \-\-output " PATH" ]
+.RI [ \-\-output\-dir " DIR" ]
+.RI [ \-\-provisional ]
+.br
+.B pkg offline upgrade
+.I bundle
+.BI \-\-trust\-key " HEX"
+.RI [ \-\-dry\-run ]
+.SH DESCRIPTION
+A system with no route to a repository still has to be updatable. These three
+commands are one round trip that makes that work, carried on removable media.
+.PP
+.EX
+A# pkg offline export-pins                  # air-gapped system
+                                            #   -> airgap-1.pins.toml
+C# pkg offline bundle-create \e              # connected system
+       \-\-pins airgap-1.pins.toml \e
+       \-\-tuf\-dir /var/lib/urlinux/repo/metadata
+                                            #   -> airgap-1.pkgtar
+A# pkg offline upgrade airgap-1.pkgtar \e
+       \-\-trust\-key "$PUBKEY"
+.EE
+.PP
+The hostname stamped into both file names is operator convenience. Nothing
+parses it and nothing compares it: a bundle applies because its contents
+verify, not because its name matches.
+.SS Why not bundle create plus upgrade
+.BR pkg-bundle (1)
+already transfers a closure, but neither end of an air gap knows what the other
+has.
+.BR pkg-upgrade (1)
+holds any package no repository in the chain pins; extract a partial bundle
+into the local repository and every
+.I unchanged
+package becomes held, indistinguishable from one that genuinely lost its pin.
+The pins file is what lets the connected side compute a delta, and knowing
+which names the bundle speaks for is what lets the air-gapped side leave the
+rest alone.
+.SS export-pins
+Writes one entry per installed subpackage -- name, subpackage, version, release
+and payload digest -- plus the chain this system follows. Read-only, so it
+needs no privilege.
+.PP
+The digest is not decoration. Convergence is identity against the pinned
+artifact's bytes, never a version comparison, so a rebuild at an unchanged
+N-V-R is real work. A delta computed from versions alone would skip it.
+.SS bundle-create
+Converges every name the pins file lists onto what this host's chain pins,
+resolves the closure, and bundles the packages whose bytes the air-gapped
+system does not already have.
+.PP
+The delta is decided per package name, and every subpackage of a moving name
+ships -- including ones that did not change. A pin names a name, and the
+receiving side derives the bundle's pin map from the bundle's own contents, so
+a half-shipped name would read as a build that sheds the missing subpackage.
+.PP
+A name no repository in this chain pins is reported held and left out:
+.PP
+.EX
+2 package(s) held -- no repo in this chain pins them: bzip2, tar
+.EE
+.PP
+When nothing moved, no bundle is written:
+.PP
+.EX
+airgap-1 is already current against this chain; no bundle written
+.EE
+.SS upgrade
+Reads the bundle, verifies every manifest, treats its contents as a one-repo
+chain, and converges -- same planner, same confirmation gate, same triggers as
+an ordinary
+.BR pkg-upgrade (1).
+Nothing is extracted to disk: the payloads are served from the bundle in
+memory, so the system accumulates no superseded builds.
+.PP
+A name the bundle does not carry is left alone, not reported held: absence from
+a delta means unchanged. A name it carries but this system has not installed is
+pulled in only if something converging onto it requires it.
+.SH OPTIONS
+.SS export-pins
+.TP
+.BI \-\-output " PATH"
+A directory (or a path ending in
+.IR / )
+receives
+.IR <hostname>.pins.toml ;
+anything else is used verbatim. Defaults to the current directory.
+.TP
+.BI \-\-hostname " NAME"
+Override the stamped hostname.
+.SS bundle-create
+.TP
+.BI \-\-pins " FILE"
+Required. The pins file the air-gapped system exported.
+.TP
+.BI \-\-tuf\-dir " DIR"
+Required. Directory holding
+.IR targets.json ,
+.I snapshot.json
+and
+.I timestamp.json
+to embed, as for
+.BR pkg-bundle (1).
+.TP
+.BI \-\-output " PATH"
+The bundle to write. Defaults to
+.IR <output-dir>/<hostname>.pkgtar .
+.TP
+.BI \-\-output\-dir " DIR"
+Where to write
+.IR <hostname>.pkgtar .
+Defaults to the current directory. Ignored when
+.B \-\-output
+is given.
+.TP
+.B \-\-provisional
+Build against the staged provisional pins rather than the blessed ones.
+.SS upgrade
+.TP
+.BI \-\-trust\-key " HEX"
+Repeatable. A hex-encoded Ed25519 public key a bundled manifest may be signed
+with. Required unless
+.BR \-\-no\-verify .
+.TP
+.BI \-\-trust\-key\-file " PATH"
+Repeatable. A file holding one such key.
+.TP
+.B \-\-no\-verify
+Apply without checking manifest signatures. Warns on stderr.
+.TP
+.B \-\-dry\-run
+Print the plan and change nothing.
+.TP
+.B \-\-force
+Proceed even when the pre-flight GC scan flags a removal as unsafe. Bypassed
+blockers are reported, never silenced.
+.SH TRUST
+Online, every manifest arrives through a verified TUF chain. A bundle on
+removable media has none of that, and
+.I root.json
+deliberately does not travel inside a
+.I .pkgtar
+-- a bundle carrying its own trust anchor would verify against itself. So
+.B pkg offline upgrade
+requires a trust key and refuses without one:
+.PP
+.EX
+error: invalid argument: no trust key: pass \-\-trust\-key <hex> or
+\-\-trust\-key\-file <path>. ...
+.EE
+.PP
+A manifest no supplied key vouches for is named:
+.PP
+.EX
+error: offline: openssl/lib 3.5.6-14 is not signed by any trusted key
+.EE
+.SH EXIT STATUS
+0 on success, 1 on any failure: an unreadable or malformed pins file, an
+unresolvable closure, a missing payload, a bundle that fails verification, or a
+write error.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-bundle (1),
+.BR pkg-upgrade (1),
+.BR pkg-verify-sig (1),
+.BR pkg-chain (7),
+.BR pkg-repository-layout (7)
+.PP
+.IR docs/design/offline-update.md ,
+.IR docs/components/pkg-tar.md

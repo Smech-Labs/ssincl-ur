@@ -124,7 +124,7 @@ pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
     Ok(())
 }
 
-fn read_tuf(dir: &Path) -> Result<TufSnapshot, Error> {
+pub(crate) fn read_tuf(dir: &Path) -> Result<TufSnapshot, Error> {
     let one = |name: &str| {
         let p = dir.join(name);
         std::fs::read(&p).map_err(|e| Error::Io {

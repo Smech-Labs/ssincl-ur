@@ -127,6 +127,46 @@ impl PayloadStore for MultiFsStore {
     }
 }
 
+/// The blobs a `.pkgtar` carries, served straight out of memory.
+///
+/// `pkg offline upgrade` applies a bundle without extracting it anywhere: the
+/// manifests become an index and the blobs become this. Nothing lands on disk,
+/// so an air-gapped system never accumulates superseded N-V-Rs and never drifts
+/// into a pointerless repo holding several builds of one name.
+///
+/// There is deliberately no fallback to the local repo. A bundle is built to
+/// carry every blob its own manifests reference (`pkg_tar::write_bundle`
+/// refuses otherwise), so a miss here is a bundle-construction bug, and quietly
+/// serving different bytes from elsewhere is exactly how such a bug would stop
+/// being visible.
+pub struct BundleStore {
+    pub blobs: std::collections::HashMap<[u8; 32], Vec<u8>>,
+}
+
+impl PayloadStore for BundleStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        let key = hex::decode(sha256)
+            .ok()
+            .and_then(|v| <[u8; 32]>::try_from(v.as_slice()).ok())
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    ErrorKind::InvalidInput,
+                    format!("not a payload digest: {sha256}"),
+                )
+            })?;
+        match self.blobs.get(&key) {
+            Some(bytes) => {
+                blob(sha256, "bundle");
+                Ok(Box::new(std::io::Cursor::new(&bytes[..])))
+            }
+            None => Err(std::io::Error::new(
+                ErrorKind::NotFound,
+                format!("bundle carries no payload {sha256}"),
+            )),
+        }
+    }
+}
+
 pub struct MultiHttpStore {
     pub stores: Vec<pkg_fetch_blob::HttpStore>,
 }
@@ -254,6 +294,29 @@ mod tests {
             Err(e) => e,
         };
         assert_eq!(err.kind(), ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn bundle_store_serves_carried_blobs_and_refuses_the_rest() {
+        let mut blobs = std::collections::HashMap::new();
+        let key = <[u8; 32]>::try_from(hex::decode(SHA).unwrap().as_slice()).unwrap();
+        blobs.insert(key, b"in the bundle".to_vec());
+        let store = BundleStore { blobs };
+        assert_eq!(read_all(store.open(SHA).unwrap()), b"in the bundle");
+
+        // A blob the bundle does not carry is a construction bug and must be
+        // named, never papered over with bytes from somewhere else.
+        let absent = "ff".repeat(32);
+        let err = store.open(&absent).err().expect("absent blob must error");
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+        assert!(err.to_string().contains(&absent), "{err}");
+    }
+
+    #[test]
+    fn bundle_store_rejects_a_non_digest_lookup() {
+        let store = BundleStore { blobs: std::collections::HashMap::new() };
+        let err = store.open("not-a-digest").err().expect("must reject");
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
     }
 
     #[test]

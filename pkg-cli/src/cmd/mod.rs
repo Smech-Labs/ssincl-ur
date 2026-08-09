@@ -2,7 +2,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::cli::{
-    BundleAction, Cli, Command, ComposeBackend, ListSetsArgs, ProvenanceCmd, RepoCmd, SetCmd,
+    BundleAction, Cli, Command, ComposeBackend, ListSetsArgs, OfflineCmd, ProvenanceCmd, RepoCmd,
+    SetCmd,
 };
 
 mod autoremove;
@@ -13,6 +14,7 @@ mod compose;
 mod info;
 mod install;
 mod list;
+mod offline;
 mod provenance;
 mod query;
 mod remove;
@@ -55,6 +57,8 @@ pub enum Error {
     Compose(String),
     #[error("bundle: {0}")]
     Bundle(String),
+    #[error("offline: {0}")]
+    Offline(String),
     #[error("sign: {0}")]
     Sign(String),
     #[error("provenance: {0}")]
@@ -177,6 +181,11 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
         Command::Bundle(a) => match a.action {
             BundleAction::Create(c) => bundle::create(ctx, c),
             BundleAction::Install(i) => bundle::install(ctx, i),
+        },
+        Command::Offline(a) => match a.cmd {
+            OfflineCmd::ExportPins(e) => offline::export_pins(ctx, e),
+            OfflineCmd::BundleCreate(c) => offline::bundle_create(ctx, c),
+            OfflineCmd::Upgrade(u) => offline::upgrade(ctx, u),
         },
         Command::Sign(a) => sign::run(ctx, a),
         Command::VerifySig(a) => verify_sig::run(ctx, a),

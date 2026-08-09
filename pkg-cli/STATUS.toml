@@ -2,8 +2,51 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 83
-last_updated = "2026-08-08"
+last_updated = "2026-08-09"
 notes = """
+2026-08-09 (offline air-gap updates LANDED, maintainer-requested): new
+`pkg offline` noun with three legs -- export-pins, bundle-create, upgrade --
+specified in docs/design/offline-update.md and documented in
+docs/man/pkg/pkg-offline.1.
+
+The gap this closes: `bundle create --closure` + `bundle install` + `upgrade`
+cannot update a specific air-gapped system, because neither end knows what the
+other has. Extract a delta bundle into the local repo and every UNCHANGED
+package becomes held, indistinguishable from one that genuinely lost its pin.
+
+export-pins (common::offline_pins) writes <hostname>.pins.toml: one entry per
+installed (name, subpkg) with version, release AND payload digest, sorted so a
+re-export of an unchanged system is byte-identical. The digest is load-bearing,
+not decoration -- convergence is identity against the pinned bytes, so a
+same-N-V-R rebuild is real work a version diff would skip forever. Read-only,
+so unprivileged.
+
+bundle-create converges every name the pins file lists onto this chain's pins
+and resolves against NO state, which makes the closure complete (a dep the
+air-gapped system never saw arrives as an ordinary member) and means nothing
+has to rehydrate that system's manifests or pay a history index. The delta is
+decided per NAME and ships every subpkg of a moving name: the receiver derives
+the bundle's pins from the bundle's own contents, so a half-shipped name reads
+as a build that sheds the missing subpkg and the untouched sibling gets
+removed. That case has its own test. Empty delta writes no file.
+
+upgrade reads the bundle in memory -- new store::BundleStore, no extraction, so
+the system accumulates no superseded N-V-Rs -- builds a one-repo chain with
+pins_from_index, and goes through the same planner/gate/triggers as an online
+upgrade via the new upgrade::apply_goals seam. A name the bundle does not carry
+is left alone, NOT held. Requires --trust-key: sneakernet has no TUF transport
+and root.json never travels inside a .pkgtar, so the per-manifest Ed25519
+signature is the only trust left; --no-verify skips it loudly.
+
+No pkg-tar change: bundles stay self-contained (every manifest carries its
+blob), which is why there is no blob-level dedup against the receiver's store.
+
+Tests: 19 integration (tests/offline.rs, real binary, full round trip) + 23
+unit; llvm-cov 91.0/91.8/91.2% lines on cmd/offline.rs, common/offline_pins.rs
+and common/store.rs. The apply step is --dry-run throughout, as every other pkg-cli
+integration test is -- `pkg upgrade` has no --root, so a real apply would write
+to the test host. Manual VM round trip still outstanding.
+
 2026-08-08 (check-update + stage-update LANDED, maintainer-sanctioned):
 implemented both commands documented as unimplemented earlier today.
 

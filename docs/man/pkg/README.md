@@ -32,6 +32,7 @@ assume.
 | [`pkg-repo.1`](pkg-repo.1) | `repo list/add/remove/enable/disable` |
 | [`pkg-compose.1`](pkg-compose.1) | `compose root/slice/oci/image` |
 | [`pkg-bundle.1`](pkg-bundle.1) | `bundle create`, `bundle install` |
+| [`pkg-offline.1`](pkg-offline.1) | `offline export-pins`, `offline bundle-create`, `offline upgrade` |
 | [`pkg-sign.1`](pkg-sign.1) | `sign` |
 | [`pkg-verify-sig.1`](pkg-verify-sig.1) | `verify-sig` |
 | [`pkg-provenance.1`](pkg-provenance.1) | `provenance verify/rebuild/download-sources` |

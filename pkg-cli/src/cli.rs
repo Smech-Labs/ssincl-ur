@@ -167,6 +167,9 @@ pub enum Command {
     #[command(about = "Produce or install an offline .pkgtar bundle")]
     Bundle(BundleArgs),
 
+    #[command(about = "Update an air-gapped system by hand-carried bundle")]
+    Offline(OfflineArgs),
+
     #[command(about = "Sign a pkg-meta manifest")]
     Sign(SignArgs),
     #[command(about = "Verify the signature on a pkg-meta manifest")]
@@ -882,6 +885,98 @@ pub struct BundleCreateArgs {
 pub struct BundleInstallArgs {
     #[arg(required = true)]
     pub bundle: PathBuf,
+}
+
+/// The air-gap round trip: the system with no route to a repo exports what it
+/// has, a connected system turns that into a delta bundle, and the first
+/// applies it. One noun because it is one workflow; see
+/// docs/design/offline-update.md.
+#[derive(Args, Debug)]
+pub struct OfflineArgs {
+    #[command(subcommand)]
+    pub cmd: OfflineCmd,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum OfflineCmd {
+    #[command(about = "Write this system's installed inventory for a connected host")]
+    ExportPins(OfflineExportPinsArgs),
+    #[command(about = "Build an upgrade bundle for the system a pins file describes")]
+    BundleCreate(OfflineBundleCreateArgs),
+    #[command(about = "Converge this system onto a hand-carried upgrade bundle")]
+    Upgrade(OfflineUpgradeArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct OfflineExportPinsArgs {
+    #[arg(
+        long,
+        help = "Where to write. A directory (or a path ending in /) gets \
+                <hostname>.pins.toml; anything else is used verbatim. \
+                Defaults to the current directory."
+    )]
+    pub output: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Override the hostname stamped into the file and its name. The \
+                stamp is operator convenience -- nothing ever checks it."
+    )]
+    pub hostname: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct OfflineBundleCreateArgs {
+    #[arg(long, required = true, help = "The pins file the air-gapped system exported")]
+    pub pins: PathBuf,
+    #[arg(long, help = "Bundle path to write. Defaults to <output-dir>/<hostname>.pkgtar")]
+    pub output: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Directory to write <hostname>.pkgtar into. Defaults to the \
+                current directory. Ignored when --output is given."
+    )]
+    pub output_dir: Option<PathBuf>,
+    #[arg(
+        long,
+        required = true,
+        help = "Directory holding targets.json / snapshot.json / timestamp.json"
+    )]
+    pub tuf_dir: PathBuf,
+    #[arg(
+        long,
+        help = "Build against the staged provisional pins (provisional_pins.json) \
+                instead of the blessed current pins (pins.json)"
+    )]
+    pub provisional: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct OfflineUpgradeArgs {
+    #[arg(required = true, help = "The .pkgtar built for this system")]
+    pub bundle: PathBuf,
+    #[arg(
+        long,
+        help = "Hex-encoded Ed25519 public key a bundled manifest may be signed \
+                with. Repeatable. Required unless --no-verify."
+    )]
+    pub trust_key: Vec<String>,
+    #[arg(long, help = "File holding a hex-encoded trust key. Repeatable.")]
+    pub trust_key_file: Vec<PathBuf>,
+    #[arg(
+        long,
+        help = "Apply without checking manifest signatures. A bundle crosses an \
+                air gap with no TUF transport to vouch for it, so this discards \
+                the only trust left on that path. Lab use."
+    )]
+    pub no_verify: bool,
+    #[arg(long, help = "Compute plan only; do not apply")]
+    pub dry_run: bool,
+    #[arg(
+        long,
+        help = "Proceed even when the pre-flight GC scan flags a removal as \
+                unsafe. Bypassed blockers are reported, never silenced."
+    )]
+    pub force: bool,
 }
 
 #[derive(Args, Debug)]

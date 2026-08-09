@@ -243,6 +243,10 @@ a bootable disk image.
 Produce or install an offline
 .I .pkgtar
 bundle.
+.TP
+.BR pkg-offline (1)
+Update an air-gapped system by hand-carried bundle: export its pins, build a
+delta bundle for it elsewhere, apply that bundle.
 .SS Shell integration
 .TP
 .BR pkg-completion (1)
@@ -453,6 +457,7 @@ pkg provenance rebuild openssl
 .BR pkg-repo (1),
 .BR pkg-compose (1),
 .BR pkg-bundle (1),
+.BR pkg-offline (1),
 .BR pkg-sign (1),
 .BR pkg-verify-sig (1),
 .BR pkg-provenance (1),
