@@ -60,6 +60,51 @@ pub fn blobs_dir(state_root: &Path) -> PathBuf {
     state_root.join("cache/blobs")
 }
 
+/// Drop the staged copies of `digests`. Returns `(count, bytes_freed)`.
+///
+/// Once a payload is unpacked into the system, its staged copy is pure
+/// duplication: the same bytes now exist twice, and the cache half will never
+/// be read again unless the exact same artifact is installed a second time.
+/// Dropping them is what keeps the cache self-bounding rather than growing
+/// until someone remembers `stage-update --prune`.
+///
+/// Called after a successful apply with the digests that are now installed.
+/// A digest that is not staged is a miss, not an error -- most will be, on a
+/// system that never ran `stage-update` -- costing one `remove_file` attempt
+/// each and nothing else.
+pub fn drop_staged(state_root: &Path, digests: &[String]) -> (usize, u64) {
+    let dir = blobs_dir(state_root);
+    let mut dropped = 0usize;
+    let mut freed = 0u64;
+    for sha in digests {
+        let Ok(path) = repo_layout::data_path(&dir, sha) else {
+            continue;
+        };
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if std::fs::remove_file(&path).is_ok() {
+            dropped += 1;
+            freed += size;
+        }
+    }
+    (dropped, freed)
+}
+
+/// Byte counts an operator reads rather than parses.
+pub fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut v = bytes as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", UNITS[i])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +141,34 @@ mod tests {
         assert_eq!(a, PathBuf::from("/var/lib/urlinux/cache/blobs"));
         // A different system gets different blobs.
         assert_ne!(blobs_dir(Path::new("/other/root")), a);
+    }
+
+    #[test]
+    fn human_sizes_read_naturally() {
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(512), "512 B");
+        assert_eq!(human_bytes(2048), "2.0 KiB");
+        assert_eq!(human_bytes(5 * 1024 * 1024), "5.0 MiB");
+    }
+
+    #[test]
+    fn drop_staged_removes_only_named_digests_and_tolerates_absent_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let keep = "aa".repeat(32);
+        let go = "bb".repeat(32);
+        for (sha, body) in [(&keep, &b"keep me"[..]), (&go, &b"drop me!!"[..])] {
+            let p = repo_layout::data_path(&blobs_dir(root), sha).unwrap();
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        // A digest that was never staged is a miss, not a failure: most
+        // digests will be, on a system that never staged anything.
+        let never = "cc".repeat(32);
+        let (dropped, freed) = drop_staged(root, &[go.clone(), never]);
+        assert_eq!((dropped, freed), (1, 9));
+        assert!(repo_layout::data_path(&blobs_dir(root), &keep).unwrap().is_file());
+        assert!(!repo_layout::data_path(&blobs_dir(root), &go).unwrap().is_file());
     }
 
     /// Env is process-global; these tests are serialized by a mutex so a

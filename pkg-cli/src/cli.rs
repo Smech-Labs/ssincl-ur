@@ -572,6 +572,15 @@ pub struct UpgradeArgs {
                 Bypassed blockers are reported, never silenced."
     )]
     pub force: bool,
+    #[arg(
+        long,
+        help = "Keep blobs staged by `pkg stage-update` after they have been \
+                installed. By default a successful upgrade drops the ones it \
+                consumed, since an extracted payload's staged copy is the same \
+                bytes stored twice. Keep them to re-apply offline, or when the \
+                cache is deliberately shared."
+    )]
+    pub keep_staged: bool,
 }
 
 #[derive(Args, Debug)]

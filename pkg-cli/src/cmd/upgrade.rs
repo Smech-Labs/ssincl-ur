@@ -107,7 +107,51 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
 
     let repo_idx = chain.shadowed_index();
     let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
-    apply_goals(ctx, &repo_idx, &*store, goals, orphaned.len(), args.dry_run, args.force)
+    apply_goals(ctx, &repo_idx, &*store, goals, orphaned.len(), args.dry_run, args.force)?;
+    if !args.dry_run {
+        reclaim_staged(ctx, args.keep_staged);
+    }
+    Ok(())
+}
+
+/// Drop staged blobs whose bytes are now installed.
+///
+/// Reached only after `apply_goals` returned `Ok`, which means the metadata
+/// commit happened and the closure's payloads are on disk. At that point a
+/// staged blob holding one of those payloads is the same bytes stored twice
+/// and will never be read again; leaving them is how the cache grows until
+/// someone remembers `stage-update --prune`.
+///
+/// Keyed on what is installed rather than on what this transaction fetched,
+/// which is both simpler and stricter: it also reclaims blobs left behind by
+/// an earlier run that staged more than it ended up applying. A failed apply
+/// returns early via `?` and reaches none of this, so bytes stay staged for
+/// the retry -- the moment they are most wanted. Trigger failures are not
+/// apply failures; the transaction has committed and the payloads are
+/// installed either way.
+fn reclaim_staged(ctx: &Ctx, keep: bool) {
+    use crate::common::{cache, verbose};
+    if keep {
+        verbose::log(1, "keeping staged blobs (--keep-staged)".to_string());
+        return;
+    }
+    let (dropped, freed) = reclaim_installed(&ctx.state_root);
+    if dropped == 0 {
+        return;
+    }
+    verbose::log(
+        1,
+        format!("reclaimed {dropped} staged blob(s), {}", cache::human_bytes(freed)),
+    );
+    // Worth one line even though it is the default: a cache quietly emptying
+    // itself is the kind of thing that reads as a bug to whoever is watching
+    // disk usage.
+    if !ctx.json {
+        println!(
+            "reclaimed {dropped} staged blob(s), freed {} (--keep-staged to retain)",
+            cache::human_bytes(freed)
+        );
+    }
 }
 
 /// Plan a set of convergence goals and apply it: the half of an upgrade that
@@ -163,6 +207,19 @@ pub(crate) fn apply_goals(
     Ok(())
 }
 
+/// Staged blobs whose bytes are now installed, dropped. Split out from
+/// [`reclaim_staged`] so the rule -- keyed on the installed set, not on what
+/// one transaction happened to fetch -- is testable without an apply, which
+/// `pkg upgrade` cannot do against anything but the live filesystem.
+fn reclaim_installed(state_root: &std::path::Path) -> (usize, u64) {
+    let Ok(state) = pkg_state::open_readonly(state_root) else {
+        return (0, 0);
+    };
+    let installed: Vec<String> =
+        state.list().map(|(_, m)| m.payload.sha256.clone()).collect();
+    crate::common::cache::drop_staged(state_root, &installed)
+}
+
 /// Packages no repo in the chain pins any more. They are held, not removed:
 /// no pin means no answer, and guessing one is how a system silently loses a
 /// package that merely moved between repos.
@@ -182,4 +239,93 @@ fn report_orphaned(orphaned: &[PackageId], json: bool) {
         "held (no repo in the chain pins these): {}",
         names.join(", ")
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::cache;
+
+    fn stage_blob(state_root: &std::path::Path, sha: &str, body: &[u8]) {
+        let p = repo_layout::data_path(&cache::blobs_dir(state_root), sha).unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+
+    fn install(state_root: &std::path::Path, name: &str, sha: &str) {
+        let mut m = pkg_format::Manifest {
+            meta: Default::default(),
+            package: pkg_format::PackageHeader {
+                name: name.into(),
+                subpkg: "bin".into(),
+                version: "1.0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: pkg_format::PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: sha.into(),
+                size: 0,
+            },
+            deps: Default::default(),
+            multi_installable: pkg_format::MultiInstallable { enabled: false },
+            drops: Default::default(),
+            license: pkg_format::License { spdx: "MIT".into(), files: vec![] },
+            files: vec![],
+            signature: pkg_format::Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        };
+        m.package.arch = "x86_64".into();
+        let mut state = pkg_state::open(state_root).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        tx.add(m.clone()).unwrap();
+        tx.commit().unwrap();
+    }
+
+    // The rule is "staged bytes that are now installed are duplicates", not
+    // "whatever this transaction fetched" -- so a blob left over from an
+    // earlier run that staged more than it applied is reclaimed too, while a
+    // blob for something not installed is left alone.
+    #[test]
+    fn reclaims_installed_digests_and_leaves_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let installed_sha = "aa".repeat(32);
+        let pending_sha = "bb".repeat(32);
+        stage_blob(root, &installed_sha, b"now installed");
+        stage_blob(root, &pending_sha, b"not installed!");
+        install(root, "grep", &installed_sha);
+
+        let (dropped, freed) = reclaim_installed(root);
+        assert_eq!((dropped, freed), (1, 13));
+        assert!(
+            !repo_layout::data_path(&cache::blobs_dir(root), &installed_sha)
+                .unwrap()
+                .is_file()
+        );
+        assert!(
+            repo_layout::data_path(&cache::blobs_dir(root), &pending_sha)
+                .unwrap()
+                .is_file(),
+            "a blob for something not installed is still wanted"
+        );
+    }
+
+    #[test]
+    fn reclaiming_an_empty_cache_is_a_noop() {
+        let tmp = tempfile::tempdir().unwrap();
+        install(tmp.path(), "grep", &"cc".repeat(32));
+        assert_eq!(reclaim_installed(tmp.path()), (0, 0));
+    }
+
+    // An unreadable or absent state root must not panic the tail of a
+    // successful upgrade.
+    #[test]
+    fn reclaiming_without_a_state_root_is_a_noop() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(reclaim_installed(&tmp.path().join("nope")), (0, 0));
+    }
 }

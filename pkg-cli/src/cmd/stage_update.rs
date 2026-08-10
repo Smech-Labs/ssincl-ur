@@ -344,7 +344,7 @@ fn report_plan(ctx: &Ctx, count: usize, total: usize, bytes: u64, dry_run: bool)
         return;
     }
     let verb = if dry_run { "would stage" } else { "staged" };
-    println!("{verb} {count} of {total} blob(s), {}", human(bytes));
+    println!("{verb} {count} of {total} blob(s), {}", cache::human_bytes(bytes));
 }
 
 fn report_prune(ctx: &Ctx, dropped: usize, freed: u64) {
@@ -359,22 +359,7 @@ fn report_prune(ctx: &Ctx, dropped: usize, freed: u64) {
         println!("nothing to prune");
         return;
     }
-    println!("pruned {dropped} staged blob(s), freed {}", human(freed));
-}
-
-fn human(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut v = bytes as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i < UNITS.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{v:.1} {}", UNITS[i])
-    }
+    println!("pruned {dropped} staged blob(s), freed {}", cache::human_bytes(freed));
 }
 
 #[cfg(test)]
@@ -423,11 +408,4 @@ mod tests {
         assert!(stray.is_file(), "a non-blob file must survive a prune");
     }
 
-    #[test]
-    fn human_sizes_read_naturally() {
-        assert_eq!(human(0), "0 B");
-        assert_eq!(human(512), "512 B");
-        assert_eq!(human(2048), "2.0 KiB");
-        assert_eq!(human(5 * 1024 * 1024), "5.0 MiB");
-    }
 }

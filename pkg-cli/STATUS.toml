@@ -2,8 +2,31 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 83
-last_updated = "2026-08-09"
+last_updated = "2026-08-10"
 notes = """
+2026-08-10 (staged-blob lifecycle, maintainer-sanctioned): `pkg upgrade` now
+reclaims staged blobs whose bytes it installed, with --keep-staged to opt out.
+An extracted payload's staged copy is the same bytes stored twice, so leaving
+them grew the cache until someone ran `stage-update --prune`. Keyed on the
+INSTALLED set rather than on what the transaction fetched: simpler, and it also
+sweeps blobs left by an earlier run that staged more than it applied. Skipped
+on --dry-run and unreachable after a failed apply, so bytes survive for a retry
+-- the moment staging is most valuable. Reported on stdout even though it is
+the default, since a cache silently emptying itself reads as a bug.
+
+Earlier the same day: the staged cache moved from $HOME to <state-root>/cache/
+blobs. It was per-user, but blobs are written by one invocation and read by
+another and those are routinely different users -- sudo sets HOME from the
+target user, so stage-update wrote ~/.cache and `sudo pkg upgrade` looked in
+/root/.cache and silently re-fetched everything. Also: blobs are hashed on the
+way in (the local-repo path had no verification at all) and checked for damage
+before reuse (size by default, --verify to re-hash).
+
+Coverage gap worth knowing: the reclaim is unit-tested via reclaim_installed,
+not end-to-end, because `pkg upgrade` has no --root and an integration test
+cannot apply against the live filesystem. Same limitation already noted for the
+stage/consume round trip, which goes through `compose root` instead.
+
 2026-08-09 (offline air-gap updates LANDED, maintainer-requested): new
 `pkg offline` noun with three legs -- export-pins, bundle-create, upgrade --
 specified in docs/design/offline-update.md and documented in
