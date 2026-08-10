@@ -89,14 +89,14 @@ IMPORT_BIN   := $(REPO)/target/debug/examples/import_to_stage_repo
 
 UNIT_SRC    := $(REPO)/systemd
 UNIT_DST    := $(HOME)/.config/systemd/user
-UNITS       := dispatcher.service designer-run.service dispatch-web.service designer-api.service license-api.service cve-api.service upstream-resolver-api.service upstream-watcher.service cve-watcher.service bump-watcher.service
+UNITS       := dispatcher.service designer-run.service dispatch-web.service designer-api.service license-api.service malware-api.service cve-api.service upstream-resolver-api.service upstream-watcher.service cve-watcher.service bump-watcher.service
 # upstream-watcher and cve-watcher are installed but intentionally absent
 # from UNIT_NAMES: both are opt-in. upstream-watcher needs a curated
 # watch-config and files candidates continuously; cve-watcher needs a
 # curated cve-watcher.toml and a full refresh downloads the OSV dumps
 # (hundreds of MB). Start them with `systemctl --user enable --now
 # upstream-watcher` / `... cve-watcher`.
-UNIT_NAMES  := dispatcher designer-run dispatch-web designer-api license-api cve-api upstream-resolver-api upstream-watcher cve-watcher bump-watcher
+UNIT_NAMES  := dispatcher designer-run dispatch-web designer-api license-api malware-api cve-api upstream-resolver-api upstream-watcher cve-watcher bump-watcher
 
 # Designer dispatcher token: long-lived (10y) operator-role token,
 # verified by the daemon against the auth pubkey baked into
