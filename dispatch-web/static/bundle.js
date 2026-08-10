@@ -8454,7 +8454,13 @@
         { href: `#/malware/scans/${encodeURIComponent(ms.id)}` },
         "scan",
       );
-      const n = ms.finding_count || 0;
+      // What is still open after waivers, not what the scan recorded --
+      // this line stands next to a promote button, and the gate answers
+      // to the same overlay.
+      const n =
+        ms.open_finding_count === undefined || ms.open_finding_count === null
+          ? ms.finding_count || 0
+          : ms.open_finding_count;
       malFree =
         n > 0
           ? h("span", { title: `max severity ${ms.max_severity}` }, [
@@ -8467,7 +8473,7 @@
                 class: "muted",
                 title: `ruleset ${ms.ruleset_version}, engine ${ms.engine}`,
               },
-              "no gating findings",
+              ms.finding_count ? "no gating findings (all waived)" : "no gating findings",
             );
     }
 
@@ -11487,6 +11493,22 @@
     return [...best.values()];
   }
 
+  // The findings column reports what is still OPEN, not what the scan
+  // recorded: waiving the last finding has to visibly empty the row,
+  // otherwise the queue keeps advertising work that is already done.
+  // `open_finding_count` is absent on an older API, in which case the
+  // scan's own count is the best available answer.
+  function malOpenCell(s) {
+    const n = s.open_finding_count;
+    if (n === undefined || n === null) return String(s.finding_count);
+    if (n > 0) return String(n);
+    return h(
+      "span",
+      { class: "mal-waived", title: `${s.finding_count} finding(s), all waived` },
+      "0 (waived)",
+    );
+  }
+
   function malScanTable(scans) {
     const sorted = scans.slice().sort((a, b) => {
       const d = (MAL_SEV_ORDER[b.max_severity] || 0) - (MAL_SEV_ORDER[a.max_severity] || 0);
@@ -11507,7 +11529,7 @@
           h("td", null, h("a", { href: `#/malware/scans/${encodeURIComponent(s.id)}` }, s.source_name)),
           h("td", { class: "mono" }, s.version || "-"),
           h("td", { class: "mono" }, s.subject_kind),
-          h("td", { class: "mono" }, String(s.finding_count)),
+          h("td", { class: "mono" }, malOpenCell(s)),
           h("td", null, malSevBadge(s.max_severity)),
           h("td", null, malStatusBadge(s.status)),
           h("td", { class: "mono muted" }, String(s.scanned_at || "").slice(0, 19)),
@@ -11543,15 +11565,31 @@
     ]));
 
     const findings = scan.findings || [];
-    const gating = findings.filter((f) => !f.shadow);
-    const shadow = findings.filter((f) => f.shadow);
+    // `waived` is the read-time overlay: a waiver decided AFTER this
+    // scan was recorded. The stored row still says shadow=false because
+    // that is what the scan saw, so a waived finding has to be pulled
+    // out of the gating list here rather than left to look unanswered.
+    const waived = findings.filter((f) => f.waived);
+    const gating = findings.filter((f) => !f.shadow && !f.waived);
+    const shadow = findings.filter((f) => f.shadow && !f.waived);
 
     wrap.appendChild(h("h3", null, `gating findings (${gating.length})`));
     wrap.appendChild(
       gating.length
         ? malFindingTable(gating, scan)
-        : h("p", { class: "muted" }, "none: nothing here blocks promotion."),
+        : h(
+            "p",
+            { class: "muted" },
+            waived.length
+              ? "none: every finding here is waived, so this scan no longer blocks promotion."
+              : "none: nothing here blocks promotion.",
+          ),
     );
+
+    if (waived.length) {
+      wrap.appendChild(h("h3", null, `waived (${waived.length})`));
+      wrap.appendChild(malFindingTable(waived, scan));
+    }
 
     if (shadow.length) {
       // Kept visible but clearly separated. These are calibration data
@@ -11611,12 +11649,27 @@
             // records the finding, so there is nothing further to reveal.
             h("td", { class: "mono", title: f.path }, f.path),
             h("td", { class: "mono", title: f.evidence }, f.evidence),
-            h("td", null, malWaiveBtn(f, scan)),
+            h("td", null, f.waived ? malWaivedBadge(f.waived) : malWaiveBtn(f, scan)),
           ]),
         )),
       ]));
     }
     return out;
+  }
+
+  // What a curator gets back for having decided. The reason and the
+  // actor are on the row rather than only in a list somewhere else --
+  // the question this answers is "did my waive land", and a bare word
+  // does not answer it.
+  function malWaivedBadge(w) {
+    return h(
+      "span",
+      {
+        class: "mal-waived",
+        title: `${w.reason} -- ${w.decided_by} ${String(w.decided_at || "").slice(0, 19)}`,
+      },
+      "waived",
+    );
   }
 
   // Waivers are content-addressed, so the button carries the blob hash

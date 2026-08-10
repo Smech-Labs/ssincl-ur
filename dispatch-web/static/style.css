@@ -685,6 +685,11 @@ table.malware-findings td:first-child, table.malware-findings th:first-child {
 table.malware-findings td:last-child, table.malware-findings th:last-child {
   width: 6em;
 }
+/* A finding a curator has already answered: amber, matching the word
+   "waived" everywhere else in the review surfaces. Set aside is not the
+   same as clean, so it does not get the green. */
+.mal-waived { color: var(--warn); font-family: var(--mono); }
+
 table.malware-verdicts td:first-child, table.malware-verdicts th:first-child {
   width: 8em;
 }
