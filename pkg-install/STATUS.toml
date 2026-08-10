@@ -2,8 +2,29 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-07-31"
+last_updated = "2026-08-10"
 notes = """
+2026-08-10 (blocked removals are now named, maintainer-requested): the
+refusal said "1 removal(s) are blocked; use --force to override" and nothing
+else -- neither which removal nor what held it. The only way to find out was to
+re-run with --force, i.e. to do the thing you were unsure about in order to
+learn whether you should. Found on the dogfood VM, where an offline upgrade
+refused and the answer turned out to be KernelModuleHolds{kvm_intel}.
+
+Both halves already had a Display (pkg_state::PackageId, pkg_gc::RemoveBlocker);
+nothing was formatting them. Added Display for plan::RemoveBlocker plus
+plan::describe_blockers() (exported), capped at NAMED_BLOCKERS=10 with an
+"... and N more" tail -- a transaction touching a shared library can block on
+hundreds of consumers, and silent truncation would read as "that is all of
+them". Error::Blocked now renders through it. Guest output:
+
+  error: install: removal blocked by 1 gc check(s); ...:
+    linux-kernel-stable/mod: kernel module 'kvm_intel' is loaded
+
+pkg-cli was doing the same thing in three places (remove and autoremove printed
+a bare count at plan time, install printed the bypass list with {:?}); all three
+now call describe_blockers. No behavior change beyond the message.
+
 2026-07-31 (cross-lane note, triggers-runner fix): no behavior change here,
 but dispatch_triggers' contract shifted underneath it. RunMode is no longer an
 informational label: Online now means the trigger runs directly on the live

@@ -101,8 +101,9 @@ fn remove_packages(ctx: &Ctx, args: &RemoveArgs, names: &[String]) -> Result<(),
     super::install::print_plan(&plan, ctx.json);
     if !plan.gc_checks.is_empty() {
         return Err(Error::Install(format!(
-            "removal blocked by {} gc check(s); use --force at apply time once supported",
-            plan.gc_checks.len()
+            "removal blocked by {} gc check(s); use --force at apply time once supported:{}",
+            plan.gc_checks.len(),
+            pkg_install::describe_blockers(&plan.gc_checks)
         )));
     }
     if args.dry_run {

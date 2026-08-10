@@ -33,10 +33,15 @@ EVERY round trip forever -- a permanent self-renewing delta. Digest-only now.
 Together: 1.9 GiB -> 101.5 MiB for the same 6 upgrades (the plan's own fetch
 estimate is 105 MB, so the bundle is now almost exactly the bytes needed).
 
-Surfaced, not fixed (other lanes): `pkg upgrade`'s apply reports "N removal(s)
-are blocked" without naming them -- only --force reveals it was
-KernelModuleHolds{kvm_intel}. Naming the blocker in the refusal would save the
-round trip. Also `pkg offline upgrade` inherits --force as a subcommand flag,
+FIXED same day (maintainer-requested, crosses into pkg-install): blocked
+removals are now named. remove and autoremove printed a bare count at plan
+time; install printed the --force bypass list with {:?}, handing an operator
+`KernelModuleHolds { module: "kvm_intel" }`. All three now call the new
+pkg_install::describe_blockers, which renders "linux-kernel-stable/mod: kernel
+module 'kvm_intel' is loaded" and caps at 10 with an "... and N more" tail.
+Verified in the guest.
+
+Still surfaced, not fixed:  `pkg offline upgrade` inherits --force as a subcommand flag,
 so `pkg --force offline upgrade` fails with a clap error; that is consistent
 with the other verbs, just easy to get wrong.
 

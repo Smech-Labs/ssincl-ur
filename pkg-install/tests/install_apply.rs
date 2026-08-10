@@ -317,6 +317,15 @@ fn remove_blocks_when_gc_check_present() {
     };
     assert_eq!(blockers.len(), 1);
 
+    // The refusal has to say WHICH removal and WHY. A bare count leaves an
+    // operator with only one way to find out -- re-run with --force, i.e. do
+    // the thing they were unsure about in order to learn whether they should.
+    let msg = format!("{}", Error::Blocked(blockers));
+    assert!(msg.contains("nv/bin"), "names the package: {msg}");
+    assert!(msg.contains("nvidia"), "names the module holding it: {msg}");
+    assert!(msg.contains("--force"), "{msg}");
+    assert!(!msg.contains("KernelModuleHolds"), "Display, not Debug: {msg}");
+
     // Files + metadata both untouched.
     assert!(rootfs.path().join("usr/lib/modules/6.0.0/nvidia.ko").exists());
     assert!(

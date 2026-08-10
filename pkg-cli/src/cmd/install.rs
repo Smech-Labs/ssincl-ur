@@ -257,9 +257,10 @@ pub(crate) fn render_result(r: &pkg_install::TxResult, json: bool) -> String {
             "\n--force bypassed {} blocker(s):",
             r.overridden_blockers.len()
         ));
-        for b in &r.overridden_blockers {
-            out.push_str(&format!("\n  {} {:?}", b.package.name, b.reason));
-        }
+        // Named, not counted, and Display rather than Debug: the operator gets
+        // "kernel module 'kvm_intel' is loaded", not
+        // `KernelModuleHolds { module: "kvm_intel" }`.
+        out.push_str(&pkg_install::describe_blockers(&r.overridden_blockers));
     }
     out
 }

@@ -35,7 +35,11 @@ pub enum Error {
     )]
     ManifestMissing(Selected),
 
-    #[error("{} removal(s) are blocked; use --force to override", _0.len())]
+    #[error(
+        "{} removal(s) are blocked; use --force to override:{}",
+        _0.len(),
+        crate::plan::describe_blockers(_0)
+    )]
     Blocked(Vec<RemoveBlocker>),
 }
 

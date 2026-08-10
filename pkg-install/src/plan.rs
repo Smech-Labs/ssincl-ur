@@ -78,6 +78,39 @@ pub struct RemoveBlocker {
     pub reason: BlockerReason,
 }
 
+/// Both halves already print themselves; this just joins them, so no caller
+/// has to reach for `{:?}` and hand an operator `KernelModuleHolds { module:
+/// "kvm_intel" }` where "kernel module 'kvm_intel' is loaded" was available.
+impl std::fmt::Display for RemoveBlocker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.package, self.reason)
+    }
+}
+
+/// How many blockers a refusal spells out before summarizing. Enough to act
+/// on, not a wall of text: a transaction touching a shared library can block
+/// on hundreds of consumers, and the first few are representative.
+pub const NAMED_BLOCKERS: usize = 10;
+
+/// The blockers as indented lines, named and explained, for a refusal or a
+/// bypass report.
+///
+/// Lives here rather than in each caller because every one of them had the
+/// same bug: reporting the count alone. "1 removal(s) are blocked" tells an
+/// operator neither which removal nor what held it, so the only way to find
+/// out was to re-run with `--force` -- to do the thing you were unsure about
+/// in order to learn whether you should.
+pub fn describe_blockers(blockers: &[RemoveBlocker]) -> String {
+    let mut out = String::new();
+    for b in blockers.iter().take(NAMED_BLOCKERS) {
+        out.push_str(&format!("\n  {b}"));
+    }
+    if let Some(rest) = blockers.len().checked_sub(NAMED_BLOCKERS).filter(|n| *n > 0) {
+        out.push_str(&format!("\n  ... and {rest} more"));
+    }
+    out
+}
+
 /// Re-export of `pkg_gc::RemoveBlocker`. Variants:
 /// - `InstalledBinaryNeeds { binary, soname }` -- another package's
 ///   ELF still DT_NEEDs a soname provided by this package.
@@ -86,3 +119,49 @@ pub struct RemoveBlocker {
 /// - `KernelModuleHolds { module }` -- a `.ko` shipped by this
 ///   package is currently loaded (per `/proc/modules`).
 pub use pkg_gc::RemoveBlocker as BlockerReason;
+
+#[cfg(test)]
+mod blocker_tests {
+    use super::*;
+
+    fn blocker(name: &str, module: &str) -> RemoveBlocker {
+        RemoveBlocker {
+            package: pkg_state::PackageId::new(name, "bin"),
+            reason: BlockerReason::KernelModuleHolds { module: module.into() },
+        }
+    }
+
+    #[test]
+    fn a_blocker_names_the_package_and_the_reason_in_prose() {
+        let line = format!("{}", blocker("linux-kernel-stable", "kvm_intel"));
+        assert_eq!(line, "linux-kernel-stable/bin: kernel module 'kvm_intel' is loaded");
+    }
+
+    #[test]
+    fn every_blocker_is_listed_up_to_the_cap() {
+        let few: Vec<RemoveBlocker> = (0..3).map(|i| blocker(&format!("p{i}"), "m")).collect();
+        let out = describe_blockers(&few);
+        assert_eq!(out.lines().count(), 4, "leading newline plus one per blocker");
+        for i in 0..3 {
+            assert!(out.contains(&format!("p{i}/bin")), "{out}");
+        }
+        assert!(!out.contains("more"), "{out}");
+    }
+
+    /// A transaction touching a shared library can block on hundreds of
+    /// consumers. The operator gets a usable sample and an honest count of
+    /// what was left out -- never a silent truncation.
+    #[test]
+    fn a_long_list_is_capped_and_says_how_many_it_dropped() {
+        let many: Vec<RemoveBlocker> =
+            (0..NAMED_BLOCKERS + 7).map(|i| blocker(&format!("p{i}"), "m")).collect();
+        let out = describe_blockers(&many);
+        assert!(out.contains("... and 7 more"), "{out}");
+        assert_eq!(out.lines().count(), NAMED_BLOCKERS + 2);
+    }
+
+    #[test]
+    fn no_blockers_is_no_text_at_all() {
+        assert_eq!(describe_blockers(&[]), "");
+    }
+}

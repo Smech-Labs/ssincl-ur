@@ -22,7 +22,7 @@ mod store;
 pub use engine::{Engine, open};
 pub use error::Error;
 pub use options::ApplyOptions;
-pub use plan::{BlockerReason, FetchSpec, Plan, RemoveBlocker};
+pub use plan::{BlockerReason, FetchSpec, Plan, RemoveBlocker, describe_blockers};
 pub use result::{NeedsRestart, TxResult};
 pub use store::PayloadStore;
 

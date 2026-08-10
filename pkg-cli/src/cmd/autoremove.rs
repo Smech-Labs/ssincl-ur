@@ -98,8 +98,9 @@ pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Resul
     super::install::print_plan(&plan, ctx.json);
     if !plan.gc_checks.is_empty() && !force {
         return Err(Error::Install(format!(
-            "orphan removal blocked by {} gc check(s); re-run with --force to override",
-            plan.gc_checks.len()
+            "orphan removal blocked by {} gc check(s); re-run with --force to override:{}",
+            plan.gc_checks.len(),
+            pkg_install::describe_blockers(&plan.gc_checks)
         )));
     }
     if dry_run {
