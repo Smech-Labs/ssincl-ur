@@ -194,50 +194,71 @@ pub fn bundle_create(ctx: &Ctx, args: OfflineBundleCreateArgs) -> Result<(), Err
     Ok(())
 }
 
-/// Converge every name the pins file lists onto what the chain pins for it.
-/// Returns the goals plus the names no repo in the chain answers for.
+/// Converge what the air-gapped system actually has onto what the chain pins
+/// for it. Returns the goals plus the names no repo in the chain answers for.
+///
+/// One goal per installed `(name, subpkg)`, mirroring `pkg upgrade` exactly.
+/// Expanding each name to the chain's full subpkg set instead looks harmless
+/// and is not: `coreutils` carries `dev`, `doc`, `man`, `lang`, `debug` and
+/// `source` beside `bin` and `lib`, and none of them are on a running system
+/// that never asked for them. On the dogfood VM that turned 211 installed
+/// subpkgs into 2166 goals and a 1.9 GiB bundle, nine tenths of it artifacts
+/// the receiving side would refuse to install anyway -- `pkg upgrade` never
+/// installs a fresh subpkg, so a `dev` the system does not have is not
+/// something an upgrade could ever land.
+///
+/// A subpkg the pinned build no longer carries gets no goal. It is not held
+/// either: the name is answered for, and the receiving side works out the
+/// removal from the bundle's own pins.
 fn converge_goals(chain: &chain::RepoChain, pins: &PinsFile) -> (Vec<Goal>, Vec<String>) {
     let mut goals = Vec::new();
-    let mut held = Vec::new();
-    for name in pins.names() {
-        // A pin names a name; the subpkg set comes from the pinned build, not
-        // from what the air-gapped system happens to have installed. That is
-        // what lets a build that gained a subpkg ship it.
-        let ids = chain.subpkgs_of(name);
-        if ids.is_empty() {
-            held.push(name.to_string());
+    let mut held: BTreeSet<String> = BTreeSet::new();
+    for e in &pins.installed {
+        // Empty means the chain cannot answer for the name at all, which is a
+        // reason to hold. A name it answers for that merely lacks this subpkg
+        // is the shed case just below.
+        if chain.subpkgs_of(&e.name).is_empty() {
+            held.insert(e.name.clone());
             continue;
         }
-        for id in ids {
-            if let Some(pinned) = chain.pinned(&id) {
-                goals.push(Goal::Converge(Selected::from_manifest(pinned)));
-            }
+        let id = PackageId::new(e.name.clone(), e.subpkg.clone());
+        if let Some(pinned) = chain.pinned(&id) {
+            goals.push(Goal::Converge(Selected::from_manifest(pinned)));
         }
     }
-    (goals, held)
+    (goals, held.into_iter().collect())
 }
 
 /// The package names whose bytes the air-gapped system does not already have.
 ///
-/// Decided per name, then every subpkg of that name ships -- including the ones
-/// that did not change. A pin names a name and the receiving side derives the
+/// Decided per name, then every *resolved* subpkg of that name ships --
+/// including the ones that did not change. Resolved, not every subpkg the chain
+/// carries: the closure is built from what the system has installed plus what
+/// that requires, so a `dev` or `doc` it never asked for is not in play here.
+/// A pin names a name and the receiving side derives the
 /// bundle's pin map from the bundle's own contents, so shipping `coreutils/bin`
 /// alone would make the bundle pin a `coreutils` that carries only `bin`, and
 /// the receiver would correctly conclude that `coreutils/lib` is a subpkg the
 /// pinned build sheds and remove it.
 ///
-/// Identity is the payload digest, never the N-V-R alone: a rebuild at an
-/// unchanged N-V-R, and the same N-V-R built by a different repo, are both real
-/// work that a version comparison cannot see.
+/// Identity is the payload digest, and *only* the digest -- the same rule
+/// `pkg upgrade` converges by. A rebuild at an unchanged N-V-R is real work no
+/// version comparison can see, and, symmetrically, a release bump that
+/// reproduced identical bytes is not work at all.
+///
+/// Comparing N-V-R as well looks like belt and braces and is not: it ships
+/// artifacts the receiving side will then decline to install, because its
+/// resolver skips a converge goal whose digest already matches. On the dogfood
+/// VM that was 7 of 11 names -- systemd 261.2-5 and -6 are byte-identical, as
+/// are dbus -15/-16 and tzdata 2026c-1/-2 -- so the bundle carried them and the
+/// plan then did nothing with them.
 fn delta_names<'a>(selected: &'a [Selected], pins: &PinsFile) -> BTreeSet<&'a str> {
     let have = pins.by_id();
     let mut ship = BTreeSet::new();
     for s in selected {
         let moved = match have.get(&(s.id.name.as_str(), s.id.subpkg.as_str())) {
             None => true,
-            Some(e) => {
-                e.version != s.version || e.release != s.release || e.sha256 != s.digest
-            }
+            Some(e) => e.sha256 != s.digest,
         };
         if moved {
             ship.insert(s.id.name.as_str());
@@ -744,10 +765,42 @@ mod tests {
     }
 
     #[test]
-    fn a_release_bump_ships() {
+    fn a_release_bump_with_different_bytes_ships() {
         let pins = pins_of(&[("coreutils", "bin", "9.11", 3, &d(A))]);
         let selected = [sel("coreutils", "bin", "9.11", 4, &d(B))];
         assert_eq!(delta_names(&selected, &pins), ["coreutils"].into_iter().collect());
+    }
+
+    /// The symmetric case, and the one the dogfood VM caught: a release bump
+    /// that reproduced byte-identically is not work. Shipping it means the
+    /// receiving side declines to install what it was just handed, because its
+    /// resolver skips a converge goal whose digest already matches.
+    #[test]
+    fn a_release_bump_that_reproduced_identical_bytes_does_not_ship() {
+        let pins = pins_of(&[("systemd", "bin", "261.2", 5, &d(A))]);
+        let selected = [sel("systemd", "bin", "261.2", 6, &d(A))];
+        assert!(delta_names(&selected, &pins).is_empty());
+    }
+
+    /// ... but a byte-identical sibling still rides along when something else
+    /// under the same name genuinely moved, or the receiver would read the
+    /// bundle's pin as a build that sheds it.
+    #[test]
+    fn a_reproduced_sibling_still_ships_when_the_name_moves() {
+        let pins = pins_of(&[
+            ("shadow", "bin", "4.20.0", 1, &d(A)),
+            ("shadow", "data", "4.20.0", 1, &d(B)),
+        ]);
+        let selected = [
+            sel("shadow", "bin", "4.20.2", 1, &d("cc")),
+            sel("shadow", "data", "4.20.2", 1, &d(B)),
+        ];
+        let ship = delta_names(&selected, &pins);
+        assert_eq!(ship, ["shadow"].into_iter().collect());
+        assert_eq!(
+            selected.iter().filter(|s| ship.contains(s.id.name.as_str())).count(),
+            2
+        );
     }
 
     /// Convergence is identity against the pinned bytes, so a rebuild that kept

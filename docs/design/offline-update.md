@@ -105,16 +105,40 @@ nowhere else.
 
 C resolves against its own chain, exactly as an online `pkg upgrade` on A would:
 
-1. For each package **name** in the pins file, take the subpkg set the chain
-   pins for that name and converge onto it. A name no repo in the chain pins is
-   **held** and reported by name -- never guessed at, matching what `pkg upgrade`
-   does with the same situation.
+1. Converge each installed `(name, subpkg)` the pins file lists onto what the
+   chain pins for it -- one goal per entry, mirroring `pkg upgrade` exactly. A
+   name no repo in the chain pins is **held** and reported by name, never
+   guessed at, matching what `pkg upgrade` does with the same situation.
 2. Resolve the closure. Because there is no installed state to resolve against,
    the closure is complete: a dependency A has never seen arrives as an ordinary
    member rather than having to be inferred. This is also why C never needs to
    reconstruct A's manifests, and never pays for a full-history index.
-3. Ship a name when any of its resolved subpkgs is absent from the pins file, or
-   differs in `(version, release)`, or differs in payload digest.
+3. Ship a name when any of its resolved subpkgs is absent from the pins file or
+   differs in **payload digest**.
+
+### Goals are per installed subpkg, not per name
+
+Step 1 is deliberately entry-by-entry. Expanding each installed *name* to the
+subpkg set the chain carries for it looks like the more general thing to do, and
+is wrong: `coreutils` carries `dev`, `doc`, `man`, `lang`, `debug` and `source`
+beside `bin` and `lib`, and a running system that never asked for those does not
+have them. On the dogfood VM that turned 211 installed subpkgs into 2166 goals
+and a 1.9 GiB bundle -- nine tenths of it artifacts the receiving side would
+refuse to install anyway, since `pkg upgrade` never installs a fresh subpkg.
+
+### The delta test is the digest, and only the digest
+
+Step 3 compares payload digests. Not `(version, release)` as well: that is the
+same rule `pkg upgrade` converges by, and any stricter test ships artifacts the
+receiving side then declines to install, because its resolver skips a converge
+goal whose digest already matches.
+
+The case is real, not theoretical. On the dogfood VM, `systemd` 261.2-5 and
+261.2-6 are byte-identical, as are `dbus` -15 and -16 and `tzdata` 2026c-1 and
+-2: release bumps that reproduced. An N-V-R-aware test called 11 names moved
+where 4 had; worse, it would have called them moved on *every* round trip
+forever, since applying the bundle changes nothing and leaves A's recorded
+N-V-R exactly where it was. A permanent, self-renewing delta.
 
 ### The delta is name-granular, and must be
 

@@ -726,3 +726,48 @@ fn a_missing_bundle_or_key_file_names_the_path() {
     ]));
     assert!(err.contains("no-such.pub"), "{err}");
 }
+
+/// A subpkg the system does not have is not bundled, even when its name moved.
+///
+/// Caught on the dogfood VM: expanding each installed name to the chain's full
+/// subpkg set turned 211 installed subpkgs into 2166 goals and a 1.9 GiB
+/// bundle, most of it `dev` / `doc` / `man` artifacts the guest never had.
+/// `pkg upgrade` never installs a fresh subpkg, so none of it could ever have
+/// landed -- it was pure freight.
+#[test]
+fn a_subpkg_the_system_does_not_have_is_not_bundled() {
+    let env = Env::new();
+    let bin_old = env.pkg("libfoo", "bin", "1.0.0", 1, b"bin v1");
+    let bin_new = env.pkg("libfoo", "bin", "2.0.0", 1, b"bin v2");
+    // The repo also carries dev and doc at both versions. The system has
+    // neither, and an upgrade would never install them.
+    let extras: Vec<Pkg> = ["dev", "doc"]
+        .iter()
+        .flat_map(|s| {
+            [
+                env.pkg("libfoo", s, "1.0.0", 1, format!("{s} v1").as_bytes()),
+                env.pkg("libfoo", s, "2.0.0", 1, format!("{s} v2").as_bytes()),
+            ]
+        })
+        .collect();
+    env.publish(&bin_old);
+    env.publish(&bin_new);
+    for p in &extras {
+        env.publish(p);
+    }
+    env.install(&bin_old);
+    env.pin(&[("libfoo", "2.0.0", 1)]);
+
+    ok(&env.export_pins(&[]));
+    let built = ok(&env.bundle_create(&["--json"]));
+    let v: serde_json::Value = serde_json::from_str(&built).unwrap();
+    assert_eq!(v["packages"], 1);
+    assert_eq!(v["subpkgs"], 1, "only the installed subpkg ships: {built}");
+
+    let plan = ok(&env.offline_upgrade(&[]));
+    assert!(plan.contains("~ libfoo/bin 1.0.0-1 -> 2.0.0-1"), "{plan}");
+    assert!(!plan.contains("libfoo/dev"), "{plan}");
+    assert!(!plan.contains("libfoo/doc"), "{plan}");
+    // ... and nothing is removed: the system never had them to lose.
+    assert!(!plan.contains("remove:"), "{plan}");
+}

@@ -55,9 +55,14 @@ The digest is not decoration. Convergence is identity against the pinned
 artifact's bytes, never a version comparison, so a rebuild at an unchanged
 N-V-R is real work. A delta computed from versions alone would skip it.
 .SS bundle-create
-Converges every name the pins file lists onto what this host's chain pins,
-resolves the closure, and bundles the packages whose bytes the air-gapped
-system does not already have.
+Converges each installed subpackage the pins file lists onto what this host's
+chain pins for it, resolves the closure, and bundles the packages whose bytes
+the air-gapped system does not already have.
+.PP
+"Does not already have" is decided on the payload digest alone -- the same rule
+.BR pkg-upgrade (1)
+converges by. A release bump that reproduced byte-identically is not work, and
+shipping it would only be freight the receiving side declines to install.
 .PP
 The delta is decided per package name, and every subpackage of a moving name
 ships -- including ones that did not change. A pin names a name, and the

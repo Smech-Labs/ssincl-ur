@@ -4,6 +4,42 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 83
 last_updated = "2026-08-10"
 notes = """
+2026-08-10 (offline round trip VALIDATED on the dogfood VM; two real bugs
+found and fixed): drove the full three-leg trip against urlinux-disk and the
+live /data/repo chain, moving files in and out with guestfish -- genuine
+sneakernet, no network path between the two ends.
+
+Leg 1 in the guest: 131 packages / 211 subpkgs, repos ["Common","Base"] and
+both live signing keys recorded straight off installed state. Leg 3 applied
+with NO --trust-key ("trust: 2 key(s) -- 2 from installed state, 0 given",
+"verify 10 manifest(s): 10 ok"), converged 6 upgrades incl. the kernel, and the
+guest cold-booted through sd-boot on 7.1.5-3. Re-running the same bundle plans
+nothing; a re-export says "already current against this chain".
+
+BUG 1 -- goals were per NAME, expanded to the chain's full subpkg set. That
+turned 211 installed subpkgs into 2166 goals and a 1.9 GiB bundle: dev/doc/man/
+lang/debug/source the guest never had and that `pkg upgrade` would never
+install (it never installs a fresh subpkg). Now one goal per installed
+(name, subpkg), mirroring upgrade exactly.
+
+BUG 2 -- the delta test compared (version, release, digest). Convergence is the
+DIGEST, full stop; comparing N-V-R too ships artifacts the receiver then
+declines to install, because its resolver skips a converge goal whose digest
+matches. Live: systemd 261.2-5/-6, dbus -15/-16 and tzdata 2026c-1/-2 are
+byte-identical release bumps. Worse, applying such a bundle changes nothing and
+leaves the recorded N-V-R where it was, so those names would be re-shipped on
+EVERY round trip forever -- a permanent self-renewing delta. Digest-only now.
+
+Together: 1.9 GiB -> 101.5 MiB for the same 6 upgrades (the plan's own fetch
+estimate is 105 MB, so the bundle is now almost exactly the bytes needed).
+
+Surfaced, not fixed (other lanes): `pkg upgrade`'s apply reports "N removal(s)
+are blocked" without naming them -- only --force reveals it was
+KernelModuleHolds{kvm_intel}. Naming the blocker in the refusal would save the
+round trip. Also `pkg offline upgrade` inherits --force as a subcommand flag,
+so `pkg --force offline upgrade` fails with a clap error; that is consistent
+with the other verbs, just easy to get wrong.
+
 2026-08-10 (staged-blob lifecycle, maintainer-sanctioned): `pkg upgrade` now
 reclaims staged blobs whose bytes it installed, with --keep-staged to opt out.
 An extracted payload's staged copy is the same bytes stored twice, so leaving
