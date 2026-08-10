@@ -508,7 +508,16 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
     // `held` is zero by construction: a name the bundle does not carry is
     // unchanged, not orphaned, and saying otherwise restates the exact failure
     // this command exists to avoid.
-    super::upgrade::apply_goals(ctx, &repo_idx, &store as &dyn PayloadStore, goals, 0, args.dry_run, args.force)
+    super::upgrade::apply_goals(
+        ctx,
+        &repo_idx,
+        &store as &dyn PayloadStore,
+        goals,
+        0,
+        args.dry_run,
+        args.force,
+        args.keep_staged,
+    )
 }
 
 /// Goals for the installed packages the bundle speaks for. Returns the goals
@@ -864,6 +873,7 @@ mod tests {
             no_verify,
             dry_run: false,
             force: false,
+            keep_staged: false,
         }
     }
 

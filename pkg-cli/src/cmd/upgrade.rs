@@ -107,11 +107,16 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
 
     let repo_idx = chain.shadowed_index();
     let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
-    apply_goals(ctx, &repo_idx, &*store, goals, orphaned.len(), args.dry_run, args.force)?;
-    if !args.dry_run {
-        reclaim_staged(ctx, args.keep_staged);
-    }
-    Ok(())
+    apply_goals(
+        ctx,
+        &repo_idx,
+        &*store,
+        goals,
+        orphaned.len(),
+        args.dry_run,
+        args.force,
+        args.keep_staged,
+    )
 }
 
 /// Drop staged blobs whose bytes are now installed.
@@ -159,8 +164,15 @@ fn reclaim_staged(ctx: &Ctx, keep: bool) {
 ///
 /// `pkg offline upgrade` resolves against a hand-carried bundle rather than a
 /// repo chain, but everything from here on -- the plan, the report, the
-/// confirmation gate, the transaction, the triggers -- must be identical, or
-/// the two paths would drift into answering the same question differently.
+/// confirmation gate, the transaction, the triggers, the staged-blob reclaim
+/// -- must be identical, or the two paths would drift into answering the same
+/// question differently.
+///
+/// The reclaim lives here rather than in each caller for exactly that reason.
+/// It is keyed on what ends up installed, not on where the bytes came from, so
+/// an offline apply correctly reclaims blobs an earlier online `stage-update`
+/// left behind: those payloads are now on disk, and the staged copies are the
+/// same bytes twice over regardless of which store served them.
 pub(crate) fn apply_goals(
     ctx: &Ctx,
     repo_idx: &pkg_resolve::RepoIndex,
@@ -169,6 +181,7 @@ pub(crate) fn apply_goals(
     held: usize,
     dry_run: bool,
     force: bool,
+    keep_staged: bool,
 ) -> Result<(), Error> {
     let mut engine = pkg_install::open(&ctx.state_root, repo_idx, store)
         .map_err(|e| Error::Install(e.to_string()))?;
@@ -204,6 +217,10 @@ pub(crate) fn apply_goals(
         .map_err(|e| Error::Install(e.to_string()))?;
     println!("{}", super::install::render_result(&result, ctx.json));
     crate::common::triggers::report(&result.triggers_run);
+    // Only reached on a committed transaction: a dry run returned above, and a
+    // failed apply short-circuited on `?`, leaving the staged bytes for the
+    // retry that is about to want them.
+    reclaim_staged(ctx, keep_staged);
     Ok(())
 }
 

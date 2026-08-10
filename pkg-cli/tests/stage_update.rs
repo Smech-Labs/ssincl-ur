@@ -628,3 +628,27 @@ fn staged_blobs_are_visible_to_a_different_user_than_staged_them() {
     );
     assert_eq!(std::fs::read(target.join("usr/bin/hello")).unwrap(), content);
 }
+
+/// A dry run installs nothing, so it must reclaim nothing. This is the
+/// dangerous direction: if the reclaim ever ran before the dry-run
+/// early-return, `pkg upgrade --dry-run` would silently destroy exactly what
+/// `stage-update` had just fetched.
+///
+/// Safe to drive through the real `upgrade` because a dry run never reaches
+/// the apply, and so never writes to the test host's filesystem -- which is
+/// also why the successful-reclaim case cannot be tested here and is covered
+/// by the unit tests on `reclaim_installed` instead.
+#[test]
+fn a_dry_run_upgrade_reclaims_nothing() {
+    let repo = Repo::new();
+    let newer = repo.publish("grep", "3.12", 11, b"payload-bytes");
+    repo.install(&repo.publish("grep", "3.11", 1, b"old-bytes"));
+    repo.provisional(&[("grep", "3.12", 11)]);
+    ok(&repo.run(&["stage-update"]));
+    let staged = repo_layout::data_path(&repo.blobs_dir(), &newer.payload.sha256).unwrap();
+    assert!(staged.is_file(), "staged before the dry run");
+
+    let out = ok(&repo.run(&["upgrade", "--dry-run"]));
+    assert!(!out.contains("reclaimed"), "a dry run reclaims nothing: {out}");
+    assert!(staged.is_file(), "a dry run must not touch the staged cache");
+}

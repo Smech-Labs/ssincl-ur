@@ -990,6 +990,15 @@ pub struct OfflineUpgradeArgs {
                 unsafe. Bypassed blockers are reported, never silenced."
     )]
     pub force: bool,
+    #[arg(
+        long,
+        help = "Keep blobs staged by `pkg stage-update` after they have been \
+                installed. A bundle carries its own payloads, but applying one \
+                still installs artifacts an earlier online staging may have \
+                fetched, and those staged copies become the same bytes stored \
+                twice."
+    )]
+    pub keep_staged: bool,
 }
 
 #[derive(Args, Debug)]
