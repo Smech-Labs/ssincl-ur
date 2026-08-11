@@ -173,6 +173,56 @@ having a prior passing attempt). When the target next passes and advances to
 `Proposed`, `auto_resolve_waiters_for` reopens the waiters to rebuild. `Promoted`
 dependents are human-gated -- surfaced, not touched.
 
+### Withdrawal drops the option
+
+Withdrawal is recorded on the **proposal**. The overlay pin is computed from the
+**target's attempt ladder** (`reconcile_store`'s desired set: each in-flight
+target's latest-terminal-pass N-V-R). Nothing connects the two. Withdrawing a
+proposal therefore leaves a `proposed` target holding a passing attempt, and that
+attempt keeps contributing its N-V-R to the pin map indefinitely.
+
+Two withdrawal kinds reach this code, and only one is benign:
+
+- **Supersede** (`decided_by = "system:reopen"`, "superseded by recipe
+  re-iteration"). The target re-iterates and its next pass overwrites the pin.
+  Self-healing, which is why the defect stayed hidden.
+- **Operator withdrawal** with no successor. The pin stays at the withdrawn
+  N-V-R for the life of the closure.
+
+Observed in `dev-bumps`: `gcr 4.3.91-1` was withdrawn by the operator, the pin was
+never retracted, and `gnome-shell 48.8-1` was subsequently built, gated, and
+staged against it. It was caught at accept time only because the soname-abi floor
+saw the provider's interface version move (`libgcr-4.so.4` 3.91 vs 3.1). The
+soname major was unchanged, so the dependency graph could not see the gap on its
+own; had the interface version also been unchanged, the contaminated member would
+have flushed to canonical.
+
+The rule: **an operator withdrawal drops the option.** The withdrawn attempt stops
+contributing to the desired set, exactly as an abandoned target contributes
+nothing. Everything else follows from seams that already exist -- the store copy
+is evicted by the ordinary desired-set diff in `reconcile_store`, and dependents
+are handled by the eager-reblock cascade above. This is one new trigger, not a new
+mechanism.
+
+Dependents are dispositioned by state, extending the cascade's existing split:
+
+- `Proposed` -- held on a `WaitingOnTarget` block, as today.
+- `Accepted` -- the acceptance is reverted (see
+  [staged-promotion.md](staged-promotion.md#reverting-an-acceptance)). A staged
+  member is one flush away from canonical, so it must not be left holding a
+  dependency on a dropped option; and unlike abandoning it, reverting keeps it
+  rebuildable.
+- `Promoted` -- human-gated, surfaced and not touched, as today.
+
+Note what this does *not* rest on. Reclaiming the withdrawn bytes would not have
+prevented this: the artifact was reachable because it was **named**, not because
+it was present. Retracting the pointer is the correctness fix, and eviction
+remains the hygiene that follows it -- consistent with
+[Deletion is hygiene, not correctness](#deletion-is-hygiene-not-correctness)
+above. Evicting the copy while leaving the pin would in fact be worse than the
+status quo, converting a silently-wrong build into a `PackageNotFound` under a
+hard pin.
+
 ## What does not change
 
 - N-V-R, `pkg-meta`, the on-disk `pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>` shape.

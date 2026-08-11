@@ -57,9 +57,10 @@ There are now three holders, all of them landing on the same
 the last is waiting on the operator alone.
 
 Whichever holder applies, a staged member leaves `Accepted` in exactly
-two ways: a flush writes it to canonical, or it is abandoned as a
-target. Abandoning the closure around it is not a third way -- see
-[Abandoning a closure](#abandoning-a-closure).
+three ways: a flush writes it to canonical, its acceptance is reverted
+(see [Reverting an acceptance](#reverting-an-acceptance)), or it is
+abandoned as a target. Abandoning the closure around it is not a fourth
+way -- see [Abandoning a closure](#abandoning-a-closure).
 
 ### Planned sets
 
@@ -209,6 +210,59 @@ flush as part of a cascade set when their dependency is accepted.
 Making the toggle flush would turn a mode change into a canonical-tree
 write, which is exactly the surprise the mode exists to prevent.
 
+Neither direction of the toggle undoes an acceptance. The flag governs
+where future accepts land and nothing else. An operator who staged
+something they no longer want reverts that target's acceptance
+individually -- turning the mode off is not a batch undo, and must not
+read as one.
+
+## Reverting an acceptance
+
+A staged acceptance is provisional by construction. Nothing has been
+written to the canonical tree, which is the entire point of the mode,
+so the operator must be able to take the decision back.
+
+The motivating failure is not operator indecision. A closure's pins can
+name an artifact whose proposal was later withdrawn: withdrawal retracts
+the proposal row, but the overlay pin is computed from the target's
+attempt ladder, so until the withdraw path also drops the option (see
+[closure-resolution.md](closure-resolution.md#withdrawal-drops-the-option)),
+a target can be built, gated, and staged against a provider that no
+longer has a valid source. The soname-abi floor catches this only when
+the provider's interface version moved; when the interface is unchanged
+the dependency graph cannot see the gap at all, and the contaminated
+member would flush to canonical on the next batch. An accept can
+therefore be sound at the moment it is made and wrong afterwards, which
+means the way back cannot be terminal.
+
+`revert_acceptance` moves a target from `Accepted` to `Proposed` and
+returns its proposal to `pending`. It writes nothing to the canonical
+tree, because a staged accept never wrote anything there.
+
+The transition targets `Proposed` rather than `Abandoned` so that it
+composes with the verbs that already exist. `retry_target` refuses
+terminal states, so abandoning a staged target to un-stage it strands
+it: rebuilding then means re-seeding a fresh target, losing the attempt
+ladder and the closure membership. A reverted target is non-terminal, so
+the ordinary rebuild and re-propose path applies unchanged. The two
+verbs answer different questions -- abandon means this target should not
+exist, revert means this decision was premature.
+
+Only `Accepted` can be reverted. `Promoted` is refused: undoing a
+canonical write is a rollback, a different operation with different
+atomicity requirements, and is out of scope here. Every other state has
+no acceptance to take back.
+
+The target-state write and the proposal-state write share one
+transaction, for the same reason `abandon_closure`'s guard does: a
+concurrent flush must not observe a half-reverted member.
+
+Reverting one member of a plan drops that plan below "every member
+decided", so a subsequent flush holds the whole plan again. That falls
+out of the existing rule and is deliberately not special-cased -- a plan
+lands all-or-none, and a member whose acceptance was taken back is
+undecided.
+
 ## Abandoning a closure
 
 A staged target is the one state that carries reviewed, built work with
@@ -217,9 +271,9 @@ its closure terminal therefore has to be a deliberate act, not a
 side effect of housekeeping.
 
 `abandon_closure` **refuses while the closure holds any `Accepted`
-member**, naming them and pointing at the two clean exits: flush the
-closure to land them, or withdraw them individually first, since an
-abandoned member does not hold its plan. The refusal is the same on
+member**, naming them and pointing at the three clean exits: flush the
+closure to land them, revert their acceptances, or withdraw them
+individually first, since an abandoned member does not hold its plan. The refusal is the same on
 every route -- the HTTP API, the MCP tool, and the CLI all go through
 the one journal verb, so no surface can drop a staged set by taking a
 different path to the same state write.
@@ -252,6 +306,13 @@ activation, presents the full list for confirmation before anything is
 written. A flush is a canonical-tree write and is gated on the
 `Curator` role, the same as an individual accept.
 
+A staged member carries a revert control, which is where an operator who
+staged something in error is expected to land. The stage-mode toggle is
+not that control and must not be presented as one: turning the mode off
+leaves staged members exactly as they were. Revert is gated on
+`Curator`, the same as the accept it takes back, and names the target it
+will return to `Proposed`.
+
 ## Out of scope
 
 - **Cross-closure flush.** A flush is scoped to one closure and
@@ -260,9 +321,18 @@ written. A flush is a canonical-tree write and is gated on the
 - **Auto-flush on closure completion.** Deliberately absent. The
   point of the mode is that the canonical write is an explicit
   operator act.
-- **Un-staging.** There is no verb that moves a target from
-  `Accepted` back to `proposed`. The journal is append-mostly and a
-  reviewed-and-approved decision is durable; a staged target the
-  operator no longer wants is handled by abandoning the target -- and
-  it must be abandoned as a target, because abandoning the closure
-  around it is refused while it is still staged.
+- **Un-promoting.** There is no verb that moves a target from
+  `Promoted` back to `Accepted`. Undoing a canonical write is a
+  rollback with its own atomicity requirements, distinct from
+  [reverting an acceptance](#reverting-an-acceptance), which is cheap
+  precisely because nothing was written.
+
+An earlier revision of this document listed **un-staging** here, on the
+grounds that a reviewed-and-approved decision is durable and the journal
+is append-mostly. That reasoning conflated two different writes.
+Durability is a property of the canonical tree, and a staged accept has
+not reached it; the mode exists to keep exactly that gap open. The
+argument was also empirically wrong: an accept can be sound when made
+and wrong afterwards, because the closure overlay can serve an artifact
+whose proposal is later withdrawn. See
+[Reverting an acceptance](#reverting-an-acceptance).
