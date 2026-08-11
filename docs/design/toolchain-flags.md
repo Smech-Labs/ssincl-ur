@@ -88,6 +88,24 @@ the flag set but may not remove a hardening flag; a recipe that needs to
 (e.g. a package that breaks under FORTIFY) records an explicit,
 reviewed exception rather than silently dropping the flag.
 
+**Known gap -- the `make` probe.** The floor above is delivered by the
+build-system probes, and only the configure-driven C/C++ probes
+(autotools, cmake, meson) inject it in full. The `make` probe, which
+drives hand-written Makefiles, injects only the *link* half
+(`-Wl,-z,relro -Wl,-z,now`, plus the reproducibility build-id) via
+`inject_link`; see [`probe-config.md`](probe-config.md). The compile
+half is not injected, because an exported `CFLAGS` replaces a
+Makefile's own `CFLAGS ?=` default instead of extending it, which would
+silently drop the flags upstream builds with. So a package built by the
+`make` probe gets the ISA baseline and the compile-side hardening set
+only if its recipe supplies them through `[env]`.
+
+This is a real, tracked divergence from "non-negotiable, global," not a
+sanctioned exception class: closing it means auditing each affected
+recipe's Makefile individually. Until that pass happens, treat the
+compile-side floor as guaranteed for the configure-driven probes and
+recipe-supplied for the `make` cohort.
+
 ### Per-recipe opt-in (hot packages only)
 
 Surgical, declared per recipe, never global:
