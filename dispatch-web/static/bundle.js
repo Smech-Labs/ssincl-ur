@@ -6361,7 +6361,7 @@
         () => apiPost(`/designer/v1/closures/${enc}/stage-mode`, { enabled: !on }),
         null,
         on
-          ? "resume promoting on accept; already-staged recipes stay staged until flushed"
+          ? "resume promoting on accept; this is not an undo -- already-staged recipes stay staged until flushed, or reverted one by one"
           : "hold accepted recipes so they can be promoted as one batch",
       ),
     );
@@ -8676,6 +8676,34 @@
       const last = (d.decided_proposals || [])[0];
       if (last && last.rationale) {
         codeFree = h("span", { class: "muted", title: last.rationale }, last.rationale);
+      }
+      // A staged accept is provisional: nothing reached canonical, so
+      // it can be taken back. Deliberately not the stage-mode toggle's
+      // job -- turning the mode off leaves staged members alone.
+      if (t.state === "accepted") {
+        codeDispo = decideBtn(
+          "revert accept",
+          null,
+          async () => {
+            const go = await modalConfirm({
+              title: `revert the acceptance of ${t.name}`,
+              message:
+                `Return ${t.name} to "proposed" and re-open its proposal for ` +
+                `review? Nothing is unwritten -- a staged accept never reached ` +
+                `canonical. It drops out of the next flush, and can be rebuilt ` +
+                `or re-accepted afterwards.`,
+              confirmLabel: "revert accept",
+            });
+            if (!go) return false;
+            await apiPost(
+              `/designer/v1/targets/${encodeURIComponent(t.id)}/revert-accept`,
+              {},
+            );
+            return true;
+          },
+          null,
+          "take back this staged acceptance; the target returns to proposed and stays rebuildable",
+        );
       }
     }
     const codeDetail = h(
