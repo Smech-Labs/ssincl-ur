@@ -38,6 +38,21 @@ pub struct DomainSpec {
     /// libvirt network to attach to. `default` is the NAT network every
     /// stock install has.
     pub network: String,
+    /// Identity to keep when redefining a domain that already exists.
+    ///
+    /// Absent for a new domain -- libvirt allocates both, and pinning them in a
+    /// descriptor would make two VMs from it collide. Present when rebuilding
+    /// one: `virsh define` refuses a name it already knows under a different
+    /// uuid, and a regenerated MAC would move the guest to a new DHCP lease,
+    /// which is the address someone has in their shell history.
+    pub identity: Option<Identity>,
+}
+
+/// The uuid and MAC an existing domain already has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub uuid: String,
+    pub mac: Option<String>,
 }
 
 impl DomainSpec {
@@ -52,14 +67,17 @@ impl DomainSpec {
             loader: PathBuf::from("/usr/share/edk2/ovmf/OVMF_CODE_4M.qcow2"),
             nvram_template: PathBuf::from("/usr/share/edk2/ovmf/OVMF_VARS_4M.qcow2"),
             network: "default".to_string(),
+            identity: None,
         }
     }
 }
 
 /// Render `spec` as a libvirt domain document.
 ///
-/// No `<uuid>` and no MAC address: libvirt allocates both at define time, and
-/// pinning them here would make two VMs from one descriptor collide.
+/// A fresh domain carries no `<uuid>` and no MAC: libvirt allocates both at
+/// define time, and pinning them in a descriptor would make two VMs from it
+/// collide. `spec.identity` carries them back in when redefining one that
+/// already exists.
 pub fn domain_xml(spec: &DomainSpec) -> String {
     let DomainSpec {
         name,
@@ -70,6 +88,7 @@ pub fn domain_xml(spec: &DomainSpec) -> String {
         loader,
         nvram_template,
         network,
+        identity,
     } = spec;
     let mem_kib = u64::from(*memory_mib) * 1024;
     let disk = disk.display();
@@ -94,9 +113,19 @@ pub fn domain_xml(spec: &DomainSpec) -> String {
         })
         .unwrap_or_default();
 
+    let uuid = identity
+        .as_ref()
+        .map(|i| format!("\n  <uuid>{}</uuid>", i.uuid))
+        .unwrap_or_default();
+    let mac = identity
+        .as_ref()
+        .and_then(|i| i.mac.as_ref())
+        .map(|m| format!("\n      <mac address='{m}'/>"))
+        .unwrap_or_default();
+
     format!(
         "<domain type='kvm'>\n\
-         \x20 <name>{name}</name>\n\
+         \x20 <name>{name}</name>{uuid}\n\
          \x20 <memory unit='KiB'>{mem_kib}</memory>\n\
          \x20 <vcpu placement='static'>{vcpus}</vcpu>\n\
          \x20 <os firmware='efi'>\n\
@@ -125,7 +154,7 @@ pub fn domain_xml(spec: &DomainSpec) -> String {
          \x20     <target dev='vda' bus='virtio'/>\n\
          \x20   </disk>{seed}\n\
          \x20   <controller type='sata' index='0'/>\n\
-         \x20   <interface type='network'>\n\
+         \x20   <interface type='network'>{mac}\n\
          \x20     <source network='{network}'/>\n\
          \x20     <model type='virtio'/>\n\
          \x20   </interface>\n\
@@ -206,9 +235,43 @@ mod tests {
     /// libvirt allocates both at define time. Pinning them would make a second
     /// VM from the same descriptor collide with the first.
     #[test]
-    fn no_uuid_and_no_mac_are_pinned() {
+    fn no_uuid_and_no_mac_are_pinned_for_a_new_domain() {
         let xml = domain_xml(&spec());
         assert!(!xml.contains("<uuid>"), "{xml}");
+        assert!(!xml.contains("<mac "), "{xml}");
+    }
+
+    /// Redefining is the other half: `virsh define` refuses a name it already
+    /// knows under a different uuid, and a regenerated MAC moves the guest to a
+    /// new DHCP lease.
+    #[test]
+    fn a_redefine_keeps_the_identity_libvirt_already_allocated() {
+        let mut s = spec();
+        s.identity = Some(Identity {
+            uuid: "2516b75c-eb23-41df-bd4f-c95d0893ce29".to_string(),
+            mac: Some("52:54:00:46:59:d4".to_string()),
+        });
+        let xml = domain_xml(&s);
+        assert!(xml.contains("<uuid>2516b75c-eb23-41df-bd4f-c95d0893ce29</uuid>"), "{xml}");
+        assert!(xml.contains("<mac address='52:54:00:46:59:d4'/>"), "{xml}");
+        // Inside the interface, not floating loose in devices.
+        let iface = xml.find("<interface").unwrap();
+        let mac = xml.find("<mac address=").unwrap();
+        let close = xml.find("</interface>").unwrap();
+        assert!(iface < mac && mac < close, "{xml}");
+    }
+
+    /// A domain whose MAC could not be read still gets its uuid: the uuid is
+    /// what define refuses without, so a partial identity is better than none.
+    #[test]
+    fn a_redefine_without_a_mac_still_carries_the_uuid() {
+        let mut s = spec();
+        s.identity = Some(Identity {
+            uuid: "2516b75c-eb23-41df-bd4f-c95d0893ce29".to_string(),
+            mac: None,
+        });
+        let xml = domain_xml(&s);
+        assert!(xml.contains("<uuid>"), "{xml}");
         assert!(!xml.contains("<mac "), "{xml}");
     }
 

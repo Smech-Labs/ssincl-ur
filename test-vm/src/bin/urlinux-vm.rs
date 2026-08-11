@@ -26,7 +26,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use test_vm::libvirt::{domain_xml, DomainSpec};
+use test_vm::libvirt::{domain_xml, DomainSpec, Identity};
 use test_vm::{Layout, Seed};
 
 const CONNECT: &str = "qemu:///system";
@@ -110,6 +110,11 @@ fn run() -> Result<(), String> {
     spec.seed_iso = Some(seed_iso.clone());
     spec.memory_mib = args.memory_mib;
     spec.vcpus = args.vcpus;
+    // Redefining keeps the identity libvirt already allocated. Without the
+    // uuid, define refuses the name outright; without the MAC, the guest lands
+    // on a new DHCP lease and the address someone had in their shell history
+    // stops working.
+    spec.identity = existing_identity(&name);
     let xml = domain_xml(&spec);
 
     if args.dry_run {
@@ -127,6 +132,7 @@ fn run() -> Result<(), String> {
         ));
     }
     copy_image(&args.image, &disk)?;
+    replace(&seed_iso)?;
     seed.write_iso(&seed_iso).map_err(|e| e.to_string())?;
     println!("disk: {}", disk.display());
     println!("seed: {} ({})", seed_iso.display(), args.layout.label());
@@ -139,6 +145,21 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+/// Unlink a file we are about to replace.
+///
+/// Not tidiness. libvirt takes dynamic ownership of everything a domain uses
+/// and does not always hand it back -- a started-then-stopped VM leaves its
+/// seed ISO owned by `qemu`, and rewriting it in place then fails with
+/// EACCES halfway through a rebuild. Removing the name first sidesteps the
+/// question: the directory is ours even when the files in it are not.
+fn replace(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
 /// Reflink where the filesystem can, a full copy where it cannot. `cp` rather
 /// than `std::fs::copy` for exactly that: a 4 GiB image that shares extents
 /// with the artifact costs nothing to make.
@@ -146,6 +167,7 @@ fn copy_image(src: &Path, dest: &Path) -> Result<(), String> {
     if !src.exists() {
         return Err(format!("{}: no such image", src.display()));
     }
+    replace(dest)?;
     let status = Command::new("cp")
         .arg("--reflink=auto")
         .arg(src)
@@ -156,6 +178,31 @@ fn copy_image(src: &Path, dest: &Path) -> Result<(), String> {
         return Err(format!("cp {} -> {} failed", src.display(), dest.display()));
     }
     Ok(())
+}
+
+/// The uuid and MAC of a domain that already exists, if one does.
+///
+/// Read out of the inactive definition rather than tracked on our side: libvirt
+/// is the authority on what it allocated, and a file of ours could go stale
+/// against a domain edited with `virsh edit`.
+fn existing_identity(name: &str) -> Option<Identity> {
+    let out = Command::new("virsh")
+        .args(["--connect", CONNECT, "dumpxml", "--inactive", name])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let xml = String::from_utf8_lossy(&out.stdout);
+    Some(Identity {
+        uuid: between(&xml, "<uuid>", "</uuid>")?.to_string(),
+        mac: between(&xml, "<mac address='", "'").map(str::to_string),
+    })
+}
+
+fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let rest = &text[text.find(open)? + open.len()..];
+    Some(&rest[..rest.find(close)?])
 }
 
 fn define(name: &str, xml: &str, dir: &Path) -> Result<(), String> {

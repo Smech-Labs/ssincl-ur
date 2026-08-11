@@ -203,6 +203,22 @@ fn provisions_from(layout: Layout) {
         "no user record in the credstore: {creds}"
     );
 
+    // The image knows what it is made of. Files alone are not packages: an
+    // image composed without a state DB boots fine, serves ssh, and then
+    // reports an empty system to its own `pkg` -- with no baseline, `upgrade`
+    // has nothing to diff against and the instance cannot update itself. That
+    // is what this asserts, and it is not hypothetical: the disk backend
+    // shipped without it until 2026-08-11.
+    //
+    // Through sudo because the state root is root-owned.
+    let listed = stdout(&mut vm, "sudo -n pkg list | wc -l");
+    let count: usize = listed.parse().unwrap_or(0);
+    assert!(count > 50, "the image's package database has {count} entries");
+    let names = stdout(&mut vm, "sudo -n pkg list");
+    for want in ["instance-setup/bin", "openssh/server", "linux-kernel-stable/boot"] {
+        assert!(names.contains(want), "{want} is installed but not recorded");
+    }
+
     // Not an assertion: a failed unit that does not break provisioning is
     // still worth seeing in the log of a passing run.
     let health = stdout(&mut vm, "systemctl is-system-running || true");

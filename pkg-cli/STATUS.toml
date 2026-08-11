@@ -2,8 +2,21 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 83
-last_updated = "2026-08-10"
+last_updated = "2026-08-11"
 notes = """
+2026-08-11 (compose root state path): `pkg compose root` defaulted its
+pkg-state DB to <output>/var/lib/pkg while the client's --state-root defaults
+to /var/lib/urlinux -- so a composed root carried a database its own `pkg`
+would never read, and booting the tree reported an empty system. Both are now
+var/lib/urlinux. Help text and the compose-root-help snapshot follow; the
+assertion in tests/compose_root.rs now pins the client-visible path and says
+why.
+
+docs/ still documents /var/lib/pkg as the canonical location in five places
+(design/install.md, components/pkg-state.md, components/compose-fhs.md,
+man/pkg/pkg-state.5, man/pkg/pkg-verify.1). Those are maintainer-gated files,
+left untouched and reported.
+
 2026-08-10 (offline round trip VALIDATED on the dogfood VM; two real bugs
 found and fixed): drove the full three-leg trip against urlinux-disk and the
 live /data/repo chain, moving files in and out with guestfish -- genuine

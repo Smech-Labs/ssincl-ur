@@ -125,10 +125,13 @@ fn compose_root_materializes_signed_closure_into_target_root() {
     let mode = std::fs::metadata(&extracted).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode, 0o755);
 
-    // pkg-state DB defaulted inside the root: the tree is self-contained.
+    // pkg-state DB defaulted inside the root: the tree is self-contained, and
+    // at the path the CLIENT reads. A composed root whose database sits
+    // somewhere `pkg` does not look reports an empty system when booted, which
+    // is the bug this pins.
     assert!(
-        target.join("var/lib/pkg/installed").is_dir(),
-        "pkg-state DB must default to <output>/var/lib/pkg"
+        target.join("var/lib/urlinux/installed").is_dir(),
+        "pkg-state DB must default to <output>/var/lib/urlinux, where --state-root looks"
     );
 }
 

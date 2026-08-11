@@ -15,6 +15,9 @@ compose-slice = { path = "../compose-slice" }
 pkg-install = { path = "../pkg-install" }
 pkg-payload = { path = "../pkg-payload" }
 pkg-resolve = { path = "../pkg-resolve" }
+# An image that carries packages has to carry the record of them: without a
+# state DB the guest's own `pkg` sees an empty system. See record_state().
+pkg-state = { path = "../pkg-state" }
 # Repo pointers are read in the library now, not only in the gated test:
 # src/repo.rs indexes metadata/targets.json and parses the pkg-meta it names.
 pkg-format = { path = "../pkg-format" }

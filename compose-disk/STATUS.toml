@@ -2,8 +2,39 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-disk.md"
 progress_pct = 70
-last_updated = "2026-08-08"
+last_updated = "2026-08-11"
 notes = """
+2026-08-11 (the image records its packages): a composed disk carried 90
+packages and no record of them. `pkg list` in the guest answered "(no
+packages)", and with no baseline `pkg upgrade` had nothing to diff against --
+the image could not update itself, which is most of what a package-managed
+distribution is for.
+
+Not a design decision, a gap in the lift. The bring-up builder in
+tests/live_vm_disk.rs materializes through compose_fhs, so through
+pkg_install::Engine, which records as part of its transaction; when that
+builder became library API the assembly came along and the recording did not.
+Measured: that builder's rootfs has 54 records, a `pkg compose` image had none.
+
+src/state.rs::record() closes it, called from BOTH composers' write_files
+(DiskImageComposer is what `pkg compose` drives; WritableRootComposer is the
+Milestone A spike -- they extract identically and would otherwise drift). It
+uses the same transaction shape the Engine does -- begin_transaction -> add per
+package -> commit -- so a composed image's database is indistinguishable from
+one an install produced; a second, subtly different writer would show up as a
+bad diff on the guest's first upgrade. Fatal on failure rather than skipped:
+files present with no record of them only fails on the guest.
+
+STATE_DIR is var/lib/urlinux, which is where the CLIENT looks (--state-root's
+default). Not a compose-time preference.
+
+NOT recorded: selection roots. A Closure has already flattened "asked for" and
+"pulled in" into one set, so roots need a descriptor-level change. Bounded and
+safe meanwhile -- pkg autoremove refuses to act on an empty roots file rather
+than treating everything as an orphan.
+
+Verified in the live guest: 90 packages listed, matching the composed closure.
+
 2026-08-08 (guest config): src/guest.rs carries the per-image identity and
 policy the bring-up builder used to bake by hand -- fstab, machine-id, the
 kernel cmdline, boot-manager.toml, the DHCP network, the serial autologin

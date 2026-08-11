@@ -59,13 +59,18 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
     if args.dry_run {
         return Ok(());
     }
-    // Default the pkg-state DB inside the target root so the produced
-    // tree is self-contained (chroot/tar/boot all carry their own
-    // package database at the canonical /var/lib/pkg).
+    // Default the pkg-state DB inside the target root so the produced tree is
+    // self-contained (chroot/tar/boot all carry their own package database).
+    //
+    // At `var/lib/urlinux`, which is where the CLIENT looks: `--state-root`
+    // defaults there and `pkg install` writes there on a running system. This
+    // said `var/lib/pkg` until 2026-08-11, which meant a composed root carried
+    // a database its own `pkg` would never read -- boot the tree and it reports
+    // an empty system.
     let state_root = args
         .state_dir
         .clone()
-        .unwrap_or_else(|| args.output.join("var/lib/pkg"));
+        .unwrap_or_else(|| args.output.join("var/lib/urlinux"));
     for dir in [&args.output, &state_root] {
         std::fs::create_dir_all(dir).map_err(|e| Error::Io {
             path: dir.clone(),

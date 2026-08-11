@@ -821,7 +821,7 @@ pub struct ComposeRootArgs {
     pub trust_key: Vec<String>,
     #[arg(
         long = "state-dir",
-        help = "Directory for the pkg-state DB (default: <output>/var/lib/pkg, keeping the root self-contained)"
+        help = "Directory for the pkg-state DB (default: <output>/var/lib/urlinux -- where the client looks, keeping the root self-contained)"
     )]
     pub state_dir: Option<PathBuf>,
     #[arg(long, help = "Compute plan only; do not write")]
