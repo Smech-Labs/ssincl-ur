@@ -171,25 +171,63 @@ handles a shell shim; optional `[[probe.<name>.env]]` entries hold
 ordered fixed env vars; `inject_repro`, `inject_floor` and
 `inject_link` (all default false) opt a probe into the shared
 `[env.repro]` injection and the `[env.baseline]` + `[env.hardening]`
-floor. autotools is the only `inject_repro`; autotools/cmake/meson are
-the `inject_floor` set (the C/C++ configure-driven probes).
+floor. autotools, cmake, meson and make are the `inject_repro` +
+`inject_floor` set -- every probe that drives a C/C++ compile.
 
 `inject_link` is the **link half on its own**: the `[env.repro]`
 `ldflags_prepend` (the build-id) plus `[env.hardening].ldflags`
-(relro/now), with CFLAGS/CXXFLAGS left untouched. It exists for probes
-that drive a build system the autobuilder does not control the CC step
-of, where exporting CFLAGS would *replace* the build system's own
-default rather than extend it -- but where the link line must still
-carry a build-id, because `pkg-strip` skips the `.build-id` symlinks
-without one and ELF detection keys off `build_id` rather than scanning
-files. `make` is the `inject_link` set.
+(relro/now), with CFLAGS/CXXFLAGS left untouched. It exists for a probe
+driving a build system whose CC step the autobuilder does not control,
+where exporting CFLAGS would *replace* the build system's own default
+rather than extend it -- but where the link line must still carry a
+build-id, because `pkg-strip` skips the `.build-id` symlinks without one
+and ELF detection keys off `build_id` rather than scanning files.
+
+No shipped probe sets `inject_link` today. `make` used it during the
+period when its cohort had the link half but not the compile half; once
+that cohort was audited it took the full floor instead, and
+`inject_repro` + `inject_floor` subsume the knob (they already supply
+the build-id prepend and the hardening ldflags respectively). The knob
+stays because "link floor without compile floor" is a real shape a
+future probe may need; its contract is pinned by a unit test against a
+synthetic policy rather than by any live probe's configuration.
 
 A flag variable whose composition comes out empty is **not exported at
 all**. Exporting a bare `CFLAGS=` would clobber a hand-written
-Makefile's `CFLAGS ?=` default with the empty string, which is the
-exact hazard `inject_link` exists to route around. The `inject_floor`
+Makefile's `CFLAGS ?=` default with the empty string -- the exact hazard
+an `inject_link`-only probe exists to route around. The `inject_floor`
 probes are unaffected: with the baseline and repro tail always present,
 none of the three ever composes empty.
+
+### The `URLINUX_*` mirror
+
+Whenever a flag variable is exported, it is **also exported under a
+`URLINUX_`-prefixed name**: `URLINUX_CFLAGS`, `URLINUX_CXXFLAGS`,
+`URLINUX_LDFLAGS`, each carrying the identical composed value.
+
+The mirror exists for build systems that ignore the standard variable.
+A Makefile that hard-assigns `CFLAGS = ...` beats the environment, so
+the floor never reaches the compile line; passing it as a make
+command-line variable does win, because a command-line assignment beats
+a makefile one. The recipe writes:
+
+```toml
+[probe_args]
+make = ["OPT=$(URLINUX_CFLAGS)"]          # pciutils
+make = ["RPM_OPT_FLAGS=$(URLINUX_CFLAGS)"] # lshw
+make = ["EXTRA_CFLAGS=$(URLINUX_CFLAGS)"]  # perf, wpa_supplicant
+```
+
+Recipe `probe_args` are spliced verbatim -- the engine performs no
+`$var` substitution on them -- so `$(URLINUX_CFLAGS)` arrives at `make`
+literally and *make* expands it from the environment. A Makefile has no
+reason to assign these names, so unlike `CFLAGS` they survive to the
+command line.
+
+The point is that the recipe **references** the floor instead of
+restating it. Hand-copying the flag list into a recipe duplicates policy
+that lives in this file, and the copy silently drifts the next time
+`toolchain-flags.md` changes.
 
 ```toml
 # autotools: out-of-tree configure + make + make install.
@@ -254,17 +292,16 @@ args    = ["--install", "$build_dir"]
 
 ```toml
 # make: no configure phase; deterministic ar/ranlib; install-var
-# propagation. inject_repro = false -- a plain Makefile has no
-# autobuilder-controlled CC step, and an exported CFLAGS REPLACES the
-# Makefile's own `CFLAGS ?=` default instead of extending it, so the
-# recipe supplies any compiler flags via [env]. inject_link = true takes
-# the link half regardless: LDFLAGS has no such default to clobber, and
-# without the build-id pkg-strip skips the .build-id symlinks and ELF
-# detection cannot see the binary at all.
+# propagation. Takes the same full floor as the configure-driven probes.
+# An exported CFLAGS does REPLACE a Makefile's own `CFLAGS ?=` default
+# rather than extend it, but the functional flags almost always ride
+# `CFLAGS +=` sections that still append on top; the exceptions are
+# handled per recipe (an [env] CFLAGS.append op, or a make command-line
+# variable fed from the URLINUX_CFLAGS mirror).
 [probe.make]
 phases       = ["build", "install"]
-inject_repro = false
-inject_link  = true
+inject_repro = true
+inject_floor = true
 
 [probe.make.build]
 command = "/usr/bin/make"
@@ -409,7 +446,9 @@ CFLAGS-family special case):
    but not relax it. LDFLAGS follows the same shape (`ldflags_prepend`,
    recipe value, hardening `ldflags`; the baseline has no LDFLAGS), and
    an `inject_link` probe takes that LDFLAGS shape while contributing
-   nothing to CFLAGS/CXXFLAGS.
+   nothing to CFLAGS/CXXFLAGS. Each variable exported here is also
+   exported as `URLINUX_<name>` with the identical value (see "The
+   `URLINUX_*` mirror").
 3. `[[probe.<name>.env]]` -- the probe's fixed env (`CGO_ENABLED=0`, ...).
 4. Recipe `[env]` -- two forms, per `recipes.md`. A **scalar** replaces
    (does not append to) any key above. An **ops table**
@@ -535,8 +574,8 @@ under; the audit trail must name which one.
 `toolchain-flags.md` mandates an x86-64-v2 ISA floor, `-O2
 -fno-semantic-interposition`, and a hardening floor -- three distinct
 categories. They are now **materialized** as two arch-keyed blocks
-applied to the C/C++ configure-driven probes (autotools, cmake, meson)
-via `inject_floor = true`, closing the long-standing doc/code drift:
+applied to every C/C++ probe (autotools, cmake, meson, make) via
+`inject_floor = true`, closing the long-standing doc/code drift:
 
 - `[env.baseline.<arch>]` -- the ISA + optimization posture
   (`-march=x86-64-v2`, `-mtune=generic`, `-fno-semantic-interposition`).
@@ -560,23 +599,28 @@ is defined today; aarch64 adds `[env.baseline.aarch64]` /
 it lands -- the "architect now, build later" extension point, as a pure
 data edit.
 
-The convergence is **partial for the `make` probe**, and knowingly so.
-A hand-written Makefile is not a build system the autobuilder drives the
-CC step of: an exported `CFLAGS` replaces its `CFLAGS ?=` default rather
-than extending it, so injecting the compile half would silently drop the
-flags upstream builds with (`-std=gnu99`, `-D_FILE_OFFSET_BITS=64`, and
-whatever else the Makefile defaults to). So `make` takes `inject_link`
--- the build-id and the hardening `ldflags` -- and nothing else. Its
-cohort gets the ISA baseline and the compile-side hardening set only
-where a recipe supplies them via `[env]`.
-
-Before `inject_link`, `make` injected *nothing*, and the cohort linked
-with no build-id at all: `pkg-strip` skipped the `.build-id` symlinks,
+The `make` probe converged last, and in two steps, because a
+hand-written Makefile is not a build system the autobuilder drives the
+CC step of. It originally injected *nothing*, so its cohort linked with
+no build-id at all: `pkg-strip` skipped the `.build-id` symlinks,
 `debug` subpackages lost them, and ELF detection (which keys off
 `build_id` rather than scanning files) could not see those binaries.
-That half is closed. Closing the compile half means auditing each
-affected Makefile individually; it is open work, tracked in
-`toolchain-flags.md` under "Known gap -- the `make` probe."
+`inject_link` closed that half first, on the reasoning that LDFLAGS has
+no makefile-supplied default to clobber.
+
+The compile half was withheld longer because an exported `CFLAGS`
+*replaces* a `CFLAGS ?=` default rather than extending it, and dropping
+what upstream builds with (`-std=gnu99`, `-D_FILE_OFFSET_BITS=64`) is a
+correctness risk, not a cosmetic one. Auditing the cohort with `make -n`
+resolved it: those functional flags almost always sit in `CFLAGS +=`
+sections or an `ALL_CFLAGS`/`CPPFLAGS` indirection and survive the
+injection, so `make` now takes `inject_repro` + `inject_floor` like the
+configure-driven probes, with the two residues (a displaced semantic
+flag; a Makefile that hard-assigns `CFLAGS`) handled per recipe as
+described in `toolchain-flags.md`.
+
+All four C/C++ probes therefore deliver the same floor today. What
+distinguishes them is only how much help the recipe has to give.
 
 Two pieces remain future work, both noted in `toolchain-flags.md`:
 
@@ -620,8 +664,9 @@ opt-out.
 6. **Done.** Materialize the toolchain-flags.md floor: arch-keyed
    `[env.baseline]` (ISA/opt, always) + `[env.hardening]` (security,
    opt-outable) + engine `inject_floor` + the per-recipe `[build]
-   hardening = false` opt-out, applied to autotools/cmake/meson. See
-   "Convergence with toolchain-flags.md".
+   hardening = false` opt-out, applied to autotools/cmake/meson and (as
+   of the make-cohort audit) make. See "Convergence with
+   toolchain-flags.md".
 
 A loaded per-distro `probes.toml` **replaces** the policy wholesale --
 it is not an overlay on `builtin()`. So a hand-trimmed file must define

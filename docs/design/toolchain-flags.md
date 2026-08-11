@@ -88,23 +88,33 @@ the flag set but may not remove a hardening flag; a recipe that needs to
 (e.g. a package that breaks under FORTIFY) records an explicit,
 reviewed exception rather than silently dropping the flag.
 
-**Known gap -- the `make` probe.** The floor above is delivered by the
-build-system probes, and only the configure-driven C/C++ probes
-(autotools, cmake, meson) inject it in full. The `make` probe, which
-drives hand-written Makefiles, injects only the *link* half
-(`-Wl,-z,relro -Wl,-z,now`, plus the reproducibility build-id) via
-`inject_link`; see [`probe-config.md`](probe-config.md). The compile
-half is not injected, because an exported `CFLAGS` replaces a
-Makefile's own `CFLAGS ?=` default instead of extending it, which would
-silently drop the flags upstream builds with. So a package built by the
-`make` probe gets the ISA baseline and the compile-side hardening set
-only if its recipe supplies them through `[env]`.
+**Hand-written Makefiles get the floor too, but not for free.** Every
+C/C++ probe -- autotools, cmake, meson and `make` -- injects the full
+floor; see [`probe-config.md`](probe-config.md). The `make` probe is the
+awkward one, because an exported `CFLAGS` *replaces* a Makefile's own
+`CFLAGS ?=` default instead of extending it. Auditing the cohort with
+`make -n` showed that is survivable in practice: the functional flags
+(`-D_FILE_OFFSET_BITS=64`, `-DCONFFILE=`, include paths) live in
+`CFLAGS +=` sections or a separate `ALL_CFLAGS`/`CPPFLAGS` indirection
+and still append on top, while only the warning and `-O` defaults are
+displaced.
 
-This is a real, tracked divergence from "non-negotiable, global," not a
-sanctioned exception class: closing it means auditing each affected
-recipe's Makefile individually. Until that pass happens, treat the
-compile-side floor as guaranteed for the configure-driven probes and
-recipe-supplied for the `make` cohort.
+Two residues fall to the recipe, and both are load-bearing:
+
+- **A semantic flag displaced from the `?=` default** is restored with
+  an `[env] CFLAGS.append` op -- `libbpf` builds as `-std=gnu89`,
+  `dracut` needs `-std=gnu99 -D_FILE_OFFSET_BITS=64`. An ops table
+  *edits* the inherited value; a scalar would replace it and drop the
+  floor entirely.
+- **A Makefile that hard-assigns `CFLAGS`** (`CFLAGS =` or `:=`, as
+  opposed to `?=`) beats the environment outright, so the floor never
+  arrives. Those pass it as a make command-line variable, which does
+  win, routed through the `URLINUX_CFLAGS` mirror rather than by
+  hand-copying the flag list.
+
+Diagnose which case a package is in with `make -n` before writing
+either: run it once bare and once with the injection, and diff the
+compile line. A static read of the Makefile misses the semantic losses.
 
 ### Per-recipe opt-in (hot packages only)
 
