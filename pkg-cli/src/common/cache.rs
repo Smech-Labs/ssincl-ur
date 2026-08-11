@@ -52,7 +52,7 @@ pub fn metadata_dir() -> PathBuf {
 /// system rooted at `state_root`.
 ///
 /// Follows the state root rather than `$HOME` so that whoever stages and
-/// whoever applies land on the same directory. Under `/var/lib/urlinux`
+/// whoever applies land on the same directory. Under `/var/lib/pkg`
 /// rather than `/var/cache` because the binding that matters is to the state
 /// being operated on: a second state root (a staged tree, a test, an image
 /// being composed) must get its own blobs, not share one global cache.
@@ -131,14 +131,14 @@ mod tests {
     // agree on one directory.
     #[test]
     fn blobs_follow_the_state_root_not_the_environment() {
-        let a = blobs_dir(Path::new("/var/lib/urlinux"));
+        let a = blobs_dir(Path::new("/var/lib/pkg"));
         temp_env(&[("HOME", Some("/root")), ("XDG_CACHE_HOME", None)], || {
-            assert_eq!(blobs_dir(Path::new("/var/lib/urlinux")), a);
+            assert_eq!(blobs_dir(Path::new("/var/lib/pkg")), a);
         });
         temp_env(&[("HOME", Some("/home/u")), ("XDG_CACHE_HOME", Some("/xdg"))], || {
-            assert_eq!(blobs_dir(Path::new("/var/lib/urlinux")), a);
+            assert_eq!(blobs_dir(Path::new("/var/lib/pkg")), a);
         });
-        assert_eq!(a, PathBuf::from("/var/lib/urlinux/cache/blobs"));
+        assert_eq!(a, PathBuf::from("/var/lib/pkg/cache/blobs"));
         // A different system gets different blobs.
         assert_ne!(blobs_dir(Path::new("/other/root")), a);
     }

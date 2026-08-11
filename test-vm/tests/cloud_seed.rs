@@ -210,14 +210,33 @@ fn provisions_from(layout: Layout) {
     // is what this asserts, and it is not hypothetical: the disk backend
     // shipped without it until 2026-08-11.
     //
-    // Through sudo because the state root is root-owned.
-    let listed = stdout(&mut vm, "sudo -n pkg list | wc -l");
+    // Through sudo because the state root is root-owned, and against the state
+    // root by name, so this asserts what compose wrote rather than whatever the
+    // packaged client happens to default to.
+    let listed = stdout(&mut vm, "sudo -n pkg --state-root /var/lib/pkg list | wc -l");
     let count: usize = listed.parse().unwrap_or(0);
     assert!(count > 50, "the image's package database has {count} entries");
-    let names = stdout(&mut vm, "sudo -n pkg list");
+    let names = stdout(&mut vm, "sudo -n pkg --state-root /var/lib/pkg list");
     for want in ["instance-setup/bin", "openssh/server", "linux-kernel-stable/boot"] {
         assert!(names.contains(want), "{want} is installed but not recorded");
     }
+
+    // And that the client the image SHIPS finds them without being told where
+    // to look. This is the other half of the state-root flag day: composing at
+    // /var/lib/pkg is only useful if the packaged `pkg` reads it there. A
+    // client built before the swap still defaults to /var/lib/urlinux, boots
+    // happily, and reports an empty system.
+    let default_count: usize = stdout(&mut vm, "sudo -n pkg list | wc -l")
+        .parse()
+        .unwrap_or(0);
+    assert_eq!(
+        default_count, count,
+        "the packaged `pkg` ({}) does not read /var/lib/pkg by default -- it \
+         predates the state-root swap and needs rebuilding through designer. \
+         The image's database is fine: `pkg --state-root /var/lib/pkg list` \
+         shows {count} packages.",
+        stdout(&mut vm, "pkg --version")
+    );
 
     // Not an assertion: a failed unit that does not break provisioning is
     // still worth seeing in the log of a passing run.

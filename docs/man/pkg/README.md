@@ -45,7 +45,7 @@ assume.
 |---|---|
 | [`pkg.toml.5`](pkg.toml.5) | `/etc/pkg.toml` -- `confirm`, `[install] include_subpkgs` |
 | [`pkg-repos.d.5`](pkg-repos.d.5) | `/etc/pkg/repos.d/*.toml` and `/etc/pkg/*.root.json` |
-| [`pkg-state.5`](pkg-state.5) | `/var/lib/urlinux/` -- installed set, staging, index, roots, lock |
+| [`pkg-state.5`](pkg-state.5) | `/var/lib/pkg/` -- installed set, staging, index, roots, lock |
 
 ### Section 7 -- concepts
 

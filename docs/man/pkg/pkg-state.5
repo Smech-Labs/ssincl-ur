@@ -1,13 +1,13 @@
-.TH PKG\-STATE 5 "2026-08-02" "urlinux" "urlinux Manual"
+.TH PKG\-STATE 5 "2026-08-11" "urlinux" "urlinux Manual"
 .SH NAME
 pkg-state \- on-disk client state of an urlinux system
 .SH SYNOPSIS
-.I /var/lib/urlinux/
+.I /var/lib/pkg/
 .SH DESCRIPTION
 .B pkg
 records everything it knows about the local system under a single
 .IR "state root" ,
-.I /var/lib/urlinux
+.I /var/lib/pkg
 by default, overridable with
 .BR "pkg \-\-state\-root" .
 .PP
@@ -131,25 +131,41 @@ A roots write and a manifest commit are deliberately not in the same
 transaction. A crash between them leaves only a benign skew: an install with no
 root recorded is a dependency, and a root naming a package that is not
 installed is resolved on the next converge.
-.SH COMPOSED ROOTS
-.B "pkg compose root"
-puts the composed tree's own state database inside the tree, at
+.SH COMPOSED ARTIFACTS
+.B "pkg compose"
+puts a composed artifact's own state database inside the artifact, at
 .I <output>/var/lib/pkg
 by default, so the result is self-contained: chroot it, tar it or boot it and
 it carries its own package database. Override with
 .BR \-\-state\-dir .
 .PP
-Note the path difference. A live urlinux system uses
-.IR /var/lib/urlinux ;
-a composed root uses
-.I /var/lib/pkg
-inside itself.
+The path is the same one a live system uses, and that is the point: a composed
+tree becomes a live system the moment someone boots it, and its
+.B pkg
+must not have to be told where its own records are.
+.PP
+Every backend that materializes files records them, not only the FHS one. A
+disk image composed with
+.B "pkg compose --composition"
+carries the same database an install would have written; the two use the same
+transaction, so an image's first
+.B "pkg upgrade"
+diffs against records in the shape it expects. An image whose files are present
+and whose records are missing is not a lighter image, it is a system that
+believes nothing is installed.
+.PP
+Selection roots are the exception: they are not recorded at compose time. By
+the time a resolved closure reaches a composer, "asked for" and "pulled in" are
+the same set, so nothing distinguishes them. The consequence is bounded --
+.BR pkg-autoremove (1)
+declines to act on an empty roots file rather than treating every package as an
+orphan.
 .SH EXAMPLES
 .SS What is installed, straight from the filesystem
 .PP
 .EX
-ls /var/lib/urlinux/installed/
-ls /var/lib/urlinux/installed/gzip/
+ls /var/lib/pkg/installed/
+ls /var/lib/pkg/installed/gzip/
 .EE
 .PP
 The supported way to ask the same question:
@@ -167,18 +183,18 @@ pkg query gzip \-\-files \-\-provides \-\-requires
 Or directly:
 .PP
 .EX
-head \-40 /var/lib/urlinux/installed/gzip/bin/manifest.toml
+head \-40 /var/lib/pkg/installed/gzip/bin/manifest.toml
 .EE
 .SS Which selection roots this machine has
 .PP
 .EX
-cat /var/lib/urlinux/roots.toml
+cat /var/lib/pkg/roots.toml
 pkg list\-sets
 .EE
 .SS Confirming no transaction is stuck
 .PP
 .EX
-ls /var/lib/urlinux/installed.staging/
+ls /var/lib/pkg/installed.staging/
 .EE
 .PP
 An empty directory is the healthy state. A leftover
@@ -194,8 +210,8 @@ pkg \-v list > /dev/null
 Useful against a mounted image, a staged tree, or a test fixture:
 .PP
 .EX
-pkg \-\-state\-root /mnt/image/var/lib/urlinux list
-pkg \-\-state\-root /mnt/image/var/lib/urlinux verify coreutils \e
+pkg \-\-state\-root /mnt/image/var/lib/pkg list
+pkg \-\-state\-root /mnt/image/var/lib/pkg verify coreutils \e
     \-\-root /mnt/image
 .EE
 .PP
@@ -207,7 +223,7 @@ selects which filesystem to check against; verifying an image needs both.
 .SS Backing the state up before a risky change
 .PP
 .EX
-tar \-C /var/lib/urlinux \-caf /root/pkgstate.tar.zst \e
+tar \-C /var/lib/pkg \-caf /root/pkgstate.tar.zst \e
     installed roots.toml
 .EE
 .SS Composing a self-contained root and inspecting its database

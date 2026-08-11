@@ -1,4 +1,4 @@
-.TH PKG\-LIST\-SETS 1 "2026-08-02" "urlinux" "urlinux Manual"
+.TH PKG\-LIST\-SETS 1 "2026-08-11" "urlinux" "urlinux Manual"
 .SH NAME
 pkg-list-sets \- list installed package sets, or every set in the chain
 .SH SYNOPSIS
@@ -7,7 +7,7 @@ pkg-list-sets \- list installed package sets, or every set in the chain
 .SH DESCRIPTION
 With no options, lists the sets this machine is rooted on: the set selection
 roots recorded in
-.IR /var/lib/urlinux/roots.toml .
+.IR /var/lib/pkg/roots.toml .
 .PP
 With
 .BR \-\-all ,
@@ -145,7 +145,7 @@ pkg \-\-json list\-sets \-\-all | jq \-r '.sets[].name'
 .SS On a mounted image
 .PP
 .EX
-pkg \-\-state\-root /mnt/image/var/lib/urlinux list\-sets
+pkg \-\-state\-root /mnt/image/var/lib/pkg list\-sets
 .EE
 .SH EXIT STATUS
 0 on success, including an empty list. 1 when the installed state cannot be

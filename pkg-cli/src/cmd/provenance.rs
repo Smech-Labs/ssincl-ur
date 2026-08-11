@@ -1778,7 +1778,7 @@ mod tests {
             s.contains(".cache/pkg/provenance") || s.contains("pkg/provenance") || s.contains("pkg-provenance"),
             "{s}"
         );
-        assert!(!s.starts_with("/var/lib/urlinux"), "{s}");
+        assert!(!s.starts_with("/var/lib/pkg"), "{s}");
     }
 
     #[test]

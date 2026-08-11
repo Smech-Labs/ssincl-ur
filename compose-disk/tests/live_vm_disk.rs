@@ -217,8 +217,10 @@ fn build_bootable_disk() {
         std::fs::create_dir_all(&staging).unwrap();
 
         // The real `pkg install` engine, so the image carries a queryable
-        // /var/lib/urlinux manifest and can `pkg upgrade` later.
-        let state_root = staging.join("var/lib/urlinux");
+        // /var/lib/pkg manifest and can `pkg upgrade` later. compose-disk's
+        // own backends record the same thing now (src/state.rs), so this is
+        // no longer the only path that produces a package-managed image.
+        let state_root = staging.join("var/lib/pkg");
         std::fs::create_dir_all(&state_root).unwrap();
         let mut composer =
             FhsComposer::open_at(&state_root, &staging, repo, &store).expect("open FhsComposer");

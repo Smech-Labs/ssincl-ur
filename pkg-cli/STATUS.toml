@@ -4,6 +4,38 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 83
 last_updated = "2026-08-11"
 notes = """
+2026-08-11 (state-root flag day): /var/lib/pkg is the state root everywhere.
+`--state-root` and `--repo` defaulted to /var/lib/urlinux while docs, `pkg
+compose root` and every design/component doc said /var/lib/pkg -- the code had
+diverged from the authoritative docs, and pkg-state.5 had gone as far as
+documenting the split ("Note the path difference") as though it were intended.
+It is not: a composed tree becomes a live system the moment someone boots it,
+so two paths means an artifact carrying a database its own client never reads,
+and the failure is quiet -- the system boots, serves, and reports nothing
+installed.
+
+Swapped: both CLI defaults, the compose-root default, the blob cache path that
+derives from the state root, comments and tests, and all 38 help snapshots.
+docs/man/pkg/*.1|5|7 follow (11 pages, dates bumped, roff renders clean);
+pkg-state.5's COMPOSED ROOTS section is rewritten as COMPOSED ARTIFACTS and now
+records the rule and its reason rather than the divergence.
+docs/design/install.md gains "One state root, everywhere".
+
+NOT swapped, deliberately: docs/design/catalog.md's /var/lib/urlinux/catalog
+and /var/lib/urlinux/stage. Those are the autobuilder's catalog checkout and
+stage repos on a build host -- a different namespace that happens to share a
+prefix, not client package state.
+
+HALF DONE, and it cannot be finished from here: the `pkg` SHIPPED IN IMAGES is
+package pkg 0.0.11 out of Common, built before this change, so it still
+defaults to /var/lib/urlinux. A composed image now records 90 packages at
+/var/lib/pkg and that client reports "(no packages)" until it is rebuilt --
+which needs the source published and a designer-routed rebuild, both maintainer
+gates. test-vm's cloud_seed asserts this by name and is red on that one
+assertion until then; the message names the version and the fix. Everything
+else in that test passes, and `pkg --state-root /var/lib/pkg list` in the guest
+answers correctly with 90.
+
 2026-08-11 (compose root state path): `pkg compose root` defaulted its
 pkg-state DB to <output>/var/lib/pkg while the client's --state-root defaults
 to /var/lib/urlinux -- so a composed root carried a database its own `pkg`

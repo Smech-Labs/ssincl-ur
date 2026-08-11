@@ -1,4 +1,4 @@
-.TH PKG\-BUNDLE 1 "2026-08-02" "urlinux" "urlinux Manual"
+.TH PKG\-BUNDLE 1 "2026-08-11" "urlinux" "urlinux Manual"
 .SH NAME
 pkg-bundle \- produce or install an offline .pkgtar bundle
 .SH SYNOPSIS
@@ -111,9 +111,9 @@ pkg \-\-repo /data/repo/Common bundle create \e
 On the isolated side:
 .PP
 .EX
-pkg \-\-repo /var/lib/urlinux/repo bundle install /mnt/usb/console.pkgtar
-pkg \-\-repo /var/lib/urlinux/repo list \-\-all \-\-main
-pkg \-\-repo /var/lib/urlinux/repo install +console
+pkg \-\-repo /var/lib/pkg/repo bundle install /mnt/usb/console.pkgtar
+pkg \-\-repo /var/lib/pkg/repo list \-\-all \-\-main
+pkg \-\-repo /var/lib/pkg/repo install +console
 .EE
 .SS Checking a bundle before trusting it
 .PP
@@ -147,9 +147,9 @@ pkg \-\-json compose root \-\-output /tmp/x \e
 .SS Seeding a fresh machine from media
 .PP
 .EX
-pkg \-\-repo /var/lib/urlinux/repo bundle install /mnt/usb/base.pkgtar
-pkg \-\-repo /var/lib/urlinux/repo bundle install /mnt/usb/console.pkgtar
-pkg \-\-repo /var/lib/urlinux/repo install +console
+pkg \-\-repo /var/lib/pkg/repo bundle install /mnt/usb/base.pkgtar
+pkg \-\-repo /var/lib/pkg/repo bundle install /mnt/usb/console.pkgtar
+pkg \-\-repo /var/lib/pkg/repo install +console
 .EE
 .SH EXIT STATUS
 0 on success, 1 on any failure: an unresolvable closure, a held set member, a

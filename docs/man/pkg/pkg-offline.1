@@ -1,4 +1,4 @@
-.TH PKG\-OFFLINE 1 "2026-08-09" "urlinux" "urlinux Manual"
+.TH PKG\-OFFLINE 1 "2026-08-11" "urlinux" "urlinux Manual"
 .SH NAME
 pkg-offline \- update an air-gapped system by hand-carried bundle
 .SH SYNOPSIS
@@ -26,7 +26,7 @@ A# pkg offline export-pins                  # air-gapped system
                                             #   -> airgap-1.pins.toml
 C# pkg offline bundle-create \e              # connected system
        \-\-pins airgap-1.pins.toml \e
-       \-\-tuf\-dir /var/lib/urlinux/repo/metadata
+       \-\-tuf\-dir /var/lib/pkg/repo/metadata
                                             #   -> airgap-1.pkgtar
 A# pkg offline upgrade airgap-1.pkgtar
 .EE

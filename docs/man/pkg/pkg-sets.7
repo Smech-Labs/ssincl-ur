@@ -1,4 +1,4 @@
-.TH PKG\-SETS 7 "2026-08-02" "urlinux" "urlinux Manual"
+.TH PKG\-SETS 7 "2026-08-11" "urlinux" "urlinux Manual"
 .SH NAME
 pkg-sets \- package sets and selection roots
 .SH DESCRIPTION
@@ -14,7 +14,7 @@ A
 is what the operator explicitly asked for. Everything installed that no root
 reaches is a dependency, eligible for the orphan sweep. Roots are stored
 locally, in
-.IR /var/lib/urlinux/roots.toml ;
+.IR /var/lib/pkg/roots.toml ;
 sets are published remotely, in each repository's
 .IR metadata/sets.json .
 The two are different things that meet in
@@ -104,7 +104,7 @@ is unreachable, or the set was removed --
 the whole converge. Letting the set contribute nothing would wrongly orphan
 everything it wanted.
 .SS Where roots live
-.IR /var/lib/urlinux/roots.toml ,
+.IR /var/lib/pkg/roots.toml ,
 written atomically and independently of the manifest transaction. A crash
 between a manifest commit and a roots write leaves only a benign skew: an
 unrooted install is a dependency, and a root naming a not-yet-installed package
@@ -170,7 +170,7 @@ fully resolved would not be reproducible.
 .SS Inspecting the roots file directly
 .PP
 .EX
-cat /var/lib/urlinux/roots.toml
+cat /var/lib/pkg/roots.toml
 .EE
 .PP
 .EX

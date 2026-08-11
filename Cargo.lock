@@ -938,6 +938,7 @@ dependencies = [
  "pkg-resolve",
  "pkg-set",
  "pkg-sign",
+ "pkg-state",
  "pkg-tuf",
  "repo-layout",
  "serde",

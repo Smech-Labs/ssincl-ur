@@ -1,4 +1,4 @@
-.TH PKG 1 "2026-08-02" "urlinux" "urlinux Manual"
+.TH PKG 1 "2026-08-11" "urlinux" "urlinux Manual"
 .SH NAME
 pkg \- urlinux package and composition CLI
 .SH SYNOPSIS
@@ -110,13 +110,13 @@ contract and a per-command map live in
 .TP
 .BI \-\-state\-root " DIR"
 Root directory holding the client state database. Default
-.IR /var/lib/urlinux .
+.IR /var/lib/pkg .
 See
 .BR pkg-state (5).
 .TP
 .BI \-\-repo " DIR"
 Directory containing package manifests for a single local repository. Default
-.IR /var/lib/urlinux/repo .
+.IR /var/lib/pkg/repo .
 Used when no repositories are configured and no
 .B \-\-repo\-url
 is given. See
@@ -294,7 +294,7 @@ TUF trust anchors, one per remote repository, named after the repository in
 lowercase. Written by
 .BR "pkg repo add" .
 .TP
-.I /var/lib/urlinux/
+.I /var/lib/pkg/
 Client state root:
 .IR installed/ ,
 .IR installed.staging/ ,
@@ -304,7 +304,7 @@ Client state root:
 See
 .BR pkg-state (5).
 .TP
-.I /var/lib/urlinux/repo/
+.I /var/lib/pkg/repo/
 Default single local repository, used when nothing is configured.
 .TP
 .I ~/.cache/pkg/rebuild/

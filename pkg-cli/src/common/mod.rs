@@ -242,7 +242,7 @@ pub fn current_repo(ctx: &Ctx) -> Result<CurrentRepo, Error> {
     // Chain-backed: per-repo pins and name-level shadowing. Every command
     // resolves against the same view -- install and search reading a
     // different repo set from upgrade is how `pkg install` ended up looking
-    // at an empty /var/lib/urlinux/repo while repos.d was configured.
+    // at an empty /var/lib/pkg/repo while repos.d was configured.
     Ok(CurrentRepo {
         index: build_chain(ctx, false)?.shadowed_index(),
         ambiguous: std::collections::BTreeMap::new(),

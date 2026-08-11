@@ -24,7 +24,7 @@ use crate::error::Error;
 /// The same path the client defaults to (`--state-root`) and the same one
 /// `pkg install` writes on a running system. Not a compose-time preference: an
 /// image that records its packages anywhere else has a database nothing reads.
-pub const STATE_DIR: &str = "var/lib/urlinux";
+pub const STATE_DIR: &str = "var/lib/pkg";
 
 /// Record `closure` as the installed set of the tree at `staging`.
 ///
@@ -83,7 +83,7 @@ mod tests {
     /// that nobody edits it into something the guest does not read.
     #[test]
     fn the_state_dir_is_where_the_client_looks() {
-        assert_eq!(STATE_DIR, "var/lib/urlinux");
+        assert_eq!(STATE_DIR, "var/lib/pkg");
     }
 
     #[test]

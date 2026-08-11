@@ -47,7 +47,7 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
-        default_value = "/var/lib/urlinux",
+        default_value = "/var/lib/pkg",
         help = "Root directory holding pkg-state (installed/, installed.staging/, index/)"
     )]
     pub state_root: PathBuf,
@@ -55,7 +55,7 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
-        default_value = "/var/lib/urlinux/repo",
+        default_value = "/var/lib/pkg/repo",
         help = "Directory containing pkg-meta manifests (*.pkg-meta) for the repo index"
     )]
     pub repo: PathBuf,
@@ -821,7 +821,7 @@ pub struct ComposeRootArgs {
     pub trust_key: Vec<String>,
     #[arg(
         long = "state-dir",
-        help = "Directory for the pkg-state DB (default: <output>/var/lib/urlinux -- where the client looks, keeping the root self-contained)"
+        help = "Directory for the pkg-state DB (default: <output>/var/lib/pkg, the same path a live system uses, keeping the root self-contained)"
     )]
     pub state_dir: Option<PathBuf>,
     #[arg(long, help = "Compute plan only; do not write")]

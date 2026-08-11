@@ -92,3 +92,31 @@ Plain transactional file layout under `/var/lib/pkg/installed/<name>/`:
 - A small derived path-->-package index in `/var/lib/pkg/index/` (treated as cache; nuke and rebuild on suspicion).
 
 No DB engine. Greppable, auditable, recoverable by walking the directory.
+
+### One state root, everywhere
+
+`/var/lib/pkg` is the state root for a live system **and** for anything composed:
+`pkg --state-root` defaults to it, `pkg install` writes it, and every compose
+backend records into `<root>/var/lib/pkg` inside the artifact it produces.
+
+The single path is the rule, not a coincidence, because a composed artifact
+becomes a live system the moment someone boots it. If the two differed, an image
+would carry a database its own `pkg` does not look at, and the failure mode is
+quiet: the system boots, serves, and reports that nothing is installed. That is
+not hypothetical -- the client defaulted to `/var/lib/urlinux` while composed
+roots used `/var/lib/pkg` until 2026-08-11, and disk images recorded nothing at
+all. Both are fixed; the invariant that prevents a recurrence is that there is
+one path and no backend chooses its own.
+
+Recording is part of materializing, not a step a backend may skip. A backend
+that lays down files without committing them has produced a system that believes
+it is empty: `pkg list` answers nothing, and `pkg upgrade` has no baseline to
+diff against, so the artifact cannot update itself. Backends record through the
+same transaction `pkg-install` uses, so a composed database and an installed one
+are the same thing.
+
+Selection roots (`pkg-sets.7`) are the documented exception: a resolved closure
+has flattened "asked for" and "pulled in" into one set, so compose backends
+record no roots. `pkg autoremove` declines to act on an empty roots file rather
+than treating every package as an orphan -- see "Never act on absence of
+information."

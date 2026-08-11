@@ -1,4 +1,4 @@
-.TH PKG\-REPAIR 1 "2026-08-02" "urlinux" "urlinux Manual"
+.TH PKG\-REPAIR 1 "2026-08-11" "urlinux" "urlinux Manual"
 .SH NAME
 pkg-repair \- restore an installed package's drifted files from its payload
 .SH SYNOPSIS
@@ -83,7 +83,7 @@ pkg repair gzip
 .SS Repairing a mounted image
 .PP
 .EX
-pkg \-\-state\-root /mnt/image/var/lib/urlinux \e
+pkg \-\-state\-root /mnt/image/var/lib/pkg \e
     repair coreutils \-\-root /mnt/image
 .EE
 .SS Repairing everything that drifted

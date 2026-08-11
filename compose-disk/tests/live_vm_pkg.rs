@@ -170,9 +170,9 @@ fn build_vm_with_pkg() {
     // is the whole reason we go through compose-fhs rather than the
     // compose-disk writable-root spike (which laid down files only).
     // Canonical runtime state root: the booted `pkg` defaults --state-root
-    // to /var/lib/urlinux (pkg-cli/src/cli.rs), so the DB must live there
+    // to /var/lib/pkg (pkg-cli/src/cli.rs), so the DB must live there
     // for bare `pkg query`/`upgrade` to see the installed set.
-    let state_root = staging_dir.join("var/lib/urlinux");
+    let state_root = staging_dir.join("var/lib/pkg");
     std::fs::create_dir_all(&state_root).unwrap();
     let mut composer =
         FhsComposer::open_at(&state_root, &staging_dir, &repo, &store).expect("open FhsComposer");

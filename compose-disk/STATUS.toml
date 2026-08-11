@@ -4,6 +4,11 @@ spec = "docs/components/compose-disk.md"
 progress_pct = 70
 last_updated = "2026-08-11"
 notes = """
+2026-08-11 (state root): src/state.rs STATE_DIR is var/lib/pkg, matching the
+flag day in pkg-cli and what docs/ has said all along. docs/components/compose-disk.md
+now carries the recording requirement as a key invariant, so the spec states it
+rather than the code being the only record.
+
 2026-08-11 (the image records its packages): a composed disk carried 90
 packages and no record of them. `pkg list` in the guest answered "(no
 packages)", and with no baseline `pkg upgrade` had nothing to diff against --

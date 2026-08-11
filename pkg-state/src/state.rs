@@ -48,7 +48,7 @@ impl State {
     /// for `list`, `query`, `search` and `verify`, which only read: it made
     /// them fail for an ordinary user with
     ///
-    ///   error: state: io error at "/var/lib/urlinux/.lock": Permission denied
+    ///   error: state: io error at "/var/lib/pkg/.lock": Permission denied
     ///
     /// because the lock file is opened for write. Asking what is installed is
     /// not a privileged question, and answering it must not depend on being

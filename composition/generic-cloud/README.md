@@ -137,6 +137,13 @@ the account exists nowhere in `/etc/passwd`. sshd accepts the seeded key.
 
 ## Known gaps
 
+- **The shipped `pkg` looks in the wrong place.** The image records its 90
+  packages at `/var/lib/pkg`, which is the state root everywhere as of
+  2026-08-11. The `pkg` binary *in* the image is package `pkg 0.0.11`, built
+  before that swap, so it defaults to `/var/lib/urlinux` and reports
+  `(no packages)`. The database is fine --
+  `pkg --state-root /var/lib/pkg list` answers correctly -- and this closes when
+  the client is rebuilt and republished.
 - The root filesystem stays at its composed size. `systemd-repart` and
   `systemd-growfs-root` both ship in the image but neither is enabled and there
   is no `repart.d` config, so growing to fill a larger disk needs that wiring
