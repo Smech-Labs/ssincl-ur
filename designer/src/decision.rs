@@ -22,7 +22,9 @@ use crate::error::Error;
 use crate::id::{BlockId, CurationRuleId, ProposalId, RuleId, SuggestionId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
-use crate::model::{BlockKind, ProposalState, RuleApplicationOutcome, RuleKind, RuleState};
+use crate::model::{
+    BlockKind, ProposalState, RuleApplicationOutcome, RuleKind, RuleState, TargetState,
+};
 use crate::rows::{
     Block, CurationRule, KnowledgeRule, NewCurationRule, NewKnowledgeRule, NewTestVerdict, Proposal,
     SeedSuggestion, Target, TestVerdict,
@@ -513,6 +515,13 @@ pub fn decide_proposal(
                 ProposalState::Withdrawn
             };
             let proposal = ctx.journal.decide_proposal(id, state, actor, note)?;
+            // Dropping the option is the substantive half. Without
+            // this the proposal row changes and nothing else does: the
+            // closure keeps naming the withdrawn N-V-R in its pin map,
+            // and later members build, gate, and stage against a
+            // provider that no longer has a valid source. See
+            // docs/design/closure-resolution.md.
+            drop_option_for_target(ctx, &proposal.target_id)?;
             let designer_woken = ctx.wake();
             Ok(ProposalOutcome {
                 proposal,
@@ -521,6 +530,50 @@ pub fn decide_proposal(
             })
         }
     }
+}
+
+/// Retract a no-longer-vouched-for build from the closure overlay and
+/// cascade to whoever already consumed it.
+///
+/// Runs after a withdraw or a reject, the two decisions that leave a
+/// target parked in `proposed` with nothing standing behind its build.
+/// `reconcile_store` drops the pin and evicts the copy; the cascade
+/// then reopens `Proposed` dependents, reverts `Accepted` ones, and
+/// surfaces `Promoted` ones for a human.
+///
+/// Best-effort by design: the decision itself is already durable in
+/// the journal, so a store that cannot be reconciled right now must
+/// not fail the operator's call. The next reconcile catches up.
+fn drop_option_for_target(ctx: &DecisionCtx<'_>, target_id: &TargetId) -> Result<(), DecisionError> {
+    let Some(dirs) = ctx.data_dirs else {
+        return Ok(());
+    };
+    let Some(target) = ctx.journal.get_target(target_id)? else {
+        return Ok(());
+    };
+    // A target still heading for a rebuild keeps its pin through the
+    // transient window; only a parked one has actually dropped out.
+    if target.state != TargetState::Proposed {
+        return Ok(());
+    }
+    if ctx.journal.target_has_live_proposal(target_id)? {
+        return Ok(());
+    }
+    if let Ok(Some(closure)) = ctx.journal.get_closure(&target.closure_id) {
+        let roots = closure_stage_roots(
+            &ctx.registry_set,
+            closure.registry.as_deref(),
+            ctx.scratch_stage_repo_root.as_deref(),
+            None,
+        );
+        let _ = crate::reap::reconcile_store(dirs, ctx.journal, &closure.name, &roots);
+    }
+    crate::closure::cascade_abandoned_dependents(
+        ctx.journal,
+        &target.closure_id,
+        &target.name,
+    )?;
+    Ok(())
 }
 
 /// The curator's disposition of a package-test regression. Mirrors the

@@ -254,6 +254,18 @@ pub fn reconcile_store(
         if t.state == TargetState::Abandoned {
             continue;
         }
+        // Same for a member parked in `proposed` whose every proposal
+        // was withdrawn or rejected: an operator dropped the option, so
+        // nothing vouches for the build and it must stop being named.
+        //
+        // Scoped to `proposed` on purpose. A supersede also withdraws
+        // the proposal, but returns the target to `pending` for a
+        // rebuild -- that one keeps its pin through the transient
+        // window so in-flight siblings still resolve. See
+        // docs/design/closure-resolution.md.
+        if t.state == TargetState::Proposed && !journal.target_has_live_proposal(&t.id)? {
+            continue;
+        }
         let Some(rp) = t.recipe_path.as_deref() else {
             continue;
         };

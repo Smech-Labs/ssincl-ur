@@ -278,6 +278,11 @@ pub fn handle_request(
                 closure_flush(st, name)
             })
         }
+        ("POST", ["targets", id, "revert-accept"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                target_revert_accept(st, claims, id)
+            })
+        }
         ("POST", ["suggestions", id, "accept"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
                 suggestion_accept(st, claims, id, &body_json)
@@ -425,6 +430,23 @@ fn closure_stage_mode(state: &ApiState, name: &str, body: &Value) -> HttpRespons
     }
     match journal.set_closure_stage_mode(name, enabled) {
         Ok(c) => HttpResponse::ok(json!({ "closure": closure_json(&c) })),
+        Err(e) => HttpResponse::err(409, e.to_string()),
+    }
+}
+
+/// Take back one staged acceptance: `Accepted` -> `Proposed`, with a
+/// fresh pending proposal so the member re-enters review. Gated on
+/// `Curator`, the same as the accept it undoes. This is not the
+/// stage-mode toggle's job -- turning the mode off deliberately leaves
+/// staged members alone. See docs/design/staged-promotion.md.
+fn target_revert_accept(state: &ApiState, claims: &TokenClaims, id: &str) -> HttpResponse {
+    let id = TargetId::from(id);
+    let journal = state.journal();
+    match journal.revert_acceptance(&id, &claims.sub, None) {
+        Ok((t, proposal)) => HttpResponse::ok(json!({
+            "target": { "id": t.id, "name": t.name, "state": t.state.as_str() },
+            "proposal_id": proposal,
+        })),
         Err(e) => HttpResponse::err(409, e.to_string()),
     }
 }
@@ -2428,6 +2450,84 @@ mod tests {
         assert_eq!(m.status, 403);
         let f = post(&st, "/designer/v1/closures/stage1/flush", Role::Viewer, "{}");
         assert_eq!(f.status, 403);
+    }
+
+    /// Seed a closure with one target staged at `Accepted`, returning
+    /// the target id.
+    fn seed_staged_member(st: &ApiState, closure: &str, name: &str) -> crate::id::TargetId {
+        use crate::rows::{NewAttempt, NewClosure, NewProposal, NewTarget};
+        let j = st.journal();
+        let c = j
+            .insert_closure(&NewClosure { name: closure.into(), spec_path: "/x".into() })
+            .unwrap();
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: c,
+                name: name.into(),
+                upstream: String::new(),
+                topo_rank: 0,
+                recipe_path: None,
+            })
+            .unwrap();
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: "p".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        let p = j
+            .propose_promotion(&NewProposal {
+                target_id: t.clone(),
+                winning_attempt_id: a,
+                rationale: "x".into(),
+            })
+            .unwrap();
+        j.advance_target_state(&t, crate::model::TargetState::Proposed).unwrap();
+        j.accept_proposal_advancing_target(&p, "auke", None).unwrap();
+        t
+    }
+
+    #[test]
+    fn viewer_cannot_revert_an_acceptance() {
+        let st = state_with(Some("dev"));
+        let t = seed_staged_member(&st, "dev-bumps", "gnome-shell");
+        let r = post(
+            &st,
+            &format!("/designer/v1/targets/{}/revert-accept", t.as_str()),
+            Role::Viewer,
+            "{}",
+        );
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn curator_reverts_a_staged_acceptance() {
+        let st = state_with(Some("dev"));
+        let t = seed_staged_member(&st, "dev-bumps", "gnome-shell");
+        let r = post(
+            &st,
+            &format!("/designer/v1/targets/{}/revert-accept", t.as_str()),
+            Role::Curator,
+            "{}",
+        );
+        assert_eq!(r.status, 200, "body: {:?}", r.body);
+        assert_eq!(r.body["target"]["state"], "proposed");
+        assert_eq!(r.body["target"]["name"], "gnome-shell");
+        assert!(r.body["proposal_id"].is_string());
+    }
+
+    #[test]
+    fn reverting_an_unaccepted_target_is_a_conflict() {
+        let st = state_with(Some("dev"));
+        let t = seed_staged_member(&st, "dev-bumps", "gnome-shell");
+        let path = format!("/designer/v1/targets/{}/revert-accept", t.as_str());
+        assert_eq!(post(&st, &path, Role::Curator, "{}").status, 200);
+        // Second revert: the target is `proposed` now, not `accepted`.
+        assert_eq!(post(&st, &path, Role::Curator, "{}").status, 409);
     }
 
     #[test]

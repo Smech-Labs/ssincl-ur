@@ -957,6 +957,11 @@ pub(crate) fn read_build_deps_host_only(recipe_dir: &Path) -> Vec<String> {
 pub struct CascadeOutcome {
     /// Proposed (un-reviewed) dependents reset to Pending to rebuild.
     pub reopened: Vec<String>,
+    /// Staged (`Accepted`) dependents whose acceptance was taken back
+    /// and which were then reopened to rebuild. Distinguished from
+    /// `reopened` because a human decision was undone, which the
+    /// operator needs told about.
+    pub reverted: Vec<String>,
     /// Promoted (human-approved) dependents that build-dep'd the
     /// abandoned member -- surfaced as possibly stale, state untouched.
     pub stale_promoted: Vec<String>,
@@ -993,6 +998,21 @@ pub fn cascade_abandoned_dependents(
             TargetState::Proposed => {
                 journal.reopen_target(&t.id, rp)?;
                 out.reopened.push(t.name);
+            }
+            // A staged dependent is one flush away from canonical, so
+            // it must not be left holding a dependency on a dropped
+            // option. Revert the acceptance rather than abandoning it:
+            // reverting keeps it rebuildable, and the reopen below puts
+            // it back in the build queue. See
+            // docs/design/staged-promotion.md.
+            TargetState::Accepted => {
+                journal.revert_acceptance(
+                    &t.id,
+                    "system:cascade",
+                    Some(&format!("built against dropped option {abandoned_name}")),
+                )?;
+                journal.reopen_target(&t.id, rp)?;
+                out.reverted.push(t.name);
             }
             TargetState::Promoted => out.stale_promoted.push(t.name),
             _ => {}
@@ -2164,6 +2184,53 @@ recipe_path = "{}"
         // The reopened Proposed dependent is back to Pending; the
         // Promoted one is untouched.
         assert_eq!(j.get_target(&shell).unwrap().unwrap().state, TargetState::Pending);
+    }
+
+    #[test]
+    fn cascade_reverts_a_staged_dependent_and_leaves_it_rebuildable() {
+        // The gcr/gnome-shell shape: a dependent was accepted into a
+        // staged batch against a provider whose option is now dropped.
+        // It must not stay one flush away from canonical, and it must
+        // stay rebuildable. See docs/design/closure-resolution.md.
+        let tmp = tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "dev-bumps".into(),
+                spec_path: String::new(),
+            })
+            .unwrap();
+        member(&j, tmp.path(), &cid, "gcr", &[], TargetState::Proposed);
+        let shell = member(&j, tmp.path(), &cid, "gnome-shell", &["gcr"], TargetState::Proposed);
+        // Stage the dependent: propose, then accept.
+        let a = j
+            .insert_attempt(&crate::rows::NewAttempt {
+                target_id: shell.clone(),
+                parent_id: None,
+                recipe_path: "p".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        let p = j
+            .propose_promotion(&crate::rows::NewProposal {
+                target_id: shell.clone(),
+                winning_attempt_id: a,
+                rationale: "x".into(),
+            })
+            .unwrap();
+        j.accept_proposal_advancing_target(&p, "sofar", None).unwrap();
+        assert_eq!(j.get_target(&shell).unwrap().unwrap().state, TargetState::Accepted);
+
+        let out = cascade_abandoned_dependents(&j, &cid, "gcr").unwrap();
+
+        assert_eq!(out.reverted, vec!["gnome-shell".to_string()]);
+        assert!(out.reopened.is_empty(), "a staged member is reverted, not merely reopened");
+        // Reverted *and* requeued: it drops out of the flush and
+        // rebuilds, rather than being stranded terminal.
+        assert_eq!(j.get_target(&shell).unwrap().unwrap().state, TargetState::Pending);
+        assert_eq!(j.get_proposal(&p).unwrap().unwrap().state, crate::model::ProposalState::Withdrawn);
     }
 
     #[test]

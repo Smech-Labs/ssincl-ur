@@ -469,6 +469,132 @@ impl Journal {
         })
     }
 
+    /// Take back a staged acceptance: `Accepted` -> `Proposed`. The
+    /// approved proposal is withdrawn and a fresh pending one is filed
+    /// against the same winning attempt, so the target re-enters review
+    /// rather than sitting in `proposed` with nothing to decide.
+    ///
+    /// Nothing canonical is touched, because a staged accept never
+    /// wrote there -- that gap is the whole point of stage mode, and is
+    /// what makes this cheap where un-promoting would not be.
+    ///
+    /// Returns to `Proposed` rather than `Abandoned` so the ordinary
+    /// rebuild path still applies: `retry_target` refuses terminal
+    /// states, so abandoning a staged target to un-stage it strands it.
+    /// Only `Accepted` can be reverted; `Promoted` is a rollback, a
+    /// different operation, and every other state has no acceptance to
+    /// take back. See docs/design/staged-promotion.md.
+    pub fn revert_acceptance(
+        &self,
+        id: &TargetId,
+        reverted_by: &str,
+        note: Option<&str>,
+    ) -> Result<(Target, ProposalId), Error> {
+        let target = self.get_target(id)?.ok_or_else(|| Error::ConfigInvalid {
+            field: "target.id",
+            reason: format!("target {} not found", id.as_str()),
+        })?;
+        if !matches!(target.state, TargetState::Accepted) {
+            return Err(Error::ConfigInvalid {
+                field: "target.state",
+                reason: format!(
+                    "target {} is in {}, not accepted; only a staged acceptance can be reverted",
+                    id.as_str(),
+                    target.state.as_str(),
+                ),
+            });
+        }
+        let now = now_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        // The state check shares this transaction with the state write:
+        // checking outside it would leave a window in which a
+        // concurrent flush promotes the member behind the guard.
+        let reverted = tx.execute(
+            "UPDATE targets SET state = ?1, updated_at = ?2 \
+             WHERE id = ?3 AND state = 'accepted'",
+            params![TargetState::Proposed.as_str(), &now, id],
+        )?;
+        if reverted == 0 {
+            return Err(Error::ConfigInvalid {
+                field: "target.state",
+                reason: format!(
+                    "target {} left accepted concurrently; refusing to revert",
+                    id.as_str(),
+                ),
+            });
+        }
+        let approved: Option<(ProposalId, AttemptId, String)> = tx
+            .query_row(
+                "SELECT id, winning_attempt_id, rationale FROM proposals \
+                 WHERE target_id = ?1 AND state = 'approved' \
+                 ORDER BY decided_at DESC LIMIT 1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let (old_id, winning_attempt_id, rationale) =
+            approved.ok_or_else(|| Error::ConfigInvalid {
+                field: "target.state",
+                reason: format!(
+                    "target {} is accepted but carries no approved proposal",
+                    id.as_str(),
+                ),
+            })?;
+        tx.execute(
+            "UPDATE proposals SET state = ?1, decided_at = ?2, decided_by = ?3, \
+                                  decision_note = ?4 \
+             WHERE id = ?5",
+            params![
+                ProposalState::Withdrawn.as_str(),
+                &now,
+                reverted_by,
+                note.unwrap_or("acceptance reverted"),
+                &old_id
+            ],
+        )?;
+        // A fresh row rather than flipping the old one back to pending:
+        // the withdrawn row stays as the durable record that the accept
+        // happened and was taken back.
+        let new_id = ProposalId::new();
+        tx.execute(
+            "INSERT INTO proposals (id, target_id, winning_attempt_id, rationale, state, \
+                                    created_at, decided_at, decided_by, decision_note) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, NULL)",
+            params![
+                &new_id,
+                id,
+                &winning_attempt_id,
+                &rationale,
+                ProposalState::Pending.as_str(),
+                &now,
+            ],
+        )?;
+        tx.commit()?;
+        let target = self.get_target(id)?.ok_or_else(|| {
+            Error::NotImplemented("target disappeared between update and read")
+        })?;
+        Ok((target, new_id))
+    }
+
+    /// True when the target carries a proposal that still stands --
+    /// `pending` (awaiting a decision) or `approved` (staged). False
+    /// means every proposal it ever had was withdrawn or rejected, so
+    /// nothing vouches for its build.
+    ///
+    /// The closure overlay reads this: a target parked in `proposed`
+    /// with no live proposal has had its option dropped by an operator,
+    /// and must stop contributing its N-V-R to the pin map. See
+    /// docs/design/closure-resolution.md.
+    pub fn target_has_live_proposal(&self, id: &TargetId) -> Result<bool, Error> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM proposals \
+             WHERE target_id = ?1 AND state IN ('pending', 'approved')",
+            params![id],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
     // ---- targets ----
 
     pub fn insert_target(&self, new: &NewTarget) -> Result<TargetId, Error> {
@@ -3965,6 +4091,184 @@ mod tests {
         let err = j.accept_proposal_advancing_target(&p, "auke", None).unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid { .. }), "got {err:?}");
         assert_eq!(j.get_target(&t).unwrap().unwrap().state, TargetState::Promoted);
+    }
+
+    // ---- reverting an acceptance ----
+
+    /// Seed a target through to a staged acceptance, returning the
+    /// target and the approved proposal.
+    fn seed_accepted(j: &Journal, c: &ClosureId, name: &str) -> (TargetId, ProposalId) {
+        let t = seed_target(j, c, name);
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "p".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let p = j.propose_promotion(&NewProposal {
+            target_id: t.clone(),
+            winning_attempt_id: a,
+            rationale: "why this build".into(),
+        }).unwrap();
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+        j.accept_proposal_advancing_target(&p, "auke", Some("ship it")).unwrap();
+        (t, p)
+    }
+
+    #[test]
+    fn revert_acceptance_returns_target_to_proposed_and_refiles_the_proposal() {
+        let j = open();
+        let c = seed_closure(&j);
+        let (t, old) = seed_accepted(&j, &c, "gnome-shell");
+
+        let (target, new) = j
+            .revert_acceptance(&t, "sofar", Some("built against a withdrawn gcr"))
+            .unwrap();
+
+        assert_eq!(target.state, TargetState::Proposed);
+        // The old row stays as the durable record that the accept
+        // happened and was taken back.
+        let prev = j.get_proposal(&old).unwrap().unwrap();
+        assert_eq!(prev.state, ProposalState::Withdrawn);
+        assert_eq!(prev.decided_by.as_deref(), Some("sofar"));
+        assert_eq!(
+            prev.decision_note.as_deref(),
+            Some("built against a withdrawn gcr")
+        );
+        // ... and the target re-enters review rather than sitting in
+        // `proposed` with nothing to decide.
+        let fresh = j.get_proposal(&new).unwrap().unwrap();
+        assert_eq!(fresh.state, ProposalState::Pending);
+        assert_eq!(fresh.target_id, t);
+        assert_eq!(fresh.winning_attempt_id, prev.winning_attempt_id);
+        assert_eq!(fresh.rationale, "why this build");
+        assert_eq!(
+            j.list_proposals_by_state(ProposalState::Pending).unwrap().len(),
+            1,
+            "exactly one live proposal after a revert"
+        );
+    }
+
+    #[test]
+    fn revert_acceptance_defaults_the_note() {
+        let j = open();
+        let c = seed_closure(&j);
+        let (t, old) = seed_accepted(&j, &c, "m4");
+        j.revert_acceptance(&t, "sofar", None).unwrap();
+        assert_eq!(
+            j.get_proposal(&old).unwrap().unwrap().decision_note.as_deref(),
+            Some("acceptance reverted"),
+        );
+    }
+
+    #[test]
+    fn revert_acceptance_refuses_every_state_but_accepted() {
+        let j = open();
+        let c = seed_closure(&j);
+        for state in [
+            TargetState::Pending,
+            TargetState::Building,
+            TargetState::Proposed,
+            TargetState::Promoted,
+            TargetState::Blocked,
+            TargetState::Abandoned,
+        ] {
+            let (t, _) = seed_accepted(&j, &c, &format!("pkg-{}", state.as_str()));
+            j.advance_target_state(&t, state).unwrap();
+            let err = j.revert_acceptance(&t, "sofar", None).unwrap_err();
+            assert!(
+                matches!(err, Error::ConfigInvalid { field: "target.state", .. }),
+                "state {state:?} should refuse revert, got {err:?}"
+            );
+            assert_eq!(j.get_target(&t).unwrap().unwrap().state, state);
+        }
+    }
+
+    #[test]
+    fn revert_acceptance_leaves_the_target_rebuildable() {
+        // The point of reverting to Proposed rather than Abandoned:
+        // retry_target refuses terminal states, so abandoning a staged
+        // target to un-stage it would strand it. See
+        // docs/design/staged-promotion.md.
+        let j = open();
+        let c = seed_closure(&j);
+        let (t, _) = seed_accepted(&j, &c, "gnome-shell");
+        j.revert_acceptance(&t, "sofar", None).unwrap();
+
+        let retried = j.retry_target(&t, "sofar").unwrap();
+        assert_eq!(retried.state, TargetState::Pending);
+    }
+
+    #[test]
+    fn reverted_proposal_cannot_be_accepted_again() {
+        // The withdrawn row must not be a second door into Accepted;
+        // the operator re-decides the freshly filed pending one.
+        let j = open();
+        let c = seed_closure(&j);
+        let (t, old) = seed_accepted(&j, &c, "m4");
+        j.revert_acceptance(&t, "sofar", None).unwrap();
+
+        let err = j.accept_proposal_advancing_target(&old, "auke", None).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }), "got {err:?}");
+        assert_eq!(j.get_target(&t).unwrap().unwrap().state, TargetState::Proposed);
+    }
+
+    #[test]
+    fn revert_acceptance_errors_on_unknown_target() {
+        let j = open();
+        let err = j.revert_acceptance(&TargetId::new(), "sofar", None).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { field: "target.id", .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn live_proposal_tracks_withdrawal() {
+        // The predicate the closure overlay reads to decide whether a
+        // parked target still vouches for its build. The gcr case:
+        // withdrawn by an operator, nothing filed after it.
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "gcr");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "p".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        assert!(!j.target_has_live_proposal(&t).unwrap(), "no proposal yet");
+
+        let p = j.propose_promotion(&NewProposal {
+            target_id: t.clone(),
+            winning_attempt_id: a,
+            rationale: "x".into(),
+        }).unwrap();
+        assert!(j.target_has_live_proposal(&t).unwrap(), "pending counts");
+
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+        j.decide_proposal(&p, ProposalState::Withdrawn, "sofar", None).unwrap();
+        assert!(
+            !j.target_has_live_proposal(&t).unwrap(),
+            "withdrawn leaves nothing standing behind the build",
+        );
+
+        // An accepted (approved) proposal is live: a staged member
+        // still vouches for its build.
+        let (staged, _) = seed_accepted(&j, &c, "gtk4");
+        assert!(j.target_has_live_proposal(&staged).unwrap(), "approved counts");
+    }
+
+    #[test]
+    fn live_proposal_is_restored_by_a_revert() {
+        // A revert must not look like a dropped option: it files a
+        // fresh pending proposal, so the target keeps its pin.
+        let j = open();
+        let c = seed_closure(&j);
+        let (t, _) = seed_accepted(&j, &c, "gnome-shell");
+        j.revert_acceptance(&t, "sofar", None).unwrap();
+        assert!(j.target_has_live_proposal(&t).unwrap());
     }
 
     // ---- blocks ----

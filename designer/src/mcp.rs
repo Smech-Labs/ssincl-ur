@@ -498,6 +498,21 @@ fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "target_revert_accept",
+                "description":
+                    "Take back a staged acceptance: the target returns from `accepted` to `proposed`, its approved proposal is withdrawn, and a fresh pending proposal is filed against the same winning attempt so it re-enters review. Nothing canonical is written or unwritten -- a staged accept never reached the canonical tree. Use this, not `target_abandon`, when the accept was premature but the target should still exist: abandoning is terminal and `target_retry` then refuses, stranding the target. Refuses any state but `accepted`; `promoted` is a rollback, which this is not.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id":          { "type": "string" },
+                        "reverted_by": { "type": "string" },
+                        "note":        { "type": "string" }
+                    },
+                    "required": ["id", "reverted_by"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "redo",
                 "description":
                     "Re-file an existing canonical recipe as a fresh build target. Clones the recipe from `registry`'s `recipes/<name>/` into a new candidate under data/designer/candidates/<name>/<ulid>/, bumps its [recipe].release by +1 (unless no_release_bump=true), and files it into the named closure, which must already exist -- create it first with closure_create (paused by default); redo no longer auto-creates a missing closure and will error if you skip that step. If a same-name target already exists in the closure -- including a terminal `promoted` one -- it is reopened against the new candidate instead of inserted (the (closure_id, name) key is unique). The release bump is what actually forces a rebuild: convergence skips an already-built N-V-R, so without it the target would no-op. The canonical recipe is never modified -- only the candidate clone is bumped (canonical changes stay human-gated via proposal_decide approve). Optional description/homepage/summary overwrite the candidate's [recipe] metadata (description one line, summary multi-line; omitted fields keep the recipe's existing values). All metadata is END-USER text answering 'what does this package do' -- functionality only; provenance, GPG/sha verification notes, TOFU dates, and dep-rationale belong in [[source]] comments or the commit message (docs/design/recipes.md L10/L11). build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. Requires the server to be started with a data dir and a configured canonical_recipes_root.",
@@ -825,6 +840,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
         "closure_reap" => tool_closure_reap(ctx, &args),
         "target_abandon" => tool_target_abandon(ctx, &args),
         "target_retry" => tool_target_retry(ctx, &args),
+        "target_revert_accept" => tool_target_revert_accept(ctx, &args),
         "redo" => tool_redo(ctx, &args),
         "candidate_submit" => tool_candidate_submit(ctx, &args),
         "rust_plan" => tool_rust_plan(ctx, &args),
@@ -2081,6 +2097,7 @@ fn tool_target_abandon(ctx: &Context<'_>, args: &Value) -> Result<Value, String>
     Ok(json!({
         "target": target_json(&after),
         "reopened_dependents": cascade.reopened,
+        "reverted_dependents": cascade.reverted,
         "stale_promoted_dependents": cascade.stale_promoted,
         "designer_woken": woken,
     }))
@@ -2097,6 +2114,27 @@ fn tool_target_retry(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let woken = wake_designer_if_configured(ctx);
     Ok(json!({
         "target": target_json(&after),
+        "designer_woken": woken,
+    }))
+}
+
+fn tool_target_revert_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let id_str = arg_string(args, "id")?;
+    let reverted_by = arg_string(args, "reverted_by")?;
+    let note = args.get("note").and_then(Value::as_str);
+    let id = TargetId::from(id_str.as_str());
+    // No store eviction here, unlike target_abandon: reverting an
+    // acceptance un-decides the build, it does not drop the target's
+    // option. The attempt still stands, so the target keeps
+    // contributing its N-V-R to the closure pin map.
+    let (after, proposal) = ctx
+        .journal
+        .revert_acceptance(&id, &reverted_by, note)
+        .map_err(|e| format!("{e}"))?;
+    let woken = wake_designer_if_configured(ctx);
+    Ok(json!({
+        "target": target_json(&after),
+        "proposal_id": proposal.as_str(),
         "designer_woken": woken,
     }))
 }
@@ -3436,6 +3474,7 @@ mod tests {
                 "closure_reap",
                 "target_abandon",
                 "target_retry",
+                "target_revert_accept",
                 "redo",
                 "candidate_submit",
                 "rust_plan",
@@ -4551,6 +4590,90 @@ mod tests {
             "resolved_by": "auke",
         }));
         assert_eq!(v["result"]["isError"], true);
+    }
+
+    // ---- target_revert_accept ----
+
+    fn seed_staged_accept(j: &Journal, c: &ClosureId, name: &str) -> TargetId {
+        let t = seed_target(j, c, name);
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "p".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let p = j.propose_promotion(&crate::NewProposal {
+            target_id: t.clone(),
+            winning_attempt_id: a,
+            rationale: "x".into(),
+        }).unwrap();
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+        j.accept_proposal_advancing_target(&p, "auke", None).unwrap();
+        t
+    }
+
+    #[test]
+    fn target_revert_accept_returns_target_to_proposed_with_a_live_proposal() {
+        let j = fresh();
+        let c = seed_closure(&j, "dev-bumps");
+        let t = seed_staged_accept(&j, &c, "gnome-shell");
+
+        let v = call(&j, "target_revert_accept", json!({
+            "id": t.as_str(),
+            "reverted_by": "sofar",
+            "note": "built against a withdrawn gcr",
+        }));
+        let body = payload(&v);
+        assert_eq!(body["target"]["state"], "proposed");
+        let fresh_id = body["proposal_id"].as_str().unwrap();
+        let prop = j.get_proposal(&ProposalId::from(fresh_id)).unwrap().unwrap();
+        assert_eq!(prop.state, ProposalState::Pending);
+        assert_eq!(prop.target_id, t);
+    }
+
+    #[test]
+    fn target_revert_accept_note_is_optional() {
+        let j = fresh();
+        let c = seed_closure(&j, "dev-bumps");
+        let t = seed_staged_accept(&j, &c, "m4");
+        let v = call(&j, "target_revert_accept", json!({
+            "id": t.as_str(),
+            "reverted_by": "sofar",
+        }));
+        assert_eq!(payload(&v)["target"]["state"], "proposed");
+    }
+
+    #[test]
+    fn target_revert_accept_on_unaccepted_target_is_tool_error() {
+        let j = fresh();
+        let c = seed_closure(&j, "dev-bumps");
+        let t = seed_target(&j, &c, "m4");
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+        let v = call(&j, "target_revert_accept", json!({
+            "id": t.as_str(),
+            "reverted_by": "sofar",
+        }));
+        assert_eq!(v["result"]["isError"], true);
+    }
+
+    #[test]
+    fn target_revert_accept_then_retry_rebuilds() {
+        // The pairing that target_abandon cannot offer: un-accept, then
+        // rebuild. See docs/design/staged-promotion.md.
+        let j = fresh();
+        let c = seed_closure(&j, "dev-bumps");
+        let t = seed_staged_accept(&j, &c, "gnome-shell");
+        call(&j, "target_revert_accept", json!({
+            "id": t.as_str(),
+            "reverted_by": "sofar",
+        }));
+        let v = call(&j, "target_retry", json!({
+            "id": t.as_str(),
+            "resolved_by": "sofar",
+        }));
+        assert_eq!(payload(&v)["target"]["state"], "pending");
     }
 
     // ---- suggestion_accept / suggestion_reject ----
