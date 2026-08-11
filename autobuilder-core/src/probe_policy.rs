@@ -628,6 +628,15 @@ impl ProbePolicy {
                 ),
             ] {
                 if !value.is_empty() {
+                    // Mirrored so a recipe can route the composed flags
+                    // into a build system that ignores the standard
+                    // variable -- `[probe_args] make =
+                    // ["EXTRA_CFLAGS=$(URLINUX_CFLAGS)"]`. Referencing the
+                    // mirror keeps the floor in one place (this policy)
+                    // instead of hand-copied into every such recipe. A
+                    // Makefile has no reason to assign these names, so
+                    // unlike CFLAGS they survive to the command line.
+                    out.push((format!("URLINUX_{key}"), value.clone()));
                     out.push((key.into(), value));
                 }
             }
@@ -1528,23 +1537,114 @@ command = "/usr/bin/make"
     }
 
     #[test]
-    fn make_probe_injects_link_floor_but_no_compiler_flags() {
-        // inject_link: LDFLAGS carries the repro build-id plus the
-        // hardening link set, while CFLAGS/CXXFLAGS are not exported at
-        // all -- exporting them empty would clobber the Makefile's own
-        // `CFLAGS ?=` default.
+    fn composed_flags_are_mirrored_under_urlinux_names() {
+        // The mirror is what lets a recipe hand the floor to a build
+        // system that ignores CFLAGS, without restating the floor.
         let env = make_env(&base_env());
+        for key in ["CFLAGS", "CXXFLAGS", "LDFLAGS"] {
+            assert_eq!(
+                lookup(&env, &format!("URLINUX_{key}")),
+                lookup(&env, key),
+                "URLINUX_{key} must mirror {key}: {env:?}"
+            );
+            assert!(lookup(&env, key).is_some(), "{key} absent: {env:?}");
+        }
+    }
+
+    #[test]
+    fn no_mirror_without_a_composed_value() {
+        // An inject_link probe composes no CFLAGS, so neither the real
+        // variable nor its mirror is exported.
+        let policy = ProbePolicy::parse(
+            r#"
+schema_version = 1
+order = ["linky"]
+[tuning]
+jobs = 4
+[env.repro]
+ldflags_prepend = ["-Wl,--build-id=sha1"]
+[probe.linky]
+phases = ["build"]
+inject_link = true
+[probe.linky.build]
+command = "/usr/bin/make"
+"#,
+        )
+        .unwrap();
+        let plan = policy.build_plan_for("linky", &std::path::PathBuf::from("/src"), &base_env());
+        assert_eq!(lookup(&plan.env, "URLINUX_CFLAGS"), None, "{:?}", plan.env);
+        assert_eq!(
+            lookup(&plan.env, "URLINUX_LDFLAGS").as_deref(),
+            Some("-Wl,--build-id=sha1"),
+            "{:?}",
+            plan.env
+        );
+    }
+
+    #[test]
+    fn make_probe_takes_the_full_floor() {
+        // make is an inject_repro + inject_floor probe: it takes the
+        // same compile and link floor as the configure-driven probes.
+        // A Makefile's own `CFLAGS +=` additions still append on top of
+        // the injected value; only its `?=` default is replaced.
+        let env = make_env(&base_env());
+        let cflags = lookup(&env, "CFLAGS").expect("make probe must export CFLAGS");
+        for token in [
+            "-frandom-seed=0",
+            "-O2",
+            "-march=x86-64-v2",
+            "-D_FORTIFY_SOURCE=3",
+            "-fstack-protector-strong",
+            "-fcf-protection=full",
+        ] {
+            assert!(cflags.contains(token), "CFLAGS missing {token}: {cflags}");
+        }
         let ldflags = lookup(&env, "LDFLAGS").expect("make probe must export LDFLAGS");
         assert!(
-            ldflags.contains("-Wl,--build-id=sha1"),
-            "LDFLAGS must carry the build-id: {ldflags}"
+            ldflags.contains("-Wl,--build-id=sha1")
+                && ldflags.contains("-Wl,-z,relro")
+                && ldflags.contains("-Wl,-z,now"),
+            "LDFLAGS: {ldflags}"
         );
-        assert!(
-            ldflags.contains("-Wl,-z,relro") && ldflags.contains("-Wl,-z,now"),
-            "LDFLAGS must carry the hardening link set: {ldflags}"
+    }
+
+    #[test]
+    fn inject_link_alone_takes_the_link_half_only() {
+        // No shipped probe sets inject_link on its own today (make took
+        // the full floor once its cohort was audited), so the knob's
+        // contract is pinned here against a synthetic policy: link flags
+        // in, compile flags untouched.
+        let policy = ProbePolicy::parse(
+            r#"
+schema_version = 1
+order = ["linky"]
+[tuning]
+jobs = 4
+[env.repro]
+ldflags_prepend = ["-Wl,--build-id=sha1"]
+cflags_default = ["-g", "-O2"]
+[env.baseline.x86_64]
+cflags = ["-march=x86-64-v2"]
+[env.hardening.x86_64]
+cflags = ["-D_FORTIFY_SOURCE=3"]
+ldflags = ["-Wl,-z,now"]
+[probe.linky]
+phases = ["build"]
+inject_link = true
+[probe.linky.build]
+command = "/usr/bin/make"
+"#,
+        )
+        .unwrap();
+        let plan = policy.build_plan_for("linky", &std::path::PathBuf::from("/src"), &base_env());
+        assert_eq!(
+            lookup(&plan.env, "LDFLAGS").as_deref(),
+            Some("-Wl,--build-id=sha1 -Wl,-z,now"),
+            "env: {:?}",
+            plan.env
         );
-        assert_eq!(lookup(&env, "CFLAGS"), None, "env: {env:?}");
-        assert_eq!(lookup(&env, "CXXFLAGS"), None, "env: {env:?}");
+        assert_eq!(lookup(&plan.env, "CFLAGS"), None, "env: {:?}", plan.env);
+        assert_eq!(lookup(&plan.env, "CXXFLAGS"), None, "env: {:?}", plan.env);
     }
 
     #[test]
@@ -1574,15 +1674,20 @@ command = "/usr/bin/make"
     }
 
     #[test]
-    fn make_probe_passes_recipe_cflags_through_without_floor() {
-        // The compile half stays the recipe's business: a recipe CFLAGS
-        // is exported verbatim, with no -march/-fstack-protector glued
-        // on behind its back.
+    fn make_probe_recipe_cflags_keeps_the_floor_appended_after() {
+        // A recipe CFLAGS shadows the repro default tail but never the
+        // floor: baseline + hardening still ride last, so a recipe can
+        // add to the floor but not relax it.
         let mut base = base_env();
-        base.extra_env = vec![("CFLAGS".into(), "-O2 -std=gnu99".into())];
-        let env = make_env(&base);
-        assert_eq!(lookup(&env, "CFLAGS").as_deref(), Some("-O2 -std=gnu99"));
-        assert_eq!(lookup(&env, "CXXFLAGS"), None, "env: {env:?}");
+        base.extra_env = vec![("CFLAGS".into(), "-std=gnu89".into())];
+        let cflags = lookup(&make_env(&base), "CFLAGS").expect("CFLAGS present");
+        assert!(cflags.contains("-std=gnu89"), "{cflags}");
+        assert!(cflags.contains("-march=x86-64-v2"), "{cflags}");
+        assert!(cflags.contains("-D_FORTIFY_SOURCE=3"), "{cflags}");
+        assert!(
+            !cflags.contains("-O2"),
+            "recipe CFLAGS should shadow the repro default tail: {cflags}"
+        );
     }
 
     #[test]

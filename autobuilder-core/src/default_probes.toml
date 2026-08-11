@@ -142,17 +142,25 @@ cwd = "$build_dir"
 args = ["check"]
 
 # ---- make (plain Makefile) -------------------------------------------
-# inject_repro = false: a plain Makefile has no autobuilder-controlled CC
-# step, and an exported CFLAGS REPLACES the Makefile's own `CFLAGS ?=`
-# default rather than extending it, so compiler flags stay the recipe's
-# job via [env]. inject_link = true takes the link half anyway -- LDFLAGS
-# has no such default to clobber, and without the build-id pkg-strip
-# skips the .build-id symlinks and our ELF detection cannot see the
-# binary at all.
+# Takes the same full floor as the configure-driven probes. An exported
+# CFLAGS does REPLACE a Makefile's own `CFLAGS ?=` default rather than
+# extend it, so this was withheld until the cohort was audited with
+# `make -n`: in practice the functional flags (-D_FILE_OFFSET_BITS=64,
+# -DCONFFILE=, -I paths) live in `CFLAGS +=` sections that still append
+# on top of the injected value, and only the warning/-O defaults are
+# replaced. Packages that lose something semantic (libbpf's -std=gnu89)
+# restore it with a recipe `[env] CFLAGS.append`, and packages whose
+# Makefile hard-assigns CFLAGS (beating the environment outright) pass
+# it as a make command-line variable in `[probe_args]`.
+#
+# inject_link is deliberately absent: inject_repro already supplies the
+# build-id prepend and inject_floor the hardening ldflags, so it would
+# be pure redundancy here. The knob stays available for probes that
+# want the link half WITHOUT the compile half.
 [probe.make]
 phases = ["build", "install"]
-inject_repro = false
-inject_link = true
+inject_repro = true
+inject_floor = true
 
 [probe.make.build]
 command = "/usr/bin/make"
