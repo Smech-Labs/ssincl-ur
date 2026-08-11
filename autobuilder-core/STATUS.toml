@@ -2,8 +2,65 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-07-26"
+last_updated = "2026-08-11"
 notes = """
+2026-08-11: make probe gains the LINK half of the flag floor
+(inject_link). A probes.toml probe may now set `inject_link = true`:
+inject the repro build-id prepend plus the [env.hardening] ldflags,
+while leaving CFLAGS/CXXFLAGS entirely alone. Set on [probe.make].
+Root cause: [probe.make] carried inject_repro = false and no
+inject_floor, so the whole make-probe cohort in Common (21 recipes --
+mdadm, lm-sensors, dmidecode, keyutils, blktrace, atop, pciutils, perf,
+lua, multipath-tools, ...) linked with NO build-id: pkg-strip logged
+"ELF has no build-id; .build-id symlink skipped", the debug subpackage
+lost its .build-id symlinks, and our own ELF detection (which keys off
+build_id, not a file scan) could not see those binaries at all.
+Verified against shipped artifacts before changing anything: 19 of the
+21 have zero build_id lines across every pkg-meta, and the only two
+that do not (dracut, traceroute) are exactly the two whose recipes
+hand-wrote an [env] block -- traceroute with the entire arch-flavored
+floor copy-pasted in.
+
+Deliberately NOT flipping inject_floor. An exported CFLAGS REPLACES a
+hand-written Makefile's own `CFLAGS ?=` default rather than extending
+it, so injecting the compile half across 21 hand-written Makefiles
+would silently drop upstream's own flags (-std=gnu99,
+-D_FILE_OFFSET_BITS=64). That half stays a per-recipe decision pending
+a separate, individually verified pass: the make cohort still gets no
+-march=x86-64-v2, no FORTIFY_SOURCE=3, no stack-protector, no CET.
+This closes half the gap, knowingly.
+
+Implementation: RawProbe/ProbeSpec gained inject_link; the hardening
+lookup in compose_env splits into hardening_c (inject_floor) and
+hardening_ld (inject_floor || inject_link); compose_ldflags emits the
+repro prepend for inject_repro || inject_link. One paired guard matters
+as much as the flag itself -- the composition branch pushed
+CFLAGS/CXXFLAGS/LDFLAGS UNCONDITIONALLY, so opening that branch for
+make would have exported a bare `CFLAGS=` and clobbered precisely the
+Makefile default this change exists to protect. A flag var whose
+composition is empty is now not exported at all. No behavior change for
+autotools/cmake/meson (inject_repro + inject_floor both true, so never
+empty).
+
+FINGERPRINT SHIFTS -- default_probes.toml changed. DISK SYNC REQUIRED:
+the live /data/config/probes.toml (identical to the built-in except
+tuning.jobs = 6) needs `inject_link = true` added to [probe.make], plus
+a dispatcher restart, or the farm goes probe-policy-stale. After that
+the 21 make-probe packages need release bumps and rebuilds to pick it
+up, with the repro gate confirming. dracut and traceroute will carry
+duplicated build-id/relro/now until their now-redundant [env] LDFLAGS
+blocks are dropped in the same pass (harmless to the linker, but
+noise).
+
+Tests: 5 new probe_policy cases -- link floor injected while no
+compiler flags are exported; the hardening opt-out keeps the build-id
+and drops relro/now; a recipe LDFLAGS sits between the repro prepend
+and the floor; a recipe CFLAGS passes through with no floor glued on
+behind it; an inject_link probe under a policy with no flags exports no
+flag var at all. cargo test -p autobuilder-core: 520 green. cargo test
+--workspace: green (406 result blocks, 0 failures). Pre-existing
+rustfmt drift in this crate left untouched (none of it in the new
+code).
 2026-07-26: execute_build_plans passes fs_root=Some(BUILD_NS_ROOT) to
 pkg_build::run_with_strip_cb unconditionally (paired pkg-build change,
 see that crate's STATUS.toml for the full root-cause writeup --

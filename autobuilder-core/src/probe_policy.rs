@@ -146,6 +146,14 @@ struct RawProbe {
     // probes.
     #[serde(default)]
     inject_floor: bool,
+    // The link half of the floor only: the repro build-id prepend plus
+    // the hardening ldflags, with CFLAGS/CXXFLAGS left alone. For probes
+    // driving a hand-written Makefile, where exporting CFLAGS would
+    // replace the Makefile's own `CFLAGS ?=` default and silently drop
+    // upstream's flags -- but where LDFLAGS still has to carry the
+    // build-id that .build-id symlinks and ELF detection key off.
+    #[serde(default)]
+    inject_link: bool,
     // Ordered: emitted in declaration order, so probes whose env order
     // is observable (go's GOBIN/GOFLAGS/...) stay byte-stable.
     #[serde(default)]
@@ -205,6 +213,7 @@ struct ProbeSpec {
     phases: Vec<(PhaseKind, RawPhase)>,
     inject_repro: bool,
     inject_floor: bool,
+    inject_link: bool,
     env: Vec<(String, String)>,
     // The package check suite command, rendered on demand by
     // `check_phase_for` -- deliberately NOT part of `phases` (it runs as
@@ -323,6 +332,7 @@ impl ProbePolicy {
                     phases,
                     inject_repro: rp.inject_repro,
                     inject_floor: rp.inject_floor,
+                    inject_link: rp.inject_link,
                     env: rp.env.into_iter().map(|e| (e.key, e.value)).collect(),
                     // Retained whether or not "check" is in `phases`: the
                     // check stage is rendered on demand, not built into the
@@ -563,11 +573,15 @@ impl ProbePolicy {
         } else {
             None
         };
-        let hardening: Option<&RawFlagSet> = if spec.inject_floor && ctx.hardening {
+        // The hardening set splits by half: `inject_floor` takes both,
+        // `inject_link` takes only the ldflags side.
+        let hardening: Option<&RawFlagSet> = if ctx.hardening {
             self.hardening.get(&ctx.arch)
         } else {
             None
         };
+        let hardening_c = hardening.filter(|_| spec.inject_floor);
+        let hardening_ld = hardening.filter(|_| spec.inject_floor || spec.inject_link);
         // A flag override may arrive as a scalar (replace, via extra_env)
         // or an ops table (edit, via env_ops). Per recipe a key uses one
         // form or the other -- TOML cannot express both at once.
@@ -582,7 +596,7 @@ impl ProbePolicy {
             }
         };
 
-        if spec.inject_repro || baseline.is_some() || hardening.is_some() {
+        if spec.inject_repro || spec.inject_link || baseline.is_some() || hardening_c.is_some() {
             let user_cflags = flag_override("CFLAGS");
             let user_cxxflags = flag_override("CXXFLAGS");
             let user_ldflags = flag_override("LDFLAGS");
@@ -593,18 +607,30 @@ impl ProbePolicy {
                 .filter(|(k, _)| !FLAG_KEYS.contains(&k.as_str()))
                 .cloned()
                 .collect();
-            out.push((
-                "CFLAGS".into(),
-                self.compose_cflags(user_cflags, ctx, spec, baseline, hardening),
-            ));
-            out.push((
-                "CXXFLAGS".into(),
-                self.compose_cflags(user_cxxflags, ctx, spec, baseline, hardening),
-            ));
-            out.push((
-                "LDFLAGS".into(),
-                self.compose_ldflags(user_ldflags, ctx, spec, hardening),
-            ));
+            // An empty composition means the probe injects nothing for
+            // that variable and the recipe set none -- export nothing.
+            // Exporting a bare `CFLAGS=` would REPLACE a hand-written
+            // Makefile's own `CFLAGS ?=` default with the empty string,
+            // dropping upstream's flags; that is the whole hazard
+            // `inject_link` exists to avoid.
+            for (key, value) in [
+                (
+                    "CFLAGS",
+                    self.compose_cflags(user_cflags, ctx, spec, baseline, hardening_c),
+                ),
+                (
+                    "CXXFLAGS",
+                    self.compose_cflags(user_cxxflags, ctx, spec, baseline, hardening_c),
+                ),
+                (
+                    "LDFLAGS",
+                    self.compose_ldflags(user_ldflags, ctx, spec, hardening_ld),
+                ),
+            ] {
+                if !value.is_empty() {
+                    out.push((key.into(), value));
+                }
+            }
             for (k, v) in &spec.env {
                 out.push((k.clone(), subst(v, &ctx.vars).expect("validated template")));
             }
@@ -673,7 +699,7 @@ impl ProbePolicy {
         hardening: Option<&RawFlagSet>,
     ) -> String {
         let mut parts: Vec<String> = Vec::new();
-        if spec.inject_repro {
+        if spec.inject_repro || spec.inject_link {
             parts.extend(self.render_list(&self.repro.ldflags_prepend, ctx));
         }
         // LDFLAGS has no repro default tail, so ops edit an empty base
@@ -1488,6 +1514,101 @@ command = "/usr/bin/make"
             Some("-march=x86-64-v2"),
             "baseline-only probe must still emit a composed CFLAGS"
         );
+    }
+
+    fn make_env(env: &BuildEnv) -> Vec<(String, String)> {
+        use std::path::PathBuf;
+        ProbePolicy::builtin()
+            .build_plan_for("make", &PathBuf::from("/src"), env)
+            .env
+    }
+
+    fn lookup(env: &[(String, String)], key: &str) -> Option<String> {
+        env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn make_probe_injects_link_floor_but_no_compiler_flags() {
+        // inject_link: LDFLAGS carries the repro build-id plus the
+        // hardening link set, while CFLAGS/CXXFLAGS are not exported at
+        // all -- exporting them empty would clobber the Makefile's own
+        // `CFLAGS ?=` default.
+        let env = make_env(&base_env());
+        let ldflags = lookup(&env, "LDFLAGS").expect("make probe must export LDFLAGS");
+        assert!(
+            ldflags.contains("-Wl,--build-id=sha1"),
+            "LDFLAGS must carry the build-id: {ldflags}"
+        );
+        assert!(
+            ldflags.contains("-Wl,-z,relro") && ldflags.contains("-Wl,-z,now"),
+            "LDFLAGS must carry the hardening link set: {ldflags}"
+        );
+        assert_eq!(lookup(&env, "CFLAGS"), None, "env: {env:?}");
+        assert_eq!(lookup(&env, "CXXFLAGS"), None, "env: {env:?}");
+    }
+
+    #[test]
+    fn make_probe_link_floor_omits_hardening_on_opt_out() {
+        // `[build] hardening = false` drops relro/now, but the build-id
+        // is a reproducibility concern, not a security one, so it stays.
+        let mut base = base_env();
+        base.hardening = false;
+        let env = make_env(&base);
+        let ldflags = lookup(&env, "LDFLAGS").expect("build-id survives the hardening opt-out");
+        assert_eq!(ldflags, "-Wl,--build-id=sha1", "env: {env:?}");
+    }
+
+    #[test]
+    fn make_probe_appends_link_floor_after_recipe_ldflags() {
+        // A recipe LDFLAGS sits between the repro prepend and the
+        // hardening floor, exactly as it does for the inject_floor
+        // probes -- the recipe extends the floor, never relaxes it.
+        let mut base = base_env();
+        base.extra_env = vec![("LDFLAGS".into(), "-L/opt/lib".into())];
+        let env = make_env(&base);
+        let ldflags = lookup(&env, "LDFLAGS").expect("LDFLAGS present");
+        assert_eq!(
+            ldflags, "-Wl,--build-id=sha1 -L/opt/lib -Wl,-z,relro -Wl,-z,now",
+            "env: {env:?}"
+        );
+    }
+
+    #[test]
+    fn make_probe_passes_recipe_cflags_through_without_floor() {
+        // The compile half stays the recipe's business: a recipe CFLAGS
+        // is exported verbatim, with no -march/-fstack-protector glued
+        // on behind its back.
+        let mut base = base_env();
+        base.extra_env = vec![("CFLAGS".into(), "-O2 -std=gnu99".into())];
+        let env = make_env(&base);
+        assert_eq!(lookup(&env, "CFLAGS").as_deref(), Some("-O2 -std=gnu99"));
+        assert_eq!(lookup(&env, "CXXFLAGS"), None, "env: {env:?}");
+    }
+
+    #[test]
+    fn inject_link_probe_exports_nothing_when_policy_has_no_flags() {
+        // The guard in isolation: inject_link opens the composition
+        // branch, but a policy with no repro prepend and no hardening
+        // block for the arch composes every flag var empty -- and an
+        // empty composition must export no variable at all.
+        let policy = ProbePolicy::parse(
+            r#"
+schema_version = 1
+order = ["linky"]
+[tuning]
+jobs = 4
+[probe.linky]
+phases = ["build"]
+inject_link = true
+[probe.linky.build]
+command = "/usr/bin/make"
+"#,
+        )
+        .unwrap();
+        let plan = policy.build_plan_for("linky", &std::path::PathBuf::from("/src"), &base_env());
+        for key in ["CFLAGS", "CXXFLAGS", "LDFLAGS"] {
+            assert_eq!(lookup(&plan.env, key), None, "{key} in {:?}", plan.env);
+        }
     }
 
     #[test]

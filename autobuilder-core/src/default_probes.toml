@@ -142,9 +142,17 @@ cwd = "$build_dir"
 args = ["check"]
 
 # ---- make (plain Makefile) -------------------------------------------
+# inject_repro = false: a plain Makefile has no autobuilder-controlled CC
+# step, and an exported CFLAGS REPLACES the Makefile's own `CFLAGS ?=`
+# default rather than extending it, so compiler flags stay the recipe's
+# job via [env]. inject_link = true takes the link half anyway -- LDFLAGS
+# has no such default to clobber, and without the build-id pkg-strip
+# skips the .build-id symlinks and our ELF detection cannot see the
+# binary at all.
 [probe.make]
 phases = ["build", "install"]
 inject_repro = false
+inject_link = true
 
 [probe.make.build]
 command = "/usr/bin/make"
