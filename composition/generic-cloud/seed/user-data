@@ -1,0 +1,30 @@
+#cloud-config
+#
+# The seed for the generic-cloud image. This is the document the instance
+# actually reads -- edit it here, rebuild the seed, reboot.
+#
+# @SSH_AUTHORIZED_KEY@ is substituted at seed-build time, and is the one line
+# that is not literal. Two callers substitute it:
+#
+#   - `urlinux-vm` puts your public key there (--ssh-key, default
+#     ~/.ssh/id_ed25519.pub), so the libvirt VM lets you in.
+#   - test-vm's cloud_seed test puts a keypair it generates per run there. A
+#     key committed here would let that test pass against an image that had it
+#     baked in, which is exactly the failure it exists to exclude.
+#
+# instance-setup 0.2.0 implements users, groups, ssh_authorized_keys,
+# hostname/fqdn and per-user sudo. write_files, envar, service, runcmd,
+# fbootcmd, packages, package_upgrade and wait-for-network are recognised and
+# reported as not implemented -- warned about, never fatal. See cloud-config(5).
+
+hostname: urlinux-cloud
+
+users:
+  - name: operator
+    gecos: Cloud Operator
+    shell: /bin/bash
+    # There is no default sudo grant. An account gets escalation only because
+    # the seed asked for it here.
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh-authorized-keys:
+      - "@SSH_AUTHORIZED_KEY@"

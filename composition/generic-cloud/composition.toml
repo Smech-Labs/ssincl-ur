@@ -1,0 +1,99 @@
+[composition]
+name        = "generic-cloud"
+description = "Headless cloud disk image; the administrator arrives from a config drive"
+type        = "disk"
+arch        = "x86_64"
+
+# Chain order is file order, lowest precedence first, matching the `consumes`
+# edges a guest bakes into /etc/pkg/repos.d. Common shadows Base by name.
+#
+# Trust is per repo because it is per repo in reality: Base and Common are
+# signed by different keys, and naming only one composes 90 packages and then
+# refuses the first manifest from the other.
+[[repos]]
+name      = "Base"
+path      = "/data/repo/Base"
+trust_key = "9c8084eb4024ab2dc503a3d5b2098095a76fd2093df045dc20ca3073b16ef704"
+
+[[repos]]
+name      = "Common"
+path      = "/data/repo/Common"
+trust_key = "543df49455f62f44255d46c11c33a07f2ee5e61bdb5217bd66b9b21c74b79bb4"
+
+[packages]
+needed = [
+    "+sys",
+
+    # The kernel per the boot-manager contract: the erofs image + .meta +
+    # default-stable tip. `mod` rides along transitionally so the running
+    # kernel has modules before boot-manager owns that mount. Named by subpkg
+    # because a bare name would also drag in the unpacked `data` tree, which
+    # installs /boot/vmlinuz-* under the ESP mount point.
+    "linux-kernel-stable/boot",
+    "linux-kernel-stable/mod",
+
+    # The instance reads its own configuration. This is what makes the image
+    # generic: no user, no key and no hostname is baked in, so one image serves
+    # every instance and the seed is the only thing that differs.
+    "instance-setup",
+
+    # The package manager, so the instance can update itself.
+    "pkg",
+
+    # Enough shell to work in. shell-defaults supplies /etc/profile,
+    # /etc/bashrc, /etc/inputrc and /etc/skel as factory content, which the
+    # tmpfiles trigger copies into /etc; without it a login shell gets no
+    # prompt and a seeded user's home is created empty.
+    "shell-defaults",
+    "procps-ng",
+    "grep",
+    "sed",
+    "gawk",
+    "findutils",
+    "which",
+    "less",
+    "vim/minimal",
+
+    # Administration. `openssh/server` is spelled out because a bare name
+    # deliberately withholds `server` subpkgs -- installing openssh for the
+    # `ssh` client must not also start a listener. Here the listener is the
+    # point: with root locked, ssh as the seeded user is the only way in.
+    "sudo",
+    "openssh/server",
+]
+
+[disk]
+size_mib        = 4096
+esp_mib         = 512
+firmware        = "uefi"
+bootloader      = "systemd-boot"
+filesystem_root = "ext4"
+
+# The boot chain, and nothing else.
+#
+# No root_password_hash and no autologin_console, deliberately: identity is
+# what instance-setup exists to deliver, and an image that bakes an
+# administrator is not a generic cloud image, it is a shared credential. If the
+# seed fails to provision anyone, this image has no way in -- that is the
+# posture under test, and the serial console is the diagnosis channel (both
+# instance-setup units log to journal+console for exactly this reason).
+[guest]
+machine_id        = "0ec1a5d4b7f24c0e9a3b6d8f10245c37"
+dhcp              = true
+
+# Spelled out rather than left to the default for one reason: the order of the
+# `console=` arguments. The kernel prints to every console listed, but /dev/console
+# -- what PID 1 and every unit with StandardOutput=...+console writes to -- is the
+# LAST one. The default ends with tty0, which puts instance-setup's own report on
+# the VGA text console and leaves the serial port carrying kmsg alone. On a headless
+# image whose root is locked, the serial console is the only diagnosis channel there
+# is, so ttyS0 goes last here.
+#
+# PARTUUID, not LABEL: these images carry no initramfs, and resolving a label needs
+# udev, which is not running when the kernel opens the root. The value is
+# compose-disk's pinned root partition GUID.
+cmdline = "root=PARTUUID=55524c49-4e55-4d00-0000-000000000002 rw console=tty0 console=ttyS0,115200 systemd.firstboot=off audit=0"
+
+seed_boot_entries = true
+boot_timeout      = 5
+boot_extra        = 3

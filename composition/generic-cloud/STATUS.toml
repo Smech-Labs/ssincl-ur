@@ -1,0 +1,56 @@
+phase = "mvp"
+api_stable = false
+progress_pct = 80
+last_updated = "2026-08-11"
+notes = """
+2026-08-11 (libvirt + committed seed): the descriptor and the seed documents
+moved here from a scratch directory, so what runs is what is reviewed.
+`seed/` is layout-neutral source -- user-data plus both meta-data spellings --
+and the one non-literal line in it is @SSH_AUTHORIZED_KEY@, substituted by
+whoever builds the ISO. That keeps a single document serving both the VM (the
+maintainer's key) and the test (a keypair generated per run), and it is what
+stops the test passing against an image with a key baked in.
+
+`urlinux-vm` (test-vm bin) turns this plus a composed qcow2 into a libvirt
+domain: UEFI/OVMF with a per-domain nvram, virtio disk, the seed as a read-only
+SATA CD-ROM, serial pty and VNC. Defined and started live as `urlinux-cloud` --
+DHCP 192.168.124.42 on the default network, ssh in as operator with the
+maintainer's own key, `systemctl is-system-running` = running, pkg 0.0.11
+present, serial-getty@ttyS0 active.
+
+Both consoles carry everything and neither can be logged into: every account is
+locked, because a seeded account gets an ssh key and no password. That is the
+posture, not a defect; the README carries the two-line seed change that opts
+out of it and the reason to think before doing so.
+
+2026-08-11 (first composition that provisions itself): `pkg compose
+--composition` builds a 4 GiB qcow2 from Base+Common in ~75s; it boots itself
+under OVMF (sd-boot -> the seeded BLS entry -> kernel 7.1.5-stable -> systemd)
+with nothing handed to qemu but the disk and a seed CD-ROM, and comes up
+`running` rather than `degraded`. Validated for both seed layouts by test-vm's
+cloud_seed test.
+
+[guest] carries the boot chain only. No root_password_hash and no
+autologin_console: identity is what instance-setup exists to deliver, per the
+split the compose-disk STATUS note asked for.
+
+`[guest].cmdline` is spelled out here for one reason, and it is load-bearing:
+the LAST `console=` argument is what /dev/console resolves to, and
+compose-disk's default ends with tty0. That put instance-setup's own report on
+the VGA console and left the serial port carrying kmsg alone -- on a
+locked-root image, the one channel that can report a FAILED seed. Serial goes
+last here. Confirmed it survives a kernel upgrade: the same string is written
+to /etc/kernel/cmdline, which is what boot-manager restamps into the BLS entry.
+Worth considering as the compose-disk default (that is another lane).
+
+Remaining before this is a product: root-fs growth (repart/growfs ship but are
+not enabled), repo configuration from the seed (nothing points a fresh instance
+at a repo today), and the runcmd path, which seeds commands.json but is
+recognised-not-implemented in instance-setup 0.2.0. One recipe-side finding:
+sshd.socket and sshd.service are both preset-enabled and Conflicts= each other,
+so which one serves is a per-boot race.
+"""
+
+[blockers]
+internal = []
+external = []

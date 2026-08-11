@@ -16,16 +16,19 @@
 //! sshd answering as the seeded user is not a convenience: it is the assertion.
 //! Nothing else could have created that account.
 //!
-//! The keypair is generated per run and lives only in the test's temp dir. That
-//! is deliberate -- a key checked in anywhere would let this pass against an
-//! image that had it baked in, which is exactly the failure being excluded.
+//! The seed documents come from `composition/generic-cloud/seed/` -- the
+//! committed ones the maintainer edits and the VM actually boots with, not a
+//! private copy. Only the authorized key differs: the test generates a keypair
+//! per run and substitutes it for the placeholder, because a key committed
+//! anywhere would let this pass against an image that had it baked in, which is
+//! exactly the failure being excluded.
 //!
 //! Gated: inert unless `TEST_VM_CLOUD_IMAGE` names a composed qcow2. Build one
 //! with:
 //!
 //! ```text
 //! unshare -Ur cargo run -p pkg-cli --bin pkg -- compose \
-//!     --composition=/data/images/generic-cloud/composition.toml \
+//!     --composition=composition/generic-cloud/composition.toml \
 //!     --output=/var/tmp/generic-cloud.qcow2
 //!
 //! TEST_VM_CLOUD_IMAGE=/var/tmp/generic-cloud.qcow2 \
@@ -71,32 +74,20 @@ fn keypair(dir: &Path) -> (PathBuf, String) {
     (key, pubkey)
 }
 
-fn user_data(pubkey: &str) -> String {
-    // `sudo` has no default here: instance-setup grants escalation only when
-    // the seed asks for it, so asking is part of what this exercises.
-    format!(
-        "#cloud-config\n\
-         hostname: {HOSTNAME}\n\
-         users:\n\
-         \x20 - name: {ADMIN}\n\
-         \x20   gecos: Cloud Operator\n\
-         \x20   shell: /bin/bash\n\
-         \x20   sudo: ALL=(ALL) NOPASSWD:ALL\n\
-         \x20   ssh-authorized-keys:\n\
-         \x20     - {pubkey}\n"
-    )
-}
-
-fn meta_data(layout: Layout) -> String {
-    match layout {
-        // NoCloud's meta-data is YAML; OpenStack's is JSON. Getting this wrong
-        // is not fatal to the boot -- which is why the test says it explicitly
-        // rather than reusing one document for both.
-        Layout::NoCloud => format!("instance-id: iid-cloud-seed\nlocal-hostname: {HOSTNAME}\n"),
-        Layout::OpenStack => format!(
-            "{{\"uuid\": \"iid-cloud-seed\", \"hostname\": \"{HOSTNAME}\"}}\n"
-        ),
-    }
+/// The composition whose seed is under test. The committed one, not a copy:
+/// a test that asserts against its own private document proves only that the
+/// test agrees with itself, and the point here is that what the maintainer
+/// edits is what gets validated.
+fn seed_dir() -> PathBuf {
+    std::env::var_os("TEST_VM_COMPOSITION")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .expect("workspace root")
+                .join("composition/generic-cloud")
+        })
+        .join("seed")
 }
 
 fn stdout(vm: &mut Vm, cmd: &str) -> String {
@@ -119,14 +110,27 @@ fn provisions_from(layout: Layout) {
     let dir = tempfile::tempdir().expect("temp dir");
     let (key, pubkey) = keypair(dir.path());
     let seed_iso = dir.path().join("seed.iso");
-    Seed {
-        layout,
-        meta_data: Some(meta_data(layout)),
-        user_data: Some(user_data(&pubkey)),
-        network_config: None,
+    let mut seed = Seed::from_dir(&seed_dir(), layout).expect("read the composition's seed");
+    // The seed is the maintainer's to edit, so check up front that it still
+    // describes what the assertions below look for. Failing here says "the
+    // seed and the test drifted"; failing thirty lines down says "hostname is
+    // wrong", which is a much longer walk to the same conclusion.
+    let doc = seed.user_data.clone().unwrap_or_default();
+    for expected in [format!("hostname: {HOSTNAME}"), format!("name: {ADMIN}")] {
+        assert!(
+            doc.contains(&expected),
+            "{} no longer says {expected:?}; update the consts in this test to match",
+            seed_dir().display()
+        );
     }
-    .write_iso(&seed_iso)
-    .expect("write seed iso");
+    assert!(
+        seed.substitute_ssh_key(&pubkey),
+        "the seed carries no {} placeholder, so this test would be asserting \
+         against a key it did not generate -- which is exactly the case it \
+         exists to exclude",
+        test_vm::seed::SSH_KEY_PLACEHOLDER
+    );
+    seed.write_iso(&seed_iso).expect("write seed iso");
 
     let firmware = std::env::var_os("TEST_VM_FIRMWARE").map(PathBuf::from);
     let mut vm = test_vm::boot_image(ImageBoot {

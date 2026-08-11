@@ -4,6 +4,44 @@ spec = "docs/components/test-vm.md"
 progress_pct = 98
 last_updated = "2026-08-11"
 notes = """
+2026-08-11 (libvirt + committed seeds): the harness can now leave a VM behind
+instead of only proving one boots.
+
+- src/libvirt.rs renders a domain document (pure; no define, start or touch).
+  UEFI/OVMF with a per-domain nvram, since these images boot themselves through
+  systemd-boot and SeaBIOS cannot load it; the seed as a read-only SATA CD-ROM;
+  serial pty AND VNC, because they show different halves -- the serial port
+  carries everything with StandardOutput=journal+console (both instance-setup
+  units, deliberately) plus the getty systemd-getty-generator instantiates from
+  console=ttyS0, while the graphical one is the only place the firmware and the
+  sd-boot menu appear at all. No uuid or MAC pinned: libvirt allocates both, and
+  hardcoding them would make two VMs from one descriptor collide.
+- src/bin/urlinux-vm.rs is the maintainer-facing CLI. It substitutes the
+  authorized-key placeholder, builds the seed ISO, gives the instance its OWN
+  copy of the disk (a running guest writes to it; what was composed must stay
+  what was composed) and defines the domain. An existing instance disk is left
+  alone unless --replace-disk asks, because overwriting it destroys the guest
+  and that must not be a side effect of re-running a command. Arguments are
+  hand-parsed: four flags did not justify a new dependency.
+- seed.rs gained from_dir() + substitute_ssh_key(). A composition's seed/ is
+  layout-neutral source holding both meta-data spellings (NoCloud's is YAML,
+  OpenStack's JSON); the layout picks. substitute_ssh_key returns whether it
+  matched, since a caller that meant to inject a key and silently did not
+  produces a guest nobody can log into.
+
+cloud_seed.rs now reads composition/generic-cloud/seed/ rather than documents
+of its own. A test that asserts against its own private copy proves only that
+it agrees with itself; the point is that what the maintainer edits is what gets
+validated. It requires the placeholder to be present, because without it the
+test would assert against a key it did not generate -- the exact case it exists
+to exclude.
+
+Proven live: urlinux-cloud defined and started on qemu:///system, DHCP
+192.168.124.42, ssh in as operator with the maintainer's own key,
+serial-getty@ttyS0 active, system state running.
+
+120 unit tests (was 108).
+
 2026-08-11 (cloud seed): the harness can now boot a composed image through its
 OWN bootloader with a cloud-config seed attached, which is what validating
 instance-setup + openssh together needed. Three additions:

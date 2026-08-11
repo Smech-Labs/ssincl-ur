@@ -24,6 +24,10 @@ pub(crate) const XORRISO_BIN: &str = "xorriso";
 /// `YYYYMMDDhhmmsscc`.
 const PINNED_DATE: &str = "2020010100000000";
 
+/// The one line in a committed seed that is not literal. See
+/// [`Seed::substitute_ssh_key`].
+pub const SSH_KEY_PLACEHOLDER: &str = "@SSH_AUTHORIZED_KEY@";
+
 /// Which seed layout to write. `instance-setup` distinguishes them by
 /// filesystem label and looks for different document paths under each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -89,6 +93,54 @@ impl Seed {
             layout: Layout::OpenStack,
             ..Seed::default()
         }
+    }
+
+    /// Load the documents for `layout` out of a composition's `seed/`
+    /// directory.
+    ///
+    /// The directory is layout-neutral source, not a config drive: it holds
+    /// both meta-data spellings, since NoCloud's is YAML and OpenStack's is
+    /// JSON, and `write_iso` is what arranges them into the layout the guest
+    /// expects. Every document is optional here; an empty result is caught at
+    /// write time rather than guessed at.
+    pub fn from_dir(dir: &Path, layout: Layout) -> Result<Seed, Error> {
+        if !dir.is_dir() {
+            return Err(Error::SeedMissing(dir.to_path_buf()));
+        }
+        let (meta, net) = match layout {
+            Layout::NoCloud => ("meta-data", "network-config"),
+            Layout::OpenStack => ("meta_data.json", "network_data.json"),
+        };
+        Ok(Seed {
+            layout,
+            meta_data: read_optional(&dir.join(meta))?,
+            user_data: read_optional(&dir.join("user-data"))?,
+            network_config: read_optional(&dir.join(net))?,
+        })
+    }
+
+    /// Substitute [`SSH_KEY_PLACEHOLDER`] in every document with `pubkey`.
+    ///
+    /// The placeholder exists so one committed seed serves both the VM (your
+    /// key) and the test (a keypair generated per run). Returns whether
+    /// anything was replaced, because a caller that meant to inject a key and
+    /// silently did not is a guest nobody can log into.
+    pub fn substitute_ssh_key(&mut self, pubkey: &str) -> bool {
+        let mut hit = false;
+        for body in [
+            &mut self.meta_data,
+            &mut self.user_data,
+            &mut self.network_config,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if body.contains(SSH_KEY_PLACEHOLDER) {
+                *body = body.replace(SSH_KEY_PLACEHOLDER, pubkey);
+                hit = true;
+            }
+        }
+        hit
     }
 
     pub fn meta_data(mut self, body: impl Into<String>) -> Seed {
@@ -186,6 +238,20 @@ fn xorriso_argv(label: &str, out: &Path, tree: &Path) -> Vec<PathBuf> {
     .map(PathBuf::from)
     .chain([out.to_path_buf(), tree.to_path_buf()])
     .collect()
+}
+
+/// Read a document that may legitimately not exist. Only `NotFound` is
+/// absence: a permission error on a file that *is* there must surface, since
+/// treating it as absent produces a seed that is quietly missing a document.
+fn read_optional(path: &Path) -> Result<Option<String>, Error> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(Error::Seed {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 fn run_xorriso(argv: &[PathBuf]) -> Result<(), Error> {
@@ -304,6 +370,55 @@ mod tests {
         // writer -- mkisofs upper-cases volume identifiers in some modes.
         let text = String::from_utf8_lossy(&ba).to_lowercase();
         assert!(text.contains("cidata"), "no label on the volume");
+    }
+
+    /// The two meta-data spellings are not interchangeable: NoCloud's is YAML,
+    /// OpenStack's is JSON, so one directory holds both and the layout picks.
+    #[test]
+    fn from_dir_takes_the_meta_data_spelling_the_layout_wants() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("user-data"), "#cloud-config\n").unwrap();
+        std::fs::write(dir.path().join("meta-data"), "instance-id: yaml\n").unwrap();
+        std::fs::write(dir.path().join("meta_data.json"), "{\"uuid\": \"json\"}\n").unwrap();
+
+        let nc = Seed::from_dir(dir.path(), Layout::NoCloud).unwrap();
+        assert_eq!(nc.meta_data.as_deref(), Some("instance-id: yaml\n"));
+        let os = Seed::from_dir(dir.path(), Layout::OpenStack).unwrap();
+        assert_eq!(os.meta_data.as_deref(), Some("{\"uuid\": \"json\"}\n"));
+        assert_eq!(os.user_data.as_deref(), Some("#cloud-config\n"));
+    }
+
+    #[test]
+    fn from_dir_tolerates_documents_that_are_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("user-data"), "#cloud-config\n").unwrap();
+        let seed = Seed::from_dir(dir.path(), Layout::NoCloud).unwrap();
+        assert!(seed.meta_data.is_none() && seed.network_config.is_none());
+    }
+
+    #[test]
+    fn from_dir_reports_a_directory_that_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = Seed::from_dir(&dir.path().join("absent"), Layout::NoCloud).unwrap_err();
+        assert!(matches!(err, Error::SeedMissing(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn substitute_ssh_key_replaces_every_occurrence_and_says_it_did() {
+        let mut seed = Seed::nocloud()
+            .user_data(format!("keys:\n  - {SSH_KEY_PLACEHOLDER}\n  - {SSH_KEY_PLACEHOLDER}\n"));
+        assert!(seed.substitute_ssh_key("ssh-ed25519 AAAA test"));
+        let doc = seed.user_data.unwrap();
+        assert!(!doc.contains(SSH_KEY_PLACEHOLDER), "{doc}");
+        assert_eq!(doc.matches("ssh-ed25519 AAAA test").count(), 2, "{doc}");
+    }
+
+    /// A caller that meant to inject a key and silently did not produces a
+    /// guest nobody can log into, so the miss has to be reportable.
+    #[test]
+    fn substitute_ssh_key_reports_when_there_was_no_placeholder() {
+        let mut seed = Seed::nocloud().user_data("keys:\n  - ssh-ed25519 AAAA literal\n");
+        assert!(!seed.substitute_ssh_key("ssh-ed25519 AAAA test"));
     }
 
     #[test]

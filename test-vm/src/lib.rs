@@ -14,6 +14,7 @@
 //! overridable via `TEST_VM_SSH_USER`.
 
 mod error;
+pub mod libvirt;
 mod qemu;
 mod qemu_proc;
 mod qmp;
