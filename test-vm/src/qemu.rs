@@ -86,6 +86,12 @@ pub(crate) struct QemuLaunch {
     pub(crate) firmware: Option<PathBuf>,
     pub(crate) serial: Serial,
     pub(crate) direct_kernel: Option<DirectKernel>,
+    /// A cloud-config seed volume to attach read-only as a CD-ROM. The guest
+    /// finds it by filesystem label, not by device path, so which controller
+    /// it lands on does not matter -- but it has to be a device the guest's
+    /// builtin drivers can see before udev has loaded anything, which for
+    /// these images means the ATA/`sr_mod` path, not virtio-scsi.
+    pub(crate) cdrom: Option<PathBuf>,
 }
 
 impl QemuLaunch {
@@ -116,6 +122,16 @@ impl QemuLaunch {
             self.disk_format.as_str()
         ));
         a.push(drive);
+
+        if let Some(iso) = &self.cdrom {
+            a.push("-drive".into());
+            let mut seed = OsString::from("file=");
+            seed.push(iso.as_os_str());
+            seed.push(",if=none,id=seed,format=raw,readonly=on");
+            a.push(seed);
+            a.push("-device".into());
+            a.push("ide-cd,drive=seed".into());
+        }
 
         if let Some(dk) = &self.direct_kernel {
             a.push("-kernel".into());
@@ -202,6 +218,7 @@ mod tests {
             firmware: None,
             serial: Serial::Null,
             direct_kernel: None,
+            cdrom: None,
         }
     }
 
@@ -218,6 +235,7 @@ mod tests {
             firmware: Some(PathBuf::from("/usr/share/edk2/aarch64/QEMU_EFI.fd")),
             serial: Serial::Null,
             direct_kernel: None,
+            cdrom: None,
         }
     }
 
@@ -384,5 +402,44 @@ mod tests {
     fn no_kernel_flag_without_direct_kernel() {
         let args = argv_strs(&x86());
         assert!(!args.iter().any(|a| a == "-kernel"));
+    }
+
+    #[test]
+    fn cdrom_attaches_read_only_on_the_ide_path() {
+        let mut l = x86();
+        l.cdrom = Some(PathBuf::from("/tmp/seed.iso"));
+        let args = argv_strs(&l);
+        let seed = args
+            .iter()
+            .find(|a| a.contains("seed.iso"))
+            .expect("no seed drive");
+        assert!(seed.contains("if=none,id=seed"), "{seed}");
+        assert!(seed.contains("format=raw"), "{seed}");
+        // Read-only because the guest must not be able to alter its own seed,
+        // and because qemu otherwise warns about a writable CD-ROM.
+        assert!(seed.contains("readonly=on"), "{seed}");
+        assert!(args.iter().any(|a| a == "ide-cd,drive=seed"), "{args:?}");
+    }
+
+    #[test]
+    fn the_seed_drive_does_not_displace_the_root_disk() {
+        let mut l = x86();
+        l.cdrom = Some(PathBuf::from("/tmp/seed.iso"));
+        let args = argv_strs(&l);
+        let drives: Vec<&String> = args
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i > 0 && args[i - 1] == "-drive")
+            .map(|(_, a)| a)
+            .collect();
+        assert_eq!(drives.len(), 2, "{args:?}");
+        assert!(drives[0].contains("fedora.qcow2") && drives[0].contains("if=virtio"));
+        assert!(drives[1].contains("seed.iso"));
+    }
+
+    #[test]
+    fn no_seed_drive_without_a_cdrom() {
+        let args = argv_strs(&x86());
+        assert!(!args.iter().any(|a| a.contains("ide-cd")), "{args:?}");
     }
 }

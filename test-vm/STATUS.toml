@@ -2,8 +2,54 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/test-vm.md"
 progress_pct = 98
-last_updated = "2026-06-17"
+last_updated = "2026-08-11"
 notes = """
+2026-08-11 (cloud seed): the harness can now boot a composed image through its
+OWN bootloader with a cloud-config seed attached, which is what validating
+instance-setup + openssh together needed. Three additions:
+
+- src/seed.rs: Seed/Layout, mirroring instance-setup's datasource.rs -- the two
+  layouts and their document paths are a wire format between two programs, so a
+  divergence there is a boot that silently provisions nothing. write_tree() lays
+  out a plain directory (which `instance-setup --openstack-config-drive` reads
+  directly, so a guest failure reproduces on the host without a VM);
+  write_iso() writes it through xorriso. Both the volume date and the per-file
+  dates are pinned, so the same Seed yields a byte-identical image -- verified
+  against the real writer, not just asserted in argv.
+- qemu.rs gained `cdrom`, attached read-only on the ATA/ide-cd path rather than
+  virtio-scsi: the guest finds the seed by label before udev has loaded
+  anything, and CDROM/BLK_DEV_SR are what the kernel recipe pins builtin.
+- vm.rs gained boot_image(ImageBoot) -- qcow2 + its own bootloader + seed +
+  captured serial + ssh -- and Vm::console_text(). resolve_firmware no longer
+  ignores TEST_VM_FIRMWARE on x86_64; these images boot through systemd-boot,
+  which SeaBIOS cannot load. An ssh timeout comes back as ImageNotReady
+  carrying the console tail, because on a locked-root image there is no other
+  door: if the seed did not provision anyone, the console is the whole
+  diagnosis.
+
+tests/cloud_seed.rs is the acceptance test, gated on TEST_VM_CLOUD_IMAGE. It
+generates a keypair per run (a key checked in anywhere would let it pass
+against an image that had one baked in -- exactly the failure being excluded),
+seeds an account with sudo and a hostname, boots, and asserts the user record,
+the escalation, the locked root, the credstore contents and the units that did
+the work. Both layouts, ~14s each.
+
+PROVEN LIVE against /data/images/generic-cloud composed by `pkg compose`:
+OVMF -> sd-boot -> kernel 7.1.5-stable -> instance-setup reads the seed at
+~3.2s -> systemd-userdb-load-credentials -> sshd accepts the seeded key.
+`systemctl is-system-running` = running.
+
+One finding for another lane, recorded not fixed: compose-disk's
+default_cmdline() ends with `console=tty0`, and the LAST console= is what
+/dev/console resolves to. Every unit with StandardOutput=journal+console --
+which is both instance-setup units, deliberately -- therefore reports to the
+VGA console and not the serial port. The generic-cloud composition overrides
+the cmdline to put ttyS0 last; the default is worth revisiting, since a
+headless image that cannot report its own provisioning failure is the case
+this all exists to serve.
+
+108 unit tests (was 88).
+
 2026-06-17 (A3 enabler, PATH-TO-BOOTABLE-VM.md): added a direct-kernel
 console-boot path for the Milestone A bring-up (no bootloader, no sshd in the
 guest). qemu.rs QemuLaunch gained disk_format (Qcow2|Raw), serial (Null|File),

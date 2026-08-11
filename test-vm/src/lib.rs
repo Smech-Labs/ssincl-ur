@@ -18,8 +18,10 @@ mod qemu;
 mod qemu_proc;
 mod qmp;
 mod qmp_conn;
+pub mod seed;
 mod ssh;
 mod vm;
 
 pub use error::Error;
-pub use vm::{ConsoleVm, DirectBoot, ExecResult, Vm, boot, boot_console};
+pub use seed::{Layout, Seed};
+pub use vm::{ConsoleVm, DirectBoot, ExecResult, ImageBoot, Vm, boot, boot_console, boot_image};

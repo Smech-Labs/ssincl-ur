@@ -32,6 +32,9 @@ struct VmInner {
     proc: QemuProcess,
     qmp: QmpConn<BufReader<UnixStream>, UnixStream>,
     ssh: SshTarget,
+    /// Captured serial console, when the boot path asked for one. `None` on
+    /// the plain [`boot`] path, which discards it.
+    serial_log: Option<PathBuf>,
     _runtime: tempfile::TempDir,
 }
 
@@ -85,6 +88,7 @@ pub fn boot(base_image: &Path) -> Result<Vm, Error> {
         firmware,
         serial: Serial::Null,
         direct_kernel: None,
+        cdrom: None,
     };
 
     let mut proc = QemuProcess::spawn(&launch)?;
@@ -116,9 +120,159 @@ pub fn boot(base_image: &Path) -> Result<Vm, Error> {
             proc,
             qmp,
             ssh,
+            serial_log: None,
             _runtime: runtime,
         },
     })
+}
+
+/// Specification for booting a composed disk image through its **own**
+/// bootloader, with a cloud-config seed attached.
+///
+/// The difference from [`boot`] is what is being tested. `boot` assumes a
+/// fixture image that already has sshd and the harness key baked in; this path
+/// assumes neither. A `pkg compose` image has a locked root and no authorized
+/// keys at all -- the administrator arrives from `seed_iso` at first boot, so
+/// ssh coming up *is* the assertion that instance-setup and openssh worked
+/// together. When it does not come up there is no way in, which is why the
+/// console is captured here and travels with the timeout error.
+pub struct ImageBoot<'a> {
+    /// qcow2 as `pkg compose` emits it. Booted with `snapshot=on`, so a run
+    /// never mutates the image under test.
+    pub disk_image: &'a Path,
+    /// The seed volume, attached as a read-only CD-ROM.
+    pub seed_iso: Option<&'a Path>,
+    /// UEFI firmware. Required in practice on x86_64: these images boot
+    /// themselves through systemd-boot, which SeaBIOS cannot load. Falls back
+    /// to `TEST_VM_FIRMWARE` when `None`.
+    pub firmware: Option<&'a Path>,
+    /// The account the seed creates. Falls back to `TEST_VM_SSH_USER`, then
+    /// root -- but root is exactly what a seeded image locks, so a caller
+    /// normally names the seeded user here.
+    pub ssh_user: Option<&'a str>,
+    /// Private half of the key the seed hands the guest. Falls back to
+    /// `TEST_VM_SSH_KEY`, then `~/.ssh/test-vm-id_ed25519`.
+    pub ssh_key: Option<&'a Path>,
+    /// How long to wait for the guest to provision itself and open sshd.
+    /// First boot does real work (sysusers, userdb, sshd-keygen), so this is
+    /// longer than [`boot`]'s fixture-image budget when left `None`.
+    pub ssh_timeout: Option<Duration>,
+}
+
+const IMAGE_SSH_READY_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Boot a composed qcow2 through its own bootloader with `spec.seed_iso`
+/// attached, returning once sshd answers as the seeded user.
+pub fn boot_image(spec: ImageBoot) -> Result<Vm, Error> {
+    let abs = spec.disk_image.to_path_buf();
+    if !abs.exists() {
+        return Err(Error::BaseImageMissing(abs));
+    }
+    if let Some(iso) = spec.seed_iso {
+        if !iso.exists() {
+            return Err(Error::SeedMissing(iso.to_path_buf()));
+        }
+    }
+
+    let arch = resolve_arch()?;
+    let firmware = match spec.firmware {
+        Some(fw) if !fw.exists() => return Err(Error::FirmwareNotFound(fw.to_path_buf())),
+        Some(fw) => Some(fw.to_path_buf()),
+        None => resolve_firmware(arch)?,
+    };
+    let ssh_key = match spec.ssh_key {
+        Some(k) if !k.exists() => return Err(Error::SshKeyMissing(k.to_path_buf())),
+        Some(k) => k.to_path_buf(),
+        None => resolve_ssh_key()?,
+    };
+    let ssh_user = spec.ssh_user.map(str::to_string).unwrap_or_else(resolve_ssh_user);
+
+    let runtime = tempfile::tempdir().map_err(|source| Error::Setup {
+        stage: "scratch dir",
+        source,
+    })?;
+    let qmp_socket = runtime.path().join("qmp.sock");
+    let serial_log = runtime.path().join("serial.log");
+    let ssh_port = pick_free_port().map_err(|source| Error::Setup {
+        stage: "ssh port",
+        source,
+    })?;
+
+    let launch = QemuLaunch {
+        arch,
+        base_image: abs.clone(),
+        disk_format: DiskFormat::Qcow2,
+        memory_mib: 2048,
+        smp: 2,
+        qmp_socket,
+        ssh_port,
+        accel: Accel::KvmOrTcg,
+        firmware,
+        serial: Serial::File(serial_log.clone()),
+        direct_kernel: None,
+        cdrom: spec.seed_iso.map(Path::to_path_buf),
+    };
+
+    let mut proc = QemuProcess::spawn(&launch)?;
+    let writer = proc.wait_for_qmp(ConnectPolicy::default())?;
+    let reader = BufReader::new(writer.try_clone().map_err(|source| Error::Setup {
+        stage: "clone QMP stream",
+        source,
+    })?);
+    let mut qmp = QmpConn::new(reader, writer);
+    qmp.handshake()?;
+
+    let ssh = SshTarget {
+        user: ssh_user,
+        host: "127.0.0.1".to_string(),
+        port: ssh_port,
+        key_path: ssh_key,
+    };
+
+    let timeout = spec.ssh_timeout.unwrap_or(IMAGE_SSH_READY_TIMEOUT);
+    if let Err(e) = wait_for_ssh_ready(
+        || try_ssh_ready(&ssh),
+        Instant::now() + timeout,
+        SSH_READY_SLEEP,
+    ) {
+        // Re-shaped rather than propagated: SshNotReady says only that nothing
+        // answered, which on an image with no other door is not a diagnosis.
+        let elapsed_ms = match e {
+            Error::SshNotReady { elapsed_ms } => elapsed_ms,
+            other => return Err(other),
+        };
+        return Err(Error::ImageNotReady {
+            elapsed_ms,
+            console_tail: console_tail(&serial_log, CONSOLE_TAIL_LINES),
+        });
+    }
+
+    Ok(Vm {
+        base_image: abs,
+        snapshot_name: String::new(),
+        inner: VmInner {
+            proc,
+            qmp,
+            ssh,
+            serial_log: Some(serial_log),
+            _runtime: runtime,
+        },
+    })
+}
+
+/// How much console to carry in a timeout error. Enough to show the failing
+/// unit and what it said, short enough to read in a test failure.
+const CONSOLE_TAIL_LINES: usize = 60;
+
+fn console_tail(path: &Path, lines: usize) -> String {
+    let text = std::fs::read(path)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    if text.is_empty() {
+        return "(no console output; the guest never reached the serial port)".to_string();
+    }
+    let all: Vec<&str> = text.lines().collect();
+    all[all.len().saturating_sub(lines)..].join("\n")
 }
 
 /// Specification for a direct-kernel console boot (no bootloader, no
@@ -179,6 +333,7 @@ pub fn boot_console(spec: DirectBoot) -> Result<ConsoleVm, Error> {
         accel: Accel::KvmOrTcg,
         firmware,
         serial: Serial::File(serial_log.clone()),
+        cdrom: None,
         direct_kernel: Some(DirectKernel {
             kernel: spec.kernel.to_path_buf(),
             initrd: spec.initrd.map(Path::to_path_buf),
@@ -266,6 +421,21 @@ where
 }
 
 impl Vm {
+    /// Captured serial console so far, when the boot path asked for one.
+    /// Empty on the plain [`boot`] path, which discards it.
+    ///
+    /// The console is where a provisioned guest reports on its own
+    /// provisioning: instance-setup's units are `StandardOutput=journal+console`
+    /// precisely so a failed seed is visible without a way in.
+    pub fn console_text(&self) -> String {
+        self.inner
+            .serial_log
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default()
+    }
+
     /// Save VM state under `name` via QMP's HMP wrapper around
     /// `savevm`. Subsequent calls to `restore(name)` roll back
     /// to this point.
@@ -421,9 +591,22 @@ fn resolve_firmware(arch: Arch) -> Result<Option<PathBuf>, Error> {
     resolve_firmware_from(arch, std::env::var_os("TEST_VM_FIRMWARE"))
 }
 
+/// x86_64 boots the built-in SeaBIOS unless told otherwise, so firmware is
+/// optional there -- but it is no longer ignored: an image that boots *itself*
+/// through systemd-boot needs UEFI, which on x86_64 means pointing this at an
+/// OVMF blob. aarch64 still has no built-in firmware, so there it is required.
 fn resolve_firmware_from(arch: Arch, env: Option<OsString>) -> Result<Option<PathBuf>, Error> {
     match arch {
-        Arch::X86_64 => Ok(None),
+        Arch::X86_64 => match env {
+            None => Ok(None),
+            Some(p) => {
+                let path = PathBuf::from(p);
+                if !path.exists() {
+                    return Err(Error::FirmwareNotFound(path));
+                }
+                Ok(Some(path))
+            }
+        },
         Arch::Aarch64 => {
             let path = env.map(PathBuf::from).ok_or(Error::FirmwareMissing)?;
             if !path.exists() {
@@ -615,9 +798,23 @@ mod tests {
     }
 
     #[test]
-    fn resolve_firmware_x86_64_ignores_env() {
-        let r = resolve_firmware_from(Arch::X86_64, Some(OsString::from("/never")));
-        assert_eq!(r.unwrap(), None);
+    fn resolve_firmware_x86_64_defaults_to_seabios() {
+        assert_eq!(resolve_firmware_from(Arch::X86_64, None).unwrap(), None);
+    }
+
+    #[test]
+    fn resolve_firmware_x86_64_takes_ovmf_when_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let fw = dir.path().join("OVMF_CODE.fd");
+        std::fs::write(&fw, []).unwrap();
+        let r = resolve_firmware_from(Arch::X86_64, Some(OsString::from(fw.clone())));
+        assert_eq!(r.unwrap(), Some(fw));
+    }
+
+    #[test]
+    fn resolve_firmware_x86_64_errors_when_path_missing() {
+        let r = resolve_firmware_from(Arch::X86_64, Some(OsString::from("/never/ovmf.fd")));
+        assert!(matches!(r, Err(Error::FirmwareNotFound(_))));
     }
 
     #[test]
@@ -730,5 +927,87 @@ mod tests {
             }
             other => panic!("expected SshNotReady, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn console_tail_keeps_the_last_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("serial.log");
+        let body: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(&log, body).unwrap();
+        let tail = console_tail(&log, 3);
+        assert_eq!(tail, "line 98\nline 99\nline 100");
+    }
+
+    #[test]
+    fn console_tail_keeps_everything_when_shorter_than_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("serial.log");
+        std::fs::write(&log, "a\nb\n").unwrap();
+        assert_eq!(console_tail(&log, 60), "a\nb");
+    }
+
+    /// A silent console is itself the diagnosis -- it says the guest never got
+    /// as far as the serial port -- so it must not come back as empty text.
+    #[test]
+    fn console_tail_says_so_when_nothing_was_captured() {
+        let dir = tempfile::tempdir().unwrap();
+        let tail = console_tail(&dir.path().join("absent.log"), 60);
+        assert!(tail.contains("no console output"), "{tail}");
+    }
+
+    #[test]
+    fn boot_image_rejects_a_missing_seed_before_spawning_qemu() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = dir.path().join("image.qcow2");
+        std::fs::write(&disk, []).unwrap();
+        let r = boot_image(ImageBoot {
+            disk_image: &disk,
+            seed_iso: Some(&dir.path().join("absent.iso")),
+            firmware: None,
+            ssh_user: None,
+            ssh_key: None,
+            ssh_timeout: None,
+        });
+        let Err(e) = r else {
+            panic!("expected an error, got a booted VM");
+        };
+        assert!(matches!(e, Error::SeedMissing(_)), "{e:?}");
+    }
+
+    #[test]
+    fn boot_image_rejects_a_missing_disk_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = boot_image(ImageBoot {
+            disk_image: &dir.path().join("absent.qcow2"),
+            seed_iso: None,
+            firmware: None,
+            ssh_user: None,
+            ssh_key: None,
+            ssh_timeout: None,
+        });
+        let Err(e) = r else {
+            panic!("expected an error, got a booted VM");
+        };
+        assert!(matches!(e, Error::BaseImageMissing(_)), "{e:?}");
+    }
+
+    #[test]
+    fn boot_image_rejects_firmware_that_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = dir.path().join("image.qcow2");
+        std::fs::write(&disk, []).unwrap();
+        let r = boot_image(ImageBoot {
+            disk_image: &disk,
+            seed_iso: None,
+            firmware: Some(&dir.path().join("absent.fd")),
+            ssh_user: None,
+            ssh_key: None,
+            ssh_timeout: None,
+        });
+        let Err(e) = r else {
+            panic!("expected an error, got a booted VM");
+        };
+        assert!(matches!(e, Error::FirmwareNotFound(_)), "{e:?}");
     }
 }

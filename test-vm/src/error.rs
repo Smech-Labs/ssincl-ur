@@ -29,6 +29,37 @@ pub enum Error {
     #[error("console marker {marker:?} not seen within {elapsed_ms} ms")]
     ConsoleNotReady { marker: String, elapsed_ms: u128 },
 
+    /// The console tail travels with the error because on a locked-root image
+    /// there is no other way in: if the seed did not provision the
+    /// administrator, ssh never opens and the console is the whole diagnosis.
+    #[error(
+        "guest sshd did not become reachable within {elapsed_ms} ms; \
+        last console output:\n{console_tail}"
+    )]
+    ImageNotReady { elapsed_ms: u128, console_tail: String },
+
+    #[error("seed volume not found: {0}")]
+    SeedMissing(PathBuf),
+
+    #[error("seed volume: {path}: {source}")]
+    Seed {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("seed carries no documents; a labelled volume with nothing on it provisions nothing")]
+    SeedEmpty,
+
+    #[error("xorriso not found; install it to build seed volumes")]
+    SeedToolMissing,
+
+    #[error("xorriso failed (exit code {exit_code:?}): {stderr}")]
+    SeedIso {
+        exit_code: Option<i32>,
+        stderr: String,
+    },
+
     #[error("test-vm setup failed ({stage}): {source}")]
     Setup {
         stage: &'static str,
