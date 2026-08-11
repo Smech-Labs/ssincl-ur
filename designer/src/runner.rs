@@ -1027,23 +1027,14 @@ impl Runner {
             topology,
         );
         for t in self.journal.all_targets_in_closure(&closure.id)? {
-            if t.state == TargetState::Abandoned {
-                continue;
-            }
-            let Some(rp) = t.recipe_path.as_deref() else {
-                continue;
-            };
-            let Ok((name, v, r)) = crate::closure::recipe_nvr(Path::new(rp)) else {
-                continue;
-            };
-            if t.state == TargetState::Promoted
-                && stage_roots
-                    .iter()
-                    .any(|dev| crate::reap::repo_has_ge(dev, &name, &v, r))
+            // One definition of the desired set, shared with
+            // reconcile_store: the pin map and the store must never
+            // disagree about which member N-V-Rs are live.
+            if let Some((name, v, r)) =
+                crate::reap::overlay_contribution(&self.journal, &t, &stage_roots)?
             {
-                continue;
+                pins.insert(name, (v, r));
             }
-            pins.insert(name, (v, r));
         }
 
         let mut body = String::from("[pins]\n");
@@ -4041,6 +4032,116 @@ recipe_path = "/abs/libxcrypt"
         assert!(
             pins.contains("zlib = \"1.3.1-2\""),
             "in-flight zlib must override the base 1.3.0-5, got:\n{pins}"
+        );
+    }
+
+    #[test]
+    fn write_closure_pins_drops_a_withdrawn_option_to_base() {
+        // The gcr incident. gcr 4.3.91 was built, its proposal withdrawn by
+        // an operator, and nothing filed after it -- yet the pin map kept
+        // naming 4.3.91, so gnome-shell built against a provider with no
+        // valid source. A parked member with no live proposal must fall
+        // through to the base pointer. See docs/design/closure-resolution.md.
+        let tmp = tempdir().unwrap();
+        let write_recipe = |dir: &Path, name: &str, ver: &str, rel: u32| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(
+                dir.join("recipe.toml"),
+                format!(
+                    "[recipe]\nname = \"{name}\"\nversion = \"{ver}\"\nrelease = {rel}\nlicense_hint = \"MIT\"\n"
+                ),
+            )
+            .unwrap();
+        };
+        let cand_gcr = tmp.path().join("cand/gcr");
+        write_recipe(&cand_gcr, "gcr", "4.3.91", 1);
+        let cand_shell = tmp.path().join("cand/gnome-shell");
+        write_recipe(&cand_shell, "gnome-shell", "48.8", 1);
+
+        let spec_body = format!(
+            "[closure]\nname = \"bumps\"\n\
+             [[seeds]]\nname = \"gcr\"\nupstream = \"https://g.nome/gcr.tar.gz\"\nrecipe_path = {:?}\n\
+             [[seeds]]\nname = \"gnome-shell\"\nupstream = \"https://g.nome/s.tar.gz\"\nrecipe_path = {:?}\n",
+            cand_gcr.to_string_lossy(),
+            cand_shell.to_string_lossy(),
+        );
+        let spec = ClosureSpec::parse_str(&spec_body).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", &spec_body);
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+
+        // Base registry still carries the good gcr 4.3.1-2.
+        let canon = tmp.path().join("canon");
+        std::fs::create_dir_all(canon.join("recipes")).unwrap();
+        std::fs::write(
+            canon.join("registry.toml"),
+            "[[recipe]]\npath = \"recipes/gcr\"\n",
+        )
+        .unwrap();
+        write_recipe(&canon.join("recipes/gcr"), "gcr", "4.3.1", 2);
+        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+
+        let closure = runner.journal.closure_by_name("bumps").unwrap().unwrap();
+        let gcr = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "gcr")
+            .unwrap()
+            .unwrap();
+        let shell = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "gnome-shell")
+            .unwrap()
+            .unwrap();
+
+        // gcr: built, proposed, then the proposal withdrawn by an operator.
+        let a = runner
+            .journal
+            .insert_attempt(&crate::rows::NewAttempt {
+                target_id: gcr.id.clone(),
+                parent_id: None,
+                recipe_path: cand_gcr.to_string_lossy().into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        let p = runner
+            .journal
+            .propose_promotion(&crate::rows::NewProposal {
+                target_id: gcr.id.clone(),
+                winning_attempt_id: a,
+                rationale: "x".into(),
+            })
+            .unwrap();
+        runner
+            .journal
+            .advance_target_state(&gcr.id, TargetState::Proposed)
+            .unwrap();
+
+        let store = runner.dirs.closure_store("bumps");
+        std::fs::create_dir_all(&store).unwrap();
+
+        // While the proposal is live, the closure legitimately pins 4.3.91.
+        runner.write_closure_pins(&shell, &store).unwrap();
+        let before = std::fs::read_to_string(store.join("pins.toml")).unwrap();
+        assert!(
+            before.contains("gcr = \"4.3.91-1\""),
+            "a live proposal keeps its pin, got:\n{before}"
+        );
+
+        runner
+            .journal
+            .decide_proposal(&p, crate::model::ProposalState::Withdrawn, "sofar", None)
+            .unwrap();
+        runner.write_closure_pins(&shell, &store).unwrap();
+
+        let after = std::fs::read_to_string(store.join("pins.toml")).unwrap();
+        assert!(
+            after.contains("gcr = \"4.3.1-2\""),
+            "a withdrawn option must defer to the base pointer, got:\n{after}"
+        );
+        assert!(
+            !after.contains("4.3.91"),
+            "the withdrawn N-V-R must not be named, got:\n{after}"
         );
     }
 

@@ -212,6 +212,53 @@ pub struct StoreReconcileOutcome {
 /// writes its payload blob before the manifest that references it, so
 /// the sweep would race an in-flight publish and delete a live blob.
 /// The reconcile is a no-op until the closure quiesces.
+/// The N-V-R an in-flight closure member contributes to the overlay,
+/// or `None` when it contributes nothing and defers to base.
+///
+/// The single definition of the desired set. Both consumers must agree:
+/// [`reconcile_store`] decides which builds stay in the closure store,
+/// and `runner::write_closure_pins` decides which N-V-Rs the buildroot
+/// is told to resolve. Disagreement is worse than either rule alone --
+/// evicting a copy while still naming it turns a silently-wrong build
+/// into a hard-pin `PackageNotFound`. See
+/// docs/design/closure-resolution.md.
+pub(crate) fn overlay_contribution(
+    journal: &Journal,
+    t: &crate::rows::Target,
+    stage_roots: &[PathBuf],
+) -> Result<Option<(String, String, i64)>, Error> {
+    // An abandoned member's candidate is withdrawn.
+    if t.state == TargetState::Abandoned {
+        return Ok(None);
+    }
+    // Same for a member parked in `proposed` whose every proposal was
+    // withdrawn or rejected: an operator dropped the option, so nothing
+    // vouches for the build and it must stop being named.
+    //
+    // Scoped to `proposed` on purpose. A supersede also withdraws the
+    // proposal, but returns the target to `pending` for a rebuild --
+    // that one keeps its pin through the transient window so in-flight
+    // siblings still resolve.
+    if t.state == TargetState::Proposed && !journal.target_has_live_proposal(&t.id)? {
+        return Ok(None);
+    }
+    let Some(rp) = t.recipe_path.as_deref() else {
+        return Ok(None);
+    };
+    let Ok((name, version, release)) = crate::closure::recipe_nvr(Path::new(rp)) else {
+        return Ok(None);
+    };
+    // Promotion landed (canonical >= it) -> defer to base.
+    if t.state == TargetState::Promoted
+        && stage_roots
+            .iter()
+            .any(|dev| repo_has_ge(dev, &name, &version, release))
+    {
+        return Ok(None);
+    }
+    Ok(Some((name, version, release)))
+}
+
 pub fn reconcile_store(
     dirs: &DataDirs,
     journal: &Journal,
@@ -249,36 +296,11 @@ pub fn reconcile_store(
     let mut keep: std::collections::HashMap<String, (String, String)> =
         std::collections::HashMap::new();
     for t in &targets {
-        // An abandoned member's candidate is withdrawn -> not in the
-        // desired set, so its store build is reaped.
-        if t.state == TargetState::Abandoned {
-            continue;
-        }
-        // Same for a member parked in `proposed` whose every proposal
-        // was withdrawn or rejected: an operator dropped the option, so
-        // nothing vouches for the build and it must stop being named.
-        //
-        // Scoped to `proposed` on purpose. A supersede also withdraws
-        // the proposal, but returns the target to `pending` for a
-        // rebuild -- that one keeps its pin through the transient
-        // window so in-flight siblings still resolve. See
-        // docs/design/closure-resolution.md.
-        if t.state == TargetState::Proposed && !journal.target_has_live_proposal(&t.id)? {
-            continue;
-        }
-        let Some(rp) = t.recipe_path.as_deref() else {
+        let Some((name, version, release)) =
+            overlay_contribution(journal, t, stage_dev_roots)?
+        else {
             continue;
         };
-        let Ok((name, version, release)) = crate::closure::recipe_nvr(Path::new(rp)) else {
-            continue;
-        };
-        if t.state == TargetState::Promoted
-            && stage_dev_roots
-                .iter()
-                .any(|dev| repo_has_ge(dev, &name, &version, release))
-        {
-            continue; // promotion landed (canonical >= it) -> evict
-        }
         keep.insert(name, (version, release.to_string()));
     }
 
