@@ -248,6 +248,14 @@ the ordinary rebuild and re-propose path applies unchanged. The two
 verbs answer different questions -- abandon means this target should not
 exist, revert means this decision was premature.
 
+The refiled proposal is what makes revert-then-retry safe to advertise,
+and it is also the thing that could make it unsafe. A rebuilding target
+must never carry a live proposal -- approving one re-stages the very
+build being rebuilt -- so `retry_target` withdraws it on the way to
+`Pending`, the same invariant `reopen_target` already keeps. Revert puts
+the member back in review; retry says the answer is a rebuild rather
+than a re-decision, and takes the review offer back with it.
+
 Only `Accepted` can be reverted. `Promoted` is refused: undoing a
 canonical write is a rollback, a different operation with different
 atomicity requirements, and is out of scope here. Every other state has
@@ -256,6 +264,14 @@ no acceptance to take back.
 The target-state write and the proposal-state write share one
 transaction, for the same reason `abandon_closure`'s guard does: a
 concurrent flush must not observe a half-reverted member.
+
+The flush guards the other direction itself. It reads its member list,
+writes the canonical tree, and only then commits the state advance, so a
+revert can land in that window from another process; the commit
+therefore re-asserts `accepted` on every member and fails the whole
+flush if one has left. Losing the race rolls the batch back, which is
+the all-or-none contract; overwriting the revert would promote a target
+while it carried the pending proposal the revert had just filed.
 
 Reverting one member of a plan drops that plan below "every member
 decided", so a subsequent flush holds the whole plan again. That falls
@@ -273,10 +289,10 @@ side effect of housekeeping.
 `abandon_closure` **refuses while the closure holds any `Accepted`
 member**, naming them and pointing at the three clean exits: flush the
 closure to land them, revert their acceptances, or withdraw them
-individually first, since an abandoned member does not hold its plan. The refusal is the same on
-every route -- the HTTP API, the MCP tool, and the CLI all go through
-the one journal verb, so no surface can drop a staged set by taking a
-different path to the same state write.
+individually first, since an abandoned member does not hold its plan.
+The refusal is the same on every route -- the HTTP API, the MCP tool,
+and the CLI all go through the one journal verb, so no surface can drop
+a staged set by taking a different path to the same state write.
 
 The check shares a transaction with the state write. Checking first and
 writing after would leave a window in which a concurrent accept stages

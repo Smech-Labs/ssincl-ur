@@ -239,10 +239,12 @@ impl Journal {
     /// `flagger` 0.1.0 vanished on 2026-08-07: accepted at 22:27:06,
     /// closure abandoned "completed work" at 22:27:13, never landed.
     ///
-    /// The two clean exits are a flush (land them) or a per-target
-    /// `abandon_target` (withdraw them -- an abandoned member does not
-    /// hold its plan). `force` records that the operator chose neither
-    /// and is discarding the staged set knowingly.
+    /// The three clean exits are a flush (land them), a per-target
+    /// `revert_acceptance` (take the decision back, keeping the target
+    /// rebuildable), or a per-target `abandon_target` (withdraw them --
+    /// an abandoned member does not hold its plan). `force` records
+    /// that the operator chose none of them and is discarding the
+    /// staged set knowingly.
     ///
     /// The staged check shares one transaction with the state write so
     /// a concurrent accept cannot slip a member in behind it.
@@ -464,6 +466,24 @@ impl Journal {
                 params![TargetState::Pending.as_str(), &now, id],
             )?;
         }
+        // Same invariant `reopen_target` keeps: a rebuilding target must
+        // not carry a live proposal. The revert-then-retry pairing makes
+        // this reachable -- `revert_acceptance` files a fresh pending row
+        // to put the member back in review, and retrying instead of
+        // re-deciding it would leave that row approvable, re-staging the
+        // build being rebuilt.
+        self.conn.execute(
+            "UPDATE proposals SET state = ?1, decided_at = ?2, decided_by = ?3, \
+                                  decision_note = ?4 \
+             WHERE target_id = ?5 AND state = 'pending'",
+            params![
+                ProposalState::Withdrawn.as_str(),
+                &now_rfc3339(),
+                "system:retry",
+                "superseded by retry",
+                id
+            ],
+        )?;
         self.get_target(id)?.ok_or_else(|| {
             Error::NotImplemented("target disappeared between update and read")
         })
@@ -576,23 +596,37 @@ impl Journal {
         Ok((target, new_id))
     }
 
-    /// True when the target carries a proposal that still stands --
+    /// True when the target's *latest* proposal still stands --
     /// `pending` (awaiting a decision) or `approved` (staged). False
-    /// means every proposal it ever had was withdrawn or rejected, so
-    /// nothing vouches for its build.
+    /// means the last word on this build was a withdrawal or a
+    /// rejection, so nothing vouches for it.
     ///
     /// The closure overlay reads this: a target parked in `proposed`
     /// with no live proposal has had its option dropped by an operator,
     /// and must stop contributing its N-V-R to the pin map. See
     /// docs/design/closure-resolution.md.
+    ///
+    /// Latest, not any: a promotion leaves its proposal `approved`
+    /// forever and `reopen_target` withdraws only `pending` rows, so an
+    /// already-promoted member that is reopened for a bump carries a
+    /// stale `approved` row for the rest of its life. Counting history
+    /// would report every such member as vouched-for and silently
+    /// no-op the drop on exactly the packages most likely to be bumped.
     pub fn target_has_live_proposal(&self, id: &TargetId) -> Result<bool, Error> {
-        let n: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM proposals \
-             WHERE target_id = ?1 AND state IN ('pending', 'approved')",
-            params![id],
-            |r| r.get(0),
-        )?;
-        Ok(n > 0)
+        let latest: Option<String> = self
+            .conn
+            .query_row(
+                // rowid, not id, as the tiebreak: proposal ids are
+                // ULIDs, whose ordering within one millisecond is
+                // random. rowid is insertion order, which is what
+                // "latest" means here.
+                "SELECT state FROM proposals WHERE target_id = ?1 \
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(matches!(latest.as_deref(), Some("pending") | Some("approved")))
     }
 
     // ---- targets ----
@@ -838,18 +872,31 @@ impl Journal {
     /// against a fully written tree. `Promoted` never triggers the
     /// waiter auto-resolve (only `Proposed` does), so this is a plain
     /// update loop. See docs/design/staged-promotion.md.
+    ///
+    /// Each update re-asserts `state = 'accepted'`. The flush reads its
+    /// member list, writes the canonical tree, and only then commits
+    /// here, so a `revert_acceptance` from another process can land in
+    /// between; without the guard the revert would be silently
+    /// overwritten and the target promoted while carrying the fresh
+    /// pending proposal the revert filed. Failing instead rolls the
+    /// whole flush back, which is the all-or-none contract.
     pub fn promote_targets_atomic(&self, ids: &[TargetId]) -> Result<(), Error> {
         let now = now_rfc3339();
         let tx = self.conn.unchecked_transaction()?;
         for id in ids {
             let updated = tx.execute(
-                "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
+                "UPDATE targets SET state = ?1, updated_at = ?2 \
+                 WHERE id = ?3 AND state = 'accepted'",
                 params![TargetState::Promoted.as_str(), &now, id],
             )?;
             if updated == 0 {
-                return Err(Error::NotImplemented(
-                    "target not found in promote_targets_atomic",
-                ));
+                return Err(Error::ConfigInvalid {
+                    field: "target.state",
+                    reason: format!(
+                        "target {} is missing or left accepted during the flush",
+                        id.as_str()
+                    ),
+                });
             }
         }
         tx.commit()?;
@@ -4269,6 +4316,93 @@ mod tests {
         let (t, _) = seed_accepted(&j, &c, "gnome-shell");
         j.revert_acceptance(&t, "sofar", None).unwrap();
         assert!(j.target_has_live_proposal(&t).unwrap());
+    }
+
+    #[test]
+    fn live_proposal_ignores_an_approved_row_from_an_earlier_cycle() {
+        // A promotion leaves its proposal `approved` for good, and
+        // reopen_target withdraws only `pending` rows. Counting history
+        // rather than the latest word would report every already-
+        // promoted member as vouched-for, silently no-opping the drop on
+        // exactly the packages most likely to be bumped.
+        let j = open();
+        let c = seed_closure(&j);
+        let (t, _first) = seed_accepted(&j, &c, "gcr");
+        j.promote_targets_atomic(std::slice::from_ref(&t)).unwrap();
+
+        // A bump reopens it and it rebuilds to a fresh proposal.
+        j.reopen_target(&t, "p2").unwrap();
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "p2".into(),
+            mutation: "{}".into(),
+            rule_id: None,
+            budget_class: None,
+        }).unwrap();
+        let second = j.propose_promotion(&NewProposal {
+            target_id: t.clone(),
+            winning_attempt_id: a,
+            rationale: "bump".into(),
+        }).unwrap();
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+        assert!(j.target_has_live_proposal(&t).unwrap(), "the new proposal stands");
+
+        j.decide_proposal(&second, ProposalState::Withdrawn, "sofar", None).unwrap();
+        assert!(
+            !j.target_has_live_proposal(&t).unwrap(),
+            "the stale approved row from the promoted cycle must not vouch for the bump",
+        );
+    }
+
+    #[test]
+    fn retry_withdraws_the_proposal_a_revert_filed() {
+        // revert_acceptance files a fresh pending row to put the member
+        // back in review. Retrying instead of re-deciding it must not
+        // leave that row approvable: accepting it would re-stage the
+        // very build being rebuilt. Same invariant reopen_target keeps.
+        let j = open();
+        let c = seed_closure(&j);
+        let (t, _) = seed_accepted(&j, &c, "gnome-shell");
+        let (_, refiled) = j.revert_acceptance(&t, "sofar", None).unwrap();
+
+        j.retry_target(&t, "sofar").unwrap();
+
+        assert_eq!(
+            j.get_proposal(&refiled).unwrap().unwrap().state,
+            ProposalState::Withdrawn,
+        );
+        let err = j.accept_proposal_advancing_target(&refiled, "auke", None).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }), "got {err:?}");
+        assert_eq!(j.get_target(&t).unwrap().unwrap().state, TargetState::Pending);
+    }
+
+    #[test]
+    fn flush_refuses_a_member_that_left_accepted_concurrently() {
+        // The flush reads its member list, writes the canonical tree,
+        // and only then commits the state advance. A revert landing in
+        // that window (another process) must not be overwritten -- the
+        // target would go Promoted while carrying the pending proposal
+        // the revert filed. Failing rolls the whole flush back.
+        let j = open();
+        let c = seed_closure(&j);
+        let (staged, _) = seed_accepted(&j, &c, "m4");
+        let (reverted, _) = seed_accepted(&j, &c, "gcr");
+        j.revert_acceptance(&reverted, "sofar", None).unwrap();
+
+        let err = j
+            .promote_targets_atomic(&[staged.clone(), reverted.clone()])
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::ConfigInvalid { field: "target.state", .. }),
+            "got {err:?}"
+        );
+        assert_eq!(
+            j.get_target(&staged).unwrap().unwrap().state,
+            TargetState::Accepted,
+            "all-or-none: the sibling must not be left promoted",
+        );
+        assert_eq!(j.get_target(&reverted).unwrap().unwrap().state, TargetState::Proposed);
     }
 
     // ---- blocks ----
