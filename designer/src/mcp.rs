@@ -1841,6 +1841,14 @@ fn tool_proposal_decide(ctx: &Context<'_>, args: &Value) -> Result<Value, String
         "decided_by": after.decided_by,
         "decision_note": after.decision_note,
         "designer_woken": out.designer_woken,
+        // What dropping the option did to the rest of the closure. A
+        // withdrawal can take back a curator's acceptance and can leave
+        // a promoted dependent stale; reporting a bare decided-row
+        // would hide both.
+        "reopened_dependents": out.cascade.as_ref().map(|c| c.reopened.clone()).unwrap_or_default(),
+        "reverted_dependents": out.cascade.as_ref().map(|c| c.reverted.clone()).unwrap_or_default(),
+        "stale_promoted_dependents":
+            out.cascade.as_ref().map(|c| c.stale_promoted.clone()).unwrap_or_default(),
     }))
 }
 

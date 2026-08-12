@@ -55,6 +55,31 @@ use autobuilder_api::BuildMode;
 /// accept/reject. Stable so journal_query can pivot on it.
 pub const DECIDED_BY: &str = "tui";
 
+/// Name what dropping an option did to the rest of the closure, for
+/// the flash line. Withdrawing can take back another curator's
+/// acceptance and can leave a promoted dependent stale; a flash that
+/// said only "withdrew" would hide both.
+fn cascade_suffix(c: &crate::closure::CascadeOutcome) -> String {
+    let mut parts = Vec::new();
+    if !c.reopened.is_empty() {
+        parts.push(format!("reopened {}", c.reopened.join(", ")));
+    }
+    if !c.reverted.is_empty() {
+        parts.push(format!("took back the acceptance of {}", c.reverted.join(", ")));
+    }
+    if !c.stale_promoted.is_empty() {
+        parts.push(format!(
+            "promoted {} may now be stale",
+            c.stale_promoted.join(", ")
+        ));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" -- {}", parts.join("; "))
+    }
+}
+
 /// Read `<attempt_recipe_path>/recipe.toml` for just the
 /// `[recipe].version` and `[recipe].release` fields. Returns
 /// `None` for any read or parse failure -- the contents overlay
@@ -934,11 +959,28 @@ pub fn apply_action(
                         note_opt,
                     );
                     state.flash = Some(match r {
-                        Ok(_) => {
+                        Ok(p) => {
+                            // The withdrawal is only half of it. Without
+                            // the drop the closure keeps naming the
+                            // withdrawn N-V-R, and a later member builds,
+                            // gates and stages against it. Same call the
+                            // HTTP and MCP paths make via
+                            // decision::decide_proposal.
+                            let cascade = crate::decision::drop_option_for_target(
+                                journal,
+                                state.dirs.as_ref(),
+                                &state.registry_set,
+                                state.scratch_stage_repo_root.as_deref(),
+                                None,
+                                &p.target_id,
+                            );
                             if let Some(d) = state.dirs.as_ref() {
                                 let _ = wake::wake_designer(&d.pid_path);
                             }
-                            format!("withdrew proposal for {label}")
+                            format!(
+                                "withdrew proposal for {label}{}",
+                                cascade.as_ref().map(cascade_suffix).unwrap_or_default()
+                            )
                         }
                         Err(e) => format!("withdraw failed: {e}"),
                     });

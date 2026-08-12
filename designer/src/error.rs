@@ -58,7 +58,7 @@ pub enum Error {
     #[error("closure {name:?} does not exist; create it first with closure_create (paused by default), then file targets into it -- redo/candidate_submit no longer auto-create closures")]
     ClosureNotFound { name: String },
 
-    #[error("closure {name:?} still holds {count} staged member(s) awaiting a flush ({names}); abandoning would discard reviewed, built work that never reached canonical. Flush the closure to land them, or abandon them individually with target_abandon -- or re-run with force to discard them deliberately")]
+    #[error("closure {name:?} still holds {count} staged member(s) awaiting a flush ({names}); abandoning would discard reviewed, built work that never reached canonical. Flush the closure to land them, take the acceptances back with target_revert_accept, or abandon them individually with target_abandon -- or re-run with force to discard them deliberately")]
     ClosureHasStagedMembers {
         name: String,
         count: usize,

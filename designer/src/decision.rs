@@ -270,6 +270,12 @@ pub struct ProposalOutcome {
     pub proposal: Proposal,
     pub promote: Option<crate::promote::PromoteOutcome>,
     pub designer_woken: bool,
+    /// What dropping the option did to the rest of the closure. `None`
+    /// on approve, and on a withdrawal that dropped nothing. A
+    /// withdrawal can take back another curator's acceptance and can
+    /// leave a promoted dependent stale, so every surface reports it
+    /// rather than returning a bare 200.
+    pub cascade: Option<crate::closure::CascadeOutcome>,
 }
 
 /// The stage-repo overlay stack the soname-abi gate reads for a proposal
@@ -506,6 +512,7 @@ pub fn decide_proposal(
                 proposal,
                 promote: Some(promote),
                 designer_woken,
+                cascade: None,
             })
         }
         ProposalVerb::Reject | ProposalVerb::Withdraw => {
@@ -521,12 +528,20 @@ pub fn decide_proposal(
             // and later members build, gate, and stage against a
             // provider that no longer has a valid source. See
             // docs/design/closure-resolution.md.
-            drop_option_for_target(ctx, &proposal.target_id)?;
+            let cascade = drop_option_for_target(
+                ctx.journal,
+                ctx.data_dirs,
+                &ctx.registry_set,
+                ctx.scratch_stage_repo_root.as_deref(),
+                ctx.topology.as_ref(),
+                &proposal.target_id,
+            );
             let designer_woken = ctx.wake();
             Ok(ProposalOutcome {
                 proposal,
                 promote: None,
                 designer_woken,
+                cascade,
             })
         }
     }
@@ -535,45 +550,76 @@ pub fn decide_proposal(
 /// Retract a no-longer-vouched-for build from the closure overlay and
 /// cascade to whoever already consumed it.
 ///
-/// Runs after a withdraw or a reject, the two decisions that leave a
-/// target parked in `proposed` with nothing standing behind its build.
+/// Runs after a withdrawal, the decision that parks a target in
+/// `proposed` with nothing standing behind its build. A rejection does
+/// not reach here in practice: `Journal::decide_proposal` returns a
+/// rejected target to `pending` in the same transaction, so it is
+/// heading for a rebuild whose next pass overwrites the pin -- the
+/// same self-healing window a supersede gets. The state check below is
+/// what draws that line.
+///
 /// `reconcile_store` drops the pin and evicts the copy; the cascade
 /// then reopens `Proposed` dependents, reverts `Accepted` ones, and
 /// surfaces `Promoted` ones for a human.
 ///
-/// Best-effort by design: the decision itself is already durable in
-/// the journal, so a store that cannot be reconciled right now must
-/// not fail the operator's call. The next reconcile catches up.
-fn drop_option_for_target(ctx: &DecisionCtx<'_>, target_id: &TargetId) -> Result<(), DecisionError> {
-    let Some(dirs) = ctx.data_dirs else {
-        return Ok(());
-    };
-    let Some(target) = ctx.journal.get_target(target_id)? else {
-        return Ok(());
-    };
+/// Every surface that withdraws must call this: the durable write is
+/// the journal verb, but the correctness half is here, so a caller
+/// that reaches `Journal::decide_proposal` directly leaves the pin
+/// standing. The HTTP API and the MCP tool come through
+/// [`decide_proposal`]; the TUI review loop calls this itself.
+///
+/// Returns what the cascade did, for the caller to report; `None` when
+/// nothing was dropped.
+///
+/// Wholly best-effort, and it never fails the caller. The withdrawal
+/// itself has already committed by the time this runs, and a withdrawal
+/// cannot be re-driven -- a second attempt fails with "already decided"
+/// -- so surfacing a mid-cascade error as the operator's error would
+/// leave a half-applied drop with no way to finish it. Both halves are
+/// level-triggered instead: `overlay_contribution` recomputes the pin
+/// from journal state on every write, and the next reconcile or
+/// abandonment re-runs the cascade. Failures are logged, not raised.
+pub(crate) fn drop_option_for_target(
+    journal: &Journal,
+    data_dirs: Option<&DataDirs>,
+    registry_set: &RegistrySet,
+    scratch_stage_repo_root: Option<&Path>,
+    topology: Option<&TopologyView>,
+    target_id: &TargetId,
+) -> Option<crate::closure::CascadeOutcome> {
+    let target = journal.get_target(target_id).ok().flatten()?;
     // A target still heading for a rebuild keeps its pin through the
     // transient window; only a parked one has actually dropped out.
     if target.state != TargetState::Proposed {
-        return Ok(());
+        return None;
     }
-    if ctx.journal.target_has_live_proposal(target_id)? {
-        return Ok(());
+    if journal.target_has_live_proposal(target_id).unwrap_or(true) {
+        return None;
     }
-    if let Ok(Some(closure)) = ctx.journal.get_closure(&target.closure_id) {
+    if let (Some(dirs), Ok(Some(closure))) = (data_dirs, journal.get_closure(&target.closure_id)) {
         let roots = closure_stage_roots(
-            &ctx.registry_set,
+            registry_set,
             closure.registry.as_deref(),
-            ctx.scratch_stage_repo_root.as_deref(),
-            None,
+            scratch_stage_repo_root,
+            topology,
         );
-        let _ = crate::reap::reconcile_store(dirs, ctx.journal, &closure.name, &roots);
+        if let Err(e) = crate::reap::reconcile_store(dirs, journal, &closure.name, &roots) {
+            eprintln!(
+                "designer: could not reconcile {} after dropping {}: {e}",
+                closure.name, target.name
+            );
+        }
     }
-    crate::closure::cascade_abandoned_dependents(
-        ctx.journal,
-        &target.closure_id,
-        &target.name,
-    )?;
-    Ok(())
+    match crate::closure::cascade_abandoned_dependents(journal, &target.closure_id, &target.name) {
+        Ok(out) => Some(out),
+        Err(e) => {
+            eprintln!(
+                "designer: dropped option {} but could not cascade to its dependents: {e}",
+                target.name
+            );
+            None
+        }
+    }
 }
 
 /// The curator's disposition of a package-test regression. Mirrors the
@@ -1041,6 +1087,165 @@ mod tests {
 
     fn journal() -> Journal {
         Journal::open_in_memory().unwrap()
+    }
+
+    /// A closure member with a recipe on disk, so the cascade can read
+    /// its `[build_deps].needed`.
+    fn drop_member(
+        j: &Journal,
+        root: &Path,
+        cid: &crate::id::ClosureId,
+        name: &str,
+        needs: &[&str],
+    ) -> TargetId {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let needed = needs.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", ");
+        std::fs::write(
+            dir.join("recipe.toml"),
+            format!(
+                "[recipe]\nname = \"{name}\"\nversion = \"1\"\nrelease = 1\n\
+                 [build_deps]\nneeded = [{needed}]\n"
+            ),
+        )
+        .unwrap();
+        j.insert_target(&crate::rows::NewTarget {
+            closure_id: cid.clone(),
+            name: name.to_string(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: Some(dir.display().to_string()),
+        })
+        .unwrap()
+    }
+
+    fn propose_for(j: &Journal, t: &TargetId) -> ProposalId {
+        let a = j
+            .insert_attempt(&crate::rows::NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: "p".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.propose_promotion(&crate::rows::NewProposal {
+            target_id: t.clone(),
+            winning_attempt_id: a,
+            rationale: "x".into(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn withdrawing_drops_the_option_and_cascades_to_a_staged_dependent() {
+        // The gcr incident end to end, through the verb every surface
+        // calls. Withdrawing must do more than flip the proposal row:
+        // gnome-shell is staged against gcr, one flush from canonical,
+        // and must be un-staged and requeued. See
+        // docs/design/closure-resolution.md.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = journal();
+        let cid = j
+            .insert_closure(&crate::rows::NewClosure {
+                name: "dev-bumps".into(),
+                spec_path: String::new(),
+            })
+            .unwrap();
+        let gcr = drop_member(&j, tmp.path(), &cid, "gcr", &[]);
+        let shell = drop_member(&j, tmp.path(), &cid, "gnome-shell", &["gcr"]);
+
+        let gcr_prop = propose_for(&j, &gcr);
+        j.advance_target_state(&gcr, TargetState::Proposed).unwrap();
+        let shell_prop = propose_for(&j, &shell);
+        j.advance_target_state(&shell, TargetState::Proposed).unwrap();
+        j.accept_proposal_advancing_target(&shell_prop, "auke", None).unwrap();
+
+        let out = decide_proposal(
+            &ctx(&j),
+            &gcr_prop,
+            ProposalVerb::Withdraw,
+            "sofar",
+            Some("bad source"),
+        )
+        .unwrap();
+
+        assert!(
+            !j.target_has_live_proposal(&gcr).unwrap(),
+            "nothing vouches for gcr's build any more"
+        );
+        let cascade = out.cascade.expect("the withdrawal reports what it did");
+        assert_eq!(cascade.reverted, vec!["gnome-shell".to_string()]);
+        assert_eq!(
+            j.get_target(&shell).unwrap().unwrap().state,
+            TargetState::Pending,
+            "un-staged and requeued, not left one flush from canonical",
+        );
+        assert_eq!(
+            j.get_proposal(&shell_prop).unwrap().unwrap().state,
+            ProposalState::Withdrawn,
+        );
+    }
+
+    #[test]
+    fn withdrawing_does_not_cascade_while_the_target_still_has_a_live_proposal() {
+        // A supersede also withdraws a proposal, but the target is
+        // heading for a rebuild whose next pass overwrites the pin.
+        // Cascading there would churn every sibling on every iteration.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = journal();
+        let cid = j
+            .insert_closure(&crate::rows::NewClosure {
+                name: "dev-bumps".into(),
+                spec_path: String::new(),
+            })
+            .unwrap();
+        let gcr = drop_member(&j, tmp.path(), &cid, "gcr", &[]);
+        let shell = drop_member(&j, tmp.path(), &cid, "gnome-shell", &["gcr"]);
+        let first = propose_for(&j, &gcr);
+        j.advance_target_state(&gcr, TargetState::Proposed).unwrap();
+        // A second, still-pending proposal stands behind the build.
+        propose_for(&j, &gcr);
+        j.advance_target_state(&shell, TargetState::Proposed).unwrap();
+
+        let out = decide_proposal(&ctx(&j), &first, ProposalVerb::Withdraw, "sofar", None).unwrap();
+
+        assert!(out.cascade.is_none(), "nothing was dropped");
+        assert_eq!(
+            j.get_target(&shell).unwrap().unwrap().state,
+            TargetState::Proposed,
+            "the dependent is untouched while the option still stands",
+        );
+    }
+
+    #[test]
+    fn rejecting_does_not_drop_the_option() {
+        // A rejection returns the target to `pending` in the same
+        // transaction, so it is heading for a rebuild and keeps its pin
+        // through the window -- the same deal a supersede gets.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = journal();
+        let cid = j
+            .insert_closure(&crate::rows::NewClosure {
+                name: "dev-bumps".into(),
+                spec_path: String::new(),
+            })
+            .unwrap();
+        let gcr = drop_member(&j, tmp.path(), &cid, "gcr", &[]);
+        let shell = drop_member(&j, tmp.path(), &cid, "gnome-shell", &["gcr"]);
+        let p = propose_for(&j, &gcr);
+        j.advance_target_state(&gcr, TargetState::Proposed).unwrap();
+        j.advance_target_state(&shell, TargetState::Proposed).unwrap();
+
+        let out = decide_proposal(&ctx(&j), &p, ProposalVerb::Reject, "sofar", None).unwrap();
+
+        assert!(out.cascade.is_none());
+        assert_eq!(j.get_target(&gcr).unwrap().unwrap().state, TargetState::Pending);
+        assert_eq!(
+            j.get_target(&shell).unwrap().unwrap().state,
+            TargetState::Proposed
+        );
     }
 
     #[test]

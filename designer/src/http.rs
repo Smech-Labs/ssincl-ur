@@ -442,13 +442,24 @@ fn closure_stage_mode(state: &ApiState, name: &str, body: &Value) -> HttpRespons
 fn target_revert_accept(state: &ApiState, claims: &TokenClaims, id: &str) -> HttpResponse {
     let id = TargetId::from(id);
     let journal = state.journal();
-    match journal.revert_acceptance(&id, &claims.sub, None) {
-        Ok((t, proposal)) => HttpResponse::ok(json!({
-            "target": { "id": t.id, "name": t.name, "state": t.state.as_str() },
-            "proposal_id": proposal,
-        })),
-        Err(e) => HttpResponse::err(409, e.to_string()),
-    }
+    // Same split as target_retry: a wrong state or an unknown id is the
+    // caller's problem (409), anything else is ours (500). Collapsing
+    // both into 409 tells a client "wrong state" when the journal is
+    // broken.
+    let (t, proposal) = match journal.revert_acceptance(&id, &claims.sub, None) {
+        Ok(v) => v,
+        Err(crate::error::Error::ConfigInvalid { field, reason }) => {
+            return HttpResponse::err(409, format!("{field}: {reason}"));
+        }
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    };
+    drop(journal);
+    let woken = wake_after(state);
+    HttpResponse::ok(json!({
+        "target": { "id": t.id, "name": t.name, "state": t.state.as_str() },
+        "proposal_id": proposal,
+        "designer_woken": woken,
+    }))
 }
 
 /// Flush a closure's staged batch to canonical as one all-or-nothing
@@ -865,6 +876,14 @@ fn proposal_decide(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
         "decision_note": p.decision_note,
         "designer_woken": out.designer_woken,
     });
+    // What dropping the option did to the rest of the closure. A
+    // withdrawal can take back another curator's acceptance and can
+    // leave a promoted dependent stale; a bare 200 would hide both.
+    if let Some(c) = &out.cascade {
+        resp["reopened_dependents"] = json!(c.reopened);
+        resp["reverted_dependents"] = json!(c.reverted);
+        resp["stale_promoted_dependents"] = json!(c.stale_promoted);
+    }
     if let Some(pr) = &out.promote {
         resp["promoted"] = json!({
             "name": pr.promoted_name,

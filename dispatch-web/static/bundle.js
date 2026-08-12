@@ -985,7 +985,7 @@
     approve:
       "Approve the candidate: the recipe and its build outputs are promoted into the closure (becomes canonical).",
     withdraw:
-      "Withdraw: stop this recipe from being considered for mutation and remove it from the review list. No verdict is recorded.",
+      "Withdraw: drop this option. The recipe leaves the review list and the closure stops pinning its build, so members that need it fall back to the base pointer. In-closure dependents rebuild -- including staged ones, whose acceptance is taken back. No verdict is recorded.",
     reject:
       "Reject the candidate: it is not promoted and the recipe is sent back to be rebuilt / re-proposed.",
   };
