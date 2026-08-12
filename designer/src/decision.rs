@@ -353,13 +353,51 @@ struct ApproveContext {
 }
 
 impl ApproveContext {
-    fn abi_gate<'a>(&'a self, ctx: &'a DecisionCtx<'a>) -> crate::promote::AbiGate<'a> {
+    fn abi_gate<'a>(
+        &'a self,
+        ctx: &'a DecisionCtx<'a>,
+        rustlib_overlay: Option<&'a crate::abi_index::RustlibScan>,
+    ) -> crate::promote::AbiGate<'a> {
         crate::promote::AbiGate {
             data_dirs: ctx.data_dirs,
             stage_roots: &self.stage_roots,
             malware_journal_dir: ctx.malware_journal_dir.as_deref(),
             malware_enabled: self.malware_enabled,
+            rustlib_overlay,
         }
+    }
+}
+
+/// Amortizes the stage-repo walk across a run of [`preview_proposal_gates`]
+/// calls.
+///
+/// The rustlib stranding gate reads every package directory in every stage
+/// root, and that walk is the same for every candidate resolving to the same
+/// overlay stack -- only the filtering differs. Previewing a 56-member closure
+/// without this did the walk 56 times and took 18 seconds; with it, once.
+///
+/// Keyed on the stage roots themselves rather than the registry name, so a
+/// multi-registry instance whose closures resolve to different overlay stacks
+/// gets one entry per stack and never crosses them.
+///
+/// Lives only as long as the request that made it: it is a cache of the
+/// filesystem, and the accept path deliberately does not use one.
+#[derive(Default)]
+pub struct GatePreviewCache {
+    overlays: Vec<(Vec<PathBuf>, crate::abi_index::RustlibScan)>,
+}
+
+impl GatePreviewCache {
+    fn overlay_for(&mut self, roots: &[PathBuf]) -> &crate::abi_index::RustlibScan {
+        let at = match self.overlays.iter().position(|(r, _)| r == roots) {
+            Some(i) => i,
+            None => {
+                self.overlays
+                    .push((roots.to_vec(), crate::abi_index::overlay_rustlib_index(roots)));
+                self.overlays.len() - 1
+            }
+        };
+        &self.overlays[at].1
     }
 }
 
@@ -416,9 +454,11 @@ pub struct GateRefusal {
 pub fn preview_proposal_gates(
     ctx: &DecisionCtx<'_>,
     id: &ProposalId,
+    cache: &mut GatePreviewCache,
 ) -> Result<Option<GateRefusal>, DecisionError> {
     let resolved = approve_context(ctx, id)?;
-    let gate = resolved.abi_gate(ctx);
+    let overlay = cache.overlay_for(&resolved.stage_roots);
+    let gate = resolved.abi_gate(ctx, Some(overlay));
     match crate::promote::check_promotion_gates(ctx.journal, &resolved.root, id, None, gate) {
         Ok(_) => Ok(None),
         // Every gate refusal is a ConfigInvalid carrying its own field
@@ -451,7 +491,7 @@ pub fn decide_proposal(
             // would drift from the canonical tree. Refuse when no
             // canonical root is configured -- same contract as the TUI.
             let resolved = approve_context(ctx, id)?;
-            let gate = resolved.abi_gate(ctx);
+            let gate = resolved.abi_gate(ctx, None);
             let promote =
                 crate::promote::promote_proposal(ctx.journal, &resolved.root, id, actor, note, gate)
                     .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;

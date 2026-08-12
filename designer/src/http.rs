@@ -631,6 +631,9 @@ fn proposal_gates(state: &ApiState, closure_filter: Option<&str>) -> HttpRespons
         None => None,
     };
     let ctx = state.decision_ctx(&journal);
+    // One stage-repo walk for the whole sweep rather than one per
+    // proposal; see GatePreviewCache.
+    let mut cache = crate::decision::GatePreviewCache::default();
     let mut gates = Vec::new();
     let mut checked = 0usize;
     for p in pending {
@@ -642,7 +645,7 @@ fn proposal_gates(state: &ApiState, closure_filter: Option<&str>) -> HttpRespons
             }
         }
         checked += 1;
-        match crate::decision::preview_proposal_gates(&ctx, &p.id) {
+        match crate::decision::preview_proposal_gates(&ctx, &p.id, &mut cache) {
             Ok(None) => {}
             Ok(Some(r)) => gates.push(json!({
                 "proposal_id": p.id,

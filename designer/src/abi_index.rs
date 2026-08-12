@@ -447,6 +447,44 @@ pub fn overlay_rustlib_providers(
 /// public wrappers each need a full walk of every recipe's newest manifests, so
 /// calling them separately reads the whole stage repo twice.
 pub fn overlay_rustlib_scan(roots: &[PathBuf], bases: &BTreeSet<String>) -> RustlibScan {
+    scan_overlay_rustlib(roots, Some(bases))
+}
+
+/// The same walk with no base filter: every `rustlib` link and provide in the
+/// overlay stack.
+///
+/// The walk reads every package directory in every stage root and is by far
+/// the most expensive thing in the promotion gate -- and it does not depend on
+/// which crate is being asked about, only the filtering does. A caller with
+/// many candidates to check (the gate preview, which answers for a whole
+/// closure at once) builds this once and filters it per candidate with
+/// [`filter_rustlib_scan`], turning N repo walks into one. The single-candidate
+/// accept path has nothing to amortize and still calls
+/// [`overlay_rustlib_scan`] directly.
+pub fn overlay_rustlib_index(roots: &[PathBuf]) -> RustlibScan {
+    scan_overlay_rustlib(roots, None)
+}
+
+/// Narrow a full [`overlay_rustlib_index`] to one candidate's bases, yielding
+/// exactly what [`overlay_rustlib_scan`] would have returned for them.
+pub fn filter_rustlib_scan(index: &RustlibScan, bases: &BTreeSet<String>) -> RustlibScan {
+    let (links, provides) = index;
+    (
+        links
+            .iter()
+            .filter(|l| bases.contains(&l.crate_name))
+            .cloned()
+            .collect(),
+        provides
+            .iter()
+            .filter(|((base, _), _)| bases.contains(base))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    )
+}
+
+fn scan_overlay_rustlib(roots: &[PathBuf], bases: Option<&BTreeSet<String>>) -> RustlibScan {
+    let keep = |base: &str| bases.is_none_or(|b| b.contains(base));
     let mut links = BTreeSet::new();
     let mut provides: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for root in roots {
@@ -465,7 +503,7 @@ pub fn overlay_rustlib_scan(roots: &[PathBuf], bases: &BTreeSet<String>) -> Rust
             };
             for m in manifests {
                 for cap in classify_requires_caps(&m) {
-                    if cap.namespace == "rustlib" && bases.contains(&cap.base) {
+                    if cap.namespace == "rustlib" && keep(&cap.base) {
                         links.insert(RustlibLink {
                             crate_name: cap.base.clone(),
                             consumer: recipe.clone(),
@@ -474,7 +512,7 @@ pub fn overlay_rustlib_scan(roots: &[PathBuf], bases: &BTreeSet<String>) -> Rust
                     }
                 }
                 for cap in classify_provides_caps(&m) {
-                    if cap.namespace == "rustlib" && bases.contains(&cap.base) {
+                    if cap.namespace == "rustlib" && keep(&cap.base) {
                         provides
                             .entry((cap.base.clone(), cap.token.clone()))
                             .or_default()
