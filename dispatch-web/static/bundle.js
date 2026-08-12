@@ -1003,12 +1003,67 @@
   // appears (designer overview, target detail, closure detail):
   // approve / withdraw / reject -- destructive last. `titles` supplies
   // the long-form hover text where there's room for it.
+  // Which pending proposals the promotion gate would refuse if approved
+  // right now, keyed by proposal id. Refreshed by the views that draw
+  // approve buttons, read by `proposalDecideButtons` -- so every surface
+  // that offers the button greys it on the same answer, and none of them
+  // has to thread it through.
+  //
+  // The answer comes from designer running its real gate chain
+  // (GET /designer/v1/proposal-gates), never from re-deriving the gates
+  // here: a preview that disagrees with the accept is worse than none,
+  // because it greys the wrong rows and green-lights the ones that fail.
+  let proposalGates = new Map();
+
+  // Empty map on any failure -- no token, designer down, old build
+  // without the route. Unknown must render as "not known to be blocked":
+  // a wrong grey blocks work that would have succeeded, while a missing
+  // grey costs one click and the error that was already there.
+  async function refreshProposalGates(closureName) {
+    const q = closureName ? `?closure=${encodeURIComponent(closureName)}` : "";
+    try {
+      const r = await apiGet(`/designer/v1/proposal-gates${q}`);
+      const m = new Map();
+      for (const g of (r && r.gates) || []) m.set(g.proposal_id, g);
+      proposalGates = m;
+    } catch (_e) {
+      proposalGates = new Map();
+    }
+  }
+
+  // An approve the promotion gate would refuse. Greying IS the whole
+  // indicator: these tables are dense, and a column would cost every row
+  // to explain a few.
+  //
+  // Inert but not `disabled`: a natively disabled button swallows mouse
+  // events in some browsers, which takes the title tooltip with it, and
+  // a dead control that cannot say why it is dead is the thing this
+  // change exists to remove. Clicking explains instead of acting.
+  function gatedBtn(label, cls, gate) {
+    const why = `${gate.field}: ${gate.reason}`;
+    return h(
+      "button",
+      {
+        class: cls ? `act ${cls} gated` : "act gated",
+        "aria-disabled": "true",
+        title: `approve would be refused -- ${why}`,
+        onclick: () => modalInfo("approve is gated", why),
+      },
+      label,
+    );
+  }
+
   function proposalDecideButtons(proposalId, afterDecide, titles) {
     const t = titles || {};
+    const gate = proposalGates.get(proposalId) || null;
     const decide = (body) =>
       apiPost(`/designer/v1/proposals/${encodeURIComponent(proposalId)}/decide`, body);
     return [
-      decideBtn("approve", "ok", () => decide({ decision: "approve" }), afterDecide, t.approve),
+      // withdraw and reject stay live: neither writes to the canonical
+      // tree, so a gated candidate is still one an operator may drop.
+      gate
+        ? gatedBtn("approve", "ok", gate)
+        : decideBtn("approve", "ok", () => decide({ decision: "approve" }), afterDecide, t.approve),
       decideBtn("withdraw", "mid", () => decide({ decision: "withdraw" }), afterDecide, t.withdraw),
       decideBtn("reject", "no", async () => {
         const v = await modalForm({
@@ -5803,6 +5858,8 @@
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
+    // Unfiltered: this page's pending-proposal table spans every closure.
+    await refreshProposalGates(null);
     await loadDesignerInto(slot, renderDesigner);
     return root;
   }
@@ -5853,7 +5910,7 @@
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
-    const dz = await fetchDesigner();
+    const [dz] = await Promise.all([fetchDesigner(), refreshProposalGates(name)]);
     clear(slot);
     if (!dz.ok) {
       slot.appendChild(
@@ -7865,6 +7922,10 @@
           malware.error = String((e && e.message) || e);
         }
       }
+      // Same gate answer the closure list greyed its button on, so the
+      // detail page an operator clicks through to does not disagree with
+      // the row they clicked.
+      await refreshProposalGates(d.closure_name);
       // The target repo's baseline package-check counts -- the build a
       // promotion would replace. The dispatcher keys it by the canonical
       // N-V-R (+ registry, == repo 1:1). Proxied + viewer-gated; degrades

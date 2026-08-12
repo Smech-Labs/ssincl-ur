@@ -2099,6 +2099,18 @@ button.act.mid { border-color: var(--fg-mute); color: var(--fg-mute); }
 /* caution disposition (CVE accept-risk: shipping a known-vulnerable build
    is not a "good"/green action) */
 button.act.warn { border-color: var(--warn); color: var(--warn); }
+/* An approve the promotion gate would refuse. The button going inert is
+   the entire indicator, so it must not keep reading as its green self at
+   half strength; it drops to the muted foreground and the cursor invites
+   the hover that carries the reason. */
+button.act.gated,
+button.act.gated.ok {
+  border-color: var(--border);
+  color: var(--fg-mute);
+  opacity: 0.6;
+  cursor: help;
+}
+button.act.gated:hover { border-color: var(--border); }
 
 /* Curation deny-rule inline add form. */
 .curation-add {
