@@ -183,6 +183,16 @@ pub fn handle_request(
                 closure_reclaimable(st, name)
             });
         }
+        if let ["designer", "v1", "proposal-gates"] = segs.as_slice() {
+            let closure = path.split_once('?').map(|(_, q)| q).and_then(|q| {
+                q.split('&')
+                    .find_map(|kv| kv.strip_prefix("closure="))
+                    .map(|v| v.to_string())
+            });
+            return guarded(state, auth_header, Role::Viewer, |_c, st| {
+                proposal_gates(st, closure.as_deref())
+            });
+        }
         if let ["designer", "v1", "candidates", closure, name, "files"] = segs.as_slice() {
             return guarded(state, auth_header, Role::Viewer, |_c, st| {
                 candidate_files(st, closure, name)
@@ -592,6 +602,68 @@ fn closure_abandon(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
         }
         Err(e) => HttpResponse::err(409, e.to_string()),
     }
+}
+
+/// `GET /designer/v1/proposal-gates[?closure=<name>]` -- which pending
+/// proposals would be refused if approved right now, and on what.
+///
+/// The review surface greys its approve button on this, so the answer
+/// has to come from the promotion gate itself rather than a second
+/// implementation of it; see [`crate::decision::preview_proposal_gates`].
+/// Only refusals are listed -- a proposal absent from `gates` would get
+/// through -- which keeps the payload proportional to the problem
+/// rather than to the closure.
+fn proposal_gates(state: &ApiState, closure_filter: Option<&str>) -> HttpResponse {
+    let journal = state.journal();
+    let pending = match journal.list_proposals_by_state(crate::model::ProposalState::Pending) {
+        Ok(p) => p,
+        Err(e) => return HttpResponse::err(500, format!("list pending proposals: {e}")),
+    };
+    // Resolve the filter to a closure id once; an unknown name is a 404
+    // rather than a silently empty answer, which would read as "nothing
+    // is gated".
+    let want_closure = match closure_filter {
+        Some(name) => match journal.closure_by_name(name) {
+            Ok(Some(c)) => Some(c.id),
+            Ok(None) => return HttpResponse::err(404, format!("no such closure: {name}")),
+            Err(e) => return HttpResponse::err(500, format!("closure lookup: {e}")),
+        },
+        None => None,
+    };
+    let ctx = state.decision_ctx(&journal);
+    let mut gates = Vec::new();
+    let mut checked = 0usize;
+    for p in pending {
+        if let Some(want) = &want_closure {
+            match journal.get_target(&p.target_id) {
+                Ok(Some(t)) if &t.closure_id == want => {}
+                Ok(_) => continue,
+                Err(e) => return HttpResponse::err(500, format!("target lookup: {e}")),
+            }
+        }
+        checked += 1;
+        match crate::decision::preview_proposal_gates(&ctx, &p.id) {
+            Ok(None) => {}
+            Ok(Some(r)) => gates.push(json!({
+                "proposal_id": p.id,
+                "target_id": p.target_id,
+                "field": r.field,
+                "reason": r.reason,
+            })),
+            // A preview that cannot be taken must not read as "clear".
+            Err(e) => gates.push(json!({
+                "proposal_id": p.id,
+                "target_id": p.target_id,
+                "field": "unavailable",
+                "reason": e.to_string(),
+            })),
+        }
+    }
+    HttpResponse::ok(json!({
+        "checked": checked,
+        "blocked": gates.len(),
+        "gates": gates,
+    }))
 }
 
 fn closure_reclaimable(state: &ApiState, name: &str) -> HttpResponse {
@@ -2592,6 +2664,121 @@ mod tests {
             "",
         );
         assert_eq!(r2.body["eligible"], true);
+    }
+
+    /// Drive a redone target to `proposed` with a pending proposal, as a
+    /// successful build and preview would, and hand back both ids.
+    fn seed_pending_proposal(
+        st: &ApiState,
+        name: &str,
+    ) -> (TargetId, crate::id::ProposalId) {
+        use crate::model::{AttemptVerdict, TargetState};
+        use crate::rows::{NewAttempt, NewProposal};
+
+        let body = json!({ "name": name }).to_string();
+        let r = post(st, "/designer/v1/recipes/redo", Role::Curator, &body);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let tid = TargetId::from(r.body["target_id"].as_str().unwrap());
+        let cand_dir = r.body["candidate_dir"].as_str().unwrap().to_string();
+        let j = st.journal();
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: tid.clone(),
+                parent_id: None,
+                recipe_path: cand_dir,
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(&a, AttemptVerdict::Pass, None, None).unwrap();
+        let pid = j
+            .propose_promotion(&NewProposal {
+                target_id: tid.clone(),
+                winning_attempt_id: a,
+                rationale: "clean".into(),
+            })
+            .unwrap();
+        j.advance_target_state(&tid, TargetState::Proposed).unwrap();
+        (tid, pid)
+    }
+
+    #[test]
+    fn proposal_gates_reports_the_refusal_accept_would_hit() {
+        let st = state_with_canonical("dev");
+        let (tid, pid) = seed_pending_proposal(&st, "foo");
+
+        let r = get(&st, "/designer/v1/proposal-gates", Role::Viewer);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["checked"], json!(1));
+        assert_eq!(r.body["blocked"], json!(1));
+        let g = &r.body["gates"][0];
+        assert_eq!(g["proposal_id"], json!(pid.to_string()));
+        assert_eq!(g["target_id"], json!(tid.to_string()));
+        // The license gate is the first this candidate trips: designer
+        // filed no license_scans row for it. What matters to the caller
+        // is that a label and a sentence come back at all -- the button
+        // greys on the former and explains itself with the latter.
+        assert_eq!(g["field"], json!("license_scans"));
+        assert!(
+            g["reason"].as_str().unwrap().contains("license"),
+            "reason: {}",
+            g["reason"]
+        );
+    }
+
+    /// The preview must agree with the accept it previews. Asserting the
+    /// two separately would let them drift, which is the one failure
+    /// mode a greyed-out button cannot survive.
+    #[test]
+    fn proposal_gates_agrees_with_what_approve_actually_does() {
+        let st = state_with_canonical("dev");
+        let (_tid, pid) = seed_pending_proposal(&st, "foo");
+
+        let preview = get(&st, "/designer/v1/proposal-gates", Role::Viewer);
+        let predicted = preview.body["gates"][0]["reason"].as_str().unwrap().to_string();
+
+        let decide = post(
+            &st,
+            &format!("/designer/v1/proposals/{pid}/decide"),
+            Role::Curator,
+            r#"{"decision":"approve"}"#,
+        );
+        assert_ne!(decide.status, 200, "approve should have been refused");
+        let actual = decide.body["error"].as_str().unwrap();
+        assert!(
+            actual.contains(&predicted),
+            "preview said {predicted:?}, approve said {actual:?}"
+        );
+    }
+
+    #[test]
+    fn proposal_gates_filters_by_closure_and_404s_on_an_unknown_one() {
+        let st = state_with_canonical("dev");
+        seed_pending_proposal(&st, "foo");
+
+        // `recipes/redo` files into a per-recipe `web-edit-<name>` closure.
+        let hit = get(
+            &st,
+            "/designer/v1/proposal-gates?closure=web-edit-foo",
+            Role::Viewer,
+        );
+        assert_eq!(hit.status, 200, "{:?}", hit.body);
+        assert_eq!(hit.body["checked"], json!(1));
+
+        let miss = get(
+            &st,
+            "/designer/v1/proposal-gates?closure=not-a-closure",
+            Role::Viewer,
+        );
+        assert_eq!(miss.status, 404, "{:?}", miss.body);
+    }
+
+    #[test]
+    fn proposal_gates_needs_a_token() {
+        let st = state_with_canonical("dev");
+        let r = handle_request(&st, "GET", "/designer/v1/proposal-gates", None, "");
+        assert_eq!(r.status, 401, "{:?}", r.body);
     }
 
     #[test]

@@ -238,6 +238,85 @@ pub fn accept_or_flush(
     abi_override: Option<&str>,
     gate: AbiGate,
 ) -> Result<PromoteOutcome, Error> {
+    check_promotion_gates(journal, canonical_root, proposal_id, abi_override, gate)?;
+
+    // Phase one: approve this recipe and stage it. The note carries the
+    // override reason when present so the bypass is auditable.
+    let decision_note = match abi_override {
+        Some(reason) => Some(format!(
+            "{}[abi-override: {reason}]",
+            note.map(|n| format!("{n} ")).unwrap_or_default()
+        )),
+        None => note.map(str::to_string),
+    };
+    let target = journal.accept_proposal_advancing_target(
+        proposal_id,
+        decided_by,
+        decision_note.as_deref(),
+    )?;
+
+    // Phase two: flush the cascade set if it is now complete -- unless
+    // the closure is in stage mode, in which case the operator flushes
+    // the accumulated batch explicitly. Every gate above already ran,
+    // so staging is a fully reviewed decision; only the canonical write
+    // is deferred. See docs/design/staged-promotion.md.
+    if closure_stage_mode(journal, &target.closure_id)? {
+        return Ok(PromoteOutcome {
+            promoted_name: target.name.clone(),
+            dest_dir: PathBuf::new(),
+            files_copied: 0,
+            registry_updated: false,
+            proposal_approved: true,
+            target_promoted: false,
+            rebuild_requests: Vec::new(),
+            staged: true,
+            staged_reason: Some(format!(
+                "closure '{}' is in stage mode; flush it to land the accumulated batch",
+                journal
+                    .get_closure(&target.closure_id)?
+                    .map(|c| c.name)
+                    .unwrap_or_default()
+            )),
+            also_flushed: Vec::new(),
+        });
+    }
+    match try_flush(journal, canonical_root, &target)? {
+        FlushResult::Staged(reason) => Ok(PromoteOutcome {
+            promoted_name: target.name.clone(),
+            dest_dir: PathBuf::new(),
+            files_copied: 0,
+            registry_updated: false,
+            proposal_approved: true,
+            target_promoted: false,
+            rebuild_requests: Vec::new(),
+            staged: true,
+            staged_reason: Some(reason),
+            also_flushed: Vec::new(),
+        }),
+        FlushResult::Flushed { primary, also } => Ok(PromoteOutcome {
+            also_flushed: also,
+            ..primary
+        }),
+    }
+}
+
+/// Every read-only refusal `accept_or_flush` applies before its first
+/// write, in the same order, returning the resolved target.
+///
+/// Split out so the review surface can ask "would accepting this be
+/// refused, and why?" without accepting. Sharing the chain rather than
+/// re-deriving it is the point: a preview that drifts from the gate is
+/// worse than no preview, because it greys the wrong buttons and green-
+/// lights the ones that will fail. Every gate here must stay free of
+/// side effects for the same reason -- this runs on page load, once per
+/// pending proposal.
+pub fn check_promotion_gates(
+    journal: &Journal,
+    canonical_root: &Path,
+    proposal_id: &ProposalId,
+    abi_override: Option<&str>,
+    gate: AbiGate,
+) -> Result<Target, Error> {
     let proposal = journal
         .get_proposal(proposal_id)?
         .ok_or(Error::NotImplemented("promote: proposal not found"))?;
@@ -361,64 +440,7 @@ pub fn accept_or_flush(
         }
     }
 
-    // Phase one: approve this recipe and stage it. The note carries the
-    // override reason when present so the bypass is auditable.
-    let decision_note = match abi_override {
-        Some(reason) => Some(format!(
-            "{}[abi-override: {reason}]",
-            note.map(|n| format!("{n} ")).unwrap_or_default()
-        )),
-        None => note.map(str::to_string),
-    };
-    let target = journal.accept_proposal_advancing_target(
-        proposal_id,
-        decided_by,
-        decision_note.as_deref(),
-    )?;
-
-    // Phase two: flush the cascade set if it is now complete -- unless
-    // the closure is in stage mode, in which case the operator flushes
-    // the accumulated batch explicitly. Every gate above already ran,
-    // so staging is a fully reviewed decision; only the canonical write
-    // is deferred. See docs/design/staged-promotion.md.
-    if closure_stage_mode(journal, &target.closure_id)? {
-        return Ok(PromoteOutcome {
-            promoted_name: target.name.clone(),
-            dest_dir: PathBuf::new(),
-            files_copied: 0,
-            registry_updated: false,
-            proposal_approved: true,
-            target_promoted: false,
-            rebuild_requests: Vec::new(),
-            staged: true,
-            staged_reason: Some(format!(
-                "closure '{}' is in stage mode; flush it to land the accumulated batch",
-                journal
-                    .get_closure(&target.closure_id)?
-                    .map(|c| c.name)
-                    .unwrap_or_default()
-            )),
-            also_flushed: Vec::new(),
-        });
-    }
-    match try_flush(journal, canonical_root, &target)? {
-        FlushResult::Staged(reason) => Ok(PromoteOutcome {
-            promoted_name: target.name.clone(),
-            dest_dir: PathBuf::new(),
-            files_copied: 0,
-            registry_updated: false,
-            proposal_approved: true,
-            target_promoted: false,
-            rebuild_requests: Vec::new(),
-            staged: true,
-            staged_reason: Some(reason),
-            also_flushed: Vec::new(),
-        }),
-        FlushResult::Flushed { primary, also } => Ok(PromoteOutcome {
-            also_flushed: also,
-            ..primary
-        }),
-    }
+    Ok(target)
 }
 
 /// Whether the target's closure defers canonical writes to an explicit

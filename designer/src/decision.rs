@@ -342,6 +342,100 @@ pub(crate) fn closure_stage_roots(
     roots
 }
 
+/// What an approve resolves before it may run the promote ceremony:
+/// the registry's canonical root plus the ABI gate's inputs. Held as
+/// owned values so the real approve and the read-only preview build
+/// their `AbiGate` from one resolution instead of two that can disagree.
+struct ApproveContext {
+    root: PathBuf,
+    stage_roots: Vec<PathBuf>,
+    malware_enabled: bool,
+}
+
+impl ApproveContext {
+    fn abi_gate<'a>(&'a self, ctx: &'a DecisionCtx<'a>) -> crate::promote::AbiGate<'a> {
+        crate::promote::AbiGate {
+            data_dirs: ctx.data_dirs,
+            stage_roots: &self.stage_roots,
+            malware_journal_dir: ctx.malware_journal_dir.as_deref(),
+            malware_enabled: self.malware_enabled,
+        }
+    }
+}
+
+fn approve_context(
+    ctx: &DecisionCtx<'_>,
+    id: &ProposalId,
+) -> Result<ApproveContext, DecisionError> {
+    let (root, registry_name) =
+        crate::promote::resolve_registry_for_proposal(ctx.journal, &ctx.registry_set, id).map_err(
+            |e| match e {
+                Error::ConfigInvalid { .. } => DecisionError::BadRequest(format!(
+                    "approve refused: {e}; either configure it in \
+                     data/designer/config.toml and restart, or use decision='reject' / \
+                     'withdraw' which don't write to the canonical tree"
+                )),
+                other => DecisionError::Internal(format!("promote: {other}")),
+            },
+        )?;
+    let stage_roots = abi_gate_stage_roots(
+        &ctx.registry_set,
+        &registry_name,
+        ctx.scratch_stage_repo_root.as_deref(),
+        ctx.topology.as_ref(),
+    );
+    Ok(ApproveContext {
+        root,
+        stage_roots,
+        malware_enabled: malware_enabled_for_registry(ctx.topology.as_ref(), &registry_name),
+    })
+}
+
+/// One gate's refusal, as the review surface reports it.
+///
+/// `field` is the gate's own label (`malware_scans`, `license_scans`,
+/// `rustlib-abi`, `abi-cascade`, ...) -- short enough to be the whole
+/// indicator in a dense table. `reason` is the operator-facing sentence
+/// the accept would have failed with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateRefusal {
+    pub field: String,
+    pub reason: String,
+}
+
+/// Would approving this proposal be refused, and on what?
+///
+/// Runs [`crate::promote::check_promotion_gates`] -- the same chain, in
+/// the same order, that `decide_proposal(Approve)` runs -- and writes
+/// nothing. `Ok(None)` means accept would get past every gate; the
+/// refusal it would hit first comes back as `Some`.
+///
+/// Deliberately does NOT take an `abi_override`: the preview answers for
+/// the button the operator is looking at, and that button has no
+/// override on it.
+pub fn preview_proposal_gates(
+    ctx: &DecisionCtx<'_>,
+    id: &ProposalId,
+) -> Result<Option<GateRefusal>, DecisionError> {
+    let resolved = approve_context(ctx, id)?;
+    let gate = resolved.abi_gate(ctx);
+    match crate::promote::check_promotion_gates(ctx.journal, &resolved.root, id, None, gate) {
+        Ok(_) => Ok(None),
+        // Every gate refusal is a ConfigInvalid carrying its own field
+        // label. Anything else is a missing row or an IO fault -- still
+        // a reason accepting would not work, so it is reported rather
+        // than swallowed, under a label that says so.
+        Err(Error::ConfigInvalid { field, reason }) => Ok(Some(GateRefusal {
+            field: field.to_string(),
+            reason,
+        })),
+        Err(other) => Ok(Some(GateRefusal {
+            field: "error".into(),
+            reason: other.to_string(),
+        })),
+    }
+}
+
 pub fn decide_proposal(
     ctx: &DecisionCtx<'_>,
     id: &ProposalId,
@@ -356,36 +450,11 @@ pub fn decide_proposal(
             // + target advance); a bare decide_proposal(Approved)
             // would drift from the canonical tree. Refuse when no
             // canonical root is configured -- same contract as the TUI.
-            let (root, registry_name) = crate::promote::resolve_registry_for_proposal(
-                ctx.journal,
-                &ctx.registry_set,
-                id,
-            )
-            .map_err(|e| match e {
-                Error::ConfigInvalid { .. } => DecisionError::BadRequest(format!(
-                    "approve refused: {e}; either configure it in \
-                     data/designer/config.toml and restart, or use decision='reject' / \
-                     'withdraw' which don't write to the canonical tree"
-                )),
-                other => DecisionError::Internal(format!("promote: {other}")),
-            })?;
-            let stage_roots = abi_gate_stage_roots(
-                &ctx.registry_set,
-                &registry_name,
-                ctx.scratch_stage_repo_root.as_deref(),
-                ctx.topology.as_ref(),
-            );
-            let gate = crate::promote::AbiGate {
-                data_dirs: ctx.data_dirs,
-                stage_roots: &stage_roots,
-                malware_journal_dir: ctx.malware_journal_dir.as_deref(),
-                malware_enabled: malware_enabled_for_registry(
-                    ctx.topology.as_ref(),
-                    &registry_name,
-                ),
-            };
-            let promote = crate::promote::promote_proposal(ctx.journal, &root, id, actor, note, gate)
-                .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
+            let resolved = approve_context(ctx, id)?;
+            let gate = resolved.abi_gate(ctx);
+            let promote =
+                crate::promote::promote_proposal(ctx.journal, &resolved.root, id, actor, note, gate)
+                    .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
             let designer_woken = ctx.wake();
             let proposal = ctx
                 .journal
