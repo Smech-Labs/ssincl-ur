@@ -11,7 +11,7 @@
 //! transitive closure lands in a follow-up; the journal schema
 //! supports it now (the planner only needs to fill `topo_rank`).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -967,37 +967,104 @@ pub struct CascadeOutcome {
     pub stale_promoted: Vec<String>,
 }
 
-/// Cascade an abandonment to the closure members that build-dep the
-/// abandoned package. A Proposed dependent is `reopen_target`ed (back
-/// to Pending, its pending proposal superseded) so it rebuilds against
-/// the now-changed closure -- designer iterating in its own working
-/// area. A Promoted dependent is left alone and merely reported: it
-/// already passed human review and lives in the canonical tree, so
+/// Whether a dispositioned dependent's own consumers are contaminated
+/// in turn, and so whether [`walk_dropped_option_dependents`] keeps
+/// going past it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Propagation {
+    /// Its build was invalidated -- reopened, or un-staged and held.
+    /// Whatever consumed it consumed bytes that are about to change,
+    /// even when the rebuild lands on the same N-V-R.
+    Broke,
+    /// Left as it stood: a promoted member we only surface, or a state
+    /// with no current build to invalidate. Nothing flows past it,
+    /// because we broke nothing here.
+    Left,
+}
+
+/// Visit every member whose build transitively consumed `dropped_name`,
+/// breadth-first over the closure's reverse build-dep graph, and let
+/// `visit` disposition each one. Contamination is transitive: a member
+/// that consumed a member we just invalidated consumed bytes that are
+/// about to change, so the walk continues wherever `visit` reports
+/// [`Propagation::Broke`] and stops wherever it reports `Left`.
+///
+/// Costs one recipe read per closure member -- the same I/O a
+/// direct-only pass did, because the graph is built once and the walk
+/// itself is in memory. Depth is free; only the resulting rebuilds
+/// cost anything, and those are the point.
+///
+/// Cycle-safe (bootstrap build-dep graphs have them): each member is
+/// visited at most once. Edges are `[build_deps].needed` only, not
+/// `host_only` -- widening to build tools would fan out to most of the
+/// closure on every drop, which is a different decision than this one.
+pub(crate) fn walk_dropped_option_dependents(
+    journal: &Journal,
+    closure_id: &ClosureId,
+    dropped_name: &str,
+    mut visit: impl FnMut(&Target) -> Result<Propagation, Error>,
+) -> Result<(), Error> {
+    let targets = journal.all_targets_in_closure(closure_id)?;
+    let needs: Vec<Vec<String>> = targets
+        .iter()
+        .map(|t| {
+            t.recipe_path
+                .as_deref()
+                .map(|rp| read_build_deps_needed(Path::new(rp)))
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut consumers: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, deps) in needs.iter().enumerate() {
+        for d in deps {
+            consumers.entry(d.as_str()).or_default().push(i);
+        }
+    }
+    let mut seen: HashSet<&str> = HashSet::from([dropped_name]);
+    let mut frontier: Vec<&str> = vec![dropped_name];
+    while let Some(name) = frontier.pop() {
+        for &i in consumers.get(name).map(Vec::as_slice).unwrap_or_default() {
+            let t = &targets[i];
+            if !seen.insert(t.name.as_str()) {
+                continue;
+            }
+            if visit(t)? == Propagation::Broke {
+                frontier.push(t.name.as_str());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Cascade an abandonment to the closure members that consumed the
+/// abandoned package, directly or through another member. A Proposed
+/// dependent is `reopen_target`ed (back to Pending, its pending
+/// proposal superseded) so it rebuilds against the now-changed closure
+/// -- designer iterating in its own working area. The runner rebuilds
+/// the requeued set in `topo_rank` order, so a consumer reopened
+/// alongside its provider still builds after it.
+///
+/// A Promoted dependent is left alone and merely reported: it already
+/// passed human review and lives in the canonical tree, so
 /// auto-reopening it would second-guess a human gate; a human decides.
-/// Other states (Pending/Building/Blocked) need nothing.
+/// The walk stops there for the same reason -- we changed nothing, so
+/// nothing downstream of it was invalidated by us. Other states
+/// (Pending/Building/Blocked) need nothing and likewise end the walk.
 pub fn cascade_abandoned_dependents(
     journal: &Journal,
     closure_id: &ClosureId,
     abandoned_name: &str,
 ) -> Result<CascadeOutcome, Error> {
     let mut out = CascadeOutcome::default();
-    for t in journal.all_targets_in_closure(closure_id)? {
-        if t.name == abandoned_name {
-            continue;
-        }
+    walk_dropped_option_dependents(journal, closure_id, abandoned_name, |t| {
         let Some(rp) = t.recipe_path.as_deref() else {
-            continue;
+            return Ok(Propagation::Left);
         };
-        if !read_build_deps_needed(Path::new(rp))
-            .iter()
-            .any(|d| d == abandoned_name)
-        {
-            continue;
-        }
         match t.state {
             TargetState::Proposed => {
                 journal.reopen_target(&t.id, rp)?;
-                out.reopened.push(t.name);
+                out.reopened.push(t.name.clone());
+                Ok(Propagation::Broke)
             }
             // A staged dependent is one flush away from canonical, so
             // it must not be left holding a dependency on a dropped
@@ -1012,12 +1079,16 @@ pub fn cascade_abandoned_dependents(
                     Some(&format!("built against dropped option {abandoned_name}")),
                 )?;
                 journal.reopen_target(&t.id, rp)?;
-                out.reverted.push(t.name);
+                out.reverted.push(t.name.clone());
+                Ok(Propagation::Broke)
             }
-            TargetState::Promoted => out.stale_promoted.push(t.name),
-            _ => {}
+            TargetState::Promoted => {
+                out.stale_promoted.push(t.name.clone());
+                Ok(Propagation::Left)
+            }
+            _ => Ok(Propagation::Left),
         }
-    }
+    })?;
     Ok(out)
 }
 
@@ -2231,6 +2302,94 @@ recipe_path = "{}"
         // rebuilds, rather than being stranded terminal.
         assert_eq!(j.get_target(&shell).unwrap().unwrap().state, TargetState::Pending);
         assert_eq!(j.get_proposal(&p).unwrap().unwrap().state, crate::model::ProposalState::Withdrawn);
+    }
+
+    #[test]
+    fn cascade_reaches_a_consumer_two_hops_from_the_dropped_option() {
+        // gcr -> gnome-shell -> gnome-session. gnome-shell rebuilds at
+        // the same N-V-R, so gnome-session's build is against bytes that
+        // are about to change even though nothing it names moved.
+        // Contamination is transitive; the walk has to be too.
+        let tmp = tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure { name: "dev-bumps".into(), spec_path: String::new() })
+            .unwrap();
+        member(&j, tmp.path(), &cid, "gcr", &[], TargetState::Proposed);
+        let shell = member(&j, tmp.path(), &cid, "gnome-shell", &["gcr"], TargetState::Proposed);
+        let session = member(
+            &j,
+            tmp.path(),
+            &cid,
+            "gnome-session",
+            &["gnome-shell"],
+            TargetState::Proposed,
+        );
+
+        let out = cascade_abandoned_dependents(&j, &cid, "gcr").unwrap();
+
+        assert!(out.reopened.contains(&"gnome-shell".to_string()));
+        assert!(
+            out.reopened.contains(&"gnome-session".to_string()),
+            "the second hop must be reopened too, got {:?}",
+            out.reopened
+        );
+        assert_eq!(j.get_target(&shell).unwrap().unwrap().state, TargetState::Pending);
+        assert_eq!(j.get_target(&session).unwrap().unwrap().state, TargetState::Pending);
+    }
+
+    #[test]
+    fn cascade_stops_at_a_promoted_member() {
+        // A promoted member is surfaced and left alone, so we invalidated
+        // nothing there -- and its own consumers were not invalidated by
+        // us either. Walking past it would reopen work on the strength of
+        // a decision we deliberately did not take.
+        let tmp = tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure { name: "dev-bumps".into(), spec_path: String::new() })
+            .unwrap();
+        member(&j, tmp.path(), &cid, "gcr", &[], TargetState::Proposed);
+        member(&j, tmp.path(), &cid, "gnome-shell", &["gcr"], TargetState::Promoted);
+        let session = member(
+            &j,
+            tmp.path(),
+            &cid,
+            "gnome-session",
+            &["gnome-shell"],
+            TargetState::Proposed,
+        );
+
+        let out = cascade_abandoned_dependents(&j, &cid, "gcr").unwrap();
+
+        assert_eq!(out.stale_promoted, vec!["gnome-shell".to_string()]);
+        assert!(out.reopened.is_empty(), "got {:?}", out.reopened);
+        assert_eq!(
+            j.get_target(&session).unwrap().unwrap().state,
+            TargetState::Proposed,
+            "nothing flows past a member we left standing",
+        );
+    }
+
+    #[test]
+    fn cascade_visits_each_member_once_through_a_dependency_cycle() {
+        // Bootstrap graphs have cycles. The walk must terminate and must
+        // not disposition a member twice (the second reopen_target would
+        // be harmless, but a second revert_acceptance would refuse).
+        let tmp = tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure { name: "boot".into(), spec_path: String::new() })
+            .unwrap();
+        member(&j, tmp.path(), &cid, "gcc", &["binutils"], TargetState::Proposed);
+        member(&j, tmp.path(), &cid, "binutils", &["gcc"], TargetState::Proposed);
+        member(&j, tmp.path(), &cid, "glibc", &["gcc"], TargetState::Proposed);
+
+        let out = cascade_abandoned_dependents(&j, &cid, "gcc").unwrap();
+
+        let mut names = out.reopened.clone();
+        names.sort();
+        assert_eq!(names, vec!["binutils".to_string(), "glibc".to_string()]);
     }
 
     #[test]

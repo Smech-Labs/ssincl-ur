@@ -1160,7 +1160,9 @@ impl Runner {
     /// write a build made against an option that no longer exists.
     /// `Promoted` dependents are human-gated -- surfaced in the log, state
     /// untouched. The same three-way split `cascade_abandoned_dependents`
-    /// makes; see docs/design/closure-resolution.md.
+    /// makes, over the same transitive walk: a member that consumed a
+    /// member we just held consumed bytes that are about to change.
+    /// See docs/design/closure-resolution.md.
     ///
     /// No-op unless the target has a prior passing attempt: a first-time
     /// failure never served an option, so nothing downstream depended on it.
@@ -1168,71 +1170,75 @@ impl Runner {
         if !self.journal.has_passing_attempt(&target.id)? {
             return Ok(());
         }
-        for t in self.journal.all_targets_in_closure(&target.closure_id)? {
-            if t.id == target.id {
-                continue;
-            }
-            let Some(rp) = t.recipe_path.as_deref() else {
-                continue;
-            };
-            if !crate::closure::read_build_deps_needed(Path::new(rp))
-                .iter()
-                .any(|d| d == &target.name)
-            {
-                continue;
-            }
-            match t.state {
-                TargetState::Proposed | TargetState::Accepted => {
-                    // Un-stage before blocking: a flush ignores blocks,
-                    // so leaving it accepted would land a build made
-                    // against an option that no longer exists.
-                    if t.state == TargetState::Accepted {
-                        if let Err(e) = self.journal.revert_acceptance(
-                            &t.id,
-                            "system:dropped-option",
-                            Some(&format!("built against a dropped option from {}", target.name)),
-                        ) {
+        crate::closure::walk_dropped_option_dependents(
+            &self.journal,
+            &target.closure_id,
+            &target.name,
+            |t| {
+                match t.state {
+                    TargetState::Proposed | TargetState::Accepted => {
+                        // Un-stage before blocking: a flush ignores blocks,
+                        // so leaving it accepted would land a build made
+                        // against an option that no longer exists.
+                        if t.state == TargetState::Accepted {
+                            if let Err(e) = self.journal.revert_acceptance(
+                                &t.id,
+                                "system:dropped-option",
+                                Some(&format!(
+                                    "built against a dropped option from {}",
+                                    target.name
+                                )),
+                            ) {
+                                eprintln!(
+                                    "designer: could not revert staged dependent {} of {}: {e}",
+                                    t.name, target.name
+                                );
+                                return Ok(crate::closure::Propagation::Left);
+                            }
+                        }
+                        // Every waiter points at the root of the drop, not
+                        // at its own build-dep: the whole chain is stuck
+                        // until that target passes again, and one
+                        // auto_resolve_waiters_for then reopens all of
+                        // them. hold_on_unbacked_peer re-gates any that
+                        // outrun their provider.
+                        let res = self.journal.open_block(&NewBlock {
+                            target_id: Some(t.id.clone()),
+                            closure_id: None,
+                            kind: BlockKind::WaitingOnTarget,
+                            summary: format!(
+                                "{} waits on {}: its build-dep dropped a passing build",
+                                t.name, target.name
+                            ),
+                            detail: format!(
+                                "{} failed a supersede attempt; the option {} was built \
+                                 against is withdrawn until {} passes again.",
+                                target.name, target.name, target.name
+                            ),
+                            attempts_ladder: "[]".to_string(),
+                            waiting_for_target_id: Some(target.id.clone()),
+                        });
+                        if let Err(e) = res {
                             eprintln!(
-                                "designer: could not revert staged dependent {} of {}: {e}",
+                                "designer: could not reblock {} on {}: {e}",
                                 t.name, target.name
                             );
-                            continue;
+                            return Ok(crate::closure::Propagation::Left);
                         }
+                        Ok(crate::closure::Propagation::Broke)
                     }
-                    let res = self.journal.open_block(&NewBlock {
-                        target_id: Some(t.id.clone()),
-                        closure_id: None,
-                        kind: BlockKind::WaitingOnTarget,
-                        summary: format!(
-                            "{} waits on {}: its build-dep dropped a passing build",
-                            t.name, target.name
-                        ),
-                        detail: format!(
-                            "{} failed a supersede attempt; the option {} was built \
-                             against is withdrawn until {} passes again.",
-                            target.name, target.name, target.name
-                        ),
-                        attempts_ladder: "[]".to_string(),
-                        waiting_for_target_id: Some(target.id.clone()),
-                    });
-                    if let Err(e) = res {
+                    TargetState::Promoted => {
                         eprintln!(
-                            "designer: could not reblock {} on {}: {e}",
+                            "designer: promoted dependent {} may be stale -- its build-dep {} \
+                             dropped a passing build (human-gated; left as-is)",
                             t.name, target.name
                         );
+                        Ok(crate::closure::Propagation::Left)
                     }
+                    _ => Ok(crate::closure::Propagation::Left),
                 }
-                TargetState::Promoted => {
-                    eprintln!(
-                        "designer: promoted dependent {} may be stale -- its build-dep {} \
-                         dropped a passing build (human-gated; left as-is)",
-                        t.name, target.name
-                    );
-                }
-                _ => {}
-            }
-        }
-        Ok(())
+            },
+        )
     }
 
     /// The scratch publish stage repo for `target`'s closure: its
@@ -4695,6 +4701,73 @@ recipe_path = "/abs/libxcrypt"
             .unwrap()
             .unwrap();
         assert_eq!(block.waiting_for_target_id.as_ref(), Some(&ossl.id));
+    }
+
+    #[test]
+    fn reblock_holds_a_dependent_two_hops_from_the_dropped_option() {
+        // openssl -> python -> ansible. python will rebuild, so ansible's
+        // build is against bytes that are about to change. Every waiter
+        // points at openssl: the chain is stuck until it passes again,
+        // and one auto-resolve then reopens all of them.
+        let tmp = tempdir().unwrap();
+        let (runner, ossl, python) = make_dep_closure(tmp.path());
+        let cand_ansible = tmp.path().join("cand/ansible");
+        std::fs::create_dir_all(&cand_ansible).unwrap();
+        std::fs::write(
+            cand_ansible.join("recipe.toml"),
+            "[recipe]\nname = \"ansible\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"MIT\"\n\n\
+             [build_deps]\nneeded = [\"python\"]\n",
+        )
+        .unwrap();
+        let ansible = runner
+            .journal
+            .insert_target(&crate::rows::NewTarget {
+                closure_id: ossl.closure_id.clone(),
+                name: "ansible".into(),
+                upstream: "u".into(),
+                topo_rank: 2,
+                recipe_path: Some(cand_ansible.display().to_string()),
+            })
+            .unwrap();
+
+        let a = runner
+            .journal
+            .insert_attempt(&NewAttempt {
+                target_id: ossl.id.clone(),
+                parent_id: None,
+                recipe_path: "/cand/openssl".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        runner
+            .journal
+            .attempt_finish(&a, AttemptVerdict::Pass, None, None)
+            .unwrap();
+        runner
+            .journal
+            .advance_target_state(&python.id, TargetState::Proposed)
+            .unwrap();
+        runner
+            .journal
+            .advance_target_state(&ansible, TargetState::Proposed)
+            .unwrap();
+
+        runner.reblock_dependents_on_dropped_option(&ossl).unwrap();
+
+        let far = runner.journal.get_target(&ansible).unwrap().unwrap();
+        assert_eq!(far.state, TargetState::Blocked, "the second hop must be held too");
+        let block = runner
+            .journal
+            .get_block(far.blocked_on.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            block.waiting_for_target_id.as_ref(),
+            Some(&ossl.id),
+            "waiters point at the root of the drop, not at their own build-dep",
+        );
     }
 
     #[test]

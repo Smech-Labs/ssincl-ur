@@ -224,6 +224,27 @@ sharpest case: a peer contributing no pin resolves from base and has no store
 copy, so waiting on one waits forever -- its block only clears when the peer
 reaches `Proposed`, and a parked one is already there.
 
+Contamination is transitive, so the cascade is. A member that consumed a member
+we just invalidated consumed bytes that are about to change -- and it cannot see
+that by looking at what it names, because the rebuild usually lands on the *same*
+N-V-R. Both drop paths therefore walk the closure's reverse build-dep graph
+breadth-first from the dropped member, not just its immediate consumers. The walk
+continues through every member whose build we actually broke and stops at every
+member we left standing: we invalidated nothing there, so nothing downstream of
+it was invalidated by us either. It is cycle-safe -- bootstrap graphs have cycles
+-- and visits each member at most once.
+
+Edges are `[build_deps].needed` only. Widening to `host_only` would fan out to
+most of the closure on every drop, since nearly everything build-deps the
+toolchain; that is a separate decision, not a free extension of this one.
+
+The walk costs one recipe read per closure member -- the same I/O the
+direct-only pass did, because the graph is built once up front and the traversal
+is in memory. Depth is free. What is not free is the consequence: dropping the
+option on a foundational member requeues everything downstream of it. That is
+the correct blast radius rather than an incidental one, and it is why every
+surface now reports the full list rather than a bare success.
+
 Dependents are dispositioned by state. Both drop paths make the same three-way
 split -- `cascade_abandoned_dependents` for a withdrawal, and the eager reblock
 above for a failed supersede:
@@ -234,7 +255,12 @@ above for a failed supersede:
   transient -- the provider is expected to pass again -- so there the dependent
   is instead held on a `WaitingOnTarget` block, and `auto_resolve_waiters_for`
   reopens it when the provider next reaches `Proposed`. Same disposition, timed
-  to whether a successor is coming.
+  to whether a successor is coming. Every waiter in a chain points at the root of
+  the drop rather than at its own build-dep: the whole chain is stuck until that
+  one passes, and a single auto-resolve then reopens all of them. A member that
+  outruns its own provider afterwards is caught by the peer gate at dispatch.
+  On the withdrawal side the requeued set rebuilds in `topo_rank` order, so a
+  consumer reopened alongside its provider still builds after it.
 - `Accepted` -- the acceptance is reverted (see
   [staged-promotion.md](staged-promotion.md#reverting-an-acceptance)), then the
   member is requeued or held exactly as a `Proposed` one. A staged member is one
