@@ -170,8 +170,11 @@ built in this closure now reference a vanished pointer. Designer eagerly holds
 each `Proposed` dependent on a `WaitingOnTarget` block pointing at the failed
 target (`runner::reblock_dependents_on_dropped_option`, gated on the target
 having a prior passing attempt). When the target next passes and advances to
-`Proposed`, `auto_resolve_waiters_for` reopens the waiters to rebuild. `Promoted`
-dependents are human-gated -- surfaced, not touched.
+`Proposed`, `auto_resolve_waiters_for` reopens the waiters to rebuild. An
+`Accepted` dependent has its acceptance reverted before it is held: a flush does
+not consult blocks, so holding a staged member would still let it land a build
+made against the dropped option. `Promoted` dependents are human-gated --
+surfaced, not touched.
 
 ### Withdrawal drops the option
 
@@ -204,15 +207,53 @@ is evicted by the ordinary desired-set diff in `reconcile_store`, and dependents
 are handled by the eager-reblock cascade above. This is one new trigger, not a new
 mechanism.
 
-Dependents are dispositioned by state, extending the cascade's existing split:
+"Stops contributing" is read off the target's **latest** proposal, not its
+history. A promotion leaves its proposal `approved` for good and a reopen
+withdraws only `pending` rows, so an already-promoted member that is later
+reopened for a bump carries a stale `approved` row for the rest of its life.
+Asking whether the target ever had a standing proposal would answer yes for every
+such member -- and those are precisely the members that get bumped -- silently
+restoring the defect. The question is what the last word on this build was.
 
-- `Proposed` -- held on a `WaitingOnTarget` block, as today.
+The desired set has exactly one definition (`reap::overlay_contribution`), and
+every consumer reads it: `reconcile_store` for which builds stay in the closure
+store, `write_closure_pins` for which N-V-Rs the buildroot resolves, and
+`hold_on_unbacked_peer` for which peers are worth waiting on. A consumer that
+computes its own is worse than the rule it forks from. The peer gate is the
+sharpest case: a peer contributing no pin resolves from base and has no store
+copy, so waiting on one waits forever -- its block only clears when the peer
+reaches `Proposed`, and a parked one is already there.
+
+Dependents are dispositioned by state. Both drop paths make the same three-way
+split -- `cascade_abandoned_dependents` for a withdrawal, and the eager reblock
+above for a failed supersede:
+
+- `Proposed` -- the dependent was built against the dropped option and has to
+  build again. A withdrawal is permanent, so the dependent is reopened to rebuild
+  now, against the base pointer the pin has fallen back to. A failed supersede is
+  transient -- the provider is expected to pass again -- so there the dependent
+  is instead held on a `WaitingOnTarget` block, and `auto_resolve_waiters_for`
+  reopens it when the provider next reaches `Proposed`. Same disposition, timed
+  to whether a successor is coming.
 - `Accepted` -- the acceptance is reverted (see
-  [staged-promotion.md](staged-promotion.md#reverting-an-acceptance)). A staged
-  member is one flush away from canonical, so it must not be left holding a
-  dependency on a dropped option; and unlike abandoning it, reverting keeps it
+  [staged-promotion.md](staged-promotion.md#reverting-an-acceptance)), then the
+  member is requeued or held exactly as a `Proposed` one. A staged member is one
+  flush away from canonical and a flush does not consult blocks, so un-staging is
+  the part that cannot be deferred; and unlike abandoning it, reverting keeps it
   rebuildable.
 - `Promoted` -- human-gated, surfaced and not touched, as today.
+
+Taking back an acceptance undoes another human's decision, so no surface may
+report the withdrawal alone: the HTTP and MCP decide responses and the TUI's
+flash line all name the dependents that were reopened, reverted, or left
+possibly-stale.
+
+The cascade is best-effort and never fails the withdrawal. By the time it runs
+the decision has committed, and a withdrawal cannot be re-driven -- a second
+attempt refuses with "already decided" -- so raising a mid-cascade error would
+strand a half-applied drop with no way to finish it. Both halves are
+level-triggered instead: the desired set is recomputed from journal state on
+every write.
 
 Note what this does *not* rest on. Reclaiming the withdrawn bytes would not have
 prevented this: the artifact was reachable because it was **named**, not because

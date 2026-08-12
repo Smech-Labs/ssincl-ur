@@ -191,36 +191,17 @@ pub struct StoreReconcileOutcome {
     pub bytes_freed: u64,
 }
 
-/// Reconcile a closure's package store to its desired set, the during-
-/// life GC (run after a member builds / is accepted, and on a sweep).
-///
-/// Desired set = each member's *current candidate* N-V-R (from
-/// `target.recipe_path`'s recipe.toml). A member in `Promoted` state
-/// is *evicted* once `stage_dev_root` proves it published there at the
-/// accepted N-V-R (verify-before-delete: never drop the store copy on
-/// a state flag alone, or a sibling mid-build loses its dep). Anything
-/// in the store outside the desired set -- a superseded release after a
-/// redo, an orphan, an evicted member -- has its manifests removed,
-/// then unreferenced payload blobs are swept.
-///
-/// Every removed path is under the closure store (itself under
-/// `DataDirs::closures`); nothing outside designer's data dir is
-/// touched. Idempotent: a store already matching the desired set
-/// reaps nothing.
-///
-/// Deferred while the closure has any `building` member: a store build
-/// writes its payload blob before the manifest that references it, so
-/// the sweep would race an in-flight publish and delete a live blob.
-/// The reconcile is a no-op until the closure quiesces.
 /// The N-V-R an in-flight closure member contributes to the overlay,
 /// or `None` when it contributes nothing and defers to base.
 ///
-/// The single definition of the desired set. Both consumers must agree:
-/// [`reconcile_store`] decides which builds stay in the closure store,
-/// and `runner::write_closure_pins` decides which N-V-Rs the buildroot
-/// is told to resolve. Disagreement is worse than either rule alone --
-/// evicting a copy while still naming it turns a silently-wrong build
-/// into a hard-pin `PackageNotFound`. See
+/// The single definition of the desired set. Every consumer must
+/// agree: [`reconcile_store`] decides which builds stay in the closure
+/// store, `runner::write_closure_pins` decides which N-V-Rs the
+/// buildroot is told to resolve, and `runner::hold_on_unbacked_peer`
+/// decides which peers are worth waiting on. Disagreement is worse
+/// than any one rule alone -- evicting a copy while still naming it
+/// turns a silently-wrong build into a hard-pin `PackageNotFound`, and
+/// waiting on a peer that contributes nothing waits forever. See
 /// docs/design/closure-resolution.md.
 pub(crate) fn overlay_contribution(
     journal: &Journal,
@@ -259,6 +240,26 @@ pub(crate) fn overlay_contribution(
     Ok(Some((name, version, release)))
 }
 
+/// Reconcile a closure's package store to its desired set, the during-
+/// life GC (run after a member builds / is accepted, and on a sweep).
+///
+/// Desired set = [`overlay_contribution`] over every member. A member
+/// in `Promoted` state is *evicted* once `stage_dev_root` proves it
+/// published there at the accepted N-V-R (verify-before-delete: never
+/// drop the store copy on a state flag alone, or a sibling mid-build
+/// loses its dep). Anything in the store outside the desired set -- a
+/// superseded release after a redo, an orphan, an evicted member -- has
+/// its manifests removed, then unreferenced payload blobs are swept.
+///
+/// Every removed path is under the closure store (itself under
+/// `DataDirs::closures`); nothing outside designer's data dir is
+/// touched. Idempotent: a store already matching the desired set
+/// reaps nothing.
+///
+/// Deferred while the closure has any `building` member: a store build
+/// writes its payload blob before the manifest that references it, so
+/// the sweep would race an in-flight publish and delete a live blob.
+/// The reconcile is a no-op until the closure quiesces.
 pub fn reconcile_store(
     dirs: &DataDirs,
     journal: &Journal,

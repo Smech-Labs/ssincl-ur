@@ -1061,11 +1061,13 @@ impl Runner {
     /// The block's `waiting_for_target_id` is the first unbacked peer, so
     /// `advance_target_state(peer, Proposed)` auto-resolves it once the peer
     /// publishes -- the same machinery `reblock_dependents_on_dropped_option`
-    /// leans on, applied proactively rather than after a drop. A promoted peer
-    /// whose canonical stage-dev has caught up to it (`repo_has_ge`) defers to
-    /// the base pointer (reachable there), exactly as `write_closure_pins` does,
-    /// so it is never held. Returns the held step, or None when every peer pin
-    /// is backed.
+    /// leans on, applied proactively rather than after a drop. Which peers
+    /// are eligible to be waited on comes from `overlay_contribution`, the
+    /// one definition of the desired set: a peer that contributes no pin
+    /// (abandoned, promoted-and-landed, or an option the operator dropped)
+    /// resolves from base, has no store copy to wait for, and must never be
+    /// held on -- nothing would ever unblock it. Returns the held step, or
+    /// None when every peer pin is backed.
     fn hold_on_unbacked_peer(
         &self,
         target: &Target,
@@ -1096,22 +1098,15 @@ impl Runner {
             else {
                 continue; // not a member -- resolves from stage-dev / buildroot
             };
-            if peer.state == TargetState::Abandoned {
-                continue;
-            }
-            let Some(rp) = peer.recipe_path.as_deref() else {
+            // The same desired set write_closure_pins stamps. A peer
+            // that contributes nothing resolves from base, so there is
+            // no closure-store copy to wait for and holding on one
+            // would wait forever.
+            let Some((n, v, r)) =
+                crate::reap::overlay_contribution(&self.journal, &peer, &stage_roots)?
+            else {
                 continue;
             };
-            let Ok((n, v, r)) = crate::closure::recipe_nvr(Path::new(rp)) else {
-                continue;
-            };
-            if peer.state == TargetState::Promoted
-                && stage_roots
-                    .iter()
-                    .any(|dev| crate::reap::repo_has_ge(dev, &n, &v, r))
-            {
-                continue;
-            }
             if !crate::reap::nvr_in_repo(&store, &n, &v, r) {
                 unbacked.push((n, v, r, peer.id.clone()));
             }
@@ -1159,8 +1154,13 @@ impl Runner {
     /// built against the dropped option, so hold each `Proposed` dependent
     /// on a `WaitingOnTarget` block pointing at this target; when the target
     /// produces a fresh pass and advances to `Proposed`,
-    /// `auto_resolve_waiters_for` reopens them to rebuild. `Promoted`
-    /// dependents are human-gated -- surfaced in the log, state untouched.
+    /// `auto_resolve_waiters_for` reopens them to rebuild. An `Accepted`
+    /// dependent has its acceptance reverted first, then takes the same
+    /// block: staged is one flush away from canonical, and a flush would
+    /// write a build made against an option that no longer exists.
+    /// `Promoted` dependents are human-gated -- surfaced in the log, state
+    /// untouched. The same three-way split `cascade_abandoned_dependents`
+    /// makes; see docs/design/closure-resolution.md.
     ///
     /// No-op unless the target has a prior passing attempt: a first-time
     /// failure never served an option, so nothing downstream depended on it.
@@ -1182,7 +1182,23 @@ impl Runner {
                 continue;
             }
             match t.state {
-                TargetState::Proposed => {
+                TargetState::Proposed | TargetState::Accepted => {
+                    // Un-stage before blocking: a flush ignores blocks,
+                    // so leaving it accepted would land a build made
+                    // against an option that no longer exists.
+                    if t.state == TargetState::Accepted {
+                        if let Err(e) = self.journal.revert_acceptance(
+                            &t.id,
+                            "system:dropped-option",
+                            Some(&format!("built against a dropped option from {}", target.name)),
+                        ) {
+                            eprintln!(
+                                "designer: could not revert staged dependent {} of {}: {e}",
+                                t.name, target.name
+                            );
+                            continue;
+                        }
+                    }
                     let res = self.journal.open_block(&NewBlock {
                         target_id: Some(t.id.clone()),
                         closure_id: None,
@@ -4318,6 +4334,63 @@ recipe_path = "/abs/libxcrypt"
     }
 
     #[test]
+    fn hold_on_unbacked_peer_ignores_a_peer_whose_option_was_dropped() {
+        // liba's proposal was withdrawn by an operator, so it contributes
+        // no pin and appb resolves it from base. Holding appb on it would
+        // wait for a store copy that reconcile_store just evicted, on a
+        // block that auto-resolves only when liba reaches proposed -- which
+        // it already is and will never re-enter. See
+        // docs/design/closure-resolution.md.
+        let tmp = tempdir().unwrap();
+        let (runner, cid, b, cand_b) = hold_peer_setup(tmp.path());
+        let a = runner
+            .journal
+            .target_by_name_in_closure(&cid, "liba")
+            .unwrap()
+            .unwrap();
+        let att = runner
+            .journal
+            .insert_attempt(&crate::rows::NewAttempt {
+                target_id: a.id.clone(),
+                parent_id: None,
+                recipe_path: "p".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        let p = runner
+            .journal
+            .propose_promotion(&crate::rows::NewProposal {
+                target_id: a.id.clone(),
+                winning_attempt_id: att,
+                rationale: "x".into(),
+            })
+            .unwrap();
+        runner
+            .journal
+            .advance_target_state(&a.id, TargetState::Proposed)
+            .unwrap();
+
+        // While the option stands, the gate holds: nothing published 1.0-2.
+        assert!(
+            runner.hold_on_unbacked_peer(&b, &cand_b).unwrap().is_some(),
+            "a live peer option with no store copy still holds"
+        );
+
+        runner
+            .journal
+            .decide_proposal(&p, crate::model::ProposalState::Withdrawn, "sofar", None)
+            .unwrap();
+
+        let held = runner.hold_on_unbacked_peer(&b, &cand_b).unwrap();
+        assert!(
+            held.is_none(),
+            "a dropped option resolves from base; holding on it wedges appb forever, got {held:?}"
+        );
+    }
+
+    #[test]
     fn write_closure_pins_includes_consumed_registry_pointers() {
         // A common closure (default registry) floors on base. Its pins.toml
         // must carry base-only pointers (filesystem) and, for a name both
@@ -4546,6 +4619,81 @@ recipe_path = "/abs/libxcrypt"
             .unwrap()
             .unwrap();
         assert_eq!(block.kind, BlockKind::WaitingOnTarget);
+        assert_eq!(block.waiting_for_target_id.as_ref(), Some(&ossl.id));
+    }
+
+    #[test]
+    fn reblock_reverts_a_staged_dependent_on_failed_supersede() {
+        // A staged dependent is one flush away from canonical, and a
+        // flush ignores blocks. Holding it without un-staging it would
+        // land a build made against an option that no longer exists --
+        // the same hazard an operator withdrawal closes, reached by a
+        // different trigger. See docs/design/closure-resolution.md.
+        let tmp = tempdir().unwrap();
+        let (runner, ossl, python) = make_dep_closure(tmp.path());
+
+        let a = runner
+            .journal
+            .insert_attempt(&NewAttempt {
+                target_id: ossl.id.clone(),
+                parent_id: None,
+                recipe_path: "/cand/openssl".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        runner
+            .journal
+            .attempt_finish(&a, AttemptVerdict::Pass, None, None)
+            .unwrap();
+
+        // python built against it, was reviewed, and is staged.
+        let pa = runner
+            .journal
+            .insert_attempt(&NewAttempt {
+                target_id: python.id.clone(),
+                parent_id: None,
+                recipe_path: "/cand/python".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        let prop = runner
+            .journal
+            .propose_promotion(&crate::rows::NewProposal {
+                target_id: python.id.clone(),
+                winning_attempt_id: pa,
+                rationale: "x".into(),
+            })
+            .unwrap();
+        runner
+            .journal
+            .advance_target_state(&python.id, TargetState::Proposed)
+            .unwrap();
+        runner
+            .journal
+            .accept_proposal_advancing_target(&prop, "auke", None)
+            .unwrap();
+
+        runner.reblock_dependents_on_dropped_option(&ossl).unwrap();
+
+        let p = runner.journal.get_target(&python.id).unwrap().unwrap();
+        assert_eq!(
+            p.state,
+            TargetState::Blocked,
+            "un-staged and held, not left one flush from canonical"
+        );
+        assert_eq!(
+            runner.journal.get_proposal(&prop).unwrap().unwrap().state,
+            crate::model::ProposalState::Withdrawn,
+        );
+        let block = runner
+            .journal
+            .get_block(p.blocked_on.as_ref().unwrap())
+            .unwrap()
+            .unwrap();
         assert_eq!(block.waiting_for_target_id.as_ref(), Some(&ossl.id));
     }
 
