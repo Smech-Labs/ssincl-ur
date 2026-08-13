@@ -1075,6 +1075,7 @@ fn approve_proposal(
         malware_enabled: true,
         // One candidate, so there is no repeated walk to amortize.
         rustlib_overlay: None,
+        soname_overlay: None,
     };
     match promote_proposal(journal, &root, proposal_id, DECIDED_BY, note, gate) {
         Ok(outcome) if outcome.staged => {

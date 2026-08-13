@@ -413,6 +413,7 @@ impl ApproveContext {
         &'a self,
         ctx: &'a DecisionCtx<'a>,
         rustlib_overlay: Option<&'a crate::abi_index::RustlibScan>,
+        soname_overlay: Option<&'a crate::abi_index::SonameOverlay>,
     ) -> crate::promote::AbiGate<'a> {
         crate::promote::AbiGate {
             data_dirs: ctx.data_dirs,
@@ -420,6 +421,7 @@ impl ApproveContext {
             malware_journal_dir: ctx.malware_journal_dir.as_deref(),
             malware_enabled: self.malware_enabled,
             rustlib_overlay,
+            soname_overlay,
         }
     }
 }
@@ -427,10 +429,12 @@ impl ApproveContext {
 /// Amortizes the stage-repo walk across a run of [`preview_proposal_gates`]
 /// calls.
 ///
-/// The rustlib stranding gate reads every package directory in every stage
-/// root, and that walk is the same for every candidate resolving to the same
-/// overlay stack -- only the filtering differs. Previewing a 56-member closure
-/// without this did the walk 56 times and took 18 seconds; with it, once.
+/// The rustlib stranding gate and the soname-abi gate each read every package
+/// directory in every stage root, and those walks are the same for every
+/// candidate resolving to the same overlay stack -- only the filtering
+/// differs. Previewing a 56-member closure without the rustlib half did the
+/// walk 56 times and took 18 seconds; the soname half was the same shape and
+/// cost a 34-member closure 40 seconds. With both cached, one walk each.
 ///
 /// Keyed on the stage roots themselves rather than the registry name, so a
 /// multi-registry instance whose closures resolve to different overlay stacks
@@ -441,19 +445,41 @@ impl ApproveContext {
 #[derive(Default)]
 pub struct GatePreviewCache {
     overlays: Vec<(Vec<PathBuf>, crate::abi_index::RustlibScan)>,
+    sonames: Vec<(Vec<PathBuf>, crate::abi_index::SonameOverlay)>,
 }
 
 impl GatePreviewCache {
-    fn overlay_for(&mut self, roots: &[PathBuf]) -> &crate::abi_index::RustlibScan {
-        let at = match self.overlays.iter().position(|(r, _)| r == roots) {
+    /// Both cached walks for `roots`, in one borrow -- the gate needs them
+    /// together and they live in separate fields.
+    fn overlays_for(
+        &mut self,
+        roots: &[PathBuf],
+    ) -> (&crate::abi_index::RustlibScan, &crate::abi_index::SonameOverlay) {
+        let rustlib = self.rustlib_at(roots);
+        let soname = self.soname_at(roots);
+        (&self.overlays[rustlib].1, &self.sonames[soname].1)
+    }
+
+    fn rustlib_at(&mut self, roots: &[PathBuf]) -> usize {
+        match self.overlays.iter().position(|(r, _)| r == roots) {
             Some(i) => i,
             None => {
                 self.overlays
                     .push((roots.to_vec(), crate::abi_index::overlay_rustlib_index(roots)));
                 self.overlays.len() - 1
             }
-        };
-        &self.overlays[at].1
+        }
+    }
+
+    fn soname_at(&mut self, roots: &[PathBuf]) -> usize {
+        match self.sonames.iter().position(|(r, _)| r == roots) {
+            Some(i) => i,
+            None => {
+                self.sonames
+                    .push((roots.to_vec(), crate::abi_index::overlay_soname_index(roots)));
+                self.sonames.len() - 1
+            }
+        }
     }
 }
 
@@ -513,8 +539,8 @@ pub fn preview_proposal_gates(
     cache: &mut GatePreviewCache,
 ) -> Result<Option<GateRefusal>, DecisionError> {
     let resolved = approve_context(ctx, id)?;
-    let overlay = cache.overlay_for(&resolved.stage_roots);
-    let gate = resolved.abi_gate(ctx, Some(overlay));
+    let (rustlib, soname) = cache.overlays_for(&resolved.stage_roots);
+    let gate = resolved.abi_gate(ctx, Some(rustlib), Some(soname));
     match crate::promote::check_promotion_gates(ctx.journal, &resolved.root, id, None, gate) {
         Ok(_) => Ok(None),
         // Every gate refusal is a ConfigInvalid carrying its own field
@@ -547,7 +573,7 @@ pub fn decide_proposal(
             // would drift from the canonical tree. Refuse when no
             // canonical root is configured -- same contract as the TUI.
             let resolved = approve_context(ctx, id)?;
-            let gate = resolved.abi_gate(ctx, None);
+            let gate = resolved.abi_gate(ctx, None, None);
             let promote =
                 crate::promote::promote_proposal(ctx.journal, &resolved.root, id, actor, note, gate)
                     .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;

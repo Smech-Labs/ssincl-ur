@@ -176,9 +176,22 @@ pub fn overlay_soname_abi(
     roots: &[PathBuf],
     wanted: &BTreeSet<String>,
 ) -> BTreeMap<String, Option<String>> {
+    overlay_soname_abi_indexed(&overlay_soname_index(roots), wanted)
+}
+
+/// [`overlay_soname_abi`] against an already-built [`SonameOverlay`], for a
+/// caller answering many `wanted` sets against one overlay stack. The walk
+/// happens when the index is built; this is the in-memory half.
+pub fn overlay_soname_abi_indexed(
+    index: &SonameOverlay,
+    wanted: &BTreeSet<String>,
+) -> BTreeMap<String, Option<String>> {
     let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
-    for root in roots {
-        for (soname, val) in dev_soname_abi(root, wanted) {
+    if wanted.is_empty() {
+        return out;
+    }
+    for providers in &index.roots {
+        for (soname, val) in dev_soname_abi_indexed(providers, wanted) {
             match out.entry(soname) {
                 std::collections::btree_map::Entry::Vacant(e) => {
                     e.insert(val);
@@ -203,23 +216,76 @@ pub fn overlay_soname_abi(
 /// `wanted` is the candidate's floored soname set; only those keys are
 /// ever consulted by the promotion gate, so the rest are never computed.
 ///
-/// Two-phase to stay cheap on a large stage repo. Phase one reads a
-/// truncated *head* of every pkg-meta (everything up to the `[[files]]`
-/// table) to learn, without parsing the often-huge file manifest, which
-/// builds provide a wanted soname. The kernel's `source` subpackage alone
-/// is a ~20MB / 700k-line manifest whose file list we must not feed to the
-/// TOML parser. Phase two does a full parse of only the handful of builds
-/// that actually provide a wanted soname -- the full parse is required
-/// because `provided_abi_token` recovers the interface token from the
-/// realname in the file manifest when the provide carries no `abi` attr.
+/// Two-phase to stay cheap on a large stage repo. Phase one
+/// ([`overlay_soname_index`]) reads a truncated *head* of each winning-N-V-R
+/// pkg-meta (everything up to the `[[files]]` table) to learn, without
+/// parsing the often-huge file manifest, which sonames each build declares.
+/// The kernel's `source` subpackage alone is a ~20MB / 700k-line manifest
+/// whose file list we must not feed to the TOML parser. Phase two does a full
+/// parse of only the handful of builds that actually declare a wanted soname
+/// -- the full parse is required because `provided_abi_token` recovers the
+/// interface token from the realname in the file manifest when the provide
+/// carries no `abi` attr.
+///
+/// This walks for one `wanted` set. A caller with many sets against the same
+/// roots holds phase one as a [`SonameOverlay`] and queries it with
+/// [`overlay_soname_abi_indexed`] instead.
 pub fn dev_soname_abi(root: &Path, wanted: &BTreeSet<String>) -> BTreeMap<String, Option<String>> {
-    let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
     if wanted.is_empty() {
-        return out;
+        return BTreeMap::new();
     }
+    dev_soname_abi_indexed(&root_soname_providers(root), wanted)
+}
+
+/// Phase two alone: full-parse the indexed providers that declare a `wanted`
+/// soname and fold their interface tokens together.
+fn dev_soname_abi_indexed(
+    providers: &[SonameProvider],
+    wanted: &BTreeSet<String>,
+) -> BTreeMap<String, Option<String>> {
+    let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let manifests: Vec<Manifest> = providers
+        .iter()
+        .filter(|p| p.sonames.iter().any(|s| wanted.contains(s)))
+        .filter_map(|p| std::fs::read(&p.path).ok().and_then(|b| pkg_format::parse(&b).ok()))
+        .collect();
+    merge_soname_provides(&mut out, &manifests);
+    out
+}
+
+/// One winning-N-V-R pkg-meta and the soname keys its head declares.
+pub struct SonameProvider {
+    path: PathBuf,
+    sonames: BTreeSet<String>,
+}
+
+/// Phase one of [`dev_soname_abi`] over a whole overlay stack, kept as a value
+/// so many candidates can be answered from one walk.
+///
+/// Phase one is the expensive half and it does not depend on `wanted`: which
+/// builds win their recipe's N-V-R, and which sonames each declares, is a
+/// property of the repo. Rebuilding it per candidate is what made a
+/// closure-wide gate preview take tens of seconds. Same contract as
+/// [`RustlibScan`]: a cache of a walk, so it must be built from the same roots
+/// it is later queried against.
+pub struct SonameOverlay {
+    roots: Vec<Vec<SonameProvider>>,
+}
+
+/// Walk each root's `pkgs/` tree once and index its winning-N-V-R soname
+/// providers, in the roots' own precedence order.
+pub fn overlay_soname_index(roots: &[PathBuf]) -> SonameOverlay {
+    SonameOverlay {
+        roots: roots.iter().map(|r| root_soname_providers(r)).collect(),
+    }
+}
+
+/// Every winning-N-V-R pkg-meta under `<root>/pkgs` that declares at least one
+/// soname provide, with those soname keys.
+fn root_soname_providers(root: &Path) -> Vec<SonameProvider> {
+    let mut out = Vec::new();
     let pins = repo_pins(root);
-    let pkgs = root.join("pkgs");
-    let Ok(entries) = std::fs::read_dir(&pkgs) else {
+    let Ok(entries) = std::fs::read_dir(root.join("pkgs")) else {
         return out;
     };
     for entry in entries.flatten() {
@@ -227,15 +293,7 @@ pub fn dev_soname_abi(root: &Path, wanted: &BTreeSet<String>) -> BTreeMap<String
             continue;
         }
         let recipe = entry.file_name().to_string_lossy().into_owned();
-        let providers = latest_nvr_wanted_providers(&entry.path(), wanted, pins.get(&recipe));
-        if providers.is_empty() {
-            continue;
-        }
-        let manifests: Vec<Manifest> = providers
-            .iter()
-            .filter_map(|p| std::fs::read(p).ok().and_then(|b| pkg_format::parse(&b).ok()))
-            .collect();
-        merge_soname_provides(&mut out, &manifests);
+        out.extend(latest_nvr_soname_providers(&entry.path(), pins.get(&recipe)));
     }
     out
 }
@@ -275,10 +333,7 @@ struct HeadProvides {
 /// [`SonameHead`] reads and stays valid TOML (complete tables). Stopping
 /// the read here is what keeps the kernel's ~20MB file manifest off both
 /// the I/O and the parser. `None` if unreadable / the head won't parse.
-fn read_soname_head(
-    path: &Path,
-    wanted: &BTreeSet<String>,
-) -> Option<(NvrKey, bool)> {
+fn read_soname_head(path: &Path) -> Option<(NvrKey, BTreeSet<String>)> {
     use std::io::BufRead;
     let reader = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let mut head = String::new();
@@ -291,15 +346,11 @@ fn read_soname_head(
         head.push('\n');
     }
     let head: SonameHead = toml::from_str(&head).ok()?;
-    let provides_wanted = head.deps.provides.soname.keys().any(|k| wanted.contains(k));
-    Some((NvrKey::new(&head.package.version, head.package.release), provides_wanted))
+    let sonames = head.deps.provides.soname.into_keys().collect();
+    Some((NvrKey::new(&head.package.version, head.package.release), sonames))
 }
 
-fn collect_soname_heads(
-    dir: &Path,
-    wanted: &BTreeSet<String>,
-    out: &mut Vec<(PathBuf, NvrKey, bool)>,
-) {
+fn collect_soname_heads(dir: &Path, out: &mut Vec<(PathBuf, NvrKey, BTreeSet<String>)>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -307,26 +358,39 @@ fn collect_soname_heads(
         let path = entry.path();
         let Ok(ft) = entry.file_type() else { continue };
         if ft.is_dir() {
-            collect_soname_heads(&path, wanted, out);
+            collect_soname_heads(&path, out);
         } else if entry.file_name() == "pkg-meta" {
-            if let Some((nvr, provides_wanted)) = read_soname_head(&path, wanted) {
-                out.push((path, nvr, provides_wanted));
+            if let Some((nvr, sonames)) = read_soname_head(&path) {
+                out.push((path, nvr, sonames));
             }
         }
     }
 }
 
-/// pkg-meta paths under `recipe_dir` that, at the recipe's latest N-V-R,
-/// provide one of the `wanted` sonames. Empty when the latest build
-/// provides none of them -- the common case that lets the caller skip a
-/// full parse of the whole recipe.
-fn latest_nvr_wanted_providers(
+/// The soname-declaring pkg-metas of `recipe_dir`'s winning N-V-R. Empty when
+/// that build declares none -- the common case, and what lets the caller skip
+/// a full parse of the whole recipe.
+///
+/// The N-V-R comes from the paths ([`latest_nvr_manifest_paths`]) so the head
+/// read is proportional to one build rather than to every build ever made
+/// here: a real recipe dir holds every N-V-R it has ever had, and reading all
+/// their heads just to find the winner is the bulk of a stage-repo walk. Only
+/// a layout the path parser cannot key falls back to reading every head.
+fn latest_nvr_soname_providers(
     recipe_dir: &Path,
-    wanted: &BTreeSet<String>,
     pin: Option<&(String, i64)>,
-) -> Vec<PathBuf> {
+) -> Vec<SonameProvider> {
+    if let Some(paths) = latest_nvr_manifest_paths(recipe_dir, pin) {
+        return paths
+            .into_iter()
+            .filter_map(|path| {
+                let (_, sonames) = read_soname_head(&path)?;
+                (!sonames.is_empty()).then_some(SonameProvider { path, sonames })
+            })
+            .collect();
+    }
     let mut heads = Vec::new();
-    collect_soname_heads(recipe_dir, wanted, &mut heads);
+    collect_soname_heads(recipe_dir, &mut heads);
     // Named pointer first: the pinned N-V-R when present here (a lingering
     // higher build never shadows it), else newest-on-disk (soft fallback).
     let pinned = pin
@@ -337,8 +401,8 @@ fn latest_nvr_wanted_providers(
     };
     heads
         .into_iter()
-        .filter(|(_, nvr, provides_wanted)| *nvr == best && *provides_wanted)
-        .map(|(path, _, _)| path)
+        .filter(|(_, nvr, sonames)| *nvr == best && !sonames.is_empty())
+        .map(|(path, _, sonames)| SonameProvider { path, sonames })
         .collect()
 }
 
@@ -1193,6 +1257,57 @@ mod tests {
         let dev = overlay_soname_abi(&[a, b], &wanted);
         assert_eq!(dev.get("libgpg-error.so.0"), Some(&Some("42.1".to_string())));
         assert_eq!(dev.get("libc.so.6"), Some(&None));
+    }
+
+    #[test]
+    fn overlay_soname_index_answers_every_wanted_set_like_a_fresh_walk() {
+        // The cached index is built once with no `wanted` in hand, so it must
+        // answer any later set exactly as the walking form would -- including
+        // the sets it was never asked about and one naming nothing here.
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("Common");
+        let b = tmp.path().join("Base");
+        write_meta_abi(&a, "libgpg-error", "1.61", 1, &[], &[("libgpg-error.so.0", Some("42.1"))]);
+        write_meta_abi(&b, "libgpg-error", "1.51", 4, &[], &[("libgpg-error.so.0", Some("38.0"))]);
+        write_meta_abi(&b, "libc", "2.42", 1, &[], &[("libc.so.6", None)]);
+        write_meta_abi(&b, "zlib", "1.3", 1, &[], &[("libz.so.1", Some("1.3"))]);
+        let roots = vec![a, b];
+        let index = overlay_soname_index(&roots);
+        for wanted in [
+            vec!["libgpg-error.so.0"],
+            vec!["libc.so.6"],
+            vec!["libz.so.1"],
+            vec!["libgpg-error.so.0", "libc.so.6", "libz.so.1"],
+            vec!["libnope.so.9"],
+            vec![],
+        ] {
+            let wanted: BTreeSet<String> = wanted.into_iter().map(String::from).collect();
+            assert_eq!(
+                overlay_soname_abi_indexed(&index, &wanted),
+                overlay_soname_abi(&roots, &wanted),
+                "wanted {wanted:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn overlay_soname_index_honors_pointer_over_higher_nvr() {
+        // The index picks each recipe's winning N-V-R from the paths, so the
+        // named pointer must still beat a lingering higher build -- the same
+        // contract dev_soname_abi_honors_pointer_over_higher_nvr asserts for
+        // the walking form.
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path().to_path_buf();
+        write_meta_abi(&r, "libgpg-error", "1.51", 4, &[], &[("libgpg-error.so.0", Some("38.0"))]);
+        write_meta_abi(&r, "libgpg-error", "1.61", 1, &[], &[("libgpg-error.so.0", Some("42.1"))]);
+        write_targets(&r, &[("libgpg-error", "lib", "1.51", 4)]);
+        let wanted: BTreeSet<String> =
+            std::iter::once("libgpg-error.so.0".to_string()).collect();
+        let index = overlay_soname_index(std::slice::from_ref(&r));
+        assert_eq!(
+            overlay_soname_abi_indexed(&index, &wanted).get("libgpg-error.so.0"),
+            Some(&Some("38.0".to_string()))
+        );
     }
 
     #[test]

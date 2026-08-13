@@ -31,6 +31,7 @@ use crate::decision::{self, DecisionCtx, DecisionError};
 use crate::id::{BlockId, CurationRuleId, ProposalId, RuleId, SuggestionId, TargetId};
 use crate::journal::Journal;
 use crate::layout::DataDirs;
+use crate::model::ClosureState;
 use crate::rows::{CurationRule, KnowledgeRule, NewCurationRule};
 
 /// Server state shared across worker threads.
@@ -654,7 +655,8 @@ fn closure_abandon(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
 /// implementation of it; see [`crate::decision::preview_proposal_gates`].
 /// Only refusals are listed -- a proposal absent from `gates` would get
 /// through -- which keeps the payload proportional to the problem
-/// rather than to the closure.
+/// rather than to the closure. Abandoned closures are skipped entirely
+/// and are not counted in `checked`.
 fn proposal_gates(state: &ApiState, closure_filter: Option<&str>) -> HttpResponse {
     let journal = state.journal();
     let pending = match journal.list_proposals_by_state(crate::model::ProposalState::Pending) {
@@ -676,14 +678,41 @@ fn proposal_gates(state: &ApiState, closure_filter: Option<&str>) -> HttpRespons
     // One stage-repo walk for the whole sweep rather than one per
     // proposal; see GatePreviewCache.
     let mut cache = crate::decision::GatePreviewCache::default();
+    // Closure state per id, resolved once. Every pending proposal needs it
+    // (the abandoned skip below), and a closure holds many of them.
+    let mut closure_states: std::collections::HashMap<crate::id::ClosureId, ClosureState> =
+        std::collections::HashMap::new();
     let mut gates = Vec::new();
     let mut checked = 0usize;
     for p in pending {
+        // A proposal whose target row is missing keeps no closure to filter
+        // or skip on. It still gets previewed (unfiltered), because the
+        // preview reports that breakage rather than hiding it.
+        let closure_id = match journal.get_target(&p.target_id) {
+            Ok(Some(t)) => Some(t.closure_id),
+            Ok(None) => None,
+            Err(e) => return HttpResponse::err(500, format!("target lookup: {e}")),
+        };
         if let Some(want) = &want_closure {
-            match journal.get_target(&p.target_id) {
-                Ok(Some(t)) if &t.closure_id == want => {}
-                Ok(_) => continue,
-                Err(e) => return HttpResponse::err(500, format!("target lookup: {e}")),
+            if closure_id.as_ref() != Some(want) {
+                continue;
+            }
+        }
+        // An abandoned closure's pending proposals are unreachable from every
+        // review surface, and abandoning does not withdraw them -- so they
+        // accumulate. Previewing gates for them costs the same as for live
+        // work and answers a question nobody can ask.
+        if let Some(id) = &closure_id {
+            let state = match closure_states.get(id) {
+                Some(s) => Some(*s),
+                None => match journal.get_closure(id) {
+                    Ok(Some(c)) => Some(*closure_states.entry(id.clone()).or_insert(c.state)),
+                    Ok(None) => None,
+                    Err(e) => return HttpResponse::err(500, format!("closure lookup: {e}")),
+                },
+            };
+            if state == Some(ClosureState::Abandoned) {
+                continue;
             }
         }
         checked += 1;
@@ -2913,6 +2942,67 @@ mod tests {
             Role::Viewer,
         );
         assert_eq!(miss.status, 404, "{:?}", miss.body);
+    }
+
+    /// Abandoning a closure does not withdraw its pending proposals, so they
+    /// stay in the journal forever. No surface can reach them, but the sweep
+    /// used to gate-check every one -- on a real instance, 234 dead proposals
+    /// against 19 live ones.
+    #[test]
+    fn proposal_gates_skips_an_abandoned_closures_pending_proposals() {
+        let st = state_with_canonical("dev");
+        let bar = st.canonical_recipes_root.as_ref().unwrap().join("recipes").join("bar");
+        std::fs::create_dir_all(&bar).unwrap();
+        std::fs::write(
+            bar.join("recipe.toml"),
+            "[recipe]\nname = \"bar\"\nversion = \"1.0\"\nrelease = 1\nlicense_hint = \"MIT\"\n",
+        )
+        .unwrap();
+        seed_pending_proposal(&st, "foo");
+        seed_pending_proposal(&st, "bar");
+
+        let before = get(&st, "/designer/v1/proposal-gates", Role::Viewer);
+        assert_eq!(before.body["checked"], json!(2), "{:?}", before.body);
+
+        let r = post(
+            &st,
+            "/designer/v1/closures/web-edit-foo/abandon",
+            Role::Curator,
+            r#"{"reason":"done with it"}"#,
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+
+        let after = get(&st, "/designer/v1/proposal-gates", Role::Viewer);
+        assert_eq!(after.body["checked"], json!(1), "{:?}", after.body);
+        assert_eq!(after.body["blocked"], json!(1));
+        // The survivor is bar's, not the abandoned foo's.
+        let target = after.body["gates"][0]["target_id"].as_str().unwrap().to_string();
+        let j = st.journal();
+        let name = j.get_target(&TargetId::from(target.as_str())).unwrap().unwrap().name;
+        assert_eq!(name, "bar");
+    }
+
+    /// Explicitly asking for an abandoned closure still answers "nothing
+    /// gated" rather than 404: the closure exists, it just holds no
+    /// previewable work.
+    #[test]
+    fn proposal_gates_filter_on_an_abandoned_closure_is_empty_not_404() {
+        let st = state_with_canonical("dev");
+        seed_pending_proposal(&st, "foo");
+        post(
+            &st,
+            "/designer/v1/closures/web-edit-foo/abandon",
+            Role::Curator,
+            r#"{"reason":"done with it"}"#,
+        );
+        let r = get(
+            &st,
+            "/designer/v1/proposal-gates?closure=web-edit-foo",
+            Role::Viewer,
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["checked"], json!(0));
+        assert_eq!(r.body["blocked"], json!(0));
     }
 
     #[test]

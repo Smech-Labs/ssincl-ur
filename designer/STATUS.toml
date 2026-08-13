@@ -2,8 +2,40 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-08-07"
+last_updated = "2026-08-13"
 notes = """
+2026-08-13 (proposal-gates cost the review surface 40 seconds a page):
+/designer and every target page await GET /designer/v1/proposal-gates before
+they render, and on the live instance that call burned 25-40s of CPU. It also
+made everything else look broken: ApiState::journal() is one Mutex, so while
+the sweep ran, every other designer endpoint queued behind it (license-scans
+measured 19s, 25s, then 0.008s once the sweep finished).
+
+All of it was refuse_on_unsatisfied_soname_abi calling overlay_soname_abi
+once per proposal. That walk head-reads and TOML-parses every pkg-meta under
+every stage root -- 19,713 in Base + 13,804 in Common, ~60MB of head text --
+and it does not depend on the candidate. GatePreviewCache already existed for
+exactly this shape, but only cached the rustlib half.
+
+Three changes. (1) latest_nvr_soname_providers picks each recipe's winning
+N-V-R from the paths (latest_nvr_manifest_paths) instead of head-reading every
+N-V-R ever built to find it -- the same trick latest_nvr_manifests already
+used, and worth 3.4x on its own: one walk went 1.2s -> 0.35s. (2) A
+SonameOverlay holds phase one as a value; GatePreviewCache caches it per
+stage-root stack next to the rustlib scan, and AbiGate.soname_overlay hands
+it to the gate. The accept path still passes None and walks fresh -- one
+candidate has no repeated walk to amortize. (3) proposal_gates skips pending
+proposals in abandoned closures: 234 of the 253 pending ones were dead
+(rust-crates-20260714 alone held 171), and abandon does not withdraw them, so
+they accumulate without bound.
+
+Measured on the live Common+Base stack: one uncached walk 0.354s; index build
+0.351s; 34 cached queries 4.5ms total, against 34 x 1.2s = 40s before.
+
+Left open: abandoning a closure still leaves its proposals Pending forever.
+The skip keeps them off the hot path but the lifecycle gap is real -- abandon
+withdraws nothing, and the count only grows.
+
 2026-08-07 (abandoning a closure no longer discards its staged members):
 Third instance of the "disappearing recipe" class, and the first where the
 work was never written at all. flagger 0.1.0-2 was accepted into the
