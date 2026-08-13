@@ -135,15 +135,16 @@ record -- `getent passwd operator` answers with the seeded gecos and shell, and
 the account exists nowhere in `/etc/passwd`. sshd accepts the seeded key.
 `systemctl is-system-running` reports `running`, not `degraded`.
 
+The instance also knows what it is made of: the image carries a package database
+recording all 90 subpackages, and the `pkg` it ships reads it without being told
+where to look. That is asserted twice on purpose -- once against
+`--state-root /var/lib/pkg`, which is what compose wrote, and once against a
+bare `pkg list`, which is what the shipped client defaults to. An image where
+only the first answers boots and serves perfectly well while reporting that
+nothing is installed, and has no baseline for `pkg upgrade` to diff against.
+
 ## Known gaps
 
-- **The shipped `pkg` looks in the wrong place.** The image records its 90
-  packages at `/var/lib/pkg`, which is the state root everywhere as of
-  2026-08-11. The `pkg` binary *in* the image is package `pkg 0.0.11`, built
-  before that swap, so it defaults to `/var/lib/urlinux` and reports
-  `(no packages)`. The database is fine --
-  `pkg --state-root /var/lib/pkg list` answers correctly -- and this closes when
-  the client is rebuilt and republished.
 - The root filesystem stays at its composed size. `systemd-repart` and
   `systemd-growfs-root` both ship in the image but neither is enabled and there
   is no `repart.d` config, so growing to fill a larger disk needs that wiring

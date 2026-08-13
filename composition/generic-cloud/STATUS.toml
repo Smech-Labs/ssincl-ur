@@ -1,8 +1,19 @@
 phase = "mvp"
 api_stable = false
-progress_pct = 80
-last_updated = "2026-08-11"
+progress_pct = 85
+last_updated = "2026-08-13"
 notes = """
+2026-08-13 (state-root flag day closed): recomposed against pkg 0.0.12, which
+is the first published client built after the /var/lib/pkg swap. The image
+records 50 subpackage directories / 90 entries at /var/lib/pkg and the shipped
+`pkg list` answers with all of them unprompted -- cloud_seed's second package-DB
+assertion, deliberately red since 2026-08-11 while 0.0.11 was the newest
+client, is green. No /var/lib/urlinux exists in the guest at all now; the old
+image grew one as a side effect of the stale client looking for it. Both
+layouts pass, ~14s each. The libvirt domain was rebuilt with --replace-disk
+(the maintainer asked for the old guest wiped) and kept its uuid and MAC, so it
+is back on the same lease at 192.168.124.42.
+
 2026-08-11 (libvirt + committed seed): the descriptor and the seed documents
 moved here from a scratch directory, so what runs is what is reviewed.
 `seed/` is layout-neutral source -- user-data plus both meta-data spellings --
@@ -15,8 +26,8 @@ stops the test passing against an image with a key baked in.
 domain: UEFI/OVMF with a per-domain nvram, virtio disk, the seed as a read-only
 SATA CD-ROM, serial pty and VNC. Defined and started live as `urlinux-cloud` --
 DHCP 192.168.124.42 on the default network, ssh in as operator with the
-maintainer's own key, `systemctl is-system-running` = running, pkg 0.0.11
-present, serial-getty@ttyS0 active.
+maintainer's own key, `systemctl is-system-running` = running,
+serial-getty@ttyS0 active.
 
 Both consoles carry everything and neither can be logged into: every account is
 locked, because a seeded account gets an ssh key and no password. That is the
