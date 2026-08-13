@@ -46,6 +46,10 @@ use test_vm::{ImageBoot, Layout, Seed, Vm};
 
 const HOSTNAME: &str = "urlinux-cloud";
 const ADMIN: &str = "operator";
+/// The host, as a SLIRP guest sees it, plus the port the rootless nginx over
+/// `/data/repo` listens on. `-netdev user` has no route to the host's LAN
+/// address, so this is the only spelling that works from inside these VMs.
+const SLIRP_HOST_REPO_URL: &str = "http://10.0.2.2:8082";
 
 fn image() -> Option<PathBuf> {
     match std::env::var_os("TEST_VM_CLOUD_IMAGE").map(PathBuf::from) {
@@ -129,6 +133,16 @@ fn provisions_from(layout: Layout) {
          against a key it did not generate -- which is exactly the case it \
          exists to exclude",
         test_vm::seed::SSH_KEY_PLACEHOLDER
+    );
+    // SLIRP, not the libvirt gateway: `-netdev user` puts the host at 10.0.2.2
+    // from inside the guest, which is a different address than the one
+    // `urlinux-vm` derives for the same repository server on the same machine.
+    assert!(
+        seed.substitute_repo_base_url(SLIRP_HOST_REPO_URL),
+        "the seed carries no {} placeholder, so the repositories it configures \
+         are whatever the document says literally -- which will not be \
+         reachable from a SLIRP guest",
+        test_vm::seed::REPO_BASE_URL_PLACEHOLDER
     );
     seed.write_iso(&seed_iso).expect("write seed iso");
 
@@ -245,6 +259,47 @@ fn provisions_from(layout: Layout) {
          shows {count} packages.",
         stdout(&mut vm, "pkg --version")
     );
+
+    // The repositories the seed asked for, and the trust anchors that make them
+    // usable. This is the difference between an instance that can update itself
+    // and one that boots with a complete database and no way to ever change it:
+    // with no repo in the chain, `pkg update` holds every package it has.
+    let dropins = stdout(&mut vm, "sudo -n ls /etc/pkg/repos.d/");
+    for want in ["10-base.toml", "20-common.toml"] {
+        assert!(dropins.contains(want), "no {want} in /etc/pkg/repos.d: {dropins}");
+    }
+    // The anchor's bytes, not just its name: instance-setup carries the content
+    // through the seed and writes the file, and a truncated or mangled anchor
+    // fails later, at fetch time, as something that reads like a network fault.
+    for repo in ["base", "common"] {
+        let anchor = stdout(&mut vm, &format!("sudo -n cat /etc/pkg/{repo}.root.json"));
+        assert!(
+            anchor.contains("\"_type\":\"root\"") && anchor.contains("\"signatures\""),
+            "/etc/pkg/{repo}.root.json is not a TUF root: {anchor}"
+        );
+    }
+
+    // And that pkg agrees the chain is real. `pkg repo list` reads and
+    // validates every drop-in -- a dangling consumes edge, a duplicate name or
+    // a url without an anchor is a load-time error that refuses the command
+    // outright, so a zero exit here means the whole set loaded, not just that
+    // files exist.
+    let repos = stdout(&mut vm, "sudo -n pkg repo list");
+    for want in ["Base", "Common"] {
+        assert!(repos.contains(want), "pkg does not see {want}: {repos}");
+    }
+    eprintln!("[{}] repos:\n{repos}", layout.label());
+
+    // The end of the thread this whole item was pulled for: resolve against the
+    // configured repositories over real HTTP, verifying back to the seeded
+    // anchor. Before this, every one of the image's packages came back "held
+    // (no repo in the chain pins these)".
+    let update = stdout(&mut vm, "sudo -n pkg update 2>&1");
+    assert!(
+        !update.contains("no repo in the chain pins these"),
+        "the instance still has no usable repository:\n{update}"
+    );
+    eprintln!("[{}] update: {}", layout.label(), update.lines().last().unwrap_or(""));
 
     // Not an assertion: a failed unit that does not break provisioning is
     // still worth seeing in the log of a passing run.

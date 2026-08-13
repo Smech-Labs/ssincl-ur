@@ -1,33 +1,53 @@
 phase = "mvp"
 api_stable = false
-progress_pct = 85
+progress_pct = 90
 last_updated = "2026-08-13"
 notes = """
-2026-08-13 (state-root flag day closed): recomposed against pkg 0.0.12, which
-is the first published client built after the /var/lib/pkg swap. The image
-records 50 subpackage directories / 90 entries at /var/lib/pkg and the shipped
-`pkg list` answers with all of them unprompted -- cloud_seed's second package-DB
-assertion, deliberately red since 2026-08-11 while 0.0.11 was the newest
-client, is green. No /var/lib/urlinux exists in the guest at all now; the old
-image grew one as a side effect of the stale client looking for it. Both
-layouts pass, ~14s each. The libvirt domain was rebuilt with --replace-disk
-(the maintainer asked for the old guest wiped) and kept its uuid and MAC, so it
-is back on the same lease at 192.168.124.42.
+2026-08-13 (repos from the seed): instance-setup 0.3.0 implements `repos`, so
+the seed now writes /etc/pkg/repos.d/{10-base,20-common}.toml plus both trust
+anchors. Closes the last thing standing between a booted instance and updating
+itself: before this, `pkg update` reported all 90 packages held with "no repo
+in the chain pins these", because the image ships no /etc/pkg at all. Proven
+end to end -- pkg repo list shows Common above Base, update fetches the TUF
+chain over real HTTP (timestamp -> snapshot -> targets, seen in the nginx
+access log), and `pkg install htop` on the live VM fetched, verified, ran and
+recorded.
+
+The seed's `tuf_root` carries the anchor's CONTENT where pkg-repos.d(5) takes a
+path, because a seed cannot name a file that does not exist on the target yet.
+Anchors are committed literally rather than substituted: an anchor is a pin,
+and a rotated root should fail loudly instead of being swapped in silently. The
+URL is the placeholder (@REPO_BASE_URL@) because it is a fact about the network
+-- SLIRP puts the host at 10.0.2.2, libvirt's default network at
+192.168.124.1 -- and urlinux-vm derives it from `virsh net-dumpxml` rather than
+hardcoding, so editing the network cannot leave the seed pointing somewhere
+unreachable. Both placeholders are quoted: `@` is a reserved YAML indicator and
+an unquoted @... is a parse error, not a string.
+
+Still bake-side and NOT done: pkg-repos.d(5) line 114 says that layout "matches
+what an image bake writes", and compose-disk writes no /etc/pkg whatsoever. The
+seed route was the maintainer's pick, so the doc still claims a compose
+behaviour the code does not have. That drift outlives this feature.
+
+2026-08-13 (sshd listener decided): openssh 10.4p1-10 ships
+50-openssh.preset, so sshd.service is enabled and sshd.socket is not. Nothing
+had ever enabled the socket on purpose -- with no preset rule naming a unit,
+`systemctl preset` falls back to enable, so both went on and they Conflicts=
+each other. cloud_seed now asserts the enablement, not just that something is
+listening: the old assertion would have passed half the time under the race.
+
+2026-08-13 (state-root flag day closed): recomposed against pkg 0.0.12, the
+first published client built after the /var/lib/pkg swap. The image records 50
+subpackage directories / 90 entries and the shipped `pkg list` answers with all
+of them unprompted. No /var/lib/urlinux exists in the guest now; the old image
+grew one as a side effect of the stale client looking for it.
 
 2026-08-11 (libvirt + committed seed): the descriptor and the seed documents
 moved here from a scratch directory, so what runs is what is reviewed.
-`seed/` is layout-neutral source -- user-data plus both meta-data spellings --
-and the one non-literal line in it is @SSH_AUTHORIZED_KEY@, substituted by
-whoever builds the ISO. That keeps a single document serving both the VM (the
-maintainer's key) and the test (a keypair generated per run), and it is what
-stops the test passing against an image with a key baked in.
-
 `urlinux-vm` (test-vm bin) turns this plus a composed qcow2 into a libvirt
 domain: UEFI/OVMF with a per-domain nvram, virtio disk, the seed as a read-only
-SATA CD-ROM, serial pty and VNC. Defined and started live as `urlinux-cloud` --
-DHCP 192.168.124.42 on the default network, ssh in as operator with the
-maintainer's own key, `systemctl is-system-running` = running,
-serial-getty@ttyS0 active.
+SATA CD-ROM, serial pty and VNC. Live as `urlinux-cloud`, DHCP 192.168.124.42.
+Redefines preserve the uuid and MAC, so the lease survives a rebuild.
 
 Both consoles carry everything and neither can be logged into: every account is
 locked, because a seeded account gets an ssh key and no password. That is the
@@ -42,8 +62,7 @@ with nothing handed to qemu but the disk and a seed CD-ROM, and comes up
 cloud_seed test.
 
 [guest] carries the boot chain only. No root_password_hash and no
-autologin_console: identity is what instance-setup exists to deliver, per the
-split the compose-disk STATUS note asked for.
+autologin_console: identity is what instance-setup exists to deliver.
 
 `[guest].cmdline` is spelled out here for one reason, and it is load-bearing:
 the LAST `console=` argument is what /dev/console resolves to, and
@@ -55,11 +74,8 @@ to /etc/kernel/cmdline, which is what boot-manager restamps into the BLS entry.
 Worth considering as the compose-disk default (that is another lane).
 
 Remaining before this is a product: root-fs growth (repart/growfs ship but are
-not enabled), repo configuration from the seed (nothing points a fresh instance
-at a repo today), and the runcmd path, which seeds commands.json but is
-recognised-not-implemented in instance-setup 0.2.0. One recipe-side finding:
-sshd.socket and sshd.service are both preset-enabled and Conflicts= each other,
-so which one serves is a per-boot race.
+not enabled), the compose-side /etc/pkg bake above, and the runcmd path, which
+seeds commands.json but is recognised-not-implemented in instance-setup 0.3.0.
 """
 
 [blockers]

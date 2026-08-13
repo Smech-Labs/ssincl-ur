@@ -18,6 +18,17 @@ seed/meta_data.json  OpenStack (config-2) metadata, JSON -- same facts, other sp
 `seed/` is layout-neutral source, not a config drive. Whichever tool builds the
 ISO arranges the documents into the layout the guest expects.
 
+Two lines in `user-data` are not literal, and both are substituted at ISO-build
+time: `@SSH_AUTHORIZED_KEY@` and `@REPO_BASE_URL@`. Both are quoted, because `@`
+is a reserved indicator in YAML and a plain scalar may not begin with one.
+
+The repository *URL* is a placeholder because it describes the network the guest
+was booted on, not the seed: `urlinux-vm` asks libvirt for the network's gateway
+(192.168.124.1 here), while the test boots under SLIRP where the host is
+10.0.2.2. The trust *anchors* are deliberately literal. An anchor is a pin -- it
+belongs in a document you can review, and a repository that rotates its root
+should fail loudly rather than have the new one substituted in behind you.
+
 ## Posture
 
 Root is locked and there is no autologin. If the seed provisions nobody, the
@@ -116,14 +127,21 @@ test says so by name.
 
 ## Seed contents
 
-`instance-setup` 0.2.0 implements `users`, `groups`, `ssh_authorized_keys`,
-`hostname`/`fqdn` and per-user `sudo`. `write_files`, `envar`, `service`,
-`runcmd`, `fbootcmd`, `packages`, `package_upgrade` and `wait-for-network` are
-recognised and reported as not implemented -- a seed using them is warned about,
-not rejected. See `cloud-config(5)`.
+`instance-setup` 0.3.0 implements `users`, `groups`, `ssh_authorized_keys`,
+`hostname`/`fqdn`, per-user `sudo` and `repos`. `write_files`, `envar`,
+`service`, `runcmd`, `fbootcmd`, `packages`, `package_upgrade` and
+`wait-for-network` are recognised and reported as not implemented -- a seed
+using them is warned about, not rejected. See `cloud-config(5)`.
 
 There is no default sudo grant. An account gets escalation only when the seed
 asks for it.
+
+`repos` carries the trust anchor's **content**, where `pkg-repos.d(5)` takes a
+path: a seed cannot name a file that does not exist on the target yet, so
+instance-setup writes the bytes to `/etc/pkg/<name>.root.json` and puts that
+path in the drop-in. A config drive is out-of-band with respect to the
+repository URL, which is exactly what an anchor requires -- one fetched over the
+URL it authenticates proves nothing.
 
 ## What a passing validation actually proves
 
@@ -134,6 +152,12 @@ Observed in the guest, both layouts: instance-setup finds the seed at ~3.2s by
 record -- `getent passwd operator` answers with the seeded gecos and shell, and
 the account exists nowhere in `/etc/passwd`. sshd accepts the seeded key.
 `systemctl is-system-running` reports `running`, not `degraded`.
+
+It also configures its own repositories: `/etc/pkg/repos.d/10-base.toml` and
+`20-common.toml` with both trust anchors beside them, `pkg repo list` showing
+Common above Base, and `pkg update` resolving over real HTTP against the seeded
+anchors instead of reporting every package as held. Installing from them works
+-- `pkg install htop` on a live instance fetches, verifies and records.
 
 The instance also knows what it is made of: the image carries a package database
 recording all 90 subpackages, and the `pkg` it ships reads it without being told
@@ -157,9 +181,6 @@ nothing is installed, and has no baseline for `pkg upgrade` to diff against.
   entry, and the credentials live in `/run`. The unit carries no
   `ConditionFirstBoot`, so the seed is re-read on every boot -- which also means
   the seed has to stay attached for the account to keep existing.
-- No repo configuration arrives from the seed yet: `/etc/pkg/repos.d` and the
-  trust anchors are whatever the image shipped, so a fresh instance cannot be
-  pointed at a repo without editing it by hand.
 - `runcmd` / `fbootcmd` are seeded into `/run/instance-setup/commands.json` and
   the commands unit runs, but instance-setup 0.2.0 reports the keyword as not
   implemented, so nothing is executed yet.

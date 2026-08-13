@@ -24,9 +24,20 @@ pub(crate) const XORRISO_BIN: &str = "xorriso";
 /// `YYYYMMDDhhmmsscc`.
 const PINNED_DATE: &str = "2020010100000000";
 
-/// The one line in a committed seed that is not literal. See
+/// The authorized key a committed seed cannot carry. See
 /// [`Seed::substitute_ssh_key`].
 pub const SSH_KEY_PLACEHOLDER: &str = "@SSH_AUTHORIZED_KEY@";
+
+/// Where the guest reaches the repository server, which is a fact about the
+/// network it was booted on and not about the seed: SLIRP puts the host at
+/// `10.0.2.2`, libvirt's default network at `192.168.124.1`. See
+/// [`Seed::substitute_repo_base_url`].
+///
+/// Trust anchors are deliberately *not* placeholders. An anchor is a pin: it
+/// belongs in the committed document where it can be reviewed, and a repository
+/// that rotates its root should fail loudly rather than have a fresh one
+/// substituted in behind the operator.
+pub const REPO_BASE_URL_PLACEHOLDER: &str = "@REPO_BASE_URL@";
 
 /// Which seed layout to write. `instance-setup` distinguishes them by
 /// filesystem label and looks for different document paths under each.
@@ -126,6 +137,24 @@ impl Seed {
     /// anything was replaced, because a caller that meant to inject a key and
     /// silently did not is a guest nobody can log into.
     pub fn substitute_ssh_key(&mut self, pubkey: &str) -> bool {
+        self.substitute(SSH_KEY_PLACEHOLDER, pubkey)
+    }
+
+    /// Substitute [`REPO_BASE_URL_PLACEHOLDER`] with the base URL this guest
+    /// can reach the repository server at, e.g. `http://10.0.2.2:8082`.
+    ///
+    /// Trailing slashes are trimmed so the seed can spell the rest of the path
+    /// itself (`@REPO_BASE_URL@/Common`) without producing a double slash,
+    /// which `pkg` would carry into every fetch.
+    pub fn substitute_repo_base_url(&mut self, base: &str) -> bool {
+        self.substitute(REPO_BASE_URL_PLACEHOLDER, base.trim_end_matches('/'))
+    }
+
+    /// Replace `placeholder` with `value` in every document, reporting whether
+    /// it was there at all. Callers check: substituting into a seed that does
+    /// not carry the placeholder means the seed and the caller have drifted,
+    /// and the guest silently gets whatever the literal document said.
+    fn substitute(&mut self, placeholder: &str, value: &str) -> bool {
         let mut hit = false;
         for body in [
             &mut self.meta_data,
@@ -135,8 +164,8 @@ impl Seed {
         .into_iter()
         .flatten()
         {
-            if body.contains(SSH_KEY_PLACEHOLDER) {
-                *body = body.replace(SSH_KEY_PLACEHOLDER, pubkey);
+            if body.contains(placeholder) {
+                *body = body.replace(placeholder, value);
                 hit = true;
             }
         }
@@ -411,6 +440,25 @@ mod tests {
         let doc = seed.user_data.unwrap();
         assert!(!doc.contains(SSH_KEY_PLACEHOLDER), "{doc}");
         assert_eq!(doc.matches("ssh-ed25519 AAAA test").count(), 2, "{doc}");
+    }
+
+    #[test]
+    fn substitute_repo_base_url_trims_a_trailing_slash() {
+        let mut seed = Seed::nocloud()
+            .user_data(format!("url: \"{REPO_BASE_URL_PLACEHOLDER}/Common\"\n"));
+        assert!(seed.substitute_repo_base_url("http://10.0.2.2:8082/"));
+        // Not cosmetic: pkg carries the base URL into every metadata and blob
+        // fetch, so a doubled slash is doubled in every request it makes.
+        assert_eq!(
+            seed.user_data.unwrap().trim(),
+            "url: \"http://10.0.2.2:8082/Common\""
+        );
+    }
+
+    #[test]
+    fn substitute_repo_base_url_reports_when_there_was_no_placeholder() {
+        let mut seed = Seed::nocloud().user_data("repos: []\n");
+        assert!(!seed.substitute_repo_base_url("http://10.0.2.2:8082"));
     }
 
     /// A caller that meant to inject a key and silently did not produces a

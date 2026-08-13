@@ -33,12 +33,20 @@ const CONNECT: &str = "qemu:///system";
 /// Under /var/tmp because that is where libvirt's qemu can read from without a
 /// relabel dance, and it survives a reboot.
 const VM_ROOT: &str = "/var/tmp/urlinux-vm";
+/// Where the rootless nginx serving /data/repo listens.
+const REPO_PORT: u16 = 8082;
+/// The libvirt network the domain attaches to. Named once because the guest's
+/// repository URL is derived from this same network's gateway: attach to one
+/// network and point the seed at another and the instance configures
+/// repositories it cannot reach.
+const NETWORK: &str = "default";
 
 struct Args {
     composition: PathBuf,
     image: PathBuf,
     name: Option<String>,
     ssh_key: PathBuf,
+    repo_base_url: Option<String>,
     layout: Layout,
     memory_mib: u32,
     vcpus: u32,
@@ -54,6 +62,8 @@ urlinux-vm -- define a libvirt domain from a composed image and its seed
     --name <name>         Domain name (default: the composition directory name)
     --ssh-key <path>      Public key for the seeded account
                           (default: ~/.ssh/id_ed25519.pub)
+    --repo-base-url <url> Where the guest reaches the repo server
+                          (default: http://<network gateway>:8082)
     --layout <nocloud|openstack>   Seed layout (default: nocloud)
     --memory-mib <n>      Guest memory (default: 2048)
     --vcpus <n>           Guest cpus (default: 2)
@@ -102,11 +112,20 @@ fn run() -> Result<(), String> {
         );
     }
 
+    let repo_url = match &args.repo_base_url {
+        Some(u) => u.clone(),
+        None => repo_base_url(NETWORK)?,
+    };
+    if seed.substitute_repo_base_url(&repo_url) {
+        eprintln!("repos: {repo_url}");
+    }
+
     let dir = PathBuf::from(VM_ROOT).join(&name);
     let disk = dir.join("disk.qcow2");
     let seed_iso = dir.join("seed.iso");
 
     let mut spec = DomainSpec::new(&name, &disk);
+    spec.network = NETWORK.to_string();
     spec.seed_iso = Some(seed_iso.clone());
     spec.memory_mib = args.memory_mib;
     spec.vcpus = args.vcpus;
@@ -205,6 +224,31 @@ fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
     Some(&rest[..rest.find(close)?])
 }
 
+/// Where the guest can reach this host's repository server.
+///
+/// Asked of libvirt rather than hardcoded: the guest sees the host as its
+/// network's gateway, and which address that is belongs to the network's
+/// definition. `default` is 192.168.122.1 out of the box and something else the
+/// moment anyone edits it, so guessing would produce a seed that configures
+/// repositories the instance cannot reach -- and `pkg` reports that as a fetch
+/// failure, several steps from the cause.
+fn repo_base_url(network: &str) -> Result<String, String> {
+    let out = Command::new("virsh")
+        .args(["--connect", CONNECT, "net-dumpxml", network])
+        .output()
+        .map_err(|e| format!("virsh net-dumpxml {network}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "virsh net-dumpxml {network}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let xml = String::from_utf8_lossy(&out.stdout);
+    let gateway = between(&xml, "<ip address='", "'")
+        .ok_or_else(|| format!("libvirt network {network} declares no ip address"))?;
+    Ok(format!("http://{gateway}:{REPO_PORT}"))
+}
+
 fn define(name: &str, xml: &str, dir: &Path) -> Result<(), String> {
     // Written beside the disk rather than into a temp dir: when a domain
     // misbehaves, the document it was defined from is the first thing anyone
@@ -230,6 +274,7 @@ fn parse_args() -> Result<Args, String> {
     let mut image = None;
     let mut name = None;
     let mut ssh_key = None;
+    let mut repo_base_url = None;
     let mut layout = Layout::NoCloud;
     let mut memory_mib = 2048;
     let mut vcpus = 2;
@@ -250,6 +295,7 @@ fn parse_args() -> Result<Args, String> {
             "--image" => image = Some(PathBuf::from(value("--image")?)),
             "--name" => name = Some(value("--name")?),
             "--ssh-key" => ssh_key = Some(PathBuf::from(value("--ssh-key")?)),
+            "--repo-base-url" => repo_base_url = Some(value("--repo-base-url")?),
             "--layout" => {
                 let v = value("--layout")?;
                 layout = match v.as_str() {
@@ -278,6 +324,7 @@ fn parse_args() -> Result<Args, String> {
         image: image.ok_or_else(|| format!("--image is required\n\n{USAGE}"))?,
         name,
         ssh_key,
+        repo_base_url,
         layout,
         memory_mib,
         vcpus,
