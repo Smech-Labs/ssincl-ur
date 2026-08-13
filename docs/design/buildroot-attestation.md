@@ -76,6 +76,9 @@ source_date_epoch = 1751212800               # canonical epoch for this N-V-R (r
 published         = 1752192000               # wall-clock publish time; source-retention clock
 env_fingerprint   = "sha256:..."             # sha256 of pkg-build's canonical base env
 winning_probe     = "make"                   # the probe that drove the build
+builder           = "urlinux"                # schema 6: producing tool tree
+builder_version   = "v0.3.1-42-gda5cbbe3"    # schema 6: its version (audit, SBOM)
+probe_policy_sha256 = "..."                  # schema 6: the probes.toml the build ran under
 
 [recipe]
 name          = "zstd"
@@ -148,7 +151,13 @@ fields (`verified_by`, `key_fpr`, `sig_created`; see
 `upstream-signature-attestation.md`). `schema = 5` adds
 `recipe_bundle_sha256` (see "Recipe bundle" below) -- a content address for
 the recipe itself, so a rebuild no longer needs the recipe tree handed to it
-out of band. Every bump is additive-optional: the new field is
+out of band. `schema = 6` adds builder identity (see "Builder identity"
+below) -- the name and version of the tooling that produced the record, so an
+operator reading a divergence can tell tool skew from a genuine
+reproducibility failure -- and `probe_policy_sha256`, the content address of
+the `probes.toml` flag policy the build ran under, which replay restores
+instead of falling back to the compiled-in default. Every bump is
+additive-optional: the new field is
 `skip_serializing_if`-empty and `serde(default)` on read, so a newer record
 byte-preserves an older one's canonical bytes (the record is signed -- a
 non-preserving change would break every prior signature) and an older record
@@ -201,6 +210,138 @@ recipe gets the same address.
 Older records carry no `recipe_bundle_sha256`; they remain rebuildable only the
 old way (an explicitly supplied `--recipe`), which stays as an override on the
 consumer for exactly that reason.
+
+### Builder identity (schema 6)
+
+`env_fingerprint` hashes `pkg-build`'s canonical base env. It does not cover
+`pkg-build` itself. So the one input that is present in every single build --
+the builder's own code -- is the only one the record does not pin, and the
+`[[license_ref]]` argument from schema 2 applies to it verbatim: change it,
+and the output changes.
+
+Schema 6 adds two fields to `[buildroot]`:
+
+```toml
+builder         = "urlinux"                  # producing tool tree, stable identifier
+builder_version = "v0.3.1-42-gda5cbbe3"      # git describe of the workspace that built it
+```
+
+Both are `serde(default)` and `skip_serializing_if`-empty, so schema 1-5
+blobs byte-preserve their canonical bytes and their signatures still verify.
+
+`builder_version` is the human and regulatory field: what `sbom-core`
+projects into the per-component "tool name and version" the 2026 CISA minimum
+elements require (see [`sbom.md`](sbom.md)), and what an operator reads when a
+rebuild diverges. It is deliberately **diagnostic, not a gate**, for a reason
+worth stating precisely, because the obvious design is wrong.
+
+### Why builder identity is not the replay gate
+
+The tempting move is a `replay_epoch` integer that the replayer compares
+against its own and refuses on mismatch. Working the real case through shows
+it does not survive contact.
+
+The rev that prompted this (`pkg-cli: rebuild reproduces the
+debugsrc/debugedit toggle`) changed the *replayer*, not the record. The
+original build ran with `URLINUX_DEBUGSRC` on, which drives debugedit's
+source-path rewrite; the replayer left it off, so `debug` kept the raw
+`/build` paths and diverged while `debugsrc` came out missing. Nothing about
+the record changed. Old replayer plus any record was simply wrong; new
+replayer plus that same record is right.
+
+So the incompatibility runs the opposite way from what an epoch gate assumes.
+An epoch stamped in the record and compared for equality would have *refused*
+to replay old records with the fixed tool -- refusing the combination that
+works. And the version that actually predicts the outcome is the replayer's,
+which the record cannot know at write time.
+
+The case an epoch would genuinely catch -- a record carrying information the
+replayer must honor and an old replayer silently ignoring it -- is already
+what `schema` expresses. What is missing is not a second version counter but
+an **upper-bound check on the one that exists**: the replayer feature-detects
+downward (`Option::is_none`, empty vec) and never compares `schema` against
+the maximum it understands, so a future record's new fields are silently
+ignored rather than refused. That check is the gate; see "Replayer schema
+bound" below.
+
+Pinning the builder by content hash (the `[[license_ref]]` treatment) was
+also considered and rejected: unlike a license text the builder is not
+fetchable from the repo, so a verifier could confirm a mismatch but could not
+obtain the right builder to resolve it.
+
+### Replayer schema bound
+
+`pkg provenance rebuild` must refuse a record whose `schema` exceeds the
+maximum it was built to understand, naming both numbers, rather than
+proceeding on a partial reading and reporting the shortfall as divergence.
+This is the same false-alarm failure as the debugsrc case, displaced into the
+future, and it is load-bearing for every later schema bump: a client fleet
+that cannot refuse an unknown record will report the *next* bump as a wave of
+reproducibility failures. It therefore has to be deployed ahead of the bump
+that needs it, not alongside.
+
+### Probe policy is an unpinned input, and it is already diverged
+
+`data/config/probes.toml` ([`probe-config.md`](probe-config.md)) is the
+strongest case of all, and unlike the rest of this section it is not a future
+hazard. It defines every flag, path, and environment variable the probes
+emit: `--prefix`, the `-ffile-prefix-map` / `-frandom-seed` reproducibility
+set, the hardening floor, `-g -O2`, and `-j`. Change any of them and every
+package's bytes change. It is deliberately **not committed** -- a per-distro
+artifact the operator owns and edits, gitignored, so `registry_sha` does not
+cover it and neither does `env_fingerprint`, which hashes `pkg-build`'s
+canonical base env only.
+
+The build side loads it: `dispatcher` calls `activate_probe_policy` for both
+the daemon and the worker, which reads `<config-dir>/probes.toml` and calls
+`ProbePolicy::set_active`. The replay side does not. `pkg provenance rebuild`
+never activates a policy, so `ProbePolicy::active()` falls through to
+`builtin()` -- the `default_probes.toml` compiled into `autobuilder-core`.
+Replay therefore uses a *different flag policy than the build*, always, and
+silently.
+
+That is not hypothetical: the live `/data/config/probes.toml` and the
+compiled-in default already differ (`[tuning] jobs`, 6 on the build host
+versus 4 built in). Parallelism should not perturb output, which is why this
+has not shown up as a wave of divergences -- but this tree has already hit
+two `-j`-ordering races (a generated-`.c` include race and a stale generated
+header), so "should not" is doing real work there. The next edit to that file
+will not be as forgiving, and the operator is invited by design to make one.
+
+The fix is the `[[license_ref]]` treatment, and here it fits exactly: pin the
+policy by content hash and publish the bytes content-addressed, so replay
+restores the policy the build ran under instead of falling back to a
+compile-time default. Unlike the builder binary, this is a 13 KB text file
+that the repo can serve, so the content hash is actionable rather than merely
+diagnostic. The address is the sha256 of the file bytes (self-verifying, like
+every other store); `ProbePolicy::fingerprint()` -- which already exists, and
+whose test calls it a "provenance stamp" -- hashes the *parsed* policy and
+stays the right thing for a log line and a semantic-equality check, but the
+bytes are what replay must restore.
+
+Inlining the policy text into the record was considered and rejected for the
+same reason the recipe is a bundle rather than inlined sections: it bloats
+every record with 13 KB that is identical across nearly all of them, and
+content-addressing dedups it to a single blob instead.
+
+### Stop inferring build configuration from build output
+
+The deeper fix the debugsrc case points at: the replayer currently recovers
+`URLINUX_DEBUGSRC` by observing that the record attests a `debugsrc` output.
+That inference is sound today only because this toggle's observable effect
+co-occurs with the output it is read from. It is backwards -- build
+configuration recovered from build results -- and the next toggle will not be
+so accommodating.
+
+Build-affecting environment toggles belong in the record, pinned like every
+other input. `env_fingerprint` covers `pkg-build`'s canonical base env and
+therefore misses exactly the per-build toggles that vary. Adding them makes
+replay contract-driven and lets the inference be deleted rather than
+extended. The toggle set needs triage first: of the current `URLINUX_*`
+variables, `URLINUX_DEBUGSRC` is known output-affecting, while
+`URLINUX_DATA_ROOT`, `URLINUX_FETCH_MAX_BYTES`, `URLINUX_FLOOR_CP`,
+`URLINUX_FLOOR_RETENTION_S`, and `URLINUX_SYSUSERS_BIN` are host or policy
+configuration that must be confirmed inert before being left out.
 
 ### Replay uses the input list, not the policy
 
@@ -619,6 +760,13 @@ and one from a pinned list.
   differ (`buildroot_repo`/`build_id`/input repos) even when the
   referenced payloads match, so they do not dedup; revisit only if volume
   matters.
+- **Catching replayer-side semantics drift.** The debugsrc case was found by
+  a human running one rebuild by hand; nothing would have caught it
+  otherwise, and `builder_version` only helps once someone is already
+  reading a divergence report. A golden corpus of stored records that CI
+  replays on every builder change would turn that class into a test failure.
+  Whether that corpus is worth its maintenance cost, where it lives, and how
+  it stays current as the floor moves, is open.
 - **Decoupling license emission from identification.** Injecting a
   package's own COPYING into `/usr/share/pkg-licenses/<pkg>/` is a
   deterministic copy; only the SPDX *label* needs the corpus. If
