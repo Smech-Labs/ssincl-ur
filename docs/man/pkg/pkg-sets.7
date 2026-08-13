@@ -1,4 +1,4 @@
-.TH PKG\-SETS 7 "2026-08-11" "urlinux" "urlinux Manual"
+.TH PKG\-SETS 7 "2026-08-13" "urlinux" "urlinux Manual"
 .SH NAME
 pkg-sets \- package sets and selection roots
 .SH DESCRIPTION
@@ -142,6 +142,17 @@ root goes away.
 .EX
 pkg list\-sets
 .EE
+.SS What the roots do not explain
+.PP
+.EX
+pkg list \-\-sets \-\-main
+.EE
+.PP
+Collapses every package row an installed root accounts for into one
+.IB + set
+row. What survives is what no set asked for -- installed by hand, or pulled in
+as a dependency. See
+.BR pkg-list (1).
 .SS Keeping one member after leaving the set
 .PP
 .EX
@@ -183,6 +194,7 @@ sets = ["console"]
 .BR pkg-remove (1),
 .BR pkg-autoremove (1),
 .BR pkg-set (1),
+.BR pkg-list (1),
 .BR pkg-list-sets (1),
 .BR pkg-state (5),
 .BR pkg-chain (7),

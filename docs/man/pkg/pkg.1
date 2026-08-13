@@ -1,4 +1,4 @@
-.TH PKG 1 "2026-08-11" "urlinux" "urlinux Manual"
+.TH PKG 1 "2026-08-13" "urlinux" "urlinux Manual"
 .SH NAME
 pkg \- urlinux package and composition CLI
 .SH SYNOPSIS
@@ -199,7 +199,11 @@ Run or list the system trigger ruleset (cache and preset regeneration).
 Search the chain by name, capability, or shipped file.
 .TP
 .BR pkg-list (1)
-List installed packages, or every package the chain makes current.
+List installed packages, or every package the chain makes current. Collapses
+runtime subpackages with
+.BR \-\-main ,
+and everything an installed set accounts for with
+.BR \-\-sets .
 .TP
 .BR pkg-query (1)
 Print details of an installed package: files, provides, requires, conflicts.
@@ -343,6 +347,13 @@ pkg repo list
 pkg list
 pkg list \-\-all \-\-main
 pkg list\-sets \-\-all
+.EE
+.PP
+On a machine rooted on a set, the same listing read through its roots -- one
+row per set, then only what the sets do not explain:
+.PP
+.EX
+pkg list \-\-sets \-\-main
 .EE
 .SS Adding a repository and installing from it
 .PP

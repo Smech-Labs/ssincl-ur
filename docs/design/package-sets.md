@@ -248,6 +248,8 @@ pkg list-sets --all          # those, plus every set the chain publishes
 pkg set list                 # older spelling of `pkg list-sets --all`
 pkg set show +dev-tools       # union membership + which repo contributed each,
                               #   and each member's resolved N-V-R (or "unpinned")
+pkg list --sets              # the package listing read through the roots: every
+                             #   row a set accounts for collapses into `+name`
 ```
 
 `pkg list-sets` is the client-side view: a set is a selection root, so "which
@@ -255,6 +257,17 @@ sets are installed" is a question about this machine's roots, not about the
 chain. A root the chain no longer defines is still listed, marked
 unresolvable -- a set that vanished upstream is exactly what the operator
 needs to see.
+
+`pkg list --sets` is the same roots asked the other way round. `list-sets`
+answers "how much of each set is installed"; `list --sets` answers "how much
+of what is installed does each set explain" -- on a machine rooted on one big
+set, most of the listing, which is why the flag exists. A row is claimed by a
+root when the root's expansion is what put it there: a bare member covers the
+package's runtime subpkgs, a `name/subpkg` member covers that subpkg alone.
+So a `dev` or `man` subpkg pulled in by hand survives the collapse, and what
+is left is exactly what the sets do not account for. Overlap resolves by sort
+order, one claim per row -- the sets partition the listing rather than each
+counting it.
 
 `+name` is accepted anywhere a package spec is accepted (`install`,
 `compose --closure`, `bundle --closure`). `pkg set show` reports the

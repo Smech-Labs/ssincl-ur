@@ -1,4 +1,4 @@
-.TH PKG\-LIST\-SETS 1 "2026-08-11" "urlinux" "urlinux Manual"
+.TH PKG\-LIST\-SETS 1 "2026-08-13" "urlinux" "urlinux Manual"
 .SH NAME
 pkg-list-sets \- list installed package sets, or every set in the chain
 .SH SYNOPSIS
@@ -23,6 +23,12 @@ member count and a note explaining why it did not resolve.
 .B "pkg set list"
 is an older spelling of
 .BR "pkg list\-sets \-\-all" .
+.PP
+This command asks how much of each set is installed.
+.B "pkg list \-\-sets"
+asks the same roots the other way round -- how much of what is installed each
+set explains -- and collapses the listing accordingly. See
+.BR pkg-list (1).
 .SH OPTIONS
 .TP
 .B \-\-all
@@ -154,6 +160,7 @@ read and
 was not given.
 .SH SEE ALSO
 .BR pkg (1),
+.BR pkg-list (1),
 .BR pkg-set (1),
 .BR pkg-install (1),
 .BR pkg-remove (1),
