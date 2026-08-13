@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 23;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -58,6 +58,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (20, include_str!("../migrations/0020_closure_stage_mode.sql")),
     (21, include_str!("../migrations/0021_target_cause.sql")),
     (22, include_str!("../migrations/0022_target_plan_id.sql")),
+    (23, include_str!("../migrations/0023_withdraw_stranded_proposals.sql")),
 ];
 
 pub struct Journal {
@@ -418,6 +419,22 @@ impl Journal {
                 params![TargetState::Abandoned.as_str(), &now, id],
             )?;
         }
+        // An abandoned target's pending proposal is stranded the same way a
+        // terminal closure's are: nothing can decide it, and the review
+        // surfaces reach it through a target that no longer wants deciding.
+        // Same reap, one level down -- and this is the level the closure
+        // abandon's own refusal points operators at as a clean exit.
+        let now = now_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        withdraw_pending_proposals(
+            &tx,
+            "id = ?4",
+            id.as_str(),
+            resolved_by,
+            &format!("target abandoned: {reason}"),
+            &now,
+        )?;
+        tx.commit()?;
         self.get_target(id)?.ok_or_else(|| {
             Error::NotImplemented("target disappeared between update and read")
         })
@@ -3156,8 +3173,47 @@ fn transition_closure(
                AND closure_id = (SELECT id FROM closures WHERE name = ?3)",
             params![now, format!("parent closure {name} {}", next.as_str()), name],
         )?;
+        // And its still-pending promotion proposals, for the same reason:
+        // no surface can reach them once the closure is terminal, nothing
+        // will ever decide them, and they are not even promotable -- reaping
+        // the closure's candidate dirs is what the winning attempt's
+        // recipe_path pointed at. Left alone they accumulate without bound;
+        // on 2026-08-13 the live journal held 233 of them against 19 live
+        // ones, and every one was swept by the proposal-gates preview.
+        //
+        // Withdrawn, not rejected: nobody judged this candidate, its closure
+        // went away underneath it. Same reason the suggestion reap above is a
+        // bare UPDATE -- closure abandonment is no evidence about the work.
+        withdraw_pending_proposals(
+            tx,
+            "closure_id = (SELECT id FROM closures WHERE name = ?4)",
+            name,
+            "system:closure-terminal",
+            &format!("parent closure {name} {}", next.as_str()),
+            now,
+        )?;
     }
     Ok(())
+}
+
+/// Withdraw every pending proposal whose target matches `target_predicate` --
+/// a `targets` predicate free to reference `?4`, bound to `subject`. Shared by
+/// the closure-terminal and target-abandoned reaps so the two write one shape.
+fn withdraw_pending_proposals(
+    tx: &rusqlite::Transaction<'_>,
+    target_predicate: &str,
+    subject: &str,
+    decided_by: &str,
+    note: &str,
+    now: &str,
+) -> Result<usize, Error> {
+    let sql = format!(
+        "UPDATE proposals SET state = 'withdrawn', decided_at = ?1, \
+             decided_by = ?2, decision_note = ?3 \
+         WHERE state = 'pending' \
+           AND target_id IN (SELECT id FROM targets WHERE {target_predicate})"
+    );
+    Ok(tx.execute(&sql, params![now, decided_by, note, subject])?)
 }
 
 /// Names of a closure's `Accepted` (staged, not yet flushed to
@@ -4669,6 +4725,176 @@ mod tests {
         .unwrap()
     }
 
+    /// Drive `name` to a pending proposal in `c` and hand back both ids.
+    fn seed_proposed_target(j: &Journal, c: &ClosureId, name: &str) -> (TargetId, ProposalId) {
+        let t = seed_target(j, c, name);
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: format!("data/designer/candidates/{name}/ULID"),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        let p = j
+            .propose_promotion(&NewProposal {
+                target_id: t.clone(),
+                winning_attempt_id: a,
+                rationale: "clean".into(),
+            })
+            .unwrap();
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+        (t, p)
+    }
+
+    #[test]
+    fn closure_going_terminal_withdraws_its_pending_proposals() {
+        let j = open();
+        let gnome = seed_closure(&j); // "gnome", active
+        let other = j
+            .insert_closure(&NewClosure {
+                name: "other".into(),
+                spec_path: "data/designer/closures/other/closure.toml".into(),
+            })
+            .unwrap();
+        let (_t, doomed) = seed_proposed_target(&j, &gnome, "attr");
+        let (_ot, sibling) = seed_proposed_target(&j, &other, "acl");
+
+        j.abandon_closure("gnome", "done with it", false).unwrap();
+
+        let after = j.get_proposal(&doomed).unwrap().unwrap();
+        assert_eq!(after.state, ProposalState::Withdrawn);
+        assert_eq!(after.decided_by.as_deref(), Some("system:closure-terminal"));
+        assert_eq!(
+            after.decision_note.as_deref(),
+            Some("parent closure gnome abandoned")
+        );
+        assert!(after.decided_at.is_some());
+        // A sibling closure's proposal is untouched.
+        assert_eq!(
+            j.get_proposal(&sibling).unwrap().unwrap().state,
+            ProposalState::Pending
+        );
+    }
+
+    #[test]
+    fn completing_a_closure_withdraws_its_pending_proposals_too() {
+        // Completed is as unreachable as abandoned -- the suggestion reap
+        // has always covered both, and the proposal reap rides with it.
+        let j = open();
+        let c = seed_closure(&j);
+        let (_t, p) = seed_proposed_target(&j, &c, "attr");
+        j.set_closure_state("gnome", ClosureState::Completed, &[ClosureState::Active], None)
+            .unwrap();
+        let after = j.get_proposal(&p).unwrap().unwrap();
+        assert_eq!(after.state, ProposalState::Withdrawn);
+        assert_eq!(
+            after.decision_note.as_deref(),
+            Some("parent closure gnome completed")
+        );
+    }
+
+    #[test]
+    fn abandoning_a_target_withdraws_its_pending_proposal() {
+        let j = open();
+        let c = seed_closure(&j);
+        let (doomed_t, doomed) = seed_proposed_target(&j, &c, "attr");
+        let (_kt, kept) = seed_proposed_target(&j, &c, "acl");
+
+        j.abandon_target(&doomed_t, "auke", "upstream is dead").unwrap();
+
+        let after = j.get_proposal(&doomed).unwrap().unwrap();
+        assert_eq!(after.state, ProposalState::Withdrawn);
+        assert_eq!(after.decided_by.as_deref(), Some("auke"));
+        assert_eq!(
+            after.decision_note.as_deref(),
+            Some("target abandoned: upstream is dead")
+        );
+        // A sibling target in the same closure keeps its proposal: the reap
+        // is target-scoped, not a closure-wide sweep in disguise.
+        assert_eq!(
+            j.get_proposal(&kept).unwrap().unwrap().state,
+            ProposalState::Pending
+        );
+    }
+
+    #[test]
+    fn a_decided_proposal_is_not_re_stamped_by_a_later_abandon() {
+        // Only `pending` proposals are reaped. An approved one carries a
+        // real decision and a real decider; overwriting either would rewrite
+        // history to say the system withdrew what a human approved.
+        let j = open();
+        let c = seed_closure(&j);
+        let (_t, p) = seed_proposed_target(&j, &c, "attr");
+        j.decide_proposal(&p, ProposalState::Approved, "auke", Some("looks good"))
+            .unwrap();
+
+        j.abandon_closure("gnome", "done", true).unwrap();
+
+        let after = j.get_proposal(&p).unwrap().unwrap();
+        assert_eq!(after.state, ProposalState::Approved);
+        assert_eq!(after.decided_by.as_deref(), Some("auke"));
+        assert_eq!(after.decision_note.as_deref(), Some("looks good"));
+    }
+
+    /// The 0023 backfill, replayed against rows in the shape every abandon
+    /// before this commit left behind. The forward fix only helps abandons
+    /// that happen from now on; this is what clears the 234 already on disk.
+    #[test]
+    fn migration_0023_withdraws_already_stranded_proposals() {
+        let j = open();
+        let c = seed_closure(&j);
+        let (_bt, by_closure) = seed_proposed_target(&j, &c, "attr");
+        let (by_target_t, by_target) = seed_proposed_target(&j, &c, "acl");
+        j.abandon_target(&by_target_t, "auke", "dead").unwrap();
+        j.abandon_closure("gnome", "done", true).unwrap();
+        // Re-strand them: put the proposals back to pending with no decision,
+        // which is exactly what the pre-fix abandons left behind.
+        j.conn
+            .execute(
+                "UPDATE proposals SET state = 'pending', decided_at = NULL, \
+                     decided_by = NULL, decision_note = NULL",
+                [],
+            )
+            .unwrap();
+
+        let (_, sql) = MIGRATIONS.iter().find(|(v, _)| *v == 23).unwrap();
+        j.conn.execute_batch(sql).unwrap();
+
+        let a = j.get_proposal(&by_closure).unwrap().unwrap();
+        assert_eq!(a.state, ProposalState::Withdrawn);
+        assert_eq!(a.decided_by.as_deref(), Some("system:closure-terminal"));
+        assert_eq!(
+            a.decision_note.as_deref(),
+            Some("backfill 0023: parent closure was already terminal")
+        );
+        assert!(a.decided_at.is_some());
+        // The target-abandoned leak is backfilled too, under its own actor.
+        // Its closure is terminal as well, so the closure sweep claims it
+        // first -- either label is honest; what matters is that no stranded
+        // row survives.
+        let b = j.get_proposal(&by_target).unwrap().unwrap();
+        assert_eq!(b.state, ProposalState::Withdrawn);
+        // Re-running is a no-op: nothing is left pending to move.
+        j.conn.execute_batch(sql).unwrap();
+        assert_eq!(
+            j.get_proposal(&by_closure).unwrap().unwrap().decision_note.as_deref(),
+            Some("backfill 0023: parent closure was already terminal")
+        );
+        // Sanity: the migration keys off closure/target state, not "every
+        // pending proposal". A live one in a live closure must survive.
+        let live_only = open();
+        let lc = seed_closure(&live_only);
+        let (_, keep) = seed_proposed_target(&live_only, &lc, "zlib");
+        live_only.conn.execute_batch(sql).unwrap();
+        assert_eq!(
+            live_only.get_proposal(&keep).unwrap().unwrap().state,
+            ProposalState::Pending
+        );
+    }
+
     #[test]
     fn closure_going_terminal_reaps_its_pending_suggestions() {
         let j = open();
@@ -5223,12 +5449,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_twenty_two() {
+    fn schema_version_is_twenty_three() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(22));
+        assert_eq!(j.schema_version().unwrap(), Some(23));
     }
 
     #[test]
