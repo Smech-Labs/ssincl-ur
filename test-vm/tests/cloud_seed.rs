@@ -180,19 +180,27 @@ fn provisions_from(layout: Layout) {
         stdout(&mut vm, "systemctl is-active systemd-userdb-load-credentials.service"),
         "active"
     );
-    // Either spelling is a working sshd, and which one is live is the openssh
-    // recipe's business, not this test's: the socket unit is what a preset
-    // enables, and sshd.service then shows `inactive` while sshd@<conn> handles
-    // the connection that is asking the question.
+    // Which sshd serves is decided, not observed. openssh ships
+    // 50-openssh.preset naming all three of its installable units, because
+    // sshd.service and sshd.socket both carry [Install] and Conflicts= each
+    // other: with no rule, systemd's fallback policy enabled both and which
+    // one won was a per-boot race (seen both ways). Asserting the live one
+    // alone would still pass under that race half the time, so the enablement
+    // is checked too -- that is the part the preset actually decides.
     let listener = stdout(
         &mut vm,
-        "for u in sshd.socket sshd.service; do echo \"$u=$(systemctl is-active $u)\"; done",
+        "for u in sshd.service sshd.socket; do \
+           echo \"$u $(systemctl is-active $u) $(systemctl is-enabled $u)\"; done",
     );
     assert!(
-        listener.contains("=active"),
-        "no sshd unit is active: {listener:?}"
+        listener.contains("sshd.service active enabled"),
+        "sshd.service is not the enabled, running listener:\n{listener}"
     );
-    eprintln!("[{}] sshd: {}", layout.label(), listener.replace('\n', " "));
+    assert!(
+        listener.contains("sshd.socket inactive disabled"),
+        "sshd.socket is still enabled, so the listener is a per-boot race \
+         again -- check that 50-openssh.preset survived into the image:\n{listener}"
+    );
 
     // The credentials themselves, which is where a half-working seed shows up:
     // instance-setup writes a user record per account into the credstore.
