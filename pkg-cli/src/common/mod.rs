@@ -541,6 +541,25 @@ pub fn repo_owners(ctx: &Ctx) -> Result<std::collections::BTreeMap<String, Strin
     Ok(owners)
 }
 
+/// Each configured repo's published `sets.json`, highest precedence first, in
+/// the same order [`build_chain`] would produce -- but reading metadata only,
+/// never a manifest index. The cheap counterpart to `chain.merged_sets()` for
+/// the one question `pkg list --sets` asks of the chain: which sets exist, and
+/// which repos define them.
+pub fn repo_sets(ctx: &Ctx) -> Result<Vec<(String, pkg_set::SetsJson)>, Error> {
+    let mut out = Vec::new();
+    for (name, src) in ordered_repo_srcs(ctx)? {
+        let sets = match &src {
+            RepoSrc::Local(dir) => read_sets(&dir.join("metadata").join("sets.json")),
+            RepoSrc::Remote { url, root } => remote_sets_bytes(url, root)?
+                .and_then(|b| pkg_set::SetsJson::from_json(&String::from_utf8_lossy(&b)).ok())
+                .unwrap_or_default(),
+        };
+        out.push((name, sets));
+    }
+    Ok(out)
+}
+
 /// The chain's repos as pin sources, highest precedence first -- the same
 /// ordering [`build_chain`] produces (explicit flags in order; else repos.d
 /// re-ordered by each repo's own attested consume edge, then priority; else

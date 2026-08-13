@@ -2,8 +2,43 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 83
-last_updated = "2026-08-11"
+last_updated = "2026-08-13"
 notes = """
+2026-08-13 (`pkg list --sets`, maintainer-requested): on a machine installed
+from a set, the list is mostly that set, and nothing said so. `--sets` now
+collapses every row an installed selection root accounts for into one `+set`
+row, leaving what the sets do not explain -- the complement of `pkg list-sets`,
+which asks how much of each set is installed rather than how much of the
+installed list each set explains.
+
+Claiming follows install's own expansion, so the collapse means exactly "the
+set put this here": a bare member covers the package's runtime subpkgs (plus
+whatever [install] include_subpkgs widens it by), a name/subpkg member covers
+that subpkg alone. A dev/man/debug row therefore survives, which is the point.
+Each row is claimed by at most one root, first in sort order, so overlapping
+sets attribute deterministically and never double-count. Every recorded root
+gets a row even at zero -- including one the chain no longer defines, which
+carries the reason, same as list-sets.
+
+The bracket counts what left THIS view (package rows under --main, subpkg rows
+flat), not the raw claim count, so it always adds up to the lines no longer
+shown. JSON attributes rather than removes: every subpkg keeps its entry with
+a new "set" key (null when unclaimed) and a top-level "sets" array; neither
+appears without the flag, so the documented flat shape is unchanged.
+
+Cost stayed where it was: the installed path still refuses to build a manifest
+index, so new common::repo_sets reads each repo's metadata/sets.json alone,
+ordered exactly like repo_owners. --all reuses the chain it already built.
+Under --all an unreadable state degrades to no collapse with a warning (the
+list still comes from the chain); the installed path errors, since it is a
+state query either way.
+
+Tests: 9 unit (Cover/SetView -- include_subpkgs widening, overlap order,
+contributor union, both counting units, unresolved and undefined roots) + 9
+integration through the real binary. docs/man/pkg/pkg-list.1 documents the flag,
+the two output shapes and the JSON keys; roff renders clean. Full pkg-cli suite
+green.
+
 2026-08-11 (state-root flag day): /var/lib/pkg is the state root everywhere.
 `--state-root` and `--repo` defaulted to /var/lib/urlinux while docs, `pkg
 compose root` and every design/component doc said /var/lib/pkg -- the code had

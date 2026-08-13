@@ -733,6 +733,16 @@ pub struct ListArgs {
                 source) stay on their own `name/subpkg` row."
     )]
     pub main: bool,
+
+    #[arg(
+        long,
+        help = "Collapse every row an installed set accounts for into one \
+                `+set` row, leaving only what the sets do not explain. A set \
+                member's bare name covers that package's runtime subpackages; \
+                a `name/subpkg` member covers exactly that subpackage. Each \
+                row is claimed by at most one set, the first in sort order."
+    )]
+    pub sets: bool,
 }
 
 #[derive(Args, Debug)]

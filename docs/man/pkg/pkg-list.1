@@ -1,10 +1,11 @@
-.TH PKG\-LIST 1 "2026-08-11" "urlinux" "urlinux Manual"
+.TH PKG\-LIST 1 "2026-08-13" "urlinux" "urlinux Manual"
 .SH NAME
 pkg-list \- list installed packages, or everything the chain makes current
 .SH SYNOPSIS
 .B pkg list
 .RI [ \-\-all ]
 .RI [ \-\-main ]
+.RI [ \-\-sets ]
 .SH DESCRIPTION
 With no options, lists the installed set: one row per installed subpackage,
 with its version-release and the repository it came from.
@@ -34,6 +35,42 @@ stay on their own
 .IR name / subpkg
 row. This is a presentation flag only; JSON is always the flat per-subpackage
 list.
+.TP
+.B \-\-sets
+Collapse every row an installed set accounts for into a single
+.IB + set
+row, leaving only what the sets do not explain. On a machine installed from
+.BR +sys ,
+most of the list is the set, and this is what says so.
+.IP
+A set member's bare name covers that package's runtime subpackages -- the same
+expansion
+.BR pkg-install (1)
+used to put them there, including anything
+.B [install] include_subpkgs
+widens it by -- so a
+.BR dev ,
+.B man
+or
+.B debug
+subpackage the set never asked for stays on its own row. A
+.IR name / subpkg
+member covers exactly that subpackage.
+.IP
+Each row is claimed by at most one set: the first in sort order, so two sets
+naming the same package attribute it deterministically and never double-count.
+Every recorded set root gets a row even when it accounts for nothing --
+including one the chain no longer defines, which is reported rather than
+dropped. The version column reads
+.B \-
+because a set is unversioned by construction: it names members, and the pins
+chain decides what each currently is. The repository column names every repo
+contributing members, since sets union across the chain rather than shadowing
+(see
+.BR pkg-sets (7)).
+.IP
+Presentation only in human output; in JSON no row is ever removed. See JSON
+below.
 .PP
 All global options apply; see
 .BR pkg (1).
@@ -53,6 +90,28 @@ Collapsed with
 .EX
 alsa\-lib            1.2.16.1-2   Common  [/bin, /data, /lib]
 alsa\-lib/dev        1.2.16.1-2   Common
+.EE
+.PP
+Collapsed further with
+.BR \-\-sets ,
+on a machine whose only set root is
+.BR +sys :
+.PP
+.EX
++sys          \-           Common  [412 packages]
+alsa\-lib/dev  1.2.16.1-2  Common
+emacs         30.1-1      Common  [/bin, /data]
+.EE
+.PP
+The bracket counts what left
+.IR "this view" :
+package rows under
+.BR \-\-main ,
+subpackage rows without it, so it always adds up to the lines no longer shown.
+A root that explains nothing carries the reason instead:
+.PP
+.EX
++ghost        \-           \-       (not defined by any repo in the current chain)
 .EE
 .PP
 With nothing to show:
@@ -89,6 +148,29 @@ is null except for multi-installable packages. JSON is always the flat
 per-subpackage list, whether or not
 .B \-\-main
 was passed.
+.PP
+.B \-\-sets
+attributes rather than removes: every subpackage keeps its entry, now carrying
+the root that accounts for it, and the roots ride alongside.
+.PP
+.EX
+{
+  "ok": true,
+  "source": "installed",
+  "packages": [ { ..., "set": "sys" | null } ],
+  "sets": [ { "name":..., "repos": [...], "packages":..., "subpackages":...,
+              "unresolved": null } ]
+}
+.EE
+.PP
+.B packages
+counts the distinct package names a set claimed,
+.B subpackages
+the rows.
+.B unresolved
+is a sentence when the set does not expand, else null. Neither key is present
+without
+.BR \-\-sets .
 .SH EXAMPLES
 .SS What is installed
 .PP
@@ -101,6 +183,21 @@ pkg list \-\-main
 .EX
 pkg list \-\-all
 pkg list \-\-all \-\-main
+.EE
+.SS What the sets do not explain
+.PP
+.EX
+pkg list \-\-sets \-\-main
+.EE
+.PP
+.B pkg list\-sets
+answers the complementary question -- how much of each set is installed,
+rather than how much of the installed list each set accounts for.
+.SS Everything installed that no set asked for
+.PP
+.EX
+pkg \-\-json list \-\-sets \e
+  | jq \-r '.packages[] | select(.set == null) | "\e(.name)/\e(.subpkg)"'
 .EE
 .SS Counting
 .PP
@@ -172,6 +269,8 @@ diff \-u /tmp/a /tmp/b
 .BR pkg-query (1),
 .BR pkg-info (1),
 .BR pkg-list-sets (1),
+.BR pkg-install (1),
 .BR pkg-state (5),
 .BR pkg-chain (7),
+.BR pkg-sets (7),
 .BR pkg-subpkgs (7)

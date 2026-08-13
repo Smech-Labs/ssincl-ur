@@ -49,6 +49,34 @@ fn openssl_and_zlib() -> (std::path::PathBuf, std::path::PathBuf, tempfile::Temp
     (repo, state_root, tmp)
 }
 
+/// Write `metadata/sets.json` with the published schema envelope.
+fn write_sets(repo: &std::path::Path, sets: &[(&str, &[&str])]) {
+    let meta = repo.join("metadata");
+    std::fs::create_dir_all(&meta).unwrap();
+    let entries: Vec<String> = sets
+        .iter()
+        .map(|(name, members)| {
+            let m: Vec<String> = members.iter().map(|x| format!("\"{x}\"")).collect();
+            format!("\"{name}\":{{\"members\":[{}]}}", m.join(","))
+        })
+        .collect();
+    std::fs::write(
+        meta.join("sets.json"),
+        format!("{{\"schema\":1,\"sets\":{{{}}}}}", entries.join(",")),
+    )
+    .unwrap();
+}
+
+/// Record each name as an installed set selection root.
+fn write_set_roots(state_root: &std::path::Path, sets: &[&str]) {
+    let mut state = pkg_state::open(state_root).unwrap();
+    let mut roots = state.roots().clone();
+    for s in sets {
+        roots.add_set(*s);
+    }
+    state.write_roots(&roots).unwrap();
+}
+
 fn stdout_of(out: &std::process::Output) -> String {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).to_string()
@@ -228,6 +256,234 @@ fn list_unowned_name_is_dash() {
     let s = stdout_of(&out);
     assert!(s.contains("ghost/bin"), "{s}");
     assert!(s.contains(" -"), "unowned name should show `-`:\n{s}");
+}
+
+/// The whole point of `--sets`: an installed set accounts for its members, so
+/// they leave the list and the set speaks for them in one row.
+#[test]
+fn list_sets_collapses_claimed_rows_into_one_set_row() {
+    let (repo, state, _g) = openssl_and_zlib();
+    write_sets(&repo, &[("sys", &["openssl"])]);
+    write_set_roots(&state, &["sys"]);
+    let out = run(&[
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+        "--sets",
+        "--main",
+    ]);
+    let s = stdout_of(&out);
+    // One row for the set, counting the collapsed package row it removed.
+    assert!(s.contains("+sys"), "{s}");
+    assert!(s.contains("[1 package]"), "{s}");
+    assert!(s.contains("local"), "contributing repo not named:\n{s}");
+    // openssl's runtime row is gone -- that is what the set explains.
+    assert!(!s.contains("[/bin, /data, /lib]"), "runtime row survived:\n{s}");
+    // What the set did NOT ask for stays visible, and so does zlib.
+    for line in ["openssl/dev", "openssl/man", "openssl/debug", "[/lib]"] {
+        assert!(s.contains(line), "missing {line} in:\n{s}");
+    }
+}
+
+/// Flat mode collapses the same rows, and says so in subpackages -- the unit
+/// the view is actually rendering.
+#[test]
+fn list_sets_flat_counts_subpackages() {
+    let (repo, state, _g) = openssl_and_zlib();
+    write_sets(&repo, &[("sys", &["openssl"])]);
+    write_set_roots(&state, &["sys"]);
+    let out = run(&[
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+        "--sets",
+    ]);
+    let s = stdout_of(&out);
+    assert!(s.contains("[3 subpackages]"), "{s}");
+    for gone in ["openssl/bin", "openssl/data", "openssl/lib\n"] {
+        assert!(!s.contains(gone), "{gone} should have been claimed:\n{s}");
+    }
+    assert!(s.contains("openssl/dev"), "{s}");
+    assert!(s.contains("zlib/lib"), "{s}");
+}
+
+/// A bare-name member means the package's runtime content, so a set naming
+/// `openssl` never swallows its dev/man/debug rows; a coordinate member takes
+/// exactly the subpackage it names and nothing else.
+#[test]
+fn list_sets_coordinate_member_claims_only_that_subpkg() {
+    let (repo, state, _g) = openssl_and_zlib();
+    write_sets(&repo, &[("sys", &["openssl/dev"])]);
+    write_set_roots(&state, &["sys"]);
+    let out = run(&[
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+        "--sets",
+    ]);
+    let s = stdout_of(&out);
+    assert!(s.contains("[1 subpackage]"), "{s}");
+    assert!(!s.contains("openssl/dev"), "the coordinate member should be claimed:\n{s}");
+    assert!(s.contains("openssl/bin"), "runtime rows are not the member:\n{s}");
+    assert!(s.contains("openssl/man"), "{s}");
+}
+
+/// Two sets naming the same package: the first in sort order claims it, once.
+/// Attribution must not depend on iteration luck, and no row is counted twice.
+#[test]
+fn list_sets_overlapping_roots_claim_deterministically() {
+    let (repo, state, _g) = openssl_and_zlib();
+    write_sets(&repo, &[("aaa", &["openssl"]), ("zzz", &["openssl"])]);
+    write_set_roots(&state, &["zzz", "aaa"]);
+    let out = run(&[
+        "--json",
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+        "--sets",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let sets = v["sets"].as_array().unwrap();
+    assert_eq!(sets.len(), 2, "{v}");
+    let of = |n: &str| {
+        sets.iter().find(|s| s["name"] == n).unwrap_or_else(|| panic!("{n} absent: {v}")).clone()
+    };
+    assert_eq!(of("aaa")["subpackages"], 3, "{v}");
+    assert_eq!(of("zzz")["subpackages"], 0, "already claimed by aaa: {v}");
+    assert_eq!(of("aaa")["packages"], 1, "{v}");
+}
+
+/// An installed root the chain no longer defines is reported, never dropped:
+/// a set that vanished upstream is exactly what the operator needs to see.
+#[test]
+fn list_sets_root_the_chain_no_longer_defines_is_shown() {
+    let (repo, state, _g) = openssl_and_zlib();
+    write_sets(&repo, &[("sys", &["openssl"])]);
+    write_set_roots(&state, &["ghost"]);
+    let out = run(&[
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+        "--sets",
+        "--main",
+    ]);
+    let s = stdout_of(&out);
+    assert!(s.contains("+ghost"), "{s}");
+    assert!(s.contains("not defined by any repo"), "{s}");
+    // It explains nothing, so nothing is collapsed.
+    assert!(s.contains("[/bin, /data, /lib]"), "{s}");
+}
+
+/// No recorded set roots: --sets is a no-op, not an empty list.
+#[test]
+fn list_sets_without_roots_lists_everything() {
+    let (repo, state, _g) = openssl_and_zlib();
+    write_sets(&repo, &[("sys", &["openssl"])]);
+    let plain = stdout_of(&run(&[
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+    ]));
+    let with_sets = stdout_of(&run(&[
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+        "--sets",
+    ]));
+    assert_eq!(plain, with_sets, "an unselected set must not collapse anything");
+}
+
+/// JSON attributes rather than removes: every subpkg still has its entry, now
+/// carrying the root that accounts for it.
+#[test]
+fn list_sets_json_attributes_without_removing_rows() {
+    let (repo, state, _g) = openssl_and_zlib();
+    write_sets(&repo, &[("sys", &["openssl"])]);
+    write_set_roots(&state, &["sys"]);
+    let out = run(&[
+        "--json",
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+        "--sets",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let pkgs = v["packages"].as_array().unwrap();
+    assert_eq!(pkgs.len(), 7, "no row is removed from JSON: {v}");
+    let set_of = |name: &str, subpkg: &str| {
+        pkgs.iter()
+            .find(|p| p["name"] == name && p["subpkg"] == subpkg)
+            .unwrap_or_else(|| panic!("{name}/{subpkg} absent"))["set"]
+            .clone()
+    };
+    assert_eq!(set_of("openssl", "bin"), "sys");
+    assert_eq!(set_of("openssl", "dev"), serde_json::Value::Null);
+    assert_eq!(set_of("zlib", "lib"), serde_json::Value::Null);
+    let sets = v["sets"].as_array().unwrap();
+    assert_eq!(sets[0]["name"], "sys");
+    assert_eq!(sets[0]["repos"][0], "local");
+    assert_eq!(sets[0]["packages"], 1);
+    assert_eq!(sets[0]["subpackages"], 3);
+    assert_eq!(sets[0]["unresolved"], serde_json::Value::Null);
+}
+
+/// Without --sets the JSON shape is untouched -- no `set` key, no `sets` array.
+#[test]
+fn list_json_without_sets_flag_is_unchanged() {
+    let (repo, state, _g) = openssl_and_zlib();
+    write_sets(&repo, &[("sys", &["openssl"])]);
+    write_set_roots(&state, &["sys"]);
+    let out = run(&[
+        "--json",
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+    ]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v.get("sets").is_none(), "{v}");
+    assert!(v["packages"][0].get("set").is_none(), "{v}");
+}
+
+/// The repo view collapses too: the installed roots overlay whatever rows the
+/// chain offers.
+#[test]
+fn list_all_sets_collapses_repo_rows() {
+    let (repo, state, _g) = openssl_and_zlib();
+    write_sets(&repo, &[("sys", &["openssl"])]);
+    write_set_roots(&state, &["sys"]);
+    let out = run(&[
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+        "--all",
+        "--sets",
+    ]);
+    let s = stdout_of(&out);
+    assert!(s.contains("+sys"), "{s}");
+    assert!(!s.contains("openssl/bin"), "{s}");
+    assert!(s.contains("zlib/lib"), "{s}");
 }
 
 #[test]

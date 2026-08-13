@@ -116,7 +116,7 @@ A miss exits non-zero with the error envelope. `variant` is non-null only
 for multi-installable packages. `provides`/`requires`/`conflicts`/`files` keys
 are present only when their flag is passed; `mode` is 4-digit octal.
 
-## `pkg list [--all] [--main]`
+## `pkg list [--all] [--main] [--sets]`
 
 ```
 {
@@ -144,6 +144,30 @@ repo that answers for the name, or `null` when no configured repo carries it.
 version, release); `--main` is a human-presentation flag and does not change
 the JSON shape. `variant` is non-null only for multi-installable packages. An
 empty set is `"packages": []`, exit 0.
+
+`--sets` attributes rather than removes -- no row ever leaves the JSON. Each
+package gains `"set"`, the installed selection root that accounts for it or
+`null`, and the roots ride alongside:
+
+```
+  "sets": [
+    {
+      "name":        "<set>",
+      "repos":       ["<repo-name>", ...],
+      "packages":    <usize>,
+      "subpackages": <usize>,
+      "unresolved":  null | "<why>"
+    },
+    ...
+  ]
+```
+
+`repos` is every repo contributing members (sets union across the chain rather
+than shadowing). `packages` counts the distinct package names the set claimed,
+`subpackages` the rows. `unresolved` is a sentence when the set does not expand
+-- including a recorded root the chain no longer defines, which is reported,
+never dropped -- and the set then claims nothing. Neither `set` nor `sets` is
+present without `--sets`.
 
 ## `pkg info <manifest-path>`
 
