@@ -167,6 +167,14 @@ impl<'a> Context<'a> {
         self
     }
 
+    /// Best-effort dispatcher topology for the registry-stack resolvers (the
+    /// build_dep suggestion filter behind `redo` / `candidate_submit` /
+    /// `rust_plan`). No dispatcher configured, or an unreachable one, yields
+    /// `None` and the stack degrades to the target registry alone.
+    pub fn topology(&self) -> Option<crate::decision::TopologyView> {
+        self.dispatcher.as_ref().and_then(|d| d.client.layout().ok())
+    }
+
     /// Project the decision-relevant fields into a [`DecisionCtx`]
     /// for the shared decision core.
     pub fn decision_ctx(&self) -> crate::decision::DecisionCtx<'_> {
@@ -2186,6 +2194,9 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         ));
     }
 
+    let topology = ctx.topology();
+    let stack =
+        crate::decision::RegistryStack::with_topology(&ctx.registry_set, topology.as_ref());
     let outcome =
         crate::closure::redo_into_closure(
             dirs,
@@ -2197,7 +2208,7 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
             bump_release,
             &meta,
             &attribution,
-            Some(&ctx.registry_set),
+            Some(&stack),
         )
             .map_err(|e| e.to_string())?;
     let woken = wake_designer_if_configured(ctx);
@@ -2243,6 +2254,9 @@ fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<Value, Strin
         ));
     }
 
+    let topology = ctx.topology();
+    let stack =
+        crate::decision::RegistryStack::with_topology(&ctx.registry_set, topology.as_ref());
     let outcome = crate::closure::submit_candidate_into_closure(
         dirs,
         ctx.journal,
@@ -2251,7 +2265,7 @@ fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<Value, Strin
         src,
         &upstream,
         &attribution,
-        Some(&ctx.registry_set),
+        Some(&stack),
     )
     .map_err(|e| e.to_string())?;
     let woken = if outcome.deduped {
@@ -2371,10 +2385,13 @@ fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
 
+    let topology = ctx.topology();
+    let stack =
+        crate::decision::RegistryStack::with_topology(&ctx.registry_set, topology.as_ref());
     let (outcomes, applied) = crate::rust_lock::submit_plan(
         dirs,
         ctx.journal,
-        &ctx.registry_set,
+        &stack,
         &plan,
         &names,
         &closure,

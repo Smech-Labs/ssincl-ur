@@ -105,6 +105,15 @@ impl ApiState {
         self.journal.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Best-effort dispatcher topology for the registry-stack resolvers (the
+    /// build_dep suggestion filter). `None` -- unconfigured fetcher or an
+    /// unreachable dispatcher -- degrades the stack to the target registry
+    /// alone, which is what these paths did before the floor chain was folded
+    /// back in.
+    fn topology(&self) -> Option<crate::decision::TopologyView> {
+        self.topology_fetch.as_ref().and_then(|f| f())
+    }
+
     fn decision_ctx<'a>(&'a self, journal: &'a Journal) -> DecisionCtx<'a> {
         DecisionCtx {
             journal,
@@ -1667,6 +1676,11 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
         }
     }
 
+    let topology = state.topology();
+    let stack = crate::decision::RegistryStack::with_topology(
+        &state.registry_set,
+        topology.as_ref(),
+    );
     let outcome = match crate::closure::redo_into_closure(
         dirs,
         &journal,
@@ -1677,7 +1691,7 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
         true,
         &crate::closure::RedoMeta::default(),
         &crate::model::Attribution::operator(),
-        Some(&state.registry_set),
+        Some(&stack),
     ) {
         Ok(o) => o,
         Err(crate::error::Error::ConfigInvalid { field, reason }) => {
@@ -1914,6 +1928,11 @@ fn recipes_seed_from_url(state: &ApiState, body: &Value) -> HttpResponse {
             return HttpResponse::err(500, e.to_string());
         }
     }
+    let topology = state.topology();
+    let stack = crate::decision::RegistryStack::with_topology(
+        &state.registry_set,
+        topology.as_ref(),
+    );
     let submit = match crate::closure::submit_candidate_into_closure(
         dirs,
         &journal,
@@ -1922,7 +1941,7 @@ fn recipes_seed_from_url(state: &ApiState, body: &Value) -> HttpResponse {
         &fetched.candidate_dir,
         &url,
         &crate::model::Attribution::operator(),
-        Some(&state.registry_set),
+        Some(&stack),
     ) {
         Ok(o) => o,
         Err(crate::error::Error::ConfigInvalid { field, reason }) => {

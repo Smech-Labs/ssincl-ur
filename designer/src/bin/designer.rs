@@ -11,8 +11,8 @@ use std::process::ExitCode;
 use std::path::{Path, PathBuf};
 
 use designer::{
-    ClosureState, Config, DataDirs, DispatcherClient, Journal, NewSeedSuggestion, Runner,
-    RebuildDispatcher, SCHEMA_VERSION, Step, SuggestionConfidence, SuggestionSource, closure,
+    ClosureState, Config, DataDirs, DispatcherClient, Journal, NewSeedSuggestion, RegistrySet,
+    Runner, RebuildDispatcher, SCHEMA_VERSION, Step, SuggestionConfidence, SuggestionSource, closure,
     format_recipe,
     init_data_dir, lint_recipe, lint_recipe_dir, parse_name_version_from_url,
 };
@@ -372,6 +372,26 @@ fn resolve_data_dir(explicit_root: Option<String>, ctx: &str) -> Result<String, 
             Err(ExitCode::from(2))
         }
     }
+}
+
+type StackParts = (Option<RegistrySet>, Option<designer::decision::TopologyView>);
+
+/// The two halves a [`designer::decision::RegistryStack`] is built from: the
+/// configured registry set, plus a best-effort dispatcher topology snapshot.
+/// The topology supplies the closure's floor chain, so a build_dep already
+/// registered in a floor registry (base, under a common closure) is filtered
+/// out of the auto-seeded `ClosureExpand` suggestions instead of being
+/// re-offered to the operator once per closure. Both halves are optional:
+/// unreadable config or an unreachable dispatcher means less filtering, never
+/// a wrong seed.
+fn registry_stack_parts(config_path: &Path) -> StackParts {
+    let Ok(cfg) = Config::read(config_path) else {
+        return (None, None);
+    };
+    let topology = DispatcherClient::from_token_source(&cfg.dispatcher_socket, &cfg.dispatcher_token)
+        .ok()
+        .and_then(|c| c.layout().ok());
+    (Some(cfg.registry_set()), topology)
 }
 
 /// Leading non-flag tokens, capped at `max` -- the positionals that
@@ -1008,8 +1028,11 @@ fn load_closure<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let registry_set = Config::read(&dirs.config_path).ok().map(|c| c.registry_set());
-    match closure::load_to_journal(&j, &spec, spec_path, &dirs.root, registry_set.as_ref()) {
+    let (registry_set, topology) = registry_stack_parts(&dirs.config_path);
+    let stack = registry_set
+        .as_ref()
+        .map(|s| designer::decision::RegistryStack::with_topology(s, topology.as_ref()));
+    match closure::load_to_journal(&j, &spec, spec_path, &dirs.root, stack.as_ref()) {
         Ok(id) => {
             println!(
                 "designer load-closure: ok\n  closure:      {} (id {id})\n  seeds:        {}\n  data dir:     {}",
@@ -1105,7 +1128,10 @@ fn import_registry<I: Iterator<Item = String>>(args: I) -> ExitCode {
             dirs.config_path.display()
         );
     }
-    let registry_set = Config::read(&dirs.config_path).ok().map(|c| c.registry_set());
+    let (registry_set, topology) = registry_stack_parts(&dirs.config_path);
+    let stack = registry_set
+        .as_ref()
+        .map(|s| designer::decision::RegistryStack::with_topology(s, topology.as_ref()));
     match closure::import_registry_tree(
         &j,
         &dirs,
@@ -1114,7 +1140,7 @@ fn import_registry<I: Iterator<Item = String>>(args: I) -> ExitCode {
         &closure_name,
         note.as_deref(),
         activate,
-        registry_set.as_ref(),
+        stack.as_ref(),
     ) {
         Ok(o) => {
             println!(
@@ -1309,14 +1335,16 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
             let auto_seeded = recipe_path
                 .as_deref()
                 .map(|p| {
-                    let registry_set =
-                        Config::read(&dirs.config_path).ok().map(|c| c.registry_set());
+                    let (registry_set, topology) = registry_stack_parts(&dirs.config_path);
+                    let stack = registry_set.as_ref().map(|s| {
+                        designer::decision::RegistryStack::with_topology(s, topology.as_ref())
+                    });
                     closure::seed_build_deps_from_recipe(
                         &journal,
                         &closure_id,
                         Path::new(p),
                         seed_name,
-                        registry_set.as_ref(),
+                        stack.as_ref(),
                     )
                     .unwrap_or(0)
                 })
@@ -1453,7 +1481,10 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
 
-    let registry_set = Config::read(&dirs.config_path).ok().map(|c| c.registry_set());
+    let (registry_set, topology) = registry_stack_parts(&dirs.config_path);
+    let stack = registry_set
+        .as_ref()
+        .map(|s| designer::decision::RegistryStack::with_topology(s, topology.as_ref()));
     let outcome = match closure::redo_into_closure(
         &dirs,
         &journal,
@@ -1464,7 +1495,7 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
         bump_release,
         &meta,
         &designer::model::Attribution::operator(),
-        registry_set.as_ref(),
+        stack.as_ref(),
     ) {
         Ok(o) => o,
         Err(e) => {

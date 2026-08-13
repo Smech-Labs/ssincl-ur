@@ -22,7 +22,6 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::closure::{SubmitOutcome, submit_candidate_into_closure};
-use crate::config::RegistrySet;
 use crate::error::Error;
 use crate::journal::Journal;
 use crate::layout::DataDirs;
@@ -1314,7 +1313,7 @@ pub fn write_plan_recipes(
 pub fn submit_plan(
     dirs: &DataDirs,
     journal: &Journal,
-    registry_set: &RegistrySet,
+    stack: &crate::decision::RegistryStack<'_>,
     plan: &RustLockPlan,
     names: &CrateNames,
     closure_name: &str,
@@ -1362,7 +1361,7 @@ pub fn submit_plan(
             &c.dir,
             upstream,
             if c.is_bin { attribution } else { &dep_attribution },
-            Some(registry_set),
+            Some(stack),
         )?;
         journal.set_target_plan_id(&outcome.target_id, &plan_id)?;
         outcomes.push(outcome);

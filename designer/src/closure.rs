@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::RegistrySet;
+use crate::decision::RegistryStack;
 use crate::error::Error;
 use crate::id::{ClosureId, TargetId};
 use crate::journal::Journal;
@@ -223,7 +223,7 @@ pub fn load_to_journal(
     spec: &ClosureSpec,
     spec_path: &Path,
     data_root: &Path,
-    registry_set: Option<&RegistrySet>,
+    stack: Option<&RegistryStack<'_>>,
 ) -> Result<ClosureId, Error> {
     spec.validate()?;
     for seed in &spec.seeds {
@@ -264,7 +264,7 @@ pub fn load_to_journal(
                 &closure_id,
                 Path::new(recipe_dir),
                 &seed.name,
-                registry_set,
+                stack,
             );
         }
     }
@@ -492,21 +492,21 @@ pub fn replan_closure_ranks(
 /// path so an operator can see the full transitive surface a
 /// recipe wants without having to read recipe.toml by hand.
 ///
-/// When `registry_set` is `Some`, a dep already published in the
-/// registry the closure resolves to (and the registries it consumes,
-/// once that graph is modelled) is skipped: it is already built and
-/// available, so seeding it would be noise. `None` disables the
-/// registry filter (the within-closure dedup still applies) -- the
+/// When `stack` is `Some`, a dep already published across the registry
+/// stack the closure resolves to -- its target registry plus the floor
+/// chain the dispatcher topology reports -- is skipped: it is already
+/// built and available, so seeding it would be noise. `None` disables
+/// the registry filter (the within-closure dedup still applies) -- the
 /// shape tests and any caller without resolved config use.
 pub fn seed_build_deps_from_recipe(
     journal: &Journal,
     closure_id: &ClosureId,
     recipe_dir: &Path,
     parent_target_name: &str,
-    registry_set: Option<&RegistrySet>,
+    stack: Option<&RegistryStack<'_>>,
 ) -> Result<u32, Error> {
-    let provided = match registry_set {
-        Some(set) => registry_provided_names(journal, closure_id, set),
+    let provided = match stack {
+        Some(stack) => registry_provided_names(journal, closure_id, stack),
         None => HashSet::new(),
     };
     let recipe_path = recipe_dir.join("recipe.toml");
@@ -564,17 +564,23 @@ pub fn seed_build_deps_from_recipe(
 /// Names already published across the registry stack the closure
 /// resolves to. A build_dep in this set is already built and
 /// registered, so emitting a `ClosureExpand` suggestion for it is
-/// noise. The stack is the closure's own target registry today and
-/// grows to include consumed registries when pkg-resolve's overlay
-/// resolver lands (docs/design/catalog.md `consumes`); presence is a
-/// union, so the consume-precedence/shadowing rules do not affect this
-/// filter. Best-effort: an unresolvable closure, a missing default, or
-/// an unreadable `registry.toml` yields no filtering rather than
-/// suppressing every suggestion.
+/// noise.
+///
+/// The stack is the closure's own target registry plus its transitive
+/// floor chain, read from the dispatcher topology -- the same substrate
+/// the build resolves against. A `common` closure floors on Base, so a
+/// base-registered dep (pcre2, zlib, expat) is filtered rather than
+/// re-suggested to the operator once per closure. Presence is a union,
+/// so floor precedence/shadowing does not affect this filter.
+///
+/// Best-effort: an unresolvable closure, a missing default, an
+/// unreachable dispatcher, or an unreadable `registry.toml` yields less
+/// filtering rather than suppressing every suggestion. Without a
+/// topology the stack degrades to the target registry alone.
 fn registry_provided_names(
     journal: &Journal,
     closure_id: &ClosureId,
-    registry_set: &RegistrySet,
+    stack: &RegistryStack<'_>,
 ) -> HashSet<String> {
     let registry = journal
         .get_closure(closure_id)
@@ -582,13 +588,7 @@ fn registry_provided_names(
         .flatten()
         .and_then(|c| c.registry);
     let mut names = HashSet::new();
-    // The closure's own target registry only. The consumed-registry union was
-    // aspirational ("grows to include consumed registries once that graph is
-    // modelled") and the registry consume graph is being retired: a build_dep
-    // provided by a lower floor layer is available on disk but not registered
-    // here, so at worst a redundant ClosureExpand suggestion is emitted (noise,
-    // human-reviewed), never a wrong build.
-    if let Some(root) = registry_set.recipe_root_for(registry.as_deref()) {
+    for root in stack.recipe_roots(registry.as_deref()) {
         if let Ok(Some(found)) =
             crate::reconcile::read_registered_recipe_names(&root.join("registry.toml"))
         {
@@ -650,7 +650,7 @@ pub fn import_registry_tree(
     closure_name: &str,
     note: Option<&str>,
     activate: bool,
-    registry_set: Option<&RegistrySet>,
+    stack: Option<&RegistryStack<'_>>,
 ) -> Result<ImportOutcome, Error> {
     if !is_valid_name(closure_name) {
         return Err(Error::ConfigInvalid {
@@ -794,7 +794,7 @@ pub fn import_registry_tree(
     let mut suggestions = 0u32;
     for (name, candidate, _release) in &prepared {
         suggestions +=
-            seed_build_deps_from_recipe(journal, &closure_id, candidate, name, registry_set)?;
+            seed_build_deps_from_recipe(journal, &closure_id, candidate, name, stack)?;
     }
     if activate {
         journal.set_closure_state(
@@ -1144,7 +1144,7 @@ pub fn redo_into_closure(
     bump_release: bool,
     meta: &RedoMeta,
     attribution: &crate::model::Attribution,
-    registry_set: Option<&RegistrySet>,
+    stack: Option<&RegistryStack<'_>>,
 ) -> Result<RedoOutcome, Error> {
     let (candidate_dir, bumped) =
         crate::recipe_gen::redo_from_recipe(dirs, name, src_recipe_dir, bump_release)?;
@@ -1201,7 +1201,7 @@ pub fn redo_into_closure(
         &closure_id,
         Path::new(&recipe_path_str),
         name,
-        registry_set,
+        stack,
     )
     .unwrap_or(0);
 
@@ -1296,7 +1296,7 @@ pub fn submit_candidate_into_closure(
     src_recipe_dir: &Path,
     upstream: &str,
     attribution: &crate::model::Attribution,
-    registry_set: Option<&RegistrySet>,
+    stack: Option<&RegistryStack<'_>>,
 ) -> Result<SubmitOutcome, Error> {
     // A submitted candidate is externally produced -- it must live outside
     // the data root, never inside the canonical tree. (redo, which clones a
@@ -1351,7 +1351,7 @@ pub fn submit_candidate_into_closure(
         false,
         &RedoMeta::default(),
         attribution,
-        registry_set,
+        stack,
     )?;
     Ok(SubmitOutcome {
         closure_id: outcome.closure_id,
@@ -2041,7 +2041,7 @@ recipe_path = "{}"
         // publishes gcc + make. binutils + glibc-devel are not in it.
         let registry_root =
             make_registry_tree(tmp.path(), &[("gcc", &[]), ("make", &[])], &[]);
-        let registry_set = RegistrySet::single("dev", registry_root);
+        let registry_set = crate::config::RegistrySet::single("dev", registry_root);
 
         let recipe_dir = tmp.path().join("m4-recipe");
         std::fs::create_dir_all(&recipe_dir).unwrap();
@@ -2072,7 +2072,8 @@ recipe_path = "{}"
         let spec = ClosureSpec::parse_str(&toml).unwrap();
         let j = Journal::open_in_memory().unwrap();
         // Closure registry is unset -> resolves to the single set's default.
-        load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root"), Some(&registry_set)).unwrap();
+        let stack = RegistryStack::new(&registry_set);
+        load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root"), Some(&stack)).unwrap();
 
         let pending = j
             .list_suggestions_by_state(crate::model::SuggestionState::Pending)
@@ -2087,13 +2088,15 @@ recipe_path = "{}"
         assert!(names.contains("glibc-devel"), "missing glibc-devel; got {names:?}");
     }
 
-    #[test]
-    fn seed_build_deps_skips_only_the_targets_own_names() {
-        // The consumed-registry union was retired: only the closure's own
-        // target registry filters. base publishes filesystem+llvm; common (the
-        // target) publishes make. A common closure's build_dep on `make` (its
-        // own) is filtered; `filesystem`/`llvm` (only in consumed base) are now
-        // surfaced; `cmake` (nowhere) is surfaced.
+    /// base publishes filesystem+llvm and realizes stage repo Base; common
+    /// publishes make, realizes Common, and floors on Base. A `clang` recipe in
+    /// a common closure needs all three plus `cmake` (registered nowhere).
+    fn floor_chain_fixture() -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        crate::config::RegistrySet,
+        ClosureSpec,
+    ) {
         let base_tmp = tempdir().unwrap();
         let base_root = make_registry_tree(base_tmp.path(), &[("filesystem", &[]), ("llvm", &[])], &[]);
         let common_tmp = tempdir().unwrap();
@@ -2106,12 +2109,12 @@ recipe_path = "{}"
             crate::config::RegistryRoot {
                 name: "common".into(),
                 root: common_root.to_str().unwrap().into(),
-                ..Default::default()
+                stage_repo: Some("Common".into()),
             },
             crate::config::RegistryRoot {
                 name: "base".into(),
                 root: base_root.to_str().unwrap().into(),
-                ..Default::default()
+                stage_repo: Some("Base".into()),
             },
         ];
         let registry_set = cfg.registry_set();
@@ -2143,22 +2146,76 @@ recipe_path = "{}"
             recipe_dir.display(),
         );
         let spec = ClosureSpec::parse_str(&toml).unwrap();
+        (base_tmp, common_tmp, registry_set, spec)
+    }
+
+    fn pending_suggestion_names(j: &Journal) -> std::collections::HashSet<String> {
+        j.list_suggestions_by_state(crate::model::SuggestionState::Pending)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect()
+    }
+
+    fn seeded_names(stack: &RegistryStack<'_>, spec: &ClosureSpec) -> std::collections::HashSet<String> {
         let j = Journal::open_in_memory().unwrap();
         // Closure registry unset -> resolves to the default ("common").
-        load_to_journal(&j, &spec, Path::new("p"), Path::new("/nonexistent-data-root"), Some(&registry_set)).unwrap();
-
-        let pending = j
-            .list_suggestions_by_state(crate::model::SuggestionState::Pending)
+        load_to_journal(&j, spec, Path::new("p"), Path::new("/nonexistent-data-root"), Some(stack))
             .unwrap();
-        let names: std::collections::HashSet<&str> =
-            pending.iter().map(|s| s.name.as_str()).collect();
+        pending_suggestion_names(&j)
+    }
+
+    #[test]
+    fn seed_build_deps_skips_names_the_floor_chain_already_publishes() {
+        // The bug this fixes: a common closure re-suggested every base-provided
+        // build_dep (pcre2, zlib, expat in production) because the filter read
+        // only its own target registry. With the dispatcher topology in hand it
+        // reads the floor chain too -- Common floors on Base -- so a
+        // base-registered dep is filtered exactly like a common-registered one.
+        let (_base_tmp, _common_tmp, registry_set, spec) = floor_chain_fixture();
+        let topology = crate::decision::TopologyView {
+            repos: vec![
+                crate::decision::TopologyRepo {
+                    name: "Common".into(),
+                    root: "/repo/Common".into(),
+                    buildroot_repo: Some("Base".into()),
+                    realizes: Some("common".into()),
+                    primary: true,
+                    watch: Default::default(),
+                },
+                crate::decision::TopologyRepo {
+                    name: "Base".into(),
+                    root: "/repo/Base".into(),
+                    buildroot_repo: None,
+                    realizes: Some("base".into()),
+                    primary: true,
+                    watch: Default::default(),
+                },
+            ],
+        };
+        let stack = RegistryStack::with_topology(&registry_set, Some(&topology));
+        let names = seeded_names(&stack, &spec);
+
         // Provided by the target `common` registry itself -> filtered out.
         assert!(!names.contains("make"), "make is in common (the target); got {names:?}");
-        // Only in the consumed `base` registry -> no longer filtered (the
-        // consume-stack union was retired), so now surfaced.
-        assert!(names.contains("filesystem"), "filesystem should surface now; got {names:?}");
-        assert!(names.contains("llvm"), "llvm should surface now; got {names:?}");
-        // Absent everywhere -> surfaced.
+        // Provided by the `base` floor -> filtered out. This is the fix.
+        assert!(!names.contains("filesystem"), "filesystem is in the base floor; got {names:?}");
+        assert!(!names.contains("llvm"), "llvm is in the base floor; got {names:?}");
+        // Registered nowhere in the stack -> still surfaced.
+        assert!(names.contains("cmake"), "missing cmake; got {names:?}");
+    }
+
+    #[test]
+    fn seed_build_deps_without_a_topology_skips_only_the_targets_own_names() {
+        // No dispatcher answer -> no floor chain to fold, so the stack degrades
+        // to the target registry alone. Less filtering (a redundant, human-
+        // reviewed suggestion), never a wrong seed.
+        let (_base_tmp, _common_tmp, registry_set, spec) = floor_chain_fixture();
+        let names = seeded_names(&RegistryStack::new(&registry_set), &spec);
+
+        assert!(!names.contains("make"), "make is in common (the target); got {names:?}");
+        assert!(names.contains("filesystem"), "filesystem should surface; got {names:?}");
+        assert!(names.contains("llvm"), "llvm should surface; got {names:?}");
         assert!(names.contains("cmake"), "missing cmake; got {names:?}");
     }
 

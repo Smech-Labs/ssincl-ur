@@ -188,6 +188,54 @@ pub(crate) fn floor_chain_names(view: &TopologyView, target_repo: &str) -> Vec<S
     out
 }
 
+/// A closure's registry stack: its target registry plus the transitive floor
+/// chain the dispatcher topology reports. Callers that hold a live topology
+/// snapshot pass it; `topology: None` degrades the stack to the target
+/// registry alone, which is what every path did between the consume graph's
+/// retirement and the floor chain being folded back in here.
+#[derive(Clone, Copy)]
+pub struct RegistryStack<'a> {
+    pub set: &'a RegistrySet,
+    pub topology: Option<&'a TopologyView>,
+}
+
+impl<'a> RegistryStack<'a> {
+    /// Target-registry-only stack, for callers with no dispatcher handle.
+    pub fn new(set: &'a RegistrySet) -> Self {
+        Self { set, topology: None }
+    }
+
+    pub fn with_topology(set: &'a RegistrySet, topology: Option<&'a TopologyView>) -> Self {
+        Self { set, topology }
+    }
+
+    /// Canonical recipe roots a closure in `closure_registry` (`None` -> the
+    /// default registry) resolves build_deps against: its transitive floor
+    /// chain deepest-first, then the target registry itself. Callers that key
+    /// by package name and overwrite therefore get nearest-wins precedence.
+    ///
+    /// Each floor-chain repo maps back to the designer registry that publishes
+    /// to it via its declared `stage_repo`; a floor layer with no local recipe
+    /// root (a synced federated repo on a consumer node) contributes nothing,
+    /// so the stack stays target-only there. A closure whose registry declares
+    /// no stage repo has no floor anchor and likewise resolves to its own root.
+    pub fn recipe_roots(&self, closure_registry: Option<&str>) -> Vec<PathBuf> {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        let target_repo = self.set.stage_repo_for(closure_registry);
+        if let (Some(view), Some(target)) = (self.topology, target_repo) {
+            for repo in floor_chain_names(view, target).iter().rev() {
+                if let Some(root) = self.set.recipe_root_by_stage_repo(repo) {
+                    roots.push(root.to_path_buf());
+                }
+            }
+        }
+        if let Some(root) = self.set.recipe_root_for(closure_registry) {
+            roots.push(root.to_path_buf());
+        }
+        roots
+    }
+}
+
 impl DecisionCtx<'_> {
     fn wake(&self) -> bool {
         match &self.pid_path {

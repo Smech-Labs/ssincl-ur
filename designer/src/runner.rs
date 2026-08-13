@@ -951,20 +951,22 @@ impl Runner {
     /// advances the package PAST it (an ABI re-cascade, sha2 0.10.9-4 -> -7)
     /// instead of clinging to the frozen release forever.
     fn write_closure_pins(&self, target: &Target, store: &Path) -> Result<(), Error> {
-        // The floor chain is anchored at the closure registry's declared stage
-        // repo. A closure whose registry declares none (a legacy single-registry
-        // deployment) has no chain to fold, so skip the topology fetch entirely
-        // -- both the base-pointer walk and the "caught up" check then resolve to
-        // the target's own root, unchanged. Otherwise fetch the dispatcher
-        // topology (best-effort): its floor chain is the overlay the build sees.
-        // Unreachable dispatcher -> no floor chain, but a build can't be
-        // dispatched then anyway.
+        // Both the base-pointer walk and the "caught up" check resolve against
+        // the dispatcher's floor chain -- the overlay the build itself sees.
         let closure = self.journal.get_closure(&target.closure_id)?;
-        let has_stage_repo = closure.as_ref().is_some_and(|c| {
-            self.config.registry_set().stage_repo_for(c.registry.as_deref()).is_some()
-        });
-        let topology = if has_stage_repo { self.dispatcher.layout().ok() } else { None };
+        let topology = self.topology_for(closure.as_ref().and_then(|c| c.registry.as_deref()));
         self.write_closure_pins_with_topology(target, store, topology.as_ref())
+    }
+
+    /// Best-effort dispatcher topology for a closure in `registry`, for the
+    /// registry-stack resolvers (closure pins, build_dep suggestion filter).
+    /// The floor chain is anchored at the registry's declared stage repo, so a
+    /// registry that declares none (a legacy single-registry deployment) has no
+    /// chain to fold and skips the fetch entirely. An unreachable dispatcher
+    /// yields `None`, degrading the stack to the target registry alone.
+    fn topology_for(&self, registry: Option<&str>) -> Option<crate::decision::TopologyView> {
+        self.config.registry_set().stage_repo_for(registry)?;
+        self.dispatcher.layout().ok()
     }
 
     fn write_closure_pins_with_topology(
@@ -981,25 +983,11 @@ impl Runner {
             std::collections::BTreeMap::new();
 
         // Base registry pointers: one current N-V-R per registered recipe,
-        // across the closure's target registry plus its transitive floor chain.
-        // Each floor-chain repo maps back to the designer registry that
-        // publishes to it (by declared `stage_repo`); a floor layer with no
-        // local recipe root (a synced federated repo on a consumer) contributes
-        // nothing, so the map stays target-only there. Iterate deepest floor
-        // first so a nearer registry's pointer overrides a deeper one on a name
-        // both ship.
-        let target_repo = set.stage_repo_for(closure.registry.as_deref()).map(str::to_string);
-        let mut recipe_roots: Vec<PathBuf> = Vec::new();
-        if let (Some(view), Some(target)) = (topology, target_repo.as_deref()) {
-            for repo in crate::decision::floor_chain_names(view, target).iter().rev() {
-                if let Some(root) = set.recipe_root_by_stage_repo(repo) {
-                    recipe_roots.push(root.to_path_buf());
-                }
-            }
-        }
-        if let Some(root) = set.recipe_root_for(closure.registry.as_deref()) {
-            recipe_roots.push(root.to_path_buf());
-        }
+        // across the closure's target registry plus its transitive floor chain,
+        // deepest floor first so a nearer registry's pointer overrides a deeper
+        // one on a name both ship.
+        let recipe_roots = crate::decision::RegistryStack::with_topology(&set, topology)
+            .recipe_roots(closure.registry.as_deref());
         for root in &recipe_roots {
             if let Ok(Some(names)) =
                 crate::reconcile::read_registered_recipe_names(&root.join("registry.toml"))
@@ -1911,6 +1899,8 @@ impl Runner {
         };
         let mut seeded = 0usize;
         let registry_set = self.config.registry_set();
+        let topology = self.topology_for(closure.registry.as_deref());
+        let stack = crate::decision::RegistryStack::with_topology(&registry_set, topology.as_ref());
         for job in &jobs {
             let consumer = job.recipe.as_str();
             // Never cascade onto the soname-bumper itself.
@@ -1944,7 +1934,7 @@ impl Runner {
                     crate::model::Origin::Abi,
                     abi_cause(&diff, &target.name),
                 ),
-                Some(&registry_set),
+                Some(&stack),
             )?;
             seeded += 1;
         }
