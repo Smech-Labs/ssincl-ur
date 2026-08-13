@@ -35,6 +35,98 @@ compose-disk), not an individual package. So the authoritative document is
 *per-composition*. But it must be *assembled* from per-package pieces, never
 recomputed by rescanning at compose time. Hence two tiers.
 
+## Minimum elements: the 2026 CISA baseline
+
+The target is CISA's 2026 revision of the SBOM minimum elements, issued with
+seventeen international partners, which supersedes the 2021 NTIA minimum
+elements as the procurement and regulatory baseline. It keeps the 2021 seven
+(supplier, component name, version, other unique identifiers, dependency
+relationship, SBOM author, timestamp) and adds: component hash and hash
+algorithm, licenses, generation context, tool name and version, SBOM format
+and format version, SBOM version, and an SBOM author signature. It also
+states completeness explicitly -- an SBOM covers all components including
+transitive dependencies, with no fixed minimum depth -- and replaces the old
+"known unknowns" with "explicitly identifying unknown information", which
+distinguishes what the author does not know from what the author
+deliberately withheld. Forks, derivation, and backports are out of scope
+pending further standardization.
+
+Most of the additions are free here, because they are projections of data the
+attestation DAG already pins:
+
+| Required element | Source in urlinux |
+|---|---|
+| supplier, component name, version | `pkg-meta` N-V-R plus subpkg |
+| other unique identifiers | the `pkg:` PURL (namespace TBD) and the payload sha256 |
+| dependency relationship | `compose-core::extract_closure` (Tier 2); `[[input]]` (build graph) |
+| component hash and algorithm | `[[output]].payload_sha256`, sha256 |
+| licenses | `[license]` in `pkg-meta`, per-file license data, `[[license_ref]]` |
+| SBOM author, timestamp | repo-server identity, `SOURCE_DATE_EPOCH` |
+| format, format version, SBOM version | serializer constants |
+| generation context | build-time from the recipe; see below |
+| tool name and version | **not recorded today**; see below |
+| SBOM author signature | Tier 1 inherits repo signing; **Tier 2 has none**; see below |
+
+Four of these need design that predates neither the format nor this baseline.
+
+### Generation context
+
+The field exists to separate an SBOM authored by the build that produced the
+artifact from one reconstructed by scanning a finished binary. urlinux is the
+strong case and should say so unambiguously: every component entry projects
+from the signed attestation record emitted by the build that made those
+bytes. Nothing is inferred from a scan of the composed image. The escalation
+pointer (below) is what makes the claim checkable rather than asserted.
+
+### Tool identity, which is not only an SBOM problem
+
+The record's `env_fingerprint` hashes `pkg-build`'s canonical base env and
+nothing else. The builder's *own version* is not pinned anywhere in the
+record. Two consequences, and the second is the serious one:
+
+1. The SBOM cannot truthfully fill "tool name and version" for a component's
+   provenance, only for the SBOM writer.
+2. A divergence report names no tool on either side, so an operator cannot
+   tell tool skew from a genuine reproducibility failure. `pkg provenance
+   rebuild` has already been revved in a way that changed replay semantics,
+   and diagnosing it took a hand-run rebuild and an ELF section diff.
+
+This is the schema-2 license-reference argument again: the builder is an
+unpinned input that perturbs output. The fix is a builder-identity field on
+the record, specified in
+[`buildroot-attestation.md`](buildroot-attestation.md) "Builder identity";
+`sbom-core` reads it for the per-component tool field and emits its own
+name and version for the document-level one. They are different tools and
+both are required.
+
+### Signing the Tier-2 document
+
+Tier 1 is generated inside repo-server at publish and inherits TUF trust.
+Tier 2 is assembled by compose-core at compose time, outside the repo trust
+root, with no key -- so the document regulation actually names, "the product
+placed on the market", is the unsigned one. Because the document is
+byte-reproducible (below), the signature covers a stable payload and a third
+party who recomposes gets identical bytes and can check the identical
+signature.
+
+Sign once in `sbom-core`, over the same canonical bytes for every backend,
+and vary only the envelope: a DSSE / in-toto envelope for compose-oci, which
+the OCI 1.1 referrer path wants regardless, and a detached `.sig` sidecar for
+compose-fhs / compose-slice / compose-disk. Recommended over signing each
+backend's attached form separately, which would make the same document verify
+differently depending on how it shipped.
+
+### Explicitly identifying unknown information
+
+An unresolved value must serialize as an explicit `NOASSERTION` carrying a
+reason, never be omitted and never be guessed. This bites in two live places:
+a license the corpus did not identify (the `resolve_unknown` queue is real,
+and an unidentified license must not silently vanish from the document), and
+a source with no determinable upstream supplier. "Withheld" is a distinct
+state from "unknown"; urlinux withholds nothing, so every unknown is a
+genuine unknown and the emitted document should assert that rather than leave
+it to inference.
+
 ## Two tiers
 
 ### Tier 1 -- per-package SBOM fragment (repo sidecar)
@@ -91,7 +183,9 @@ story. The standard formats bake in nondeterminism that must be pinned:
 - CycloneDX `metadata.timestamp` -> `SOURCE_DATE_EPOCH`.
 - Components canonically sorted (by purl / N-V-R) so the union is stable.
 
-This fits the existing no-wall-clock build discipline.
+This fits the existing no-wall-clock build discipline, and it is what makes
+the Tier-2 signature meaningful: a signature over a document that does not
+reproduce proves only who emitted it, not what it says.
 
 ## The escalation pointer (the differentiator inside a standard format)
 
@@ -106,7 +200,7 @@ graph.
 ## Format notes
 
 Emit both from the one model. SPDX is the more common regulatory /
-procurement ask (NTIA minimum elements); CycloneDX pairs better with the CVE
+procurement ask (the CISA minimum elements above); CycloneDX pairs better with the CVE
 pipeline (autobuilder-cve / cve-mcp / cve-watcher) via VEX. Component
 identity is the same N-V-R + SHA-256 the attestation pins; a `pkg:` PURL
 namespace for urlinux packages needs to be chosen. Relationships come from
@@ -122,3 +216,11 @@ than a typical flat SBOM.
 - compose-core: Tier-2 union step over the extracted closure.
 - Per-backend attachment: sidecar (fhs/slice/disk), OCI referrer (oci).
 - Choose the `pkg:` PURL namespace; wire the `provenance/` escalation ref.
+- Tier-2 signing: one signer in `sbom-core`, DSSE envelope for oci, detached
+  `.sig` for the others.
+- `NOASSERTION`-with-reason for unresolved license / supplier, with a test
+  that an unidentified license reaches the document rather than being dropped.
+
+The builder-identity record field is *not* scoped here. It is an attestation
+change with its own consumer (`pkg provenance rebuild`) and lands
+independently of any SBOM work; this doc only consumes it.
