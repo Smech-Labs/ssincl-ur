@@ -6,6 +6,7 @@
 mod common;
 
 use common::simple;
+use pkg_format::Capability;
 use pkg_resolve::{
     Goal, PackageId, PackageSpec, RepoIndex, Resolver, Selected,
 };
@@ -50,4 +51,46 @@ fn conflict_reason_renders_no_version_matches_detail() {
     let msg = resolver.explain_failure(&err);
     assert!(msg.contains("no available version matches"), "{msg}");
     assert!(msg.contains("have: 1.0"), "{msg}");
+}
+
+// Conflict Display, one-party case (error.rs:64): a capability nothing
+// provides is a missing dependency, not a conflict. Naming the requirer as
+// its own blocker ("xrandr/bin requires 'interp:nickle' but xrandr/bin
+// blocks it") reads as a conflicts entry the operator will not find,
+// because there isn't one.
+#[test]
+fn missing_provider_does_not_accuse_the_requirer_of_blocking_itself() {
+    let mut app = simple("xrandr", "bin", "1.5.4");
+    app.deps.requires.insert(Capability::interp("nickle"), String::new());
+    let mut repo = RepoIndex::new();
+    repo.insert(app);
+    let resolver = Resolver::from_repo(&repo);
+    let err = resolver
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("xrandr", "bin")))])
+        .unwrap_err();
+    let msg = resolver.explain_failure(&err);
+    assert!(!msg.contains("blocks it"), "nothing blocks it: {msg}");
+    assert!(msg.contains("xrandr/bin requires 'interp:nickle"), "{msg}");
+    assert!(msg.contains("no installed or candidate package provides"), "{msg}");
+}
+
+// The same Display must keep naming the blocker when there really is a
+// second party -- the one-party case is a carve-out, not a removal.
+#[test]
+fn explicit_conflict_still_names_the_blocking_package() {
+    let mut repo = RepoIndex::new();
+    repo.insert(common::manifest("b", "bin", "1.0", &[], &[], &[], false));
+    repo.insert(common::manifest("a", "bin", "1.0", &[], &[], &[("b/bin", "*")], false));
+    repo.insert(common::manifest(
+        "app", "bin", "1.0",
+        &[("a/bin", "*"), ("b/bin", "*")],
+        &[], &[], false,
+    ));
+    let resolver = Resolver::from_repo(&repo);
+    let err = resolver
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("app", "bin")))])
+        .unwrap_err();
+    let msg = resolver.explain_failure(&err);
+    assert!(msg.contains("a/bin requires"), "{msg}");
+    assert!(msg.contains("but b/bin blocks it"), "{msg}");
 }

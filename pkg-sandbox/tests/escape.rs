@@ -137,6 +137,127 @@ fn netmode_none_blocks_localhost_even_with_socket_allowed() {
 }
 
 #[test]
+fn netmode_loopback_brings_lo_up_and_routes_localhost() {
+    // Mirror image of the NetMode::None test above. With lo UP the kernel
+    // installs the 127.0.0.0/8 local routes, so a connect to a closed port
+    // is refused by the stack rather than rejected for want of a route.
+    // ECONNREFUSED (not ENETUNREACH) is the signal that lo is live.
+    skip_unless_userns!();
+    let mut spec = build_spec();
+    spec.net = NetMode::Loopback;
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(r#"{ exec 3<>/dev/tcp/127.0.0.1/1; } 2>&1; true"#);
+    let o = spawn_command(spec, cmd).unwrap();
+    let s = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        s.contains("Connection refused"),
+        "expected lo UP to route 127.0.0.1 (ECONNREFUSED on a closed port), got: {s:?}",
+    );
+    assert!(
+        !s.contains("Network is unreachable"),
+        "lo was still DOWN under NetMode::Loopback, got: {s:?}",
+    );
+}
+
+#[test]
+fn netmode_loopback_carries_real_traffic() {
+    // Route installation alone does not prove lo passes data. Bind a
+    // listener on an ephemeral 127.0.0.1 port, connect to it from the same
+    // process, and require the token to survive the round trip.
+    skip_unless_userns!();
+    let o = run_lo_probe(&["roundtrip", "0", "TOKEN-ALPHA"], 9);
+    let s = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        s.contains("roundtrip=TOKEN-ALPHA"),
+        "lo did not carry traffic under NetMode::Loopback; stdout={s:?} stderr={:?} status={:?}",
+        String::from_utf8_lossy(&o.stderr),
+        o.status,
+    );
+}
+
+#[test]
+fn netmode_loopback_is_private_to_each_sandbox() {
+    // The property that makes Loopback safe to enable by default: each
+    // sandbox unshares its own netns, so each gets its own 127.0.0.1 and
+    // its own port space. Two sandboxes run concurrently on the *same*
+    // fixed port with distinct tokens. If they shared a netns, one bind
+    // would fail with EADDRINUSE and/or a probe would read back the other's
+    // token. Both must bind, and each must see only its own token.
+    skip_unless_userns!();
+    const PORT: &str = "34781";
+    let b = std::thread::spawn(|| run_lo_probe(&["roundtrip", PORT, "TOKEN-BRAVO"], 9));
+    let a = run_lo_probe(&["roundtrip", PORT, "TOKEN-ALPHA"], 9);
+    let b = b.join().expect("sandbox B probe thread panicked");
+
+    let sa = String::from_utf8_lossy(&a.stdout).into_owned();
+    let sb = String::from_utf8_lossy(&b.stdout).into_owned();
+    for (label, s) in [("A", &sa), ("B", &sb)] {
+        assert!(
+            s.contains(&format!("bound={PORT}")),
+            "sandbox {label} failed to bind 127.0.0.1:{PORT} -- netns is shared, not private; \
+             stdout={s:?}",
+        );
+    }
+    assert!(
+        sa.contains("roundtrip=TOKEN-ALPHA") && !sa.contains("TOKEN-BRAVO"),
+        "sandbox A saw cross-sandbox traffic on lo; stdout={sa:?}",
+    );
+    assert!(
+        sb.contains("roundtrip=TOKEN-BRAVO") && !sb.contains("TOKEN-ALPHA"),
+        "sandbox B saw cross-sandbox traffic on lo; stdout={sb:?}",
+    );
+}
+
+#[test]
+fn netmode_loopback_cannot_reach_a_listener_in_another_sandbox() {
+    // Same isolation property from the other direction, and the one that
+    // matters for a loopback shim daemon: a service bound inside sandbox A
+    // must be invisible to sandbox B even while it is actively listening.
+    skip_unless_userns!();
+    const PORT: &str = "34782";
+    let holder = std::thread::spawn(|| run_lo_probe(&["hold", PORT, "5"], 12));
+    // Give the holder time to clear userns/landlock/seccomp setup and bind.
+    std::thread::sleep(Duration::from_secs(2));
+
+    let mut spec = build_spec();
+    spec.net = NetMode::Loopback;
+    let cmd = Command::new("/bin/sh").arg("-c").arg(format!(
+        r#"{{ exec 3<>/dev/tcp/127.0.0.1/{PORT}; }} 2>&1; true"#
+    ));
+    let probe = spawn_command(spec, cmd).unwrap();
+    let held = holder.join().expect("holder thread panicked");
+
+    assert!(
+        String::from_utf8_lossy(&held.stdout).contains(&format!("holding={PORT}")),
+        "holder sandbox never bound the port, so the test proves nothing; stdout={:?}",
+        String::from_utf8_lossy(&held.stdout),
+    );
+    let s = String::from_utf8_lossy(&probe.stdout);
+    assert!(
+        s.contains("Connection refused"),
+        "sandbox B reached a listener living in sandbox A's netns; got: {s:?}",
+    );
+}
+
+fn run_lo_probe(args: &[&str], timeout_secs: u64) -> pkg_sandbox::Output {
+    let probe = env!("CARGO_BIN_EXE_sandbox-lo-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = build_spec();
+    spec.net = NetMode::Loopback;
+    spec.timeout = Duration::from_secs(timeout_secs);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let mut cmd = Command::new(probe);
+    for a in args {
+        cmd = cmd.arg(*a);
+    }
+    spawn_command(spec, cmd).unwrap()
+}
+
+#[test]
 fn setsid_detached_descendant_dies_when_pid1_exits() {
     // The exact linux-pam / p11-kit check-phase failure mode: `meson test`
     // launches each test child with start_new_session (setsid), detaching it

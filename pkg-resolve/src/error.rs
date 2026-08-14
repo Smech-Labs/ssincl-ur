@@ -63,6 +63,16 @@ pub enum ConflictReason {
 
 impl std::fmt::Display for Conflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A conflict needs two parties to read as one. Some failures have
+        // only the requirer -- nothing provides the capability at all, or
+        // the requirer's own id has no version in range -- and those set
+        // `conflicting` to the requirer for want of anything better. Naming
+        // it as the blocker then sends the operator hunting for a conflict
+        // that does not exist ("why would xrandr/bin block itself?"), when
+        // the answer is simply a missing package.
+        if self.conflicting == self.requirer {
+            return write!(f, "{} requires '{}': {}", self.requirer, self.requirement, self.reason);
+        }
         write!(
             f,
             "{} requires '{}' but {} blocks it ({})",

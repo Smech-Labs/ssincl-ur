@@ -2,8 +2,25 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
-last_updated = "2026-08-08"
+last_updated = "2026-08-14"
 notes = """
+2026-08-14 (error rendering): Conflict Display no longer accuses a package
+of blocking itself. Two failure shapes carry no second party -- a capability
+nothing provides (satisfy_virtual, MissingProvider) and an id with no version
+in range (pick_candidate, NoVersionMatches) -- and both set `conflicting` to
+the requirer for want of anything better, so the template rendered
+"xrandr/bin requires 'interp:nickle *' but xrandr/bin blocks it (...)". That
+sends the operator hunting for a conflicts entry that does not exist when the
+real answer is a missing package. When conflicting == requirer the render is
+now "{requirer} requires '{requirement}': {reason}"; the two-party template is
+untouched, so a genuine blocker is still named. Display-only: no struct,
+variant or field change, so dispatcher's closed_check (the one out-of-crate
+constructor and the unsatisfiable_capability reader) is unaffected. Tests:
+missing_provider_does_not_accuse_the_requirer_of_blocking_itself and
+explicit_conflict_still_names_the_blocking_package in tests/render_and_ctor.rs.
+Full suite + clippy green. Note for the pkg-cli lane (not touched here): the
+comment at pkg-cli/src/common/subpkg.rs:361 quotes the old wording.
+
 2026-08-08 (revert/downgrade design, maintainer-sanctioned): removed
 Goal::Upgrade (max-over-repo, strictly-higher-than-installed) -- it contradicted
 the pin model and nothing outside tests constructed it. Documented in the crate
