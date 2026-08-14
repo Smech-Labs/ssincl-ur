@@ -49,6 +49,12 @@ pub enum SourceKind {
     /// newest stable version directly (like GitHub's `releases/latest`), so
     /// no history comparator is needed.
     CratesIo { crate_name: String },
+    /// MetaCPAN entry for a CPAN distribution (`Class-Inspector`, not the
+    /// module name `Class::Inspector`). Unlike every other backend the
+    /// artifact url here is not derivable from the version -- it is filed
+    /// under the uploading author's id -- so the poll answer carries the
+    /// real `download_url`.
+    MetaCpan { distribution: String },
 }
 
 impl SourceKind {
@@ -60,6 +66,7 @@ impl SourceKind {
             SourceKind::GitlabReleases { .. } => "https://gitlab.com",
             SourceKind::ReleaseMonitoringOrg { .. } => "https://release-monitoring.org",
             SourceKind::CratesIo { .. } => "https://crates.io",
+            SourceKind::MetaCpan { .. } => "https://fastapi.metacpan.org",
             SourceKind::FtpIndex { url, .. } | SourceKind::Rss { url, .. } => url,
         }
     }
@@ -81,6 +88,9 @@ impl SourceKind {
             SourceKind::Rss { url, .. } => format!("{url} (rss)"),
             SourceKind::CratesIo { crate_name } => {
                 format!("https://crates.io/crates/{crate_name} (crates.io)")
+            }
+            SourceKind::MetaCpan { distribution } => {
+                format!("https://metacpan.org/dist/{distribution} (metacpan)")
             }
         }
     }

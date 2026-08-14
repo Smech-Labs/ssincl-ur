@@ -34,6 +34,7 @@ mod github;
 pub mod handoff;
 mod index;
 mod lua;
+mod metacpan;
 pub mod reconcile;
 mod state;
 pub mod status;

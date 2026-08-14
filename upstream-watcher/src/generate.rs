@@ -68,6 +68,9 @@ pub enum GenKind {
     /// A crates.io crate, inferred from a crates.io / static.crates.io source
     /// URL. The string is the crate name.
     CratesIo(String),
+    /// A CPAN distribution, inferred from an `/authors/id/` source URL. The
+    /// string is the distribution name (`File-ShareDir-Install`).
+    MetaCpan(String),
     Anitya { distro: Option<String>, package: String },
     Index { url: String, pattern: Option<String> },
     /// Deliberately excluded (`watch = false`). Recorded in the
@@ -153,6 +156,8 @@ pub fn infer(recipe_root: &Path, name: &str) -> Result<GenKind, Error> {
             GenKind::Github(repo)
         } else if let Some(crate_name) = cratesio_crate(&url) {
             GenKind::CratesIo(crate_name)
+        } else if let Some(distribution) = cpan_distribution(&url) {
+            GenKind::MetaCpan(distribution)
         } else if let Some(index_url) = vendor_index_url(&url) {
             GenKind::Index {
                 url: index_url,
@@ -205,6 +210,39 @@ fn cratesio_crate(url: &str) -> Option<String> {
     let name = rest.split('/').find(|s| !s.is_empty())?;
     Some(name.to_string())
 }
+
+/// The distribution name from a CPAN source url, else `None`.
+///
+/// Keyed on the `/authors/id/` path segment rather than a host list: that
+/// layout IS CPAN, and every mirror reproduces it (`cpan.metacpan.org`,
+/// `www.cpan.org`, a kernel.org or university mirror under some `/CPAN/`
+/// prefix). Matching the path keeps a recipe pinned to a mirror watchable
+/// without enumerating mirrors.
+///
+/// The distribution is the archive filename with its version and suffix
+/// removed -- `File-ShareDir-Install-0.14.tar.gz` -> `File-ShareDir-Install`.
+/// The split is at the LAST `-` followed by a digit, because distribution
+/// names contain hyphens too and some carry digits of their own
+/// (`Algorithm-C3`, `Class-C3-XS`).
+fn cpan_distribution(url: &str) -> Option<String> {
+    if !url.contains("/authors/id/") {
+        return None;
+    }
+    let filename = url.rsplit('/').find(|s| !s.is_empty())?;
+    let stem = ARCHIVE_SUFFIXES
+        .iter()
+        .find_map(|s| filename.strip_suffix(s))
+        .unwrap_or(filename);
+    let cut = stem
+        .match_indices('-')
+        .rfind(|(i, _)| stem[i + 1..].starts_with(|c: char| c.is_ascii_digit()))
+        .map(|(i, _)| i)?;
+    let dist = &stem[..cut];
+    (!dist.is_empty()).then(|| dist.to_string())
+}
+
+/// Archive suffixes seen on CPAN, longest-first so `.tar.gz` wins over `.gz`.
+const ARCHIVE_SUFFIXES: &[&str] = &[".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".zip"];
 
 /// `OWNER/REPO` from a github.com source url, else `None`.
 fn github_repo(url: &str) -> Option<String> {
@@ -264,6 +302,9 @@ pub fn render(header: &Header, entries: &[GenEntry]) -> String {
             GenKind::Github(repo) => s.push_str(&format!("github = {}\n", quote(repo))),
             GenKind::CratesIo(crate_name) => {
                 s.push_str(&format!("crates = {}\n", quote(crate_name)))
+            }
+            GenKind::MetaCpan(distribution) => {
+                s.push_str(&format!("cpan = {}\n", quote(distribution)))
             }
             GenKind::Anitya { distro, package } => {
                 s.push_str(&format!("anitya = {}\n", quote(package)));
@@ -502,6 +543,83 @@ mod tests {
         );
         assert_eq!(cratesio_crate("https://github.com/x/y/z.tar.gz"), None);
         assert_eq!(cratesio_crate("https://gnupg.org/x.tar.gz"), None);
+    }
+
+    #[test]
+    fn cpan_distribution_extraction() {
+        // The five perl modules in the tree, verbatim from their recipes.
+        for (url, want) in [
+            (
+                "https://cpan.metacpan.org/authors/id/P/PL/PLICEASE/Class-Inspector-1.36.tar.gz",
+                "Class-Inspector",
+            ),
+            (
+                "https://cpan.metacpan.org/authors/id/E/ET/ETHER/File-ShareDir-Install-0.14.tar.gz",
+                "File-ShareDir-Install",
+            ),
+            (
+                "https://cpan.metacpan.org/authors/id/R/RE/REHSACK/File-ShareDir-1.118.tar.gz",
+                "File-ShareDir",
+            ),
+            (
+                "https://cpan.metacpan.org/authors/id/T/TO/TODDR/XML-Parser-2.59.tar.gz",
+                "XML-Parser",
+            ),
+            (
+                "https://cpan.metacpan.org/authors/id/W/WB/WBRASWELL/Parse-Yapp-1.21.tar.gz",
+                "Parse-Yapp",
+            ),
+        ] {
+            assert_eq!(cpan_distribution(url).as_deref(), Some(want), "{url}");
+        }
+    }
+
+    #[test]
+    fn cpan_distribution_keys_on_the_layout_not_the_host() {
+        // Any CPAN mirror reproduces /authors/id/.
+        assert_eq!(
+            cpan_distribution("https://mirrors.kernel.org/CPAN/authors/id/E/ET/ETHER/Try-Tiny-0.31.tar.gz")
+                .as_deref(),
+            Some("Try-Tiny")
+        );
+        assert_eq!(
+            cpan_distribution("http://www.cpan.org/authors/id/L/LE/LEONT/Module-Build-0.4234.tar.gz")
+                .as_deref(),
+            Some("Module-Build")
+        );
+        // Not CPAN: no /authors/id/ segment.
+        assert_eq!(cpan_distribution("https://gnupg.org/ftp/gcrypt/x-1.0.tar.gz"), None);
+        assert_eq!(cpan_distribution("https://github.com/x/y/v1.tar.gz"), None);
+    }
+
+    #[test]
+    fn cpan_distribution_splits_at_the_last_version_hyphen() {
+        // Digits inside the distribution name must not end the split early.
+        assert_eq!(
+            cpan_distribution("https://cpan.metacpan.org/authors/id/H/HA/HAARG/Class-C3-XS-0.15.tar.gz")
+                .as_deref(),
+            Some("Class-C3-XS")
+        );
+        assert_eq!(
+            cpan_distribution("https://cpan.metacpan.org/authors/id/F/FE/FELIPE/Algorithm-C3-0.11.tar.gz")
+                .as_deref(),
+            Some("Algorithm-C3")
+        );
+        // Other archive suffixes CPAN carries.
+        assert_eq!(
+            cpan_distribution("https://cpan.metacpan.org/authors/id/X/XX/XX/Foo-Bar-1.2.tar.bz2")
+                .as_deref(),
+            Some("Foo-Bar")
+        );
+        assert_eq!(
+            cpan_distribution("https://cpan.metacpan.org/authors/id/X/XX/XX/Foo-1.2.tgz").as_deref(),
+            Some("Foo")
+        );
+        // A filename with no version to split on is not a distribution.
+        assert_eq!(
+            cpan_distribution("https://cpan.metacpan.org/authors/id/X/XX/XX/CHECKSUMS"),
+            None
+        );
     }
 
     #[test]

@@ -2,8 +2,47 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-07-27"
+last_updated = "2026-08-14"
 notes = """
+2026-08-14 (metacpan backend): a fifth polling backend, for CPAN
+distributions. `/v1/release/{dist}` gives the one release MetaCPAN marks
+`status: latest` (single value, like GitHub releases/latest or crates.io
+max_stable_version); `/v1/release/versions/{dist}` gives the history for
+branch detection. TRIAL uploads (`maturity: developer`, versions like
+1.36_01) and unauthorized uploads are filtered -- neither is a version
+the watcher would bump to.
+
+The point is the artifact url, not the version. Anitya already resolved
+all five perl-* recipes by Fedora name (they polled `unchanged`, not
+red), but Anitya reports no archive url at all -- it puts the project
+homepage in artifact_url -- so an Anitya-backed bump always DERIVES the
+new url by substituting the version into the recipe's pinned one. A CPAN
+archive is filed under the uploading author's id, so a handover moves it
+(DBI 1.643 is TIMB's, 1.644 is HMBRAND's) and no deriver can predict the
+new path. The derived url 404s and fetch_artifact rightly refuses to
+fall back to a landing page, so the bump is a hard stop. MetaCPAN's
+download_url rides NewVersion::artifact_url and the existing 404
+fallback repoints the recipe. Pinned by
+watch::tests::fetch_artifact_follows_a_cpan_author_handover.
+
+Inference keys on the `/authors/id/` path segment, not a host list --
+that layout IS CPAN and every mirror reproduces it, so a recipe pinned
+to a mirror stays watchable. The distribution is the filename minus its
+version and suffix, split at the LAST hyphen-before-digit (distribution
+names carry hyphens and their own digits: Class-C3-XS, Algorithm-C3).
+Verified against a scratch reconcile over the live Common registry: all
+five perl-* rows come back `metacpan` with the right distribution, no
+curation. Not exposed on the one-shot poll/submit CLI (same as cratesio
+and index -- the live path is the DB); `bump --recipe NAME` does infer
+it. While wiring that up: the bump CLI's backend match had cratesio
+reachable but unhandled, so it would have hit its own unreachable!() --
+fixed alongside.
+
+Not consumed: the release JSON also carries checksum_sha256 for the
+archive. The watcher hashes the bytes it downloads, which is the
+stronger position, but that value is an independent attestation worth
+cross-checking if NewVersion ever grows a field for it.
+
 2026-07-27 (upstreams page unwedge): the status page carried ~98
 errors, most of them artifacts of the watcher rather than of any
 upstream. Four causes. (1) watched_entries() silently dropped every row
@@ -778,9 +817,9 @@ Next, in order:
      FtpIndex backend (note 13) now covers the directory-listing
      long tail, so these two are the only stubs left.
   3. CLI parity: poll/submit only expose --github / --anitya; the
-     index backend is watch-config-only. Add --index/--pattern (and
-     auto-derive) to the one-shot CLI if it proves useful for ad-hoc
-     checks.
+     index, cratesio and metacpan backends are DB-only. Add
+     --index/--pattern (and auto-derive) to the one-shot CLI if it
+     proves useful for ad-hoc checks.
   4. Service packaging DONE (note 12): opt-in systemd unit +
      example config. Open sub-decision: whether to promote the unit
      into the default UNIT_NAMES enable set once a curated

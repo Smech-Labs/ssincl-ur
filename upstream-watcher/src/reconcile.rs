@@ -308,6 +308,9 @@ fn classify(kind: GenKind) -> (WatchState, &'static str, Option<String>, Option<
     match kind {
         GenKind::Github(repo) => (WatchState::Watched, "github", Some(repo), None),
         GenKind::CratesIo(crate_name) => (WatchState::Watched, "cratesio", Some(crate_name), None),
+        GenKind::MetaCpan(distribution) => {
+            (WatchState::Watched, "metacpan", Some(distribution), None)
+        }
         GenKind::Anitya { distro, package } => {
             (WatchState::Watched, "anitya", Some(package), distro)
         }
@@ -421,6 +424,9 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
     let source_kind = match row.backend.as_str() {
         "github" => SourceKind::GithubReleases { repo: param()? },
         "cratesio" => SourceKind::CratesIo { crate_name: param()? },
+        "metacpan" => SourceKind::MetaCpan {
+            distribution: param()?,
+        },
         "anitya" => SourceKind::ReleaseMonitoringOrg {
             distro: row.backend_extra.clone().unwrap_or_else(|| "Fedora".into()),
             package: param()?,

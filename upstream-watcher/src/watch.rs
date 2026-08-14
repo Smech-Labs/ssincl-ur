@@ -551,6 +551,9 @@ fn poll_history(
         SourceKind::CratesIo { crate_name } => {
             crate::cratesio::history(upstream_url, crate_name, fetcher)
         }
+        SourceKind::MetaCpan { distribution } => {
+            crate::metacpan::history(upstream_url, distribution, fetcher)
+        }
         // The parked backends never reach a planned bump; no history
         // -> no flag (degraded, not an error).
         SourceKind::GitlabReleases { .. } | SourceKind::Rss { .. } => Ok(Vec::new()),
@@ -1257,6 +1260,9 @@ fn poll_source(
         SourceKind::CratesIo { crate_name } => {
             crate::cratesio::poll(upstream_url, crate_name, fetcher)
         }
+        SourceKind::MetaCpan { distribution } => {
+            crate::metacpan::poll(upstream_url, distribution, fetcher)
+        }
         SourceKind::GitlabReleases { .. } | SourceKind::Rss { .. } => Err(Error::NotImplemented),
     }
 }
@@ -1579,9 +1585,40 @@ mod tests {
         assert_eq!(plan.new_url, GZ);
     }
 
+    /// A CPAN distribution's archive lives under the uploading author's
+    /// id, so a maintainer handover moves it: DBI 1.643 was TIMB's,
+    /// 1.644 is HMBRAND's. Substituting the version into the recipe's
+    /// pinned url therefore derives a url that never existed, and no
+    /// deriver could do better -- the new path is not a function of the
+    /// version. This is what the metacpan backend's `download_url` is
+    /// for: the observed url carries the answer and the 404 fallback
+    /// repoints the recipe onto it.
+    #[test]
+    fn fetch_artifact_follows_a_cpan_author_handover() {
+        const NEW: &str =
+            "https://cpan.metacpan.org/authors/id/H/HM/HMBRAND/DBI-1.644.tar.gz";
+        let mut plan = bump::BumpPlan {
+            old_version: "1.643".into(),
+            new_version: "1.644".into(),
+            old_release: 1,
+            old_url: "https://cpan.metacpan.org/authors/id/T/TI/TIMB/DBI-1.643.tar.gz".into(),
+            // Derived by substitution: right version, wrong author, 404.
+            new_url: "https://cpan.metacpan.org/authors/id/T/TI/TIMB/DBI-1.644.tar.gz".into(),
+            source_ordinal: 0,
+        };
+        let observed = NewVersion {
+            raw: "1.644".into(),
+            artifact_url: NEW.into(),
+        };
+        fetch_artifact(&mut plan, &observed, &OnlyUrl(NEW, b"payload"), &mut |_| {}).unwrap();
+        assert_eq!(plan.new_url, NEW);
+    }
+
     /// Anitya puts the project homepage in artifact_url. Downloading a
     /// landing page and hashing it as the release tarball would be far
-    /// worse than staying red.
+    /// worse than staying red. This is also why an Anitya-backed CPAN
+    /// recipe cannot survive the handover above: it observes no archive
+    /// url at all, so the 404 has nothing to fall back to.
     #[test]
     fn fetch_artifact_never_falls_back_to_a_non_archive_url() {
         let mut plan = xorg_plan();

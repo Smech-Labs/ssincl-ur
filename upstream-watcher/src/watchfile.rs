@@ -132,6 +132,7 @@ struct RawUpstream {
     anitya: Option<String>,
     index: Option<String>,
     crates: Option<String>,
+    cpan: Option<String>,
     distro: Option<String>,
     pattern: Option<String>,
     tree: Option<PathBuf>,
@@ -234,8 +235,8 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
             )));
         }
         // `distro` is anitya-only; `pattern` is index-only.
-        let source_kind = match (u.github, u.anitya, u.index, u.crates) {
-            (Some(repo), None, None, None) => {
+        let source_kind = match (u.github, u.anitya, u.index, u.crates, u.cpan) {
+            (Some(repo), None, None, None, None) => {
                 if repo.split('/').filter(|p| !p.is_empty()).count() != 2 {
                     return Err(bad(format!(
                         "upstream {:?}: github wants OWNER/REPO, got {repo:?}",
@@ -246,14 +247,14 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
                 reject_field(&u.name, "pattern", u.pattern.is_some(), "index", &bad)?;
                 SourceKind::GithubReleases { repo }
             }
-            (None, Some(package), None, None) => {
+            (None, Some(package), None, None, None) => {
                 reject_field(&u.name, "pattern", u.pattern.is_some(), "index", &bad)?;
                 SourceKind::ReleaseMonitoringOrg {
                     distro: u.distro.unwrap_or_else(|| "Fedora".into()),
                     package,
                 }
             }
-            (None, None, Some(index_url), None) => {
+            (None, None, Some(index_url), None, None) => {
                 reject_field(&u.name, "distro", u.distro.is_some(), "anitya", &bad)?;
                 let pattern = match u.pattern.clone() {
                     Some(p) => p,
@@ -266,14 +267,19 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
                     version_regex: pattern,
                 }
             }
-            (None, None, None, Some(crate_name)) => {
+            (None, None, None, Some(crate_name), None) => {
                 reject_field(&u.name, "distro", u.distro.is_some(), "anitya", &bad)?;
                 reject_field(&u.name, "pattern", u.pattern.is_some(), "index", &bad)?;
                 SourceKind::CratesIo { crate_name }
             }
+            (None, None, None, None, Some(distribution)) => {
+                reject_field(&u.name, "distro", u.distro.is_some(), "anitya", &bad)?;
+                reject_field(&u.name, "pattern", u.pattern.is_some(), "index", &bad)?;
+                SourceKind::MetaCpan { distribution }
+            }
             _ => {
                 return Err(bad(format!(
-                    "upstream {:?}: exactly one of github / anitya / index / crates is required",
+                    "upstream {:?}: exactly one of github / anitya / index / crates / cpan is required",
                     u.name
                 )));
             }
@@ -597,6 +603,45 @@ pattern = "isl-([0-9][0-9.]*[0-9])\\.tar\\.xz"
         }
         assert_eq!(e.config.upstream_url, "https://libisl.sourceforge.io/");
         assert_eq!(e.upstream_note, "https://libisl.sourceforge.io/ (directory index)");
+    }
+
+    #[test]
+    fn parses_a_cpan_entry() {
+        let set = parse_str(
+            r#"
+state_root = "/s"
+recipe_root = "/r"
+closure = "c"
+designer_mcp = "d"
+
+[[upstream]]
+name = "perl-Class-Inspector"
+cpan = "Class-Inspector"
+"#,
+        )
+        .unwrap();
+        let e = &set.entries[0];
+        match &e.config.source_kind {
+            SourceKind::MetaCpan { distribution } => assert_eq!(distribution, "Class-Inspector"),
+            other => panic!("{other:?}"),
+        }
+        // The entry name keys state and the designer target (so it is the
+        // recipe dir name); the distribution is CPAN's own name for it.
+        assert_eq!(e.name, "perl-Class-Inspector");
+        assert_eq!(e.config.upstream_url, "https://fastapi.metacpan.org");
+        assert_eq!(
+            e.upstream_note,
+            "https://metacpan.org/dist/Class-Inspector (metacpan)"
+        );
+    }
+
+    #[test]
+    fn rejects_cpan_alongside_another_selector() {
+        let err = parse_str(
+            "state_root = \"/s\"\nrecipe_root = \"/r\"\nclosure = \"c\"\ndesigner_mcp = \"d\"\n\n[[upstream]]\nname = \"z\"\ncpan = \"Foo\"\nanitya = \"foo\"\n",
+        )
+        .unwrap_err();
+        assert!(format!("{err}").contains("exactly one of"), "{err}");
     }
 
     #[test]

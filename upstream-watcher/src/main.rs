@@ -696,6 +696,7 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
     let source_kind = match generate::infer(&opts.recipe_root, &opts.recipe).map_err(runtime)? {
         GenKind::Github(repo) => SourceKind::GithubReleases { repo },
         GenKind::CratesIo(crate_name) => SourceKind::CratesIo { crate_name },
+        GenKind::MetaCpan(distribution) => SourceKind::MetaCpan { distribution },
         GenKind::Anitya { distro, package } => SourceKind::ReleaseMonitoringOrg {
             distro: distro.unwrap_or_else(|| "Fedora".to_string()),
             package,
@@ -720,7 +721,11 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
         SourceKind::ReleaseMonitoringOrg { distro, package } => {
             ("anitya", package.clone(), Some(distro.clone()))
         }
-        _ => unreachable!("bump only infers github / anitya"),
+        // Both are inferred above from the source url, so both are
+        // reachable here -- cratesio already was, and hit the unreachable!.
+        SourceKind::CratesIo { crate_name } => ("cratesio", crate_name.clone(), None),
+        SourceKind::MetaCpan { distribution } => ("metacpan", distribution.clone(), None),
+        _ => unreachable!("bump infers github / anitya / cratesio / metacpan only"),
     };
     let config = WatchConfig {
         upstream_url: source_kind.default_api_base().to_string(),

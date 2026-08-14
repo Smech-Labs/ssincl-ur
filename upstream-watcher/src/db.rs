@@ -106,7 +106,7 @@ impl RowSource {
 pub struct UpstreamRow {
     pub name: String,
     pub state: WatchState,
-    /// `github` | `anitya` | `index` | `none`.
+    /// `github` | `anitya` | `index` | `cratesio` | `metacpan` | `none`.
     pub backend: String,
     pub backend_param: Option<String>,
     pub backend_extra: Option<String>,
