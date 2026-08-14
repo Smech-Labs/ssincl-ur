@@ -119,6 +119,20 @@ impl Namespace {
         Namespace("perlapi".to_string())
     }
 
+    /// The perl module namespace: one capability per loadable module, named
+    /// as perl names it (`perl:XML::Parser::Expat`). The package shipping
+    /// `<tree>/XML/Parser/Expat.pm` provides it; a package whose shipped
+    /// source says `use XML::Parser::Expat` requires it.
+    ///
+    /// Distinct from [`perlapi`](Self::perlapi), which is one capability per
+    /// *interpreter* and exists to seed rebuilds. This is a real runtime
+    /// edge -- a pure-perl module leaves no ELF and no shebang, so without
+    /// it a module's dependencies are invisible to every other generator --
+    /// and it resolves in every mode, unlike the build-provenance set.
+    pub fn perl() -> Self {
+        Namespace("perl".to_string())
+    }
+
     /// The pkg-config module namespace. A package ships a `<module>.pc` under
     /// a pkgconfig dir and provides `pkgconfig:<module>`; a `-sys` crate build
     /// requires it (build-provenance -- the buildroot stages the provider's
@@ -182,6 +196,12 @@ impl Capability {
     /// version scoping `@INC` (`5.44.0`), lifted from the install path.
     pub fn perlapi(name: impl Into<String>) -> Self {
         Capability::new(Namespace::perlapi(), name)
+    }
+
+    /// A capability in the perl module namespace. `name` is the module as
+    /// perl spells it (`File::ShareDir`), not a path.
+    pub fn perl(name: impl Into<String>) -> Self {
+        Capability::new(Namespace::perl(), name)
     }
 }
 

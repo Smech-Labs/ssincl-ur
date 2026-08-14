@@ -1322,6 +1322,273 @@ fn scan_perlapi(files: &[FileEntry]) -> (BTreeSet<String>, BTreeSet<String>) {
     (provides, requires)
 }
 
+/// The module a shipped `.pm` defines, as perl names it, or `None` for a
+/// path that is not a module in a module tree.
+///
+/// The name is the path below the tree root with `/` -> `::` and the `.pm`
+/// dropped, so `<tree>/XML/Parser/Expat.pm` is `XML::Parser::Expat` -- the
+/// exact string a consumer writes in `use`, which is the point: the
+/// capability has to be spelled the way the language spells it, not the way
+/// the filesystem does.
+///
+/// An XS module's tree carries an arch directory
+/// (`<V>/x86_64-linux-thread-multi/XML/Parser/Expat.pm`) that is not part of
+/// the module name. It is recognized by the hyphen: a perl package name
+/// cannot contain one, so a first component with a `-` is the archname.
+fn perl_module_name(path: &str) -> Option<String> {
+    let c: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if c.first() != Some(&"usr") || !matches!(c.get(1), Some(&("lib" | "lib64"))) {
+        return None;
+    }
+    if c.get(2) != Some(&"perl5") {
+        return None;
+    }
+    let rest = match *c.get(3)? {
+        "site_perl" | "vendor_perl" => {
+            if !is_perl_version(c.get(4)?) {
+                return None;
+            }
+            &c[5..]
+        }
+        v if is_perl_version(v) => &c[4..],
+        _ => return None,
+    };
+    // The arch dir is a layout detail, not a namespace level.
+    let rest = match rest.first() {
+        Some(first) if first.contains('-') => &rest[1..],
+        _ => rest,
+    };
+    if rest.is_empty() {
+        return None;
+    }
+    // `auto/` holds compiled objects and autosplit fragments, never a
+    // loadable module by that name.
+    if rest[0] == "auto" {
+        return None;
+    }
+    let last = rest.last()?.strip_suffix(".pm")?;
+    let mut parts: Vec<&str> = rest[..rest.len() - 1].to_vec();
+    parts.push(last);
+    if parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    Some(parts.join("::"))
+}
+
+/// Modules a perl source file loads at compile time.
+///
+/// Deliberately narrow: only `use`, never a bare `require`. `use` is
+/// unconditional -- perl runs it at compile time no matter what block it
+/// sits in -- whereas `require` is the runtime, conditional form, and its
+/// dominant idiom is exactly the optional dependency (`eval { require
+/// Foo::Optional }`). Emitting a hard require from that would make a
+/// package uninstallable over a feature it degrades without. Missing a
+/// top-level `require` costs an edge we do not have today; inventing one
+/// from an eval costs a broken closure, so the asymmetry decides it.
+///
+/// Pragmas are skipped by perl's own convention -- an all-lowercase name is
+/// a pragma (`strict`, `warnings`, `utf8`), not a distributed module -- with
+/// `parent` and `base` as the two that carry a real module in their
+/// arguments. POD blocks and everything after `__END__` are not code.
+fn perl_use_targets(text: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut in_pod = false;
+    for raw in text.lines() {
+        if raw.starts_with('=') {
+            // A POD directive at column 0 opens a block; =cut closes it.
+            in_pod = !raw.starts_with("=cut");
+            continue;
+        }
+        if in_pod {
+            continue;
+        }
+        if raw.starts_with("__END__") || raw.starts_with("__DATA__") {
+            break;
+        }
+        let code = raw.split('#').next().unwrap_or(raw);
+        let Some(rest) = code.trim_start().strip_prefix("use ") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let token: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
+            .collect();
+        if token.is_empty() {
+            continue;
+        }
+        if token == "parent" || token == "base" {
+            out.extend(inherited_modules(rest));
+            continue;
+        }
+        // `use 5.010;` / `use v5.10;` -- a version floor on perl itself.
+        if token.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        // Pragma, by perl's own naming convention.
+        if token.starts_with(|c: char| c.is_ascii_lowercase()) {
+            continue;
+        }
+        if is_module_name(&token) {
+            out.insert(token);
+        }
+    }
+    out
+}
+
+/// The module names in a `use parent` / `use base` argument list. Both
+/// pragmas establish inheritance, which is a load of the named module --
+/// except under `-norequire`, whose entire purpose is to declare the
+/// relationship without loading anything.
+fn inherited_modules(rest: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if rest.contains("-norequire") {
+        return out;
+    }
+    let args = rest.strip_prefix("parent").or_else(|| rest.strip_prefix("base")).unwrap_or(rest);
+    let mut current = String::new();
+    for ch in args.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == ':' {
+            current.push(ch);
+            continue;
+        }
+        if !current.is_empty() {
+            if is_module_name(&current) && current.starts_with(|c: char| c.is_ascii_uppercase()) {
+                out.insert(current.clone());
+            }
+            current.clear();
+        }
+        if ch == ';' {
+            break;
+        }
+    }
+    if is_module_name(&current) && current.starts_with(|c: char| c.is_ascii_uppercase()) {
+        out.insert(current);
+    }
+    out
+}
+
+/// A syntactically well-formed perl module name: `::`-separated segments,
+/// each starting with a letter or underscore. Rejects the leftovers of a
+/// sloppy parse (`Foo::`, `::Bar`, an empty token).
+fn is_module_name(s: &str) -> bool {
+    if s.is_empty() || s.contains(":::") {
+        return false;
+    }
+    let segs: Vec<&str> = s.split("::").collect();
+    !segs.iter().any(|seg| {
+        seg.is_empty()
+            || seg.starts_with(|c: char| c.is_ascii_digit())
+            || !seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// Cap on a single source file read for the `use` scan. Well past any real
+/// `.pm` (perl's own largest core module is ~1 MB) and small enough that a
+/// pathological shipped file cannot blow up the build.
+const PERL_SCAN_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Perl module autodep: `(provides, requires)` in the `perl` namespace.
+///
+/// The provide comes from where a `.pm` landed; the require comes from what
+/// the shipped source says it loads. Both halves are needed for either to be
+/// useful -- and the interpreter package supplies the base of the graph for
+/// free, since its own core tree is 700-odd `.pm` files that provide
+/// `perl:Carp`, `perl:Exporter` and the rest. That is why there is no
+/// core-module list here: `use Carp` resolves to whoever ships `Carp.pm`,
+/// which is perl, by the same rule as everything else.
+///
+/// Scanned: shipped `.pm` files in a module tree, and any executable whose
+/// shebang names perl (a script is source too -- `yapp` does
+/// `use Parse::Yapp`, an edge nothing else in the pipeline can see).
+fn scan_perl_modules(files: &[FileEntry], merged_root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut provides = BTreeSet::new();
+    let mut requires = BTreeSet::new();
+    let self_shipped = shipped_module_names(files);
+    for entry in files {
+        let FileEntry::Regular(r) = entry else {
+            continue;
+        };
+        let is_module = match perl_module_name(&r.path) {
+            Some(name) => {
+                provides.insert(name);
+                true
+            }
+            None => false,
+        };
+        let on_disk = merged_root.join(r.path.trim_start_matches('/'));
+        let scan = is_module
+            || (r.mode & 0o111 != 0
+                && read_shebang_line(&on_disk)
+                    .map(|line| shebang_is_perl(&line))
+                    .unwrap_or(false));
+        if !scan {
+            continue;
+        }
+        if std::fs::metadata(&on_disk).map(|m| m.len()).unwrap_or(u64::MAX) > PERL_SCAN_MAX_BYTES {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(&on_disk) {
+            requires.extend(
+                perl_use_targets(&text)
+                    .into_iter()
+                    .filter(|m| !self_shipped.contains(m)),
+            );
+        }
+    }
+    (provides, requires)
+}
+
+/// Every module name the subpackage's own files could satisfy, however the
+/// package chose to lay them out.
+///
+/// The published provide is deliberately narrow -- only a `.pm` in a real
+/// `@INC` tree is a capability other packages may rely on. But plenty of
+/// packages ship a PRIVATE perl tree outside `@INC` and reach it with `use
+/// lib`: automake keeps `Automake/Config.pm` under
+/// `/usr/share/automake-1.18/`, and `aclocal` says `use Automake::Config`.
+/// That is not an edge out of the package, and emitting it as one would
+/// make automake uninstallable against a capability nothing can ever
+/// provide.
+///
+/// So a require is dropped when some shipped `.pm` path ENDS with the
+/// module's own path form. The rule over-elides slightly -- a package
+/// shipping `.../Config.pm` privately also silences a require on core
+/// `Config` -- and that is the right bias: a missing edge is the behaviour
+/// we have today, an invented one breaks a closure.
+fn shipped_module_names(files: &[FileEntry]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for entry in files {
+        let FileEntry::Regular(r) = entry else {
+            continue;
+        };
+        let c: Vec<&str> = r.path.split('/').filter(|s| !s.is_empty()).collect();
+        let Some(last) = c.last().and_then(|l| l.strip_suffix(".pm")) else {
+            continue;
+        };
+        // Every trailing run of components that spells a legal module name:
+        // `.../Automake/Config.pm` yields `Automake::Config` and `Config`.
+        for start in 0..c.len() {
+            let mut parts: Vec<&str> = c[start..c.len() - 1].to_vec();
+            parts.push(last);
+            let name = parts.join("::");
+            if is_module_name(&name) {
+                out.insert(name);
+            }
+        }
+    }
+    out
+}
+
+/// Whether a shebang line names the perl interpreter, including through the
+/// `env` indirection. Basename match: `/usr/bin/perl`, `/bin/perl` and
+/// `/usr/bin/env perl` are the same interpreter.
+fn shebang_is_perl(line: &str) -> bool {
+    shebang_requires(line)
+        .iter()
+        .any(|i| i.rsplit('/').next().unwrap_or(i) == "perl")
+}
+
 /// The recipe that hard-owns the FHS skeleton. Its declared directories
 /// (`/usr`, `/usr/lib64`, `/usr/share`, ...) are an exclusive claim, not
 /// co-owned: every other package's file list is pruned of those paths at
@@ -1640,6 +1907,10 @@ fn emit_manifests(
         // else in the manifest records it. Scanned off the original list for
         // the same reason as the two above.
         let (perlapi_provides, perlapi_requires) = scan_perlapi(files);
+        // Perl module graph: what this subpackage's .pm files define, and
+        // what its shipped source loads. Same reason as the two above --
+        // scanned off the original list, before the skeleton prune.
+        let (perlmod_provides, perlmod_requires) = scan_perl_modules(files, merged_root);
         // Prune the FHS skeleton the `filesystem` recipe hard-owns: a
         // package shipping into `/usr/lib64` does not re-claim `/usr`,
         // `/usr/lib`, `/usr/lib64`. Co-owned dirs below the skeleton (those
@@ -1776,6 +2047,18 @@ fn emit_manifests(
                         }
                         requires.entry(Capability::perlapi(v.clone())).or_default();
                     }
+                    // Perl module requires. Elided when this subpackage
+                    // ships the module itself -- a distribution's own
+                    // internal `use` of a sibling .pm is not an edge out of
+                    // the package. A `use` of a module in a DIFFERENT
+                    // subpackage is kept: that is a real edge, and the one
+                    // an XS distribution's split most often creates.
+                    for m in &perlmod_requires {
+                        if perlmod_provides.contains(m) {
+                            continue;
+                        }
+                        requires.entry(Capability::perl(m.clone())).or_default();
+                    }
                     // Implicit bin -> data edge: a program's non-code
                     // payload (the `data` catch-all) installs with it.
                     // Nothing scannable ties them together, so the edge is
@@ -1799,6 +2082,11 @@ fn emit_manifests(
                     .chain(perlapi_provides.iter().map(|v| {
                         (Capability::perlapi(v.clone()), ProvideAttrs { abi: None })
                     }))
+                    .chain(
+                        perlmod_provides
+                            .iter()
+                            .map(|m| (Capability::perl(m.clone()), ProvideAttrs { abi: None })),
+                    )
                     .collect(),
                 conflicts: overrides
                     .extra_conflicts
@@ -4831,5 +5119,352 @@ mod perlapi_autodep_tests {
         assert!(!is_perl_version("5"));
         assert!(!is_perl_version("5."));
         assert!(!is_perl_version(""));
+    }
+}
+
+#[cfg(test)]
+mod perl_module_autodep_tests {
+    use super::*;
+    use pkg_format::RegularFile;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn v(set: BTreeSet<String>) -> Vec<String> {
+        set.into_iter().collect()
+    }
+
+    // ---- provides: the module a .pm defines ----
+
+    #[test]
+    fn module_name_is_the_path_below_the_tree_with_colons() {
+        assert_eq!(
+            perl_module_name("/usr/lib/perl5/vendor_perl/5.44.0/Class/Inspector.pm").as_deref(),
+            Some("Class::Inspector")
+        );
+        assert_eq!(
+            perl_module_name("/usr/lib/perl5/5.44.0/Carp.pm").as_deref(),
+            Some("Carp")
+        );
+        assert_eq!(
+            perl_module_name("/usr/lib/perl5/site_perl/5.44.0/File/ShareDir/Install.pm").as_deref(),
+            Some("File::ShareDir::Install")
+        );
+        assert_eq!(
+            perl_module_name("/usr/lib64/perl5/5.44.0/Carp.pm").as_deref(),
+            Some("Carp")
+        );
+    }
+
+    #[test]
+    fn the_arch_directory_is_not_a_namespace_level() {
+        // An XS module installs under <V>/<archname>/; the archname is
+        // layout, not part of what `use` spells.
+        assert_eq!(
+            perl_module_name(
+                "/usr/lib/perl5/vendor_perl/5.44.0/x86_64-linux-thread-multi/XML/Parser/Expat.pm"
+            )
+            .as_deref(),
+            Some("XML::Parser::Expat")
+        );
+        assert_eq!(
+            perl_module_name("/usr/lib/perl5/5.44.0/x86_64-linux-thread-multi/POSIX.pm").as_deref(),
+            Some("POSIX")
+        );
+    }
+
+    #[test]
+    fn non_modules_provide_nothing() {
+        // auto/ is compiled objects and autosplit fragments.
+        assert_eq!(
+            perl_module_name("/usr/lib/perl5/5.44.0/auto/POSIX/POSIX.so"),
+            None
+        );
+        assert_eq!(
+            perl_module_name(
+                "/usr/lib/perl5/vendor_perl/5.44.0/x86_64-linux-thread-multi/auto/XML/Parser/Expat/Expat.so"
+            ),
+            None
+        );
+        // Not a .pm.
+        assert_eq!(perl_module_name("/usr/lib/perl5/5.44.0/Carp.pod"), None);
+        // Debug mirror of the whole tree -- not a module tree.
+        assert_eq!(
+            perl_module_name("/usr/lib/debug/usr/lib/perl5/5.44.0/Carp.pm"),
+            None
+        );
+        // Outside perl5 entirely.
+        assert_eq!(perl_module_name("/usr/share/perl5/Foo.pm"), None);
+        // The version dir itself.
+        assert_eq!(perl_module_name("/usr/lib/perl5/5.44.0"), None);
+        // A version that is not one.
+        assert_eq!(perl_module_name("/usr/lib/perl5/notaversion/Carp.pm"), None);
+    }
+
+    // ---- requires: what the shipped source loads ----
+
+    #[test]
+    fn use_of_a_module_is_an_edge() {
+        let text = "package Foo;\nuse XML::Parser::Expat;\nuse POSIX ();\nuse File::ShareDir 'dist_dir';\n1;\n";
+        assert_eq!(
+            v(perl_use_targets(text)),
+            vec!["File::ShareDir", "POSIX", "XML::Parser::Expat"]
+        );
+    }
+
+    #[test]
+    fn pragmas_are_not_modules() {
+        let text = "use strict;\nuse warnings;\nuse utf8;\nuse vars qw($VERSION);\nuse constant PI => 3;\nuse overload '+' => \\&add;\nuse lib '.';\n";
+        assert!(perl_use_targets(text).is_empty(), "{:?}", perl_use_targets(text));
+    }
+
+    #[test]
+    fn a_version_floor_is_not_a_module() {
+        let text = "use 5.010;\nuse v5.10;\nuse 5.006_001;\n";
+        assert!(perl_use_targets(text).is_empty(), "{:?}", perl_use_targets(text));
+    }
+
+    #[test]
+    fn parent_and_base_carry_the_real_module() {
+        assert_eq!(
+            v(perl_use_targets("use parent 'Exporter';\n")),
+            vec!["Exporter"]
+        );
+        assert_eq!(
+            v(perl_use_targets("use base qw(Exporter Foo::Bar);\n")),
+            vec!["Exporter", "Foo::Bar"]
+        );
+        // -norequire declares inheritance WITHOUT loading; no edge.
+        assert!(perl_use_targets("use parent -norequire, 'Foo::Bar';\n").is_empty());
+    }
+
+    /// `require` is the conditional, runtime form; its dominant idiom is
+    /// the optional dependency. A hard edge from one would make a package
+    /// uninstallable over a feature it degrades without.
+    #[test]
+    fn a_bare_require_is_not_an_edge() {
+        let text = "eval { require Foo::Optional; 1 } or return;\nrequire Bar::Runtime;\n";
+        assert!(perl_use_targets(text).is_empty(), "{:?}", perl_use_targets(text));
+    }
+
+    #[test]
+    fn pod_and_trailing_sections_are_not_code() {
+        let text = "use Real::Module;\n\
+                    =head1 SYNOPSIS\n\n\
+                    use Documented::Example;\n\n\
+                    =cut\n\
+                    use After::Pod;\n\
+                    __END__\n\
+                    use Never::Loaded;\n";
+        assert_eq!(v(perl_use_targets(text)), vec!["After::Pod", "Real::Module"]);
+    }
+
+    #[test]
+    fn a_commented_use_is_not_an_edge() {
+        let text = "# use Commented::Out;\nuse Real::One;   # use Trailing::Comment;\n";
+        assert_eq!(v(perl_use_targets(text)), vec!["Real::One"]);
+    }
+
+    #[test]
+    fn malformed_names_are_rejected() {
+        assert!(!is_module_name(""));
+        assert!(!is_module_name("Foo::"));
+        assert!(!is_module_name("::Bar"));
+        assert!(!is_module_name("Foo:::Bar"));
+        assert!(!is_module_name("9Lives"));
+        assert!(is_module_name("Foo::Bar_2"));
+        assert!(is_module_name("POSIX"));
+    }
+
+    // ---- the two halves together, over a staged tree ----
+
+    fn stage(root: &Path, path: &str, body: &str, exec: bool) {
+        let full = root.join(path.trim_start_matches('/'));
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(&full, body).unwrap();
+        if exec {
+            let mut p = std::fs::metadata(&full).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&full, p).unwrap();
+        }
+    }
+
+    fn regular(path: &str, exec: bool) -> FileEntry {
+        FileEntry::Regular(RegularFile {
+            path: path.to_string(),
+            mode: if exec { 0o755 } else { 0o644 },
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn scan_pairs_the_provide_with_what_the_source_loads() {
+        let td = tempfile::TempDir::new().unwrap();
+        let root = td.path();
+        const PM: &str = "/usr/lib/perl5/vendor_perl/5.44.0/File/ShareDir.pm";
+        stage(root, PM, "package File::ShareDir;\nuse Class::Inspector;\nuse Carp;\n1;\n", false);
+        let (p, r) = scan_perl_modules(&[regular(PM, false)], root);
+        assert_eq!(v(p), vec!["File::ShareDir"]);
+        // Carp is not special-cased: it resolves to whoever ships Carp.pm,
+        // which is perl's own core tree.
+        assert_eq!(v(r), vec!["Carp", "Class::Inspector"]);
+    }
+
+    /// A script is source too. `yapp` does `use Parse::Yapp` and leaves no
+    /// ELF and no module of its own -- an edge no other generator can see.
+    #[test]
+    fn a_perl_script_contributes_requires_without_providing() {
+        let td = tempfile::TempDir::new().unwrap();
+        let root = td.path();
+        stage(root, "/usr/bin/yapp", "#!/usr/bin/perl\nuse Parse::Yapp;\n", true);
+        let (p, r) = scan_perl_modules(&[regular("/usr/bin/yapp", true)], root);
+        assert!(p.is_empty(), "{p:?}");
+        assert_eq!(v(r), vec!["Parse::Yapp"]);
+    }
+
+    #[test]
+    fn a_non_perl_script_is_not_scanned() {
+        let td = tempfile::TempDir::new().unwrap();
+        let root = td.path();
+        stage(root, "/usr/bin/sh-tool", "#!/bin/sh\n# use Not::Perl;\n", true);
+        let (p, r) = scan_perl_modules(&[regular("/usr/bin/sh-tool", true)], root);
+        assert!(p.is_empty());
+        assert!(r.is_empty(), "{r:?}");
+    }
+
+    #[test]
+    fn env_perl_scripts_are_scanned_too() {
+        let td = tempfile::TempDir::new().unwrap();
+        let root = td.path();
+        stage(root, "/usr/bin/t", "#!/usr/bin/env perl\nuse Getopt::Long;\n", true);
+        let (_, r) = scan_perl_modules(&[regular("/usr/bin/t", true)], root);
+        assert_eq!(v(r), vec!["Getopt::Long"]);
+    }
+
+    #[test]
+    fn a_missing_or_binary_file_is_skipped_not_fatal() {
+        let td = tempfile::TempDir::new().unwrap();
+        let root = td.path();
+        const PM: &str = "/usr/lib/perl5/5.44.0/Gone.pm";
+        // Declared in the manifest, absent on disk: still provides (the
+        // path is the evidence), contributes no requires.
+        let (p, r) = scan_perl_modules(&[regular(PM, false)], root);
+        assert_eq!(v(p), vec!["Gone"]);
+        assert!(r.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod perl_corpus_tests {
+    use super::*;
+
+    /// Calibration against a real perl installation. Not a gate -- it needs
+    /// a perl tree on the host -- but the way to check the `use` parser
+    /// against thousands of files written by thousands of authors rather
+    /// than against the handful of shapes a unit test imagines.
+    ///
+    ///     cargo test -p autobuilder-core -- --ignored perl_corpus --nocapture
+    #[test]
+    #[ignore = "reads the host's perl installation"]
+    fn perl_corpus_parse_is_clean() {
+        let roots = ["/usr/share/perl5", "/usr/lib64/perl5", "/usr/lib/perl5"];
+        let mut files = 0usize;
+        let mut targets = 0usize;
+        let mut suspect: Vec<(String, String)> = Vec::new();
+        for root in roots {
+            let mut stack = vec![PathBuf::from(root)];
+            while let Some(dir) = stack.pop() {
+                let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if p.extension().and_then(|s| s.to_str()) == Some("pm") {
+                        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+                        files += 1;
+                        for t in perl_use_targets(&text) {
+                            targets += 1;
+                            // Every emitted target must be a well-formed
+                            // module name that is not a pragma. Anything
+                            // else is the parser leaking.
+                            if !is_module_name(&t) || t.starts_with(|c: char| c.is_ascii_lowercase())
+                            {
+                                suspect.push((p.display().to_string(), t));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("perl corpus: {files} .pm files, {targets} use-targets, {} suspect", suspect.len());
+        for (f, t) in suspect.iter().take(20) {
+            eprintln!("  suspect {t:?} in {f}");
+        }
+        assert!(files > 100, "no perl corpus on this host ({files} files)");
+        assert!(suspect.is_empty(), "{} malformed targets", suspect.len());
+    }
+}
+
+#[cfg(test)]
+mod perl_private_tree_tests {
+    use super::*;
+    use pkg_format::RegularFile;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn regular(path: &str, exec: bool) -> FileEntry {
+        FileEntry::Regular(RegularFile {
+            path: path.to_string(),
+            mode: if exec { 0o755 } else { 0o644 },
+            ..Default::default()
+        })
+    }
+
+    fn stage(root: &Path, path: &str, body: &str, exec: bool) {
+        let full = root.join(path.trim_start_matches('/'));
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(&full, body).unwrap();
+        if exec {
+            let mut p = std::fs::metadata(&full).unwrap().permissions();
+            p.set_mode(0o755);
+            std::fs::set_permissions(&full, p).unwrap();
+        }
+    }
+
+    #[test]
+    fn shipped_module_names_spells_every_trailing_run() {
+        let names = shipped_module_names(&[regular(
+            "/usr/share/automake-1.18/Automake/Config.pm",
+            false,
+        )]);
+        assert!(names.contains("Automake::Config"), "{names:?}");
+        assert!(names.contains("Config"), "{names:?}");
+        // `automake-1.18` cannot be a package name, so no run through it.
+        assert!(!names.iter().any(|n| n.contains("automake")), "{names:?}");
+    }
+
+    /// automake is the real shape: a private module tree outside @INC,
+    /// reached with `use lib`. Its scripts' `use` lines are internal, and
+    /// emitting them as capabilities would demand a provide nothing mints.
+    #[test]
+    fn a_private_module_tree_produces_no_external_edge() {
+        let td = tempfile::TempDir::new().unwrap();
+        let root = td.path();
+        stage(
+            root,
+            "/usr/bin/aclocal",
+            "#!/usr/bin/perl\nuse lib '/usr/share/automake-1.18';\nuse Automake::Config;\nuse Automake::General;\nuse File::Basename;\n",
+            true,
+        );
+        stage(root, "/usr/share/automake-1.18/Automake/Config.pm", "package Automake::Config;\n1;\n", false);
+        stage(root, "/usr/share/automake-1.18/Automake/General.pm", "package Automake::General;\n1;\n", false);
+        let files = vec![
+            regular("/usr/bin/aclocal", true),
+            regular("/usr/share/automake-1.18/Automake/Config.pm", false),
+            regular("/usr/share/automake-1.18/Automake/General.pm", false),
+        ];
+        let (p, r) = scan_perl_modules(&files, root);
+        // A private tree is not an @INC tree: nothing is published.
+        assert!(p.is_empty(), "{p:?}");
+        // The Automake::* uses are self-satisfied; only the real external
+        // edge survives.
+        assert_eq!(r.into_iter().collect::<Vec<_>>(), vec!["File::Basename"]);
     }
 }

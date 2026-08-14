@@ -4,6 +4,38 @@ spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
 last_updated = "2026-08-14"
 notes = """
+2026-08-14 (perl module autodep): autodep generator 3 (declared
+functional imports) lands for perl -- `perl:<Module::Name>`, two-sided,
+both halves from the package's own files. A shipped .pm in a real @INC
+tree provides (path below the tree root, / -> ::, arch dir stripped); a
+shipped .pm or perl script saying `use Baz` requires. No core-module list
+exists: perl's own tree is 764 .pm files, so `use Carp` resolves to
+whoever ships Carp.pm by the ordinary rule.
+
+Narrowed twice, both times by the same asymmetry (a missing edge is
+today's behaviour; an invented one breaks a closure): `use` only, never a
+bare `require` (its idiom is `eval { require Foo::Optional }`); and a
+require is dropped when any shipped .pm path ends with the module's path
+form, which covers a private tree reached via `use lib` -- automake ships
+Automake/Config.pm under /usr/share/automake-1.18 and aclocal `use`s it,
+which would otherwise demand a capability nothing mints.
+
+NOT build-provenance, unlike perlapi: a pure-perl dependency fails at
+load, not at build, so it resolves in every mode. Unversioned -- the
+resolver gets an explicit `perl` arm returning true, like pkgconfig, so a
+module name is never compared against a package version.
+
+Calibration: the `use` parser over the host's real perl tree (1533 .pm
+files, 2962 use-targets) emits zero malformed or pragma targets --
+`perl_corpus_tests`, #[ignore], needs a perl installation.
+
+DEPLOY ORDER MATTERS and it is not deployed. perl must be rebuilt FIRST
+so its 764 provides exist; any package rebuilt before that carries
+requires nothing satisfies. 16 packages ship perl scripts and will gain
+edges on their next rebuild (autoconf automake cpuid git groff intltool
+linux-kernel-stable lm-sensors mc moreutils perf perl perl-Parse-Yapp
+systemtap texinfo vim). Inert until the dispatcher restarts.
+
 2026-08-14 (perlapi autodep -- interpreter module ABI, cross-lane,
 maintainer-approved): new autodep generator deriving the `perlapi:`
 capability from the install layout (scan_perlapi + perl_tree, next to

@@ -991,6 +991,15 @@ fn provides(m: &Manifest, cap: &Capability, constraint: &VersionConstraint) -> b
     if cap.namespace.as_str() == "pkgconfig" {
         return true;
     }
+    // A `perl:` require names a module, and a module has no version
+    // relationship to the package shipping it -- `perl:Carp` is satisfied by
+    // whoever ships `Carp.pm`, whatever perl's version happens to be.
+    // Shipping the module (the contains_key above) is the whole contract;
+    // falling through would compare a module name's constraint against the
+    // provider's package version, which means nothing.
+    if cap.namespace.as_str() == "perl" {
+        return true;
+    }
     constraint.matches(&m.package.version)
 }
 
@@ -1287,6 +1296,56 @@ mod tests {
             let got = crate::Resolver::from_repo(&repo).with_mode(mode).resolve(&goal());
             assert!(got.is_ok(), "perlapi must be skipped in {mode:?}: {got:?}");
         }
+    }
+
+    /// `perl:` is NOT build-provenance: a pure-perl module's dependency is a
+    /// real runtime edge (`use File::ShareDir` fails at load, not at build),
+    /// so unlike perlapi it must resolve -- and fail when unprovided -- in
+    /// every mode. It is also unversioned: whoever ships the .pm satisfies
+    /// it, whatever their package version.
+    #[test]
+    fn a_perl_module_require_resolves_against_whoever_ships_the_module() {
+        use pkg_format::{Capability, ProvideAttrs};
+        let mut consumer = m("1.118", 2);
+        consumer.package.name = "perl-File-ShareDir".into();
+        consumer.package.subpkg = "data".into();
+        consumer
+            .deps
+            .requires
+            .insert(Capability::perl("Class::Inspector"), String::new());
+        let goal = || {
+            [crate::Goal::Install(crate::PackageSpec::any(
+                crate::PackageId::new("perl-File-ShareDir", "data"),
+            ))]
+        };
+
+        // No provider: a hard failure, in every mode.
+        let mut bare = crate::RepoIndex::new();
+        bare.insert(consumer.clone());
+        for mode in [
+            crate::ResolveMode::Install,
+            crate::ResolveMode::Build,
+            crate::ResolveMode::SysBuild,
+        ] {
+            let got = crate::Resolver::from_repo(&bare).with_mode(mode).resolve(&goal());
+            assert!(got.is_err(), "an unprovided perl module must fail in {mode:?}");
+        }
+
+        // The provider's own version is unrelated to the module name.
+        let mut provider = m("1.36", 2);
+        provider.package.name = "perl-Class-Inspector".into();
+        provider.package.subpkg = "data".into();
+        provider
+            .deps
+            .provides
+            .insert(Capability::perl("Class::Inspector"), ProvideAttrs { abi: None });
+        let mut repo = crate::RepoIndex::new();
+        repo.insert(consumer);
+        repo.insert(provider);
+        let got = crate::Resolver::from_repo(&repo)
+            .with_mode(crate::ResolveMode::Install)
+            .resolve(&goal());
+        assert!(got.is_ok(), "provided perl module must resolve: {got:?}");
     }
 
     #[test]
