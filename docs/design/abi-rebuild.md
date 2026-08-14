@@ -113,6 +113,12 @@ Some ABI breaks don't change a soname:
   The rustc epoch stays on the blunt knob: a toolchain upgrade flips every
   crate hash at once, which has no finer signal than "rebuild everything
   downstream," so it uses `force_rebuild_consumers` on the `rust` recipe.
+- Interpreter module trees. A language runtime whose module search path is
+  version-scoped -- perl's `@INC`, python's `site-packages` -- strands every
+  installed module the moment it bumps, and a pure-script module carries no
+  ELF and no shebang for autodep to notice it by. This has a first-class
+  signal too: the `perlapi:` capability, derived from the install layout.
+  See [Interpreter module trees](#interpreter-module-trees-perlapi) below.
 - Kernel modules (kABI -- separate problem; out of scope here).
 - Header-only library bumps (binary size unchanged, but inlined
   contents differ).
@@ -203,6 +209,107 @@ also the way out of the refusal: re-plan the lock closure so the consumers
 rebuild against the new hash, accept them, then accept the provider last.
 When the consumers are *not* in the closure, refusing is the correct answer;
 the repair is a re-plan, not a promotion.
+
+## Interpreter module trees: `perlapi:`
+
+Perl installs modules into a version-scoped tree:
+
+```
+/usr/lib/perl5/5.44.0/                                 core modules
+/usr/lib/perl5/site_perl/5.44.0/                       site modules
+/usr/lib/perl5/site_perl/5.44.0/<arch>/auto/.../*.so   XS objects
+```
+
+`@INC` names those directories by the interpreter's full version, so a perl
+bump strands every installed module at once -- exactly a soname bump's
+consequence, reached by a different mechanism. Nothing in the stack saw it
+before this capability existed. A pure-perl module ships no ELF and no
+shebang, so soname autodep and interp autodep both mint nothing; the package
+had literally no recorded relationship to perl. Live proof: after perl went
+5.42.2 -> 5.44.0, `perl-Parse-Yapp` sat published against the dead
+`site_perl/5.42.2` for weeks, and `perl-XML-Parser` -- which *does* ship an
+XS `.so` and so had soname edges -- was equally unflagged, because its
+soname edges are to `libexpat`, not to perl.
+
+The `[abi] force_rebuild_consumers` knob above does not reach this case. It
+enumerates consumers from `Provides[soname]`, and the packages that need the
+rebuild are precisely the ones with no soname edge to perl.
+
+### Derivation
+
+Provides and requires come from the install layout, per subpackage, over the
+file list autodep already walks. No recipe declares them:
+
+- A subpackage shipping the directory `/usr/lib/perl5/<V>/` -- directly under
+  the module root, `<V>` a version -- **provides** `perlapi:<V>`. That is the
+  core module tree, so the provide lands on the subpackage that owns it
+  (`perl/data`), which is also what a module actually needs staged.
+- A subpackage shipping files under `/usr/lib/perl5/site_perl/<V>/` or
+  `/usr/lib/perl5/vendor_perl/<V>/` **requires** `perlapi:<V>`.
+
+`<V>` is lifted verbatim from the path. Perl's own installer decides the
+granularity -- the directory carries the full triple, and 5.44.1 gets a new
+one -- so recording what perl did is strictly better than deciding for
+ourselves what compatibility means.
+
+As an `AbiCap` this is namespace `perlapi`, base `perl` (a constant), token
+`<V>`. Because the base is fixed, every module groups against the single
+provider and any token difference is a bump -- the same shape as a soname,
+where `libfoo` and `6` likewise fuse into one wire name.
+
+### Policy
+
+**It resolves nothing.** `perlapi:` joins `rustlib:` and `pkgconfig:` in
+`pkg_resolve`'s `is_build_provenance_ns`, and unlike those two it is honored
+by *no* `ResolveMode` -- not install, not the buildroot closure, not the
+`-sys` pass. It exists to be read by the reconciler, which compares
+manifests directly and never resolves anything.
+
+A stale module genuinely is broken under the new interpreter, so making this
+a hard require is defensible and would fail loudly at the point of use. It
+is not the first cut. The instant perl bumps, every not-yet-rebuilt module
+becomes unsatisfiable at once -- uninstallable for a runtime require, and
+for a buildroot require it wedges every build that stages one, turning a
+detectable staleness into a farm-wide stop. Detect first. Tightening is a
+one-line change once the detection has run a few perl bumps.
+
+**It does seed rebuilds**, unlike `rustlib:`. The three reasons Rust is
+report-only all invert here:
+
+1. **Depth 1.** The provider is always the interpreter. Modules do depend on
+   each other (`perl-File-ShareDir` needs `perl-Class-Inspector`), but never
+   through `perlapi:` -- that edge is a package require.
+2. **One pass converges.** Rebuilding a module changes no other module's
+   token, so a single pass repairs the whole set with no intermediate state
+   in which the promoted set is internally inconsistent.
+3. **Per-edge is the right unit.** Rebuilding the consumer against the new
+   interpreter is the complete and correct fix. There is no lock closure to
+   re-plan.
+
+### One namespace per interpreter
+
+Python and ruby have the same version-scoped layout and will want the same
+treatment, as `pythonapi:3.13` and `rubyapi:3.4.0`. Each gets its own
+namespace rather than a shared `modapi:<lang>-<version>`, which would be
+mechanically tidier -- one namespace, one path table, a new language costs no
+code.
+
+The per-language split is deliberate, because the *policy* above is not
+portable. A shared namespace answers `seeds_rebuild` and
+`is_build_provenance_ns` for every language at once, and those answers
+differ: perl's version-scoped `@INC` means a stale module is always broken,
+while a pure-python wheel usually survives a minor bump, so auto-seeding a
+rebuild of every python package on 3.13 -> 3.14 would be mostly waste.
+Adding a language should cost a reviewed decision in each of those places,
+not be inherited silently from perl.
+
+`perlapi` follows Debian, whose `perl-base` has provided the virtual package
+`perlapi-<version>` for this exact purpose for two decades; Fedora's
+`perl(:MODULE_COMPAT_<version>)` is the same concept. The bare `perl:`
+namespace stays reserved for module-level capabilities (`perl:XML::Parser`,
+Fedora's `perl(XML::Parser)`), which is the signal that would eventually let
+autodep resolve a `use Foo::Bar` instead of the recipe hand-declaring it in
+`[deps.subpackage_requires]`.
 
 ## Stable-soname interface floors (additive bumps)
 

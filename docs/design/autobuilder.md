@@ -200,7 +200,18 @@ a seed/from-source swap never dangles.
    generator 1 emits into: a dlopen requires and a DT_NEEDED requires on
    the same library are indistinguishable at closure time and dedup
    against one soname index. No new namespace, no second resolver.
-5. **Operator-declared.** The recipe's `[deps].extra_requires` carries
+5. **Interpreter module ABI (install layout).** Some runtimes scope their
+   module search path by their own version -- perl's `@INC` reads
+   `/usr/lib/perl5/<V>/` and `/usr/lib/perl5/site_perl/<V>/`. A subpackage
+   shipping the core tree provides `perlapi:<V>`; one shipping files under
+   the site or vendor tree requires it. Unlike every generator above, the
+   evidence is neither a file's contents nor a note but *where the files
+   landed* -- which is the only evidence a pure-script module leaves, and
+   the reason a perl bump used to strand its modules invisibly. Version
+   granularity is whatever the interpreter's own installer chose, lifted
+   verbatim from the path. See
+   [`abi-rebuild.md`](abi-rebuild.md#interpreter-module-trees-perlapi).
+6. **Operator-declared.** The recipe's `[deps].extra_requires` carries
    edges no generator can see -- a hard data dependency, or a `dlopen`
    whose provider does *not* ship the `.note.dlopen` note. With generator
    4 in place this is the fallback for un-annotated upstreams, not the
@@ -258,11 +269,29 @@ never exists unless something actually shebangs `rm`.
     "/usr/bin/env" = ""
     "python3" = ""          # bare: resolved by basename against the manifest
 
-Each capability namespace (`soname`, `interp`, future `python`/`lua`/
-`perl`/`pkgconfig`, and `package` for explicit coordinate edges) is its
-own sub-table; an unknown namespace is a loud parse error. A package's
-own coordinate is implicit (the header establishes it); only sonames,
-virtual names, and module exports are listed in `provides` -- the
+`perlapi` is two-sided, and the contrast with `interp` is worth stating
+because both come from the install layout. An `interp` capability *is* a
+shipped path, so the file manifest indexes it. A `perlapi` capability is a
+version token synthesized from a path (`perlapi:5.44.0`, not
+`/usr/lib/perl5/5.44.0`) -- nothing in any manifest matches it literally.
+It also has to be readable without the file list at all: the drift
+reconciler compares a winner's provides against every consumer's requires
+and deliberately never walks file manifests, which is the expensive path.
+So the provide is emitted explicitly.
+
+    # perl/data -- ships the core module tree
+    [deps.provides.perlapi]
+    "5.44.0" = {}
+
+    # perl-XML-Parser/lib -- installs under site_perl/5.44.0
+    [deps.requires.perlapi]
+    "5.44.0" = ""
+
+Each capability namespace (`soname`, `interp`, `perlapi`, future
+`python`/`lua`/`perl`/`pkgconfig`, and `package` for explicit coordinate
+edges) is its own sub-table; an unknown namespace is a loud parse error. A
+package's own coordinate is implicit (the header establishes it); only
+sonames, virtual names, and module exports are listed in `provides` -- the
 `interp` namespace has no `provides` side at all.
 
 dlopen priority and the closure model. The dlopen note's three-tier
