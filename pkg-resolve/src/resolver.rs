@@ -87,7 +87,13 @@ impl ResolveMode {
     /// namespace. Non-build-provenance namespaces are always honored and never
     /// consult this. `pkgconfig` is honored only in `SysBuild` (see the type
     /// docs for why it must stay out of the `Build` buildroot closure).
+    /// `perlapi` is honored by no mode -- it exists to be *read* by the drift
+    /// reconciler, not to drive a closure -- so it is named explicitly rather
+    /// than riding `SysBuild`'s blanket true.
     fn honors_build_provenance(self, ns: &str) -> bool {
+        if ns == "perlapi" {
+            return false;
+        }
         match self {
             ResolveMode::Install => false,
             ResolveMode::Build => ns == "rustlib",
@@ -101,13 +107,19 @@ impl ResolveMode {
 /// `rustlib`: a shipped Rust binary is statically linked, so it needs the
 /// `.rlib`s only to compile. `pkgconfig`: a `.pc` module drives a `-sys`
 /// crate's compile sysroot (its `.pc` + headers), never the shipped result.
+/// `perlapi`: a drift-tracking capability only -- it records which perl a
+/// module tree was installed for so the reconciler can flag a stranded
+/// module, and resolves nothing. A stale module IS broken under a bumped
+/// perl, so a hard require is defensible, but it would turn silent
+/// staleness into fleet-wide unsatisfiability the instant perl bumps.
+/// Detect first. See docs/design/abi-rebuild.md.
 ///
 /// Classification is mode-independent; WHICH build context honors each
 /// namespace is [`ResolveMode::honors_build_provenance`] -- `pkgconfig` is
 /// honored only in the `-sys` `SysBuild` pass, never the `Build` buildroot
 /// runtime-requires closure.
 fn is_build_provenance_ns(ns: &str) -> bool {
-    matches!(ns, "rustlib" | "pkgconfig")
+    matches!(ns, "rustlib" | "pkgconfig" | "perlapi")
 }
 
 /// True if the manifest provides at least one `rustlib:` capability -- i.e. it
@@ -163,12 +175,50 @@ impl<'a> Resolver<'a> {
     }
 
     pub fn resolve(&self, goals: &[Goal]) -> Result<Closure, ResolutionError> {
-        let mut session = Session::new(self.repo, self.state, self.mode);
+        let (closure, _) = self.run(goals, false)?;
+        Ok(closure)
+    }
+
+    /// `resolve` with the dependency-edge refusals downgraded to
+    /// warnings -- the resolver half of the operator's `--force`
+    /// ("The one override", `docs/design/install.md`).
+    ///
+    /// Returns the closure together with every refusal it overrode, in
+    /// walk order. An empty Vec means force changed nothing and the
+    /// closure is exactly what `resolve` would have produced, which is
+    /// the common case: the flag is usually passed speculatively.
+    ///
+    /// **Goals stay strict.** Only the phases that walk *inferred*
+    /// edges relax; placing the packages the operator actually named
+    /// fails as it always did. So this drops a dependency nothing
+    /// provides, but still refuses to install a name the repo does not
+    /// carry -- force proceeds past consequences, it does not conjure
+    /// artifacts. Full line in `docs/components/pkg-resolve.md`,
+    /// "Forced resolution".
+    ///
+    /// The returned closure is an ordinary `Closure` with no mark on
+    /// it. Reporting what was given up is the caller's job, and every
+    /// operator-facing caller owes the operator that list *before* the
+    /// change applies.
+    pub fn resolve_forced(
+        &self,
+        goals: &[Goal],
+    ) -> Result<(Closure, Vec<ResolutionError>), ResolutionError> {
+        self.run(goals, true)
+    }
+
+    fn run(
+        &self,
+        goals: &[Goal],
+        relax: bool,
+    ) -> Result<(Closure, Vec<ResolutionError>), ResolutionError> {
+        let mut session = Session::new(self.repo, self.state, self.mode, relax);
         session.apply_goals(goals)?;
         session.walk_dependencies()?;
         session.check_global_conflicts()?;
         session.check_dependents()?;
-        Ok(session.into_closure())
+        let relaxed = std::mem::take(&mut session.relaxed);
+        Ok((session.into_closure(), relaxed))
     }
 
     /// The orphan sweep behind `remove = installed - closure(roots)`.
@@ -256,6 +306,12 @@ struct Session<'a> {
     explicit_remove: BTreeSet<Selected>,
     queue: VecDeque<DepWork>,
     mode: ResolveMode,
+    /// Downgrade relaxable refusals to entries in `relaxed` instead of
+    /// failing the resolution. The `--force` half; see
+    /// [`Resolver::resolve_forced`].
+    relax: bool,
+    /// What `relax` overrode, in the order the walk hit them.
+    relaxed: Vec<ResolutionError>,
 }
 
 struct DepWork {
@@ -265,7 +321,12 @@ struct DepWork {
 }
 
 impl<'a> Session<'a> {
-    fn new(repo: Option<&'a RepoIndex>, state: Option<&'a StateView>, mode: ResolveMode) -> Self {
+    fn new(
+        repo: Option<&'a RepoIndex>,
+        state: Option<&'a StateView>,
+        mode: ResolveMode,
+        relax: bool,
+    ) -> Self {
         let mut initial_installed: BTreeMap<PackageId, Vec<&Manifest>> = BTreeMap::new();
         if let Some(s) = state {
             for m in s.manifests() {
@@ -283,7 +344,21 @@ impl<'a> Session<'a> {
             explicit_remove: BTreeSet::new(),
             queue: VecDeque::new(),
             mode,
+            relax,
+            relaxed: Vec::new(),
         }
+    }
+
+    /// Swallow a refusal the operator has already agreed to eat, or
+    /// hand it back. Only reached from the phases that walk *inferred*
+    /// edges -- `apply_goals` never calls this, which is what keeps a
+    /// goal strict under `--force`.
+    fn relax_or_fail(&mut self, err: ResolutionError) -> Result<(), ResolutionError> {
+        if self.relax && err.is_relaxable() {
+            self.relaxed.push(err);
+            return Ok(());
+        }
+        Err(err)
     }
 
     fn installed_versions(&self, id: &PackageId) -> Vec<&'a Manifest> {
@@ -516,7 +591,9 @@ impl<'a> Session<'a> {
 
     fn walk_dependencies(&mut self) -> Result<(), ResolutionError> {
         while let Some(w) = self.queue.pop_front() {
-            self.satisfy_one(&w)?;
+            if let Err(e) = self.satisfy_one(&w) {
+                self.relax_or_fail(e)?;
+            }
         }
         Ok(())
     }
@@ -705,52 +782,50 @@ impl<'a> Session<'a> {
         out
     }
 
-    fn check_global_conflicts(&self) -> Result<(), ResolutionError> {
+    fn check_global_conflicts(&mut self) -> Result<(), ResolutionError> {
         let final_set = self.final_manifests();
+        // Collected rather than returned on sight: under `relax` the walk
+        // must reach every conflicting pair, not stop at the first. Strict
+        // resolution still fails on the first, because relax_or_fail hands
+        // it straight back.
         for m in &final_set {
             for (key, constraint) in &m.deps.conflicts {
                 let constraint_obj = VersionConstraint::parse(constraint)?;
-                if let Some((name, sub)) = parse_pkg_id(key) {
+                let blocker = if let Some((name, sub)) = parse_pkg_id(key) {
                     let other_id = PackageId::new(name, sub);
-                    for other in &final_set {
-                        if PackageId::from_manifest(other) != other_id {
-                            continue;
-                        }
-                        if !constraint_obj.matches(&other.package.version) {
-                            continue;
-                        }
-                        return Err(ResolutionError::Conflict(Box::new(Conflict {
-                            requirer: PackageId::from_manifest(m),
-                            requirement: format!("conflicts {} {}", key, constraint),
-                            conflicting: other_id,
-                            reason: ConflictReason::ExplicitConflict {
-                                conflict_expr: format!("{} {}", key, constraint),
-                            },
-                        })));
-                    }
+                    final_set
+                        .iter()
+                        .find(|other| {
+                            PackageId::from_manifest(other) == other_id
+                                && constraint_obj.matches(&other.package.version)
+                        })
+                        .map(|_| other_id)
                 } else {
-                    for other in &final_set {
-                        if PackageId::from_manifest(other) == PackageId::from_manifest(m) {
-                            continue;
-                        }
-                        if provides(other, key, &constraint_obj) {
-                            return Err(ResolutionError::Conflict(Box::new(Conflict {
-                                requirer: PackageId::from_manifest(m),
-                                requirement: format!("conflicts {} {}", key, constraint),
-                                conflicting: PackageId::from_manifest(other),
-                                reason: ConflictReason::ExplicitConflict {
-                                    conflict_expr: format!("{} {}", key, constraint),
-                                },
-                            })));
-                        }
-                    }
-                }
+                    final_set
+                        .iter()
+                        .find(|other| {
+                            PackageId::from_manifest(other) != PackageId::from_manifest(m)
+                                && provides(other, key, &constraint_obj)
+                        })
+                        .map(|other| PackageId::from_manifest(other))
+                };
+                let Some(conflicting) = blocker else {
+                    continue;
+                };
+                self.relax_or_fail(ResolutionError::Conflict(Box::new(Conflict {
+                    requirer: PackageId::from_manifest(m),
+                    requirement: format!("conflicts {} {}", key, constraint),
+                    conflicting,
+                    reason: ConflictReason::ExplicitConflict {
+                        conflict_expr: format!("{} {}", key, constraint),
+                    },
+                })))?;
             }
         }
         Ok(())
     }
 
-    fn check_dependents(&self) -> Result<(), ResolutionError> {
+    fn check_dependents(&mut self) -> Result<(), ResolutionError> {
         if self.explicit_remove.is_empty() {
             return Ok(());
         }
@@ -777,11 +852,11 @@ impl<'a> Session<'a> {
                 let Some(being_removed) = self.find_blame_in_removed(key, &constraint) else {
                     continue;
                 };
-                return Err(ResolutionError::DependentBlocksRemoval {
+                self.relax_or_fail(ResolutionError::DependentBlocksRemoval {
                     being_removed,
-                    dependent,
+                    dependent: dependent.clone(),
                     requirement: format!("{} {}", key, constraint_str),
-                });
+                })?;
             }
         }
         Ok(())

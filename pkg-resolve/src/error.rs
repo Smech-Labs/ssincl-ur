@@ -46,6 +46,40 @@ pub enum ResolutionError {
     },
 }
 
+impl ResolutionError {
+    /// Whether `--force` may downgrade this refusal to a warning
+    /// (`Resolver::resolve_forced`).
+    ///
+    /// The line is drawn at what force can actually deliver. A refusal
+    /// about a *consequence* -- an edge that will be left dangling, a
+    /// dependent that will be left broken -- describes damage the
+    /// operator is entitled to accept. Everything else describes a
+    /// request that cannot be carried out at all: `NotFound` and
+    /// `NoCandidate` want bytes no repo has, `MultiVersionDisallowed`
+    /// and `HoldOnNonInstalled` are incoherent as stated, and
+    /// `BadConstraint` / `BadVersion` are malformed metadata. Forcing
+    /// any of those produces nothing to install, so the flag would only
+    /// be swapping a clear refusal for a confusing one.
+    ///
+    /// `HoldViolated` is the deliberate near-miss: it *is* a
+    /// consequence refusal, and force still leaves it alone. A hold is
+    /// a standing instruction the operator already gave; letting a
+    /// later flag quietly outrank it is how a pin stops meaning
+    /// anything. Release the hold -- that is a one-word command and an
+    /// explicit change of mind.
+    ///
+    /// Note this predicate does not distinguish a goal's failure from
+    /// an edge's; a `Conflict` looks the same either way. The caller
+    /// supplies that context by only consulting it during the phases
+    /// that walk inferred edges.
+    pub fn is_relaxable(&self) -> bool {
+        matches!(
+            self,
+            ResolutionError::Conflict(_) | ResolutionError::DependentBlocksRemoval { .. }
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Conflict {
     pub requirer: PackageId,

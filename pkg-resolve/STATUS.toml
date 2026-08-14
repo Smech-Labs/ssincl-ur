@@ -4,6 +4,42 @@ spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
 last_updated = "2026-08-14"
 notes = """
+2026-08-14 (forced resolution, cross-lane, maintainer-sanctioned): added
+Resolver::resolve_forced -- the resolver half of the operator's --force. The
+flag means "I know, do it anyway" workspace-wide (docs/design/install.md, "The
+one override"), but was honored only at apply time, which made resolution the
+one refusal no operator could get past no matter what they typed. The
+alternative -- a second flag for dependency edges -- is the first step onto the
+rpm treadmill of --nodeps/--replacefiles/--oldpackage.
+
+The line is GOALS ARE STRICT, EDGES ARE RELAXABLE: only walk_dependencies,
+check_global_conflicts and check_dependents consult the relaxation; apply_goals
+never does, so placing what the operator actually named fails exactly as
+before. Relaxed: MissingProvider, NoVersionMatches and ExplicitConflict
+Conflicts, plus DependentBlocksRemoval (which is why `pkg remove --force` was
+unreachable -- it refused at resolve time, before the GC override it was
+documented as could ever run). Never relaxed: NotFound/NoCandidate (force
+cannot conjure bytes; this is what keeps a typo a typo), HoldViolated (a
+standing operator instruction must not be silently outranked by a later flag),
+MultiVersionDisallowed, HoldOnNonInstalled, BadConstraint, BadVersion. The
+predicate is ResolutionError::is_relaxable, public so callers can explain the
+line.
+
+Signature is (Closure, Vec<ResolutionError>) rather than a flag on Closure:
+Closure is struct-literal-constructed across pkg-install, pkg-tar and
+compose-core tests, so a new field would have been a cross-crate flag day for
+a value only the CLI reads. resolve() is unchanged and delegates through a
+private run(goals, relax); check_global_conflicts and check_dependents changed
+from &self to &mut self and from return-on-first to collect-then-relax, so a
+forced run reports every conflicting pair instead of stopping at one. Strict
+behaviour is bit-identical: relax_or_fail hands the error straight back.
+
+New tests/forced.rs (13 cases): the xrandr/nickle shape, satisfiable siblings
+still resolving around a dropped edge, all-not-just-first reporting, forced ==
+strict when nothing needed relaxing, version-range edge, explicit conflict,
+dependent-blocks-removal, and one case per never-relaxed variant. Full suite +
+clippy green.
+
 2026-08-14 (error rendering): Conflict Display no longer accuses a package
 of blocking itself. Two failure shapes carry no second party -- a capability
 nothing provides (satisfy_virtual, MissingProvider) and an id with no version
