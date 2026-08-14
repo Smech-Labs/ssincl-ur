@@ -1,0 +1,48 @@
+phase = "implementing"
+api_stable = false
+spec = "docs/components/autobuilder-probes.md"
+progress_pct = 30
+last_updated = "2026-08-14"
+notes = """
+2026-08-14: Real Probe impl, the 13th probe.
+
+Detection: a top-level Makefile.PL regular file. Module::Build's Build.PL
+is deliberately not a marker -- different generator, different phase set
+(./Build, not make) -- and the dists shipping both also ship a working
+Makefile.PL, so the narrower rule never loses one. A Build.PL-only dist
+gets the documented no-probe hard error, which is the signal to add a
+second probe rather than guess.
+
+Build plan (config-driven, [probe.perl] in default_probes.toml):
+`perl Makefile.PL INSTALLDIRS=vendor NO_PACKLIST=1 NO_PERLLOCAL=1` ->
+`make -jN` -> `make DESTDIR=<staging> install`. Check is `make test`,
+whose Test::Harness summary the existing prove parser reads (probe names
+with no explicit arm in check_detect::probe_default_parser route through
+the make chain, which already ends in parse_prove -> parse_tab).
+
+Flag floor: MakeMaker never reads $CFLAGS/$LDFLAGS. The generated
+Makefile compiles with $(CCFLAGS) $(OPTIMIZE) and links the shared object
+with $(LDDLFLAGS) ... $(OTHERLDFLAGS), both makefile assignments, so the
+build and install phases pass OPTIMIZE/OTHERLDFLAGS as make COMMAND-LINE
+variables -- the same lever the make cohort needed for its build-ids --
+naming the URLINUX_CFLAGS/URLINUX_LDFLAGS mirror so make expands the
+floor from the environment instead of the policy restating it. CCFLAGS
+stays perl's own: an XS object has to keep the interpreter's ABI flags.
+
+Precedence: ranked below the C trio and above make. A Makefile.PL beside
+a configure/CMakeLists.txt/meson.build is a C project with perl bindings,
+not a CPAN distribution; a dist that wants the other answer says
+[probes] preferred = "perl".
+
+This retires the bootstrap-Makefile hack the five perl-* recipes carry (a
+pre-probe patch adding a placeholder top-level Makefile that MakeMaker
+overwrites mid-build, plus [build] makefile = "Makefile" to force the
+make probe). Those recipes are migrated separately through designer.
+
+Corpus: 10 real distribution shapes matched, 13 negatives rejected. Still
+owed: >=3 end-to-end builds and the coverage gate.
+"""
+
+[blockers]
+internal = []
+external = []
