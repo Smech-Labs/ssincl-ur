@@ -483,6 +483,29 @@ impl Db {
         Ok(())
     }
 
+    /// Re-inference: replace an AUTO row's backend with a freshly inferred
+    /// one, leaving `source = 'auto'` and the row's state alone.
+    ///
+    /// Deliberately not [`set_backend`](Self::set_backend): that is the
+    /// curator verb -- it marks the row `manual` (so `make export` carries
+    /// the decision) and forces `watched`. A re-inferred backend is not a
+    /// human decision and must not become exported curation, or every
+    /// machine would inherit one machine's inference as if it were policy.
+    pub fn set_backend_auto(
+        &self,
+        name: &str,
+        backend: &str,
+        backend_param: Option<&str>,
+        backend_extra: Option<&str>,
+    ) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE upstreams SET backend = ?2, backend_param = ?3, backend_extra = ?4 \
+             WHERE name = ?1 AND source = 'auto'",
+            params![name, backend, backend_param, backend_extra],
+        )?;
+        Ok(())
+    }
+
     /// Record the fork point of the just-submitted candidate: the
     /// canonical body hash it was forked from and the release it was
     /// stamped with. Read back on later polls to detect staleness and to

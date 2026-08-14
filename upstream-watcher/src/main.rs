@@ -41,7 +41,7 @@ const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --ani
        upstream-watcher submit (--github OWNER/REPO | --anitya PACKAGE [--distro NAME]) --tree DIR --closure NAME --designer-mcp 'CMD [ARGS...]' [--state-root DIR] [--api-base URL]
        upstream-watcher watch  (--dispatch-config PATH | --recipe-root DIR [--recipe-root DIR ...] --closure NAME) --designer-mcp 'CMD' [--state-root DIR] [--poll-interval SECS] [--reconcile-interval SECS] [--once]
        upstream-watcher bump   (--dispatch-config PATH | --recipe-root DIR --closure NAME) --recipe NAME --designer-mcp 'CMD' [--origin STR] [--note STR] [--cause STR] [--track PREDICATE | --allow-major] [--to-version V] [--state-root DIR]
-       upstream-watcher reconcile (--recipe-root DIR [--recipe-root DIR ...] | --dispatch-config PATH) [--state-root DIR]
+       upstream-watcher reconcile (--recipe-root DIR [--recipe-root DIR ...] | --dispatch-config PATH) [--reinfer] [--state-root DIR]
        upstream-watcher import [--state-root DIR]
        upstream-watcher export-curation [-o FILE] [--state-root DIR]
        upstream-watcher import-curation FILE [--state-root DIR]
@@ -880,10 +880,16 @@ fn open_db(state_root: &std::path::Path) -> Result<Db, Failure> {
 
 /// Resolve `--state-root DIR` (or the XDG default) plus any other flags
 /// the caller pulls from `extra`. Returns the leftover flags untouched.
+///
+/// A pass-through flag consumes a following token only when that token is
+/// not itself a `--flag`. The unconditional version swallowed the flag
+/// AFTER any boolean one, so `--reinfer --state-root DIR` parsed
+/// `--state-root` as `--reinfer`'s value and silently fell back to the
+/// default state root -- pointing a scratch run at the live DB.
 fn state_root_flag(args: &[String]) -> Result<(PathBuf, Vec<String>), Failure> {
     let mut state_root = None;
     let mut rest = Vec::new();
-    let mut it = args.iter();
+    let mut it = args.iter().peekable();
     while let Some(flag) = it.next() {
         match flag.as_str() {
             "--state-root" => {
@@ -893,8 +899,8 @@ fn state_root_flag(args: &[String]) -> Result<(PathBuf, Vec<String>), Failure> {
             }
             _ => {
                 rest.push(flag.clone());
-                if let Some(v) = it.next() {
-                    rest.push(v.clone());
+                if it.peek().is_some_and(|v| !v.starts_with("--")) {
+                    rest.push(it.next().cloned().unwrap_or_default());
                 }
             }
         }
@@ -972,6 +978,17 @@ fn reconcile_cmd(args: &[String]) -> Result<(), Failure> {
     }
     for name in &report.retired {
         println!("  - {name} (retired)");
+    }
+    // Opt-in: backfill infers a backend once, at insert, so an improvement
+    // to inference never reaches the rows that motivated it. Off by default
+    // -- the service's own reconcile pass must not rewrite backends under a
+    // running watch.
+    if rest.iter().any(|a| a == "--reinfer") {
+        let moved = upstream_watcher::reconcile::reinfer(&db, &recipe_roots).map_err(runtime)?;
+        println!("reinfer: {} row(s) moved to a different backend", moved.len());
+        for m in &moved {
+            println!("  ~ {} : {} -> {}", m.name, m.from, m.to);
+        }
     }
     Ok(())
 }
@@ -1151,6 +1168,35 @@ mod tests {
         ];
         v.extend_from_slice(extra);
         v.into_iter().map(str::to_string).collect()
+    }
+
+    /// A boolean flag must not swallow the flag that follows it. It did,
+    /// and `reconcile --reinfer --state-root DIR` therefore ignored DIR
+    /// and wrote the default (live) state root instead.
+    #[test]
+    fn state_root_survives_a_preceding_boolean_flag() {
+        let args: Vec<String> = ["--recipe-root", "/r", "--reinfer", "--state-root", "/scratch"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let (root, rest) = state_root_flag(&args).unwrap();
+        assert_eq!(root, PathBuf::from("/scratch"));
+        // The boolean stays in rest for its own command to read, and the
+        // valued flag keeps its value.
+        assert!(rest.iter().any(|a| a == "--reinfer"), "{rest:?}");
+        assert_eq!(many_flag(&rest, "--recipe-root"), vec!["/r".to_string()]);
+    }
+
+    #[test]
+    fn state_root_still_parses_when_it_comes_first() {
+        let args: Vec<String> = ["--state-root", "/scratch", "--recipe-root", "/r", "--reinfer"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let (root, rest) = state_root_flag(&args).unwrap();
+        assert_eq!(root, PathBuf::from("/scratch"));
+        assert!(rest.iter().any(|a| a == "--reinfer"), "{rest:?}");
+        assert_eq!(many_flag(&rest, "--recipe-root"), vec!["/r".to_string()]);
     }
 
     #[test]

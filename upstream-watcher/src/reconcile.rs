@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::config::{SourceKind, WatchConfig};
-use crate::db::{Db, UpstreamRow, WatchState};
+use crate::db::{Db, RowSource, UpstreamRow, WatchState};
 use crate::error::Error;
 use crate::generate::{GenKind, infer};
 use crate::track::Track;
@@ -286,6 +286,74 @@ pub fn reconcile(db: &Db, roots: &[PathBuf], now: &str) -> Result<ReconcileRepor
     }
 
     Ok(report)
+}
+
+/// One row whose inferred backend no longer matches what it was inserted
+/// with. `from`/`to` are `backend backend_param` for reporting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reinferred {
+    pub name: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// Re-run backend inference over already-tracked AUTO rows and apply any
+/// that changed. Returns what moved (empty = nothing to do).
+///
+/// Backfill infers a backend once, at insert. That is correct for the
+/// steady state -- re-inferring on every pass would fight a curator's
+/// assignment -- but it also means an improvement to inference never
+/// reaches the rows that motivated it. The recipes that need a new backend
+/// are, by definition, already tracked under the old one. Without this
+/// verb, "packages sourced from X now use the X backend" silently means
+/// "packages packaged after today".
+///
+/// Two rows are never touched: `manual` (a curator's decision, and the only
+/// thing `make export` carries) and `disabled` (watching was turned off with
+/// a reason; re-inferring a backend for it would be noise). Everything else
+/// is machine-local derived state, rebuilt per machine, so correcting it in
+/// place costs nothing.
+pub fn reinfer(db: &Db, roots: &[PathBuf]) -> Result<Vec<Reinferred>, Error> {
+    let mut members: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for root in roots {
+        for (name, recipe_dir) in registry_members(root)? {
+            members.entry(name).or_insert(recipe_dir);
+        }
+    }
+    let mut moved = Vec::new();
+    for row in db.list()? {
+        if row.source != RowSource::Auto || row.state == WatchState::Disabled {
+            continue;
+        }
+        let Some(recipe_dir) = members.get(&row.name) else {
+            continue;
+        };
+        let parent = recipe_dir.parent().unwrap_or(recipe_dir);
+        let (_, backend, param, extra) = classify(infer(parent, &row.name)?);
+        if backend == row.backend && param == row.backend_param && extra == row.backend_extra {
+            continue;
+        }
+        // An inference that lost its answer is not an improvement: a
+        // transiently unreadable recipe would otherwise demote a working
+        // row to `none`. Only ever move a row onto a real backend.
+        if backend == "none" {
+            continue;
+        }
+        moved.push(Reinferred {
+            name: row.name.clone(),
+            from: describe(&row.backend, row.backend_param.as_deref()),
+            to: describe(backend, param.as_deref()),
+        });
+        db.set_backend_auto(&row.name, backend, param.as_deref(), extra.as_deref())?;
+    }
+    Ok(moved)
+}
+
+fn describe(backend: &str, param: Option<&str>) -> String {
+    match param {
+        Some(p) => format!("{backend} {p}"),
+        None => backend.to_string(),
+    }
 }
 
 /// Whether the recipe at `recipe_dir` is a Rust *root* application: it
@@ -612,6 +680,86 @@ mod tests {
         let fs = db.get("filesystem").unwrap().unwrap();
         assert_eq!(fs.state, WatchState::Unwatchable);
         assert_eq!(fs.backend, "none");
+    }
+
+    /// The perl case that motivated the verb: a CPAN recipe inserted before
+    /// the metacpan backend existed sits on the Anitya fallback forever,
+    /// because backfill only infers at insert.
+    #[test]
+    fn reinfer_moves_an_auto_row_onto_a_newly_supported_backend() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        plant(
+            root,
+            "perl-Class-Inspector",
+            "[recipe]\nname=\"perl-Class-Inspector\"\nversion=\"1.36\"\nrelease=1\n\n[[source]]\nurl=\"https://cpan.metacpan.org/authors/id/P/PL/PLICEASE/Class-Inspector-1.36.tar.gz\"\nsha256=\"0\"\n",
+        );
+        write_registry(root, &["perl-Class-Inspector"]);
+        let db = Db::open_in_memory().unwrap();
+        // The row as backfill would have left it before metacpan existed.
+        db.insert_if_absent(&UpstreamRow::discovered(
+            "perl-Class-Inspector",
+            root.join("perl-Class-Inspector").display().to_string(),
+            WatchState::Watched,
+            "anitya",
+            Some("perl-Class-Inspector".into()),
+            Some("Fedora".into()),
+            "2026-06-17T00:00:00.000Z",
+        ))
+        .unwrap();
+        db.set_last_seen("perl-Class-Inspector", "1.36").unwrap();
+
+        let moved = reinfer(&db, &[root.to_path_buf()]).unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].name, "perl-Class-Inspector");
+        assert_eq!(moved[0].from, "anitya perl-Class-Inspector");
+        assert_eq!(moved[0].to, "metacpan Class-Inspector");
+
+        let row = db.get("perl-Class-Inspector").unwrap().unwrap();
+        assert_eq!(row.backend, "metacpan");
+        assert_eq!(row.backend_param.as_deref(), Some("Class-Inspector"));
+        // Still derived state, not curation: a re-inferred backend must not
+        // start being carried by `make export`.
+        assert_eq!(row.source, RowSource::Auto);
+        // Poll state is untouched -- this changes where we look, not what
+        // we last saw.
+        assert_eq!(row.last_seen.as_deref(), Some("1.36"));
+        assert_eq!(row.state, WatchState::Watched);
+
+        // Idempotent: a second pass has nothing to move.
+        assert!(reinfer(&db, &[root.to_path_buf()]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reinfer_leaves_curated_and_disabled_rows_alone() {
+        let reg = registry();
+        let db = Db::open_in_memory().unwrap();
+        reconcile(&db, &roots(&reg), "2026-06-17T00:00:00.000Z").unwrap();
+        // A curator pinned rhash to something inference would never pick.
+        db.set_backend("rhash", "index", Some("https://rhash.example/"), Some("rhash-(.*)\\.tar\\.gz"), None)
+            .unwrap();
+        db.disable("gnupg", "tracked elsewhere").unwrap();
+
+        assert!(reinfer(&db, &roots(&reg)).unwrap().is_empty());
+        let rhash = db.get("rhash").unwrap().unwrap();
+        assert_eq!(rhash.backend, "index");
+        assert_eq!(rhash.source, RowSource::Manual);
+        let gnupg = db.get("gnupg").unwrap().unwrap();
+        assert_eq!(gnupg.state, WatchState::Disabled);
+    }
+
+    /// A recipe that went unreadable mid-pass infers `none`. Demoting a
+    /// working row to no-backend on that basis would turn a transient read
+    /// error into a dead upstream.
+    #[test]
+    fn reinfer_never_demotes_a_row_to_no_backend() {
+        let reg = registry();
+        let db = Db::open_in_memory().unwrap();
+        reconcile(&db, &roots(&reg), "2026-06-17T00:00:00.000Z").unwrap();
+        std::fs::remove_file(reg.path().join("rhash/recipe.toml")).unwrap();
+
+        assert!(reinfer(&db, &roots(&reg)).unwrap().is_empty());
+        assert_eq!(db.get("rhash").unwrap().unwrap().backend, "github");
     }
 
     #[test]
