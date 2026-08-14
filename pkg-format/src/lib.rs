@@ -108,6 +108,17 @@ impl Namespace {
         Namespace("rustlib".to_string())
     }
 
+    /// The perl module-ABI namespace. The capability is the interpreter
+    /// version scoping `@INC`: the package shipping `/usr/lib/perl5/<V>/`
+    /// provides `perlapi:<V>`, and one installing under `site_perl/<V>` or
+    /// `vendor_perl/<V>` requires it. Build-provenance only -- honored by
+    /// the build closure, skipped by the install resolver. Named after
+    /// Debian's `perlapi-<version>` virtual package.
+    /// See docs/design/abi-rebuild.md.
+    pub fn perlapi() -> Self {
+        Namespace("perlapi".to_string())
+    }
+
     /// The pkg-config module namespace. A package ships a `<module>.pc` under
     /// a pkgconfig dir and provides `pkgconfig:<module>`; a `-sys` crate build
     /// requires it (build-provenance -- the buildroot stages the provider's
@@ -165,6 +176,12 @@ impl Capability {
     /// (a `.pc` basename without the extension, e.g. `glib-2.0`).
     pub fn pkgconfig(name: impl Into<String>) -> Self {
         Capability::new(Namespace::pkgconfig(), name)
+    }
+
+    /// A capability in the perl module-ABI namespace. `name` is the perl
+    /// version scoping `@INC` (`5.44.0`), lifted from the install path.
+    pub fn perlapi(name: impl Into<String>) -> Self {
+        Capability::new(Namespace::perlapi(), name)
     }
 }
 

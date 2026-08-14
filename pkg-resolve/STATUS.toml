@@ -4,6 +4,18 @@ spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
 last_updated = "2026-08-14"
 notes = """
+2026-08-14 (perlapi is build-provenance and honored by NO mode, cross-lane,
+maintainer-approved): is_build_provenance_ns gains "perlapi", and
+honors_build_provenance returns false for it in every mode -- named
+explicitly so it cannot ride SysBuild's blanket true. It is a drift-tracking
+record read directly off manifests by bump-watcher, not an edge any closure
+walks. A stale perl module IS broken under a bumped interpreter, so a hard
+require is defensible, but it would turn silent staleness into fleet-wide
+unsatisfiability the instant perl bumps -- uninstallable at runtime, and a
+farm-wide stop for any buildroot staging one. Detect first; tightening is a
+one-line change. New test asserts a stranded perl-Parse-Yapp resolves clean
+in all three modes. See docs/design/abi-rebuild.md.
+
 2026-08-14 (forced resolution, cross-lane, maintainer-sanctioned): added
 Resolver::resolve_forced -- the resolver half of the operator's --force. The
 flag means "I know, do it anyway" workspace-wide (docs/design/install.md, "The

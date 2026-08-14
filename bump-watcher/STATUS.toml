@@ -2,8 +2,34 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/bump-watcher.md"
 progress_pct = 90
-last_updated = "2026-07-28"
+last_updated = "2026-08-14"
 notes = """
+2026-08-14 (perlapi drift SEEDS, unlike rustlib -- cross-lane,
+maintainer-approved): seeds_rebuild now admits the `perlapi:` namespace
+alongside `soname:`. A perl bump strands every module still installed under
+the old site_perl tree; that drift is now detected (autobuilder-core mints
+the capability from the install layout) and repaired autonomously.
+WHY SEED IT WHEN RUSTLIB IS REPORT-ONLY: every reason for the rustlib
+exclusion inverts. The provider is always the interpreter, so the graph is
+depth 1 -- modules do depend on each other (perl-File-ShareDir needs
+perl-Class-Inspector) but never through perlapi:, that edge is a package
+require. Rebuilding a module changes no other module's token, so one pass
+repairs the whole set and leaves no internally-inconsistent intermediate
+state. And rebuilding the consumer against the new perl is the complete
+fix -- there is no lock closure to re-plan.
+No change to compute_drift or the layer machinery: the provider is a `base`
+recipe and the consumers are `common` ones, and reconcile_once already
+merges every layer's repo into one provider chain, so the cross-registry
+case works as-is. Two new tests use the real topology (two layers, perl in
+base + modules in common) and assert the consumer is redone into ITS
+layer's closure, abi-rebuilds-common.
+Live state at the time of writing: 6 perl-module consumers, exactly one
+stale -- perl-Parse-Yapp 1.21-2 at site_perl/5.42.2 against perl 5.44.0-3.
+30 unit + 9 integration green, clippy clean. Docs first:
+docs/design/abi-rebuild.md "Interpreter module trees: perlapi:".
+REMINDER (unchanged): the installed unit binary is a per-machine copy --
+redeploy the rebuilt binary for this to take effect live.
+
 2026-07-28 (rustlib drift is REPORT-ONLY -- the ABI vector no longer seeds
 Rust rebuilds): compute_drift still treats rustlib: and soname: identically
 (detection is shared and correct), but reconcile now partitions actionable

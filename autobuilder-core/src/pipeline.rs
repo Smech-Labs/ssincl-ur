@@ -1244,6 +1244,84 @@ fn scan_shebangs(files: &[FileEntry], merged_root: &Path) -> BTreeSet<String> {
     needed
 }
 
+/// Which perl module tree a shipped path lands in, and the interpreter
+/// version scoping it.
+enum PerlTree<'a> {
+    /// `<libdir>/perl5/<V>/...` -- the core tree, shipped by perl itself.
+    Core(&'a str),
+    /// `<libdir>/perl5/{site_perl,vendor_perl}/<V>/...` -- where modules go.
+    Site(&'a str),
+}
+
+/// Classify a shipped path against perl's version-scoped `@INC` layout.
+/// The libdir component is either `lib` or `lib64` so a libdir flip cannot
+/// silently stop minting the capability, but the match is ANCHORED at
+/// `/usr/<libdir>/perl5`: the debug subpackage mirrors the whole tree under
+/// `/usr/lib/debug/usr/lib/perl5/...`, and debuginfo is not a module tree.
+fn perl_tree(path: &str) -> Option<PerlTree<'_>> {
+    let c: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if c.first() != Some(&"usr") || !matches!(c.get(1), Some(&("lib" | "lib64"))) {
+        return None;
+    }
+    if c.get(2) != Some(&"perl5") {
+        return None;
+    }
+    match *c.get(3)? {
+        "site_perl" | "vendor_perl" => {
+            let v = *c.get(4)?;
+            is_perl_version(v).then_some(PerlTree::Site(v))
+        }
+        v => is_perl_version(v).then_some(PerlTree::Core(v)),
+    }
+}
+
+/// A perl version directory: dot-separated, at least two parts, all digits.
+/// Rejects the sibling names that appear at the same depth (`site_perl`,
+/// `x86_64-linux-thread-multi`, `auto`).
+fn is_perl_version(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() >= 2
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn last_component(path: &str) -> &str {
+    path.rsplit('/').find(|s| !s.is_empty()).unwrap_or("")
+}
+
+/// Interpreter-module-ABI autodep: `(provides, requires)` in the `perlapi`
+/// namespace, derived purely from where files landed. This is the only
+/// evidence a pure-perl module leaves -- no ELF, no shebang -- and without
+/// it a perl bump strands every installed module invisibly. See
+/// docs/design/abi-rebuild.md.
+///
+/// The provide is minted only by the subpackage shipping the version
+/// directory itself, which is the one that owns the core tree (`perl/data`).
+/// Perl's XS objects live under that same tree in `perl/lib`, so keying on
+/// "any path below it" would mint a second, redundant provider.
+///
+/// A require needs a real module: the interpreter ships empty `site_perl/<V>`
+/// stubs, and a bare directory is not an installed module.
+fn scan_perlapi(files: &[FileEntry]) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut provides = BTreeSet::new();
+    let mut requires = BTreeSet::new();
+    for entry in files {
+        let path = entry.path();
+        let is_dir = matches!(entry, FileEntry::Directory(_));
+        match perl_tree(path) {
+            Some(PerlTree::Core(v)) if is_dir && last_component(path) == v => {
+                provides.insert(v.to_string());
+            }
+            Some(PerlTree::Site(v)) if !is_dir => {
+                requires.insert(v.to_string());
+            }
+            _ => {}
+        }
+    }
+    (provides, requires)
+}
+
 /// The recipe that hard-owns the FHS skeleton. Its declared directories
 /// (`/usr`, `/usr/lib64`, `/usr/share`, ...) are an exclusive claim, not
 /// co-owned: every other package's file list is pruned of those paths at
@@ -1557,6 +1635,11 @@ fn emit_manifests(
         // interpreter (`interp` namespace, requires-only). Scanned off the
         // original list, before the skeleton prune touches `files`.
         let needed_interps = scan_shebangs(files, merged_root);
+        // Interpreter module ABI: perl scopes `@INC` by its own version, so a
+        // module under site_perl/<V> is bound to that one perl and nothing
+        // else in the manifest records it. Scanned off the original list for
+        // the same reason as the two above.
+        let (perlapi_provides, perlapi_requires) = scan_perlapi(files);
         // Prune the FHS skeleton the `filesystem` recipe hard-owns: a
         // package shipping into `/usr/lib64` does not re-claim `/usr`,
         // `/usr/lib`, `/usr/lib64`. Co-owned dirs below the skeleton (those
@@ -1684,6 +1767,15 @@ fn emit_manifests(
                                 .or_default();
                         }
                     }
+                    // Perl module-ABI requires. Elided when this subpackage
+                    // provides the same version -- perl's own core tree is
+                    // not a consumer of itself.
+                    for v in &perlapi_requires {
+                        if perlapi_provides.contains(v) {
+                            continue;
+                        }
+                        requires.entry(Capability::perlapi(v.clone())).or_default();
+                    }
                     // Implicit bin -> data edge: a program's non-code
                     // payload (the `data` catch-all) installs with it.
                     // Nothing scannable ties them together, so the edge is
@@ -1704,6 +1796,9 @@ fn emit_manifests(
                         let abi = provided_abi.get(s).cloned().flatten();
                         (Capability::soname(s.clone()), ProvideAttrs { abi })
                     })
+                    .chain(perlapi_provides.iter().map(|v| {
+                        (Capability::perlapi(v.clone()), ProvideAttrs { abi: None })
+                    }))
                     .collect(),
                 conflicts: overrides
                     .extra_conflicts
@@ -4583,5 +4678,158 @@ mod mutant_coverage_tests {
 
         // No reference dir -> nothing pinned.
         assert!(collect_used_license_refs(&report, None).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod perlapi_autodep_tests {
+    use super::*;
+    use pkg_format::{DirectoryEntry, RegularFile, SymlinkEntry};
+
+    fn file(path: &str) -> FileEntry {
+        FileEntry::Regular(RegularFile { path: path.to_string(), ..Default::default() })
+    }
+
+    fn dir(path: &str) -> FileEntry {
+        FileEntry::Directory(DirectoryEntry { path: path.to_string(), ..Default::default() })
+    }
+
+    fn link(path: &str) -> FileEntry {
+        FileEntry::Symlink(SymlinkEntry { path: path.to_string(), ..Default::default() })
+    }
+
+    fn v(set: BTreeSet<String>) -> Vec<String> {
+        set.into_iter().collect()
+    }
+
+    #[test]
+    fn core_tree_directory_provides_the_version() {
+        // perl/data owns /usr/lib/perl5/<V> and is the sole provider.
+        let (p, r) = scan_perlapi(&[
+            dir("/usr/lib/perl5"),
+            dir("/usr/lib/perl5/5.44.0"),
+            file("/usr/lib/perl5/5.44.0/Carp.pm"),
+        ]);
+        assert_eq!(v(p), vec!["5.44.0"]);
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn core_tree_files_alone_provide_nothing() {
+        // perl/lib ships XS objects under the core tree but does not own the
+        // version directory; keying on "any path below it" would mint a
+        // second, redundant provider of the same capability.
+        let (p, r) = scan_perlapi(&[file(
+            "/usr/lib/perl5/5.44.0/x86_64-linux-thread-multi/auto/POSIX/POSIX.so",
+        )]);
+        assert!(p.is_empty());
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn site_perl_module_requires_the_version() {
+        let (p, r) = scan_perlapi(&[
+            dir("/usr/lib/perl5/site_perl/5.44.0"),
+            file("/usr/lib/perl5/site_perl/5.44.0/XML/Parser.pm"),
+        ]);
+        assert!(p.is_empty());
+        assert_eq!(v(r), vec!["5.44.0"]);
+    }
+
+    #[test]
+    fn vendor_perl_counts_too() {
+        let (_, r) = scan_perlapi(&[file("/usr/lib/perl5/vendor_perl/5.44.0/Foo.pm")]);
+        assert_eq!(v(r), vec!["5.44.0"]);
+    }
+
+    #[test]
+    fn xs_object_under_site_perl_requires_the_version() {
+        // The XS case has soname edges too (libexpat), but they point at the
+        // C library, never at perl -- this is the only edge that does.
+        let (_, r) = scan_perlapi(&[file(
+            "/usr/lib/perl5/site_perl/5.44.0/x86_64-linux-thread-multi/auto/XML/Parser/Expat/Expat.so",
+        )]);
+        assert_eq!(v(r), vec!["5.44.0"]);
+    }
+
+    #[test]
+    fn symlink_under_site_perl_requires_the_version() {
+        let (_, r) = scan_perlapi(&[link("/usr/lib/perl5/site_perl/5.44.0/Foo.pm")]);
+        assert_eq!(v(r), vec!["5.44.0"]);
+    }
+
+    #[test]
+    fn empty_site_perl_stub_is_not_a_module() {
+        // perl/data ships empty site_perl/<V> directories. A bare directory
+        // must not make the interpreter require itself.
+        let (p, r) = scan_perlapi(&[
+            dir("/usr/lib/perl5/5.44.0"),
+            dir("/usr/lib/perl5/site_perl"),
+            dir("/usr/lib/perl5/site_perl/5.44.0"),
+            dir("/usr/lib/perl5/site_perl/5.44.0/x86_64-linux-thread-multi"),
+        ]);
+        assert_eq!(v(p), vec!["5.44.0"]);
+        assert!(r.is_empty(), "a directory stub is not an installed module");
+    }
+
+    #[test]
+    fn lib64_libdir_is_matched_structurally() {
+        let (p, r) = scan_perlapi(&[
+            dir("/usr/lib64/perl5/5.44.0"),
+            file("/usr/lib64/perl5/site_perl/5.44.0/Foo.pm"),
+        ]);
+        assert_eq!(v(p), vec!["5.44.0"]);
+        assert_eq!(v(r), vec!["5.44.0"]);
+    }
+
+    #[test]
+    fn a_stale_module_reports_its_own_version() {
+        // perl-Parse-Yapp as published: built against 5.42.2, still installed
+        // under the dead tree after perl went to 5.44.0.
+        let (_, r) = scan_perlapi(&[file("/usr/lib/perl5/site_perl/5.42.2/Parse/Yapp.pm")]);
+        assert_eq!(v(r), vec!["5.42.2"]);
+    }
+
+    #[test]
+    fn unrelated_paths_contribute_nothing() {
+        let (p, r) = scan_perlapi(&[
+            file("/usr/bin/perl"),
+            file("/usr/share/perl5/something"),
+            file("/usr/lib/perl5/site_perl/x86_64-linux-thread-multi/Foo.pm"),
+            dir("/usr/lib/perl5"),
+            dir("/usr/lib/perl5/site_perl"),
+        ]);
+        assert!(p.is_empty());
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn the_debug_tree_is_not_a_module_tree() {
+        // Every debug subpackage mirrors the install tree under
+        // /usr/lib/debug/usr/..., which an unanchored libdir match reads as a
+        // second perl5 root: perl/debug would provide the capability and every
+        // module's debug subpackage would require it. Caught on the real
+        // published manifests, not in theory.
+        let (p, r) = scan_perlapi(&[
+            dir("/usr/lib/debug/usr/lib/perl5"),
+            dir("/usr/lib/debug/usr/lib/perl5/5.44.0"),
+            dir("/usr/lib/debug/usr/lib/perl5/site_perl/5.44.0"),
+            file("/usr/lib/debug/usr/lib/perl5/site_perl/5.44.0/Foo.pm.debug"),
+            file("/usr/lib/debug/usr/bin/perl5.44.0.debug"),
+        ]);
+        assert!(p.is_empty(), "debuginfo does not provide the perl API");
+        assert!(r.is_empty(), "nor does it consume it");
+    }
+
+    #[test]
+    fn version_shape_rejects_sibling_directory_names() {
+        assert!(is_perl_version("5.44.0"));
+        assert!(is_perl_version("5.44"));
+        assert!(!is_perl_version("site_perl"));
+        assert!(!is_perl_version("x86_64-linux-thread-multi"));
+        assert!(!is_perl_version("auto"));
+        assert!(!is_perl_version("5"));
+        assert!(!is_perl_version("5."));
+        assert!(!is_perl_version(""));
     }
 }

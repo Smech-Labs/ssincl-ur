@@ -2,8 +2,39 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-08-11"
+last_updated = "2026-08-14"
 notes = """
+2026-08-14 (perlapi autodep -- interpreter module ABI, cross-lane,
+maintainer-approved): new autodep generator deriving the `perlapi:`
+capability from the install layout (scan_perlapi + perl_tree, next to
+scan_shebangs). A subpackage shipping the directory /usr/<libdir>/perl5/<V>
+provides perlapi:<V>; one shipping files under site_perl/<V> or
+vendor_perl/<V> requires it. WHY: perl scopes @INC by its own full version,
+so a perl bump strands every installed module at once, and a pure-perl
+module leaves NO evidence any other generator can see -- no ELF, no shebang.
+perl-Parse-Yapp sat published against the dead site_perl/5.42.2 for weeks
+after perl went 5.44.0 with nothing in the stack able to notice; the
+[abi] force_rebuild_consumers knob cannot reach it either, since it
+enumerates consumers from Provides[soname] and these packages have no soname
+edge to perl. Version granularity is whatever perl's own installer chose,
+lifted verbatim from the path.
+TWO SHAPE RULES, both load-bearing: (1) the provide is minted only by the
+subpackage owning the version DIRECTORY, because perl's XS objects live
+under the same core tree in perl/lib and "any path below it" would mint a
+second redundant provider; (2) a require needs a non-directory entry,
+because perl/data ships empty site_perl/<V> stubs and a bare directory is
+not an installed module.
+The libdir component is lib|lib64 but the match is ANCHORED at
+/usr/<libdir>/perl5 -- caught on the real published manifests, where the
+unanchored version read the debug subpackage's mirrored
+/usr/lib/debug/usr/lib/perl5/... as a second perl5 root (perl/debug provided
+the capability, every module's debug subpackage required it).
+Verified against live /data/repo: exactly one provider (perl/data 5.44.0-3),
+six consumers, perl-Parse-Yapp 1.21-2 the lone stale one. 12 unit tests.
+Docs first (authoritative): docs/design/autobuilder.md gains generator 5 +
+the two-sided-vs-interp contrast, docs/design/abi-rebuild.md gains
+"Interpreter module trees: perlapi:".
+
 2026-08-11: make probe gains the LINK half of the flag floor
 (inject_link). A probes.toml probe may now set `inject_link = true`:
 inject the repro build-id prepend plus the [env.hardening] ldflags,

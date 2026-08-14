@@ -100,8 +100,16 @@ pub struct Reconciler {
 /// topo order, not a per-edge rebuild. Nor is it urgent: `rustlib:` is
 /// build-provenance only (`pkg_resolve::is_build_provenance_ns`), so a stale
 /// hash blocks a future build, never a running system.
+///
+/// `perlapi:` yes, and every reason rustlib is excluded inverts. The provider
+/// is always the interpreter, so the graph is depth 1 -- modules do depend on
+/// each other, but never through `perlapi:`. Rebuilding a module changes no
+/// other module's token, so one pass repairs the whole set and leaves no
+/// internally-inconsistent intermediate state. And rebuilding the consumer
+/// against the new perl is the complete fix; there is no lock closure to
+/// re-plan.
 fn seeds_rebuild(cap: &crate::AbiCap) -> bool {
-    cap.namespace == "soname"
+    matches!(cap.namespace.as_str(), "soname" | "perlapi")
 }
 
 /// Group report-only drift into one note per stranding provider, so a wide
@@ -603,6 +611,165 @@ mod tests {
     fn seeds_rebuild_gates_on_namespace() {
         assert!(seeds_rebuild(&crate::AbiCap::soname("libhogweed.so.6")));
         assert!(!seeds_rebuild(&crate::AbiCap::rustlib("serde", "aaaa")));
+        // perlapi seeds: depth 1, converges in one pass, per-edge is the
+        // right unit of repair. See docs/design/abi-rebuild.md.
+        assert!(seeds_rebuild(&crate::AbiCap::perlapi("5.42.2")));
+    }
+
+    // The live perl topology: the interpreter is a `base` recipe, its modules
+    // are `common` recipes, so the provider and the consumers sit in different
+    // layers. perl bumped 5.42.2 -> 5.44.0; perl-XML-Parser was rebuilt for it
+    // and perl-Parse-Yapp was not.
+    fn perl_fixture() -> (Vec<tempfile::TempDir>, Reconciler) {
+        use pkg_format::*;
+        use std::collections::BTreeMap;
+
+        let base_reg = tempfile::tempdir().unwrap();
+        let base_repo = tempfile::tempdir().unwrap();
+        let common_reg = tempfile::tempdir().unwrap();
+        let common_repo = tempfile::tempdir().unwrap();
+
+        let write_registry = |root: &std::path::Path, names: &[(&str, &str, u32)]| {
+            std::fs::write(
+                root.join("registry.toml"),
+                names
+                    .iter()
+                    .map(|(n, _, _)| format!("[[recipe]]\npath = \"recipes/{n}\"\n"))
+                    .collect::<String>(),
+            )
+            .unwrap();
+            for (name, version, release) in names {
+                let dir = root.join("recipes").join(name);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(
+                    dir.join("recipe.toml"),
+                    format!(
+                        "[recipe]\nname = \"{name}\"\nversion = \"{version}\"\nrelease = {release}\n"
+                    ),
+                )
+                .unwrap();
+            }
+        };
+        write_registry(base_reg.path(), &[("perl", "5.44.0", 3)]);
+        write_registry(
+            common_reg.path(),
+            &[("perl-XML-Parser", "2.59", 3), ("perl-Parse-Yapp", "1.21", 2)],
+        );
+
+        let mk = |repo: &std::path::Path,
+                  name: &str,
+                  v: &str,
+                  r: u32,
+                  prov: BTreeMap<Capability, ProvideAttrs>,
+                  rq: BTreeMap<Capability, String>| {
+            let m = Manifest {
+                meta: Meta::default(),
+                package: PackageHeader {
+                    name: name.into(),
+                    subpkg: "data".into(),
+                    version: v.into(),
+                    release: r,
+                    arch: "noarch".into(),
+                },
+                payload: PayloadRef { algorithm: "tar.zst".into(), sha256: "0".repeat(64), size: 0 },
+                deps: Deps { requires: rq, provides: prov, conflicts: BTreeMap::new() },
+                multi_installable: MultiInstallable::default(),
+                drops: Drops::default(),
+                license: License { spdx: "MIT".into(), files: Vec::new() },
+                files: Vec::new(),
+                signature: Signature {
+                    algorithm: "ed25519".into(),
+                    public_key: "9c8084eb4024ab2dc503a3d5b2098095a76fd2093df045dc20ca3073b16ef704".into(),
+                    value: "84e9f0fdae5a416ccb00c1856d68a2436d1851b2a4d1e0c14a33900fe3786170\
+                            db2441e91e635797b2ea41152de5f502fce378bf46eaeef8968335a2e94dbe09".into(),
+                },
+            };
+            let dir = repo
+                .join("pkgs")
+                .join(name)
+                .join("data")
+                .join(v)
+                .join(r.to_string())
+                .join("noarch");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+        };
+        let perlapi_p =
+            |v: &str| BTreeMap::from([(Capability::perlapi(v), ProvideAttrs::default())]);
+        let perlapi_r = |v: &str| BTreeMap::from([(Capability::perlapi(v), String::new())]);
+
+        mk(base_repo.path(), "perl", "5.44.0", 3, perlapi_p("5.44.0"), BTreeMap::new());
+        mk(
+            common_repo.path(),
+            "perl-XML-Parser",
+            "2.59",
+            3,
+            BTreeMap::new(),
+            perlapi_r("5.44.0"),
+        );
+        mk(
+            common_repo.path(),
+            "perl-Parse-Yapp",
+            "1.21",
+            2,
+            BTreeMap::new(),
+            perlapi_r("5.42.2"),
+        );
+
+        let recon = Reconciler {
+            layers: vec![
+                Layer {
+                    registry_root: base_reg.path().to_path_buf(),
+                    registry_name: "base".into(),
+                    repo: base_repo.path().to_path_buf(),
+                    closure: "abi-rebuilds-base".into(),
+                },
+                Layer {
+                    registry_root: common_reg.path().to_path_buf(),
+                    registry_name: "common".into(),
+                    repo: common_repo.path().to_path_buf(),
+                    closure: "abi-rebuilds-common".into(),
+                },
+            ],
+            floor: None,
+        };
+        (vec![base_reg, base_repo, common_reg, common_repo], recon)
+    }
+
+    #[test]
+    fn a_module_stranded_by_a_perl_bump_is_seeded_into_its_own_layer() {
+        let (_dirs, recon) = perl_fixture();
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+
+        let s = recon.reconcile_once(&seeder, &db, false).unwrap();
+        assert_eq!(s.stale, 1, "only the module still under site_perl/5.42.2");
+        assert_eq!(s.report_only, 0, "perlapi drift is actionable, not a report");
+        assert_eq!(s.seeded, 1);
+        assert_eq!(
+            *seeder.redos.borrow(),
+            vec!["perl-Parse-Yapp"],
+            "the module rebuilt for the new perl is clean"
+        );
+        // The provider is a `base` recipe and the consumer a `common` one; the
+        // consumer is redone into ITS layer's closure, not the provider's.
+        assert_eq!(*seeder.closures.borrow(), vec!["abi-rebuilds-common"]);
+    }
+
+    #[test]
+    fn one_pass_converges_a_perl_bump() {
+        // Depth 1: rebuilding a module changes no other module's token, so a
+        // second pass finds nothing new. This is the property that makes
+        // perlapi seedable where rustlib is not.
+        let (_dirs, recon) = perl_fixture();
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+
+        recon.reconcile_once(&seeder, &db, false).unwrap();
+        let s2 = recon.reconcile_once(&seeder, &db, false).unwrap();
+        assert_eq!(s2.seeded, 0, "already seeded");
+        assert_eq!(s2.skipped, 1, "deduped, not re-seeded");
+        assert_eq!(seeder.redos.borrow().len(), 1);
     }
 
     #[test]

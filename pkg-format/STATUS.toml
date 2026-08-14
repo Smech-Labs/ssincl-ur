@@ -2,8 +2,17 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-07-20"
+last_updated = "2026-08-14"
 notes = """
+2026-08-14 (perlapi namespace, cross-lane, maintainer-approved):
+Namespace::perlapi() + Capability::perlapi(). The capability name is the
+perl version scoping @INC (`perlapi:5.44.0`), so the version lives behind
+the colon like a soname's does -- no new hierarchy, no attribute. Named
+after Debian's `perlapi-<version>` virtual package; the bare `perl:`
+namespace stays reserved for module-level capabilities (`perl:XML::Parser`).
+Shape-only validation already admitted it; this is the constructor plus the
+doc. See docs/design/abi-rebuild.md.
+
 2026-07-20: provenance schema 5 -- [recipe] gains recipe_bundle_sha256, the
 content address of the recipe bundle a build ran (a deterministic tar of the
 recipe tree). Makes the record self-sufficient for rebuild: it pins inputs,

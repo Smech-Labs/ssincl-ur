@@ -53,15 +53,18 @@ pub struct Closure {
 }
 
 /// Which resolution context a closure is assembling. The three differ only on
-/// **build-provenance** namespaces (`rustlib`, `pkgconfig`) -- requires that
-/// exist to drive a compile sysroot, never the shipped result -- and each
-/// context honors a different subset:
+/// **build-provenance** namespaces (`rustlib`, `pkgconfig`, `perlapi`) --
+/// requires that exist to drive a compile sysroot, never the shipped result --
+/// and each context honors a different subset:
 ///
-/// | mode       | context                            | rustlib | pkgconfig |
-/// |------------|------------------------------------|---------|-----------|
-/// | `Install`  | install/runtime transaction        | skip    | skip      |
-/// | `Build`    | buildroot runtime-requires closure | honor   | skip      |
-/// | `SysBuild` | `-sys` crate build-sysroot pass    | honor   | honor     |
+/// | mode       | context                            | rustlib | pkgconfig | perlapi |
+/// |------------|------------------------------------|---------|-----------|---------|
+/// | `Install`  | install/runtime transaction        | skip    | skip      | skip    |
+/// | `Build`    | buildroot runtime-requires closure | honor   | skip      | skip    |
+/// | `SysBuild` | `-sys` crate build-sysroot pass    | honor   | honor     | skip    |
+///
+/// `perlapi` is skipped everywhere: it is a drift-tracking record read
+/// directly off manifests, not an edge any closure walks.
 ///
 /// `pkgconfig` is honored ONLY in `SysBuild`: a `.pc` require staged into a
 /// `-sys` crate's sysroot chains the provider's `.pc` + headers, but the same
@@ -1199,6 +1202,7 @@ mod tests {
         // this classifier is mode-independent.
         assert!(super::is_build_provenance_ns("rustlib"));
         assert!(super::is_build_provenance_ns("pkgconfig"));
+        assert!(super::is_build_provenance_ns("perlapi"));
         assert!(!super::is_build_provenance_ns("soname"));
         assert!(!super::is_build_provenance_ns(""));
     }
@@ -1215,6 +1219,11 @@ mod tests {
         // SysBuild (-sys sysroot pass) honors both.
         assert!(SysBuild.honors_build_provenance("rustlib"));
         assert!(SysBuild.honors_build_provenance("pkgconfig"));
+        // perlapi is honored by no mode -- including SysBuild, whose blanket
+        // true it must not ride. It is read off manifests, never walked.
+        assert!(!Install.honors_build_provenance("perlapi"));
+        assert!(!Build.honors_build_provenance("perlapi"));
+        assert!(!SysBuild.honors_build_provenance("perlapi"));
     }
 
     #[test]
@@ -1246,6 +1255,38 @@ mod tests {
             .with_mode(crate::ResolveMode::SysBuild)
             .resolve(&goal());
         assert!(got.is_err(), "SysBuild honors pkgconfig: an unprovided module must fail");
+    }
+
+    #[test]
+    fn perlapi_require_is_skipped_in_every_mode() {
+        // A perl module stranded by an interpreter bump requires a perlapi
+        // version nothing provides any more. That must never wedge a closure
+        // in ANY mode -- the whole point of the capability is to be reported
+        // by the drift reconciler, which reads manifests instead of resolving.
+        // SysBuild included: its blanket honor-everything must not catch this.
+        use pkg_format::Capability;
+        let mut stale = m("1.21", 2);
+        stale.package.name = "perl-Parse-Yapp".into();
+        stale.package.subpkg = "data".into();
+        stale
+            .deps
+            .requires
+            .insert(Capability::perlapi("5.42.2"), String::new());
+        let mut repo = crate::RepoIndex::new();
+        repo.insert(stale);
+        let goal = || {
+            [crate::Goal::Install(crate::PackageSpec::any(
+                crate::PackageId::new("perl-Parse-Yapp", "data"),
+            ))]
+        };
+        for mode in [
+            crate::ResolveMode::Install,
+            crate::ResolveMode::Build,
+            crate::ResolveMode::SysBuild,
+        ] {
+            let got = crate::Resolver::from_repo(&repo).with_mode(mode).resolve(&goal());
+            assert!(got.is_ok(), "perlapi must be skipped in {mode:?}: {got:?}");
+        }
     }
 
     #[test]

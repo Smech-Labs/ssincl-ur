@@ -2,8 +2,18 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-rebuild.md"
 progress_pct = 100
-last_updated = "2026-06-24"
+last_updated = "2026-08-14"
 notes = """
+2026-08-14 (perlapi AbiCap, cross-lane, maintainer-approved): AbiCap::perlapi
+plus both classify_*_caps arms. Namespace `perlapi`, base the CONSTANT
+`perl`, token the interpreter version -- a fixed base means every module
+groups against the single provider, so any version difference is a bump
+(mechanically a soname bump's shape). The token is the capability NAME on
+both sides, so a provide needs no `abi` attribute and a require ignores its
+constraint; wire() renders `perlapi:5.44.0` rather than the
+`<ns>:<base>@<token>` fallback, matching the manifest key. compute_drift is
+untouched. 3 new tests. See docs/design/abi-rebuild.md.
+
 2026-06-24: str_newtype! macro for the transparent String wire newtypes
 (RecipeName/PackageName/JobId in jobs.rs + types.rs). Same mechanical
 collapse landed jointly with autobuilder-api: each newtype's repeated

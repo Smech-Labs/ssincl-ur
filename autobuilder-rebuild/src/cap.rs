@@ -23,6 +23,11 @@ use crate::soname::is_soname;
 ///   the version is embedded in the name string). A crate rebuilt to a new
 ///   hash is a same-base, different-token bump -- exactly a soname bump's
 ///   shape, so the same drift scan flags an obsolete-`.rlib` consumer.
+/// - **perlapi**: the interpreter version scoping perl's `@INC` -> namespace
+///   `perlapi`, base the constant `perl`, token the version (`5.44.0`). A
+///   fixed base means every module groups against the single provider, so a
+///   perl bump flags every module still installed under the old `site_perl`
+///   tree. See docs/design/abi-rebuild.md.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct AbiCap {
     pub namespace: String,
@@ -49,26 +54,40 @@ impl AbiCap {
         }
     }
 
+    /// A perl module-ABI capability from the interpreter version scoping
+    /// `@INC`. The base is the constant `perl`, so every module groups
+    /// against the one provider and any version difference is a bump.
+    pub fn perlapi(version: &str) -> Self {
+        AbiCap {
+            namespace: "perlapi".to_string(),
+            base: "perl".to_string(),
+            token: version.to_string(),
+        }
+    }
+
     /// The grouping key. Same key + different `token` = an ABI bump.
     pub fn base_key(&self) -> (String, String) {
         (self.namespace.clone(), self.base.clone())
     }
 
-    /// A human/log rendering. A soname reconstructs its wire form; any other
-    /// namespace renders `<ns>:<base>@<token>`.
+    /// A human/log rendering. A soname reconstructs its wire form; a
+    /// fixed-base namespace (`perlapi`) renders `<ns>:<token>`, matching the
+    /// manifest key; any other namespace renders `<ns>:<base>@<token>`.
     pub fn wire(&self) -> String {
-        if self.namespace == "soname" {
-            format!("{}.so.{}", self.base, self.token)
-        } else {
-            format!("{}:{}@{}", self.namespace, self.base, self.token)
+        match self.namespace.as_str() {
+            "soname" => format!("{}.so.{}", self.base, self.token),
+            "perlapi" => format!("{}:{}", self.namespace, self.token),
+            _ => format!("{}:{}@{}", self.namespace, self.base, self.token),
         }
     }
 }
 
 /// Every ABI capability a manifest **provides** across the namespaces the
-/// drift stack tracks (soname + rustlib). Sonames keep the `is_soname` shape
-/// filter; a rustlib provide carries its metadata hash in `ProvideAttrs.abi`
-/// (skipped if absent -- a hashless crate provide cannot drift-match).
+/// drift stack tracks (soname + rustlib + perlapi). Sonames keep the
+/// `is_soname` shape filter; a rustlib provide carries its metadata hash in
+/// `ProvideAttrs.abi` (skipped if absent -- a hashless crate provide cannot
+/// drift-match); a perlapi provide carries the version as the capability
+/// name, so it needs no attribute.
 pub fn classify_provides_caps(m: &Manifest) -> BTreeSet<AbiCap> {
     let mut out = BTreeSet::new();
     for (k, attrs) in &m.deps.provides {
@@ -81,6 +100,9 @@ pub fn classify_provides_caps(m: &Manifest) -> BTreeSet<AbiCap> {
                     out.insert(AbiCap::rustlib(&k.name, tok));
                 }
             }
+            "perlapi" => {
+                out.insert(AbiCap::perlapi(&k.name));
+            }
             _ => {}
         }
     }
@@ -89,7 +111,9 @@ pub fn classify_provides_caps(m: &Manifest) -> BTreeSet<AbiCap> {
 
 /// Every ABI capability a manifest **requires**. A rustlib require's token is
 /// the exact metadata hash it linked, carried as the require's constraint
-/// value (see docs/design/rustlib-capability.md).
+/// value (see docs/design/rustlib-capability.md). A perlapi require carries
+/// its version in the capability name, mirroring the provide, so its
+/// constraint is unused.
 pub fn classify_requires_caps(m: &Manifest) -> BTreeSet<AbiCap> {
     let mut out = BTreeSet::new();
     for (k, constraint) in &m.deps.requires {
@@ -99,6 +123,9 @@ pub fn classify_requires_caps(m: &Manifest) -> BTreeSet<AbiCap> {
             }
             "rustlib" => {
                 out.insert(AbiCap::rustlib(&k.name, constraint));
+            }
+            "perlapi" => {
+                out.insert(AbiCap::perlapi(&k.name));
             }
             _ => {}
         }
@@ -212,5 +239,45 @@ mod tests {
             vec![],
         );
         assert!(classify_provides_caps(&m).is_empty());
+    }
+
+    #[test]
+    fn perlapi_cap_has_a_fixed_base_and_renders_as_the_manifest_key() {
+        let c = AbiCap::perlapi("5.44.0");
+        assert_eq!(c.namespace, "perlapi");
+        assert_eq!(c.base, "perl");
+        assert_eq!(c.token, "5.44.0");
+        // Not the `<ns>:<base>@<token>` fallback -- a fixed base renders as
+        // the key that appears in the manifest.
+        assert_eq!(c.wire(), "perlapi:5.44.0");
+    }
+
+    #[test]
+    fn different_perl_versions_share_one_base_key() {
+        let a = AbiCap::perlapi("5.42.2");
+        let b = AbiCap::perlapi("5.44.0");
+        assert_ne!(a, b, "different interpreter = different capability");
+        assert_eq!(
+            a.base_key(),
+            b.base_key(),
+            "a fixed base makes every module group against the one provider"
+        );
+    }
+
+    #[test]
+    fn perlapi_classifies_from_the_capability_name_on_both_sides() {
+        // Unlike rustlib, the token is the capability NAME, so a provide
+        // needs no `abi` attribute and a require ignores its constraint.
+        let m = manifest(
+            vec![(Capability::perlapi("5.44.0"), ProvideAttrs::default())],
+            vec![(Capability::perlapi("5.42.2"), String::new())],
+        );
+        let provides = classify_provides_caps(&m);
+        assert!(provides.contains(&AbiCap::perlapi("5.44.0")));
+        assert_eq!(provides.len(), 1);
+
+        let requires = classify_requires_caps(&m);
+        assert!(requires.contains(&AbiCap::perlapi("5.42.2")));
+        assert_eq!(requires.len(), 1);
     }
 }
