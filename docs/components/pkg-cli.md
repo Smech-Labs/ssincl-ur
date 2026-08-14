@@ -136,6 +136,15 @@ The **configured** chain, highest precedence first, as `repos.d` describes it --
 - **`server` is never automatic.** A listening daemon changes what the machine *is*, so installing samba for `smbclient` or openssh for `ssh` must not also land `smbd` or `sshd`. Name it (`openssh/server`) or add `server` to `[install] include_subpkgs` to opt a machine in wholesale. This is what makes a recipe's server split worth doing: before it, the bare name took the daemon straight back ([`docs/design/naming.md`](../design/naming.md), "Server daemons").
 - **An explicit `name/subpkg` is validated against the repo**, never passed through: a subpkg the winning repo does not carry is refused by name, listing what is on offer, rather than becoming a zero-candidate resolver goal.
 
+## `--force`
+
+One flag, one meaning -- "I know, do it anyway" -- on every mutating verb (`install`, `upgrade`, `remove`, `autoremove`). The rationale for refusing to grow an RPM-style family of `--nodeps`/`--replacefiles`/`--oldpackage` switches is in [`docs/design/install.md`](../design/install.md), "The one override". The CLI-facing rules:
+
+- **It covers resolution and apply alike.** The operator does not know, and should not have to know, which layer refused: the same `--force` drops an unsatisfiable dependency edge at resolve time (`PlanOptions`) and overrides a GC blocker at apply time (`ApplyOptions`). Every mutating command passes it to both. A `--force` honored by only one phase is a bug, not a scope.
+- **What it will not do is name a package that does not exist.** Force proceeds past refusals about *consequences*; it cannot invent an artifact. A misspelled name, a pin naming a build the repo lacks, and a `Hold` all still refuse -- see [`pkg-resolve.md`](pkg-resolve.md), "Forced resolution", for the full line.
+- **The damage is printed before the prompt, not after the fact.** Relaxed dependency edges appear in the plan output, so the operator confirms a closure they have seen described as incomplete. GC blockers are reported at apply time, live rather than from the stale planning-time snapshot.
+- **It prompts.** `--force` is what *makes* an otherwise-quiet `install` or `upgrade` confirm, at every `confirm` level but `none`; only `--yes` waves it through. Forcing and not-asking are two decisions and take two flags.
+
 ## Sets
 
 A `+name` spec is a **set**: a named, unversioned member list resolved against the chain. Full semantics in [`docs/design/package-sets.md`](../design/package-sets.md); the CLI-facing rules:

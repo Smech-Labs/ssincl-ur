@@ -25,6 +25,15 @@ pub fn from_overlay(stack: &[RepoIndex]) -> Resolver;  // build-input stack
 
 impl Resolver {
     pub fn resolve(&self, goals: &[Goal]) -> Result<Closure, ResolutionError>;
+
+    /// `resolve` with the dependency-edge refusals downgraded to
+    /// warnings -- the resolver half of `--force`. Returns the closure
+    /// alongside every refusal it overrode; an empty Vec means the
+    /// closure is exactly what strict `resolve` would have produced.
+    /// What it will NOT relax is in "Forced resolution" below.
+    pub fn resolve_forced(&self, goals: &[Goal])
+        -> Result<(Closure, Vec<ResolutionError>), ResolutionError>;
+
     pub fn explain_failure(&self, err: &ResolutionError) -> String;  // for users
 }
 
@@ -116,6 +125,49 @@ content: two repos can publish the same N-V-R built against different
 buildroots, and a release bump within one repo often reproduces
 byte-identical payloads. Neither case is answerable by comparing
 versions.
+
+## Forced resolution
+
+`resolve_forced` is the resolver half of the operator's `--force`. The
+flag has exactly one meaning workspace-wide -- "I know, do it anyway"
+(see [`../design/install.md`](../design/install.md)) -- and honoring it
+only at apply time made resolution the one refusal an operator could not
+get past, no matter what they typed.
+
+The line it draws is **goals are strict; edges are relaxable**. A goal is
+what the operator named; an edge is what the graph inferred on their
+behalf.
+
+Relaxed under `resolve_forced` -- each one dropped from the closure and
+returned in the overrides Vec:
+
+- an unsatisfiable dependency (`Conflict`/`MissingProvider`): nothing
+  provides the capability. The dependent installs without it.
+- a dependency whose constraint no candidate meets
+  (`Conflict`/`NoVersionMatches`).
+- an explicit `Conflicts` entry between two members of the closure
+  (`Conflict`/`ExplicitConflict`).
+- a removal an installed dependent still needs
+  (`DependentBlocksRemoval`).
+
+Never relaxed, because no override can make them coherent:
+
+- `NotFound` on a goal -- the operator named a package the repo does not
+  have. Force cannot conjure bytes. This is also what keeps a typo a
+  typo.
+- `NoCandidate` / a `Conflict` raised while placing a goal -- same
+  reason: it is the named package itself that cannot be placed.
+- `HoldViolated` -- a hold is a standing operator instruction. Silently
+  overriding one operator instruction with another flag is how a pin
+  stops meaning anything; release the hold instead.
+- `HoldOnNonInstalled`, `MultiVersionDisallowed`, `BadConstraint`,
+  `BadVersion` -- malformed input or an incoherent request, not a
+  safety refusal there is anything to be brave about.
+
+A forced closure is not marked as such. It is an ordinary `Closure`;
+what was given up rides alongside it, and reporting it is the caller's
+job. `pkg-cli` prints the list before the confirm prompt, so the
+operator approves the damage rather than discovering it.
 
 ## Cross-repo overlay (build inputs)
 

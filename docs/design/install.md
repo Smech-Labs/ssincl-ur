@@ -80,9 +80,27 @@ Refuse to remove a package whose libraries are still referenced. Three classes o
 2. **Currently running processes** -- files mapped via `/proc/<pid>/maps`.
 3. **Loaded kernel modules** -- via `lsmod` for kernel-side deps.
 
-Override with `--force`. "No guarantees" caveat: `dlopen`, plugin paths, language module systems (Python imports, Ruby gems, Node modules) escape DT_NEEDED. Mitigation lives in language-ecosystem-specific tooling, not the core GC.
+Override with `--force` (see "The one override" below). "No guarantees" caveat: `dlopen`, plugin paths, language module systems (Python imports, Ruby gems, Node modules) escape DT_NEEDED. Mitigation lives in language-ecosystem-specific tooling, not the core GC.
 
 The same scan answers `needs-restart` after upgrade -- if a process maps an old library that's been replaced, the process needs a restart to pick up the new one.
+
+## The one override
+
+There is exactly one override flag, `--force`, and it means **"I know, do it anyway."** It is `--yes` with teeth: not "skip the prompt" but "proceed past the refusal."
+
+This is a deliberate stand against the RPM surface, where the same intent is spread across `--nodeps`, `--force`, `--replacefiles`, `--replacepkgs`, `--oldpackage`, `--justdb` and more. Every one of those is the operator saying the same thing, and every one of them is a separate thing to learn, to remember, and to get wrong. An operator who has decided to proceed should not then have to diagnose *which kind* of proceeding they need -- the diagnosis is the machine's job, and the machine already did it, which is why it refused. So: one flag, every refusal, no matter which layer raised it.
+
+What `--force` overrides, across every mutating verb:
+
+- **Resolution.** A dependency nothing provides, a dependency no candidate version satisfies, an explicit `Conflicts` between two members of the closure, a removal an installed dependent still needs. The unsatisfiable edge is dropped and the rest of the closure installs.
+- **Pre-flight GC.** The three reference roots above.
+
+What it does not override, because these are not safety refusals and forcing them yields nothing coherent: a package the repo does not have, a package the operator named that cannot be placed at all, a `Hold` (release it instead -- a standing operator instruction is not something a later flag should quietly outrank), and malformed metadata.
+
+Two invariants make the flag safe to hand to an operator:
+
+- **Overrides are reported, never silenced.** Everything bypassed is named -- resolution overrides in the plan, before the confirm prompt, so the operator approves the damage instead of discovering it; GC blockers on `TxResult.overridden_blockers`, live at apply time.
+- **`--force` never implies `--yes`.** It is the one input that makes an otherwise-quiet command prompt: at `confirm = "dangerous"` and the default `"destructive"`, passing it is itself what triggers the confirmation. Only an explicit `--yes` or `confirm = "none"` waves it through. The flag says you already know; the prompt is where you say so.
 
 ## State store
 

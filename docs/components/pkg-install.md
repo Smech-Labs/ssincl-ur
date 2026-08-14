@@ -33,6 +33,15 @@ pub fn open<'r, 's>(
 impl<'r, 's> Engine<'r, 's> {
     pub fn plan(&self, goals: &[Goal]) -> Result<Plan, Error>;
 
+    /// `plan` with resolution knobs. `PlanOptions { force: true }`
+    /// resolves via `Resolver::resolve_forced`, so a dependency edge
+    /// nothing can satisfy is dropped instead of refusing the whole
+    /// plan; what was dropped lands in `Plan.relaxed`. `--force` is one
+    /// flag spanning both phases, so a caller honoring it at apply time
+    /// must pass it here too.
+    pub fn plan_with(&self, goals: &[Goal], opts: PlanOptions)
+        -> Result<Plan, Error>;
+
     /// Plan from a closure resolved elsewhere -- typically by
     /// compose-core at recipe-build time -- without re-running
     /// resolution, but *with* the same pre-flight GC scan `plan` does.
@@ -56,6 +65,11 @@ pub struct Plan {
     pub fetches: Vec<FetchSpec>,    // (.pkg-meta, .pkg-data) pairs to fetch
     pub gc_checks: Vec<RemoveBlocker>,  // pre-flight blockers if any
     pub estimated_disk: u64,
+    /// Resolution refusals `PlanOptions { force: true }` overrode:
+    /// the dependency edges dropped to make this closure. Empty for
+    /// every strict plan. Callers must show these before applying --
+    /// they are the damage the operator is agreeing to.
+    pub relaxed: Vec<ResolutionError>,
 }
 
 impl Plan {
@@ -68,6 +82,16 @@ impl Plan {
     /// hands them a Closure, not Goals; re-resolving would risk
     /// drift and invalidate compose-core's signature verification.
     pub fn from_closure(repo: &RepoIndex, closure: Closure) -> Plan;
+}
+
+#[derive(Default)]
+pub struct PlanOptions {
+    /// Resolve with dependency-edge refusals downgraded to warnings
+    /// (`Resolver::resolve_forced`); the overridden refusals land in
+    /// `Plan.relaxed`. The plan-time half of `--force`; the apply-time
+    /// half is `ApplyOptions::force`. Operator-facing callers pass the
+    /// same flag to both.
+    pub force: bool,
 }
 
 #[derive(Default)]
@@ -122,6 +146,7 @@ two-phase-install contract.
 - All payload extraction verified before commit.
 - Triggers run after commit; trigger failures are surfaced as warnings but don't roll back.
 - `--force` (via `apply_with` + `ApplyOptions { force: true }`) is the only way to override GC blockers; overridden blockers are recorded on `TxResult.overridden_blockers`, never silenced.
+- **`--force` spans both phases.** It is one operator flag with one meaning (["The one override"](../design/install.md)), and the two phases refuse for different reasons: resolution refuses over the dependency graph, apply refuses over live GC state. A caller passing `ApplyOptions { force }` must pass the same `PlanOptions { force }`, or the operator gets a refusal their flag was supposed to cover. Both halves report what they overrode -- `Plan.relaxed` before the prompt, `TxResult.overridden_blockers` after the fact.
 
 ## Test requirements
 
