@@ -1,14 +1,30 @@
-.TH PKG\-LIST 1 "2026-08-13" "urlinux" "urlinux Manual"
+.TH PKG\-LIST 1 "2026-08-14" "urlinux" "urlinux Manual"
 .SH NAME
 pkg-list \- list installed packages, or everything the chain makes current
 .SH SYNOPSIS
 .B pkg list
 .RI [ \-\-all ]
-.RI [ \-\-main ]
-.RI [ \-\-sets ]
+.RI [ \-\-collapse = LEVEL ]
 .SH DESCRIPTION
-With no options, lists the installed set: one row per installed subpackage,
-with its version-release and the repository it came from.
+With no options, lists the installed set, collapsed as far as it goes: every
+row an installed set explains becomes one
+.IB + set
+row, and what is left is one row per package name, with its version-release and
+the repository it came from.
+.PP
+The listing is denominated in what an operator chose rather than in what the
+build produced. A bare name is something someone typed; the split into
+.BR bin ,
+.B lib
+and
+.B data
+is something
+.B autobuilder-classify
+decided. A set root is more of the same, one level up. So the default shows
+the chosen level and
+.B \-\-collapse
+walks down from it. Nothing is lost by name: every installed package name still
+appears on a row unless a set accounts for it.
 .PP
 With
 .BR \-\-all ,
@@ -21,27 +37,52 @@ applied. See
 .B \-\-all
 List every package the chain makes current, not just the installed set.
 .TP
-.B \-\-main
-Collapse each package's runtime subpackages into one row, with the classes it
+.BI \-\-collapse= LEVEL
+How far the human listing collapses. The levels are ordered, each subsuming
+the one below it:
+.RS
+.TP
+.B sets
+Every row an installed set accounts for becomes one
+.IB + set
+row, and the rest is collapsed as
+.B main
+would. On a machine installed from
+.BR +sys ,
+most of the list is the set, and this is what says so. The default for the
+installed listing.
+.TP
+.B main
+Each package's runtime subpackages collapse into one row, with the classes it
 carries in brackets. Non-runtime subpackages
 .RB ( dev ,
 .BR man ,
 .BR doc ,
 .BR lang ,
+.BR server ,
 .BR debug ,
 .BR debugsrc ,
 .BR source )
 stay on their own
 .IR name / subpkg
-row. This is a presentation flag only; JSON is always the flat per-subpackage
-list.
+row. The default under
+.BR \-\-all .
 .TP
-.B \-\-sets
-Collapse every row an installed set accounts for into a single
-.IB + set
-row, leaving only what the sets do not explain. On a machine installed from
-.BR +sys ,
-most of the list is the set, and this is what says so.
+.B none
+One row per subpackage, collapsing nothing and showing no set overlay.
+.RE
+.IP
+Presentation only; JSON is always the flat per-subpackage list, at every level.
+.IP
+.B \-\-all
+defaults to
+.B main
+rather than
+.BR sets :
+your selection roots explain your machine, not the chain's catalogue, and
+collapsing the catalogue by them would make
+.B \-\-all
+depend on a state read it does not otherwise need.
 .IP
 A set member's bare name covers that package's runtime subpackages -- the same
 expansion
@@ -57,8 +98,15 @@ subpackage the set never asked for stays on its own row. A
 .IR name / subpkg
 member covers exactly that subpackage.
 .IP
-Each row is claimed by at most one set: the first in sort order, so two sets
-naming the same package attribute it deterministically and never double-count.
+A row covered by several sets is credited to each of them and leaves the
+listing once. The bracket therefore answers "how much of this set is here",
+not "how many lines did this root remove" -- and as a consequence the
+fractions do not sum to the rows the collapse hid. Crediting exclusively
+instead, by giving each row to whichever root sorted first, made a set that
+fully explains its 30 installed members report
+.BR "0 packages" ,
+which is false in the way that matters.
+.IP
 Every recorded set root gets a row even when it accounts for nothing --
 including one the chain no longer defines, which is reported rather than
 dropped. The version column reads
@@ -75,43 +123,46 @@ below.
 All global options apply; see
 .BR pkg (1).
 .SH OUTPUT
-Flat, one row per subpackage:
+The default, on a machine built from three sets:
 .PP
 .EX
-alsa\-lib/bin        1.2.16.1-2   Common
-alsa\-lib/data       1.2.16.1-2   Common
-alsa\-lib/dev        1.2.16.1-2   Common
-alsa\-lib/lib        1.2.16.1-2   Common
++lightdm\-login  \-           Common  [40/40 members]
++xfce           \-           Common  [66/66 members]
++xorg           \-           Common  [30/30 members]
+alsa\-lib        1.2.16.1-2  Common  [/bin, /data, /lib]
+alsa\-lib/dev    1.2.16.1-2  Common
 .EE
 .PP
-Collapsed with
-.BR \-\-main :
+The bracket on a
+.IB + set
+row is how much of that set is present, out of its flattened membership --
+the same fraction
+.BR pkg-list-sets (1)
+prints for it, so the two commands cannot disagree about the same set. It is
+denominated in members, not rows, and so does not move with
+.BR \-\-collapse .
+A root that explains nothing carries the reason instead:
+.PP
+.EX
++ghost          \-           \-       (not defined by any repo in the current chain)
+.EE
+.PP
+.BI \-\-collapse= main
+drops the overlay and lists every name:
 .PP
 .EX
 alsa\-lib            1.2.16.1-2   Common  [/bin, /data, /lib]
 alsa\-lib/dev        1.2.16.1-2   Common
 .EE
 .PP
-Collapsed further with
-.BR \-\-sets ,
-on a machine whose only set root is
-.BR +sys :
+.BI \-\-collapse= none
+is one row per subpackage:
 .PP
 .EX
-+sys          \-           Common  [412 packages]
-alsa\-lib/dev  1.2.16.1-2  Common
-emacs         30.1-1      Common  [/bin, /data]
-.EE
-.PP
-The bracket counts what left
-.IR "this view" :
-package rows under
-.BR \-\-main ,
-subpackage rows without it, so it always adds up to the lines no longer shown.
-A root that explains nothing carries the reason instead:
-.PP
-.EX
-+ghost        \-           \-       (not defined by any repo in the current chain)
+alsa\-lib/bin        1.2.16.1-2   Common
+alsa\-lib/data       1.2.16.1-2   Common
+alsa\-lib/dev        1.2.16.1-2   Common
+alsa\-lib/lib        1.2.16.1-2   Common
 .EE
 .PP
 With nothing to show:
@@ -145,49 +196,61 @@ installed package means it is held; see
 is null when no configured repository answers.
 .B variant
 is null except for multi-installable packages. JSON is always the flat
-per-subpackage list, whether or not
-.B \-\-main
-was passed.
+per-subpackage list, at every
+.B \-\-collapse
+level.
 .PP
-.B \-\-sets
-attributes rather than removes: every subpackage keeps its entry, now carrying
-the root that accounts for it, and the roots ride alongside.
+Set attribution rides along at every level too, because it attributes rather
+than removes -- no row ever leaves the JSON, so its presence must not depend on
+a human-presentation flag. Every subpackage keeps its entry and gains the roots
+that cover it:
 .PP
 .EX
 {
   "ok": true,
   "source": "installed",
-  "packages": [ { ..., "set": "sys" | null } ],
-  "sets": [ { "name":..., "repos": [...], "packages":..., "subpackages":...,
-              "unresolved": null } ]
+  "packages": [ { ..., "covered_by": ["sys", ...] } ],
+  "sets": [ { "name":..., "repos": [...], "members_present":...,
+              "members_total":..., "unresolved": null } ]
 }
 .EE
 .PP
-.B packages
-counts the distinct package names a set claimed,
-.B subpackages
-the rows.
+.B covered_by
+is every set root covering that subpackage, in root order, and empty when none
+does.
+.B members_present
+counts the set's members held by the listing (installed, or offered by the
+chain under
+.BR \-\-all )
+out of
+.BR members_total ,
+its flattened membership. A member two sets both name is counted by both, so
+these do not sum to the rows a collapsed human listing hides.
 .B unresolved
-is a sentence when the set does not expand, else null. Neither key is present
-without
-.BR \-\-sets .
+is a sentence when the set does not expand, else null.
+.PP
+The set keys are absent only when the chain's set metadata could not be read at
+all, which also prints a warning to stderr. A listing must list: an unreachable
+chain costs the overlay, never the packages.
+.BR pkg-list-sets (1)
+is the command that answers for sets authoritatively, and it fails loudly.
 .SH EXAMPLES
 .SS What is installed
 .PP
 .EX
 pkg list
-pkg list \-\-main
+pkg list \-\-collapse=main
 .EE
 .SS What is on offer
 .PP
 .EX
 pkg list \-\-all
-pkg list \-\-all \-\-main
+pkg list \-\-all \-\-collapse=none
 .EE
 .SS What the sets do not explain
 .PP
 .EX
-pkg list \-\-sets \-\-main
+pkg list
 .EE
 .PP
 .B pkg list\-sets
@@ -196,14 +259,14 @@ rather than how much of the installed list each set accounts for.
 .SS Everything installed that no set asked for
 .PP
 .EX
-pkg \-\-json list \-\-sets \e
-  | jq \-r '.packages[] | select(.set == null) | "\e(.name)/\e(.subpkg)"'
+pkg \-\-json list \e
+  | jq \-r '.packages[] | select(.covered_by == []) | "\e(.name)/\e(.subpkg)"'
 .EE
 .SS Counting
 .PP
 .EX
 pkg list | wc \-l
-pkg list \-\-main | wc \-l
+pkg list \-\-collapse=none | wc \-l
 pkg \-\-json list | jq '.packages | length'
 .EE
 .SS Distinct package names, ignoring subpackages
@@ -232,12 +295,12 @@ reports the same thing as held names, with the reasoning attached.
 .SS Which debug symbols are installed
 .PP
 .EX
-pkg list | grep '/debug'
+pkg list \-\-collapse=none | grep '/debug'
 .EE
 .SS Which locales are installed
 .PP
 .EX
-pkg list | grep '/lang/' | sed 's|.*/lang/||' | awk '{print $1}' | sort \-u
+pkg list \-\-collapse=none | grep '/lang/' | sed 's|.*/lang/||' | awk '{print $1}' | sort \-u
 .EE
 .SS Everything at a given version
 .PP
@@ -247,12 +310,12 @@ pkg \-\-json list | jq \-r '.packages[] | select(.version == "1.13")'
 .SS Listing a mounted image instead of the live system
 .PP
 .EX
-pkg \-\-state\-root /mnt/image/var/lib/pkg list \-\-main
+pkg \-\-state\-root /mnt/image/var/lib/pkg list
 .EE
 .SS Listing what one unconfigured repository carries
 .PP
 .EX
-pkg \-\-repo /srv/mirror/Common \-\-repos\-dir /nonexistent list \-\-all \-\-main
+pkg \-\-repo /srv/mirror/Common \-\-repos\-dir /nonexistent list \-\-all
 .EE
 .SS Diffing two machines
 .PP

@@ -60,6 +60,20 @@ pub fn split_subpkg(arg: &str) -> (&str, Option<&str>) {
     pkg_set::split_package_member(arg)
 }
 
+/// Is a set member present in a listing described by its package `names` and
+/// its `name/subpkg` `ids`? A bare name counts when any subpkg of it is there;
+/// a coordinate counts only when that exact subpkg is, which is the whole
+/// point of naming one.
+///
+/// One implementation because `list --collapse=sets` and `list-sets` report
+/// the same fraction of the same set and must never disagree about it.
+pub fn member_present(member: &str, names: &BTreeSet<String>, ids: &BTreeSet<String>) -> bool {
+    match split_subpkg(member) {
+        (name, None) => names.contains(name),
+        (_, Some(_)) => ids.contains(member),
+    }
+}
+
 /// Split `spec` or `spec=version`.
 pub fn split_version(arg: &str) -> (&str, Option<&str>) {
     match arg.split_once('=') {

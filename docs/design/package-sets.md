@@ -248,7 +248,7 @@ pkg list-sets --all          # those, plus every set the chain publishes
 pkg set list                 # older spelling of `pkg list-sets --all`
 pkg set show +dev-tools       # union membership + which repo contributed each,
                               #   and each member's resolved N-V-R (or "unpinned")
-pkg list --sets              # the package listing read through the roots: every
+pkg list                     # the package listing read through the roots: every
                              #   row a set accounts for collapses into `+name`
 ```
 
@@ -258,16 +258,24 @@ chain. A root the chain no longer defines is still listed, marked
 unresolvable -- a set that vanished upstream is exactly what the operator
 needs to see.
 
-`pkg list --sets` is the same roots asked the other way round. `list-sets`
-answers "how much of each set is installed"; `list --sets` answers "how much
-of what is installed does each set explain" -- on a machine rooted on one big
-set, most of the listing, which is why the flag exists. A row is claimed by a
-root when the root's expansion is what put it there: a bare member covers the
-package's runtime subpkgs, a `name/subpkg` member covers that subpkg alone.
-So a `dev` or `man` subpkg pulled in by hand survives the collapse, and what
-is left is exactly what the sets do not account for. Overlap resolves by sort
-order, one claim per row -- the sets partition the listing rather than each
-counting it.
+`pkg list` is the same roots asked the other way round. `list-sets` answers
+"how much of each set is installed"; `list` answers "how much of what is
+installed does each set explain" -- on a machine rooted on one big set, most
+of the listing, which is why it is the default view rather than a flag. A row
+is covered by a root when the root's expansion is what put it there: a bare
+member covers the package's runtime subpkgs, a `name/subpkg` member covers
+that subpkg alone. So a `dev` or `man` subpkg pulled in by hand survives the
+collapse, and what is left is exactly what the sets do not account for.
+
+Coverage is a **union, not a partition**. A row two sets both name is credited
+to each of them and leaves the listing once, so the `+set` row reports the
+same `installed/total` fraction `list-sets` does for that set. The earlier
+rule -- one claim per row, overlap broken by sort order -- made the count add
+up to the rows removed, at the price of reporting `0` for a set whose members
+another root happened to name first. What a set accounts for is a fact about
+that set; it must not depend on which other sets are installed beside it. The
+consequence is that the fractions no longer sum to the collapsed rows, which
+is the correct trade: the numbers describe sets, not lines.
 
 `+name` is accepted anywhere a package spec is accepted (`install`,
 `compose --closure`, `bundle --closure`). `pkg set show` reports the

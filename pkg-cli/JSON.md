@@ -116,7 +116,7 @@ A miss exits non-zero with the error envelope. `variant` is non-null only
 for multi-installable packages. `provides`/`requires`/`conflicts`/`files` keys
 are present only when their flag is passed; `mode` is 4-digit octal.
 
-## `pkg list [--all] [--main] [--sets]`
+## `pkg list [--all] [--collapse=sets|main|none]`
 
 ```
 {
@@ -141,33 +141,41 @@ are present only when their flag is passed; `mode` is 4-digit octal.
 (every package the configured repo chain makes current). `repo` is the chain
 repo that answers for the name, or `null` when no configured repo carries it.
 `packages` is always the flat, per-subpkg list sorted by (name, subpkg,
-version, release); `--main` is a human-presentation flag and does not change
+version, release); `--collapse` is a human-presentation flag and does not change
 the JSON shape. `variant` is non-null only for multi-installable packages. An
 empty set is `"packages": []`, exit 0.
 
-`--sets` attributes rather than removes -- no row ever leaves the JSON. Each
-package gains `"set"`, the installed selection root that accounts for it or
-`null`, and the roots ride alongside:
+Set attribution rides along at every collapse level: it attributes rather than
+removes -- no row ever leaves the JSON -- so its presence must not depend on a
+human-presentation flag. Each package gains `"covered_by"`, every installed
+selection root covering it in root order (`[]` when none does), and the roots
+ride alongside:
 
 ```
   "sets": [
     {
-      "name":        "<set>",
-      "repos":       ["<repo-name>", ...],
-      "packages":    <usize>,
-      "subpackages": <usize>,
-      "unresolved":  null | "<why>"
+      "name":            "<set>",
+      "repos":           ["<repo-name>", ...],
+      "members_present": <usize>,
+      "members_total":   <usize>,
+      "unresolved":      null | "<why>"
     },
     ...
   ]
 ```
 
 `repos` is every repo contributing members (sets union across the chain rather
-than shadowing). `packages` counts the distinct package names the set claimed,
-`subpackages` the rows. `unresolved` is a sentence when the set does not expand
--- including a recorded root the chain no longer defines, which is reported,
-never dropped -- and the set then claims nothing. Neither `set` nor `sets` is
-present without `--sets`.
+than shadowing). `members_present` counts the set's members the listing holds
+-- installed, or offered by the chain under `--all` -- out of `members_total`,
+its flattened membership. This is the same fraction `pkg list-sets` prints for
+that set. A member two sets both name is counted by both, so these do not sum
+to the rows a collapsed human listing hides. `unresolved` is a sentence when
+the set does not expand -- including a recorded root the chain no longer
+defines, which is reported, never dropped -- and the set then covers nothing.
+
+`covered_by` and `sets` are absent only when the chain's set metadata could not
+be read at all, which also warns on stderr: a listing must list, so an
+unreachable chain costs the overlay rather than the packages.
 
 ## `pkg info <manifest-path>`
 

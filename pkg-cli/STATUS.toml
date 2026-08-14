@@ -32,6 +32,69 @@ been told is incomplete. Also in --json as a "relaxed" array. Two unit
 tests in cmd/install.rs; help snapshots regenerated (trycmd). Full workspace
 suite green (7105 tests).
 
+2026-08-14 (`pkg list` collapse inversion, maintainer-requested): the flat
+per-subpkg listing was the wrong default. It is denominated in what
+autobuilder-classify produced, not in what an operator chose -- 303 rows on a
+real desktop VM where 199 are the same names respelled. Flag day, no aliases:
+--main and --sets are GONE, replaced by an ordered --collapse=sets|main|none,
+default `sets` for the installed listing and `main` under --all. Keeping --main
+as an alias would have been worse than removing it: under an inverted default
+the same spelling would mean LESS collapse than the default, silently
+reversing direction. clap's "unexpected argument" is the correct loud failure,
+and at 0.0.12 the shipped client does not even have --sets yet.
+
+Measured on that VM (state copied out of the running guest): none 303, main
+199, sets 129. The default is 2.3x shorter and reads as intent.
+
+Coverage now CREDITS instead of subtracting (maintainer's call). Exclusive
+first-in-sort-order claiming reported `+xorg [0 packages]` for a set whose 30
+members are all installed, because +lightdm-login sorted first and took them.
+A row covered by several sets is now credited to each and hidden once, and the
+bracket reads `[30/30 members]` -- the same installed/total fraction
+`pkg list-sets` prints, via one shared common::subpkg::member_present, so the
+two commands cannot drift on what "installed" means. The unit is members, not
+rows, so it no longer changes with the collapse level.
+
+The price, documented and unit-tested so nobody "fixes" it back: the fractions
+no longer sum to the rows the collapse hid (136 credited vs 73 hidden on that
+VM). What a set accounts for is a fact about that set and must not depend on
+which other sets are installed beside it. Coverage being a union also DELETED
+a rule -- the sort-order tie-break and its determinism argument are gone from
+docs/design/package-sets.md, because the result is deterministic by
+construction.
+
+JSON: attribution no longer depends on a human-presentation flag, since it
+attributes rather than removes. `covered_by` (array, every covering root, `[]`
+when none) replaces the single `set` key at every collapse level, and the
+top-level array carries members_present/members_total in place of
+packages/subpackages. Unreadable set metadata now WARNS and degrades to no
+overlay rather than failing the command: a listing must list, and list-sets is
+the command that answers for sets authoritatively.
+
+Dropped deliberately: the old --sets-without---main combo (sets collapsed,
+residue flat). The levels are ordered; asking to see every subpackage means
+asking to see them.
+
+Docs rewritten (maintainer-approved, shared tree): pkg-list.1, JSON.md,
+VERBOSITY.md, docs/components/pkg-cli.md, docs/design/package-sets.md.
+
+NOT done, and the reason the ~10-line intent list from the maintainer's mockup
+is not yet what `pkg list` prints: a set covers its DECLARED members, not its
+dependency closure, and the overlay reads roots().sets() while ignoring
+roots().packages(). On that VM the 4 package roots (adwaita-icon-theme,
+hicolor-icon-theme, htop, openssl) render identically to the ~120 dependency
+rows beside them -- half the recorded intent is on the floor. A `roots`
+collapse level above `sets` would close it, but it needs a closure source
+decided first: keep_names() wants the full chain index, which the installed
+path deliberately refuses to build, so a state-local walk over installed
+requires/provides is the likely answer. Maintainer's call, not started.
+
+Also noted, not addressed: with `sets` as the default, common::repo_sets does a
+second uncached TUF refresh per repo on every `pkg list` (remote_sets_bytes
+builds its own client rather than threading the MetadataCache that pins
+already use). Not a new category of cost -- the default listing already
+refreshes for the repo column -- but it is now paid twice per invocation.
+
 2026-08-13 (`pkg list --sets`, maintainer-requested): on a machine installed
 from a set, the list is mostly that set, and nothing said so. `--sets` now
 collapses every row an installed selection root accounts for into one `+set`
@@ -896,13 +959,13 @@ package the configured repo chain makes current.
 New subcommand `list` (cmd/list.rs), two flags:
   - `--all`: source the repo chain's current set (shadowed_index) instead of
     the installed state.
-  - `--main`: collapse a package's RUNTIME subpkgs (is_runtime: bin, lib,
+  - `--collapse=main`: collapse a package's RUNTIME subpkgs (is_runtime: bin, lib,
     data, boot, mod, ...) into one row `name V-R repo [/bin, /lib, /data]`;
     every non-runtime subpkg (dev, man, doc, lang, debug, debugsrc, source)
-    stays on its own `name/subpkg` row. Default (no --main) is the flat
+    stays on its own `name/subpkg` row. `--collapse=none` is the flat
     per-subpkg listing.
 
-There is no "main subpkg" in the data model, so `--main` is a display
+There is no "main subpkg" in the data model, so `main` is a display
 collapse over the existing runtime/non-runtime split (common/subpkg.rs), NOT
 a new package class. Partially-upgraded names are handled: runtime subpkgs are
 collapsed per coexisting (version, release), so two N-V-Rs of one name yield
@@ -916,11 +979,11 @@ current tree); acceptable for now, a perf follow-up if it bites.
 
 JSON (`--json`) is always the flat per-subpkg array
 {name, subpkg, variant, version, release, arch, repo} plus a top-level
-`source: "installed"|"repo"`; `--main` does not change the JSON shape (it is a
+`source: "installed"|"repo"`; `--collapse` does not change the JSON shape (it is a
 human-presentation flag). Documented in JSON.md.
 
 Tests: tests/list.rs (6) driving the real `pkg` binary against a canonical
---repo + populated state -- flat listing, --main collapse with dev/man/debug
+--repo + populated state -- flat listing, main collapse with dev/man/debug
 left out of the bracket, --all repo source, --json flat-regardless-of-main
 (7 entries), --all json source tag, empty-state "(no packages)". Trycmd
 list-help.toml added, help.toml updated for the new command row. Full pkg-cli

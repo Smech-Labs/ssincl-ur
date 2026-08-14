@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -733,6 +733,18 @@ pub struct QueryArgs {
     pub conflicts: bool,
 }
 
+/// How far the human listing collapses. Ordered: each level subsumes the one
+/// below it. Presentation only -- JSON is always the flat per-subpkg list.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Collapse {
+    /// One row per subpackage.
+    None,
+    /// Runtime subpackages collapse into one row per package name.
+    Main,
+    /// Rows an installed set covers collapse into one `+set` row.
+    Sets,
+}
+
 #[derive(Args, Debug)]
 pub struct ListArgs {
     #[arg(
@@ -744,22 +756,19 @@ pub struct ListArgs {
 
     #[arg(
         long,
-        help = "Collapse each package's runtime subpackages (bin, lib, data, \
-                boot, mod, ...) into one row `name V-R repo [/bin, /lib]`. \
-                Non-runtime subpackages (dev, man, doc, lang, debug, debugsrc, \
-                source) stay on their own `name/subpkg` row."
+        value_enum,
+        value_name = "LEVEL",
+        help = "How far to collapse the listing. `sets` (the default) covers \
+                every row an installed set explains with one `+set` row; \
+                `main` collapses each package's runtime subpackages (bin, lib, \
+                data, boot, mod, ...) into one row `name V-R repo [/bin, /lib]` \
+                and leaves non-runtime ones (dev, man, doc, lang, server, \
+                debug, debugsrc, source) on their own `name/subpkg` row; `none` \
+                is one row per subpackage. Defaults to `main` under --all: your \
+                installed sets explain your machine, not the chain's catalogue. \
+                Presentation only -- JSON is always the flat list."
     )]
-    pub main: bool,
-
-    #[arg(
-        long,
-        help = "Collapse every row an installed set accounts for into one \
-                `+set` row, leaving only what the sets do not explain. A set \
-                member's bare name covers that package's runtime subpackages; \
-                a `name/subpkg` member covers exactly that subpackage. Each \
-                row is claimed by at most one set, the first in sort order."
-    )]
-    pub sets: bool,
+    pub collapse: Option<Collapse>,
 }
 
 #[derive(Args, Debug)]

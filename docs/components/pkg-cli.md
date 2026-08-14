@@ -25,7 +25,7 @@ pkg query <name>
 pkg verify <name>
 pkg info <name>
 
-pkg list [--all] [--main] [--sets] # the installed set; --all lists what the chain makes current
+pkg list [--all] [--collapse=sets|main|none] # the installed set; --all lists what the chain makes current
 pkg list-sets [--all]              # installed sets (selection roots); --all adds the chain's
 pkg set list                       # older spelling of `pkg list-sets --all`
 pkg set show +<name>               # union members + contributing repo + resolved N-V-R
@@ -155,7 +155,9 @@ A `+name` spec is a **set**: a named, unversioned member list resolved against t
 - **`+name` is a selection root, re-expanded every converge.** `install` records the intent `+name`, never the frozen expansion; each converge re-derives membership from the current `sets.json`, so producer-side edits reach the system with no per-machine action. A set root whose `sets.json` is unreachable **holds that root's converge** rather than treating the set as empty -- never orphan on absence of information.
 - **`+name` never takes an `@repo` suffix.** A set is inherently a chain-wide union; `+dev-tools@Common` is a grammar error, not "Common's slice." See [`docs/design/naming.md`](../design/naming.md) and package-sets "Grammar".
 - **`remove +name`** drops the set root; members no other root reaches become orphans on the same converge. **`install <member>`** promotes an already-present member to an explicit root ("mark manual"), the escape valve for keeping a package after it leaves a set.
-- **`list --sets` reads the listing through the roots.** A machine installed from `+sys` is mostly `+sys`, so the listing collapses every row an installed root accounts for into one `+set` row and leaves what the sets do not explain. The complement of `list-sets`, which asks how much of each set is installed rather than how much of the installed list each set explains. A claim follows the same expansion `install` used, so a bare member covers the package's runtime subpkgs and a `name/subpkg` member covers that subpkg alone -- a `dev` or `man` row the set never asked for stays visible, which is the point. Each row is claimed by at most one root (first in sort order), and a root the chain no longer defines still gets a row carrying the reason. Human presentation only: in JSON the row gains the root that claims it and none are removed.
+- **`list` reads the listing through the roots by default.** A machine installed from `+sys` is mostly `+sys`, so the listing collapses every row an installed root accounts for into one `+set` row and leaves what the sets do not explain. The complement of `list-sets`, which asks how much of each set is installed rather than how much of the installed list each set explains. Coverage follows the same expansion `install` used, so a bare member covers the package's runtime subpkgs and a `name/subpkg` member covers that subpkg alone -- a `dev` or `man` row the set never asked for stays visible, which is the point. A root the chain no longer defines still gets a row carrying the reason.
+- **Coverage credits, it does not subtract.** A row two sets both name is credited to both and hidden once, so a `+set` row reports the same `installed/total` member fraction `list-sets` prints for that set -- the two commands cannot disagree. The fractions therefore do not sum to the rows the collapse removed; that is the price of each number being a fact about its own set rather than about claim order.
+- **`--collapse` is an ordered knob, not a pair of booleans.** `sets` (default) > `main` > `none`, each subsuming the one below. It is a human-presentation flag: JSON is always the flat per-subpkg list and always carries `covered_by` plus the set summaries, because attribution never removes a row and so must not depend on how a human wanted the output shaped. `--all` defaults to `main` -- your selection roots explain your machine, not the chain's catalogue.
 
 ## Offline updates
 

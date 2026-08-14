@@ -93,14 +93,8 @@ struct Installed {
 }
 
 impl Installed {
-    /// Is this member present? A bare name counts when any subpkg of it is
-    /// installed (the name is here); a coordinate counts only when that exact
-    /// subpkg is, which is the whole point of naming one.
     fn has(&self, member: &str) -> bool {
-        match pkg_set::split_package_member(member) {
-            (name, None) => self.packages.contains(name),
-            (_, Some(_)) => self.ids.contains(member),
-        }
+        crate::common::subpkg::member_present(member, &self.packages, &self.ids)
     }
 }
 
