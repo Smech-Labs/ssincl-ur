@@ -953,19 +953,23 @@ impl Runner {
     fn write_closure_pins(&self, target: &Target, store: &Path) -> Result<(), Error> {
         // Both the base-pointer walk and the "caught up" check resolve against
         // the dispatcher's floor chain -- the overlay the build itself sees.
-        let closure = self.journal.get_closure(&target.closure_id)?;
-        let topology = self.topology_for(closure.as_ref().and_then(|c| c.registry.as_deref()));
+        let topology = self.topology_for();
         self.write_closure_pins_with_topology(target, store, topology.as_ref())
     }
 
-    /// Best-effort dispatcher topology for a closure in `registry`, for the
-    /// registry-stack resolvers (closure pins, build_dep suggestion filter).
-    /// The floor chain is anchored at the registry's declared stage repo, so a
-    /// registry that declares none (a legacy single-registry deployment) has no
-    /// chain to fold and skips the fetch entirely. An unreachable dispatcher
-    /// yields `None`, degrading the stack to the target registry alone.
-    fn topology_for(&self, registry: Option<&str>) -> Option<crate::decision::TopologyView> {
-        self.config.registry_set().stage_repo_for(registry)?;
+    /// Best-effort dispatcher topology, for every registry-stack resolver
+    /// (closure pins, the peer-hold gate, the store reconcile, the build_dep
+    /// suggestion filter).
+    ///
+    /// Deliberately ungated. This used to bail unless designer's own config
+    /// declared a `stage_repo` for the registry, which inverted the authority:
+    /// the dispatcher's layout *is* the registry -> stage-repo binding, and a
+    /// deployment with no `[[registries]]` block still has a real floor chain.
+    /// Skipping the fetch left `closure_stage_roots` empty, so no promoted
+    /// member ever read as landed and the peer-hold gate waited forever on
+    /// artifacts that had already shipped. An unreachable dispatcher is the
+    /// only `None`, degrading the stack to the config mirror.
+    fn topology_for(&self) -> Option<crate::decision::TopologyView> {
         self.dispatcher.layout().ok()
     }
 
@@ -1070,8 +1074,17 @@ impl Runner {
             .get_closure(&target.closure_id)?
             .and_then(|c| c.registry);
         let set = self.config.registry_set();
-        let stage_roots =
-            crate::decision::closure_stage_roots(&set, closure_registry.as_deref(), scratch, None);
+        // Same overlay stack write_closure_pins stamps against. Resolving this
+        // gate with a different topology than the pin map would let the two
+        // disagree about which member N-V-Rs are live -- the desired set must
+        // have exactly one definition, inputs included.
+        let topology = self.topology_for();
+        let stage_roots = crate::decision::closure_stage_roots(
+            &set,
+            closure_registry.as_deref(),
+            scratch,
+            topology.as_ref(),
+        );
         let mut dep_names = crate::closure::read_build_deps_needed(recipe_path);
         dep_names.extend(crate::closure::read_build_deps_host_only(recipe_path));
 
@@ -1805,8 +1818,13 @@ impl Runner {
         };
         let scratch = self.config.scratch_stage_repo_root.as_deref().map(Path::new);
         let set = self.config.registry_set();
-        let roots =
-            crate::decision::closure_stage_roots(&set, closure.registry.as_deref(), scratch, None);
+        let topology = self.topology_for();
+        let roots = crate::decision::closure_stage_roots(
+            &set,
+            closure.registry.as_deref(),
+            scratch,
+            topology.as_ref(),
+        );
         let out =
             crate::reap::reconcile_store(&self.dirs, &self.journal, &closure.name, &roots)?;
         if out.builds_reaped > 0 || out.blobs_reaped > 0 {
@@ -1899,7 +1917,7 @@ impl Runner {
         };
         let mut seeded = 0usize;
         let registry_set = self.config.registry_set();
-        let topology = self.topology_for(closure.registry.as_deref());
+        let topology = self.topology_for();
         let stack = crate::decision::RegistryStack::with_topology(&registry_set, topology.as_ref());
         for job in &jobs {
             let consumer = job.recipe.as_str();
@@ -3672,6 +3690,43 @@ mod tests {
         )
     }
 
+    fn read_request(conn: &mut impl std::io::Read) -> Vec<u8> {
+        let mut buf = vec![0u8; 65536];
+        let mut read = 0;
+        loop {
+            let n = conn.read(&mut buf[read..]).unwrap_or(0);
+            if n == 0 { break; }
+            read += n;
+            let marker = b"\r\n\r\n";
+            if let Some(idx) = buf[..read].windows(marker.len()).position(|w| w == marker) {
+                let cl = std::str::from_utf8(&buf[..read])
+                    .ok()
+                    .and_then(|s| {
+                        s.split("\r\n").find_map(|l| {
+                            l.strip_prefix("Content-Length:")
+                                .or_else(|| l.strip_prefix("content-length:"))
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                    })
+                    .unwrap_or(0);
+                let total = idx + 4 + cl;
+                while read < total {
+                    let n = conn.read(&mut buf[read..]).unwrap_or(0);
+                    if n == 0 { break; }
+                    read += n;
+                }
+                break;
+            }
+        }
+        buf.truncate(read);
+        buf
+    }
+
+    /// An empty topology: no repos, so every registry-stack resolver falls
+    /// back to the config mirror -- the shape these tests already assert.
+    const LAYOUT_EMPTY: &[u8] =
+        b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 14\r\n\r\n{\"repos\":[]}\n\n";
+
     fn stub(socket: PathBuf, responses: Vec<&'static [u8]>) -> Receiver<Vec<u8>> {
         let (tx, rx) = sync_channel::<Vec<u8>>(responses.len().max(1));
         let (ready_tx, ready_rx) = sync_channel::<()>(1);
@@ -3679,35 +3734,22 @@ mod tests {
             let listener = UnixListener::bind(&socket).unwrap();
             ready_tx.send(()).unwrap();
             for resp in responses {
-                let (mut conn, _) = listener.accept().unwrap();
-                let mut buf = vec![0u8; 65536];
-                let mut read = 0;
-                loop {
-                    let n = conn.read(&mut buf[read..]).unwrap_or(0);
-                    if n == 0 { break; }
-                    read += n;
-                    let marker = b"\r\n\r\n";
-                    if let Some(idx) = buf[..read].windows(marker.len()).position(|w| w == marker) {
-                        let cl = std::str::from_utf8(&buf[..read])
-                            .ok()
-                            .and_then(|s| {
-                                s.split("\r\n").find_map(|l| {
-                                    l.strip_prefix("Content-Length:")
-                                        .or_else(|| l.strip_prefix("content-length:"))
-                                        .and_then(|v| v.trim().parse::<usize>().ok())
-                                })
-                            })
-                            .unwrap_or(0);
-                        let total = idx + 4 + cl;
-                        while read < total {
-                            let n = conn.read(&mut buf[read..]).unwrap_or(0);
-                            if n == 0 { break; }
-                            read += n;
-                        }
-                        break;
+                // `/api/v1/layout` is always available on a real dispatcher and
+                // every registry-stack resolver now fetches it. Answer it inline
+                // rather than letting it consume a scripted response -- these
+                // tests script job traffic, and a layout probe eating a job
+                // reply desynchronizes every request after it.
+                let (mut conn, req) = loop {
+                    let (mut conn, _) = listener.accept().unwrap();
+                    let req = read_request(&mut conn);
+                    if req.starts_with(b"GET /api/v1/layout ") {
+                        conn.write_all(LAYOUT_EMPTY).unwrap();
+                        conn.flush().unwrap();
+                        continue;
                     }
-                }
-                let _ = tx.send(buf[..read].to_vec());
+                    break (conn, req);
+                };
+                let _ = tx.send(req);
                 conn.write_all(resp).unwrap();
                 conn.flush().unwrap();
             }
@@ -8614,6 +8656,11 @@ ar cru libbz2.a blocksort.o huffman.o
                         let rid = path.split("run_id=").nth(1).unwrap_or("").to_string();
                         let jid = job_id_for(idx_of(&rid));
                         ok_with(&format!("[{}]", job_json(&jid, &rid, "running")))
+                    } else if method == "GET" && path == "/api/v1/layout" {
+                        // Explicit, ahead of the submit catch-all: a layout probe
+                        // falling through to it would count as a job submission
+                        // and inflate the in-flight gauge these tests assert on.
+                        LAYOUT_EMPTY
                     } else {
                         let idx = st.submitted;
                         st.submitted += 1;

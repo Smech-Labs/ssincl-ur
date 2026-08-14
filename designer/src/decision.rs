@@ -127,19 +127,27 @@ fn topology_watch_default() -> bool {
 /// off because a lookup missed is worse than one that occasionally
 /// scans something it need not.
 pub fn malware_enabled_for_registry(view: Option<&TopologyView>, registry: &str) -> bool {
-    let Some(view) = view else {
-        return true;
-    };
-    view.repos
-        .iter()
-        .find(|r| {
-            r.primary
-                && r.realizes
-                    .as_deref()
-                    .is_some_and(|reg| reg == registry)
-        })
+    view.and_then(|v| primary_repo_for_registry(v, registry))
         .map(|r| r.watch.malware)
         .unwrap_or(true)
+}
+
+/// The repo that primarily realizes `registry`, per the dispatcher's
+/// layout snapshot.
+///
+/// This binding is recorded repo-side (`realizes` + `primary`) and the
+/// dispatcher is its only authority. Designer's own `[[registries]]`
+/// block carries at most a hand-maintained mirror, and deployments
+/// routinely omit it entirely, so no resolver may treat the config as
+/// the primary source for "which stage repo does my registry publish
+/// into".
+pub(crate) fn primary_repo_for_registry<'a>(
+    view: &'a TopologyView,
+    registry: &str,
+) -> Option<&'a TopologyRepo> {
+    view.repos
+        .iter()
+        .find(|r| r.primary && r.realizes.as_deref().is_some_and(|reg| reg == registry))
 }
 
 /// The transitive floor chain of `target_repo` as on-disk roots, nearest
@@ -366,15 +374,27 @@ pub(crate) fn closure_stage_roots(
     // the overlay stack from the target repo's transitive floor chain -- the
     // same dependency substrate the build resolves against, so the gate checks
     // exactly what the build sees (the dispatcher overlay is floor-chain-always
-    // too). The target's own stage root first, then the chain. The target repo
-    // name comes from the registry's declared stage_repo, or -- when a registry
-    // declares none and relies on the global scratch repo -- the scratch root's
-    // own directory name.
-    let target = set.stage_repo_for(closure_registry).map(str::to_string).or_else(|| {
-        scratch_stage_repo_root
-            .and_then(Path::file_name)
-            .map(|s| s.to_string_lossy().into_owned())
-    });
+    // too). The target's own stage root first, then the chain.
+    //
+    // The target repo name comes from the topology's repo-side `realizes` /
+    // `primary` binding, which is authoritative. Designer's own declared
+    // `stage_repo` is the offline mirror, and the scratch root's directory
+    // name the last resort. Asking the config first was the bug: a deployment
+    // with no `[[registries]]` block yielded no target, hence no roots, hence
+    // an empty overlay stack -- and `roots.iter().any(..)` over an empty stack
+    // is false, so every promoted member read as never-landed and shadowed
+    // base forever.
+    let registry = closure_registry.or_else(|| set.default_name());
+    let target = topology
+        .zip(registry)
+        .and_then(|(view, reg)| primary_repo_for_registry(view, reg))
+        .map(|r| r.name.clone())
+        .or_else(|| set.stage_repo_for(closure_registry).map(str::to_string))
+        .or_else(|| {
+            scratch_stage_repo_root
+                .and_then(Path::file_name)
+                .map(|s| s.to_string_lossy().into_owned())
+        });
     // The target repo's own stage root, plus its transitive floor chain from the
     // dispatcher topology. When the topology is unavailable (the layout API was
     // unreachable) or the target is floorless, only the target's own stage root
@@ -1645,6 +1665,76 @@ mod tests {
             closure_stage_roots(&plain, Some("common"), global, None),
             vec![PathBuf::from("/data/repo/Base")]
         );
+    }
+
+    #[test]
+    fn closure_stage_roots_resolves_the_target_repo_from_the_topology() {
+        // The deployed shape: designer declares no `[[registries]]` at all and
+        // no `scratch_stage_repo_root`, so the config can name no stage repo.
+        // The dispatcher's layout still binds dev -> stage-dev (realizes +
+        // primary) and floors it on Common -> Base, and that is the whole
+        // answer. Before topology-primary resolution this returned an empty
+        // vec, and `roots.iter().any(..)` over empty is false -- so every
+        // promoted member read as never-landed, kept its pin forever, and the
+        // peer-hold gate waited on artifacts that had already shipped.
+        let view: TopologyView = serde_json::from_str(
+            r#"{"repos":[
+                {"name":"stage-dev","root":"/data/repo/stage-dev","realizes":"dev",
+                 "primary":true,"buildroot_repo":"Common"},
+                {"name":"Common","root":"/data/state/upstream/Common","buildroot_repo":"Base"},
+                {"name":"Base","root":"/data/state/upstream/Base"}
+            ]}"#,
+        )
+        .unwrap();
+        let bare = crate::config::Config::default_for_init().registry_set();
+        assert_eq!(
+            closure_stage_roots(&bare, Some("dev"), None, Some(&view)),
+            vec![
+                PathBuf::from("/data/repo/stage-dev"),
+                PathBuf::from("/data/state/upstream/Common"),
+                PathBuf::from("/data/state/upstream/Base"),
+            ],
+            "topology alone resolves the target repo and its whole floor chain"
+        );
+        // Same inputs, no topology: nothing to resolve from, empty stack. This
+        // is the state that deadlocked dev-bumps.
+        assert!(
+            closure_stage_roots(&bare, Some("dev"), None, None).is_empty(),
+            "no topology and no config mapping -> nothing to check against"
+        );
+        // A registry the topology does not realize falls back to the config
+        // mirror rather than silently borrowing another repo's root.
+        let mut cfg = crate::config::Config::default_for_init();
+        cfg.registries = vec![crate::config::RegistryRoot {
+            name: "common".into(),
+            root: "/data/recipes/common".into(),
+            stage_repo: Some("Common".into()),
+        }];
+        assert_eq!(
+            closure_stage_roots(&cfg.registry_set(), Some("common"), None, Some(&view)),
+            vec![
+                PathBuf::from("/data/state/upstream/Common"),
+                PathBuf::from("/data/state/upstream/Base"),
+            ],
+            "unrealized registry -> declared stage_repo, still floor-chained"
+        );
+    }
+
+    #[test]
+    fn primary_repo_for_registry_ignores_non_primary_realizers() {
+        let view: TopologyView = serde_json::from_str(
+            r#"{"repos":[
+                {"name":"mirror","root":"/m","realizes":"dev","primary":false},
+                {"name":"stage-dev","root":"/s","realizes":"dev","primary":true}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            primary_repo_for_registry(&view, "dev").map(|r| r.name.as_str()),
+            Some("stage-dev"),
+            "a non-primary realizer must never win the binding"
+        );
+        assert!(primary_repo_for_registry(&view, "absent").is_none());
     }
 
     fn ctx(j: &Journal) -> DecisionCtx<'_> {
