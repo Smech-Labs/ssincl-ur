@@ -1094,7 +1094,7 @@ args = ["$jobs_flag"]
         assert_eq!(
             p.probe_order(),
             [
-                "cargo", "meson", "cmake", "autotools", "go", "pep517", "setuptools",
+                "cargo", "meson", "cmake", "autotools", "go", "perl", "pep517", "setuptools",
                 "gradle", "maven", "yarn", "npm", "make",
             ]
         );

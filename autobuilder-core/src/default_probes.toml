@@ -25,6 +25,11 @@ order = [
     "cmake",
     "autotools",
     "go",
+    # Below the C trio on purpose: a Makefile.PL beside a configure /
+    # CMakeLists.txt / meson.build is a C project with perl bindings, not
+    # a CPAN distribution. A dist that really wants the perl probe there
+    # says so with [probes] preferred = "perl".
+    "perl",
     "pep517",
     "setuptools",
     "gradle",
@@ -176,6 +181,69 @@ args = ["$probe_args_files", "AR=ar -D", "RANLIB=ranlib -D", "$probe_args_vars",
 [probe.make.check]
 command = "/usr/bin/make"
 args = ["check"]
+
+# ---- perl (ExtUtils::MakeMaker) --------------------------------------
+# A CPAN distribution's configure step is a perl program: `Makefile.PL`
+# WRITES the Makefile that the build phase then runs. Before this probe
+# existed the five perl-* recipes faked that with a pre-probe patch adding
+# a placeholder top-level Makefile whose `all` rule ran Makefile.PL and
+# recursed -- MakeMaker overwrote the placeholder mid-build. It worked,
+# but it put the install layout in a patch: every recipe had to remember
+# INSTALLDIRS, and the one that said `vendor` before perl had
+# -Dvendorprefix=/usr installed URI.pm at the filesystem root.
+#
+# INSTALLDIRS=vendor is the value every other distro uses and is now
+# correct for us (buildroot perl configures -Dvendorprefix=/usr).
+# vendor_perl and site_perl are both PerlTree::Site to the perlapi
+# autodep, so the modules keep minting their perlapi requires either way.
+#
+# NO_PACKLIST/NO_PERLLOCAL suppress .packlist and perllocal.pod at the
+# source rather than relying on DEFAULT_PRUNE to sweep them: both embed
+# install paths, perllocal.pod embeds a timestamp, and the sweep is what
+# hid the root-leak breadcrumbs last time.
+[probe.perl]
+phases = ["configure", "build", "install"]
+inject_repro = true
+inject_floor = true
+
+[probe.perl.configure]
+command = "/usr/bin/perl"
+args = ["Makefile.PL", "INSTALLDIRS=vendor", "NO_PACKLIST=1", "NO_PERLLOCAL=1", "$probe_args"]
+
+# The floor reaches an XS module only through MakeMaker's own knobs.
+# MakeMaker never reads $CFLAGS/$LDFLAGS: the generated Makefile compiles
+# with `$(CCFLAGS) $(OPTIMIZE)` -- OPTIMIZE defaulting to perl's own
+# $Config{optimize} -- and links the shared object with `$(LDDLFLAGS)
+# ... $(OTHERLDFLAGS)`. Both are makefile assignments, so only a make
+# COMMAND-LINE variable beats them, the same lever the make cohort needed
+# for its build-ids. The value goes through the URLINUX_* mirror rather
+# than a literal flag list: `$$(` renders a literal `$(`, so *make*
+# expands it from the environment at use time and the floor is
+# referenced, never restated. CCFLAGS stays perl's own -- an XS object
+# has to keep the interpreter's ABI flags. Pure-perl dists have no
+# compile step and ignore both.
+[probe.perl.build]
+command = "/usr/bin/make"
+args = ["$jobs_flag", "OPTIMIZE=$$(URLINUX_CFLAGS)", "OTHERLDFLAGS=$$(URLINUX_LDFLAGS)"]
+
+# Same two variables on install: the install target depends on the build
+# target, and a make invocation that dropped them would relink the .so
+# without the floor.
+[probe.perl.install]
+command = "/usr/bin/make"
+args = [
+    "DESTDIR=$staging",
+    "OPTIMIZE=$$(URLINUX_CFLAGS)",
+    "OTHERLDFLAGS=$$(URLINUX_LDFLAGS)",
+    "install",
+]
+
+# `make test` runs the dist's t/*.t through Test::Harness, whose summary
+# the prove parser reads. Serial: the harness interleaves output under
+# -jN, which is what the parse reads.
+[probe.perl.check]
+command = "/usr/bin/make"
+args = ["test"]
 
 # ---- cmake -----------------------------------------------------------
 [probe.cmake]
