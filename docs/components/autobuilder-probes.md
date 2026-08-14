@@ -21,6 +21,7 @@ A probe identifies whether its build system applies to a given source tree, clai
 | `autobuilder-probe-go` | Go modules / `go build` |
 | `autobuilder-probe-setuptools` | Python setuptools (`setup.py`) |
 | `autobuilder-probe-pep517` | PEP 517 backend (modern Python) |
+| `autobuilder-probe-perl` | Perl ExtUtils::MakeMaker (`Makefile.PL`) |
 | `autobuilder-probe-npm` | Node / npm |
 | `autobuilder-probe-yarn` | Node / yarn |
 | `autobuilder-probe-maven` | Java / Maven |
@@ -87,12 +88,14 @@ When more than one probe's `applies()` is true for a single source tree, exactly
 
 ```toml
 order = [
-    "cargo", "meson", "cmake", "autotools", "go",
+    "cargo", "meson", "cmake", "autotools", "go", "perl",
     "pep517", "setuptools", "gradle", "maven", "yarn", "npm", "make",
 ]
 ```
 
-Array index is precedence; index 0 is highest. The bias is "prefer the modern, ecosystem-native build system." The rungs that actually fire are `meson > cmake > autotools` (the C/C++ trio), `pep517 > setuptools` and `yarn > npm` (modern beats legacy within an ecosystem), and `make` last -- the `Makefile` catch-all backs off to every more-specific marker. Cross-ecosystem ranks (cargo vs meson, go vs cmake, ...) never co-apply in practice and are fixed only for determinism.
+Array index is precedence; index 0 is highest. The bias is "prefer the modern, ecosystem-native build system." The rungs that actually fire are `meson > cmake > autotools` (the C/C++ trio), `pep517 > setuptools` and `yarn > npm` (modern beats legacy within an ecosystem), `C trio > perl > make`, and `make` last -- the `Makefile` catch-all backs off to every more-specific marker. Cross-ecosystem ranks (cargo vs meson, go vs cmake, ...) never co-apply in practice and are fixed only for determinism.
+
+The `perl` rung is placed deliberately. Below the C trio, because a `Makefile.PL` sitting beside a `configure` / `CMakeLists.txt` / `meson.build` is a C project that also builds perl bindings, not a CPAN distribution -- the C build system is the one that owns the tree. Above `make`, because a distribution that happens to ship a `Makefile` of its own must still go through `Makefile.PL`, which is what generates the real one. A distribution needing the opposite answer says `[probes] preferred = "perl"`.
 
 The policy is baked into autobuilder-core (via `include_str!`) so a missing on-disk file never bricks the pipeline; a per-distro `data/config/probes.toml` overrides it through the existing `ProbePolicy::set_active` path, which means a distro can reorder precedence without a recompile. On load, `ProbePolicy::parse` asserts `order` names exactly its own set of `[probe.*]` tables -- an unranked probe table, or an order entry with no matching table, is a hard error. Adding a probe to the policy without ranking it fails loudly rather than silently producing an undefined winner.
 

@@ -171,8 +171,10 @@ handles a shell shim; optional `[[probe.<name>.env]]` entries hold
 ordered fixed env vars; `inject_repro`, `inject_floor` and
 `inject_link` (all default false) opt a probe into the shared
 `[env.repro]` injection and the `[env.baseline]` + `[env.hardening]`
-floor. autotools, cmake, meson and make are the `inject_repro` +
-`inject_floor` set -- every probe that drives a C/C++ compile.
+floor. autotools, cmake, meson, make and perl are the `inject_repro` +
+`inject_floor` set -- every probe that drives a C/C++ compile. (perl is
+in that set for XS modules, which compile C against the interpreter; a
+pure-perl distribution has no compile step and ignores the flags.)
 
 `inject_link` is the **link half on its own**: the `[env.repro]`
 `ldflags_prepend` (the build-id) plus `[env.hardening].ldflags`
@@ -314,6 +316,42 @@ command = "/usr/bin/make"
 # probe_args can't shadow staging (last make assignment wins).
 args = ["AR=ar -D", "RANLIB=ranlib -D", "$probe_args_vars",
         "DESTDIR=$staging", "install"]
+```
+
+```toml
+# perl: a CPAN distribution's configure step is a perl program --
+# Makefile.PL WRITES the Makefile the build phase then runs. INSTALLDIRS
+# and the .packlist/perllocal suppression are policy, not per-recipe
+# choices; before this probe existed each perl-* recipe carried them in a
+# patched-in placeholder Makefile, and the one that got INSTALLDIRS wrong
+# installed a module at the filesystem root.
+#
+# The floor reaches an XS module only through MakeMaker's own knobs:
+# the generated Makefile compiles with `$(CCFLAGS) $(OPTIMIZE)` and links
+# with `$(LDDLFLAGS) ... $(OTHERLDFLAGS)`, both makefile assignments that
+# only a make command-line variable beats. Fed from the URLINUX_* mirror
+# so the floor is referenced, not restated ($$( renders a literal $( for
+# make to expand). CCFLAGS stays perl's own -- an XS object keeps the
+# interpreter's ABI flags.
+[probe.perl]
+phases       = ["configure", "build", "install"]
+inject_repro = true
+inject_floor = true
+
+[probe.perl.configure]
+command = "/usr/bin/perl"
+args    = ["Makefile.PL", "INSTALLDIRS=vendor", "NO_PACKLIST=1",
+           "NO_PERLLOCAL=1", "$probe_args"]
+
+[probe.perl.build]
+command = "/usr/bin/make"
+args    = ["$jobs_flag", "OPTIMIZE=$$(URLINUX_CFLAGS)",
+           "OTHERLDFLAGS=$$(URLINUX_LDFLAGS)"]
+
+[probe.perl.install]
+command = "/usr/bin/make"
+args    = ["DESTDIR=$staging", "OPTIMIZE=$$(URLINUX_CFLAGS)",
+           "OTHERLDFLAGS=$$(URLINUX_LDFLAGS)", "install"]
 ```
 
 ```toml

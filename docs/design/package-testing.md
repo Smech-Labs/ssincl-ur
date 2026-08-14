@@ -126,9 +126,10 @@ summary, ctest's `NN% tests passed, M tests failed out of Z`). A small
 per-probe parser turns captured stdout/log bytes into a `CheckResult`,
 dispatched by probe name.
 
-The `make`/`autotools` probes fall back through a chain, because a
-`check` target's output format is not fixed by the build system. In
-most-specific-first order:
+The `make`/`autotools` probes -- and, by falling through the same
+default, `perl` and any other probe with no parser of its own -- go down
+a chain, because a `check` target's output format is not fixed by the
+build system. In most-specific-first order:
 
 - **automake box** -- `# PASS:/# FAIL:/# SKIP:/# XFAIL:/# ERROR:` (the
   parallel harness, even when driving TAP tests).
