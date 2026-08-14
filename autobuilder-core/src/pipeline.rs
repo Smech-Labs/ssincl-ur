@@ -1429,7 +1429,7 @@ fn perl_use_targets(text: &str) -> BTreeSet<String> {
         if token.starts_with(|c: char| c.is_ascii_lowercase()) {
             continue;
         }
-        if is_module_name(&token) {
+        if is_module_name(&token) && !is_foreign_platform_module(&token) {
             out.insert(token);
         }
     }
@@ -1466,6 +1466,32 @@ fn inherited_modules(rest: &str) -> BTreeSet<String> {
         out.insert(current);
     }
     out
+}
+
+/// Top-level namespaces belonging to operating systems we do not build for.
+/// A module under one of these can never be installed here, so a `use` of it
+/// is not an edge -- it is a branch of perl's own portability that this
+/// platform never takes.
+///
+/// This is not a guess. perl ships every platform's variant of a module in
+/// one tarball, and the first real build showed exactly two such requires
+/// out of 764 core modules: `VMS::Filespec`, and `Mac::InternetConfig` --
+/// the latter inside `Net::Config`'s `$^O eq 'MacOS' and eval <<HEREDOC`,
+/// where the `use` line is heredoc text rather than code. Both would have
+/// demanded a capability that cannot exist on Linux.
+///
+/// Note the residual the second case implies: the scanner does not track
+/// heredocs, so a `use` inside one reads as code. Every instance found so
+/// far is platform-guarded and therefore caught here, but a heredoc'd `use`
+/// of a portable module would still leak.
+const FOREIGN_PLATFORM_NAMESPACES: &[&str] = &[
+    "Amiga", "BeOS", "Cygwin", "EPOC", "Mac", "MacPerl", "MSDOS", "NetWare", "OS2", "RISCOS",
+    "Symbian", "VMS", "VOS", "Win32", "Win32API",
+];
+
+fn is_foreign_platform_module(name: &str) -> bool {
+    let head = name.split("::").next().unwrap_or(name);
+    FOREIGN_PLATFORM_NAMESPACES.contains(&head)
 }
 
 /// A syntactically well-formed perl module name: `::`-separated segments,
@@ -5466,5 +5492,42 @@ mod perl_private_tree_tests {
         // The Automake::* uses are self-satisfied; only the real external
         // edge survives.
         assert_eq!(r.into_iter().collect::<Vec<_>>(), vec!["File::Basename"]);
+    }
+}
+
+#[cfg(test)]
+mod perl_platform_tests {
+    use super::*;
+
+    /// Both of these came out of the first real perl build: 764 core
+    /// modules, two requires, both for operating systems we do not build.
+    #[test]
+    fn other_platforms_modules_are_not_edges() {
+        assert!(perl_use_targets("use VMS::Filespec;\n").is_empty());
+        assert!(perl_use_targets("use Mac::InternetConfig;\n").is_empty());
+        assert!(perl_use_targets("use Win32::Registry;\n").is_empty());
+        assert!(perl_use_targets("use OS2::Process;\n").is_empty());
+    }
+
+    #[test]
+    fn a_portable_module_with_a_similar_name_still_counts() {
+        // The match is on the whole first segment, not a prefix: a real
+        // distribution called Macro::Foo or Winner::Bar is not a platform.
+        assert_eq!(
+            perl_use_targets("use Macro::Expand;\n").into_iter().collect::<Vec<_>>(),
+            vec!["Macro::Expand"]
+        );
+        assert_eq!(
+            perl_use_targets("use Winner;\n").into_iter().collect::<Vec<_>>(),
+            vec!["Winner"]
+        );
+    }
+
+    #[test]
+    fn foreign_platform_check_reads_the_first_segment() {
+        assert!(is_foreign_platform_module("VMS"));
+        assert!(is_foreign_platform_module("VMS::Filespec"));
+        assert!(!is_foreign_platform_module("VMSish::Thing"));
+        assert!(!is_foreign_platform_module("Foo::VMS"));
     }
 }
