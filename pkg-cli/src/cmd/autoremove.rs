@@ -92,7 +92,9 @@ pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Resul
     let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &store)
         .map_err(|e| Error::Install(e.to_string()))?;
     let p = verbose::phase("resolve + plan");
-    let plan = engine.plan(&goals).map_err(|e| Error::Install(e.to_string()))?;
+    let plan = engine
+        .plan_with(&goals, pkg_install::PlanOptions { force })
+        .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(super::install::plan_detail(&plan));
     super::install::log_plan_items(&plan);
     super::install::print_plan(&plan, ctx.json);

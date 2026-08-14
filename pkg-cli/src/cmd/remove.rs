@@ -94,14 +94,14 @@ fn remove_packages(ctx: &Ctx, args: &RemoveArgs, names: &[String]) -> Result<(),
         .map_err(|e| Error::Install(e.to_string()))?;
     let p = verbose::phase("resolve + plan");
     let plan = engine
-        .plan(&goals)
+        .plan_with(&goals, pkg_install::PlanOptions { force: args.force })
         .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(super::install::plan_detail(&plan));
     super::install::log_plan_items(&plan);
     super::install::print_plan(&plan, ctx.json);
-    if !plan.gc_checks.is_empty() {
+    if !plan.gc_checks.is_empty() && !args.force {
         return Err(Error::Install(format!(
-            "removal blocked by {} gc check(s); use --force at apply time once supported:{}",
+            "removal blocked by {} gc check(s); re-run with --force to override:{}",
             plan.gc_checks.len(),
             pkg_install::describe_blockers(&plan.gc_checks)
         )));

@@ -194,7 +194,9 @@ pub(crate) fn apply_goals(
         ),
     );
     let plan = crate::common::verbose::timed("resolve + plan", || {
-        engine.plan(&goals).map_err(|e| Error::Install(e.to_string()))
+        engine
+            .plan_with(&goals, pkg_install::PlanOptions { force })
+            .map_err(|e| Error::Install(e.to_string()))
     })?;
     crate::common::verbose::log(
         1,

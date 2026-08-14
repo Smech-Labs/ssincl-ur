@@ -2,8 +2,36 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 83
-last_updated = "2026-08-13"
+last_updated = "2026-08-14"
 notes = """
+2026-08-14 (--force reaches resolution, cross-lane, maintainer-sanctioned):
+all four mutating verbs now pass --force to BOTH phases -- plan_with(goals,
+PlanOptions { force }) as well as ApplyOptions { force }. Previously the flag
+reached only apply, so it overrode GC blockers and nothing else; a closure
+that failed to resolve refused no matter what the operator typed. Reported
+from a live guest: `pkg install +xorg --force` died on xrandr/bin requiring
+an unsatisfiable interp:nickle, and --force had no bearing on it.
+
+Maintainer decision (see docs/design/install.md "The one override"): --force
+is "I know, do it anyway", one flag for every refusal, deliberately NOT an
+rpm-style family of --nodeps/--replacefiles/--oldpackage. Help text on all
+four verbs rewritten to say that, plus what it will not do (install a
+package that does not exist, break a hold) and that passing it makes the
+command confirm.
+
+Two things fixed in passing, both the same "flag is inert" shape: `pkg
+remove` hard-refused on gc_checks with "use --force at apply time once
+supported" while ignoring args.force -- it now matches autoremove and
+honors it; `pkg offline upgrade` inherits the fix through
+upgrade::apply_goals.
+
+print_plan gained relaxed_report: the overridden refusals NAMED (not
+counted, same rationale as describe_blockers) after the package lists and
+before the confirm prompt, so the operator agrees to a closure they have
+been told is incomplete. Also in --json as a "relaxed" array. Two unit
+tests in cmd/install.rs; help snapshots regenerated (trycmd). Full workspace
+suite green (7105 tests).
+
 2026-08-13 (`pkg list --sets`, maintainer-requested): on a machine installed
 from a set, the list is mostly that set, and nothing said so. `--sets` now
 collapses every row an installed selection root accounts for into one `+set`

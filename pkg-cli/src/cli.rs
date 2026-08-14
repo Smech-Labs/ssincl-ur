@@ -507,10 +507,14 @@ pub struct InstallArgs {
     pub dry_run: bool,
     #[arg(
         long,
-        help = "Proceed even when the pre-flight GC scan flags a removal as \
-                unsafe (a running process maps an outgoing file, an installed \
-                binary still needs a soname, a kernel module is loaded). \
-                Bypassed blockers are reported, never silenced."
+        help = "I know, do it anyway. Proceeds past both kinds of refusal: a \
+                dependency the repo cannot satisfy (the edge is dropped and \
+                the rest of the closure installs) and a pre-flight GC blocker \
+                on a removal (a running process maps an outgoing file, an \
+                installed binary still needs a soname, a kernel module is \
+                loaded). Will not install a package that does not exist, and \
+                will not break a hold. Everything it overrides is reported, \
+                never silenced -- and passing it makes the command confirm."
     )]
     pub force: bool,
 }
@@ -531,10 +535,14 @@ pub struct RemoveArgs {
     pub cascade: bool,
     #[arg(
         long,
-        help = "Proceed even when the pre-flight GC scan flags a removal as \
-                unsafe (a running process maps an outgoing file, an installed \
-                binary still needs a soname, a kernel module is loaded). \
-                Bypassed blockers are reported, never silenced."
+        help = "I know, do it anyway. Proceeds past both kinds of refusal: a \
+                dependency the repo cannot satisfy (the edge is dropped and \
+                the rest of the closure installs) and a pre-flight GC blocker \
+                on a removal (a running process maps an outgoing file, an \
+                installed binary still needs a soname, a kernel module is \
+                loaded). Will not install a package that does not exist, and \
+                will not break a hold. Everything it overrides is reported, \
+                never silenced -- and passing it makes the command confirm."
     )]
     pub force: bool,
 }
@@ -545,9 +553,14 @@ pub struct AutoremoveArgs {
     pub dry_run: bool,
     #[arg(
         long,
-        help = "Proceed even when the pre-flight GC scan flags a removal as \
-                unsafe (a running process maps an outgoing file, an installed \
-                binary still needs a soname, a kernel module is loaded)."
+        help = "I know, do it anyway. Proceeds past both kinds of refusal: a \
+                dependency the repo cannot satisfy (the edge is dropped and \
+                the rest of the closure installs) and a pre-flight GC blocker \
+                on a removal (a running process maps an outgoing file, an \
+                installed binary still needs a soname, a kernel module is \
+                loaded). Will not install a package that does not exist, and \
+                will not break a hold. Everything it overrides is reported, \
+                never silenced -- and passing it makes the command confirm."
     )]
     pub force: bool,
 }
@@ -566,10 +579,14 @@ pub struct UpgradeArgs {
     pub provisional: bool,
     #[arg(
         long,
-        help = "Proceed even when the pre-flight GC scan flags a removal as \
-                unsafe (a running process maps an outgoing file, an installed \
-                binary still needs a soname, a kernel module is loaded). \
-                Bypassed blockers are reported, never silenced."
+        help = "I know, do it anyway. Proceeds past both kinds of refusal: a \
+                dependency the repo cannot satisfy (the edge is dropped and \
+                the rest of the closure installs) and a pre-flight GC blocker \
+                on a removal (a running process maps an outgoing file, an \
+                installed binary still needs a soname, a kernel module is \
+                loaded). Will not install a package that does not exist, and \
+                will not break a hold. Everything it overrides is reported, \
+                never silenced -- and passing it makes the command confirm."
     )]
     pub force: bool,
     #[arg(
@@ -996,8 +1013,11 @@ pub struct OfflineUpgradeArgs {
     pub dry_run: bool,
     #[arg(
         long,
-        help = "Proceed even when the pre-flight GC scan flags a removal as \
-                unsafe. Bypassed blockers are reported, never silenced."
+        help = "I know, do it anyway. Proceeds past a dependency the bundle \
+                cannot satisfy and past a pre-flight GC blocker on a removal. \
+                Will not install a package the bundle does not carry, and will \
+                not break a hold. Everything it overrides is reported, never \
+                silenced -- and passing it makes the command confirm."
     )]
     pub force: bool,
     #[arg(

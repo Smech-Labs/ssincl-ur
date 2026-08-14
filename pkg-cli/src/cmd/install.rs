@@ -49,7 +49,7 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
         .map_err(|e| Error::Install(e.to_string()))?;
     let p = verbose::phase("resolve + plan");
     let plan = engine
-        .plan(&goals)
+        .plan_with(&goals, pkg_install::PlanOptions { force: args.force })
         .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(plan_detail(&plan));
     log_plan_items(&plan);
@@ -172,6 +172,7 @@ pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool) {
                 "size":   f.data_size,
             })).collect::<Vec<_>>(),
             "estimated_disk_bytes": plan.estimated_disk,
+            "relaxed": plan.relaxed.iter().map(|e| e.to_string()).collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
         return;
@@ -217,6 +218,37 @@ pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool) {
     if !plan.fetches.is_empty() {
         println!("  fetch: {} blob(s), {} byte(s) estimated", plan.fetches.len(), plan.estimated_disk);
     }
+    if let Some(report) = relaxed_report(plan) {
+        println!("{report}");
+    }
+}
+
+/// The dependency edges `--force` dropped to make this plan resolvable,
+/// or `None` for a strict plan.
+///
+/// Rendered last, after the package lists, because it is the part the
+/// operator has to weigh: everything above is what they get, this is
+/// what will be missing from it. The caller prints it with the rest of
+/// the plan and so *before* the confirm prompt -- declining has to
+/// still be an option, or the report is an apology rather than a
+/// choice.
+///
+/// Named, never counted, for the same reason `describe_blockers`
+/// exists: "3 refusal(s) overridden" tells an operator nothing they can
+/// act on, and the only way to find out what broke would be to run the
+/// thing they were unsure about.
+pub(crate) fn relaxed_report(plan: &pkg_install::Plan) -> Option<String> {
+    if plan.relaxed.is_empty() {
+        return None;
+    }
+    let mut out = format!(
+        "  --force is overriding {} resolution refusal(s); the closure will be incomplete:",
+        plan.relaxed.len()
+    );
+    for e in &plan.relaxed {
+        out.push_str(&format!("\n    ! {e}"));
+    }
+    Some(out)
 }
 
 /// Render the transaction-result summary. Pure so it is unit-testable
@@ -300,6 +332,46 @@ mod tests {
     fn render_result_human_reports_counts() {
         let s = render_result(&result(2, 1), false);
         assert_eq!(s, "Transaction complete: 2 installed, 1 removed");
+    }
+
+    fn plan_with_relaxed(relaxed: Vec<pkg_install::ResolutionError>) -> pkg_install::Plan {
+        pkg_install::Plan {
+            closure: Default::default(),
+            fetches: Vec::new(),
+            gc_checks: Vec::new(),
+            estimated_disk: 0,
+            relaxed,
+        }
+    }
+
+    #[test]
+    fn a_strict_plan_says_nothing_about_force() {
+        assert!(relaxed_report(&plan_with_relaxed(Vec::new())).is_none());
+    }
+
+    #[test]
+    fn relaxed_report_names_each_refusal_it_overrode() {
+        use pkg_resolve::{Conflict, ConflictReason, PackageId};
+        let plan = plan_with_relaxed(vec![
+            pkg_install::ResolutionError::Conflict(Box::new(Conflict {
+                requirer: PackageId::new("xrandr", "bin"),
+                requirement: "interp:nickle *".into(),
+                conflicting: PackageId::new("xrandr", "bin"),
+                reason: ConflictReason::MissingProvider { missing: "interp:nickle".into() },
+            })),
+            pkg_install::ResolutionError::DependentBlocksRemoval {
+                being_removed: PackageId::new("zlib", "lib"),
+                dependent: PackageId::new("curl", "bin"),
+                requirement: "soname:libz.so.1".into(),
+            },
+        ]);
+        let out = relaxed_report(&plan).unwrap();
+        assert!(out.contains("2 resolution refusal(s)"), "{out}");
+        // Each one named, so the operator can see what will be broken
+        // rather than only how many things will be.
+        assert!(out.contains("interp:nickle"), "{out}");
+        assert!(out.contains("curl/bin"), "{out}");
+        assert!(out.contains("incomplete"), "{out}");
     }
 
     #[test]

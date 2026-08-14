@@ -27,7 +27,7 @@ Options:
       --state-root <STATE_ROOT>
           Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/pkg]
       --force
-          Proceed even when the pre-flight GC scan flags a removal as unsafe. Bypassed blockers are reported, never silenced.
+          I know, do it anyway. Proceeds past a dependency the bundle cannot satisfy and past a pre-flight GC blocker on a removal. Will not install a package the bundle does not carry, and will not break a hold. Everything it overrides is reported, never silenced -- and passing it makes the command confirm.
       --repo <REPO>
           Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/pkg/repo]
       --keep-staged
