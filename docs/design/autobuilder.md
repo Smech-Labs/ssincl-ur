@@ -165,15 +165,51 @@ a seed/from-source swap never dangles.
    perl/python/sh/awk/lua. Like generator 1 it is MVP-implementable, and
    like every generator it emits a capability and stops -- it never names
    a package.
-3. **Declared functional imports (future).** Dependencies that are not
+3. **Declared functional imports.** Dependencies that are not
    ELF linkage or a shebang but are declared in source the package ships:
    a Python `import foo`, a Lua `require "bar"`, a Perl `use Baz`. Each
    maps the imported unit to the capability its provider declares --
    conceptually `python(foo)`, `lua(bar)`, `perl(Baz)` -- in that
    ecosystem's capability namespace. The generator set is open: a new
-   ecosystem adds a generator, never a special case in the core. This
-   import-graph generator is not implemented at MVP; the shape is fixed
-   so it slots in without reworking the model.
+   ecosystem adds a generator, never a special case in the core.
+
+   **Perl is implemented; python and lua are not.** The perl half is
+   two-sided and both halves come from the package's own files. A shipped
+   `.pm` in a real `@INC` tree provides `perl:<Module::Name>` -- the path
+   below the tree root with `/` -> `::`, arch directory stripped, so
+   `<V>/x86_64-linux-thread-multi/XML/Parser/Expat.pm` is
+   `perl:XML::Parser::Expat`. A shipped `.pm` or perl script that says
+   `use Baz` requires `perl:Baz`. The interpreter supplies the base of the
+   graph for free: perl's own core tree is 700-odd `.pm` files, so
+   `use Carp` resolves to whoever ships `Carp.pm` by the ordinary rule and
+   no core-module list exists anywhere.
+
+   Two deliberate narrowings, both chosen by the same asymmetry -- a
+   missing edge is the behaviour we have today, an invented one breaks a
+   closure that would otherwise install:
+
+   - **`use` only, never a bare `require`.** `use` is unconditional: perl
+     runs it at compile time whatever block it sits in. `require` is the
+     runtime form, and its dominant idiom is precisely the optional
+     dependency (`eval { require Foo::Optional }`). A hard edge from that
+     would make a package uninstallable over a feature it degrades
+     without. Pragmas are skipped by perl's own convention (an
+     all-lowercase name), with `parent` and `base` read for the module in
+     their arguments.
+   - **A `use` the package can satisfy itself is not an edge.** Plenty of
+     packages ship a private module tree outside `@INC` and reach it with
+     `use lib`: automake keeps `Automake/Config.pm` under
+     `/usr/share/automake-1.18/`, and `aclocal` says `use
+     Automake::Config`. That is internal wiring, and publishing it as a
+     require would demand a capability nothing ever mints. So a require is
+     dropped when any shipped `.pm` path ends with the module's own path
+     form -- which also, and correctly, drops a distribution's `use` of
+     its own sibling modules.
+
+   Unlike `perlapi`, `perl:` is not build-provenance. A pure-perl module's
+   dependency is a real runtime edge -- `use File::ShareDir` fails at load,
+   not at build -- so it resolves, and fails when unprovided, in every
+   mode. It carries no version: whoever ships the `.pm` satisfies it.
 4. **ELF dlopen note.** Read the `.note.dlopen` note (vendor `FDO`,
    type `0x407c0c0a`) from each shipped ELF object and emit a requires
    for each soname it declares. This is the FDO dlopen-metadata spec
@@ -287,8 +323,8 @@ So the provide is emitted explicitly.
     [deps.requires.perlapi]
     "5.44.0" = ""
 
-Each capability namespace (`soname`, `interp`, `perlapi`, future
-`python`/`lua`/`perl`/`pkgconfig`, and `package` for explicit coordinate
+Each capability namespace (`soname`, `interp`, `perlapi`, `perl`,
+`pkgconfig`, future `python`/`lua`, and `package` for explicit coordinate
 edges) is its own sub-table; an unknown namespace is a loud parse error. A
 package's own coordinate is implicit (the header establishes it); only
 sonames, virtual names, and module exports are listed in `provides` -- the
