@@ -443,6 +443,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "autobuilder-probe-perl"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-core",
+ "pkg-build",
+ "pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
 name = "autobuilder-probe-rustcrate"
 version = "0.0.0"
 dependencies = [
@@ -488,6 +498,7 @@ dependencies = [
  "autobuilder-probe-meson",
  "autobuilder-probe-npm",
  "autobuilder-probe-pep517",
+ "autobuilder-probe-perl",
  "autobuilder-probe-rustcrate",
  "autobuilder-probe-setuptools",
  "autobuilder-probe-yarn",

@@ -30,6 +30,7 @@ pub fn default_probes() -> Vec<Box<dyn Probe>> {
         Box::new(autobuilder_probe_go::probe()),
         Box::new(autobuilder_probe_setuptools::probe()),
         Box::new(autobuilder_probe_pep517::probe()),
+        Box::new(autobuilder_probe_perl::probe()),
         Box::new(autobuilder_probe_npm::probe()),
         Box::new(autobuilder_probe_yarn::probe()),
         Box::new(autobuilder_probe_maven::probe()),
@@ -45,7 +46,7 @@ mod tests {
     #[test]
     fn set_is_the_build_system_probes_with_make_last() {
         let probes = default_probes();
-        assert_eq!(probes.len(), 13);
+        assert_eq!(probes.len(), 14);
         assert_eq!(probes.last().unwrap().name(), "make");
         assert!(probes.iter().any(|p| p.name() == "rustcrate"));
         // Names are unique -- no probe listed twice.

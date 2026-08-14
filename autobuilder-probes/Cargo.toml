@@ -22,5 +22,6 @@ autobuilder-probe-maven = { path = "../autobuilder-probe-maven" }
 autobuilder-probe-meson = { path = "../autobuilder-probe-meson" }
 autobuilder-probe-npm = { path = "../autobuilder-probe-npm" }
 autobuilder-probe-pep517 = { path = "../autobuilder-probe-pep517" }
+autobuilder-probe-perl = { path = "../autobuilder-probe-perl" }
 autobuilder-probe-setuptools = { path = "../autobuilder-probe-setuptools" }
 autobuilder-probe-yarn = { path = "../autobuilder-probe-yarn" }

@@ -610,6 +610,7 @@ fn default_probes_contains_all_build_systems() {
         "go",
         "setuptools",
         "pep517",
+        "perl",
         "npm",
         "yarn",
         "maven",
