@@ -1,4 +1,4 @@
-use pkg_resolve::{Closure, RepoIndex, Selected};
+use pkg_resolve::{Closure, RepoIndex, ResolutionError, Selected};
 
 /// What `Engine::plan` produces. Reviewable / dry-runnable artefact:
 /// nothing on disk has changed yet.
@@ -8,13 +8,24 @@ use pkg_resolve::{Closure, RepoIndex, Selected};
 /// `gc_checks` is the pre-flight removal-safety report (empty when
 /// nothing is being removed, or when the scanner found no blockers);
 /// `estimated_disk` is the sum of payload sizes for installs and the
-/// new side of upgrades, in bytes.
+/// new side of upgrades, in bytes; `relaxed` is what `--force` gave up
+/// to produce this closure at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub closure: Closure,
     pub fetches: Vec<FetchSpec>,
     pub gc_checks: Vec<RemoveBlocker>,
     pub estimated_disk: u64,
+    /// Resolution refusals `PlanOptions { force: true }` overrode: the
+    /// dependency edges dropped to make this closure resolvable.
+    /// Always empty for a strict plan.
+    ///
+    /// This is the damage half of the plan, and it is deliberately not
+    /// a warning the caller may skip. `gc_checks` describes removals
+    /// that might be unsafe; this describes a closure that is *known*
+    /// incomplete. An operator-facing caller must show it before
+    /// applying -- it is what they are agreeing to when they confirm.
+    pub relaxed: Vec<ResolutionError>,
 }
 
 impl Plan {
@@ -43,8 +54,26 @@ impl Plan {
             fetches,
             gc_checks: Vec::new(),
             estimated_disk,
+            relaxed: Vec::new(),
         })
     }
+}
+
+/// Resolution-time knobs for `Engine::plan_with`. Default = strict, so
+/// `Engine::plan` is `plan_with(goals, PlanOptions::default())`.
+///
+/// Separate from [`crate::ApplyOptions`] because the two phases refuse
+/// for unrelated reasons -- resolution over the dependency graph, apply
+/// over live GC state -- but they answer to the same operator flag. A
+/// caller honoring `--force` owes it to both.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlanOptions {
+    /// Resolve via `Resolver::resolve_forced`: drop dependency edges
+    /// nothing can satisfy instead of refusing the plan, and record
+    /// them on `Plan.relaxed`. Goals stay strict -- a package the repo
+    /// does not have still fails. See `pkg-resolve`'s "Forced
+    /// resolution".
+    pub force: bool,
 }
 
 /// Identifies a `(.pkg-meta, .pkg-data)` pair the caller must surface

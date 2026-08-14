@@ -2,8 +2,38 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-08-10"
+last_updated = "2026-08-14"
 notes = """
+2026-08-14 (--force spans both phases, cross-lane, maintainer-sanctioned):
+added Engine::plan_with(goals, PlanOptions { force }) and Plan.relaxed.
+--force was wired only to ApplyOptions, so it overrode GC blockers and
+nothing else; resolution refused first, upstream of the flag, and no
+operator input could reach it. `pkg install +xorg --force` on a closure with
+an unsatisfiable interp: require was the report: the flag was inert on the
+one command line that needed it, and `pkg remove --force` never reached the
+GC override at all because DependentBlocksRemoval fires at resolve time.
+
+plan() is now plan_with(goals, PlanOptions::default()) and PlanOptions
+defaults to strict, so every existing caller is byte-identical. Under force
+the engine routes to Resolver::resolve_forced and carries the overridden
+refusals out on Plan.relaxed for the caller to show BEFORE the confirm
+prompt -- apply never consults it, since the operator has already agreed to
+that closure by then. plan_from_closure sets it empty: it resolved nothing,
+so it has no overrides to claim. New invariant in the spec: a caller passing
+ApplyOptions force must pass PlanOptions force, because one flag honored by
+one phase is a bug, not a scope.
+
+Plan gained a field. Safe because Plan is struct-literal-constructed only
+inside this crate (engine.rs build_plan, plan.rs from_closure); every
+external consumer takes &Plan. pkg-resolve's error types gained PartialEq/Eq
+derives so Plan keeps its own.
+
+New tests/forced_plan.rs (5 cases): strict refuses what forced resolves,
+force is a no-op when nothing needs relaxing (forced == strict), plan()
+defaults to strict, a forced plan still applies, closure-side plan claims no
+relaxations. Which refusals relax is pkg-resolve's contract and is tested
+there. Full suite + clippy green.
+
 2026-08-10 (blocked removals are now named, maintainer-requested): the
 refusal said "1 removal(s) are blocked; use --force to override" and nothing
 else -- neither which removal nor what held it. The only way to find out was to

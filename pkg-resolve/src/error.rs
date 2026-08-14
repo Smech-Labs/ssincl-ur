@@ -2,7 +2,7 @@ use thiserror::Error;
 
 use crate::index::PackageId;
 
-#[derive(Debug, Error, Clone)]
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ResolutionError {
     #[error("no candidate satisfies '{constraint}' for '{name}'")]
     NoCandidate { name: String, constraint: String },
@@ -80,7 +80,7 @@ impl ResolutionError {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
     pub requirer: PackageId,
     pub requirement: String,
@@ -88,7 +88,7 @@ pub struct Conflict {
     pub reason: ConflictReason,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConflictReason {
     NoVersionMatches { available: Vec<String>, constraint: String },
     ExplicitConflict { conflict_expr: String },

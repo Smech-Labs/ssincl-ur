@@ -2,13 +2,13 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use pkg_format::{FileEntry, Manifest};
-use pkg_resolve::{Closure, Goal, RepoIndex, Resolver, Selected, StateView};
+use pkg_resolve::{Closure, Goal, RepoIndex, ResolutionError, Resolver, Selected, StateView};
 use pkg_state::State;
 use triggers_runner::TriggerResult;
 
 use crate::error::Error;
 use crate::options::ApplyOptions;
-use crate::plan::{FetchSpec, Plan, RemoveBlocker};
+use crate::plan::{FetchSpec, Plan, PlanOptions, RemoveBlocker};
 use crate::result::TxResult;
 use crate::store::PayloadStore;
 
@@ -71,10 +71,27 @@ impl<'r, 's> Engine<'r, 's> {
     /// changes. The returned plan is reviewable and can be passed to
     /// `apply` (or discarded).
     pub fn plan(&self, goals: &[Goal]) -> Result<Plan, Error> {
+        self.plan_with(goals, PlanOptions::default())
+    }
+
+    /// `plan` with resolution knobs. Under `PlanOptions { force: true }`
+    /// a dependency edge nothing can satisfy is dropped rather than
+    /// refusing the whole plan, and what was dropped lands on
+    /// `Plan.relaxed` for the caller to show the operator.
+    ///
+    /// `--force` is one flag spanning both phases (`docs/design/install.md`,
+    /// "The one override"), so a caller that passes `ApplyOptions { force }`
+    /// must pass the same value here. Honoring it at apply time alone
+    /// leaves resolution as a refusal the operator's flag cannot reach.
+    pub fn plan_with(&self, goals: &[Goal], opts: PlanOptions) -> Result<Plan, Error> {
         let view = state_view_from(&self.state);
         let resolver = Resolver::from_both(self.repo, &view);
-        let closure = resolver.resolve(goals)?;
-        self.build_plan(closure)
+        let (closure, relaxed) = if opts.force {
+            resolver.resolve_forced(goals)?
+        } else {
+            (resolver.resolve(goals)?, Vec::new())
+        };
+        self.build_plan(closure, relaxed)
     }
 
     /// Build a Plan from a pre-resolved `Closure`, running the same
@@ -91,10 +108,12 @@ impl<'r, 's> Engine<'r, 's> {
     /// there is no `/proc` to scan and no installed-state to check
     /// against.
     pub fn plan_from_closure(&self, closure: Closure) -> Result<Plan, Error> {
-        self.build_plan(closure)
+        // No goals were resolved here, so nothing could have been
+        // relaxed: whoever produced the closure owns that story.
+        self.build_plan(closure, Vec::new())
     }
 
-    fn build_plan(&self, closure: Closure) -> Result<Plan, Error> {
+    fn build_plan(&self, closure: Closure, relaxed: Vec<ResolutionError>) -> Result<Plan, Error> {
         let fetches = derive_fetches(self.repo, &closure)?;
         let estimated_disk = sum_install_bytes(self.repo, &closure);
         let gc_checks = self.scan_remove_blockers(&closure);
@@ -103,6 +122,7 @@ impl<'r, 's> Engine<'r, 's> {
             fetches,
             gc_checks,
             estimated_disk,
+            relaxed,
         })
     }
 

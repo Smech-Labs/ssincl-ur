@@ -22,11 +22,11 @@ mod store;
 pub use engine::{Engine, open};
 pub use error::Error;
 pub use options::ApplyOptions;
-pub use plan::{BlockerReason, FetchSpec, Plan, RemoveBlocker, describe_blockers};
+pub use plan::{BlockerReason, FetchSpec, Plan, PlanOptions, RemoveBlocker, describe_blockers};
 pub use result::{NeedsRestart, TxResult};
 pub use store::PayloadStore;
 
 // Re-export the resolver-side vocabulary callers need to construct goals
 // and read the closure on a returned plan.
-pub use pkg_resolve::{Closure, Goal, PackageSpec, Selected};
+pub use pkg_resolve::{Closure, Goal, PackageSpec, ResolutionError, Selected};
 pub use triggers_runner::TriggerResult;
