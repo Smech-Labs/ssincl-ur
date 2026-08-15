@@ -1076,6 +1076,7 @@ fn approve_proposal(
         // One candidate, so there is no repeated walk to amortize.
         rustlib_overlay: None,
         soname_overlay: None,
+        resolution_index: None,
     };
     match promote_proposal(journal, &root, proposal_id, DECIDED_BY, note, gate) {
         Ok(outcome) if outcome.staged => {

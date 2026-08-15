@@ -899,6 +899,156 @@ pub fn provides_only_manifest(name: &str, version: &str, provides: &BTreeSet<Abi
     }
 }
 
+/// What a stack of stage repos (plus a candidate's own build and its
+/// accepted siblings) can satisfy, indexed once so the resolution gate does
+/// not re-walk the tree per candidate.
+///
+/// Resolution semantics mirror `pkg-resolve`'s, because a gate that judges
+/// differently from the resolver is worse than no gate:
+///
+/// - `interp` is requires-only and satisfied by *shipping* the interpreter.
+///   A bare name matches a basename directly under `/usr/bin` or
+///   `/usr/sbin`; an absolute path matches a path exactly.
+/// - `package` is a `<name>/<subpkg>` coordinate, satisfied by that
+///   subpackage existing.
+/// - everything else is a virtual capability matched against provides.
+///
+/// Only bindir files are indexed. Every `interp` require in the repo today is
+/// a bare name or a bindir path (1252 + 339 of them, none elsewhere), and
+/// indexing every file in every package to cover a shape that does not occur
+/// would cost far more than it buys. An absolute interp outside a bindir is
+/// therefore reported as unknown, not as missing -- see [`Self::satisfies`].
+#[derive(Debug, Default, Clone)]
+pub struct ResolutionIndex {
+    caps: BTreeSet<(String, String)>,
+    coords: BTreeSet<String>,
+    bin_paths: BTreeSet<String>,
+    bin_names: BTreeSet<String>,
+}
+
+/// Whether the index can satisfy a capability, or cannot tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Satisfaction {
+    Yes,
+    No,
+    /// A shape the index deliberately does not cover. Never refuse on this.
+    Unknown,
+}
+
+impl ResolutionIndex {
+    /// Index every recipe's latest build under each root's `pkgs/`.
+    pub fn load(roots: &[PathBuf]) -> Self {
+        let mut out = Self::default();
+        for root in roots {
+            out.absorb_root(root);
+        }
+        out
+    }
+
+    /// Fold in one recipe's latest build from `root` -- the candidate's own
+    /// output in the closure store, or an accepted sibling's.
+    pub fn absorb_recipe(&mut self, root: &Path, recipe: &str) {
+        let pins = repo_pins(root);
+        let dir = root.join("pkgs").join(recipe);
+        for m in latest_nvr_manifests(&dir, pins.get(recipe)) {
+            self.absorb_manifest(&m);
+        }
+    }
+
+    fn absorb_root(&mut self, root: &Path) {
+        let pins = repo_pins(root);
+        let pkgs = root.join("pkgs");
+        let Ok(entries) = std::fs::read_dir(&pkgs) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let recipe = entry.file_name().to_string_lossy().into_owned();
+            for m in latest_nvr_manifests(&entry.path(), pins.get(&recipe)) {
+                self.absorb_manifest(&m);
+            }
+        }
+    }
+
+    pub fn absorb_manifest(&mut self, m: &Manifest) {
+        for cap in m.deps.provides.keys() {
+            self.caps.insert((cap.namespace.as_str().to_string(), cap.name.clone()));
+        }
+        if !m.package.subpkg.is_empty() {
+            self.coords.insert(format!("{}/{}", m.package.name, m.package.subpkg));
+        }
+        for f in &m.files {
+            if matches!(f, pkg_format::FileEntry::Directory(_)) {
+                continue;
+            }
+            let path = f.path();
+            let Some((dir, base)) = path.rsplit_once('/') else {
+                continue;
+            };
+            if dir == "/usr/bin" || dir == "/usr/sbin" {
+                self.bin_paths.insert(path.to_string());
+                self.bin_names.insert(base.to_string());
+            }
+        }
+    }
+
+    pub fn satisfies(&self, namespace: &str, name: &str) -> Satisfaction {
+        let yes = |b: bool| if b { Satisfaction::Yes } else { Satisfaction::No };
+        match namespace {
+            "interp" if name.starts_with('/') => {
+                let bindir = matches!(
+                    name.rsplit_once('/').map(|(d, _)| d),
+                    Some("/usr/bin") | Some("/usr/sbin")
+                );
+                if bindir { yes(self.bin_paths.contains(name)) } else { Satisfaction::Unknown }
+            }
+            "interp" => yes(self.bin_names.contains(name)),
+            "package" => yes(self.coords.contains(name)),
+            _ => yes(self.caps.contains(&(namespace.to_string(), name.to_string()))),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.caps.is_empty() && self.coords.is_empty() && self.bin_paths.is_empty()
+    }
+}
+
+/// Whether `recipe` has pkg-meta files under `root` that none of the readers
+/// could parse.
+///
+/// The gates treat "no manifests" as "nothing to check", which is right when
+/// a recipe simply has no build in the store. It is badly wrong when the
+/// manifests are there but unreadable: the check then passes for the one
+/// reason it must not, silence. Callers that refuse on a missing capability
+/// use this to tell the two apart.
+pub fn manifests_unreadable(root: &Path, recipe: &str) -> bool {
+    let dir = root.join("pkgs").join(recipe);
+    let present = repo_layout::pkg_meta_paths(&dir).filter_map(Result::ok).next().is_some();
+    let pins = repo_pins(root);
+    present && latest_nvr_manifests(&dir, pins.get(recipe)).is_empty()
+}
+
+/// The capability requires of `recipe`'s latest build under `root`, as
+/// `(namespace, name)`, minus the build-provenance namespaces the resolver
+/// itself skips outside a build closure (`rustlib`, `pkgconfig`, `perlapi`).
+pub fn latest_resolvable_requires(root: &Path, recipe: &str) -> BTreeSet<(String, String)> {
+    let pins = repo_pins(root);
+    let dir = root.join("pkgs").join(recipe);
+    let mut out = BTreeSet::new();
+    for m in latest_nvr_manifests(&dir, pins.get(recipe)) {
+        for cap in m.deps.requires.keys() {
+            let ns = cap.namespace.as_str();
+            if matches!(ns, "rustlib" | "pkgconfig" | "perlapi") {
+                continue;
+            }
+            out.insert((ns.to_string(), cap.name.clone()));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1515,5 +1665,46 @@ mod tests {
         write_pins_toml(r, &[("gnupg", "2.5.20", 1)]);
         let floors = latest_soname_floors(r, "gnupg");
         assert_eq!(floors.get("libgpg-error.so.0"), Some(&"42.1".to_string()));
+    }
+}
+
+#[cfg(test)]
+mod resolution_index_probe {
+    use super::*;
+    #[test]
+    fn probe_requires_read_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        use pkg_format::{
+            Capability, Deps, Drops, License, Manifest, MultiInstallable, Namespace, PackageHeader,
+            PayloadRef, Signature,
+        };
+        let mut req = BTreeMap::new();
+        req.insert(
+            Capability { namespace: Namespace::new("perl").unwrap(), name: "Git::I18N".into() },
+            String::new(),
+        );
+        let m = Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: "gnupg".into(), subpkg: "bin".into(), version: "2.5.20".into(),
+                release: 1, arch: "x86_64".into(),
+            },
+            payload: PayloadRef { algorithm: "tar.zst".into(), sha256: "0".repeat(64), size: 0 },
+            deps: Deps { requires: req, provides: Default::default(), conflicts: Default::default() },
+            multi_installable: MultiInstallable::default(),
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: vec![],
+            signature: Signature {
+                algorithm: "ed25519".into(), public_key: "0".repeat(64), value: "0".repeat(128),
+            },
+        };
+        let dir = r.join("pkgs/gnupg/bin/2.5.20/1/x86_64");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+        let got = latest_resolvable_requires(r, "gnupg");
+        println!("PROBE requires = {got:?}");
+        assert!(!got.is_empty(), "requires came back empty");
     }
 }

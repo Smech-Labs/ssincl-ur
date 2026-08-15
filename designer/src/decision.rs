@@ -414,6 +414,7 @@ impl ApproveContext {
         ctx: &'a DecisionCtx<'a>,
         rustlib_overlay: Option<&'a crate::abi_index::RustlibScan>,
         soname_overlay: Option<&'a crate::abi_index::SonameOverlay>,
+        resolution_index: Option<&'a crate::abi_index::ResolutionIndex>,
     ) -> crate::promote::AbiGate<'a> {
         crate::promote::AbiGate {
             data_dirs: ctx.data_dirs,
@@ -422,6 +423,7 @@ impl ApproveContext {
             malware_enabled: self.malware_enabled,
             rustlib_overlay,
             soname_overlay,
+            resolution_index,
         }
     }
 }
@@ -446,6 +448,7 @@ impl ApproveContext {
 pub struct GatePreviewCache {
     overlays: Vec<(Vec<PathBuf>, crate::abi_index::RustlibScan)>,
     sonames: Vec<(Vec<PathBuf>, crate::abi_index::SonameOverlay)>,
+    resolutions: Vec<(Vec<PathBuf>, crate::abi_index::ResolutionIndex)>,
 }
 
 impl GatePreviewCache {
@@ -454,10 +457,30 @@ impl GatePreviewCache {
     fn overlays_for(
         &mut self,
         roots: &[PathBuf],
-    ) -> (&crate::abi_index::RustlibScan, &crate::abi_index::SonameOverlay) {
+    ) -> (
+        &crate::abi_index::RustlibScan,
+        &crate::abi_index::SonameOverlay,
+        &crate::abi_index::ResolutionIndex,
+    ) {
         let rustlib = self.rustlib_at(roots);
         let soname = self.soname_at(roots);
-        (&self.overlays[rustlib].1, &self.sonames[soname].1)
+        let resolution = self.resolution_at(roots);
+        (
+            &self.overlays[rustlib].1,
+            &self.sonames[soname].1,
+            &self.resolutions[resolution].1,
+        )
+    }
+
+    fn resolution_at(&mut self, roots: &[PathBuf]) -> usize {
+        match self.resolutions.iter().position(|(r, _)| r == roots) {
+            Some(i) => i,
+            None => {
+                self.resolutions
+                    .push((roots.to_vec(), crate::abi_index::ResolutionIndex::load(roots)));
+                self.resolutions.len() - 1
+            }
+        }
     }
 
     fn rustlib_at(&mut self, roots: &[PathBuf]) -> usize {
@@ -539,8 +562,8 @@ pub fn preview_proposal_gates(
     cache: &mut GatePreviewCache,
 ) -> Result<Option<GateRefusal>, DecisionError> {
     let resolved = approve_context(ctx, id)?;
-    let (rustlib, soname) = cache.overlays_for(&resolved.stage_roots);
-    let gate = resolved.abi_gate(ctx, Some(rustlib), Some(soname));
+    let (rustlib, soname, resolution) = cache.overlays_for(&resolved.stage_roots);
+    let gate = resolved.abi_gate(ctx, Some(rustlib), Some(soname), Some(resolution));
     match crate::promote::check_promotion_gates(ctx.journal, &resolved.root, id, None, gate) {
         Ok(_) => Ok(None),
         // Every gate refusal is a ConfigInvalid carrying its own field
@@ -573,7 +596,7 @@ pub fn decide_proposal(
             // would drift from the canonical tree. Refuse when no
             // canonical root is configured -- same contract as the TUI.
             let resolved = approve_context(ctx, id)?;
-            let gate = resolved.abi_gate(ctx, None, None);
+            let gate = resolved.abi_gate(ctx, None, None, None);
             let promote =
                 crate::promote::promote_proposal(ctx.journal, &resolved.root, id, actor, note, gate)
                     .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
