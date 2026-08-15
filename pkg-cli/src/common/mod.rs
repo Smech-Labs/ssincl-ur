@@ -532,13 +532,31 @@ enum RepoSrc {
 /// build. A name no configured repo answers for is simply absent (the caller
 /// renders it as `-`).
 pub fn repo_owners(ctx: &Ctx) -> Result<std::collections::BTreeMap<String, String>, Error> {
+    let cache = listing_cache();
     let mut owners = std::collections::BTreeMap::new();
-    for (name, src) in ordered_repo_srcs(ctx)? {
-        for pkg in owner_names(&src)? {
-            owners.entry(pkg).or_insert_with(|| name.clone());
+    for (name, src) in ordered_repo_srcs_cached(ctx, Some(&cache))? {
+        // Per repo, not per chain: an unreachable Common must not cost the
+        // caller Base's names too.
+        match owner_names(&src, Some(&cache)) {
+            Ok(names) => {
+                for pkg in names {
+                    owners.entry(pkg).or_insert_with(|| name.clone());
+                }
+            }
+            Err(e) => eprintln!("warning: {name}: no repo attribution ({e})"),
         }
     }
     Ok(owners)
+}
+
+/// The metadata cache the labelling reads use.
+///
+/// These reads answer "which repo answers for this name" and "which sets exist"
+/// -- they decorate a listing, they do not authorise an install. So they are
+/// cache-first and survive an unreachable repo, where the install path
+/// deliberately does not.
+fn listing_cache() -> pkg_fetch_blob::MetadataCache {
+    pkg_fetch_blob::MetadataCache::new(cache::metadata_dir())
 }
 
 /// Each configured repo's published `sets.json`, highest precedence first, in
@@ -547,13 +565,22 @@ pub fn repo_owners(ctx: &Ctx) -> Result<std::collections::BTreeMap<String, Strin
 /// the one question the `pkg list` set overlay asks of the chain: which sets exist, and
 /// which repos define them.
 pub fn repo_sets(ctx: &Ctx) -> Result<Vec<(String, pkg_set::SetsJson)>, Error> {
+    let cache = listing_cache();
     let mut out = Vec::new();
-    for (name, src) in ordered_repo_srcs(ctx)? {
+    for (name, src) in ordered_repo_srcs_cached(ctx, Some(&cache))? {
         let sets = match &src {
             RepoSrc::Local(dir) => read_sets(&dir.join("metadata").join("sets.json")),
-            RepoSrc::Remote { url, root } => remote_sets_bytes(url, root)?
-                .and_then(|b| pkg_set::SetsJson::from_json(&String::from_utf8_lossy(&b)).ok())
-                .unwrap_or_default(),
+            RepoSrc::Remote { url, root } => {
+                match remote_sets_cached(url, root, Some(&cache), true) {
+                    Ok(b) => b
+                        .and_then(|b| pkg_set::SetsJson::from_json(&String::from_utf8_lossy(&b)).ok())
+                        .unwrap_or_default(),
+                    Err(e) => {
+                        eprintln!("warning: {name}: no set metadata ({e})");
+                        pkg_set::SetsJson::default()
+                    }
+                }
+            }
         };
         out.push((name, sets));
     }
@@ -565,13 +592,10 @@ pub fn repo_sets(ctx: &Ctx) -> Result<Vec<(String, pkg_set::SetsJson)>, Error> {
 /// re-ordered by each repo's own attested consume edge, then priority; else
 /// the single local `--repo`), but reading only the small consume edge, never
 /// a manifest index.
-fn ordered_repo_srcs(ctx: &Ctx) -> Result<Vec<(String, RepoSrc)>, Error> {
-    ordered_repo_srcs_cached(ctx, None)
-}
-
-/// [`ordered_repo_srcs`] with a metadata cache for the consume-edge read. The
-/// edge lives in the pin file, so ordering the chain otherwise costs a full
-/// TUF refresh per repo -- which would sink the cheap path before it started.
+///
+/// The cache is for that consume-edge read: the edge lives in the pin file, so
+/// ordering the chain otherwise costs a full TUF refresh per repo -- which
+/// would sink the cheap path before it started.
 fn ordered_repo_srcs_cached(
     ctx: &Ctx,
     cache: Option<&pkg_fetch_blob::MetadataCache>,
@@ -647,7 +671,10 @@ fn src_consumes(src: &RepoSrc, cache: Option<&pkg_fetch_blob::MetadataCache>) ->
 
 /// The names a repo answers for: its pinned names (blessed, else staged), or --
 /// for a pointerless local repo -- the package directories under `pkgs/`.
-fn owner_names(src: &RepoSrc) -> Result<Vec<String>, Error> {
+fn owner_names(
+    src: &RepoSrc,
+    cache: Option<&pkg_fetch_blob::MetadataCache>,
+) -> Result<Vec<String>, Error> {
     match src {
         RepoSrc::Local(dir) => {
             let meta = dir.join("metadata");
@@ -658,11 +685,18 @@ fn owner_names(src: &RepoSrc) -> Result<Vec<String>, Error> {
             }
             Ok(list_pkg_names(&dir.join("pkgs")))
         }
-        RepoSrc::Remote { url, root } => Ok(remote_pins_bytes(url, root)?
-            .as_deref()
-            .and_then(chain::parse_pins)
-            .map(|p| p.into_keys().collect())
-            .unwrap_or_default()),
+        RepoSrc::Remote { url, root } => Ok(remote_metadata_cached(
+            url,
+            root,
+            cache,
+            repo_server_pins_key(),
+            true,
+        )?
+        .map(|(b, _)| b)
+        .as_deref()
+        .and_then(chain::parse_pins)
+        .map(|p| p.into_keys().collect())
+        .unwrap_or_default()),
     }
 }
 
@@ -709,19 +743,23 @@ fn remote_sets_bytes(
     url: &str,
     root_path: &std::path::Path,
 ) -> Result<Option<Vec<u8>>, Error> {
-    let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
-        path: root_path.to_path_buf(),
-        source,
-    })?;
-    let client = pkg_fetch_blob::TufClient::with_root_bytes(url.to_string(), &root_bytes)
-        .map_err(|e| Error::InvalidArg(e.to_string()))?;
-    let view = client
-        .refresh()
-        .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
-    let Ok(bytes) = client.fetch_target_bytes(&view, repo_server_sets_key()) else {
-        return Ok(None);
-    };
-    Ok(Some(bytes))
+    remote_sets_cached(url, root_path, None, false)
+}
+
+/// [`remote_sets_bytes`] through the metadata cache. Without this the set
+/// overlay built its own TUF client and refreshed the whole chain a second
+/// time, doubling every `pkg list` -- 16 requests to 32 against a two-repo
+/// chain, measured.
+fn remote_sets_cached(
+    url: &str,
+    root_path: &std::path::Path,
+    cache: Option<&pkg_fetch_blob::MetadataCache>,
+    tolerate_unreachable: bool,
+) -> Result<Option<Vec<u8>>, Error> {
+    Ok(
+        remote_metadata_cached(url, root_path, cache, repo_server_sets_key(), tolerate_unreachable)?
+            .map(|(b, _)| b),
+    )
 }
 
 fn repo_server_sets_key() -> &'static str {
@@ -735,6 +773,54 @@ fn remote_pins_bytes(
     Ok(remote_pins_cached(url, root_path, None)?.map(|(b, _)| b))
 }
 
+/// Is this a repo we could not reach, rather than one that answered wrongly?
+///
+/// The distinction governs whether stale cached metadata may stand in. A
+/// connection refused, a DNS failure, a timeout, a 5xx -- the repo said
+/// nothing, so the last thing it said is still the best available answer. A
+/// signature failure, a hash mismatch or a timestamp rollback is the repo
+/// answering, badly, and must never be papered over with older bytes: that is
+/// precisely the attack the cache exists to detect.
+fn unreachable(e: &pkg_fetch_blob::Error) -> bool {
+    matches!(e, pkg_fetch_blob::Error::Http { .. } | pkg_fetch_blob::Error::Io { .. })
+}
+
+/// Previously-verified bytes for a target whose repo is unreachable.
+///
+/// Warns either way, and that is the point. Handing back stale metadata
+/// silently is worse than the failure it replaces; and a miss must not be
+/// allowed to read as `Ok(None)`, which up the stack means "this repo
+/// publishes no such target" -- an unreachable repo would then be
+/// indistinguishable from an empty one.
+fn stale_fallback(
+    cache: &pkg_fetch_blob::MetadataCache,
+    url: &str,
+    key: &str,
+    why: &pkg_fetch_blob::Error,
+) -> Option<(Vec<u8>, pins::PinSource)> {
+    let got = cache.load(url, key);
+    // Once per repo, not once per target: a listing reads pins and sets from
+    // each, and four near-identical paragraphs of transport error bury the one
+    // fact the operator needs -- this repo is down, you are reading cache.
+    if warn_once(url) {
+        match &got {
+            Some(_) => eprintln!("warning: {url} unreachable ({why}); listing from cached metadata"),
+            None => eprintln!("warning: {url} unreachable ({why}); nothing cached for it"),
+        }
+    }
+    got.map(|entry| (entry.bytes, pins::PinSource::Stale))
+}
+
+/// True the first time this process is asked about `url`.
+fn warn_once(url: &str) -> bool {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<String>>> =
+        std::sync::OnceLock::new();
+    SEEN.get_or_init(Default::default)
+        .lock()
+        .map(|mut s| s.insert(url.to_string()))
+        .unwrap_or(true)
+}
+
 /// The pin file plus where it came from. With a [`pkg_fetch_blob::MetadataCache`] the common
 /// case -- repo has not rolled -- costs one 475-byte GET of `timestamp.json`
 /// instead of the whole chain. Without one, the previous full-refresh
@@ -743,6 +829,30 @@ fn remote_pins_cached(
     url: &str,
     root_path: &std::path::Path,
     cache: Option<&pkg_fetch_blob::MetadataCache>,
+) -> Result<Option<(Vec<u8>, pins::PinSource)>, Error> {
+    remote_metadata_cached(url, root_path, cache, repo_server_pins_key(), false)
+}
+
+/// One hash-pinned metadata target, verified through the repo's signature
+/// chain. `None` when the repo publishes no such target.
+///
+/// With a [`pkg_fetch_blob::MetadataCache`] the common case -- repo has not
+/// rolled -- costs one 475-byte GET of `timestamp.json` instead of the whole
+/// chain. Without one, the previous full-refresh behaviour, unchanged.
+///
+/// `tolerate_unreachable` additionally lets previously-verified bytes stand in
+/// when the repo cannot be reached at all. Reserved for reads that *label*
+/// output -- the `pkg list` repo column, its set overlay -- rather than decide
+/// what to install. Those reads had no business failing a query about local
+/// state because a network fetch failed, and an unreachable repo was being
+/// treated worse than a repo that was never configured. It never covers a
+/// verification failure; see [`unreachable`].
+fn remote_metadata_cached(
+    url: &str,
+    root_path: &std::path::Path,
+    cache: Option<&pkg_fetch_blob::MetadataCache>,
+    key: &str,
+    tolerate_unreachable: bool,
 ) -> Result<Option<(Vec<u8>, pins::PinSource)>, Error> {
     let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
         path: root_path.to_path_buf(),
@@ -753,9 +863,13 @@ fn remote_pins_cached(
     if let Some(cache) = cache {
         // A rollback refusal is a real trust failure and must surface; a
         // missing pin target is just an older repo.
-        let got = client
-            .fetch_target_cached(cache, repo_server_pins_key())
-            .map_err(|e| Error::Resolve(format!("tuf: {e}")))?;
+        let got = match client.fetch_target_cached(cache, key) {
+            Ok(got) => got,
+            Err(e) if tolerate_unreachable && unreachable(&e) => {
+                return Ok(stale_fallback(cache, url, key, &e));
+            }
+            Err(e) => return Err(Error::Resolve(format!("tuf: {e}"))),
+        };
         return Ok(got.map(|f| {
             let src = match f.source {
                 pkg_fetch_blob::TargetSource::Cache => pins::PinSource::Cache,
@@ -767,7 +881,7 @@ fn remote_pins_cached(
     let view = client
         .refresh()
         .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
-    let Ok(bytes) = client.fetch_target_bytes(&view, repo_server_pins_key()) else {
+    let Ok(bytes) = client.fetch_target_bytes(&view, key) else {
         return Ok(None);
     };
     Ok(Some((bytes, pins::PinSource::Network)))

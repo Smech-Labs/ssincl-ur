@@ -30,6 +30,12 @@ pub enum PinSource {
     Cache,
     /// Fetched over the network.
     Network,
+    /// Served from the verified metadata cache because the repo could not be
+    /// reached at all. Distinct from [`PinSource::Cache`]: there the cache was
+    /// confirmed current against the repo's timestamp, here it is simply the
+    /// last thing that was true. Only ever produced for reads that label
+    /// output rather than decide trust.
+    Stale,
 }
 
 #[derive(Debug, Clone)]

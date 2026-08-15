@@ -32,6 +32,65 @@ been told is incomplete. Also in --json as a "relaxed" array. Two unit
 tests in cmd/install.rs; help snapshots regenerated (trycmd). Full workspace
 suite green (7105 tests).
 
+2026-08-15 (`pkg list` offline + cache, maintainer-requested, all three
+items): `pkg list` required the repo reachable on EVERY call and died when it
+was not -- exit 1 on a question about /var/lib/pkg, because the third column
+comes from each repo's pin file. Pre-existing (repo_owners has always been
+fatal; git show HEAD~1 has the identical call), but the sets default doubled
+the traffic, so measured first: 32 HTTP requests / 2 repos against the live
+chain, vs 16 at --collapse=main.
+
+Three fixes, all in pkg-cli:
+
+1. Cache threaded through the labelling reads. repo_owners and repo_sets now
+   build a MetadataCache (per-user, $XDG_CACHE_HOME/pkg/metadata) and pass it
+   down; remote_sets_bytes stopped building its own TufClient. 32 -> 20 cold,
+   32 -> 8 warm, all eight being small timestamp.json GETs. Wall time is
+   unchanged because it never was the network: the floor with NO repos
+   configured is the same 3.3s in a debug build, reading 303 installed
+   manifests.
+
+2. repo_owners degrades instead of failing, per repo rather than per chain --
+   an unreachable Common must not cost the caller Base's names. A repo that
+   cannot be answered for warns and its names read `-`, which is exactly what
+   an unconfigured chain already rendered. That asymmetry was the tell that
+   this was a bug and not a policy: being offline was treated worse than never
+   having had a repo.
+
+3. Stale-but-verified metadata may stand in when the repo is unreachable.
+   New remote_metadata_cached(..., tolerate_unreachable) + PinSource::Stale.
+   ONLY transport failures qualify (Error::Http | Error::Io -- refused,
+   timeout, DNS, 5xx); a signature failure, hash mismatch or timestamp
+   rollback is the repo answering badly and must never be papered over with
+   older bytes, which is the attack the cache exists to detect. Confined to
+   the labelling reads: install/upgrade still refuse rather than act on stale
+   metadata.
+
+Warnings are once per repo, not once per target -- pins and sets are both
+read, and four near-identical paragraphs of transport error buried the one
+fact that matters. A cache MISS warns too: silently returning Ok(None) would
+have made an unreachable repo indistinguishable from one publishing nothing.
+
+Verified end to end against the live chain with a socat forwarder, so the
+cache key (base_url) is identical before and after the cut: warm, kill the
+forwarder, re-run -> exit 0, byte-identical 129-row listing, repo column and
+set fractions intact, 4 warnings. NOTE: the first attempt at this test was a
+FALSE PASS -- `kill %1` does not reach a job started in an earlier shell, so
+the forwarder was still up. Confirmed dead with curl (exit 7) before rerunning.
+
+Regression test: tests/list_offline.rs, real transport and real signed
+metadata (repo_server publish + tiny_http), server stopped and joined so the
+listener is actually closed. Covers both the cached and the nothing-cached
+paths. The existing StaticServer in remote_install_loop.rs cannot be stopped
+-- its shutdown is a dropped Sender, and the serve loop tests
+try_recv().is_ok(), so a disconnected channel keeps it looping; the new one
+sends and joins.
+
+Left alone: build_chain's remote_sets_bytes stays uncached and intolerant --
+it feeds install/upgrade. And 8 warm requests is still 4 per repo (two
+consume-edge reads, pins, sets), because each fetch_target_cached does its own
+fetch_timestamp; memoizing that per run is a pkg-fetch-blob change.
+
 2026-08-14 (`pkg list` collapse inversion, maintainer-requested): the flat
 per-subpkg listing was the wrong default. It is denominated in what
 autobuilder-classify produced, not in what an operator chose -- 303 rows on a

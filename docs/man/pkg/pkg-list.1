@@ -181,6 +181,41 @@ directory rather than configured repositories, and
 when no configured repository answers for that name at all -- which for an
 installed package means it is held; see
 .BR pkg-upgrade (1).
+.SH NETWORK
+Listing what is installed is a question about
+.IR /var/lib/pkg ,
+and it is answered whether or not any repository can be reached. The third
+column and the set overlay are labels on that answer, read from each
+repository's signed metadata, and they are read cache-first: when the
+repository has not rolled, the whole read is one small
+.I timestamp.json
+request per repository rather than a full metadata refresh.
+.PP
+When a repository cannot be reached at all, previously-verified metadata
+stands in and a warning naming the repository goes to stderr. The listing is
+unchanged; only its currency is. This is deliberate and narrow: it applies to
+reads that decorate output, never to
+.BR pkg-install (1),
+.BR pkg-upgrade (1)
+or anything else deciding what to put on the system, which continue to refuse
+rather than act on stale metadata.
+.PP
+Only an unreachable repository qualifies -- a refused connection, a timeout, a
+name that does not resolve, a 5xx. A repository that answers with a bad
+signature, a hash mismatch or a rolled-back timestamp is a trust failure and
+is reported as one; serving older bytes in its place would defeat the cache's
+reason for existing. With nothing cached the listing still comes out, the
+column reads
+.BR \- ,
+and stderr says why -- distinguishable from a repository that genuinely
+publishes nothing.
+.PP
+The cache lives under
+.IR $XDG_CACHE_HOME/pkg/metadata
+(else
+.IR ~/.cache/pkg/metadata )
+and is per-user, so an unprivileged listing needs no write access to system
+directories.
 .SH JSON
 .PP
 .EX

@@ -317,12 +317,20 @@ Scratch space for
 honouring
 .BR $XDG_CACHE_HOME .
 .TP
+.I ~/.cache/pkg/metadata/
+Verified TUF metadata, per user. Lets a repeated query cost one
+.I timestamp.json
+request per repository instead of a full refresh, and lets
+.BR pkg-list (1)
+answer at all when a repository is unreachable. Honours
+.BR $XDG_CACHE_HOME .
+.TP
 .I /usr/share/bash-completion/completions/pkg
 Where a generated bash completion script belongs.
 .SH ENVIRONMENT
 .TP
 .B XDG_CACHE_HOME
-Base for the
+Base for the verified metadata cache and the
 .B "pkg provenance rebuild"
 scratch directory. Falls back to
 .IR ~/.cache .
