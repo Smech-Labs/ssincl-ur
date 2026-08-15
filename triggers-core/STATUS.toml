@@ -4,6 +4,25 @@ spec = "docs/components/triggers-core.md"
 progress_pct = 100
 last_updated = "2026-08-15"
 notes = """
+2026-08-15 (RFC: ca-trust rule was a Fedora placeholder): the CA-trust entry
+named /usr/bin/update-ca-trust watching /etc/pki/ca-trust/source/** -- a binary
+urlinux does not ship, on a path no package writes. It could never fire and
+never did; the first bootable VM needed `ca-trust generate` run by hand to get
+a usable trust store, and `pkg triggers run` on the VM reported it permanently
+skipped, which is what surfaced it. docs/design/ca-trust.md had already
+specified the replacement and carried it as an open cross-component follow-up
+(now marked done there). Rule is `/usr/share/ca-certs/** -> /usr/bin/ca-trust
+generate`, renamed update-ca-trust -> ca-trust-generate, with the footprint
+ca-trust.md fixes: read /usr/share/ca-certs + /etc/ca-certs, write only
+/var/lib/ca-trust, where generate stages a store and atomically repoints the
+`live` symlink. Nothing ghosted -- the generated store is a directory the tool
+owns, not a single file, and no certificate bytes land in /etc. Editing
+/etc/ca-certs by hand is not a transaction and deliberately does not fire the
+rule; the operator runs the same command. Ruleset count unchanged at 18. New
+test pins the program, args, both watch paths, the write set, and that the
+Fedora paths are gone rather than supplemented. Docs: triggers.md, install.md,
+components/triggers-core.md.
+
 2026-08-15 (RFC: gdk-pixbuf-query-loaders rule added): nothing generated
 /usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache, which is the only way
 gdk-pixbuf finds its loader modules. The shipped libpixbufloader-gif.so was

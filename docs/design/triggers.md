@@ -24,7 +24,7 @@ A trigger is `(watch-glob, command)`. After every package transaction (install, 
 /usr/share/glib-2.0/schemas/**            -> glib-compile-schemas /usr/share/glib-2.0/schemas
 /usr/share/man/**                         -> mandb -q
 /usr/share/fonts/**                       -> fc-cache -f
-/etc/pki/ca-trust/source/**               -> update-ca-trust
+/usr/share/ca-certs/**                    -> ca-trust generate
 /usr/lib/dconf/db/**                      -> dconf update
 /usr/share/selinux/packages/*.pp          -> semodule -i
 /usr/lib/systemd/system/**                -> systemctl daemon-reload
@@ -90,6 +90,27 @@ is the same disposition `systemctl daemon-reload` already has, for the same
 reason: a tool that addresses live machine state has nothing to say to a tree
 that has never booted. Revisit once we have looked at what our shipped
 `tmpfiles.d` actually contains.
+
+### CA trust
+
+The original entry, `/etc/pki/ca-trust/source/** -> update-ca-trust`, was a
+Fedora placeholder: urlinux ships no `update-ca-trust`, and no package writes
+under `/etc/pki/ca-trust/source`. The rule could never fire, and never did --
+`ca-trust generate` had to be run by hand on the first bootable VM to get a
+usable trust store, which is what surfaced it.
+
+[`ca-trust.md`](ca-trust.md) already specifies the replacement and lists it as
+an open cross-component follow-up: anchors ship to `/usr/share/ca-certs/`, and
+the orchestrator is `/usr/bin/ca-trust` with a `generate` subcommand. Its
+declared footprint comes from the same doc -- read `/usr/share/ca-certs` and
+`/etc/ca-certs`, write only `/var/lib/ca-trust`, where `generate` stages a new
+store and atomically repoints the `live` symlink. Certificate bytes never land
+in `/etc`, so nothing here is ghosted; the generated store is a directory the
+tool owns outright.
+
+Editing `/etc/ca-certs/` by hand is not a package transaction and so does not
+fire the rule. That is deliberate, and it is why `ca-trust` is a standalone
+binary: the operator runs the same command the trigger does.
 
 ### Image loader modules
 

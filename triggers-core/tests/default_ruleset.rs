@@ -88,7 +88,7 @@ fn pinned_rules_present() {
         "glib-compile-schemas",
         "mandb",
         "fc-cache",
-        "update-ca-trust",
+        "ca-trust-generate",
         "dconf-update",
         "semodule",
         "systemctl-daemon-reload",
@@ -111,6 +111,31 @@ fn ldconfig_pattern_matches_a_real_library_path() {
     assert!(ldc.matches_path(&PathBuf::from("/usr/lib/libc.so.6")));
     assert!(ldc.matches_path(&PathBuf::from("/usr/lib64/libpthread.so.0")));
     assert!(!ldc.matches_path(&PathBuf::from("/usr/share/foo")));
+}
+
+// The rule shipped as a Fedora placeholder: /usr/bin/update-ca-trust is a
+// binary urlinux does not have, watching /etc/pki/ca-trust/source, which no
+// package writes. It was permanently skipped. ca-trust.md specifies the
+// replacement; these assertions are that spec.
+#[test]
+fn ca_trust_rule_names_the_binary_urlinux_actually_ships() {
+    use std::path::PathBuf;
+    let r = default_ruleset();
+    let ct = r.iter().find(|x| x.name == "ca-trust-generate").unwrap();
+
+    assert_eq!(ct.command.program, "/usr/bin/ca-trust");
+    assert_eq!(ct.command.args, vec!["generate".to_string()]);
+    assert!(ct.matches_path(&PathBuf::from("/usr/share/ca-certs/trusted/abc.crt")));
+    assert!(ct.matches_path(&PathBuf::from("/usr/share/ca-certs/distrusted/def.crt")));
+
+    // Certificate bytes never land in /etc, and the generated store is the
+    // only thing the tool may write (ca-trust.md).
+    assert_eq!(ct.sandbox.write_paths, vec!["/var/lib/ca-trust".to_string()]);
+    assert!(ct.sandbox.read_paths.iter().any(|p| p == "/etc/ca-certs"));
+
+    // The Fedora paths are gone, not merely supplemented.
+    assert!(!ct.matches_path(&PathBuf::from("/etc/pki/ca-trust/source/anchors/x.crt")));
+    assert!(!r.iter().any(|x| x.name == "update-ca-trust"));
 }
 
 // gdk-pixbuf reaches its loader modules only through loaders.cache, which

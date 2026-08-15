@@ -49,7 +49,7 @@ See [`design/triggers.md`](../design/triggers.md) for the full table. Highlights
 - `/usr/share/glib-2.0/schemas/**` -> `glib-compile-schemas`
 - `/usr/share/man/**` -> `mandb -q`
 - `/usr/share/fonts/**` -> `fc-cache -f`
-- `/etc/pki/ca-trust/source/**` -> `update-ca-trust`
+- `/usr/share/ca-certs/**` -> `ca-trust generate`
 - `/usr/lib/dconf/db/**` -> `dconf update`
 - `/usr/share/selinux/packages/*.pp` -> `semodule -i`
 - `/usr/lib/systemd/system/**` -> `systemctl daemon-reload`

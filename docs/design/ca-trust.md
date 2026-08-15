@@ -302,10 +302,14 @@ outbound HTTPS inside a built system, not as a build-wave blocker.
 These touch other lanes / shared files and are recorded here, not actioned
 in this doc:
 
-- **triggers.md / install.md ruleset.** The existing CA-trust entry uses
-  Fedora placeholders (`/etc/pki/ca-trust/source/** -> update-ca-trust`).
-  Amend to `/usr/share/ca-certs/** -> ca-trust generate`. The ruleset is
-  TUF-signed and RFC-governed (triggers.md); this is an RFC change.
+- **triggers.md / install.md ruleset.** DONE 2026-08-15. The entry was the
+  Fedora placeholder `/etc/pki/ca-trust/source/** -> update-ca-trust`;
+  it is now `/usr/share/ca-certs/** -> ca-trust generate`, with the
+  sandbox footprint this doc specifies (read `/usr/share/ca-certs` +
+  `/etc/ca-certs`, write only `/var/lib/ca-trust`). Rule renamed
+  `update-ca-trust` -> `ca-trust-generate`. Surfaced by a `pkg triggers
+  run` on the VM reporting it permanently skipped, since no
+  `/usr/bin/update-ca-trust` exists to run.
 - **p11-kit recipe.** Resolved without a p11-kit change. It stays built
   with `trust_paths=/etc/pki/ca-trust/source:/usr/share/pki/ca-trust-source`;
   `ca-certs` reaches those paths with the compat symlinks above. Rebuilding
