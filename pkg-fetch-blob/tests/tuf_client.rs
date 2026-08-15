@@ -408,8 +408,10 @@ fn refresh_accepts_metadata_exactly_at_the_size_cap() {
 }
 
 #[test]
-fn two_publishes_visible_after_re_refresh() {
-    // Targets get added across publishes; a re-refresh sees both.
+fn two_publishes_visible_to_a_fresh_client() {
+    // Targets get added across publishes; the next command sees both. A client
+    // is one snapshot, so it takes a new one -- which is what a new command
+    // builds anyway.
     let tmp = tempfile::tempdir().unwrap();
     let signer = fresh_signer();
     publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
@@ -422,7 +424,14 @@ fn two_publishes_visible_after_re_refresh() {
 
     // Second publish into the same repo.
     publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
-    let view2 = client.refresh().unwrap();
+    assert_eq!(
+        client.refresh().unwrap().pkg_meta_keys().count(),
+        1,
+        "the client that already refreshed keeps its snapshot"
+    );
+
+    let next = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view2 = next.refresh().unwrap();
     let keys: Vec<&String> = view2.pkg_meta_keys().collect();
     assert_eq!(keys.len(), 2);
     assert!(keys.iter().any(|k| k.contains("libfoo")));
@@ -483,6 +492,9 @@ const PINS_KEY: &str = "metadata/provisional_pins.json";
 
 #[test]
 fn cached_fetch_reuses_bytes_after_one_small_get() {
+    // Two clients, because the per-command cost is what this is measuring:
+    // each command builds its own, and pays one timestamp GET to learn the
+    // repo has not moved.
     let tmp = tempfile::tempdir().unwrap();
     let signer = fresh_signer();
     publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
@@ -500,9 +512,16 @@ fn cached_fetch_reuses_bytes_after_one_small_get() {
         "cold fetch walks the chain plus the target, got {cold:?}"
     );
 
-    // Nothing has moved, so the second call must cost exactly one GET of
-    // timestamp.json and return byte-identical content.
-    let second = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    // A second read on the SAME client costs nothing at all: it already holds
+    // the snapshot, so there is no question left to ask.
+    let again = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    assert_eq!(again.bytes, first.bytes);
+    assert!(server.take_hits().is_empty(), "one snapshot per client");
+
+    // The next command builds its own client. Nothing has moved, so it costs
+    // exactly one GET of timestamp.json and returns byte-identical content.
+    let next = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let second = next.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
     assert_eq!(second.source, pkg_fetch_blob::TargetSource::Cache);
     assert_eq!(second.bytes, first.bytes);
     assert_eq!(server.take_hits(), vec!["/metadata/timestamp.json".to_string()]);
@@ -525,6 +544,16 @@ fn cached_fetch_goes_back_to_the_network_once_the_repo_rolls() {
     publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
     server.take_hits();
 
+    // The roll is picked up by the next client, not by the one already holding
+    // a snapshot -- a command sees one consistent view of the repo.
+    assert_eq!(
+        client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap().bytes,
+        first.bytes,
+        "the in-flight client keeps its snapshot"
+    );
+    server.take_hits();
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
     let after = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
     assert_eq!(after.source, pkg_fetch_blob::TargetSource::Network);
     assert_ne!(after.bytes, first.bytes, "the pin set gained libbar");
@@ -532,6 +561,7 @@ fn cached_fetch_goes_back_to_the_network_once_the_repo_rolls() {
 
     // And the refreshed bytes are what the next run reuses.
     server.take_hits();
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
     let third = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
     assert_eq!(third.source, pkg_fetch_blob::TargetSource::Cache);
     assert_eq!(third.bytes, after.bytes);
@@ -557,8 +587,16 @@ fn cached_fetch_returns_none_and_forgets_when_the_target_is_gone() {
 
 // The cache is what makes rollback detectable at all: without a remembered
 // version there is nothing to compare a replayed timestamp against.
+//
+// The threat is a repo (or anything in front of it) serving old-but-validly
+// signed metadata to a client that has already seen newer -- which in practice
+// means ACROSS commands, since each command builds its own client. That is
+// what this asserts. The within-one-client case is
+// `a_replay_mid_client_is_ignored_rather_than_acted_on`: it cannot succeed
+// there either, but it is a no-op rather than an error, because a client that
+// has pinned a snapshot never asks the question a second time.
 #[test]
-fn cached_fetch_refuses_a_timestamp_rollback() {
+fn a_fresh_client_refuses_a_timestamp_rollback() {
     let tmp = tempfile::tempdir().unwrap();
     let signer = fresh_signer();
     publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
@@ -577,9 +615,41 @@ fn cached_fetch_refuses_a_timestamp_rollback() {
     client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
     server.override_route("/metadata/timestamp.json", stale_timestamp);
 
-    let err = client.fetch_target_cached(&cache, PINS_KEY).unwrap_err();
+    let next = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let err = next.fetch_target_cached(&cache, PINS_KEY).unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("rollback"), "expected a rollback refusal, got: {msg}");
+}
+
+/// A replay that arrives while a client is already holding a snapshot gains
+/// the attacker nothing: the client does not re-read the timestamp, so it goes
+/// on serving the NEWER metadata it pinned. No error, because there is nothing
+/// to refuse -- the rolled-back bytes were never consulted. What must never
+/// happen is the client quietly falling back to the older pin set.
+#[test]
+fn a_replay_mid_client_is_ignored_rather_than_acted_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let stale_timestamp = std::fs::read(tmp.path().join("metadata/timestamp.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+
+    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let good = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    assert!(
+        String::from_utf8_lossy(&good.bytes).contains("libbar"),
+        "precondition: the client pinned the rolled-forward view"
+    );
+
+    server.override_route("/metadata/timestamp.json", stale_timestamp);
+    let after = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    assert_eq!(after.bytes, good.bytes, "must not adopt the replayed view");
+    assert_eq!(after.timestamp_version, good.timestamp_version);
 }
 
 // A cache entry whose payload no longer hashes to what it claims is a miss,

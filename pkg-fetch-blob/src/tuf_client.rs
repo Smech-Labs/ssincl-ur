@@ -18,8 +18,30 @@
 //! ### What's not in here (yet)
 //!
 //! - **Freshness / expiry checks.** [`pkg_tuf::check_not_expired`]
-//!   exists for this; wire it in at the caller when wall-clock
-//!   trust matters. The chain check only validates self-consistency.
+//!   exists for this and has NO production caller anywhere in the
+//!   workspace; the chain check only validates self-consistency.
+//!   Wiring it in buys nothing until the server side moves: repo-server
+//!   stamps every role -- root, targets, snapshot AND timestamp -- with
+//!   one constant, `2099-01-01T00:00:00Z`. That is not merely "expiry
+//!   off", it removes the freshness *hierarchy* TUF is built on, where
+//!   timestamp.json expires in hours precisely so it can be the signal.
+//!   `docs/design/stage-repo.md` specifies a 1-hour timestamp TTL, so
+//!   this is code diverging from an authoritative doc. Real TTLs also
+//!   need an operational commitment -- something must re-sign on that
+//!   cadence -- which is why it is not a client-side change.
+//!
+//!   Until then the timestamp-version comparison in
+//!   [`TufClient::fetch_target_cached`] is the only working freshness
+//!   protection in the system, and it only fires when the caller
+//!   already holds a cache entry.
+//!
+//! - **One snapshot per client.** [`TufClient::fetch_timestamp`]
+//!   memoizes, so every read a client serves comes from the same
+//!   point in time and a repo rolling mid-run cannot have its
+//!   snapshots mixed. Consistency, not freshness: a long-lived client
+//!   goes on serving the snapshot it pinned, which is exactly why the
+//!   expiry note above matters. Callers holding one for longer than a
+//!   command should build a new one.
 //! - **Rollback resistance.** [`pkg_tuf::check_no_rollback`] takes
 //!   a previously-trusted state. Persisting that state is the
 //!   caller's job (pkg-cli could checkpoint per `--state-root`).
@@ -45,6 +67,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::error::Error;
@@ -135,6 +158,30 @@ pub struct TufClient {
     read_timeout_secs: u64,
     retries: u32,
     retry_backoff: Duration,
+    /// The verified `timestamp.json`, fetched at most once per client.
+    ///
+    /// TUF wants one update cycle to work against ONE snapshot. Re-fetching
+    /// the timestamp per read does not make a run fresher, it makes it
+    /// incoherent: a repo that rolls mid-run can hand out several snapshots,
+    /// and a caller reading pins and sets in the same breath would mix them
+    /// with nothing detecting it. Pinning it here means every read a client
+    /// serves comes from the same point in time.
+    ///
+    /// Scoped to the client instance, never process-global keyed on the URL:
+    /// the trust root is half of a client's identity, and two clients pointed
+    /// at one URL under different roots must never share a snapshot.
+    ///
+    /// This is NOT a freshness mechanism and does not stand in for one. See
+    /// the expiry note in the module docs.
+    timestamp: OnceLock<(Vec<u8>, pkg_tuf::Timestamp)>,
+    /// The verified chain that timestamp pins, likewise fetched at most once.
+    ///
+    /// Pinning the timestamp without pinning what it points at is worse than
+    /// pinning nothing: a repo that rolls mid-run then serves a snapshot the
+    /// held timestamp does not describe, and the chain check fails outright --
+    /// `declares version 2 but snapshot.json body has version 4`. The unit of
+    /// consistency is the whole view, so it is cached as one.
+    view: OnceLock<TufView>,
 }
 
 /// A verified snapshot of the repo's metadata. Returned by
@@ -193,6 +240,8 @@ impl TufClient {
             read_timeout_secs: DEFAULT_READ_TIMEOUT_SECS,
             retries: DEFAULT_RETRIES,
             retry_backoff: DEFAULT_RETRY_BACKOFF,
+            timestamp: OnceLock::new(),
+            view: OnceLock::new(),
         })
     }
 
@@ -236,9 +285,20 @@ impl TufClient {
         &self.base_url
     }
 
+    /// The client's verified view, fetched at most once. A second call returns
+    /// what the first pinned rather than re-walking the chain, so every read a
+    /// client serves describes the same instant. A caller that wants to see a
+    /// repo roll builds a new client, which is what a new command does anyway.
     pub fn refresh(&self) -> Result<TufView, Error> {
-        let timestamp_bytes = self.fetch_metadata("timestamp.json")?;
-        self.refresh_from_timestamp(&timestamp_bytes)
+        if let Some(view) = self.view.get() {
+            return Ok(view.clone());
+        }
+        let (timestamp_bytes, _) = self.fetch_timestamp()?;
+        let view = self.refresh_from_timestamp(&timestamp_bytes)?;
+        // Only a fully verified view is ever pinned, so a failed refresh is
+        // not remembered and a later call retries.
+        let _ = self.view.set(view);
+        Ok(self.view.get().expect("just set").clone())
     }
 
     /// [`Self::refresh`] with `timestamp.json` already in hand, so a caller
@@ -263,13 +323,23 @@ impl TufClient {
     ///
     /// Returns the raw bytes alongside the parsed role so a caller that needs
     /// the full chain can hand them straight to the rest of the verify.
+    /// Fetched at most once per client: see [`TufClient::timestamp`]. Only a
+    /// verified timestamp is ever pinned, so a failure is never remembered and
+    /// a later call retries.
     pub fn fetch_timestamp(&self) -> Result<(Vec<u8>, pkg_tuf::Timestamp), Error> {
+        if let Some((bytes, ts)) = self.timestamp.get() {
+            return Ok((bytes.clone(), ts.clone()));
+        }
         let bytes = self.fetch_metadata("timestamp.json")?;
         let envelope: pkg_tuf::Signed<pkg_tuf::Timestamp> =
             pkg_tuf::Signed::parse(&bytes).map_err(|e| Error::TufChain(e.to_string()))?;
         pkg_tuf::verify_role::<pkg_tuf::Timestamp>(&self.root, &envelope)
             .map_err(|e| Error::TufChain(e.to_string()))?;
-        Ok((bytes, envelope.signed))
+        // A racing thread may have won; its value is equally verified and
+        // equally this client's snapshot, so take whichever landed.
+        let _ = self.timestamp.set((bytes, envelope.signed));
+        let (bytes, ts) = self.timestamp.get().expect("just set");
+        Ok((bytes.clone(), ts.clone()))
     }
 
     /// Fetch a metadata target, reusing cached bytes when the repo has not
@@ -285,7 +355,7 @@ impl TufClient {
         cache: &MetadataCache,
         key: &str,
     ) -> Result<Option<CachedFetch>, Error> {
-        let (timestamp_bytes, timestamp) = self.fetch_timestamp()?;
+        let (_, timestamp) = self.fetch_timestamp()?;
         let cached = cache.load(&self.base_url, key);
 
         // Rollback resistance, which only exists because something is now
@@ -311,7 +381,10 @@ impl TufClient {
             }
         }
 
-        let view = self.refresh_from_timestamp(&timestamp_bytes)?;
+        // Through refresh(), so a cache miss populates the client's pinned view
+        // and a miss for a second key reuses it rather than re-walking the
+        // chain. It reuses the timestamp fetched above for the same reason.
+        let view = self.refresh()?;
         let Some(target) = view.target(key) else {
             // The repo stopped publishing it. Serving the old bytes back
             // forever would be worse than having no answer.

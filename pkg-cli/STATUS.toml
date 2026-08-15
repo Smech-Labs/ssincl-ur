@@ -32,6 +32,28 @@ been told is incomplete. Also in --json as a "relaxed" array. Two unit
 tests in cmd/install.rs; help snapshots regenerated (trycmd). Full workspace
 suite green (7105 tests).
 
+2026-08-15 (one TUF client per repo per run, follow-up): the 8 warm requests
+noted below were 4 per repo because every metadata read built its own
+TufClient and so its own timestamp fetch. New common::tuf_client() holds one
+per (url, root path) for the process; pkg-fetch-blob memoizes the verified
+view per client. 8 -> 2 warm, 20 -> 10 cold against the live chain, one
+timestamp.json per repo.
+
+Keyed on the root PATH as well as the url: the trust anchor is half a client's
+identity and one url configured under two roots must not share a snapshot.
+Process-wide is one command, which is the intended lifetime of a snapshot.
+
+Correctness, not just cost: four independent refreshes per command meant four
+snapshots, so a repo rolling mid-run could have pins read from one and sets
+from another. Now every read a command makes describes one instant.
+
+See pkg-fetch-blob/STATUS.toml for the client-side half, including four tests
+that changed shape (one of them a rollback test) and the contract change for
+long-lived holders. Expiry is still unwired and is the real remaining gap:
+repo-server stamps every role with 2099-01-01, so there is no freshness
+hierarchy at all and the cache's timestamp-version comparison is the only
+freshness protection in the system.
+
 2026-08-15 (`pkg list` offline + cache, maintainer-requested, all three
 items): `pkg list` required the repo reachable on EVERY call and died when it
 was not -- exit 1 on a question about /var/lib/pkg, because the third column

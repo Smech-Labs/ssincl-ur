@@ -773,6 +773,48 @@ fn remote_pins_bytes(
     Ok(remote_pins_cached(url, root_path, None)?.map(|(b, _)| b))
 }
 
+/// One TUF client per (repo URL, trust root) for the life of the process.
+///
+/// A client pins the snapshot it first verified, so sharing one across a
+/// command's reads is what makes them coherent: the repo column, the consume
+/// edge and the set overlay all describe the same instant, and a repo that
+/// rolls mid-command cannot have two of its snapshots mixed. It is also what
+/// makes the memo pay -- a listing reads four targets per repo, and building a
+/// client each time meant four timestamp fetches.
+///
+/// Keyed on the root PATH as well as the URL: the trust anchor is half of a
+/// client's identity, and one URL configured under two roots must not share a
+/// snapshot. Process-wide is exactly one command, which is the intended
+/// lifetime of a snapshot.
+fn tuf_client(
+    url: &str,
+    root_path: &std::path::Path,
+) -> Result<std::sync::Arc<pkg_fetch_blob::TufClient>, Error> {
+    type Clients = std::collections::BTreeMap<
+        (String, std::path::PathBuf),
+        std::sync::Arc<pkg_fetch_blob::TufClient>,
+    >;
+    static CLIENTS: std::sync::OnceLock<std::sync::Mutex<Clients>> = std::sync::OnceLock::new();
+    let key = (url.to_string(), root_path.to_path_buf());
+    let mut map = CLIENTS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|e| Error::Resolve(format!("tuf client registry poisoned: {e}")))?;
+    if let Some(c) = map.get(&key) {
+        return Ok(c.clone());
+    }
+    let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
+        path: root_path.to_path_buf(),
+        source,
+    })?;
+    let client = std::sync::Arc::new(
+        pkg_fetch_blob::TufClient::with_root_bytes(url.to_string(), &root_bytes)
+            .map_err(|e| Error::InvalidArg(e.to_string()))?,
+    );
+    map.insert(key, client.clone());
+    Ok(client)
+}
+
 /// Is this a repo we could not reach, rather than one that answered wrongly?
 ///
 /// The distinction governs whether stale cached metadata may stand in. A
@@ -854,12 +896,7 @@ fn remote_metadata_cached(
     key: &str,
     tolerate_unreachable: bool,
 ) -> Result<Option<(Vec<u8>, pins::PinSource)>, Error> {
-    let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
-        path: root_path.to_path_buf(),
-        source,
-    })?;
-    let client = pkg_fetch_blob::TufClient::with_root_bytes(url.to_string(), &root_bytes)
-        .map_err(|e| Error::InvalidArg(e.to_string()))?;
+    let client = tuf_client(url, root_path)?;
     if let Some(cache) = cache {
         // A rollback refusal is a real trust failure and must surface; a
         // missing pin target is just an older repo.

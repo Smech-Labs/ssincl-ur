@@ -2,8 +2,66 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
-last_updated = "2026-08-08"
+last_updated = "2026-08-15"
 notes = """
+2026-08-15 (one snapshot per client, maintainer-approved cross-component):
+TufClient memoizes the verified timestamp AND the view it pins, so a client
+walks the chain at most once. Driven by pkg-cli: a listing reads four metadata
+targets per repo (two consume-edge reads, pins, sets) and built a fresh client
+for each, so `pkg list` paid four timestamp fetches per repo. Against the live
+two-repo chain: 8 warm requests -> 2, 20 cold -> 10. pkg-cli holds one client
+per (url, root path) for the process, which is one command.
+
+The reason this is a correctness fix and not just a saving: four independent
+refreshes in one command means four snapshots, and a repo rolling mid-run
+could have pins taken from one and sets from another with nothing detecting
+it. A client is now one snapshot.
+
+MISTAKE WORTH KEEPING: memoizing the timestamp ALONE is worse than memoizing
+nothing. refresh() still re-fetched snapshot/targets, so after a roll the held
+timestamp did not describe the fetched snapshot and the chain check failed
+outright -- "role timestamp meta[snapshot.json] declares version 2 but
+snapshot.json body has version 4". Caught by the existing re-refresh test. The
+unit of consistency is the whole view; it is cached as one.
+
+FOUR EXISTING TESTS CHANGED SHAPE, including a security one. All asserted
+same-client behaviour that no longer exists:
+  - cached_fetch_refuses_a_timestamp_rollback -> a_fresh_client_refuses_a_
+    timestamp_rollback. The threat is old-but-validly-signed metadata served
+    to a client that has seen newer, which in practice is ACROSS commands --
+    each command builds its own client, and the on-disk cache comparison still
+    catches it there. Within one client the replay is now a no-op rather than
+    an error: the client never re-reads the timestamp, so it goes on serving
+    the NEWER view it pinned. Verified, not assumed -- the failing run returned
+    the libbar-bearing pin set at timestamp_version 4, i.e. the correct newer
+    data. New test a_replay_mid_client_is_ignored_rather_than_acted_on pins
+    exactly that, because "no error" must not become "quietly adopts the older
+    pin set".
+  - two_publishes_visible_after_re_refresh -> ..._to_a_fresh_client, and it now
+    also asserts the old client keeps its snapshot.
+  - cached_fetch_goes_back_to_the_network_once_the_repo_rolls: the roll is seen
+    by the next client, and the in-flight one keeps its view.
+  - cached_fetch_reuses_bytes_after_one_small_get: a second read on the same
+    client now costs ZERO requests; the one-timestamp-GET cost is per command,
+    so the test builds a second client to measure it.
+
+CONTRACT CHANGE for any caller holding a client longer than a command: it will
+serve its pinned snapshot forever. Checked the workspace -- dispatcher's
+base_sync builds one per sync call and pkg-cli per process, so nothing today
+is affected. Documented in the module docs; no invalidation API added, because
+there is no caller for one (and a daemon should be building clients per cycle
+regardless).
+
+Expiry remains unwired and is now the load-bearing gap: check_not_expired has
+NO production caller anywhere in the workspace, and repo-server stamps root,
+targets, snapshot and timestamp alike with one constant, 2099-01-01 (~73 years
+out), so the freshness hierarchy TUF is built on does not exist. That makes
+the timestamp-version comparison in fetch_target_cached the only working
+freshness protection in the system. docs/design/stage-repo.md already
+specifies a 1-hour timestamp TTL, so this is code diverging from an
+authoritative doc; fixing it starts in repo-server and needs a re-signing
+cadence, not a client change. Raised with the maintainer, deferred.
+
 2026-08-08 (metadata cache LANDED, maintainer-sanctioned): implemented the
 persistent metadata cache documented as unimplemented earlier today. New
 meta_cache module (MetadataCache, CachedTarget) plus TufClient::fetch_timestamp
