@@ -22,9 +22,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 /// The environment a trigger sees. Deliberately fixed rather than
 /// inherited: a cache regeneration must not depend on the operator's
-/// locale or PATH. `PATH` is set because several triggers are shell
-/// scripts that exec helpers (`update-ca-trust` reaches for `trust`);
-/// `LC_ALL=C` keeps tool diagnostics stable in logs.
+/// locale or PATH. `PATH` is set because triggers exec helpers rather
+/// than doing the whole job themselves (`ca-trust generate` shells out
+/// to `trust` for the p11-kit extracts); `LC_ALL=C` keeps tool
+/// diagnostics stable in logs.
 const ENV: &[(&str, &str)] = &[
     ("PATH", "/usr/sbin:/usr/bin"),
     ("HOME", "/"),

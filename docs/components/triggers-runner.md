@@ -76,7 +76,7 @@ pub enum ExecError {
 
 Three rules in the default ruleset carry only the invariant prefix in their static command and need a per-match argument resolved at dispatch:
 
-- `gtk-update-icon-cache`: one fire per unique theme directory beneath `/usr/share/icons` (dedup by first path segment under the icons root).
+- `gtk-update-icon-cache`: one fire per unique theme directory beneath `/usr/share/icons` (dedup by first path segment under the icons root) that carries an `index.theme`. The index is what makes a directory a theme; `gtk-update-icon-cache` exits 1 without it. This is the one derivation that consults the tree, so `derive` takes the runner's `root` -- the staged root in prebake, `/` online.
 - `semodule`: one fire per matched `.pp` module file; the matched file is appended to the static `-i` prefix.
 - `install-info`: one fire per matched `.info` file; the matched file plus the canonical `/usr/share/info/dir` are appended.
 

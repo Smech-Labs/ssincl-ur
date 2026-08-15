@@ -273,7 +273,7 @@ impl Runner {
                 .filter(|p| rule.matches_path(p))
                 .map(|p| p.as_path())
                 .collect();
-            match resolver::derive(&rule.name, &matched) {
+            match resolver::derive(&rule.name, &matched, &self.root) {
                 Some(invocations) if invocations.is_empty() => out.push(result(
                     rule.name.clone(),
                     static_argv(rule),

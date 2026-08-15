@@ -8,9 +8,9 @@
 //! `ParamInvocation` per logical fire:
 //!
 //! - `gtk-update-icon-cache`: one fire per unique theme directory
-//!   beneath `/usr/share/icons`. Many icon files can change in a single
-//!   theme; the cache is regenerated once for that theme, not once per
-//!   file.
+//!   beneath `/usr/share/icons` that carries an `index.theme`. Many icon
+//!   files can change in a single theme; the cache is regenerated once
+//!   for that theme, not once per file.
 //! - `semodule`: one fire per matched `.pp` module file. `semodule -i`
 //!   installs a single module at a time.
 //! - `install-info`: one fire per matched `.info` file, appending the
@@ -30,6 +30,12 @@
 //! before constructing the sandboxed command -- so a prebake invocation
 //! sees `<root>/usr/share/icons/hicolor`, an online one sees the bare
 //! `/usr/share/icons/hicolor`.
+//!
+//! Derivation is otherwise pure path arithmetic, with one exception:
+//! `gtk-update-icon-cache` has to know whether a candidate directory is
+//! really a theme, which only the tree can answer. `derive` therefore
+//! takes the runner's `root` and consults it for that one rule -- the
+//! staged tree in prebake, `/` online.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -50,12 +56,16 @@ pub(crate) enum ExtraArg {
     Literal(String),
 }
 
-pub(crate) fn derive(rule_name: &str, matched: &[&Path]) -> Option<Vec<ParamInvocation>> {
+pub(crate) fn derive(
+    rule_name: &str,
+    matched: &[&Path],
+    root: &Path,
+) -> Option<Vec<ParamInvocation>> {
     match rule_name {
         "depmod" => depmod_kernels(matched),
         "systemd-sysusers" => Some(config_names(matched, "/usr/lib/sysusers.d")),
         "systemd-tmpfiles" => Some(config_names(matched, "/usr/lib/tmpfiles.d")),
-        "gtk-update-icon-cache" => Some(gtk_themes(matched)),
+        "gtk-update-icon-cache" => Some(gtk_themes(matched, root)),
         "semodule" => Some(one_per_file(matched, &[])),
         "install-info" => Some(one_per_file(
             matched,
@@ -190,7 +200,26 @@ fn systemd_units(matched: &[&Path]) -> Vec<ParamInvocation> {
     }]
 }
 
-fn gtk_themes(matched: &[&Path]) -> Vec<ParamInvocation> {
+/// One fire per unique directory beneath `/usr/share/icons` that carries
+/// an `index.theme`.
+///
+/// The index is what makes a directory a theme, and gtk-update-icon-cache
+/// refuses one without it: `No theme index file.`, exit 1. vim drops two
+/// PNGs into `/usr/share/icons/locolor` and ships no index, so every
+/// transaction touching any icon reported a failed trigger run for a
+/// directory that was never a theme.
+///
+/// No reference distro meets this because none of them *discover* themes:
+/// all ~47 gtk-update-icon-cache calls across Fedora's spec corpus name
+/// `hicolor` or `Adwaita` literally and swallow the exit code with `|| :`.
+/// Discovery is better -- it covers themes we have not enumerated -- but
+/// only once it agrees with them about what a theme is.
+///
+/// Filtering here rather than passing `--ignore-theme-index` is deliberate:
+/// the flag would make the tool succeed on `locolor` by *generating* a
+/// cache for it, spending the work and shipping a cache file for every
+/// stray icon drop.
+fn gtk_themes(matched: &[&Path], root: &Path) -> Vec<ParamInvocation> {
     let icons_root = Path::new("/usr/share/icons");
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
@@ -206,14 +235,32 @@ fn gtk_themes(matched: &[&Path]) -> Vec<ParamInvocation> {
             },
             None => continue,
         };
-        if seen.insert(theme.clone()) {
-            let theme_dir = icons_root.join(&theme);
-            out.push(ParamInvocation {
-                extra_args: vec![ExtraArg::Path(theme_dir)],
-            });
+        if !seen.insert(theme.clone()) {
+            continue;
         }
+        let theme_dir = icons_root.join(&theme);
+        if !has_theme_index(root, &theme_dir) {
+            continue;
+        }
+        out.push(ParamInvocation {
+            extra_args: vec![ExtraArg::Path(theme_dir)],
+        });
     }
     out
+}
+
+/// Does `theme_dir` carry an `index.theme`, as seen from `root`?
+///
+/// `theme_dir` is canonical, so it is re-rooted the same way the runner
+/// re-roots an `ExtraArg::Path` before dispatch -- otherwise a prebake run
+/// would test the build host's `/usr/share/icons` instead of the tree it
+/// is composing.
+fn has_theme_index(root: &Path, theme_dir: &Path) -> bool {
+    let rooted = match theme_dir.strip_prefix("/") {
+        Ok(rel) if !rel.as_os_str().is_empty() => root.join(rel),
+        _ => root.to_path_buf(),
+    };
+    rooted.join("index.theme").exists()
 }
 
 fn one_per_file(matched: &[&Path], trailing: &[ExtraArg]) -> Vec<ParamInvocation> {
@@ -236,12 +283,41 @@ mod tests {
         PathBuf::from(s)
     }
 
+    /// Root for the derivations that are pure path arithmetic. Deliberately
+    /// a path that cannot exist: if one of them ever starts consulting the
+    /// tree, these tests should notice rather than silently pass.
+    fn no_root() -> &'static Path {
+        Path::new("/nonexistent-resolver-root")
+    }
+
+    /// A staged tree where each named theme carries an `index.theme` --
+    /// which is what makes it a theme as far as gtk-update-icon-cache is
+    /// concerned. Directories in `bare` get icons but no index, the shape
+    /// vim's `locolor` ships.
+    fn icons_stage(tag: &str, themes: &[&str], bare: &[&str]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "triggers-resolver-{}-{tag}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        for t in themes {
+            let d = root.join("usr/share/icons").join(t);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("index.theme"), "[Icon Theme]\nName=t\n").unwrap();
+        }
+        for b in bare {
+            std::fs::create_dir_all(root.join("usr/share/icons").join(b)).unwrap();
+        }
+        root
+    }
+
     #[test]
     fn derive_returns_none_for_unparameterized_rules() {
         let paths: Vec<&Path> = vec![];
-        assert!(derive("ldconfig", &paths).is_none());
-        assert!(derive("depmod", &paths).is_none());
-        assert!(derive("fc-cache", &paths).is_none());
+        assert!(derive("ldconfig", &paths, no_root()).is_none());
+        assert!(derive("depmod", &paths, no_root()).is_none());
+        assert!(derive("fc-cache", &paths, no_root()).is_none());
     }
 
     // Both tools take config *names* and look them up along their own search
@@ -250,7 +326,7 @@ mod tests {
     fn sysusers_and_tmpfiles_name_the_transaction_configs_in_one_fire() {
         let a = p("/usr/lib/sysusers.d/openssh.conf");
         let b = p("/usr/lib/sysusers.d/dbus.conf");
-        let out = derive("systemd-sysusers", &[&a, &b]).unwrap();
+        let out = derive("systemd-sysusers", &[&a, &b], no_root()).unwrap();
         assert_eq!(
             out,
             vec![ParamInvocation {
@@ -262,8 +338,11 @@ mod tests {
         );
 
         let t = p("/usr/lib/tmpfiles.d/openssh.conf");
-        let out = derive("systemd-tmpfiles", &[&t]).unwrap();
-        assert_eq!(out[0].extra_args, vec![ExtraArg::Literal("openssh.conf".into())]);
+        let out = derive("systemd-tmpfiles", &[&t], no_root()).unwrap();
+        assert_eq!(
+            out[0].extra_args,
+            vec![ExtraArg::Literal("openssh.conf".into())]
+        );
     }
 
     // Sorted output is load-bearing for prebake: uids for fileless accounts
@@ -274,8 +353,8 @@ mod tests {
         let a = p("/usr/lib/sysusers.d/zzz.conf");
         let b = p("/usr/lib/sysusers.d/aaa.conf");
         assert_eq!(
-            derive("systemd-sysusers", &[&a, &b]),
-            derive("systemd-sysusers", &[&b, &a])
+            derive("systemd-sysusers", &[&a, &b], no_root()),
+            derive("systemd-sysusers", &[&b, &a], no_root())
         );
     }
 
@@ -285,9 +364,11 @@ mod tests {
     fn sysusers_ignores_non_conf_and_nested_paths() {
         let readme = p("/usr/lib/sysusers.d/README");
         let nested = p("/usr/lib/sysusers.d/extra/foo.conf");
-        assert!(derive("systemd-sysusers", &[&readme, &nested])
-            .unwrap()
-            .is_empty());
+        assert!(
+            derive("systemd-sysusers", &[&readme, &nested], no_root())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -296,7 +377,7 @@ mod tests {
         let b = p("/usr/lib/modules/7.1.5-stable/kernel/net/tls/tls.ko.zst");
         let c = p("/usr/lib/modules/7.1.3-stable/kernel/fs/xfs/xfs.ko.zst");
         let paths: Vec<&Path> = vec![&a, &b, &c];
-        let out = derive("depmod", &paths).unwrap();
+        let out = derive("depmod", &paths, no_root()).unwrap();
         assert_eq!(
             out,
             vec![
@@ -315,7 +396,7 @@ mod tests {
     #[test]
     fn depmod_version_is_literal_not_path() {
         let a = p("/usr/lib/modules/7.1.5-stable/kernel/fs/xfs/xfs.ko.zst");
-        let out = derive("depmod", &[&a]).unwrap();
+        let out = derive("depmod", &[&a], no_root()).unwrap();
         assert!(matches!(out[0].extra_args[0], ExtraArg::Literal(_)));
     }
 
@@ -324,7 +405,7 @@ mod tests {
     #[test]
     fn depmod_ignores_paths_with_no_version_component() {
         let bare = p("/usr/lib/modules/modules.builtin");
-        assert!(derive("depmod", &[&bare]).is_none());
+        assert!(derive("depmod", &[&bare], no_root()).is_none());
     }
 
     // Falling back to the static `depmod -a` keeps the online meaning
@@ -333,7 +414,7 @@ mod tests {
     #[test]
     fn depmod_falls_back_to_the_static_command_off_the_module_tree() {
         let unrelated = p("/usr/lib/libc.so.6");
-        assert!(derive("depmod", &[&unrelated]).is_none());
+        assert!(derive("depmod", &[&unrelated], no_root()).is_none());
     }
 
     #[test]
@@ -342,11 +423,47 @@ mod tests {
         let b = p("/usr/share/icons/hicolor/16x16/bar.png");
         let c = p("/usr/share/icons/Adwaita/scalable/baz.svg");
         let matched: Vec<&Path> = vec![&a, &b, &c];
-        let inv = derive("gtk-update-icon-cache", &matched).unwrap();
+        let root = icons_stage("dedupe", &["hicolor", "Adwaita"], &[]);
+        let inv = derive("gtk-update-icon-cache", &matched, &root).unwrap();
         assert_eq!(inv.len(), 2);
         let dirs: Vec<&ExtraArg> = inv.iter().flat_map(|i| i.extra_args.iter()).collect();
         assert!(dirs.contains(&&ExtraArg::Path(p("/usr/share/icons/hicolor"))));
         assert!(dirs.contains(&&ExtraArg::Path(p("/usr/share/icons/Adwaita"))));
+    }
+
+    // vim ships /usr/share/icons/locolor/{16x16,32x32}/apps/gvim.png and no
+    // index.theme. gtk-update-icon-cache exits 1 on it ("No theme index
+    // file."), which failed the trigger run of every transaction that
+    // touched any icon. A directory without an index is not a theme.
+    #[test]
+    fn gtk_themes_skips_a_directory_with_no_index_theme() {
+        let real = p("/usr/share/icons/hicolor/16x16/apps/a.png");
+        let bare = p("/usr/share/icons/locolor/16x16/apps/gvim.png");
+        let matched: Vec<&Path> = vec![&real, &bare];
+        let root = icons_stage("noindex", &["hicolor"], &["locolor"]);
+        let inv = derive("gtk-update-icon-cache", &matched, &root).unwrap();
+        assert_eq!(
+            inv,
+            vec![ParamInvocation {
+                extra_args: vec![ExtraArg::Path(p("/usr/share/icons/hicolor"))]
+            }],
+            "only the directory carrying an index.theme is a theme"
+        );
+    }
+
+    // The check has to run against the tree being composed, not the build
+    // host's /usr/share/icons -- otherwise prebake derives the host's themes.
+    #[test]
+    fn gtk_themes_consults_the_staged_root_not_the_host() {
+        let a = p("/usr/share/icons/hicolor/16x16/apps/a.png");
+        let matched: Vec<&Path> = vec![&a];
+        let empty = icons_stage("emptyroot", &[], &[]);
+        assert!(
+            derive("gtk-update-icon-cache", &matched, &empty)
+                .unwrap()
+                .is_empty(),
+            "hicolor exists on the host but not in this root"
+        );
     }
 
     #[test]
@@ -355,7 +472,8 @@ mod tests {
         let b = p("/usr/share/icons/hicolor/16x16/b.png");
         let c = p("/usr/share/icons/Adwaita/22x22/c.png");
         let matched: Vec<&Path> = vec![&a, &b, &c];
-        let inv = derive("gtk-update-icon-cache", &matched).unwrap();
+        let root = icons_stage("order", &["hicolor", "Adwaita"], &[]);
+        let inv = derive("gtk-update-icon-cache", &matched, &root).unwrap();
         assert_eq!(inv.len(), 2);
         assert_eq!(
             inv[0].extra_args,
@@ -371,7 +489,7 @@ mod tests {
     fn gtk_themes_ignores_paths_outside_icons_root() {
         let a = p("/usr/share/applications/foo.desktop");
         let matched: Vec<&Path> = vec![&a];
-        let inv = derive("gtk-update-icon-cache", &matched).unwrap();
+        let inv = derive("gtk-update-icon-cache", &matched, no_root()).unwrap();
         assert!(inv.is_empty());
     }
 
@@ -381,7 +499,7 @@ mod tests {
         // None; nothing to dedupe.
         let a = p("/usr/share/icons");
         let matched: Vec<&Path> = vec![&a];
-        let inv = derive("gtk-update-icon-cache", &matched).unwrap();
+        let inv = derive("gtk-update-icon-cache", &matched, no_root()).unwrap();
         assert!(inv.is_empty());
     }
 
@@ -390,7 +508,7 @@ mod tests {
         let a = p("/usr/share/selinux/packages/foo.pp");
         let b = p("/usr/share/selinux/packages/bar.pp");
         let matched: Vec<&Path> = vec![&a, &b];
-        let inv = derive("semodule", &matched).unwrap();
+        let inv = derive("semodule", &matched, no_root()).unwrap();
         assert_eq!(inv.len(), 2);
         assert_eq!(inv[0].extra_args, vec![ExtraArg::Path(a)]);
         assert_eq!(inv[1].extra_args, vec![ExtraArg::Path(b)]);
@@ -400,7 +518,7 @@ mod tests {
     fn install_info_appends_dir_file() {
         let a = p("/usr/share/info/foo.info");
         let matched: Vec<&Path> = vec![&a];
-        let inv = derive("install-info", &matched).unwrap();
+        let inv = derive("install-info", &matched, no_root()).unwrap();
         assert_eq!(inv.len(), 1);
         assert_eq!(
             inv[0].extra_args,
@@ -416,10 +534,22 @@ mod tests {
         // Distinguishes "parameterized, fire zero times" from "not
         // parameterized, fire once with static command".
         let matched: Vec<&Path> = vec![];
-        assert!(derive("gtk-update-icon-cache", &matched).unwrap().is_empty());
-        assert!(derive("semodule", &matched).unwrap().is_empty());
-        assert!(derive("install-info", &matched).unwrap().is_empty());
-        assert!(derive("systemctl-preset", &matched).unwrap().is_empty());
+        assert!(
+            derive("gtk-update-icon-cache", &matched, no_root())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(derive("semodule", &matched, no_root()).unwrap().is_empty());
+        assert!(
+            derive("install-info", &matched, no_root())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            derive("systemctl-preset", &matched, no_root())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -428,7 +558,7 @@ mod tests {
         let b = p("/usr/lib/systemd/system/nfs-mountd.service");
         let c = p("/usr/lib/systemd/system/rpc-statd.socket");
         let matched: Vec<&Path> = vec![&a, &b, &c];
-        let inv = derive("systemctl-preset", &matched).unwrap();
+        let inv = derive("systemctl-preset", &matched, no_root()).unwrap();
         assert_eq!(inv.len(), 1, "one systemctl call, not one per unit");
         assert_eq!(
             inv[0].extra_args,
@@ -449,7 +579,11 @@ mod tests {
         let b = p("/usr/lib/systemd/system/sshd.service.d/override.conf");
         let c = p("/usr/lib/systemd/system/README");
         let matched: Vec<&Path> = vec![&a, &b, &c];
-        assert!(derive("systemctl-preset", &matched).unwrap().is_empty());
+        assert!(
+            derive("systemctl-preset", &matched, no_root())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -462,14 +596,18 @@ mod tests {
         .map(|n| p(&format!("/usr/lib/systemd/system/{n}")))
         .collect();
         let matched: Vec<&Path> = paths.iter().map(|x| x.as_path()).collect();
-        let inv = derive("systemctl-preset", &matched).unwrap();
+        let inv = derive("systemctl-preset", &matched, no_root()).unwrap();
         assert_eq!(inv[0].extra_args.len(), 10, "template units included");
 
         // Not installable: the manager and the kernel own these.
         let d = p("/usr/lib/systemd/system/x.device");
         let s = p("/usr/lib/systemd/system/y.scope");
         let matched: Vec<&Path> = vec![&d, &s];
-        assert!(derive("systemctl-preset", &matched).unwrap().is_empty());
+        assert!(
+            derive("systemctl-preset", &matched, no_root())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -477,7 +615,7 @@ mod tests {
         let a = p("/usr/lib/systemd/system/nfs-server.service");
         let b = p("/usr/lib/systemd/system/nfs-server.service");
         let matched: Vec<&Path> = vec![&a, &b];
-        let inv = derive("systemctl-preset", &matched).unwrap();
+        let inv = derive("systemctl-preset", &matched, no_root()).unwrap();
         assert_eq!(inv[0].extra_args.len(), 1);
     }
 }
