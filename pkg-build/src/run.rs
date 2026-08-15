@@ -275,9 +275,9 @@ pub fn run_with_strip_cb(
 /// autobuilder runs this after the reproducibility gate and records the
 /// result without blocking the build (see
 /// `docs/design/package-testing.md`). The check inherits the same sandbox
-/// posture as a `Phase::Check`: network denied, operator (not root) uid, no
-/// write to staging. The only `Err` is a sandbox-launch failure -- the suite
-/// never started.
+/// posture as a `Phase::Check`: a private loopback and nothing beyond it,
+/// operator (not root) uid, no write to staging. The only `Err` is a
+/// sandbox-launch failure -- the suite never started.
 pub fn run_check(
     plan: &CheckPlan,
     timeout: Option<Duration>,
@@ -565,10 +565,26 @@ fn check_staging_empty(staging: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+// Check gets a private loopback; Build and Install stay fully networkless.
+//
+// The asymmetry is deliberate. Build and Install feed the artifact, so any
+// network -- even a private lo -- is a build input that could vary the
+// output, and they are clamped off regardless of what the plan asked for.
+// Check runs after the reproducibility gate, against artifacts that are
+// already built, compared and published, so nothing it observes can reach
+// the output. That is what makes lo free to grant there.
+//
+// It buys a lot: suites that stand up a shim daemon on 127.0.0.1 and talk
+// to themselves (rsync's daemon tests, perl's dist/IO socket tests) get
+// ENETUNREACH today and either fail en masse or wedge the whole run. The
+// netns is unshared per sandbox either way, so lo carries no reachability
+// to the host or to a concurrent build -- see the isolation tests in
+// pkg-sandbox/tests/escape.rs.
 pub(crate) fn effective_net_for_phase(phase: &Phase, plan_net: NetMode) -> NetMode {
     match phase {
         Phase::Configure(_) | Phase::Lua(_) => plan_net,
-        Phase::Build(_) | Phase::Check(_) | Phase::Install(_) => NetMode::None,
+        Phase::Check(_) => NetMode::Loopback,
+        Phase::Build(_) | Phase::Install(_) => NetMode::None,
     }
 }
 
@@ -745,19 +761,31 @@ mod tests {
     }
 
     #[test]
-    fn effective_net_clamps_build_check_install_to_none() {
+    fn effective_net_clamps_build_and_install_to_none() {
         for plan_net in [NetMode::None, NetMode::Loopback, NetMode::Full] {
-            for ctor in [
-                Phase::Build as fn(Command) -> Phase,
-                Phase::Check,
-                Phase::Install,
-            ] {
+            for ctor in [Phase::Build as fn(Command) -> Phase, Phase::Install] {
                 assert_eq!(
                     effective_net_for_phase(&ctor(c()), plan_net),
                     NetMode::None,
                     "plan_net={plan_net:?} ctor varied"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn effective_net_gives_check_loopback_regardless_of_plan_net() {
+        // Check runs after the reproducibility gate, so lo cannot reach the
+        // artifact. Every plan_net lands on Loopback: None is lifted (that is
+        // the point -- suites needing a 127.0.0.1 shim daemon), and Full is
+        // still clamped down, because "after the gate" is not a licence to
+        // reach the host network.
+        for plan_net in [NetMode::None, NetMode::Loopback, NetMode::Full] {
+            assert_eq!(
+                effective_net_for_phase(&Phase::Check(c()), plan_net),
+                NetMode::Loopback,
+                "plan_net={plan_net:?}"
+            );
         }
     }
 

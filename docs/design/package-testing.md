@@ -51,9 +51,20 @@ Three consequences fall out of this placement, all intended:
   meson, and ctest all expect to run it. (Testing the *installed* tree is
   Part 2's job, not this.)
 - **Hermetic, like every phase.** The check pass inherits the build
-  sandbox: network is denied, it runs as the build operator, and it
-  cannot write the staging tree. A suite that needs the network will fail
-  -- recorded truthfully, not worked around.
+  sandbox: it runs as the build operator and cannot write the staging
+  tree. A suite that needs the *external* network will fail -- recorded
+  truthfully, not worked around.
+- **Loopback, and only loopback.** Unlike the phases that feed the
+  artifact, check gets `NetMode::Loopback`: a private netns with `lo` up.
+  It runs after the reproducibility gate, so a suite can no longer
+  perturb an output that is already built, compared and published -- the
+  usual reason to withhold the network does not apply here. Suites that
+  fork a shim daemon on 127.0.0.1 and connect back to it are common
+  enough (rsync, perl) that denying lo cost real coverage: they did not
+  degrade to a skip, they failed wholesale or hung until the phase timed
+  out. The netns is unshared per sandbox, so lo reaches neither the host
+  nor a concurrently-running build; `pkg-sandbox/tests/escape.rs` pins
+  both directions of that isolation.
 
 ### Per-probe check command
 

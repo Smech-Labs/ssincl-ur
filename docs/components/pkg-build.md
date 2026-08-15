@@ -167,7 +167,8 @@ sysroot".
 ## Key invariants
 
 - Each phase runs in a fresh sandbox.
-- Network access defaults to none. Configure phase may request loopback (some autoconf macros need it). Build/check should never need network -- packages requiring it are flagged.
+- Network access defaults to none. Configure phase may request loopback (some autoconf macros need it). Build and install should never need network -- packages requiring it are flagged.
+- Check runs with `NetMode::Loopback` unconditionally: a private netns with `lo` up and nothing beyond it. It runs after the reproducibility gate, against artifacts already built, compared and published, so nothing the suite observes can reach the output -- which is what makes lo free to grant there and not in the phases that feed the artifact. Suites that stand up a shim daemon on 127.0.0.1 and talk to themselves (rsync's daemon tests, perl's `dist/IO` socket tests) need it; without it they get `ENETUNREACH` and either fail en masse or wedge the run. The netns is per sandbox, so lo reaches neither the host nor a concurrent build.
 - `SOURCE_DATE_EPOCH` set; LANG=C.UTF-8; reproducibility-friendly env.
 - Staging directory is empty before first phase, populated by install phase.
 - Install phase output is hashed; `BuildOutput.files` enumerates with content hashes.

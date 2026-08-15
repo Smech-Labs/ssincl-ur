@@ -17,9 +17,12 @@ use crate::error::Error;
 /// duplicates are rejected.
 ///
 /// `net` is plan-wide. The runner tightens it per phase: `Loopback` is
-/// honored for `Configure` only; `Build`, `Check`, and `Install` always
-/// run with `NetMode::None`. `NetMode::Full` is allowed but is a
-/// reproducibility-CI flag, not a hard reject.
+/// honored for `Configure` only; `Build` and `Install` always run with
+/// `NetMode::None`. `Check` always runs with `NetMode::Loopback` -- it
+/// runs after the reproducibility gate, so a private lo cannot reach the
+/// artifact, and test suites that stand up a shim daemon on 127.0.0.1
+/// need it. `NetMode::Full` is allowed but is a reproducibility-CI flag,
+/// not a hard reject.
 #[derive(Debug, Clone)]
 pub struct BuildPlan {
     /// Path of the unpacked source tree as the build phases see
@@ -58,8 +61,9 @@ pub struct CheckPlan {
     pub source_tree: PathBuf,
     pub command: Command,
     pub env: Vec<(String, String)>,
-    /// Plan-wide net request. Tightened to `NetMode::None` for the
-    /// check run regardless, exactly as a `Phase::Check` would be.
+    /// Inert. The check run resolves to `NetMode::Loopback` regardless,
+    /// exactly as a `Phase::Check` would. Kept so the struct still mirrors
+    /// `BuildPlan` field-for-field.
     pub net: NetMode,
     pub sysroot: Option<PathBuf>,
     /// Host directory pkg-sandbox pivots to `/build` (the retained
@@ -81,7 +85,10 @@ pub enum Phase {
     Configure(Command),
     /// Compile phase. Network is forced off regardless of plan.net.
     Build(Command),
-    /// Test phase. Network is forced off regardless of plan.net.
+    /// Test phase. Always gets a private loopback (`NetMode::Loopback`)
+    /// regardless of plan.net -- lifted from None so suites can run a
+    /// shim daemon on 127.0.0.1, clamped from Full because the host
+    /// network stays out of reach.
     Check(Command),
     /// Install phase. Network is forced off; the phase env gets
     /// `DESTDIR=<staging>` overlaid on top of the canonical+plan env.

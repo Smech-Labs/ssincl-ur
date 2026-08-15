@@ -405,6 +405,8 @@ pub fn run_with_progress(
                     source_tree: pp.plan.source_tree.clone(),
                     command: cmd.clone(),
                     env: pp.plan.env.clone(),
+                    // Inert: pkg-build resolves a Check phase to
+                    // NetMode::Loopback regardless of what is set here.
                     net: pkg_build::NetMode::None,
                     sysroot: pp.plan.sysroot.clone(),
                     work_dir: pp.plan.work_dir.clone(),
