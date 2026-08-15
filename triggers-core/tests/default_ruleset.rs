@@ -10,8 +10,8 @@ use triggers_core::default_ruleset;
 #[test]
 fn ruleset_has_expected_count() {
     let r = default_ruleset();
-    // 17 rules per docs/design/triggers.md.
-    assert_eq!(r.len(), 17);
+    // 18 rules per docs/design/triggers.md.
+    assert_eq!(r.len(), 18);
 }
 
 // The two that realize what a package declared, rather than regenerating a
@@ -81,6 +81,7 @@ fn pinned_rules_present() {
     for required in [
         "ldconfig",
         "depmod",
+        "gdk-pixbuf-query-loaders",
         "gtk-update-icon-cache",
         "update-desktop-database",
         "update-mime-database",
@@ -110,6 +111,49 @@ fn ldconfig_pattern_matches_a_real_library_path() {
     assert!(ldc.matches_path(&PathBuf::from("/usr/lib/libc.so.6")));
     assert!(ldc.matches_path(&PathBuf::from("/usr/lib64/libpthread.so.0")));
     assert!(!ldc.matches_path(&PathBuf::from("/usr/share/foo")));
+}
+
+// gdk-pixbuf reaches its loader modules only through loaders.cache, which
+// nothing else writes. The watch must cover the module directory without
+// covering the cache file itself: the rule's own output sits one level up,
+// and watching it would make every fire re-trigger the next one.
+#[test]
+fn gdk_pixbuf_query_loaders_watches_modules_not_its_own_output() {
+    use std::path::PathBuf;
+    let r = default_ruleset();
+    let q = r
+        .iter()
+        .find(|x| x.name == "gdk-pixbuf-query-loaders")
+        .unwrap();
+
+    assert!(q.matches_path(&PathBuf::from(
+        "/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so"
+    )));
+    assert!(
+        !q.matches_path(&PathBuf::from(
+            "/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
+        )),
+        "watching the generated cache would re-trigger the rule on its own output"
+    );
+
+    // --update-cache rescans the whole module directory, so the rule carries
+    // no per-match argument and resolver::derive must leave it alone.
+    assert_eq!(q.command.args, vec!["--update-cache".to_string()]);
+
+    // The cache is a single generated file: no package may ship it.
+    assert!(triggers_core::ghost_paths().contains(&"/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"));
+}
+
+// A loader module is a dlopened plugin, not a library on the link path.
+// ldconfig has nothing to say about it, and firing there would be noise.
+#[test]
+fn loader_modules_do_not_fire_ldconfig() {
+    use std::path::PathBuf;
+    let r = default_ruleset();
+    let ldc = r.iter().find(|x| x.name == "ldconfig").unwrap();
+    assert!(!ldc.matches_path(&PathBuf::from(
+        "/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so"
+    )));
 }
 
 // preset-all cannot run on a live system: it walks the whole unit search

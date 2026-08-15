@@ -17,6 +17,7 @@ A trigger is `(watch-glob, command)`. After every package transaction (install, 
 /usr/lib/modules/*                        -> depmod -a <kver>
 /usr/lib/sysusers.d/**                    -> systemd-sysusers <conf>
 /usr/lib/tmpfiles.d/**                    -> systemd-tmpfiles --create <conf>
+/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/** -> gdk-pixbuf-query-loaders --update-cache
 /usr/share/icons/**                       -> gtk-update-icon-cache <theme>
 /usr/share/applications/**                -> update-desktop-database
 /usr/share/mime/**                        -> update-mime-database /usr/share/mime
@@ -89,6 +90,31 @@ is the same disposition `systemctl daemon-reload` already has, for the same
 reason: a tool that addresses live machine state has nothing to say to a tree
 that has never booted. Revisit once we have looked at what our shipped
 `tmpfiles.d` actually contains.
+
+### Image loader modules
+
+`gdk-pixbuf` dispatches image decoding to loader modules under
+`/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/`, and finds them only through the
+`loaders.cache` index next to that directory. Nothing generates the index today,
+so a shipped loader module is dead on arrival: the library falls back to the
+formats compiled into it and every other format fails to decode. The visible
+symptom is not an error but missing pixels -- undecoded SVG icons across an
+entire icon theme, and a desktop backdrop that never loads.
+
+The index cannot be baked when gdk-pixbuf itself builds, because the loader set
+is not known then: a loader arrives later, in a different package, and the cache
+written at gdk-pixbuf build time would not mention it. That is the same argument
+the rest of this table rests on -- the tool is system-owned, the packages just
+drop files where it watches.
+
+`2.10.0` is gdk-pixbuf's module ABI version, frozen upstream in `meson.build` and
+independent of the package version; hardcoding it is what every reference distro
+does. The output is a single generated file, so `loaders.cache` joins
+`ghost_paths()`: no package may ship it, exactly as with `install-info`'s
+`/usr/share/info/dir`. `--update-cache` rescans the whole module directory and
+writes the index itself, so unlike the parameterized rules it needs no argument
+derived from the matched paths. Output lands under `/usr`, so it ships inside a
+composed image and survives a factory reset -- no first-boot pass required.
 
 Additional triggers added by RFC: written proposal, design rationale, security review, then maintainer-team merge.
 

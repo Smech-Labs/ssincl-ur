@@ -2,8 +2,29 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/triggers-core.md"
 progress_pct = 100
-last_updated = "2026-07-31"
+last_updated = "2026-08-15"
 notes = """
+2026-08-15 (RFC: gdk-pixbuf-query-loaders rule added): nothing generated
+/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache, which is the only way
+gdk-pixbuf finds its loader modules. The shipped libpixbufloader-gif.so was
+therefore dead, and so would be any loader added later. Found chasing an
+xfdesktop SIGSEGV on the VM: with no SVG loader, all 11 shipped xfce
+wallpapers and adwaita-icon-theme's 721 SVG icons fail to decode. The cache
+cannot be baked when gdk-pixbuf builds -- a loader arrives later, in another
+package, and that cache would not name it -- so it belongs here with the rest
+of the system-owned regenerators. Watches the loaders/ directory but NOT the
+cache file (which sits one level up); watching the output would make each fire
+re-trigger the next, and a test pins that. `--update-cache` rescans the module
+directory itself, so no resolver entry and no per-match argument. `2.10.0` is
+gdk-pixbuf's module ABI version, frozen in its meson.build and independent of
+the package version -- hardcoded, as in Fedora/Arch/Clear. Output is a single
+generated file, so it joins ghost_paths() alongside install-info's
+/usr/share/info/dir; autobuilder-core's merge_output_files then keeps it out of
+every manifest. Under /usr, so it ships in a composed image and survives a
+factory reset -- no first-boot pass. Ruleset count 17 -> 18; default_ruleset
+suite updated (+2 tests: watch-vs-own-output, and that a loader module does not
+also fire ldconfig). Doc: docs/design/triggers.md.
+
 2026-07-31 (RFC: systemctl-preset presets units, not everything): the
 preset-all form landed 2026-07-27 cannot run on a live system. It walks every
 unit file in the search path, /run/systemd/transient included, and fails on the

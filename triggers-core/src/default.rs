@@ -69,6 +69,22 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
             &["/usr/lib/tmpfiles.d"],
             &["/etc", "/var"],
         ),
+        // gdk-pixbuf finds its loader modules only through this index, and
+        // nothing else writes it -- without the rule a shipped loader is dead
+        // and every format not compiled into the library fails to decode.
+        // Cannot be baked when gdk-pixbuf builds: a loader arrives later, in
+        // another package, and that cache would not mention it. `2.10.0` is
+        // the module ABI version (frozen upstream in meson.build), not the
+        // package version. --update-cache rescans the directory itself, so
+        // no per-match argument and no resolver entry.
+        rule(
+            "gdk-pixbuf-query-loaders",
+            &["/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/**"],
+            "/usr/bin/gdk-pixbuf-query-loaders",
+            &["--update-cache"],
+            &["/usr/lib/gdk-pixbuf-2.0"],
+            &["/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"],
+        ),
         rule(
             "gtk-update-icon-cache",
             &["/usr/share/icons/**"],

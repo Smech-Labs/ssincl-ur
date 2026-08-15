@@ -22,6 +22,7 @@ pub fn ghost_paths() -> &'static [&'static str] {
     &[
         "/etc/ld.so.cache",
         "/etc/ld.so.cache~",
+        "/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache",
         "/usr/share/info/dir",
     ]
 }
