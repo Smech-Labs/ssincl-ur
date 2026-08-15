@@ -1,9 +1,75 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
-progress_pct = 83
-last_updated = "2026-08-14"
+progress_pct = 84
+last_updated = "2026-08-15"
 notes = """
+2026-08-15 (`pkg list --collapse=roots`, maintainer-requested): closes the gap
+the collapse inversion left open below. A set covered its DECLARED members
+only, so libX11 -- which no curated set will ever list, and which is on the
+machine because xorg-server links it -- sat in the residue reading as
+unaccounted-for. Two workarounds were weighed and rejected: growing the sets to
+name the libraries (a closure mirror maintained by hand, and the member
+fraction stops meaning anything a human decided) and hiding `libX*` on the
+display side (a naming-convention heuristic that hides exactly the rows a
+residue exists to show -- a hand-installed libX11, or one left behind after the
+desktop was removed).
+
+New level, ordered above `sets` and now the default for the installed listing:
+a row is covered when a selection root REACHES it over the installed capability
+graph, and package roots participate at last -- roots().packages() was being
+read by nothing. Measured on the same VM state as the entry below: none 303,
+main 199, sets 129, roots 47. The set rows read `+xorg [30/30 members, +53
+dependencies]`, which is the maintainer's mockup.
+
+What the residue is now, and it is not a display bug: the seed/base install
+(bash, glibc, systemd, coreutils, ...) which has no recorded root at all, plus
+tumbler -- an xfce thumbnailer no set names and no soname reaches.
+
+Closure source (the thing the entry below said needed deciding): a state-local
+walk, common/depgraph.rs. Providers and requires over `soname:`/`package:`
+only, built from the same state read that produces the rows, so no chain index
+is involved and the listing still works with no repo reachable. Deliberate
+approximations, both commented: version ranges on a require are ignored, and
+every installed provider of a capability is followed rather than one being
+guessed at. Over-crediting hides a row something on the machine really needs;
+under-crediting would report a needed library as unexplained.
+
+Rendering. A set has no row of its own, so it gets one, now with both halves:
+`[30/30 members, +53 dependencies]`. A package root already HAS its row, so it
+keeps it and gains a note: `htop 3.5.2-4 Common [/bin, /data] [root, +7
+dependencies]`. A root that pulled nothing in still says `[root]` -- the marker
+is what separates intent from residue, so it cannot be conditional on the
+count. A package root whose package is gone (removed behind pkg's back) gets a
+synthesised row reading `(not installed)`, same principle as a set the chain no
+longer defines.
+
+Counting: `deps` is distinct package NAMES reached but not named, the same unit
+as members, so neither half of the bracket moves with the collapse level. Union
+credit, same rule and same price as members: a library three roots reach is
+counted by all three and hidden once (libX11/lib on that VM is
+`+lightdm-login, +xfce, +xorg`). Unit-tested so it does not get "fixed" back.
+
+`sets` deliberately does NOT walk the closure -- it answers what a set
+literally names, and a level that quietly answered more would leave `roots`
+with nothing to be. `--collapse=roots --all` is REFUSED, not degraded:
+reachability is a fact about an installed graph and there is no honest answer
+for it over a catalogue.
+
+JSON: `covered_by` keeps its exact meaning (declared membership, set roots,
+bare names) and `pulled_by` is new (closure, sigil-qualified `+xorg` vs `htop`,
+because set and package names share one namespace). `sets[]` gains
+`deps_pulled`; `package_roots[]` is new. JSON on the installed path always
+walks the closure, whatever the level -- attribution has never depended on a
+human-presentation flag.
+
+Docs: JSON.md and VERBOSITY.md updated here. pkg-list.1,
+docs/components/pkg-cli.md and docs/design/package-sets.md still describe
+`sets` as the default -- shared tree, awaiting maintainer approval to edit.
+
+Unchanged from below and still open: with a set-aware level as the default,
+common::repo_sets does a second uncached TUF refresh per repo per invocation.
+
 2026-08-14 (--force reaches resolution, cross-lane, maintainer-sanctioned):
 all four mutating verbs now pass --force to BOTH phases -- plan_with(goals,
 PlanOptions { force }) as well as ApplyOptions { force }. Previously the flag

@@ -77,6 +77,55 @@ fn write_set_roots(state_root: &std::path::Path, sets: &[&str]) {
     state.write_roots(&roots).unwrap();
 }
 
+/// Record each name as an installed package selection root.
+fn write_package_roots(state_root: &std::path::Path, packages: &[&str]) {
+    let mut state = pkg_state::open(state_root).unwrap();
+    let mut roots = state.roots().clone();
+    for p in packages {
+        roots.add_package(*p);
+    }
+    state.write_roots(&roots).unwrap();
+}
+
+/// A state where the dependency edges are real: xorg-server links libX11,
+/// libX11 links libxcb, and htop stands beside them owing nothing. No set
+/// names a library -- that is the shape a curated set actually has.
+fn x11_state() -> (std::path::PathBuf, std::path::PathBuf, tempfile::TempDir) {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let state_root = tmp.path().join("state");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&state_root).unwrap();
+
+    let dep = |name: &str, subpkg: &str, provides: &[&str], requires: &[&str]| {
+        let mut m = sub(name, subpkg, "1.0", 1);
+        for p in provides {
+            m.deps.provides.insert(pkg_format::Capability::soname(*p), Default::default());
+        }
+        for r in requires {
+            m.deps.requires.insert(pkg_format::Capability::soname(*r), "*".to_string());
+        }
+        m
+    };
+    let manifests = [
+        dep("xorg-server", "bin", &[], &["libX11.so.6"]),
+        dep("libX11", "lib", &["libX11.so.6"], &["libxcb.so.1"]),
+        dep("libX11", "dev", &[], &[]),
+        dep("libxcb", "lib", &["libxcb.so.1"], &[]),
+        dep("htop", "bin", &[], &[]),
+    ];
+    let mut state = pkg_state::open(&state_root).unwrap();
+    {
+        let mut tx = state.begin_transaction().unwrap();
+        for m in &manifests {
+            write_manifest_canonical(&repo, m);
+            tx.add(m.clone()).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    (repo, state_root, tmp)
+}
+
 fn stdout_of(out: &std::process::Output) -> String {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).to_string()
@@ -505,6 +554,140 @@ fn list_all_sets_collapses_repo_rows() {
     // The residue is collapsed by name: the sets level sits above `main`, so
     // asking for it asks for everything below it too.
     assert!(s.contains("[/lib]"), "{s}");
+}
+
+/// The default level, end to end: `+xorg` names one package and accounts for
+/// the two libraries behind it, which no curated set would ever have listed.
+#[test]
+fn list_roots_collapses_the_dependency_closure_too() {
+    let (repo, state, _g) = x11_state();
+    write_sets(&repo, &[("xorg", &["xorg-server"])]);
+    write_set_roots(&state, &["xorg"]);
+    let s = stdout_of(&run(&[
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+    ]));
+    assert!(s.contains("[1/1 members, +2 dependencies]"), "{s}");
+    for gone in ["xorg-server", "libX11 ", "libxcb"] {
+        assert!(!s.contains(gone), "{gone} should be covered by +xorg:\n{s}");
+    }
+    // Reached by no runtime edge, and named by nobody: still on the listing.
+    assert!(s.contains("libX11/dev"), "{s}");
+    assert!(s.contains("htop"), "{s}");
+}
+
+/// `sets` is still the narrower question, and answering it must not start
+/// walking closures behind the operator's back.
+#[test]
+fn list_sets_level_leaves_the_pulled_in_libraries_visible() {
+    let (repo, state, _g) = x11_state();
+    write_sets(&repo, &[("xorg", &["xorg-server"])]);
+    write_set_roots(&state, &["xorg"]);
+    let s = stdout_of(&run(&[
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+        "--collapse=sets",
+    ]));
+    assert!(s.contains("[1/1 members]"), "{s}");
+    assert!(!s.contains("dependencies"), "the closure is not this level's question:\n{s}");
+    assert!(s.contains("libX11"), "{s}");
+    assert!(s.contains("libxcb"), "{s}");
+}
+
+/// A package root is intent with no `+row` to summarise into, so its own row
+/// stays and is marked as the root it is.
+#[test]
+fn list_roots_marks_a_package_root_and_hides_what_it_pulled() {
+    let (repo, state, _g) = x11_state();
+    write_package_roots(&state, &["xorg-server"]);
+    let s = stdout_of(&run(&[
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+    ]));
+    assert!(s.contains("[root, +2 dependencies]"), "{s}");
+    assert!(s.contains("xorg-server"), "the root keeps its row:\n{s}");
+    assert!(!s.contains("libxcb"), "{s}");
+    assert!(s.contains("htop"), "an unexplained row stays:\n{s}");
+}
+
+/// Recorded intent whose package is gone gets a row saying so, rather than
+/// vanishing with it.
+#[test]
+fn list_roots_reports_a_package_root_that_is_not_installed() {
+    let (repo, state, _g) = x11_state();
+    write_package_roots(&state, &["ghost"]);
+    let s = stdout_of(&run(&[
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+    ]));
+    assert!(s.contains("ghost"), "{s}");
+    assert!(s.contains("(not installed)"), "{s}");
+}
+
+/// JSON carries both attributions: what a root names, and what it reaches.
+#[test]
+fn list_roots_json_separates_named_from_reached() {
+    let (repo, state, _g) = x11_state();
+    write_sets(&repo, &[("xorg", &["xorg-server"])]);
+    write_set_roots(&state, &["xorg"]);
+    write_package_roots(&state, &["htop"]);
+    let out = run(&[
+        "--json",
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let pkgs = v["packages"].as_array().unwrap();
+    let of = |name: &str, subpkg: &str| {
+        pkgs.iter()
+            .find(|p| p["name"] == name && p["subpkg"] == subpkg)
+            .unwrap_or_else(|| panic!("{name}/{subpkg} absent: {v}"))
+            .clone()
+    };
+    // libX11 is nobody's member and +xorg's dependency.
+    assert_eq!(of("libX11", "lib")["covered_by"], serde_json::json!([]), "{v}");
+    assert_eq!(of("libX11", "lib")["pulled_by"], serde_json::json!(["+xorg"]), "{v}");
+    assert_eq!(of("xorg-server", "bin")["covered_by"], serde_json::json!(["xorg"]), "{v}");
+    assert_eq!(v["sets"][0]["deps_pulled"], 2, "{v}");
+    assert_eq!(v["package_roots"][0]["name"], "htop", "{v}");
+    assert_eq!(v["package_roots"][0]["installed"], true, "{v}");
+    assert_eq!(v["package_roots"][0]["deps_pulled"], 0, "{v}");
+}
+
+/// Reachability is a fact about an installed graph. There is no honest answer
+/// for it over a catalogue, so the combination is refused rather than quietly
+/// degraded to a level the operator did not ask for.
+#[test]
+fn list_roots_is_refused_over_the_catalogue() {
+    let (repo, state, _g) = x11_state();
+    let out = run(&[
+        "--repo",
+        repo.to_str().unwrap(),
+        "--state-root",
+        state.to_str().unwrap(),
+        "list",
+        "--all",
+        "--collapse=roots",
+    ]);
+    assert!(!out.status.success());
+    let e = String::from_utf8_lossy(&out.stderr);
+    assert!(e.contains("selection roots"), "{e}");
 }
 
 #[test]

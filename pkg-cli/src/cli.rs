@@ -741,8 +741,11 @@ pub enum Collapse {
     None,
     /// Runtime subpackages collapse into one row per package name.
     Main,
-    /// Rows an installed set covers collapse into one `+set` row.
+    /// Rows an installed set names collapse into one `+set` row.
     Sets,
+    /// Rows any selection root -- set or package -- reaches collapse into
+    /// that root's row, membership and dependency closure alike.
+    Roots,
 }
 
 #[derive(Args, Debug)]
@@ -758,15 +761,19 @@ pub struct ListArgs {
         long,
         value_enum,
         value_name = "LEVEL",
-        help = "How far to collapse the listing. `sets` (the default) covers \
-                every row an installed set explains with one `+set` row; \
-                `main` collapses each package's runtime subpackages (bin, lib, \
-                data, boot, mod, ...) into one row `name V-R repo [/bin, /lib]` \
-                and leaves non-runtime ones (dev, man, doc, lang, server, \
-                debug, debugsrc, source) on their own `name/subpkg` row; `none` \
-                is one row per subpackage. Defaults to `main` under --all: your \
-                installed sets explain your machine, not the chain's catalogue. \
-                Presentation only -- JSON is always the flat list."
+        help = "How far to collapse the listing. `roots` (the default) shows \
+                what you chose -- one row per selection root, covering every \
+                row that root's members and their dependency closure account \
+                for; `sets` covers only what a set literally names, leaving \
+                the libraries it pulled in on their own rows; `main` collapses \
+                each package's runtime subpackages (bin, lib, data, boot, mod, \
+                ...) into one row `name V-R repo [/bin, /lib]` and leaves \
+                non-runtime ones (dev, man, doc, lang, server, debug, \
+                debugsrc, source) on their own `name/subpkg` row; `none` is one \
+                row per subpackage. Defaults to `main` under --all, and `roots` \
+                is refused there: your selection roots explain your machine, \
+                not the chain's catalogue. Presentation only -- JSON is always \
+                the flat list."
     )]
     pub collapse: Option<Collapse>,
 }

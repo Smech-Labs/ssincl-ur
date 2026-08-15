@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use pkg_resolve::PackageId;
+
 use crate::cli::{Collapse, ListArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::chain::RepoChain;
 use crate::common::{
-    build_chain, repo_owners, repo_sets,
+    build_chain, depgraph::DepGraph, repo_owners, repo_sets,
     subpkg::{is_runtime, member_present},
     verbose,
 };
@@ -24,32 +26,48 @@ struct Row {
 pub fn run(ctx: &Ctx, args: ListArgs) -> Result<(), Error> {
     // The listing is denominated in what the operator chose, not in what the
     // classifier produced: a bare name is something someone typed, a subpkg
-    // split is something autobuilder-classify decided. Hence `sets` by default
-    // -- but only for the installed set. Your selection roots explain your
-    // machine; they have no business filtering the chain's catalogue, and
+    // split is something autobuilder-classify decided. Hence `roots` by
+    // default -- but only for the installed set. Your selection roots explain
+    // your machine; they have no business filtering the chain's catalogue, and
     // asking them to would make `--all` depend on a state read it does not
     // otherwise need.
-    let level = args.collapse.unwrap_or(if args.all { Collapse::Main } else { Collapse::Sets });
+    let level = args.collapse.unwrap_or(if args.all { Collapse::Main } else { Collapse::Roots });
+    if args.all && level == Collapse::Roots {
+        // Refused rather than silently degraded to `sets`: what a root reaches
+        // is a fact about this machine's installed graph, and there is no
+        // honest answer for it over a catalogue nothing has been installed
+        // from.
+        return Err(Error::InvalidArg(
+            "--collapse=roots explains the installed set from this machine's selection roots; \
+             --all lists the chain's catalogue. Use --collapse=sets or --collapse=main."
+                .to_string(),
+        ));
+    }
 
     // --all lists the repo set, so it must build the full chain index. The
     // installed set only needs a `repo` label per name, which comes from the
-    // cheap pin-file owner map -- no manifest walk. The set overlay needs the
+    // cheap pin-file owner map -- no manifest walk. The root overlay needs the
     // chain's sets.json too; on the installed path that is another
     // metadata-only read, not a reason to build the index.
     //
-    // JSON always carries set attribution, whatever the collapse level: it
+    // JSON always carries root attribution, whatever the collapse level: it
     // attributes and never removes, so the key costs a consumer nothing and
     // its presence must not depend on a human-presentation flag.
-    let want_view = level == Collapse::Sets || ctx.json;
-    let (rows, published) = if args.all {
+    let want_view = level == Collapse::Sets || level == Collapse::Roots || ctx.json;
+    // `sets` deliberately does not walk the closure: it answers what a set
+    // literally names, and a level that quietly answered more than it was
+    // asked would leave `roots` with nothing to be. JSON is the exception it
+    // always is -- it carries every attribution at every level.
+    let want_graph = level == Collapse::Roots || ctx.json;
+    let (rows, graph, published) = if args.all {
         let chain = build_chain(ctx, false)?;
         let published =
             want_view.then(|| chain.repos.iter().map(|r| (r.name.clone(), r.sets.clone())).collect());
-        (gather_repo(&chain), published)
+        (gather_repo(&chain), None, published)
     } else {
-        let rows = gather_installed(ctx, &repo_owners(ctx)?)?;
+        let (rows, graph) = gather_installed(ctx, &repo_owners(ctx)?, want_graph)?;
         let published = if want_view { published_sets(ctx) } else { None };
-        (rows, published)
+        (rows, graph, published)
     };
     verbose::log(
         1,
@@ -57,18 +75,26 @@ pub fn run(ctx: &Ctx, args: ListArgs) -> Result<(), Error> {
     );
     let view = match published {
         Some(p) => {
-            let roots = match set_roots(ctx) {
-                Ok(r) => r,
+            let sel = match selection_roots(ctx) {
+                Ok(mut sel) => {
+                    // A package root says something about a machine, so it
+                    // covers nothing in a catalogue listing -- and nothing at
+                    // the `sets` level either, which is about sets.
+                    if args.all || !want_graph {
+                        sel.packages.clear();
+                    }
+                    sel
+                }
                 // --all's rows come from the chain and the installed state only
                 // overlays them, so an unreadable state (the common non-root
                 // case) degrades to no collapse rather than failing the query.
                 Err(e) if args.all => {
                     eprintln!("warning: cannot read installed state: {e}");
-                    Vec::new()
+                    Selection::default()
                 }
                 Err(e) => return Err(e),
             };
-            Some(SetView::build(&roots, &p, &rows, &ctx.include_subpkgs))
+            Some(RootView::build(&sel, &p, &rows, &ctx.include_subpkgs, graph.as_ref()))
         }
         None => None,
     };
@@ -76,17 +102,18 @@ pub fn run(ctx: &Ctx, args: ListArgs) -> Result<(), Error> {
         emit_json(args.all, &rows, view.as_ref());
         return Ok(());
     }
-    let collapsed = level == Collapse::Sets;
+    let collapsed = matches!(level, Collapse::Sets | Collapse::Roots);
     let kept: Vec<&Row> = match (&view, collapsed) {
         (Some(v), true) => {
-            rows.iter().zip(&v.covered_by).filter(|(_, c)| c.is_empty()).map(|(r, _)| r).collect()
+            rows.iter().enumerate().filter(|(i, _)| !v.hidden(*i)).map(|(_, r)| r).collect()
         }
         _ => rows.iter().collect(),
     };
     let mut lines = if level == Collapse::None { flat(&kept) } else { collapse_main(&kept) };
     if collapsed {
         if let Some(v) = &view {
-            lines.extend(v.lines());
+            lines.extend(v.set_lines());
+            v.mark_package_roots(&mut lines);
         }
     }
     print_lines(&mut lines);
@@ -108,10 +135,16 @@ fn published_sets(ctx: &Ctx) -> Option<Vec<(String, pkg_set::SetsJson)>> {
 }
 
 /// Installed set from pkg-state, each subpkg attributed to the repo that pins
-/// its name (from the cheap [`repo_owners`] map).
-fn gather_installed(ctx: &Ctx, owners: &BTreeMap<String, String>) -> Result<Vec<Row>, Error> {
+/// its name (from the cheap [`repo_owners`] map), plus the capability graph
+/// the root overlay walks -- built from the same read, since both want every
+/// installed manifest and opening the state twice would double the cost.
+fn gather_installed(
+    ctx: &Ctx,
+    owners: &BTreeMap<String, String>,
+    want_graph: bool,
+) -> Result<(Vec<Row>, Option<DepGraph>), Error> {
     let state = pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-    Ok(state
+    let rows = state
         .list()
         .map(|(id, m)| Row {
             name: id.name.clone(),
@@ -122,7 +155,10 @@ fn gather_installed(ctx: &Ctx, owners: &BTreeMap<String, String>) -> Result<Vec<
             arch: m.package.arch.clone(),
             repo: owners.get(&id.name).cloned(),
         })
-        .collect())
+        .collect();
+    let graph = want_graph
+        .then(|| DepGraph::of(state.list().map(|(id, m)| (PackageId::new(&id.name, &id.subpkg), m))));
+    Ok((rows, graph))
 }
 
 /// Every package the chain makes current, after name-level shadowing.
@@ -154,6 +190,11 @@ struct Line {
     vr: String,
     repo: String,
     bracket: Option<String>,
+    /// What a *root* row carries beyond its content: `[root, +12 dependencies]`.
+    /// Separate from `bracket` because a package root is an ordinary row that
+    /// happens to be recorded intent -- it keeps its subpkg bracket and gains
+    /// this, rather than trading one for the other.
+    note: Option<String>,
 }
 
 fn vr(r: &Row) -> String {
@@ -176,6 +217,7 @@ fn flat(rows: &[&Row]) -> Vec<Line> {
             vr: vr(r),
             repo: repo_str(r),
             bracket: None,
+            note: None,
         })
         .collect()
 }
@@ -207,6 +249,7 @@ fn collapse_main(rows: &[&Row]) -> Vec<Line> {
                     vr: vr(r),
                     repo: repo_str(r),
                     bracket: None,
+                    note: None,
                 });
             }
         }
@@ -226,17 +269,22 @@ fn collapse_main(rows: &[&Row]) -> Vec<Line> {
                 token: name.to_string(),
                 repo,
                 bracket: Some(bracket),
+                note: None,
             });
         }
     }
     lines
 }
 
-fn print_lines(lines: &mut [Line]) {
+fn sort_lines(lines: &mut [Line]) {
     lines.sort_by(|a, b| {
         (&a.name, a.kind, &a.subpkg, &a.version, a.release)
             .cmp(&(&b.name, b.kind, &b.subpkg, &b.version, b.release))
     });
+}
+
+fn print_lines(lines: &mut [Line]) {
+    sort_lines(lines);
     if lines.is_empty() {
         println!("(no packages)");
         return;
@@ -246,19 +294,29 @@ fn print_lines(lines: &mut [Line]) {
     let rw = lines.iter().map(|l| l.repo.len()).max().unwrap();
     for l in lines {
         let mut s = format!("{:<tw$}  {:<vw$}  {:<rw$}", l.token, l.vr, l.repo);
-        if let Some(b) = &l.bracket {
+        for extra in [&l.bracket, &l.note].into_iter().flatten() {
             s.push_str("  ");
-            s.push_str(b);
+            s.push_str(extra);
         }
         println!("{}", s.trim_end());
     }
 }
 
-/// The installed set selection roots, in sort order -- which is also claim
-/// order, so a package two sets both name is attributed deterministically.
-fn set_roots(ctx: &Ctx) -> Result<Vec<String>, Error> {
+/// The installed set's selection roots, in sort order -- which is also claim
+/// order, so a package two roots both reach is attributed deterministically.
+#[derive(Default)]
+struct Selection {
+    sets: Vec<String>,
+    packages: Vec<String>,
+}
+
+fn selection_roots(ctx: &Ctx) -> Result<Selection, Error> {
     let state = pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-    Ok(state.roots().sets().map(str::to_string).collect())
+    let roots = state.roots();
+    Ok(Selection {
+        sets: roots.sets().map(str::to_string).collect(),
+        packages: roots.packages().map(str::to_string).collect(),
+    })
 }
 
 /// One set's flattened membership, in the two shapes a member can cover a row.
@@ -299,6 +357,16 @@ impl Cover {
 struct SetSummary {
     name: String,
     repos: Vec<String>,
+    /// Packages this set's closure reaches that its membership never names --
+    /// the libX11 behind an `xorg-server` member. `None` when no dependency
+    /// graph was available (`--collapse=sets`, or a `--all` listing, where
+    /// reachability is not a question about the rows being listed).
+    ///
+    /// Counted in package names, like members are, so the two halves of the
+    /// bracket are denominated the same way and neither moves with the
+    /// collapse level. Credited per root, so a library two roots both reach is
+    /// counted by both -- same rule, and same price, as `present`.
+    deps: Option<usize>,
     /// Members present in the listed set, out of the flattened membership.
     ///
     /// Counted independently per set, so a member two sets both name is
@@ -315,20 +383,47 @@ struct SetSummary {
     unresolved: Option<String>,
 }
 
-/// The set overlay: every root that covers each row (parallel to the row
-/// list), plus a summary per root. Coverage is a union, so which rows survive
-/// is independent of the order the roots are considered in.
-struct SetView {
-    covered_by: Vec<Vec<String>>,
-    sets: Vec<SetSummary>,
+/// One package-root row: a name the operator installed by hand.
+///
+/// A package root is a set of one bare member, and is treated as exactly that
+/// -- same `Cover`, same closure walk, same crediting. What differs is the
+/// rendering: a set has no row of its own so it gets one, while a package
+/// already has its row and only needs marking as intent rather than residue.
+struct PackageSummary {
+    name: String,
+    /// Whether the listing holds the name at all. A root whose package was
+    /// removed behind pkg's back still gets a row: recorded intent that no
+    /// longer has an installation is exactly what an operator needs to see.
+    present: bool,
+    deps: Option<usize>,
 }
 
-impl SetView {
+/// The root overlay: for each row, which roots name it and which roots reach
+/// it, plus a summary per root. Coverage is a union, so which rows survive is
+/// independent of the order the roots are considered in.
+struct RootView {
+    /// Roots whose *membership* names the row. Set roots only -- this is the
+    /// `--collapse=sets` question, and JSON's `covered_by`.
+    covered_by: Vec<Vec<String>>,
+    /// Roots whose *closure* reaches the row, sigil-qualified (`+xorg` for a
+    /// set, `htop` for a package) because set and package names share one
+    /// namespace and an unqualified label could mean either.
+    pulled_by: Vec<Vec<String>>,
+    /// Rows a package root names directly. They survive the collapse: a
+    /// package root has no row but its own, so hiding it would delete the
+    /// intent instead of summarising it.
+    root_row: Vec<bool>,
+    sets: Vec<SetSummary>,
+    packages: Vec<PackageSummary>,
+}
+
+impl RootView {
     fn build(
-        roots: &[String],
+        sel: &Selection,
         published: &[(String, pkg_set::SetsJson)],
         rows: &[Row],
         include: &[String],
+        graph: Option<&DepGraph>,
     ) -> Self {
         let per_repo: Vec<pkg_set::SetsJson> =
             published.iter().map(|(_, s)| s.clone()).collect();
@@ -339,9 +434,16 @@ impl SetView {
         let names: BTreeSet<String> = rows.iter().map(|r| r.name.clone()).collect();
         let ids: BTreeSet<String> =
             rows.iter().map(|r| format!("{}/{}", r.name, r.subpkg)).collect();
-        let mut covered_by: Vec<Vec<String>> = vec![Vec::new(); rows.len()];
-        let mut sets = Vec::new();
-        for name in roots {
+        let row_ids: Vec<PackageId> =
+            rows.iter().map(|r| PackageId::new(&r.name, &r.subpkg)).collect();
+        let mut view = RootView {
+            covered_by: vec![Vec::new(); rows.len()],
+            pulled_by: vec![Vec::new(); rows.len()],
+            root_row: vec![false; rows.len()],
+            sets: Vec::new(),
+            packages: Vec::new(),
+        };
+        for name in &sel.sets {
             let mut s = SetSummary {
                 name: name.clone(),
                 repos: published
@@ -351,6 +453,7 @@ impl SetView {
                     .collect(),
                 present: 0,
                 total: 0,
+                deps: None,
                 unresolved: None,
             };
             if !merged.contains(name) {
@@ -359,12 +462,14 @@ impl SetView {
                 match merged.expand(name) {
                     Err(e) => s.unresolved = Some(e.to_string()),
                     Ok(members) => {
-                        let cover = Cover::of(&members);
-                        for (i, r) in rows.iter().enumerate() {
-                            if cover.covers(r, include) {
-                                covered_by[i].push(name.clone());
+                        let named = view.claim(&Cover::of(&members), rows, include);
+                        for (i, n) in named.iter().enumerate() {
+                            if *n {
+                                view.covered_by[i].push(name.clone());
                             }
                         }
+                        s.deps =
+                            view.credit_closure(graph, &named, &row_ids, rows, &format!("+{name}"));
                         s.total = members.len();
                         s.present =
                             members.iter().filter(|m| member_present(m, &names, &ids)).count();
@@ -373,28 +478,90 @@ impl SetView {
             }
             verbose::log(
                 3,
-                format!("+{}: {}/{} member(s) present{}", s.name, s.present, s.total,
+                format!("+{}: {}/{} member(s) present{}{}", s.name, s.present, s.total,
+                    s.deps.map(|d| format!(", {d} dependency package(s)")).unwrap_or_default(),
                     s.unresolved.as_ref().map(|u| format!(" ({u})")).unwrap_or_default()),
             );
-            sets.push(s);
+            view.sets.push(s);
+        }
+        for name in &sel.packages {
+            let named = view.claim(&Cover::of(std::slice::from_ref(name)), rows, include);
+            for (i, n) in named.iter().enumerate() {
+                if *n {
+                    view.root_row[i] = true;
+                }
+            }
+            let deps = view.credit_closure(graph, &named, &row_ids, rows, name);
+            let present = names.contains(name);
+            verbose::log(
+                3,
+                format!("{name}: package root{}{}", if present { "" } else { ", not installed" },
+                    deps.map(|d| format!(", {d} dependency package(s)")).unwrap_or_default()),
+            );
+            view.packages.push(PackageSummary { name: name.clone(), present, deps });
         }
         verbose::log(
             1,
             format!(
-                "list: {} row(s) covered by {} set root(s)",
-                covered_by.iter().filter(|c| !c.is_empty()).count(),
-                sets.len()
+                "list: {} row(s) explained by {} set root(s) and {} package root(s)",
+                (0..rows.len()).filter(|i| view.hidden(*i) || view.root_row[*i]).count(),
+                view.sets.len(),
+                view.packages.len()
             ),
         );
-        Self { covered_by, sets }
+        view
     }
 
-    /// One row per root, carrying how much of that set is here -- the same
+    /// Which rows a root's membership names directly.
+    fn claim(&self, cover: &Cover, rows: &[Row], include: &[String]) -> Vec<bool> {
+        rows.iter().map(|r| cover.covers(r, include)).collect()
+    }
+
+    /// Walk `named` out to its dependency closure, recording `label` on every
+    /// row it reaches. Returns how many distinct package names the closure
+    /// picked up that the membership never named -- what the root pulled in.
+    fn credit_closure(
+        &mut self,
+        graph: Option<&DepGraph>,
+        named: &[bool],
+        row_ids: &[PackageId],
+        rows: &[Row],
+        label: &str,
+    ) -> Option<usize> {
+        let graph = graph?;
+        let seed: BTreeSet<PackageId> = named
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| **n)
+            .map(|(i, _)| row_ids[i].clone())
+            .collect();
+        let reached = graph.reachable(&seed);
+        let mut deps: BTreeSet<&str> = BTreeSet::new();
+        for (i, r) in rows.iter().enumerate() {
+            if reached.contains(&row_ids[i]) {
+                self.pulled_by[i].push(label.to_string());
+                if !named[i] {
+                    deps.insert(r.name.as_str());
+                }
+            }
+        }
+        Some(deps.len())
+    }
+
+    /// Does a root account for this row well enough to take it off the
+    /// listing? A row a package root names is never hidden -- that row *is*
+    /// the root.
+    fn hidden(&self, i: usize) -> bool {
+        !self.root_row[i] && (!self.covered_by[i].is_empty() || !self.pulled_by[i].is_empty())
+    }
+
+    /// One row per set root, carrying how much of that set is here -- the same
     /// `present/total` fraction `pkg list-sets` prints, so the two commands
-    /// cannot disagree about the same set. Independent of the collapse level:
-    /// the unit is members, which is what the set names, rather than rows,
+    /// cannot disagree about the same set -- and, when the closure was walked,
+    /// what it pulled in beside it. Independent of the collapse level: both
+    /// units are package names, which is what a set names, rather than rows,
     /// which is an artifact of how they are being displayed.
-    fn lines(&self) -> Vec<Line> {
+    fn set_lines(&self) -> Vec<Line> {
         self.sets
             .iter()
             .map(|s| {
@@ -411,20 +578,56 @@ impl SetView {
                     repo: if s.repos.is_empty() { "-".to_string() } else { s.repos.join(",") },
                     bracket: Some(match &s.unresolved {
                         Some(why) => format!("({why})"),
-                        None => format!("[{}/{} members]", s.present, s.total),
+                        None => format!("[{}/{} members{}]", s.present, s.total, deps_suffix(s.deps)),
                     }),
+                    note: None,
                 }
             })
             .collect()
+    }
+
+    /// Mark each package root's own row as the intent it is. A root the
+    /// listing does not hold gets a row of its own saying so.
+    fn mark_package_roots(&self, lines: &mut Vec<Line>) {
+        sort_lines(lines);
+        let mut absent = Vec::new();
+        for p in &self.packages {
+            let note = Some(format!("[root{}]", deps_suffix(p.deps)));
+            match lines.iter_mut().find(|l| l.name == p.name) {
+                Some(l) if p.present => l.note = note,
+                _ => absent.push(Line {
+                    name: p.name.clone(),
+                    kind: 0,
+                    subpkg: String::new(),
+                    version: String::new(),
+                    release: 0,
+                    token: p.name.clone(),
+                    vr: "-".to_string(),
+                    repo: "-".to_string(),
+                    bracket: Some("(not installed)".to_string()),
+                    note: None,
+                }),
+            }
+        }
+        lines.extend(absent);
+    }
+}
+
+fn deps_suffix(deps: Option<usize>) -> String {
+    match deps {
+        Some(1) => ", +1 dependency".to_string(),
+        Some(n) if n > 0 => format!(", +{n} dependencies"),
+        _ => String::new(),
     }
 }
 
 /// `--collapse` is a human-presentation flag; JSON is always the flat
 /// per-subpkg list so a consumer sees every installed/available subpkg
-/// unmerged. Each row carries every set root that covers it (empty when none
-/// does) and the set summaries ride alongside -- attribution, never removal,
-/// which is why it does not depend on the collapse level.
-fn emit_json(all: bool, rows: &[Row], view: Option<&SetView>) {
+/// unmerged. Each row carries every root that names it and every root that
+/// reaches it (empty when none does), and the root summaries ride alongside --
+/// attribution, never removal, which is why it does not depend on the collapse
+/// level.
+fn emit_json(all: bool, rows: &[Row], view: Option<&RootView>) {
     let mut rows: Vec<(usize, &Row)> = rows.iter().enumerate().collect();
     rows.sort_by(|(_, a), (_, b)| {
         (&a.name, &a.subpkg, &a.version, a.release)
@@ -445,6 +648,7 @@ fn emit_json(all: bool, rows: &[Row], view: Option<&SetView>) {
             });
             if let Some(view) = view {
                 o["covered_by"] = serde_json::json!(view.covered_by[*i]);
+                o["pulled_by"] = serde_json::json!(view.pulled_by[*i]);
             }
             o
         }).collect::<Vec<_>>(),
@@ -455,7 +659,13 @@ fn emit_json(all: bool, rows: &[Row], view: Option<&SetView>) {
             "repos":           s.repos,
             "members_present": s.present,
             "members_total":   s.total,
+            "deps_pulled":     s.deps,
             "unresolved":      s.unresolved,
+        })).collect::<Vec<_>>());
+        v["package_roots"] = serde_json::json!(view.packages.iter().map(|p| serde_json::json!({
+            "name":        p.name,
+            "installed":   p.present,
+            "deps_pulled": p.deps,
         })).collect::<Vec<_>>());
     }
     println!("{}", serde_json::to_string_pretty(&v).unwrap());
@@ -492,6 +702,18 @@ mod tests {
         by_repo.into_iter().map(|(r, s)| (r.to_string(), s)).collect()
     }
 
+    fn selection(sets: &[&str], packages: &[&str]) -> Selection {
+        Selection {
+            sets: sets.iter().map(|s| (*s).to_string()).collect(),
+            packages: packages.iter().map(|s| (*s).to_string()).collect(),
+        }
+    }
+
+    /// The `--collapse=sets` view: declared membership, no closure walked.
+    fn view(sets: &[&str], published: &[(String, pkg_set::SetsJson)], rows: &[Row]) -> RootView {
+        RootView::build(&selection(sets, &[]), published, rows, &[], None)
+    }
+
     #[test]
     fn bare_member_covers_runtime_content_only() {
         let c = Cover::of(&members(&["openssl"]));
@@ -525,11 +747,10 @@ mod tests {
     #[test]
     fn a_shared_row_is_credited_to_every_set_that_names_it() {
         let rows = vec![row("openssl", "bin"), row("zlib", "lib")];
-        let v = SetView::build(
-            &["aaa".to_string(), "zzz".to_string()],
+        let v = view(
+            &["aaa", "zzz"],
             &published(&[("Common", "aaa", &["openssl"]), ("Common", "zzz", &["openssl", "zlib"])]),
             &rows,
-            &[],
         );
         assert_eq!(v.covered_by[0], vec!["aaa".to_string(), "zzz".to_string()]);
         assert_eq!(v.covered_by[1], vec!["zzz".to_string()]);
@@ -542,14 +763,13 @@ mod tests {
     #[test]
     fn credited_members_exceed_hidden_rows_when_sets_overlap() {
         let rows = vec![row("openssl", "bin")];
-        let v = SetView::build(
-            &["aaa".to_string(), "zzz".to_string()],
+        let v = view(
+            &["aaa", "zzz"],
             &published(&[("Common", "aaa", &["openssl"]), ("Common", "zzz", &["openssl"])]),
             &rows,
-            &[],
         );
         let credited: usize = v.sets.iter().map(|s| s.present).sum();
-        let hidden = v.covered_by.iter().filter(|c| !c.is_empty()).count();
+        let hidden = (0..rows.len()).filter(|i| v.hidden(*i)).count();
         assert_eq!((credited, hidden), (2, 1));
     }
 
@@ -558,14 +778,9 @@ mod tests {
     #[test]
     fn a_partly_installed_set_reports_the_fraction() {
         let rows = vec![row("openssl", "bin")];
-        let v = SetView::build(
-            &["sys".to_string()],
-            &published(&[("Common", "sys", &["openssl", "zlib", "curl"])]),
-            &rows,
-            &[],
-        );
+        let v = view(&["sys"], &published(&[("Common", "sys", &["openssl", "zlib", "curl"])]), &rows);
         assert_eq!((v.sets[0].present, v.sets[0].total), (1, 3));
-        assert_eq!(v.lines()[0].bracket.as_deref(), Some("[1/3 members]"));
+        assert_eq!(v.set_lines()[0].bracket.as_deref(), Some("[1/3 members]"));
     }
 
     // Union across the chain, not shadowing: two repos defining the same set
@@ -573,14 +788,13 @@ mod tests {
     #[test]
     fn set_row_names_every_contributing_repo() {
         let rows = vec![row("openssl", "bin"), row("zlib", "lib")];
-        let v = SetView::build(
-            &["sys".to_string()],
+        let v = view(
+            &["sys"],
             &published(&[("Base", "sys", &["zlib"]), ("Common", "sys", &["openssl"])]),
             &rows,
-            &[],
         );
         assert_eq!(v.sets[0].present, 2, "the union covers both members");
-        let line = &v.lines()[0];
+        let line = &v.set_lines()[0];
         assert_eq!(line.token, "+sys");
         assert_eq!(line.vr, "-");
         assert_eq!(line.repo, "Base,Common");
@@ -592,26 +806,16 @@ mod tests {
     #[test]
     fn the_member_count_does_not_move_with_the_collapse_level() {
         let rows = vec![row("openssl", "bin"), row("openssl", "lib")];
-        let v = SetView::build(
-            &["sys".to_string()],
-            &published(&[("Common", "sys", &["openssl"])]),
-            &rows,
-            &[],
-        );
-        assert_eq!(v.lines()[0].bracket.as_deref(), Some("[1/1 members]"));
+        let v = view(&["sys"], &published(&[("Common", "sys", &["openssl"])]), &rows);
+        assert_eq!(v.set_lines()[0].bracket.as_deref(), Some("[1/1 members]"));
     }
 
     #[test]
     fn a_root_the_chain_no_longer_defines_covers_nothing() {
         let rows = vec![row("openssl", "bin")];
-        let v = SetView::build(
-            &["ghost".to_string()],
-            &published(&[("Common", "sys", &["openssl"])]),
-            &rows,
-            &[],
-        );
+        let v = view(&["ghost"], &published(&[("Common", "sys", &["openssl"])]), &rows);
         assert!(v.covered_by[0].is_empty());
-        let line = &v.lines()[0];
+        let line = &v.set_lines()[0];
         assert_eq!(line.repo, "-");
         let bracket = line.bracket.clone().unwrap();
         assert!(bracket.contains("not defined by any repo"), "{bracket}");
@@ -622,23 +826,186 @@ mod tests {
     #[test]
     fn an_unexpandable_root_reports_why() {
         let rows = vec![row("openssl", "bin")];
-        let v = SetView::build(
-            &["sys".to_string()],
-            &published(&[("Common", "sys", &["+missing"])]),
-            &rows,
-            &[],
-        );
+        let v = view(&["sys"], &published(&[("Common", "sys", &["+missing"])]), &rows);
         assert!(v.covered_by[0].is_empty());
         assert!(v.sets[0].unresolved.is_some());
-        let bracket = v.lines()[0].bracket.clone().unwrap();
+        let bracket = v.set_lines()[0].bracket.clone().unwrap();
         assert!(bracket.starts_with('('), "{bracket}");
     }
 
     #[test]
     fn no_roots_covers_nothing_and_adds_no_rows() {
         let rows = vec![row("openssl", "bin")];
-        let v = SetView::build(&[], &published(&[("Common", "sys", &["openssl"])]), &rows, &[]);
+        let v = view(&[], &published(&[("Common", "sys", &["openssl"])]), &rows);
         assert_eq!(v.covered_by, vec![Vec::<String>::new()]);
-        assert!(v.lines().is_empty());
+        assert!(v.set_lines().is_empty());
+    }
+
+    // ---- roots: coverage by closure, not by declared membership ----
+
+    /// xorg-server links libX11, libX11 links libxcb; htop is beside them and
+    /// unrelated. The set names only xorg-server, which is what a curated set
+    /// is allowed to look like.
+    fn x11_rows() -> Vec<Row> {
+        vec![
+            row("xorg-server", "bin"),
+            row("libX11", "lib"),
+            row("libX11", "dev"),
+            row("libxcb", "lib"),
+            row("htop", "bin"),
+        ]
+    }
+
+    fn x11_graph() -> DepGraph {
+        DepGraph::from_edges(&[
+            ("xorg-server", "bin", &[], &["soname:libX11.so.6"]),
+            ("libX11", "lib", &["soname:libX11.so.6"], &["soname:libxcb.so.1"]),
+            ("libxcb", "lib", &["soname:libxcb.so.1"], &[]),
+            ("htop", "bin", &[], &[]),
+        ])
+    }
+
+    // The whole point of the level: libX11 is not a member of +xorg and never
+    // will be, but +xorg is why it is on the machine.
+    #[test]
+    fn a_set_covers_what_its_members_pulled_in() {
+        let rows = x11_rows();
+        let v = RootView::build(
+            &selection(&["xorg"], &[]),
+            &published(&[("Common", "xorg", &["xorg-server"])]),
+            &rows,
+            &[],
+            Some(&x11_graph()),
+        );
+        assert_eq!(v.pulled_by[1], vec!["+xorg".to_string()], "libX11/lib");
+        assert_eq!(v.pulled_by[3], vec!["+xorg".to_string()], "libxcb/lib");
+        assert!(v.pulled_by[4].is_empty(), "htop is nobody's dependency");
+        assert!(v.hidden(1) && v.hidden(3), "the libraries collapse into the set row");
+        assert!(!v.hidden(4), "an unexplained row stays on the listing");
+        // Membership is still membership: the closure never inflates it.
+        assert_eq!((v.sets[0].present, v.sets[0].total, v.sets[0].deps), (1, 1, Some(2)));
+        assert_eq!(
+            v.set_lines()[0].bracket.as_deref(),
+            Some("[1/1 members, +2 dependencies]")
+        );
+    }
+
+    // A dev subpkg is reached by no runtime edge, so it survives the collapse
+    // -- the residue is what nothing accounts for, and headers are exactly
+    // that on a machine that never asked for them.
+    #[test]
+    fn a_dev_subpkg_nothing_runtime_needs_stays_on_the_listing() {
+        let rows = x11_rows();
+        let v = RootView::build(
+            &selection(&["xorg"], &[]),
+            &published(&[("Common", "xorg", &["xorg-server"])]),
+            &rows,
+            &[],
+            Some(&x11_graph()),
+        );
+        assert!(!v.hidden(2), "libX11/dev");
+    }
+
+    // Without a graph -- `--collapse=sets` -- the bracket is the fraction
+    // alone, and the libraries stay visible. The two levels really do answer
+    // different questions.
+    #[test]
+    fn without_a_closure_a_set_covers_only_what_it_names() {
+        let rows = x11_rows();
+        let v = view(&["xorg"], &published(&[("Common", "xorg", &["xorg-server"])]), &rows);
+        assert!(!v.hidden(1), "libX11/lib is not a member");
+        assert_eq!(v.sets[0].deps, None);
+        assert_eq!(v.set_lines()[0].bracket.as_deref(), Some("[1/1 members]"));
+    }
+
+    // A package root is recorded intent with no row of its own to summarise
+    // into, so its row stays and says so.
+    #[test]
+    fn a_package_root_keeps_its_row_and_reports_what_it_pulled() {
+        let rows = vec![row("htop", "bin"), row("ncurses", "lib")];
+        let graph = DepGraph::from_edges(&[
+            ("htop", "bin", &[], &["soname:libncurses.so.6"]),
+            ("ncurses", "lib", &["soname:libncurses.so.6"], &[]),
+        ]);
+        let v = RootView::build(&selection(&[], &["htop"]), &published(&[]), &rows, &[], Some(&graph));
+        assert!(!v.hidden(0), "the root's own row is the intent");
+        assert!(v.hidden(1), "its library collapses into it");
+        assert_eq!(v.packages[0].deps, Some(1));
+        let mut lines = collapse_main(&[&rows[0]]);
+        v.mark_package_roots(&mut lines);
+        assert_eq!(lines[0].note.as_deref(), Some("[root, +1 dependency]"));
+    }
+
+    // A root that pulled nothing in still has to be distinguishable from the
+    // residue around it, so the marker is not conditional on the count.
+    #[test]
+    fn a_package_root_with_no_dependencies_is_still_marked() {
+        let rows = vec![row("htop", "bin")];
+        let graph = DepGraph::from_edges(&[("htop", "bin", &[], &[])]);
+        let v = RootView::build(&selection(&[], &["htop"]), &published(&[]), &rows, &[], Some(&graph));
+        let mut lines = collapse_main(&[&rows[0]]);
+        v.mark_package_roots(&mut lines);
+        assert_eq!(lines[0].note.as_deref(), Some("[root]"));
+    }
+
+    // Intent that no longer has an installation behind it -- the package was
+    // removed outside pkg. The row is the report.
+    #[test]
+    fn an_uninstalled_package_root_still_gets_a_row() {
+        let rows = vec![row("openssl", "bin")];
+        let v = RootView::build(
+            &selection(&[], &["htop"]),
+            &published(&[]),
+            &rows,
+            &[],
+            Some(&DepGraph::from_edges(&[])),
+        );
+        assert!(!v.packages[0].present);
+        let mut lines = collapse_main(&[&rows[0]]);
+        v.mark_package_roots(&mut lines);
+        let ghost = lines.iter().find(|l| l.token == "htop").expect("a row for the root");
+        assert_eq!(ghost.bracket.as_deref(), Some("(not installed)"));
+        assert_eq!(ghost.vr, "-");
+    }
+
+    // Same rule as members, and the same price: a library two roots both reach
+    // is counted by both and hidden once. What a root pulled in is a fact
+    // about that root, not about which root was considered first.
+    #[test]
+    fn a_shared_dependency_is_credited_to_every_root_that_reaches_it() {
+        let rows = vec![row("htop", "bin"), row("vim", "bin"), row("ncurses", "lib")];
+        let graph = DepGraph::from_edges(&[
+            ("htop", "bin", &[], &["soname:libncurses.so.6"]),
+            ("vim", "bin", &[], &["soname:libncurses.so.6"]),
+            ("ncurses", "lib", &["soname:libncurses.so.6"], &[]),
+        ]);
+        let v = RootView::build(
+            &selection(&[], &["htop", "vim"]),
+            &published(&[]),
+            &rows,
+            &[],
+            Some(&graph),
+        );
+        assert_eq!(v.pulled_by[2], vec!["htop".to_string(), "vim".to_string()]);
+        assert_eq!((v.packages[0].deps, v.packages[1].deps), (Some(1), Some(1)));
+        assert_eq!((0..rows.len()).filter(|i| v.hidden(*i)).count(), 1);
+    }
+
+    // Sets and packages share one namespace, so an attribution label that did
+    // not carry the sigil could not say which kind of root it meant.
+    #[test]
+    fn attribution_labels_carry_the_set_sigil() {
+        let rows = vec![row("openssl", "bin")];
+        let v = RootView::build(
+            &selection(&["openssl"], &["openssl"]),
+            &published(&[("Common", "openssl", &["openssl"])]),
+            &rows,
+            &[],
+            Some(&DepGraph::from_edges(&[("openssl", "bin", &[], &[])])),
+        );
+        assert_eq!(v.pulled_by[0], vec!["+openssl".to_string(), "openssl".to_string()]);
+        // Named by a set AND a package root: the package root wins the row,
+        // because the set has somewhere else to say it.
+        assert!(!v.hidden(0));
     }
 }

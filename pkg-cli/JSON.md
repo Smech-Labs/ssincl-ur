@@ -116,7 +116,7 @@ A miss exits non-zero with the error envelope. `variant` is non-null only
 for multi-installable packages. `provides`/`requires`/`conflicts`/`files` keys
 are present only when their flag is passed; `mode` is 4-digit octal.
 
-## `pkg list [--all] [--collapse=sets|main|none]`
+## `pkg list [--all] [--collapse=roots|sets|main|none]`
 
 ```
 {
@@ -145,11 +145,20 @@ version, release); `--collapse` is a human-presentation flag and does not change
 the JSON shape. `variant` is non-null only for multi-installable packages. An
 empty set is `"packages": []`, exit 0.
 
-Set attribution rides along at every collapse level: it attributes rather than
+Root attribution rides along at every collapse level: it attributes rather than
 removes -- no row ever leaves the JSON -- so its presence must not depend on a
-human-presentation flag. Each package gains `"covered_by"`, every installed
-selection root covering it in root order (`[]` when none does), and the roots
-ride alongside:
+human-presentation flag. Each package gains two arrays, and the roots ride
+alongside:
+
+- `"covered_by"`: every set root whose *membership* names the row, in root
+  order (`[]` when none does). Bare set names, sets only -- this is the
+  `--collapse=sets` question.
+- `"pulled_by"`: every root whose *dependency closure* reaches the row, in
+  root order (`[]` when none does). Sigil-qualified -- `+xorg` for a set,
+  `htop` for a package -- because set and package names share one namespace
+  and a bare label could not say which was meant. A row a root names is also
+  a row it reaches, so `covered_by` implies `pulled_by` whenever the closure
+  was walked at all.
 
 ```
   "sets": [
@@ -158,8 +167,13 @@ ride alongside:
       "repos":           ["<repo-name>", ...],
       "members_present": <usize>,
       "members_total":   <usize>,
+      "deps_pulled":     null | <usize>,
       "unresolved":      null | "<why>"
     },
+    ...
+  ],
+  "package_roots": [
+    { "name": "<pkg>", "installed": true | false, "deps_pulled": null | <usize> },
     ...
   ]
 ```
@@ -168,14 +182,24 @@ ride alongside:
 than shadowing). `members_present` counts the set's members the listing holds
 -- installed, or offered by the chain under `--all` -- out of `members_total`,
 its flattened membership. This is the same fraction `pkg list-sets` prints for
-that set. A member two sets both name is counted by both, so these do not sum
-to the rows a collapsed human listing hides. `unresolved` is a sentence when
-the set does not expand -- including a recorded root the chain no longer
-defines, which is reported, never dropped -- and the set then covers nothing.
+that set. `deps_pulled` counts the distinct package names the root's closure
+reached that its membership never named -- what it pulled in, denominated in
+names like the members are. A member or a dependency two roots both account
+for is counted by both, so neither number sums to the rows a collapsed human
+listing hides. `unresolved` is a sentence when the set does not expand --
+including a recorded root the chain no longer defines, which is reported, never
+dropped -- and the set then covers nothing.
 
-`covered_by` and `sets` are absent only when the chain's set metadata could not
-be read at all, which also warns on stderr: a listing must list, so an
-unreachable chain costs the overlay rather than the packages.
+`deps_pulled` is `null`, and `pulled_by` empty, when no closure was walked: a
+`--all` listing, where reachability is not a question about the rows being
+listed. `installed` is false for a package root whose package is no longer
+there -- recorded intent outliving its installation, reported rather than
+dropped.
+
+`covered_by`, `pulled_by`, `sets` and `package_roots` are absent only when the
+chain's set metadata could not be read at all, which also warns on stderr: a
+listing must list, so an unreachable chain costs the overlay rather than the
+packages.
 
 ## `pkg info <manifest-path>`
 
