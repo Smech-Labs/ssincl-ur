@@ -1529,10 +1529,13 @@ const PERL_SCAN_MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// Scanned: shipped `.pm` files in a module tree, and any executable whose
 /// shebang names perl (a script is source too -- `yapp` does
 /// `use Parse::Yapp`, an edge nothing else in the pipeline can see).
-fn scan_perl_modules(files: &[FileEntry], merged_root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
+fn scan_perl_modules(
+    files: &[FileEntry],
+    merged_root: &Path,
+    self_shipped: &BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut provides = BTreeSet::new();
     let mut requires = BTreeSet::new();
-    let self_shipped = shipped_module_names(files);
     for entry in files {
         let FileEntry::Regular(r) = entry else {
             continue;
@@ -1567,8 +1570,15 @@ fn scan_perl_modules(files: &[FileEntry], merged_root: &Path) -> (BTreeSet<Strin
     (provides, requires)
 }
 
-/// Every module name the subpackage's own files could satisfy, however the
+/// Every module name the package's own files could satisfy, however the
 /// package chose to lay them out.
+///
+/// Computed across ALL subpackages, never one alone. How a package's files
+/// are split into subpackages is our decision, not upstream's: git keeps its
+/// scripts in `bin` and `Git.pm` in `data`, texinfo the same, so a
+/// per-subpackage set would let `bin` require a private module `data` ships
+/// and no one provides. The real edge there is the implicit `bin` -> `data`
+/// one, which the manifest already carries.
 ///
 /// The published provide is deliberately narrow -- only a `.pm` in a real
 /// `@INC` tree is a capability other packages may rely on. But plenty of
@@ -1913,6 +1923,14 @@ fn emit_manifests(
     // same core budget the compile ran under, never subpackages x jobs.
     let workers = ProbePolicy::active().jobs().max(1);
 
+    // Perl self-shipped elision spans the whole package (see
+    // `shipped_module_names`), so it is computed once, before the per-
+    // subpackage loop consumes the map.
+    let perl_self_shipped: BTreeSet<String> = subpackages
+        .values()
+        .flat_map(|files| shipped_module_names(files))
+        .collect();
+
     for (subpkg, files) in subpackages {
         // Soname autodep (see docs/design/autobuilder.md "Directory
         // co-ownership and runtime requires"). Each shipped ELF object's
@@ -1938,7 +1956,8 @@ fn emit_manifests(
         // Perl module graph: what this subpackage's .pm files define, and
         // what its shipped source loads. Same reason as the two above --
         // scanned off the original list, before the skeleton prune.
-        let (perlmod_provides, perlmod_requires) = scan_perl_modules(files, merged_root);
+        let (perlmod_provides, perlmod_requires) =
+            scan_perl_modules(files, merged_root, &perl_self_shipped);
         // Prune the FHS skeleton the `filesystem` recipe hard-owns: a
         // package shipping into `/usr/lib64` does not re-claim `/usr`,
         // `/usr/lib`, `/usr/lib64`. Co-owned dirs below the skeleton (those
@@ -5323,13 +5342,19 @@ mod perl_module_autodep_tests {
         })
     }
 
+    /// One subpackage that is the whole package -- the elision set is its
+    /// own files.
+    fn scan_one(files: &[FileEntry], root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
+        scan_perl_modules(files, root, &shipped_module_names(files))
+    }
+
     #[test]
     fn scan_pairs_the_provide_with_what_the_source_loads() {
         let td = tempfile::TempDir::new().unwrap();
         let root = td.path();
         const PM: &str = "/usr/lib/perl5/vendor_perl/5.44.0/File/ShareDir.pm";
         stage(root, PM, "package File::ShareDir;\nuse Class::Inspector;\nuse Carp;\n1;\n", false);
-        let (p, r) = scan_perl_modules(&[regular(PM, false)], root);
+        let (p, r) = scan_one(&[regular(PM, false)], root);
         assert_eq!(v(p), vec!["File::ShareDir"]);
         // Carp is not special-cased: it resolves to whoever ships Carp.pm,
         // which is perl's own core tree.
@@ -5343,7 +5368,7 @@ mod perl_module_autodep_tests {
         let td = tempfile::TempDir::new().unwrap();
         let root = td.path();
         stage(root, "/usr/bin/yapp", "#!/usr/bin/perl\nuse Parse::Yapp;\n", true);
-        let (p, r) = scan_perl_modules(&[regular("/usr/bin/yapp", true)], root);
+        let (p, r) = scan_one(&[regular("/usr/bin/yapp", true)], root);
         assert!(p.is_empty(), "{p:?}");
         assert_eq!(v(r), vec!["Parse::Yapp"]);
     }
@@ -5353,7 +5378,7 @@ mod perl_module_autodep_tests {
         let td = tempfile::TempDir::new().unwrap();
         let root = td.path();
         stage(root, "/usr/bin/sh-tool", "#!/bin/sh\n# use Not::Perl;\n", true);
-        let (p, r) = scan_perl_modules(&[regular("/usr/bin/sh-tool", true)], root);
+        let (p, r) = scan_one(&[regular("/usr/bin/sh-tool", true)], root);
         assert!(p.is_empty());
         assert!(r.is_empty(), "{r:?}");
     }
@@ -5363,7 +5388,7 @@ mod perl_module_autodep_tests {
         let td = tempfile::TempDir::new().unwrap();
         let root = td.path();
         stage(root, "/usr/bin/t", "#!/usr/bin/env perl\nuse Getopt::Long;\n", true);
-        let (_, r) = scan_perl_modules(&[regular("/usr/bin/t", true)], root);
+        let (_, r) = scan_one(&[regular("/usr/bin/t", true)], root);
         assert_eq!(v(r), vec!["Getopt::Long"]);
     }
 
@@ -5374,7 +5399,7 @@ mod perl_module_autodep_tests {
         const PM: &str = "/usr/lib/perl5/5.44.0/Gone.pm";
         // Declared in the manifest, absent on disk: still provides (the
         // path is the evidence), contributes no requires.
-        let (p, r) = scan_perl_modules(&[regular(PM, false)], root);
+        let (p, r) = scan_one(&[regular(PM, false)], root);
         assert_eq!(v(p), vec!["Gone"]);
         assert!(r.is_empty());
     }
@@ -5488,12 +5513,47 @@ mod perl_private_tree_tests {
             regular("/usr/share/automake-1.18/Automake/Config.pm", false),
             regular("/usr/share/automake-1.18/Automake/General.pm", false),
         ];
-        let (p, r) = scan_perl_modules(&files, root);
+        let (p, r) = scan_perl_modules(&files, root, &shipped_module_names(&files));
         // A private tree is not an @INC tree: nothing is published.
         assert!(p.is_empty(), "{p:?}");
         // The Automake::* uses are self-satisfied; only the real external
         // edge survives.
         assert_eq!(r.into_iter().collect::<Vec<_>>(), vec!["File::Basename"]);
+    }
+
+    /// The same private tree, split the way we split packages: scripts in
+    /// `bin`, modules in `data`. The elision set is the package's, so the
+    /// script's `use` of a sibling subpackage's module is still internal --
+    /// the edge that carries it is the implicit `bin` -> `data` one. git and
+    /// texinfo are both this shape.
+    #[test]
+    fn a_private_module_tree_split_across_subpackages_produces_no_external_edge() {
+        let td = tempfile::TempDir::new().unwrap();
+        let root = td.path();
+        stage(
+            root,
+            "/usr/libexec/git-core/git-send-email",
+            "#!/usr/bin/perl\nuse lib '/usr/share/perl5';\nuse Git;\nuse Git::I18N;\nuse File::Spec;\n",
+            true,
+        );
+        stage(root, "/usr/share/perl5/Git.pm", "package Git;\n1;\n", false);
+        stage(root, "/usr/share/perl5/Git/I18N.pm", "package Git::I18N;\n1;\n", false);
+        let bin = vec![regular("/usr/libexec/git-core/git-send-email", true)];
+        let data = vec![
+            regular("/usr/share/perl5/Git.pm", false),
+            regular("/usr/share/perl5/Git/I18N.pm", false),
+        ];
+        let package: BTreeSet<String> = [&bin, &data]
+            .into_iter()
+            .flat_map(|f| shipped_module_names(f))
+            .collect();
+        let (p, r) = scan_perl_modules(&bin, root, &package);
+        assert!(p.is_empty(), "{p:?}");
+        assert_eq!(r.into_iter().collect::<Vec<_>>(), vec!["File::Spec"]);
+        // Scanned per-subpackage the same script demands Git and Git::I18N,
+        // which no @INC tree provides -- the bug this guards.
+        let (_, alone) = scan_perl_modules(&bin, root, &shipped_module_names(&bin));
+        assert!(alone.contains("Git"), "{alone:?}");
     }
 }
 
