@@ -2,8 +2,31 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-08-13"
+last_updated = "2026-08-21"
 notes = """
+2026-08-21 (a comment inside an array is still a comment):
+designer fmt silently deleted every comment written between the brackets of a
+string array, so a note explaining why a build_dep was omitted did not survive
+the first format pass -- and lint, being fmt --check, called the result clean.
+F6 in docs/design/recipes.md says formatting never drops a comment; the code
+was what was wrong.
+
+reformat_string_array rebuilt each array from just the parsed strings, so
+every element's decor -- which is where TOML parks the comments -- went out
+with the clear(). The rewrite re-derives the authored layout first: TOML keeps
+comments between items, not on them, so an entry's own-line comments sit in
+its prefix while the comment trailing entry i parses as the first line of
+entry i+1's prefix, or of the array trailing decor for the last one. Each
+comment then goes back where it was written. A comment on the key = [ line has
+no entry before it and is re-emitted above the first one, which keeps the pass
+idempotent. An empty array carrying only a comment expands rather than
+collapsing to [] and losing it.
+
+Six tests cover the positions: own-line, trailing, dangling before the close,
+on the open bracket, empty-array-with-comment, and comments staying put across
+a key reorder. Recipes already in the tree are unaffected -- fmt had stripped
+their array comments long ago, so nothing that lints clean today changes.
+
 2026-08-13 (proposal-gates cost the review surface 40 seconds a page):
 /designer and every target page await GET /designer/v1/proposal-gates before
 they render, and on the live instance that call burned 25-40s of CPU. It also

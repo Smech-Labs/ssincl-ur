@@ -328,9 +328,34 @@ fn trailing_comment(raw: &str) -> String {
     }
 }
 
+/// Split a decor blob into the comment that closes the line it opens
+/// on (if any) and the comments that follow on lines of their own.
+fn split_decor_comments(raw: &str) -> (Option<String>, Vec<String>) {
+    let mut lines = raw.split('\n');
+    let first = lines.next().unwrap_or("").trim();
+    let same_line = first.starts_with('#').then(|| first.to_string());
+    let own = lines
+        .map(str::trim)
+        .filter(|l| l.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    (same_line, own)
+}
+
+fn comment_lines(comments: &[String]) -> String {
+    comments.iter().map(|c| format!("\n{INDENT}{c}")).collect()
+}
+
 /// Rewrite a string array per F4: one entry per line, 4-space indented,
 /// trailing comma; empty stays inline `[]`. Non-string arrays are left
 /// untouched.
+///
+/// Comments inside the brackets are preserved (F6). TOML parks them
+/// between items, not on them: an entry's own-line comments land in its
+/// prefix decor, while the comment *trailing* entry i parses as the
+/// first line of entry i+1's prefix -- or, for the last entry, of the
+/// array's trailing decor. Re-deriving that split is what lets the
+/// rewrite put each comment back where its author wrote it.
 fn reformat_string_array(arr: &mut Array) {
     let strings: Vec<String> = arr
         .iter()
@@ -339,20 +364,67 @@ fn reformat_string_array(arr: &mut Array) {
     if strings.len() != arr.len() {
         return;
     }
+
+    let mut own: Vec<Vec<String>> = Vec::with_capacity(strings.len());
+    let mut trailing_of: Vec<Option<String>> = vec![None; strings.len()];
+    for (i, v) in arr.iter().enumerate() {
+        let raw = v.decor().prefix().and_then(|r| r.as_str()).unwrap_or("");
+        let (same_line, mut lines) = split_decor_comments(raw);
+        match (i, same_line) {
+            // Nothing precedes the first entry, so a comment on the
+            // `key = [` line is re-emitted above it rather than lost.
+            (0, Some(c)) => lines.insert(0, c),
+            (_, Some(c)) => trailing_of[i - 1] = Some(c),
+            (_, None) => {}
+        }
+        own.push(lines);
+    }
+    let (last_trailing, mut dangling) = split_decor_comments(arr.trailing().as_str().unwrap_or(""));
+    match trailing_of.last_mut() {
+        Some(slot) => *slot = last_trailing,
+        None => {
+            if let Some(c) = last_trailing {
+                dangling.insert(0, c);
+            }
+        }
+    }
+
     arr.clear();
     if strings.is_empty() {
-        arr.set_trailing("");
         arr.set_trailing_comma(false);
+        if dangling.is_empty() {
+            arr.set_trailing("");
+        } else {
+            arr.set_trailing(format!("{}\n", comment_lines(&dangling)));
+        }
         return;
     }
-    for s in strings {
+
+    for (i, s) in strings.into_iter().enumerate() {
+        let mut prefix = String::new();
+        if let Some(c) = i.checked_sub(1).and_then(|p| trailing_of[p].as_ref()) {
+            prefix.push(' ');
+            prefix.push_str(c);
+        }
+        prefix.push_str(&comment_lines(&own[i]));
+        prefix.push('\n');
+        prefix.push_str(INDENT);
+
         let mut val = Value::from(s);
-        val.decor_mut().set_prefix(format!("\n{INDENT}"));
+        val.decor_mut().set_prefix(prefix);
         val.decor_mut().set_suffix("");
         arr.push_formatted(val);
     }
+
+    let mut trailing = String::new();
+    if let Some(c) = trailing_of.last().and_then(Option::as_ref) {
+        trailing.push(' ');
+        trailing.push_str(c);
+    }
+    trailing.push_str(&comment_lines(&dangling));
+    trailing.push('\n');
     arr.set_trailing_comma(true);
-    arr.set_trailing("\n");
+    arr.set_trailing(trailing);
 }
 
 #[cfg(test)]
@@ -644,6 +716,52 @@ host_only = []
         assert!(out.contains("release = 1 # bumped"), "{out}");
         assert!(out.contains("# section note\n[build_deps]"), "{out}");
         assert!(out.contains("# key note\nneeded = ["), "{out}");
+    }
+
+    #[test]
+    fn array_entry_comments_survive() {
+        let src = "[build_deps]\nneeded = [\n    # atk is shadowed\n    \"gtk3\", # pulls it in\n    \"glib\",\n]\n";
+        let out = fmt(src);
+        assert!(out.contains("    # atk is shadowed\n"), "{out}");
+        assert!(out.contains("\"gtk3\", # pulls it in\n"), "{out}");
+    }
+
+    #[test]
+    fn array_comments_are_idempotent() {
+        let src = "[build_deps]\nneeded = [ # why\n    # own line\n    \"a\", # trailing a\n    \"b\",\n    # dangling\n]\n";
+        let once = fmt(src);
+        assert_eq!(once, fmt(&once), "{once}");
+        for want in ["# why", "# own line", "# trailing a", "# dangling"] {
+            assert!(once.contains(want), "{want} lost in {once}");
+        }
+    }
+
+    #[test]
+    fn comment_on_open_bracket_moves_above_first_entry() {
+        let src = "[build_deps]\nneeded = [ # note\n    \"a\",\n]\n";
+        let want = "[build_deps]\nneeded = [\n    # note\n    \"a\",\n]\n";
+        assert_eq!(fmt(src), want);
+    }
+
+    #[test]
+    fn comment_in_empty_array_expands_it() {
+        let src = "[build_deps]\nhost_only = [\n    # nothing yet\n]\n";
+        assert_eq!(fmt(src), src);
+    }
+
+    #[test]
+    fn comments_stay_with_their_entry_when_keys_reorder() {
+        let src = "[source]\nsha256 = \"ab\"\nurl = \"u\"\nname = \"n\"\n\n[build_deps]\nneeded = [\n    \"z\", # keep z\n    # about y\n    \"y\",\n]\n";
+        let out = fmt(src);
+        let arr = out.split("needed = [").nth(1).unwrap();
+        let want = "\n    \"z\", # keep z\n    # about y\n    \"y\",\n]\n";
+        assert_eq!(arr, want);
+    }
+
+    #[test]
+    fn lint_does_not_flag_array_comments() {
+        let src = "[build_deps]\nneeded = [\n    # why\n    \"a\", # inline\n]\n";
+        assert!(lint_recipe(src).unwrap().clean, "{src}");
     }
 
     #[test]
