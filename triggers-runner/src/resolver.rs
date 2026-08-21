@@ -2,10 +2,10 @@
 //! in the default ruleset.
 //!
 //! The static commands in `triggers_core::default_ruleset` for
-//! `gtk-update-icon-cache`, `semodule`, `install-info` and
-//! `systemctl-preset` carry only the invariant prefix; the per-match
-//! argument is filled in here at dispatch time. `derive` returns one
-//! `ParamInvocation` per logical fire:
+//! `gtk-update-icon-cache`, `semodule`, `install-info`,
+//! `systemctl-preset` and `dconf-update` carry only the invariant
+//! prefix; the per-match argument is filled in here at dispatch time.
+//! `derive` returns one `ParamInvocation` per logical fire:
 //!
 //! - `gtk-update-icon-cache`: one fire per unique theme directory
 //!   beneath `/usr/share/icons` that carries an `index.theme`. Many icon
@@ -18,6 +18,9 @@
 //! - `systemctl-preset`: one fire naming every unit file the transaction
 //!   installed. `systemctl preset` takes a list, so this is one call, not
 //!   one per unit.
+//! - `dconf-update`: one fire naming the database directory the rule
+//!   watches. `dconf update` recompiles every `<name>.d` under it in a
+//!   single pass, so one call covers any number of changed fragments.
 //!
 //! `derive` returns `None` for rules that take no per-match argument --
 //! the runner dispatches those with the static command alone. It returns
@@ -72,6 +75,7 @@ pub(crate) fn derive(
             &[ExtraArg::Path(PathBuf::from("/usr/share/info/dir"))],
         )),
         "systemctl-preset" => Some(systemd_units(matched)),
+        "dconf-update" => Some(dconf_dbdir(matched)),
         _ => None,
     }
 }
@@ -261,6 +265,40 @@ fn has_theme_index(root: &Path, theme_dir: &Path) -> bool {
         _ => root.to_path_buf(),
     };
     rooted.join("index.theme").exists()
+}
+
+const DCONF_DB_DIR: &str = "/usr/lib/dconf/db";
+
+/// One fire naming `/usr/lib/dconf/db`, the directory the rule watches --
+/// or none, when nothing in it changed.
+///
+/// `dconf update` takes the database directory as its one optional
+/// argument and defaults to `/etc/dconf/db`. The rule watches
+/// `/usr/lib/dconf/db/**` and passed no argument, so a package dropping a
+/// keyfile fragment under `/usr` recompiled `/etc` instead -- and on a
+/// system with no `/etc/dconf/db` at all, which is every image we ship,
+/// the tool exited 1 with `Error opening directory`. Naming the watched
+/// directory is what makes the rule act on what it watched.
+///
+/// One fire, not one per fragment: `dconf update` walks the whole
+/// directory and recompiles every `<name>.d` it finds, so a second call
+/// would redo the first one's work.
+///
+/// A path equal to the directory itself does not count. Manifests list
+/// every parent directory, so the bare `/usr/lib/dconf/db` entry rides
+/// along with any package that ships a fragment -- and on its own it
+/// means an empty directory, which has nothing to compile.
+fn dconf_dbdir(matched: &[&Path]) -> Vec<ParamInvocation> {
+    let dir = Path::new(DCONF_DB_DIR);
+    let touched = matched
+        .iter()
+        .any(|p| p.strip_prefix(dir).is_ok_and(|rest| !rest.as_os_str().is_empty()));
+    if !touched {
+        return Vec::new();
+    }
+    vec![ParamInvocation {
+        extra_args: vec![ExtraArg::Path(dir.to_path_buf())],
+    }]
 }
 
 fn one_per_file(matched: &[&Path], trailing: &[ExtraArg]) -> Vec<ParamInvocation> {
@@ -550,6 +588,39 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        assert!(
+            derive("dconf-update", &matched, no_root())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    // The bug this rule shipped with: no argument means `dconf update`
+    // defaults to /etc/dconf/db, so a fragment installed under /usr
+    // recompiled a directory the rule does not watch -- and on an image
+    // with no /etc/dconf/db, exited 1 instead.
+    #[test]
+    fn dconf_names_the_directory_the_rule_watches() {
+        let a = p("/usr/lib/dconf/db/site.d/00-defaults");
+        let b = p("/usr/lib/dconf/db/site.d/10-branding");
+        let matched: Vec<&Path> = vec![&a, &b];
+        let inv = derive("dconf-update", &matched, no_root()).unwrap();
+        assert_eq!(inv.len(), 1, "one pass over the directory, not one per fragment");
+        assert_eq!(
+            inv[0].extra_args,
+            vec![ExtraArg::Path(p("/usr/lib/dconf/db"))]
+        );
+    }
+
+    // Manifests list every parent directory, so the bare db directory
+    // rides along with any package that ships a fragment. On its own it
+    // means an empty directory: nothing to compile.
+    #[test]
+    fn dconf_ignores_the_bare_directory_and_unrelated_paths() {
+        let bare = p("/usr/lib/dconf/db");
+        let elsewhere = p("/usr/lib/dconf/profile/user");
+        let matched: Vec<&Path> = vec![&bare, &elsewhere];
+        assert!(derive("dconf-update", &matched, no_root()).unwrap().is_empty());
     }
 
     #[test]

@@ -169,6 +169,28 @@ fn gdk_pixbuf_query_loaders_watches_modules_not_its_own_output() {
     assert!(triggers_core::ghost_paths().contains(&"/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"));
 }
 
+// The command stays the bare `update` prefix: the database directory is a
+// per-match argument the runner appends, which is also what makes the rule
+// fire zero times when nothing under the directory changed. Baking the
+// directory in here would fire it on every transaction instead.
+#[test]
+fn dconf_carries_the_bare_update_prefix_and_watches_the_dir_it_writes() {
+    use std::path::PathBuf;
+    let r = default_ruleset();
+    let d = r.iter().find(|x| x.name == "dconf-update").unwrap();
+
+    assert_eq!(d.command.program, "/usr/bin/dconf");
+    assert_eq!(d.command.args, vec!["update".to_string()]);
+    assert!(d.matches_path(&PathBuf::from("/usr/lib/dconf/db/site.d/00-defaults")));
+
+    // dconf writes the compiled database back into the directory it reads
+    // the fragments from. /etc/dconf/db, the tool's own default, is not
+    // ours to touch: no package writes there.
+    assert_eq!(d.sandbox.read_paths, vec!["/usr/lib/dconf/db".to_string()]);
+    assert_eq!(d.sandbox.write_paths, vec!["/usr/lib/dconf/db".to_string()]);
+    assert!(!d.matches_path(&PathBuf::from("/etc/dconf/db/site.d/00-defaults")));
+}
+
 // A loader module is a dlopened plugin, not a library on the link path.
 // ldconfig has nothing to say about it, and firing there would be noise.
 #[test]

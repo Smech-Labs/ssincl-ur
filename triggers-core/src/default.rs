@@ -3,12 +3,12 @@
 //! Mirrors the table in `docs/design/triggers.md` verbatim. New entries here
 //! require an RFC -- this is data, not a place to add behavior.
 //!
-//! Three rules in the design table take a parameter that the runner
+//! Several rules in the design table take a parameter that the runner
 //! resolves at execution time (`gtk-update-icon-cache <theme>`,
-//! `semodule -i <file>`, `install-info <file> dir`). Their `command` here
-//! is the static prefix; the runner appends the per-match argument when it
-//! dispatches. Runner-side parameter handling is tracked in the
-//! triggers-runner spec.
+//! `semodule -i <file>`, `install-info <file> dir`, `dconf update
+//! <dbdir>`). Their `command` here is the static prefix; the runner
+//! appends the per-match argument when it dispatches. Runner-side
+//! parameter handling is tracked in the triggers-runner spec.
 
 use std::time::Duration;
 
@@ -149,6 +149,11 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
             &["/usr/share/ca-certs", "/etc/ca-certs"],
             &["/var/lib/ca-trust"],
         ),
+        // Parameterized: the runner appends the database directory this
+        // rule watches. `dconf update` defaults to /etc/dconf/db, so with
+        // no argument the rule recompiled a directory it does not watch --
+        // and on an image with no /etc/dconf/db, which is all of ours,
+        // exited 1 instead of doing nothing.
         rule(
             "dconf-update",
             &["/usr/lib/dconf/db/**"],

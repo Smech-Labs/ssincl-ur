@@ -50,7 +50,7 @@ See [`design/triggers.md`](../design/triggers.md) for the full table. Highlights
 - `/usr/share/man/**` -> `mandb -q`
 - `/usr/share/fonts/**` -> `fc-cache -f`
 - `/usr/share/ca-certs/**` -> `ca-trust generate`
-- `/usr/lib/dconf/db/**` -> `dconf update`
+- `/usr/lib/dconf/db/**` -> `dconf update /usr/lib/dconf/db`
 - `/usr/share/selinux/packages/*.pp` -> `semodule -i`
 - `/usr/lib/systemd/system/**` -> `systemctl daemon-reload`
 

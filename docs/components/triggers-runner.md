@@ -74,11 +74,15 @@ pub enum ExecError {
 
 ## Parameter substitution
 
-Three rules in the default ruleset carry only the invariant prefix in their static command and need a per-match argument resolved at dispatch:
+Several rules in the default ruleset carry only the invariant prefix in their static command and need a per-match argument resolved at dispatch:
 
+- `depmod`: one fire per kernel version whose module tree changed, naming that version. Alone among these it falls back to the static command when nothing can be derived, because bare `depmod -a` means "the running kernel" online.
+- `systemd-sysusers` / `systemd-tmpfiles`: one fire naming every `.conf` the transaction installed into the corresponding `/usr/lib` directory. Config *names*, not paths -- both tools look them up along their own search path.
 - `gtk-update-icon-cache`: one fire per unique theme directory beneath `/usr/share/icons` (dedup by first path segment under the icons root) that carries an `index.theme`. The index is what makes a directory a theme; `gtk-update-icon-cache` exits 1 without it. This is the one derivation that consults the tree, so `derive` takes the runner's `root` -- the staged root in prebake, `/` online.
 - `semodule`: one fire per matched `.pp` module file; the matched file is appended to the static `-i` prefix.
 - `install-info`: one fire per matched `.info` file; the matched file plus the canonical `/usr/share/info/dir` are appended.
+- `systemctl-preset`: one fire naming every unit file the transaction installed. `systemctl preset` takes a list, so this is one call, not one per unit.
+- `dconf-update`: one fire naming `/usr/lib/dconf/db`, the directory the rule watches. `dconf update` takes that directory as its one optional argument and defaults to `/etc/dconf/db`, so without it the rule recompiled a directory it does not watch -- and failed outright on an image that has no `/etc/dconf/db`. One pass recompiles every `<name>.d` under the directory, so a second fire would redo the first one's work.
 
 `run_with_changes(affected, changed)` is the entry point that performs this substitution: for each affected rule it filters `changed` against the rule's watches and consults the resolver. Parameterized rules with no matches fire zero times; non-parameterized rules fire exactly once. Each fire produces its own `TriggerResult`; the `rule_name` is suffixed with the canonical disambiguating path (e.g. `gtk-update-icon-cache(/usr/share/icons/hicolor)`) so a caller seeing multiple results for the same logical rule can tell which fire corresponds to which match.
 

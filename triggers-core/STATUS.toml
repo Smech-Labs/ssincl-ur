@@ -2,8 +2,28 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/triggers-core.md"
 progress_pct = 100
-last_updated = "2026-08-15"
+last_updated = "2026-08-21"
 notes = """
+2026-08-21 (dconf-update is parameterized on the directory it watches): the
+rule watched /usr/lib/dconf/db/** and carried a bare `dconf update`. That
+command takes the database directory as its one optional argument and defaults
+to /etc/dconf/db, so the two halves disagreed -- a package dropping a fragment
+under /usr would recompile /etc and never compile what changed -- and on an
+image with no /etc/dconf/db, which is all of ours, the tool exited 1 rather
+than doing nothing. A `pkg triggers run` on the cloud VM reported it failed.
+The static command stays the bare `update` prefix; triggers-runner's resolver
+appends /usr/lib/dconf/db, which also makes the rule fire zero times (reported
+skipped) when nothing under the directory changed. Baking the directory into
+command.args here would instead fire it on every transaction. Ruleset count
+unchanged at 19. New test pins the program, the bare args, the watch, the
+read/write set, and that /etc/dconf/db is not watched. Docs: triggers.md
+(table + a `dconf databases` section), install.md, components/triggers-core.md,
+components/triggers-runner.md. Open for a separate RFC, recorded in
+triggers.md: whether /usr/lib/dconf/db is the right vendor directory at all --
+stock dconf resolves system-db:NAME under a hardcoded /etc/dconf/db, so a
+database compiled under /usr is reachable only via a file-db: profile line, and
+no package ships a fragment or a profile today in either location.
+
 2026-08-15 (RFC: ca-trust rule was a Fedora placeholder): the CA-trust entry
 named /usr/bin/update-ca-trust watching /etc/pki/ca-trust/source/** -- a binary
 urlinux does not ship, on a path no package writes. It could never fire and

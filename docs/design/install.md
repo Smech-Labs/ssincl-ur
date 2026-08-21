@@ -32,7 +32,7 @@ A fixed set of triggers, owned by the OS, runs after any package transaction. Ea
 | `/usr/share/man/**` change | `mandb` |
 | `/usr/share/fonts/**` change | `fc-cache` |
 | `/usr/share/ca-certs/**` change | `ca-trust generate` |
-| `/usr/lib/dconf/db/**` change | `dconf update` |
+| `/usr/lib/dconf/db/**` change | `dconf update /usr/lib/dconf/db` |
 | `/usr/share/selinux/packages/*.pp` change | `semodule -i` |
 | `/usr/lib/systemd/system/**` change | `systemctl daemon-reload` |
 

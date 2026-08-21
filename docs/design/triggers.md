@@ -25,7 +25,7 @@ A trigger is `(watch-glob, command)`. After every package transaction (install, 
 /usr/share/man/**                         -> mandb -q
 /usr/share/fonts/**                       -> fc-cache -f
 /usr/share/ca-certs/**                    -> ca-trust generate
-/usr/lib/dconf/db/**                      -> dconf update
+/usr/lib/dconf/db/**                      -> dconf update /usr/lib/dconf/db
 /usr/share/selinux/packages/*.pp          -> semodule -i
 /usr/lib/systemd/system/**                -> systemctl daemon-reload
 /usr/lib/systemd/system/**                -> systemctl preset --preset-mode=enable-only <units>
@@ -136,6 +136,34 @@ does. The output is a single generated file, so `loaders.cache` joins
 writes the index itself, so unlike the parameterized rules it needs no argument
 derived from the matched paths. Output lands under `/usr`, so it ships inside a
 composed image and survives a factory reset -- no first-boot pass required.
+
+### dconf databases
+
+`dconf update` compiles the keyfile fragments in `<dbdir>/<name>.d/` into the
+binary database `<dbdir>/<name>`. That directory is its one optional argument,
+and it defaults to `/etc/dconf/db`.
+
+The rule watched `/usr/lib/dconf/db/**` and passed no argument, so the two
+halves disagreed: a package dropping a fragment under `/usr` would recompile
+`/etc` and never compile what changed. On the images we ship there is no
+`/etc/dconf/db` at all, so the rule did not merely act on the wrong tree, it
+exited 1 -- a `pkg triggers run` on the bootable VM reported it failing on a
+directory nothing has ever created. Naming the watched directory fixes both
+halves at once.
+
+It is parameterized rather than carrying the directory as a static argument
+because the derivation doubles as the "nothing to do" test: with no matched path
+under the directory the rule fires zero times and reports skipped, the same
+shape as `gtk-update-icon-cache` on a directory with no `index.theme`. One fire,
+not one per fragment -- a single pass recompiles every `<name>.d` it finds.
+
+**Open, for a separate RFC:** whether `/usr/lib/dconf/db` is the right vendor
+directory. Stock dconf resolves a profile's `system-db:NAME` under a hardcoded
+`/etc/dconf/db`, so a database compiled under `/usr` is reachable only through a
+`file-db:/usr/lib/dconf/db/NAME` line in a profile. No package ships a dconf
+fragment or a profile today, in either location, so nothing depends on the
+answer yet -- but a `/usr` vendor directory is a claim this distro has not
+actually made good on.
 
 Additional triggers added by RFC: written proposal, design rationale, security review, then maintainer-team merge.
 
