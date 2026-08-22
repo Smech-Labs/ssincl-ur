@@ -2,8 +2,61 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 84
-last_updated = "2026-08-21"
+last_updated = "2026-08-22"
 notes = """
+2026-08-22 (index build cost, maintainer-reported): gdb's missing-debug
+handler runs `pkg search` then `pkg install` per objfile and each took 5+
+seconds. The whole of it was the repo index build; the file scan that
+produced the answer was 15-50ms. Three changes, measured against the live
+Common+Base chain (18,998 + 1,675 current manifests, 131 MiB of TOML).
+
+Parallel manifest parse (common/repo.rs read_manifests). Parsing was the
+entire local index cost at ~20 MiB/s on one core. Spread over
+available_parallelism(): local chain 7.33s -> 1.83s. Only 4x on 16 cores
+because it is allocator-bound, not CPU-bound -- that is the ceiling for
+this approach. Results come back in INPUT order because
+RepoIndex::candidates reports insertion order; workers steal off one
+atomic counter since manifest sizes span two orders of magnitude.
+
+`pkg search --installed`. Scopes the answer to pkg-state and never builds
+the chain index: 1.75s -> under 10ms. Scopes the name and capability
+dimensions too, not just --file. Unlike the chain scope, an unreadable
+pkg-state is fatal here -- no second source to degrade to, and reporting
+"(no matches)" for a query that never ran is worse than an error. A
+MISSING state root is not that case: pkg-state calls it an empty install
+set, which is what a machine with nothing installed genuinely has.
+
+Content-addressed target cache (common/cache.rs targets_dir). The remote
+path was the real one -- the VM guest fetches over HTTP+TUF, so a current
+set is one GET per manifest, ~19,000 of them sequentially. Cached under
+~/.cache/pkg/targets keyed on the sha256 targets.json pins each target at:
+remote chain 9.25s -> 1.68s warm, zero manifest GETs.
+
+WHY TARGET HASH AND NOT SNAPSHOT: pkg-fetch-blob's MetadataCache is
+snapshot-keyed, correctly, for pins.json and sets.json -- they keep their
+key and change their content. A pkg-meta is immutable once published
+(docs/design/repo.md), so snapshot-keying would discard all 18,998 cached
+Common manifests every time ONE package is published. Tested: publishing a
+fourth package into a three-package repo fetches one manifest, not four.
+
+NOT A TRUST CHANGE. The filename IS the hash out of signed metadata, and
+the bytes are re-hashed against the freshly-refreshed view before parsing,
+so a hit asserts nothing the signature chain did not. A mismatching entry
+is deleted and re-fetched. Every run still walks timestamp -> snapshot ->
+targets. Self-collecting: 30-day TTL from last use, hits past halfway
+refresh the timestamp (so a warm 19,000-hit run writes none), sweep
+rate-limited to once a day by a stamp file claimed before the walk.
+
+STILL OPEN. (a) The local-FS path is still 1.75s -- it is pure TOML parse,
+and skipping it needs a binary index cache, which needs a hand-rolled
+codec because pkg-format has no serde derives. Not done: the reported pain
+is on the remote path. (b) The history index (`pkg install name=N-V-R`,
+repo_index_for_history) is uncached and still walks archive.json's full
+enumeration -- a cold path with a much larger working set. (c) gdb should
+ask the INSTALLED question first: the objfile is on the machine, so
+pkg-state names its package in milliseconds, and only a build-id it cannot
+account for locally needs the chain. That is a recipe change, designer-routed.
+
 2026-08-21 (fetch reporting, maintainer-requested): the plan's fetch line said
 "190 blob(s), 159771259 byte(s) estimated". Three complaints, three fixes.
 
