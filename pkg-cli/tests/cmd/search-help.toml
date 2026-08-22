@@ -2,7 +2,7 @@ bin.name = "pkg"
 args = ["search", "--help"]
 status.code = 0
 stdout = """
-Search the repo by name
+Search the repo chain by name, capability or file, or the installed set alone with --installed
 
 Usage: pkg search [OPTIONS] <QUERY>
 
@@ -18,6 +18,7 @@ Options:
   -v, --verbose...                 Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.
       --file                       Also match packages that ship a file the query names, in the repo chain AND in the installed set (each hit says which). Matching is case-sensitive, and the slash picks the subject: a query containing `/` matches the whole path (/usr/bin/gzip), one without it matches the file name alone (gzip). `*` (any run of characters, including `/`) and `?` (exactly one) glob whichever subject that chose, so `*.so.6` asks for a file name at any depth and `/usr/lib64/*` asks for a directory's contents.
       --no-progress                Do not draw the download progress line. Progress is drawn on stderr while pkg waits on the network -- the per-manifest metadata walk and each payload fetch -- and is already off whenever stderr is not a terminal or --json was given, so this is for the interactive run that wants silence anyway.
+      --installed                  Answer from the installed set alone, never consulting the repo chain. Building that index means parsing every current manifest in the chain -- seconds, and the whole cost of the command -- so a question about this machine is far cheaper asked this way. Combines with --file to ask which installed package ships a path.
       --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/pkg]
       --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/pkg/repo]
       --payload-dir <PAYLOAD_DIR>  Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.

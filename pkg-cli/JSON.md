@@ -28,7 +28,7 @@ Any subcommand, on failure, emits to stderr (and exits non-zero):
 { "ok": false, "error": "<human-readable message>" }
 ```
 
-## `pkg search <query> [--provides] [--requires] [--conflicts] [--file]`
+## `pkg search <query> [--provides] [--requires] [--conflicts] [--file] [--installed]`
 
 ```
 {
@@ -75,6 +75,14 @@ answers for the name (`-` when no configured repo pins it); a package both
 installed and published yields two rows, installed first. An unreadable
 pkg-state warns on stderr and drops the installed rows rather than failing the
 query.
+
+`--installed` scopes the whole answer to pkg-state: `hits` and `file_hits`
+both carry installed packages only, every `source` is `installed`, and the
+repo chain is not consulted at all. The document shape is unchanged. Since
+there is no second source to degrade to, an unreadable pkg-state fails the
+command here rather than warning -- reporting an empty answer for a query
+that never ran would be worse than an error. A *missing* state root is not
+that case: it means nothing is installed, and answers with empty arrays.
 
 Path matching is case-sensitive, and the slash picks the subject: a query
 containing `/` matches the whole path, one without it matches the file name

@@ -132,3 +132,87 @@ fn without_the_flag_a_path_query_matches_nothing() {
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(s.contains("(no matches)"), "file matching must be opt-in: {s}");
 }
+
+/// `--installed` is a scope, not a filter: the whole answer comes from
+/// pkg-state and the repo chain is never consulted. These pin the scope
+/// itself, since the point of the flag is the index build it skips.
+#[test]
+fn installed_scope_drops_the_repo_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = fixture(tmp.path());
+    let s = search(&repo, &state, &["--installed", "/usr/bin/gzip"]);
+    assert!(s.contains("installed"), "{s}");
+    assert!(s.contains("gzip/bin"), "{s}");
+    // Exactly one row for the path: the chain's copy is not consulted.
+    assert_eq!(s.lines().filter(|l| l.contains("/usr/bin/gzip")).count(), 1, "{s}");
+    assert!(!s.lines().any(|l| l.starts_with("local")), "no repo source row: {s}");
+}
+
+#[test]
+fn installed_scope_hides_a_package_that_is_only_in_the_repo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = fixture(tmp.path());
+    // glibc/lib and gzip/debug are published but not installed.
+    let s = search(&repo, &state, &["--installed", "*.so.6"]);
+    assert!(s.contains("(no matches)"), "{s}");
+    let s = search(&repo, &state, &["--installed", "gzip"]);
+    assert!(s.contains("gzip/bin"), "{s}");
+    assert!(!s.contains("gzip/debug"), "the name dimension is scoped too: {s}");
+}
+
+#[test]
+fn installed_scope_never_builds_the_repo_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = fixture(tmp.path());
+    let out = run(&[
+        "-v",
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "search", "--installed", "--file", "/usr/bin/gzip",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let trace = String::from_utf8_lossy(&out.stderr);
+    // The whole cost of a search is this phase. Its absence is the feature.
+    assert!(!trace.contains("repo local"), "the chain index was built anyway: {trace}");
+    assert!(trace.contains("scan installed set"), "{trace}");
+}
+
+#[test]
+fn installed_scope_fails_loudly_when_the_state_is_unreadable() {
+    // Without the flag an unreadable state warns and the chain still answers.
+    // Scoped to installed there is no second source, so degrading to
+    // "(no matches)" would report an empty answer for a query never run.
+    //
+    // A *missing* state root is not this case -- it legitimately means
+    // nothing is installed, and pkg-state returns an empty set for it. The
+    // unreadable one is installed/ present and not a directory (ENOTDIR),
+    // which reproduces without depending on who the test runs as.
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _state) = fixture(tmp.path());
+    let broken = tmp.path().join("broken-state");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("installed"), b"not a directory").unwrap();
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", broken.to_str().unwrap(),
+        "search", "--installed", "--file", "/usr/bin/gzip",
+    ]);
+    assert!(!out.status.success(), "stdout: {}", String::from_utf8_lossy(&out.stdout));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(!s.contains("(no matches)"), "an unread state must not read as an empty one: {s}");
+}
+
+#[test]
+fn a_missing_state_root_is_an_empty_install_set_not_a_failure() {
+    // The other side of the line above: a machine with nothing installed
+    // answers "(no matches)" and exits clean.
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, _state) = fixture(tmp.path());
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", tmp.path().join("no-such-state").to_str().unwrap(),
+        "search", "--installed", "--file", "/usr/bin/gzip",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("(no matches)"));
+}

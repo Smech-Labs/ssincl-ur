@@ -97,17 +97,8 @@ fn repo_file_hits(
         .collect()
 }
 
-/// File hits from the installed set. An unreadable pkg-state (the ordinary
-/// non-root case) degrades to a warning and repo-only results rather than
-/// failing the whole query.
-fn installed_file_hits(ctx: &Ctx, query: &str) -> Vec<FileHit> {
-    let state = match pkg_state::open_readonly(&ctx.state_root) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("warning: cannot read installed state: {e}");
-            return Vec::new();
-        }
-    };
+/// File hits from an open pkg-state.
+fn installed_file_hits(state: &pkg_state::State, query: &str) -> Vec<FileHit> {
     state
         .list()
         .flat_map(|(id, m)| {
@@ -123,40 +114,26 @@ fn installed_file_hits(ctx: &Ctx, query: &str) -> Vec<FileHit> {
         .collect()
 }
 
-pub fn run(ctx: &Ctx, args: SearchArgs) -> Result<(), Error> {
-    let idx = repo_index_for(ctx)?;
-    let mut file_hits = Vec::new();
-    if args.file {
-        let p = verbose::phase("scan file lists");
-        file_hits = installed_file_hits(ctx, &args.query);
-        verbose::log(2, format!("installed: {} file hit(s)", file_hits.len()));
-        file_hits.extend(repo_file_hits(&idx, &repo_owners(ctx)?, &args.query));
-        p.done_with(format!("{} hit(s)", file_hits.len()));
-        // Installed first (what this machine actually has), then the chain.
-        file_hits.sort_by(|a, b| {
-            let rank = |h: &FileHit| u8::from(h.source != INSTALLED);
-            (rank(a), &a.name, &a.subpkg, &a.path, &a.source)
-                .cmp(&(rank(b), &b.name, &b.subpkg, &b.path, &b.source))
-        });
-        file_hits.dedup_by(|a, b| {
-            (&a.source, &a.name, &a.subpkg, &a.path) == (&b.source, &b.name, &b.subpkg, &b.path)
-        });
-    }
-    let q = args.query.to_ascii_lowercase();
-    let mut hits: Vec<(String, String, String, Vec<CapHit>)> = idx
-        .manifests()
+/// Name and capability hits over any manifest source. `hits` is
+/// `(name, subpkg, version, matched capabilities)`.
+fn name_and_cap_hits<'a>(
+    manifests: impl Iterator<Item = &'a pkg_format::Manifest>,
+    args: &SearchArgs,
+    q: &str,
+) -> Vec<(String, String, String, Vec<CapHit>)> {
+    manifests
         .filter_map(|m| {
-            let name_hit = m.package.name.to_ascii_lowercase().contains(&q)
-                || m.package.subpkg.to_ascii_lowercase().contains(&q);
+            let name_hit = m.package.name.to_ascii_lowercase().contains(q)
+                || m.package.subpkg.to_ascii_lowercase().contains(q);
             let mut caps = Vec::new();
             if args.provides {
-                caps.extend(cap_hits(m.deps.provides.keys(), "provides", &q));
+                caps.extend(cap_hits(m.deps.provides.keys(), "provides", q));
             }
             if args.requires {
-                caps.extend(cap_hits(m.deps.requires.keys(), "requires", &q));
+                caps.extend(cap_hits(m.deps.requires.keys(), "requires", q));
             }
             if args.conflicts {
-                caps.extend(cap_hits(m.deps.conflicts.keys(), "conflicts", &q));
+                caps.extend(cap_hits(m.deps.conflicts.keys(), "conflicts", q));
             }
             (name_hit || !caps.is_empty()).then(|| {
                 (
@@ -167,7 +144,75 @@ pub fn run(ctx: &Ctx, args: SearchArgs) -> Result<(), Error> {
                 )
             })
         })
-        .collect();
+        .collect()
+}
+
+/// Everything the query matches, from the repo chain and the installed set
+/// both. `file_hits` stays empty unless `--file` was asked for; the chain
+/// index is built either way, because the name/capability answer comes from
+/// it.
+fn chain_scope(
+    ctx: &Ctx,
+    args: &SearchArgs,
+    q: &str,
+) -> Result<(Vec<FileHit>, Vec<(String, String, String, Vec<CapHit>)>), Error> {
+    let idx = repo_index_for(ctx)?;
+    let mut file_hits = Vec::new();
+    if args.file {
+        let p = verbose::phase("scan file lists");
+        // An unreadable pkg-state is the ordinary non-root case here, so it
+        // degrades to a warning and repo-only results rather than failing a
+        // query the chain can still answer.
+        match pkg_state::open_readonly(&ctx.state_root) {
+            Ok(state) => file_hits = installed_file_hits(&state, &args.query),
+            Err(e) => eprintln!("warning: cannot read installed state: {e}"),
+        }
+        verbose::log(2, format!("installed: {} file hit(s)", file_hits.len()));
+        file_hits.extend(repo_file_hits(&idx, &repo_owners(ctx)?, &args.query));
+        p.done_with(format!("{} hit(s)", file_hits.len()));
+    }
+    Ok((file_hits, name_and_cap_hits(idx.manifests(), args, q)))
+}
+
+/// `--installed`: answer from pkg-state alone. The point is what is *not*
+/// here -- no `repo_index_for`, so none of the chain's current manifests are
+/// parsed. That index build is the entire cost of a search (6.8s of a 7.3s
+/// Common+Base query before this existed), and a question about what this
+/// machine has does not need it.
+///
+/// Unlike the chain scope, an unreadable pkg-state is fatal rather than a
+/// warning: there is no second source to fall back to, so degrading would
+/// report "(no matches)" for a query that was never actually run.
+fn installed_scope(
+    ctx: &Ctx,
+    args: &SearchArgs,
+    q: &str,
+) -> Result<(Vec<FileHit>, Vec<(String, String, String, Vec<CapHit>)>), Error> {
+    let p = verbose::phase("scan installed set");
+    let state =
+        pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let file_hits =
+        if args.file { installed_file_hits(&state, &args.query) } else { Vec::new() };
+    let hits = name_and_cap_hits(state.list().map(|(_, m)| m), args, q);
+    p.done_with(format!("{} name hit(s), {} file hit(s)", hits.len(), file_hits.len()));
+    Ok((file_hits, hits))
+}
+
+pub fn run(ctx: &Ctx, args: SearchArgs) -> Result<(), Error> {
+    let q = args.query.to_ascii_lowercase();
+    let (mut file_hits, mut hits) =
+        if args.installed { installed_scope(ctx, &args, &q)? } else { chain_scope(ctx, &args, &q)? };
+    if args.file {
+        // Installed first (what this machine actually has), then the chain.
+        file_hits.sort_by(|a, b| {
+            let rank = |h: &FileHit| u8::from(h.source != INSTALLED);
+            (rank(a), &a.name, &a.subpkg, &a.path, &a.source)
+                .cmp(&(rank(b), &b.name, &b.subpkg, &b.path, &b.source))
+        });
+        file_hits.dedup_by(|a, b| {
+            (&a.source, &a.name, &a.subpkg, &a.path) == (&b.source, &b.name, &b.subpkg, &b.path)
+        });
+    }
     hits.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
     hits.dedup_by(|a, b| (&a.0, &a.1, &a.2) == (&b.0, &b.1, &b.2));
     verbose::log(

@@ -157,7 +157,11 @@ pub enum Command {
     CheckUpdate(CheckUpdateArgs),
     #[command(about = "Pre-download the payloads an upgrade would install")]
     StageUpdate(StageUpdateArgs),
-    #[command(about = "Search the repo by name", alias = "find")]
+    #[command(
+        about = "Search the repo chain by name, capability or file, or the \
+                 installed set alone with --installed",
+        alias = "find"
+    )]
     Search(SearchArgs),
     #[command(about = "List installed packages, or every known package with --all")]
     List(ListArgs),
@@ -707,6 +711,16 @@ pub struct SearchArgs {
                 at any depth and `/usr/lib64/*` asks for a directory's contents."
     )]
     pub file: bool,
+
+    #[arg(
+        long,
+        help = "Answer from the installed set alone, never consulting the repo \
+                chain. Building that index means parsing every current manifest \
+                in the chain -- seconds, and the whole cost of the command -- so \
+                a question about this machine is far cheaper asked this way. \
+                Combines with --file to ask which installed package ships a path."
+    )]
+    pub installed: bool,
 }
 
 #[derive(Args, Debug)]

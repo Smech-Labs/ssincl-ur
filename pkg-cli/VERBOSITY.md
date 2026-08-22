@@ -107,7 +107,7 @@ seam when it builds one.
 | `offline export-pins` | package + subpkg counts written | -- | -- |
 | `offline bundle-create` | converge N names, resolve closure, delta name/subpkg counts, collect payloads | announcements | each bundled package |
 | `offline upgrade` | manifest + blob counts read, verify count, how many installed subpkgs the bundle speaks for, goals, resolve + plan | announcements | closure members, each blob served from the bundle |
-| `search` | index, scan file lists (`--file`), hit counts | installed-vs-repo file hit split | every manifest read |
+| `search` | index, scan file lists (`--file`), hit counts; `scan installed set` in place of all of it under `--installed` | installed-vs-repo file hit split | every manifest read |
 | `list` / `list-sets` | index, row/set counts, rows explained by selection roots | -- | per-root member counts and dependency-package counts, present/total |
 | `query` / `info` | match counts, file counts | -- | each matching subpkg |
 | `verify` | verify N subpkgs: files checked + failed | per-subpkg file counts | every file, `ok`/`FAIL` |

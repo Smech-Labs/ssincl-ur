@@ -13,7 +13,7 @@ Commands:
   upgrade       Upgrade installed packages
   check-update  Report whether updates are available, changing nothing (exit 0 none, 100 available)
   stage-update  Pre-download the payloads an upgrade would install
-  search        Search the repo by name
+  search        Search the repo chain by name, capability or file, or the installed set alone with --installed
   list          List installed packages, or every known package with --all
   list-sets     List installed package sets, or every set in the chain with --all
   query         Print details of an installed package
