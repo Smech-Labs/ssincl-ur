@@ -636,3 +636,41 @@ fn typelib_rule_does_not_claim_the_gir_tree() {
     assert_eq!(paths_in(&out, "lib"), Vec::<String>::new());
     assert_eq!(paths_in(&out, "data").len(), 2);
 }
+
+#[test]
+fn libdir_config_headers_land_in_dev() {
+    // The arch-dependent config header a .pc points at with
+    // -I${libdir}/<pkg>/include. No ELF and not under /usr/include, so before
+    // this rule it fell to the data catch-all -- unreachable for a recipe that
+    // build-deps the pkgconfig token, which pulls dev.
+    let c = default_classifier();
+    let files = vec![
+        reg("/usr/lib/glib-2.0/include/glibconfig.h"),
+        reg("/usr/lib/dbus-1.0/include/dbus/dbus-arch-deps.h"),
+        reg("/usr/lib64/graphene-1.0/include/graphene-config.h"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        out.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["dev"],
+        "libdir config headers land only in dev"
+    );
+    assert_eq!(paths_in(&out, "dev").len(), 3);
+}
+
+#[test]
+fn deeper_libdir_include_trees_are_left_alone() {
+    // One directory level before `include`: the clang resource headers and
+    // python site-packages headers are a different question, and a runtime
+    // plugin .so under a libdir subtree still routes to lib.
+    let c = default_classifier();
+    let files = vec![
+        reg("/usr/lib/clang/21/include/stddef.h"),
+        reg("/usr/lib/python3.14/site-packages/cairo/include/py3cairo.h"),
+        elf("/usr/lib/gtk-4.0/4.0.0/media/libmedia-gstreamer.so"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(paths_in(&out, "dev"), Vec::<String>::new());
+    assert_eq!(paths_in(&out, "data").len(), 2);
+    assert_eq!(paths_in(&out, "lib").len(), 1);
+}

@@ -135,6 +135,19 @@ pub fn default_classifier() -> Classifier {
             Rule::fixed("/usr/lib/rustlib/**", "rustlib"),
             Rule::fixed("/usr/lib*/lib*.so.*", "lib"),
             Rule::fixed("/usr/include/**", "dev"),
+            // The arch-dependent config header a package installs beside its
+            // libdir, which its .pc file points at with
+            // -I${libdir}/<pkg>/include: glibconfig.h, dbus-arch-deps.h,
+            // graphene-config.h, the *mmconfig.h family. Headers, so dev --
+            // but they carry no ELF and do not live under /usr/include, so
+            // without this they fall to the noarch data catch-all. A recipe
+            // that build-deps `pkgconfig:glib-2.0` then gets the .pc from
+            // glib/dev and no glibconfig.h from anywhere, and every
+            // AM_PATH_GLIB_2_0 in the tree silently blanks GLIB_CFLAGS and
+            // GLIB_GENMARSHAL. One directory level before `include` on
+            // purpose: /usr/lib/clang/21/include and python site-packages
+            // headers are a different question and stay where they are.
+            Rule::fixed("/usr/lib*/*/include/**", "dev"),
             // Static archives anywhere in a libdir subtree (top-level
             // libfoo.a, gcc's nested libgcc.a/libgcc_eh.a/libgcov.a) are
             // link-time inputs; staticdev, not data. `**` matches zero

@@ -35,6 +35,7 @@ Default ruleset (initial):
 /usr/lib/rustlib/**               -> rustlib
 /usr/lib*/lib*.so.*               -> lib
 /usr/include/**                   -> dev
+/usr/lib*/*/include/**            -> dev
 /usr/lib*/**/lib*.a               -> staticdev
 /usr/lib*/lib*.so      [symlink] -> dev
 /usr/lib*/*.so         [regular] -> lib
@@ -74,6 +75,20 @@ just its top level, holds link-time inputs. glibc ships `crt1.o` and
 tree (`crtbegin.o`, `libgcc.a`, plugin sonames, ...) under
 `/usr/lib*/gcc/<triple>/<ver>/`, where shallow rules never reach. `**`
 matches zero segments too, so one depth-aware rule claims both shapes.
+
+The `/usr/lib*/*/include/**` rule catches the arch-dependent config header
+a package installs beside its libdir and points at from its `.pc` with
+`-I${libdir}/<pkg>/include`: `glibconfig.h`, `dbus-arch-deps.h`,
+`graphene-config.h`, the `*mmconfig.h` family. They are headers, so `dev`,
+but they carry no ELF and do not live under `/usr/include`, so without this
+rule they fell to the noarch `data` catch-all -- where a recipe that
+build-deps `pkgconfig:glib-2.0` never sees them, since that token pulls
+`glib/dev`. The failure mode is quiet and misleading: `AM_PATH_GLIB_2_0`
+compiles a test program, fails on the missing header, and blanks
+`GLIB_CFLAGS`/`GLIB_GENMARSHAL`/`GLIB_MKENUMS`, while the
+`PKG_CHECK_MODULES` check immediately after still passes. Exactly one
+directory level before `include` is deliberate -- `/usr/lib/clang/21/include`
+and python site-packages headers are a different question and stay put.
 
 The `girepository-1.0` rule routes GObject-introspection typelibs to
 `lib`. A typelib is the runtime blob `libgirepository` resolves a
