@@ -60,6 +60,17 @@ pub const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// designer's overall budget is predictable.
 pub const DEFAULT_READ_TIMEOUT_SECS: u64 = 60;
 
+/// How many times [`fetch`] attempts the transfer before giving up.
+///
+/// A large source over a lossy link is not an edge case: kernel.org drops
+/// the body mid-transfer on a majority of ~650 MB `linux-firmware` fetches,
+/// and a single-shot fetch turned that into a hard `license_unclear` block
+/// on every dispatch. Retrying is safe precisely because verification lives
+/// inside the write closure -- a truncated or substituted body fails its
+/// sha256 and is deleted rather than renamed onto the destination, so an
+/// extra attempt can never widen what is accepted, only what is completed.
+pub const DEFAULT_FETCH_ATTEMPTS: u32 = 4;
+
 /// Caller-supplied fetch request.
 #[derive(Debug)]
 pub struct FetchRequest<'a> {
@@ -135,6 +146,50 @@ pub enum VerificationOutcome {
 }
 
 pub fn fetch(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
+    // Bounded `for`, not `loop`: the attempt budget is then structural
+    // rather than a condition that could be mutated away into an infinite
+    // retry, and the non-retryable early return is observable as "the
+    // server saw exactly one request".
+    let mut last: Option<Error> = None;
+    for attempt in 1..=DEFAULT_FETCH_ATTEMPTS {
+        match fetch_once(req) {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                if !is_retryable(&e) {
+                    return Err(e);
+                }
+                if attempt < DEFAULT_FETCH_ATTEMPTS {
+                    std::thread::sleep(retry_delay(attempt));
+                }
+                last = Some(e);
+            }
+        }
+    }
+    Err(last.expect("the attempt budget is at least one"))
+}
+
+/// Whether a failed [`fetch`] is worth another attempt.
+///
+/// Transport faults only. Everything that describes the *bytes* -- a sha256
+/// mismatch, a bad signature, a missing key -- is deterministic: the same
+/// server will hand back the same wrong body, so retrying burns a transfer
+/// and, worse, would paper over a persistent substitution. Policy and
+/// programming errors (host not allowed, bad scheme, malformed URL) are
+/// terminal for the same reason.
+fn is_retryable(err: &Error) -> bool {
+    matches!(err, Error::Io(_) | Error::Http(_))
+}
+
+/// Backoff before retry `attempt` (1-based): 2s, 4s, 8s.
+///
+/// Short on purpose. These transfers already take minutes, so the delay is
+/// only there to let a transient server-side condition clear, not to pace a
+/// polite crawl.
+fn retry_delay(attempt: u32) -> std::time::Duration {
+    std::time::Duration::from_secs(1u64 << attempt.clamp(1, 6))
+}
+
+fn fetch_once(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
     let max_bytes = req.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
 
     // Stream bytes through sha256 into atomic_write_streamed's tmp
@@ -658,6 +713,7 @@ fn url_host(url: &str) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::tempdir;
 
     fn write_payload(dir: &Path, name: &str, body: &[u8]) -> PathBuf {
@@ -842,6 +898,162 @@ mod tests {
             other => panic!("expected VerificationFailed, got {other:?}"),
         }
         assert!(!dest.exists());
+    }
+
+    /// HTTP server that always serves `body` honestly and reports how many
+    /// requests it saw. Lets a test assert that a non-retryable failure
+    /// costs exactly one transfer.
+    fn stub_counting(body: &'static [u8]) -> (String, std::sync::Arc<AtomicUsize>) {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&hits);
+        std::thread::spawn(move || {
+            while let Ok((mut sock, _)) = listener.accept() {
+                let mut line = String::new();
+                if std::io::BufReader::new(sock.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .is_err()
+                {
+                    return;
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+                let head = format!(
+                    "HTTP/1.1 200 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes());
+                let _ = sock.write_all(body);
+            }
+        });
+        (base, hits)
+    }
+
+    /// A sha256 mismatch is deterministic, so it must cost exactly one
+    /// transfer -- retrying it would burn bandwidth and, worse, keep
+    /// re-asking a server that is persistently substituting bytes.
+    #[test]
+    fn a_byte_error_costs_exactly_one_transfer() {
+        let body: &'static [u8] = b"bytes that will not match the pin";
+        let (base, hits) = stub_counting(body);
+        let dir = tempdir().unwrap();
+        let dest = dir.path().join("out.bin");
+        let err = fetch(&FetchRequest {
+            url: &format!("{base}/f.tar.xz"),
+            verification: Verification::KnownSha256 { sha256: &"0".repeat(64) },
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: None,
+        })
+        .unwrap_err();
+        assert!(matches!(err, Error::Sha256Mismatch { .. }), "got {err:?}");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "a byte error must not be retried");
+        assert!(!dest.exists());
+    }
+
+    /// HTTP server that lies about Content-Length for the first
+    /// `bad_responses` connections -- it announces the full body then
+    /// closes after a few bytes, which is exactly how kernel.org fails a
+    /// large transfer -- and serves the body honestly thereafter.
+    fn stub_truncating(body: &'static [u8], bad_responses: usize) -> String {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut served = 0usize;
+            while let Ok((mut sock, _)) = listener.accept() {
+                let mut line = String::new();
+                if std::io::BufReader::new(sock.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .is_err()
+                {
+                    return;
+                }
+                let head = format!(
+                    "HTTP/1.1 200 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes());
+                if served < bad_responses {
+                    let _ = sock.write_all(&body[..body.len() / 4]);
+                } else {
+                    let _ = sock.write_all(body);
+                }
+                served += 1;
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn retry_delay_doubles_and_is_clamped() {
+        assert_eq!(retry_delay(1), std::time::Duration::from_secs(2));
+        assert_eq!(retry_delay(2), std::time::Duration::from_secs(4));
+        assert_eq!(retry_delay(3), std::time::Duration::from_secs(8));
+        // Clamped so a large attempt number cannot shift into an
+        // absurd (or panicking) delay.
+        assert_eq!(retry_delay(0), std::time::Duration::from_secs(2));
+        assert_eq!(retry_delay(99), std::time::Duration::from_secs(64));
+    }
+
+    #[test]
+    fn transport_errors_retry_and_byte_errors_do_not() {
+        assert!(is_retryable(&Error::Http("body closed early".into())));
+        assert!(is_retryable(&Error::Io(std::io::Error::other("reset"))));
+        // Deterministic: the same server returns the same wrong bytes,
+        // and retrying would mask a persistent substitution.
+        assert!(!is_retryable(&Error::Sha256Mismatch {
+            expected: "a".into(),
+            actual: "b".into()
+        }));
+        assert!(!is_retryable(&Error::VerificationFailed { reason: "x".into() }));
+        assert!(!is_retryable(&Error::GpgKeyMissing));
+        assert!(!is_retryable(&Error::HostNotAllowed { host: "h".into() }));
+        assert!(!is_retryable(&Error::UnsupportedScheme("ftp".into())));
+    }
+
+    /// The whole point: a body truncated mid-transfer must not be a hard
+    /// failure when a later attempt completes, and the bytes that land
+    /// are still the verified ones.
+    #[test]
+    fn fetch_retries_past_a_truncated_body() {
+        let body: &'static [u8] = b"firmware payload that is long enough to truncate";
+        let want = hex::encode(Sha256::digest(body));
+        let base = stub_truncating(body, 2);
+        let dir = tempdir().unwrap();
+        let dest = dir.path().join("out.bin");
+        let got = fetch(&FetchRequest {
+            url: &format!("{base}/f.tar.xz"),
+            verification: Verification::KnownSha256 { sha256: &want },
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: None,
+        })
+        .expect("third attempt serves the whole body");
+        assert_eq!(got.sha256, want);
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+    }
+
+    /// A server that never completes still fails, and fails with the
+    /// transport error rather than something invented by the retry loop.
+    #[test]
+    fn fetch_gives_up_after_the_attempt_budget() {
+        let body: &'static [u8] = b"never fully delivered payload for the budget test";
+        let want = hex::encode(Sha256::digest(body));
+        let base = stub_truncating(body, usize::MAX);
+        let dir = tempdir().unwrap();
+        let dest = dir.path().join("out.bin");
+        let err = fetch(&FetchRequest {
+            url: &format!("{base}/f.tar.xz"),
+            verification: Verification::KnownSha256 { sha256: &want },
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: None,
+        })
+        .unwrap_err();
+        assert!(is_retryable(&err), "expected a transport error, got {err:?}");
+        assert!(!dest.exists(), "a failed fetch must leave no destination file");
     }
 
     /// Minimal one-shot HTTP server: serves `routes` (path -> (status,

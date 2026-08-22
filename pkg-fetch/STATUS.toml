@@ -2,8 +2,40 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-fetch.md"
 progress_pct = 65
-last_updated = "2026-07-27"
+last_updated = "2026-08-21"
 notes = """
+2026-08-21: fetch() gained a bounded retry. It was single-shot, so one
+dropped connection failed the whole transfer -- which made any large source a
+coin flip. linux-firmware (~650MB from kernel.org) failed three consecutive
+designer license-gate dispatches with "response body closed before all bytes
+were read", blocking the target license_unclear each time before a build
+could start. Ruled out first: DEFAULT_MAX_BYTES is 4GiB so the cap was not
+it, and the 60s timeout is per-read not per-transfer, so neither limit was
+firing -- it is genuine transport loss.
+
+DEFAULT_FETCH_ATTEMPTS = 4 with 2s/4s/8s backoff. Retry covers Io and Http
+only; everything describing the BYTES (Sha256Mismatch, VerificationFailed,
+Gpg*) and every policy/programming error (HostNotAllowed, UnsupportedScheme,
+InvalidUrl) is terminal, because the same server returns the same wrong body
+and retrying would paper over a persistent substitution. Safe by
+construction: verification already runs inside the atomic_write_streamed
+closure, so a truncated body fails its sha256 and is deleted rather than
+renamed onto the destination -- an extra attempt can only change whether a
+transfer COMPLETES, never what is accepted.
+
+Written as a bounded `for` over the budget rather than a `loop` with a guard:
+with `loop`, mutating the guard to `true` produced an infinite retry that
+cargo-mutants could only report as TIMEOUT. The `for` makes the budget
+structural and the non-retryable early return observable as "the server saw
+exactly one request", which a counting stub asserts. 5 new tests (delay
+doubling + clamp, retryable classification, end-to-end recovery past a
+server that truncates twice, give-up-with-transport-error leaving no
+destination file, and byte-error-costs-one-transfer). 41 tests green;
+cargo mutants over the retry surface 4/4 caught, no timeouts.
+
+NOT addressed: no resume. Each attempt restarts from zero, so this trades
+bandwidth for reliability. Range requests would be the next step, and are
+worth it only if these transfers keep failing.
 2026-07-27 (review sweep, BLOCKER): pkg-fetch can now enforce an
 allowed-hosts policy itself, including across redirects. Pre-fix,
 open_url_for_read / try_fetch_bytes / try_fetch_text each built a bare
