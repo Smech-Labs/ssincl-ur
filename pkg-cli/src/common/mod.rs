@@ -1082,20 +1082,221 @@ fn remote_index_one(
             steps.tick();
         }
     } else {
-        let keys: Vec<&String> = view.pkg_meta_keys().collect();
-        let mut steps = progress::steps(format!("metadata {label}"), keys.len());
-        for key in keys {
-            let t = std::time::Instant::now();
-            let bytes = client
-                .fetch_target_bytes(&view, key)
-                .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
-            tally.fetch += t.elapsed();
-            parse_into(&mut idx, &mut tally, key, &bytes);
-            steps.tick();
+        return current_index_cached(&client, &view, label, url);
+    }
+    verbose::log_tally(&tally, &format!("repo {url}"));
+    Ok(idx)
+}
+
+/// Where one manifest's verified bytes are, once [`ensure_cached`] has run.
+enum TargetBytes {
+    /// In the content-addressed cache, at this path, pinned at this sha256.
+    Cached(std::path::PathBuf, String),
+    /// Fetched and verified this run, but the cache could not take it (no
+    /// writable cache dir, or the target carries no sha256 to address it by).
+    /// Held in memory rather than re-fetched.
+    Held(Vec<u8>),
+}
+
+/// Build a remote repo's current-set index, reading each `pkg-meta` from the
+/// content-addressed target cache and fetching only what is missing.
+///
+/// The cost this removes is the dominant one on any real network. A current
+/// set is one GET per manifest -- 18,998 of them for Common -- issued
+/// sequentially over a pooled connection, so the repo costs one round-trip
+/// per package before a byte is parsed. Against localhost, where a round-trip
+/// is free, that is still 3.8s of the 8.0s Common used to take.
+///
+/// Verification is unchanged. A `pkg-meta` is immutable once published
+/// (`docs/design/repo.md`), so `targets.json` names the same sha256 for it
+/// across every snapshot roll; that sha256 is the cache address, and the
+/// bytes are re-hashed against the freshly-verified view before they are
+/// parsed. Cache or network, a manifest reaches the index only by matching a
+/// hash out of signed metadata.
+fn current_index_cached(
+    client: &pkg_fetch_blob::TufClient,
+    view: &pkg_fetch_blob::TufView,
+    label: &str,
+    url: &str,
+) -> Result<pkg_resolve::RepoIndex, Error> {
+    let keys: Vec<&String> = view.pkg_meta_keys().collect();
+    let dir = cache::targets_dir();
+    let mut tally = verbose::Tally::default();
+
+    let t = std::time::Instant::now();
+    let (sources, fetched) = ensure_cached(client, view, &keys, &dir, label)?;
+    tally.fetch = t.elapsed();
+    verbose::log(
+        2,
+        format!(
+            "targets {label}: {} of {} manifest(s) from cache, {fetched} fetched",
+            keys.len() - fetched,
+            keys.len()
+        ),
+    );
+
+    // After the hits are recorded, so this run's entries are not candidates.
+    if let Some((n, bytes)) = cache::prune_targets_if_due(&dir) {
+        verbose::log(1, format!("target cache: pruned {n} expired entry(s), {}", units::bytes(bytes)));
+    }
+
+    let t = std::time::Instant::now();
+    let parsed = parse_targets(&sources);
+    tally.parse = t.elapsed();
+
+    // Order matters: RepoIndex::candidates reports insertion order, and
+    // pkg_meta_keys is a sorted, deterministic walk.
+    let mut idx = pkg_resolve::RepoIndex::new();
+    for (key, r) in keys.iter().zip(parsed) {
+        match r {
+            Ok((manifest, len)) => {
+                tally.bytes += len;
+                tally.count += 1;
+                idx.insert(manifest);
+            }
+            // Same tolerance the local walk has: one malformed manifest must
+            // not brick every command that reads this repo.
+            Err(e) => eprintln!("warning: skipping unreadable manifest {key}: {e}"),
         }
     }
     verbose::log_tally(&tally, &format!("repo {url}"));
     Ok(idx)
+}
+
+/// Put every key's verified bytes within local reach, fetching the ones the
+/// cache does not already hold. Returns the per-key sources in `keys` order
+/// and how many had to be fetched.
+///
+/// Sequential on purpose: this is the only part that touches the network, and
+/// fanning 19,000 concurrent GETs at a repo to save a warm-cache run that
+/// issues none of them is a bad trade for whoever is serving it.
+fn ensure_cached(
+    client: &pkg_fetch_blob::TufClient,
+    view: &pkg_fetch_blob::TufView,
+    keys: &[&String],
+    dir: &std::path::Path,
+    label: &str,
+) -> Result<(Vec<TargetBytes>, usize), Error> {
+    let mut out = Vec::with_capacity(keys.len());
+    let mut fetched = 0usize;
+    let mut steps = progress::steps(format!("metadata {label}"), keys.len());
+    for key in keys {
+        let sha = view
+            .target(key)
+            .and_then(|t| t.hashes.get("sha256"))
+            .and_then(|sha| repo_layout::data_path(dir, sha).ok().map(|p| (sha.clone(), p)));
+        if let Some((sha, path)) = &sha {
+            // metadata() rather than is_file(): the same stat answers both
+            // "is it here" and "is it close enough to expiry to touch".
+            if let Ok(meta) = path.metadata() {
+                if meta.is_file() {
+                    cache::touch_target(path, meta.modified().ok());
+                    out.push(TargetBytes::Cached(path.clone(), sha.clone()));
+                    steps.tick();
+                    continue;
+                }
+            }
+        }
+        let bytes = client
+            .fetch_target_bytes(view, key)
+            .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
+        fetched += 1;
+        // A cache that cannot be written is not an error -- a read-only or
+        // full HOME still has to run pkg -- so the bytes ride along in memory
+        // instead. Normally nothing takes this branch and memory stays flat.
+        out.push(match &sha {
+            Some((sha, path)) if store_target(path, &bytes).is_ok() => {
+                TargetBytes::Cached(path.clone(), sha.clone())
+            }
+            _ => TargetBytes::Held(bytes),
+        });
+        steps.tick();
+    }
+    Ok((out, fetched))
+}
+
+/// Write `bytes` to its content-addressed path via a temporary in the same
+/// directory, so a reader never sees a half-written entry and two pkg
+/// processes racing on the same target both end up with the right file.
+fn store_target(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("target"),
+        std::process::id()
+    ));
+    std::fs::write(&tmp, bytes)?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+/// Read, verify and parse each source, in `sources` order, across the same
+/// thread pool the local index build uses. Returns the manifest and the byte
+/// count it was parsed from.
+///
+/// A cached entry is re-hashed against the sha256 `targets.json` pins it at.
+/// That is what keeps the cache outside the trust boundary: a corrupted or
+/// tampered entry fails here exactly as a tampered download would, and is
+/// dropped rather than believed.
+fn parse_targets(sources: &[TargetBytes]) -> Vec<Result<(pkg_format::Manifest, u64), String>> {
+    let n = sources.len();
+    let workers = std::thread::available_parallelism().map_or(1, |w| w.get()).min(n.max(1));
+    if n < 64 || workers < 2 {
+        return sources.iter().map(parse_one_target).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let per_worker: Vec<Vec<(usize, Result<(pkg_format::Manifest, u64), String>)>> =
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut mine = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if i >= n {
+                                return mine;
+                            }
+                            mine.push((i, parse_one_target(&sources[i])));
+                        }
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().expect("target parse worker panicked")).collect()
+        });
+    let mut out: Vec<Option<Result<(pkg_format::Manifest, u64), String>>> =
+        (0..n).map(|_| None).collect();
+    for (i, r) in per_worker.into_iter().flatten() {
+        out[i] = Some(r);
+    }
+    out.into_iter().map(|r| r.expect("every index was assigned exactly once")).collect()
+}
+
+fn parse_one_target(src: &TargetBytes) -> Result<(pkg_format::Manifest, u64), String> {
+    let bytes = match src {
+        TargetBytes::Held(b) => std::borrow::Cow::Borrowed(b.as_slice()),
+        TargetBytes::Cached(path, sha) => {
+            let b = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let got = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&b));
+            if &got != sha {
+                // Not an error to propagate: the entry is simply not what it
+                // claims, so it is discarded and re-fetched next run.
+                let _ = std::fs::remove_file(path);
+                return Err(format!(
+                    "cached target {} hashes to {got}, not the {sha} targets.json pins",
+                    path.display()
+                ));
+            }
+            std::borrow::Cow::Owned(b)
+        }
+    };
+    let len = bytes.len() as u64;
+    pkg_format::parse(&bytes).map(|m| (m, len)).map_err(|e| e.to_string())
 }
 
 /// Fold several per-repo indexes into one. `RepoIndex::insert` appends

@@ -94,7 +94,7 @@ seam when it builds one.
 
 | Command | `-v` phases | `-vv` adds | `-vvv` adds |
 |---|---|---|---|
-| *(shared)* index build | `repo <name> (local <dir>)` / `repo <url>`, with ids + manifest counts | phase announcements; per-repo manifest counts + size | every manifest read, with bytes and parse time |
+| *(shared)* index build | `repo <name> (local <dir>)` / `repo <url>`, with ids + manifest counts; `target cache: pruned N` when a sweep ran | phase announcements; per-repo manifest counts + size; `targets <repo>: N of M from cache, K fetched` for a remote repo | every manifest read, with bytes and parse time |
 | *(shared)* chain | `chain: A -> B`, `index: N ids visible, M shadowed` | -- | -- |
 | *(shared)* triggers (after any transaction) | `triggers: N ran, M failed` + one `ok`/verdict line per trigger | the command each fired (`$ ...`) | each trigger's captured stdout/stderr. Failures always surface as a warning even at `-v0`. |
 | `install` | expand specs, resolve + plan, apply | announcements | each goal, each closure member, each fetch, each blob opened |

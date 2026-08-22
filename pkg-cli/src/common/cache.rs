@@ -48,6 +48,112 @@ pub fn metadata_dir() -> PathBuf {
     base().join("metadata")
 }
 
+/// Verified TUF *metadata targets*, content-addressed by the target's own
+/// sha256 rather than by the snapshot that named it.
+///
+/// This is the manifest cache, and the addressing is the whole point. The
+/// snapshot-keyed [`MetadataCache`](pkg_fetch_blob::MetadataCache) is right
+/// for `pins.json` and `sets.json`, which keep their key and change their
+/// content: an entry is stale exactly when the snapshot rolls. A `pkg-meta`
+/// is the opposite -- `docs/design/repo.md` publishes it immutable and
+/// long-cache, so its bytes are pinned by their hash forever. Keying those on
+/// the snapshot would throw away all 18,998 of Common's cached manifests
+/// every time one new package is published, when `targets.json` still names
+/// the same hash for every one of the unchanged ones.
+///
+/// A hit asserts nothing the signature chain did not already say. The name of
+/// the file IS the hash `targets.json` pins the target at, verified against
+/// the freshly-refreshed view before the bytes are used, so a tampered or
+/// truncated cache entry is a miss rather than a lie. Per-user for the same
+/// reason [`metadata_dir`] is.
+pub fn targets_dir() -> PathBuf {
+    base().join("targets")
+}
+
+/// How long a target-cache entry survives without being used.
+///
+/// Entries are immutable and individually cheap to re-fetch, so the cost of
+/// expiring one that is still wanted is a single GET on the next run -- which
+/// also refreshes it. That asymmetry is why the policy can be this crude.
+pub const TARGET_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
+
+/// How often the sweep is allowed to walk the directory. The walk is tens of
+/// thousands of `stat`s; paying it per command would cost more than the cache
+/// saves.
+const TARGET_PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// Mark `path` as used, so the sweep does not expire a manifest that is still
+/// current. Only writes when the entry is over halfway to expiry, so a warm
+/// run of 19,000 cached manifests normally issues no timestamp updates at
+/// all; best-effort, since a read-only cache is still a usable one.
+pub fn touch_target(path: &Path, modified: Option<std::time::SystemTime>) {
+    let now = std::time::SystemTime::now();
+    if let Some(m) = modified {
+        if now.duration_since(m).unwrap_or_default() < TARGET_TTL / 2 {
+            return;
+        }
+    }
+    if let Ok(f) = std::fs::File::options().write(true).open(path) {
+        let _ = f.set_times(std::fs::FileTimes::new().set_modified(now));
+    }
+}
+
+/// Drop target-cache entries untouched for longer than [`TARGET_TTL`], at
+/// most once per [`TARGET_PRUNE_EVERY`]. Returns `(entries, bytes)` when a
+/// sweep actually ran.
+///
+/// Rate-limited through a stamp file rather than a timer or a separate
+/// command: the cache is written by whoever runs `pkg`, so it has to be
+/// collected by the same, and an operator should never have to know it
+/// exists. A cache that cannot be swept (read-only, missing) is not an
+/// error -- there is nothing to collect.
+pub fn prune_targets_if_due(dir: &Path) -> Option<(usize, u64)> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let stamp = dir.join(".last-prune");
+    let now = std::time::SystemTime::now();
+    if let Ok(m) = stamp.metadata().and_then(|m| m.modified()) {
+        if now.duration_since(m).unwrap_or_default() < TARGET_PRUNE_EVERY {
+            return None;
+        }
+    }
+    // Claim the sweep before doing it, so two pkg processes starting together
+    // do not both walk the tree.
+    if std::fs::write(&stamp, b"").is_err() {
+        return None;
+    }
+    Some(sweep_expired(dir, now, TARGET_TTL))
+}
+
+/// The walk itself, with the clock and TTL passed in so it is testable
+/// without waiting a month.
+fn sweep_expired(dir: &Path, now: std::time::SystemTime, ttl: std::time::Duration) -> (usize, u64) {
+    let (mut n, mut freed) = (0usize, 0u64);
+    let mut stack = vec![dir.join("data")];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let Ok(meta) = e.metadata() else { continue };
+            let Ok(m) = meta.modified() else { continue };
+            if now.duration_since(m).unwrap_or_default() > ttl && std::fs::remove_file(&path).is_ok()
+            {
+                n += 1;
+                freed += meta.len();
+            }
+        }
+    }
+    (n, freed)
+}
+
 /// Content-addressed payload blobs staged by `pkg stage-update`, for the
 /// system rooted at `state_root`.
 ///
@@ -168,5 +274,110 @@ mod tests {
                 None => unsafe { std::env::remove_var(&k) },
             }
         }
+    }
+    /// An entry backdated by `age` relative to `now`. The clock is passed in
+    /// rather than read here so a boundary case is decided by arithmetic, not
+    /// by how long the test took to get from this line to the sweep.
+    fn entry_at(
+        dir: &Path,
+        sha: &str,
+        now: std::time::SystemTime,
+        age: std::time::Duration,
+    ) -> PathBuf {
+        let p = repo_layout::data_path(dir, sha).unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"manifest bytes").unwrap();
+        let when = now - age;
+        std::fs::File::options()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(when))
+            .unwrap();
+        p
+    }
+
+    fn age_of(p: &Path) -> std::time::Duration {
+        std::time::SystemTime::now()
+            .duration_since(p.metadata().unwrap().modified().unwrap())
+            .unwrap()
+    }
+
+    #[test]
+    fn the_sweep_expires_only_what_the_ttl_covers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let now = std::time::SystemTime::now();
+        let old = entry_at(dir, &"aa".repeat(32), now, TARGET_TTL * 2);
+        let fresh = entry_at(dir, &"bb".repeat(32), now, std::time::Duration::from_secs(60));
+        // Exactly at the TTL is not yet past it.
+        let edge = entry_at(dir, &"cc".repeat(32), now, TARGET_TTL);
+
+        let (n, freed) = sweep_expired(dir, now, TARGET_TTL);
+        assert_eq!((n, freed), (1, 14));
+        assert!(!old.exists());
+        assert!(fresh.exists());
+        assert!(edge.exists(), "the boundary is inclusive: an entry is kept until it is past");
+    }
+
+    #[test]
+    fn the_sweep_runs_at_most_once_a_day() {
+        // The walk is tens of thousands of stats on a real cache; paying it
+        // per command would cost more than the cache saves.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        entry_at(dir, &"aa".repeat(32), std::time::SystemTime::now(), TARGET_TTL * 2);
+        assert_eq!(prune_targets_if_due(dir), Some((1, 14)));
+        entry_at(dir, &"dd".repeat(32), std::time::SystemTime::now(), TARGET_TTL * 2);
+        assert_eq!(prune_targets_if_due(dir), None, "the stamp file holds off a second sweep");
+
+        // Backdating the stamp is the same as a day passing.
+        let stamp = dir.join(".last-prune");
+        std::fs::File::options()
+            .write(true)
+            .open(&stamp)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - TARGET_PRUNE_EVERY * 2),
+            )
+            .unwrap();
+        assert_eq!(prune_targets_if_due(dir), Some((1, 14)));
+    }
+
+    #[test]
+    fn a_missing_cache_is_nothing_to_collect() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(prune_targets_if_due(&tmp.path().join("never-created")), None);
+    }
+
+    #[test]
+    fn touching_refreshes_an_aging_entry_and_leaves_a_fresh_one_alone() {
+        // A warm run reads 19,000 cached manifests; if every hit wrote a
+        // timestamp that would be 19,000 pointless syscalls, so only entries
+        // over halfway to expiry are refreshed.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let aging = entry_at(dir, &"aa".repeat(32), std::time::SystemTime::now(), TARGET_TTL - TARGET_TTL / 4);
+        let fresh_age = TARGET_TTL / 4;
+        let fresh = entry_at(dir, &"bb".repeat(32), std::time::SystemTime::now(), fresh_age);
+
+        let meta = |p: &Path| p.metadata().unwrap().modified().ok();
+        touch_target(&aging, meta(&aging));
+        touch_target(&fresh, meta(&fresh));
+
+        assert!(age_of(&aging) < std::time::Duration::from_secs(60), "the aging entry was renewed");
+        assert!(
+            age_of(&fresh) >= fresh_age,
+            "a fresh entry is left alone rather than rewritten on every hit"
+        );
+    }
+
+    #[test]
+    fn touching_an_entry_with_no_known_mtime_still_renews_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = entry_at(tmp.path(), &"aa".repeat(32), std::time::SystemTime::now(), TARGET_TTL * 2);
+        touch_target(&p, None);
+        assert!(age_of(&p) < std::time::Duration::from_secs(60));
     }
 }
