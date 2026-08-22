@@ -38,6 +38,7 @@ Default ruleset (initial):
 /usr/lib*/**/lib*.a               -> staticdev
 /usr/lib*/lib*.so      [symlink] -> dev
 /usr/lib*/*.so         [regular] -> lib
+/usr/lib*/girepository-1.0/*.typelib -> lib
 /usr/lib*/lib*.la                 -> dev
 /usr/lib*/pkgconfig/**            -> dev
 /usr/lib*/cmake/**                -> dev
@@ -73,6 +74,21 @@ just its top level, holds link-time inputs. glibc ships `crt1.o` and
 tree (`crtbegin.o`, `libgcc.a`, plugin sonames, ...) under
 `/usr/lib*/gcc/<triple>/<ver>/`, where shallow rules never reach. `**`
 matches zero segments too, so one depth-aware rule claims both shapes.
+
+The `girepository-1.0` rule routes GObject-introspection typelibs to
+`lib`. A typelib is the runtime blob `libgirepository` resolves a
+namespace against, and it is architecture-specific, but it carries no ELF
+header, so both `[elf]` nets below miss it and it would fall to the
+noarch `data` catch-all. That placement is not merely untidy: consumers
+reach a library through its soname, which pulls only that package's `lib`
+subpackage, and nothing pulls `data` unless the package also emits `bin`.
+A typelib in `data` is therefore absent on exactly the systems that need
+it -- gnome-shell's greeter died with "Typelib file for namespace
+'PangoCairo', version '1.0' not found" while `pango/lib` was installed
+and `pango/data` was not. Fedora ships typelibs in the main arch package
+alongside the library; Debian splits them into arch-dependent `gir1.2-*`
+packages with explicit dependencies. This rule takes Fedora's placement,
+which needs no per-recipe dependency edge.
 
 The two `[elf]` rules keep arch objects out of the noarch `data`
 catch-all. The first claims dlopen modules in libdir subtrees (PAM

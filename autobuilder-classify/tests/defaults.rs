@@ -600,3 +600,39 @@ fn rustlib_crate_tree_routes_to_rustlib_not_data() {
     assert_eq!(paths_in(&out, "rustlib").len(), 2);
     assert!(paths_in(&out, "data").is_empty());
 }
+
+#[test]
+fn typelibs_route_to_lib_not_data() {
+    // A typelib is arch-specific but carries no ELF header, so before the
+    // dedicated rule it fell to the noarch data catch-all -- where nothing
+    // pulls it, since consumers reach a library by soname and that drags
+    // only `lib`. The .gir XML it is compiled from stays dev/data.
+    let c = default_classifier();
+    let files = vec![
+        reg("/usr/lib/girepository-1.0/Pango-1.0.typelib"),
+        reg("/usr/lib/girepository-1.0/PangoCairo-1.0.typelib"),
+        reg("/usr/lib64/girepository-1.0/DBus-1.0.typelib"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(
+        out.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["lib"],
+        "typelibs land only in lib"
+    );
+    assert_eq!(paths_in(&out, "lib").len(), 3);
+}
+
+#[test]
+fn typelib_rule_does_not_claim_the_gir_tree() {
+    // Only the compiled blob moves: the scanner's own python tree under
+    // /usr/lib/gobject-introspection and the .gir XML are build-time
+    // surface and stay where they were.
+    let c = default_classifier();
+    let files = vec![
+        reg("/usr/share/gir-1.0/Pango-1.0.gir"),
+        reg("/usr/lib/gobject-introspection/giscanner/ast.py"),
+    ];
+    let out = classify_all(&c, &files);
+    assert_eq!(paths_in(&out, "lib"), Vec::<String>::new());
+    assert_eq!(paths_in(&out, "data").len(), 2);
+}

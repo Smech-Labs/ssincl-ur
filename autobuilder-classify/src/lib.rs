@@ -151,6 +151,15 @@ pub fn default_classifier() -> Classifier {
             // soname provider must never ship from data.
             Rule::fixed_symlink("/usr/lib*/lib*.so", "dev"),
             Rule::fixed("/usr/lib*/*.so", "lib"),
+            // GObject-introspection typelibs: the runtime blobs
+            // libgirepository resolves a namespace against, and arch-specific
+            // (offsets and pointer widths are baked in). They carry no ELF
+            // header, so both `[elf]` nets below miss them and they would fall
+            // to the noarch data catch-all -- where nothing pulls them, since
+            // a consumer reaches a library by soname and that drags only
+            // `lib`. gnome-shell's greeter died on a missing PangoCairo-1.0
+            // typelib with pango/lib installed and pango/data absent.
+            Rule::fixed("/usr/lib*/girepository-1.0/*.typelib", "lib"),
             Rule::fixed("/usr/lib*/lib*.la", "dev"),
             Rule::fixed("/usr/lib*/pkgconfig/**", "dev"),
             // Arch-independent .pc files (xorgproto, wayland-protocols,
