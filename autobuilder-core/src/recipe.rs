@@ -716,6 +716,11 @@ struct RawClassify {
     /// Routing rules prepended ahead of the default subpackage classifier.
     #[serde(default)]
     prepend: Vec<RawClassifyRule>,
+    /// Globs whose files are an architecture object by magic but payload by
+    /// intent (firmware images, prebuilt sample and test binaries). Added to
+    /// the default set; see `docs/design/arch.md`.
+    #[serde(default)]
+    arch_neutral: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -904,6 +909,14 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         });
     }
 
+    let mut arch_neutral = Vec::with_capacity(raw.classify.arch_neutral.len());
+    for pattern in raw.classify.arch_neutral {
+        if pattern.is_empty() {
+            return Err(Error::ArchNeutralPatternEmpty);
+        }
+        arch_neutral.push(Pattern::compile(&pattern));
+    }
+
     let mut env: BTreeMap<String, EnvValue> = BTreeMap::new();
     for (key, val) in raw.env {
         validate_env_key(&key)?;
@@ -1020,7 +1033,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             cwd: raw.check.cwd,
             runner: raw.check.runner,
         },
-        classify: ClassifyOverrides { prepend },
+        classify: ClassifyOverrides { prepend, arch_neutral },
         env,
         exclude: raw.package.exclude,
         permissions,
@@ -3086,6 +3099,43 @@ prepend = [{{ pattern = "", target = "main" }}]
         assert!(matches!(
             parse_recipe(&root),
             Err(Error::ClassifyPatternEmpty)
+        ));
+    }
+
+    #[test]
+    fn classify_arch_neutral_parses_and_rejects_an_empty_glob() {
+        let (_td, root) = minimal_recipe_dir();
+        let body = |neutral: &str| {
+            format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[classify]
+arch_neutral = [{neutral}]
+"#
+            )
+        };
+
+        write(&root.join("recipe.toml"), &body(r#""/usr/share/doc/x/examples/probe.exe""#));
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(
+            r.classify.arch_neutral,
+            vec![Pattern::compile("/usr/share/doc/x/examples/probe.exe")]
+        );
+        assert!(r.classify.prepend.is_empty());
+
+        write(&root.join("recipe.toml"), &body(r#""""#));
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::ArchNeutralPatternEmpty)
         ));
     }
 

@@ -177,6 +177,14 @@
     "RawClassify": {
       "additionalProperties": false,
       "properties": {
+        "arch_neutral": {
+          "default": [],
+          "description": "Globs whose files are an architecture object by magic but payload by intent (firmware images, prebuilt sample and test binaries). Added to the default set; see `docs/design/arch.md`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "prepend": {
           "description": "Routing rules prepended ahead of the default subpackage classifier.",
           "items": {

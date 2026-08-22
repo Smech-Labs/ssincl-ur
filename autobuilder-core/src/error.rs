@@ -102,6 +102,12 @@ pub enum Error {
     #[error("recipe.toml: [classify] rule target is empty")]
     ClassifyTargetEmpty,
 
+    #[error("recipe.toml: [classify].arch_neutral entry must be a non-empty glob")]
+    ArchNeutralPatternEmpty,
+
+    #[error("recipe.toml: [classify].arch_neutral pattern {pattern:?} matched no staged regular file")]
+    ArchNeutralUnmatched { pattern: String },
+
     #[error("recipe.toml: [package].exclude entry must be a non-empty glob")]
     PackageExcludeEmpty,
 

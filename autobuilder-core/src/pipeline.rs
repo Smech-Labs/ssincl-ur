@@ -5,7 +5,10 @@ use autobuilder_patch::{PatchStage, apply_stage};
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use autobuilder_classify::{default_classifier, from_overrides};
+use autobuilder_classify::{
+    arch_neutral_from_overrides, default_arch_neutral, default_classifier, from_overrides,
+    ArchNeutral, ClassifyOverrides,
+};
 use autobuilder_cve::CveGroup;
 use autobuilder_license::{LicenseReport, builtin_store, detect_with_store_filtered, is_bundled};
 use pkg_build::{BuildOutput, Phase, SeccompDenyAction, StripPolicy};
@@ -486,7 +489,7 @@ pub fn run_with_progress(
     apply_stage(&tree.patches, PatchStage::PostBuild, &config.work_root)?;
     phases.mark("patch-postbuild");
 
-    let mut subpackages = classify_outputs(&outputs, &tree.overrides.classify);
+    let mut subpackages = classify_outputs(&outputs, &tree.overrides.classify)?;
     eprintln!(
         "autobuilder-core: classified into {} subpackage(s): {}",
         subpackages.len(),
@@ -505,7 +508,8 @@ pub fn run_with_progress(
     let mut overrides_for_manifest = tree.overrides.clone();
     let mut lua_warnings: Vec<Warning> = Vec::new();
     if let Some(script) = &tree.lua {
-        let (all_files, _arch_objects) = merge_output_files(&outputs);
+        let (all_files, _arch_objects) =
+            merge_output_files(&outputs, &arch_neutral_for(&tree.overrides.classify));
         let detected: Vec<String> = outputs.iter().map(|(name, _)| name.clone()).collect();
         let lua_result = crate::lua_classify::run_lua_classify(script, &all_files, &detected)?;
         if !lua_result.packages.is_empty() {
@@ -1891,6 +1895,7 @@ fn emit_manifests(
 ) -> Result<(Vec<Manifest>, Vec<(std::path::PathBuf, std::path::PathBuf)>), Error> {
     let mut manifests = Vec::with_capacity(subpackages.len());
     let mut payloads = Vec::with_capacity(subpackages.len());
+    let arch_neutral = arch_neutral_for(&overrides.classify);
 
     // Payloads stream to temp files here (sibling of the merged tree)
     // rather than into memory: a full-tree RelWithDebInfo debug payload
@@ -1983,7 +1988,12 @@ fn emit_manifests(
             subpkg: subpkg.clone(),
             version: identity.version.clone(),
             release: identity.release,
-            arch: crate::arch_detect::subpackage_arch(&files, merged_root, &identity.arch),
+            arch: crate::arch_detect::subpackage_arch(
+                &files,
+                merged_root,
+                &identity.arch,
+                &arch_neutral,
+            ),
         };
 
         let license = License {
@@ -2481,7 +2491,15 @@ fn snapshot_into(
 /// `source_tree()` view. Shared by the glob classifier
 /// (`classify_outputs`) and the Lua classify pass
 /// (`run_lua_classify`), so both see the identical file pool.
-fn merge_output_files(outputs: &[(String, BuildOutput)]) -> (Vec<FileEntry>, HashSet<String>) {
+/// `arch_neutral` paths are staged and manifested like any other file but
+/// never enter the arch-object set: an arch object by magic, payload by
+/// intent (see docs/design/arch.md). Subtracting here rather than at each
+/// consumer keeps the `[elf]` routing rules and the per-subpackage `noarch`
+/// stamp reading the same set.
+fn merge_output_files(
+    outputs: &[(String, BuildOutput)],
+    arch_neutral: &ArchNeutral,
+) -> (Vec<FileEntry>, HashSet<String>) {
     let ghosts = triggers_core::ghost_paths();
     let mut files: Vec<FileEntry> = Vec::new();
     let mut arch_objects: HashSet<String> = HashSet::new();
@@ -2491,15 +2509,51 @@ fn merge_output_files(outputs: &[(String, BuildOutput)]) -> (Vec<FileEntry>, Has
                 continue;
             }
             if let FileEntry::Regular(r) = f {
-                let on_disk = output.staging.join(r.path.trim_start_matches('/'));
-                if crate::elf::is_arch_object(&on_disk) {
-                    arch_objects.insert(r.path.clone());
+                if !arch_neutral.matches(&r.path) {
+                    let on_disk = output.staging.join(r.path.trim_start_matches('/'));
+                    if crate::elf::is_arch_object(&on_disk) {
+                        arch_objects.insert(r.path.clone());
+                    }
                 }
             }
             files.push(f.clone());
         }
     }
     (files, arch_objects)
+}
+
+/// Report every arch-neutral pattern in effect and how many staged regular
+/// files it covers, and reject a recipe pattern that covers none. Same
+/// policy as `[[permissions]]` and `overrides.lua`'s `emit_package`: a
+/// mistyped path is a build error, never a silent no-op. Only the recipe's
+/// own patterns are checked -- the defaults legitimately match nothing in
+/// almost every package.
+fn report_arch_neutral(
+    overrides: &ClassifyOverrides,
+    arch_neutral: &ArchNeutral,
+    files: &[FileEntry],
+) -> Result<(), Error> {
+    for pattern in &arch_neutral.patterns {
+        let hits = files
+            .iter()
+            .filter(|f| matches!(f, FileEntry::Regular(r) if pattern.matches(&r.path).is_some()))
+            .count();
+        let from_recipe = overrides.arch_neutral.contains(pattern);
+        if hits == 0 {
+            if from_recipe {
+                return Err(Error::ArchNeutralUnmatched {
+                    pattern: pattern.source().to_string(),
+                });
+            }
+            continue;
+        }
+        let origin = if from_recipe { "[classify].arch_neutral" } else { "default" };
+        eprintln!(
+            "autobuilder-core: arch-neutral: {origin} {:?} excludes {hits} file(s) from arch detection",
+            pattern.source()
+        );
+    }
+    Ok(())
 }
 
 /// Route the merged file pool through the path-glob classifier.
@@ -2511,11 +2565,20 @@ fn merge_output_files(outputs: &[(String, BuildOutput)]) -> (Vec<FileEntry>, Has
 /// is folded in at the manifest-emit stage, not here.
 fn classify_outputs(
     outputs: &[(String, BuildOutput)],
-    overrides: &autobuilder_classify::ClassifyOverrides,
-) -> BTreeMap<String, Vec<FileEntry>> {
+    overrides: &ClassifyOverrides,
+) -> Result<BTreeMap<String, Vec<FileEntry>>, Error> {
     let classifier = from_overrides(&default_classifier(), overrides);
-    let (files, arch_objects) = merge_output_files(outputs);
-    classifier.with_arch_objects(arch_objects).classify(&files)
+    let arch_neutral = arch_neutral_for(overrides);
+    let (files, arch_objects) = merge_output_files(outputs, &arch_neutral);
+    report_arch_neutral(overrides, &arch_neutral, &files)?;
+    Ok(classifier.with_arch_objects(arch_objects).classify(&files))
+}
+
+/// The default arch-neutral set plus whatever `[classify].arch_neutral`
+/// adds. Cheap enough (a handful of compiled globs) to rebuild at each use
+/// rather than thread through every signature.
+fn arch_neutral_for(overrides: &ClassifyOverrides) -> ArchNeutral {
+    arch_neutral_from_overrides(&default_arch_neutral(), overrides)
 }
 
 /// Move each file a classify-time `overrides.lua` `emit_package` call
@@ -3300,7 +3363,7 @@ mod classify_outputs_tests {
             reg("/etc/ld.so.cache"),
         ])];
         let overrides = autobuilder_classify::ClassifyOverrides::default();
-        let buckets = classify_outputs(&outputs, &overrides);
+        let buckets = classify_outputs(&outputs, &overrides).unwrap();
 
         let all_paths: Vec<&str> = buckets
             .values()
@@ -3388,7 +3451,7 @@ mod classify_outputs_tests {
             },
         )];
         let overrides = autobuilder_classify::ClassifyOverrides::default();
-        let buckets = classify_outputs(&outputs, &overrides);
+        let buckets = classify_outputs(&outputs, &overrides).unwrap();
 
         let bucket_of = |path: &str| -> Option<String> {
             buckets
@@ -3402,6 +3465,110 @@ mod classify_outputs_tests {
         assert_eq!(bucket_of(&header).as_deref(), Some("data"));
     }
 
+    /// A firmware tree staged with no recipe overrides at all: the default
+    /// arch-neutral glob has to keep the ELF blob out of the arch-object
+    /// set, or the `/usr/lib*/** [elf]` net splits one firmware tree in two
+    /// by file format.
+    #[test]
+    fn default_arch_neutral_keeps_firmware_elf_in_data() {
+        let staging = tempfile::tempdir().unwrap();
+        let hexagon = "/usr/lib/firmware/qcom/sm8550/adsp.mbn";
+        let blob = "/usr/lib/firmware/ath11k/board-2.bin";
+        write_file(staging.path(), hexagon, b"\x7fELF\x01\x01\x01\x00");
+        write_file(staging.path(), blob, b"QCOM-board\x00");
+
+        let outputs = vec![(
+            "probe".to_string(),
+            BuildOutput {
+                staging: staging.path().to_path_buf(),
+                files: vec![reg(hexagon), reg(blob)],
+                log: Vec::new(),
+                env_hash: EnvHash([0u8; 32]),
+            },
+        )];
+        let overrides = ClassifyOverrides::default();
+        let buckets = classify_outputs(&outputs, &overrides).unwrap();
+
+        assert_eq!(buckets.keys().collect::<Vec<_>>(), vec!["data"]);
+        assert_eq!(buckets["data"].len(), 2);
+        assert_eq!(
+            crate::arch_detect::subpackage_arch(
+                &buckets["data"],
+                staging.path(),
+                "x86_64",
+                &arch_neutral_for(&overrides),
+            ),
+            "noarch"
+        );
+    }
+
+    /// The gettext case: one prebuilt PE the tarball ships as an autoconf
+    /// probe helper, sitting in an otherwise byte-identical doc tree.
+    #[test]
+    fn recipe_arch_neutral_keeps_a_sample_binary_from_stamping_doc() {
+        let staging = tempfile::tempdir().unwrap();
+        let sample = "/usr/share/doc/gettext/examples/build-aux/csharpexec-test.exe";
+        let readme = "/usr/share/doc/gettext/examples/README";
+        let mut pe = vec![0u8; 0x44];
+        pe[0] = b'M';
+        pe[1] = b'Z';
+        pe[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        write_file(staging.path(), sample, &pe);
+        write_file(staging.path(), readme, b"examples\n");
+
+        let files = vec![reg(sample), reg(readme)];
+        let plain = ClassifyOverrides::default();
+        assert_eq!(
+            crate::arch_detect::subpackage_arch(
+                &files,
+                staging.path(),
+                "x86_64",
+                &arch_neutral_for(&plain),
+            ),
+            "x86_64"
+        );
+
+        let declared = ClassifyOverrides {
+            arch_neutral: vec![autobuilder_classify::Pattern::compile(sample)],
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::arch_detect::subpackage_arch(
+                &files,
+                staging.path(),
+                "x86_64",
+                &arch_neutral_for(&declared),
+            ),
+            "noarch"
+        );
+    }
+
+    #[test]
+    fn recipe_arch_neutral_pattern_matching_nothing_fails_loudly() {
+        let outputs = vec![output(vec![reg("/usr/share/doc/foo/README")])];
+        let overrides = ClassifyOverrides {
+            arch_neutral: vec![autobuilder_classify::Pattern::compile(
+                "/usr/share/doc/foo/typo.exe",
+            )],
+            ..Default::default()
+        };
+        assert!(matches!(
+            classify_outputs(&outputs, &overrides),
+            Err(Error::ArchNeutralUnmatched { ref pattern })
+                if pattern == "usr/share/doc/foo/typo.exe"
+        ));
+    }
+
+    /// The defaults are inert in the overwhelming majority of packages, so
+    /// only a recipe's own patterns are held to the must-match rule.
+    #[test]
+    fn default_arch_neutral_matching_nothing_is_not_an_error() {
+        let outputs = vec![output(vec![reg("/usr/share/doc/foo/README")])];
+        let overrides = ClassifyOverrides::default();
+        assert!(classify_outputs(&outputs, &overrides).is_ok());
+    }
+
     #[test]
     fn ghost_filter_does_not_swallow_directory_entries_in_ghosted_trees() {
         // /usr/share/info itself (the directory) is not in the ghost list;
@@ -3412,7 +3579,7 @@ mod classify_outputs_tests {
             reg("/usr/share/info/dir"),
         ])];
         let overrides = autobuilder_classify::ClassifyOverrides::default();
-        let buckets = classify_outputs(&outputs, &overrides);
+        let buckets = classify_outputs(&outputs, &overrides).unwrap();
 
         let all_paths: Vec<&str> = buckets
             .values()

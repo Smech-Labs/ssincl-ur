@@ -2,8 +2,55 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-classify.md"
 progress_pct = 100
-last_updated = "2026-06-14"
+last_updated = "2026-08-22"
 notes = """
+2026-08-22: arch-neutral globs -- an arch object by magic, payload by
+intent.
+
+`linux-firmware` stages 7344 files, 245 of them ELF for the device's own
+CPU (Hexagon, ARM, RISC-V, Xtensa, MIPS, SPARC -- not one EM_X86_64).
+The `/usr/lib*/** [elf] -> lib` net claimed them, splitting one firmware
+tree in two by file format, and autobuilder-core's independent content
+scan then stamped the whole 855 MB `data` subpackage `x86_64`. The
+recipe could pin routing with a `[classify] prepend` rule but had no way
+to reach the arch stamp; docs/design/arch.md had deferred that override
+to "later if a real recipe needs it".
+
+New `ArchNeutral` (compiled globs) + `default_arch_neutral()` +
+`arch_neutral_from_overrides()`, and `ClassifyOverrides` gained an
+`arch_neutral: Vec<Pattern>` field. The set subtracts from the
+arch-object path set BEFORE the classifier sees it, so one declaration
+drives both effects: the `[elf]` rules stop matching and the subpackage
+arch stamp stops counting the file. `/usr/lib/firmware/**` ships as a
+default, so linux-firmware needs no recipe change and its existing
+prepend rule can be dropped. The second real case is a prebuilt sample
+or test binary a tarball ships verbatim -- gettext/doc is stamped
+x86_64 by one 1.5 KB pure-MSIL `csharpexec-test.exe` -- and stays a
+per-recipe `[classify].arch_neutral` declaration.
+
+Deliberately a file glob, not a `{ subpkg, arch }` force: a force would
+suppress detection for that subpackage permanently, so a genuine
+host-arch binary landing there next release would ship noarch unnoticed.
+Deliberately NOT decided from `e_machine` either -- a cross-toolchain
+ships genuine foreign-arch target libraries that must stay arch-stamped,
+so "foreign machine" and "device payload" are the same bytes and only
+the recipe author can tell them apart. Both rejections are written up in
+docs/design/arch.md.
+
+API: additive. `Pattern` gained a `source()` accessor so diagnostics
+quote the glob as written rather than the compiled segment list.
+`ClassifyOverrides` gained a field (construct with `..Default::default()`).
+New tests: tests/overrides.rs default-set coverage, override composition,
+empty-default (9 total). autobuilder-core carries the recipe parse, the
+must-match-or-error check, and the firmware/gettext end-to-end cases.
+
+Operational: code-only, so only FUTURE builds re-split. linux-firmware
+and gettext each need a release-bump rebuild; their subpackage moves
+from the `x86_64` arch slot to `noarch`. pkg-resolve does not key on
+arch (the index is name/subpkg/version; arch is a repo-layout path
+component), so this is a republish, not an upgrade hazard, and the
+stale x86_64 slot lingers until GC.
+
 2026-06-14 (mutation pass): cargo-mutants 36 mutants, 26 caught /
 0 missed / 10 unviable = 100% kill rate (no new tests needed). This
 supersedes the "mutation testing not run yet" note in the 2026-05-11

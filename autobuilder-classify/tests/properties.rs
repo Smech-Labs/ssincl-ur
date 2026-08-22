@@ -150,6 +150,7 @@ proptest! {
         let base = default_classifier();
         let overrides = ClassifyOverrides {
             prepend: vec![Rule::fixed("/opt/**", "extras")],
+            ..Default::default()
         };
         let c = from_overrides(&base, &overrides);
         let out = c.classify(&files);

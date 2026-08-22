@@ -39,7 +39,9 @@ pub enum EntryKind {
     /// noarch `data` catch-all. Membership is a *content* decision the
     /// caller supplies via [`Classifier::with_arch_objects`]; it is NOT
     /// inferred from the path or from a GNU build-id (relocatable
-    /// `crt*.o` and unstamped plugin `.so`s have neither).
+    /// `crt*.o` and unstamped plugin `.so`s have neither). Paths an
+    /// [`ArchNeutral`] glob covers are subtracted from that set upstream,
+    /// so firmware and prebuilt sample binaries never match here.
     ElfRegular,
 }
 
@@ -101,11 +103,56 @@ pub struct Classifier {
     pub arch_objects: HashSet<String>,
 }
 
+/// Compiled globs naming install paths whose contents are an
+/// architecture-specific binary object by magic, but payload by intent:
+/// device firmware images, prebuilt sample or test binaries a tarball
+/// ships verbatim. A match subtracts the path from the arch-object set,
+/// so the `[elf]` rules skip it and it routes by path like any other
+/// data. `autobuilder-core` applies the same subtraction to
+/// per-subpackage arch detection, so routing and the `noarch` stamp
+/// cannot disagree. See `docs/design/arch.md`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ArchNeutral {
+    pub patterns: Vec<Pattern>,
+}
+
+impl ArchNeutral {
+    pub fn matches(&self, path: &str) -> bool {
+        self.patterns.iter().any(|p| p.matches(path).is_some())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.patterns.is_empty()
+    }
+}
+
 /// Per-package overrides. Rules in `prepend` are evaluated before the defaults,
-/// so they win on first-match-wins.
+/// so they win on first-match-wins. `arch_neutral` globs are added to the
+/// default set, never replacing it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ClassifyOverrides {
     pub prepend: Vec<Rule>,
+    pub arch_neutral: Vec<Pattern>,
+}
+
+/// Firmware images are loaded by a device, not run by the host: ELF
+/// among them is Hexagon, ARM, RISC-V, Xtensa and friends, never the
+/// build target. Universal across distributions, so it is a default
+/// rather than a per-recipe declaration.
+pub fn default_arch_neutral() -> ArchNeutral {
+    ArchNeutral {
+        patterns: vec![Pattern::compile("/usr/lib/firmware/**")],
+    }
+}
+
+/// Compose the arch-neutral set from a baseline plus per-package overrides.
+pub fn arch_neutral_from_overrides(
+    default: &ArchNeutral,
+    overrides: &ClassifyOverrides,
+) -> ArchNeutral {
+    let mut patterns = default.patterns.clone();
+    patterns.extend(overrides.arch_neutral.iter().cloned());
+    ArchNeutral { patterns }
 }
 
 pub fn default_classifier() -> Classifier {

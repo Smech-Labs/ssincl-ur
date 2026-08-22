@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use autobuilder_classify::ArchNeutral;
 use pkg_format::FileEntry;
 
 /// Compute the arch string for a single subpackage's file list.
@@ -16,11 +17,26 @@ use pkg_format::FileEntry;
 /// materializes for `pkg-payload`; `target_arch` is the package's
 /// declared arch (from `recipe.toml`'s `[recipe].arch`, defaulted to
 /// the build host's arch upstream).
-pub fn subpackage_arch(files: &[FileEntry], merged_root: &Path, target_arch: &str) -> String {
+///
+/// `arch_neutral` names paths whose contents are an arch object by
+/// magic but payload by intent -- firmware images, prebuilt sample and
+/// test binaries. They are skipped, so they cannot by themselves stamp
+/// an otherwise arch-neutral tree with the build target. The same set
+/// is subtracted from the classifier's arch-object set, so routing and
+/// this stamp always agree.
+pub fn subpackage_arch(
+    files: &[FileEntry],
+    merged_root: &Path,
+    target_arch: &str,
+    arch_neutral: &ArchNeutral,
+) -> String {
     for entry in files {
         let FileEntry::Regular(r) = entry else {
             continue;
         };
+        if arch_neutral.matches(&r.path) {
+            continue;
+        }
         let abs = merged_root.join(r.path.trim_start_matches('/'));
         if is_arch_specific(&abs) {
             return target_arch.to_string();
@@ -238,7 +254,10 @@ mod tests {
             reg("/usr/share/man/man1/foo.1"),
             reg("/usr/share/doc/foo/README"),
         ];
-        assert_eq!(subpackage_arch(&files, tmp.path(), "x86_64"), "noarch");
+        assert_eq!(
+            subpackage_arch(&files, tmp.path(), "x86_64", &ArchNeutral::default()),
+            "noarch"
+        );
     }
 
     #[test]
@@ -247,7 +266,10 @@ mod tests {
         write_file(tmp.path(), "usr/share/man/man1/foo.1", b".TH FOO 1\n");
         write_file(tmp.path(), "usr/bin/foo", b"\x7FELF\x02\x01\x01\x00rest");
         let files = vec![reg("/usr/share/man/man1/foo.1"), reg("/usr/bin/foo")];
-        assert_eq!(subpackage_arch(&files, tmp.path(), "x86_64"), "x86_64");
+        assert_eq!(
+            subpackage_arch(&files, tmp.path(), "x86_64", &ArchNeutral::default()),
+            "x86_64"
+        );
     }
 
     #[test]
@@ -272,12 +294,18 @@ mod tests {
                 gid: 0,
             }),
         ];
-        assert_eq!(subpackage_arch(&files, tmp.path(), "aarch64"), "noarch");
+        assert_eq!(
+            subpackage_arch(&files, tmp.path(), "aarch64", &ArchNeutral::default()),
+            "noarch"
+        );
     }
 
     #[test]
     fn subpackage_arch_empty_file_list_is_noarch() {
         let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(subpackage_arch(&[], tmp.path(), "x86_64"), "noarch");
+        assert_eq!(
+            subpackage_arch(&[], tmp.path(), "x86_64", &ArchNeutral::default()),
+            "noarch"
+        );
     }
 }

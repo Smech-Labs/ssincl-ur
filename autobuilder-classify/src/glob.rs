@@ -21,6 +21,9 @@ enum Segment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pattern {
     segments: Vec<Segment>,
+    /// The normalized source glob, kept so diagnostics can quote what the
+    /// recipe wrote instead of the compiled segment list.
+    source: String,
 }
 
 impl Pattern {
@@ -42,7 +45,12 @@ impl Pattern {
                 segments.push(Segment::Literal(raw.to_string()));
             }
         }
-        Pattern { segments }
+        Pattern { segments, source: s.to_string() }
+    }
+
+    /// The glob as written, minus any leading `/`.
+    pub fn source(&self) -> &str {
+        &self.source
     }
 
     /// Attempt to match `path`.

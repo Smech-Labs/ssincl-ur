@@ -2,8 +2,50 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-08-14"
+last_updated = "2026-08-22"
 notes = """
+2026-08-22 (arch-neutral globs): `[classify].arch_neutral` -- paths that
+are an architecture object by magic but payload by intent.
+
+`merge_output_files` now subtracts an `ArchNeutral` glob set before it
+builds the arch-object path set, so one declaration reaches both the
+classifier's `[elf]` rules and `arch_detect::subpackage_arch` (which
+gained the set as a parameter and skips matching files). The two
+predicates previously disagreed: linux-firmware's recipe could pin
+routing with a `[classify] prepend` rule but nothing could reach the
+arch stamp, so an 855 MB firmware `data` subpackage shipped from the
+`x86_64` slot because 245 of its 7344 blobs are ELF for a device CPU.
+
+Recipe surface: `[classify].arch_neutral = ["<glob>"]`, parsed in
+recipe.rs into `ClassifyOverrides.arch_neutral` (empty glob ->
+`ArchNeutralPatternEmpty`). `report_arch_neutral` runs inside
+`classify_outputs`: it logs every pattern in effect with the number of
+staged regular files it covers, and a RECIPE pattern covering none is a
+hard `ArchNeutralUnmatched` -- the same fail-loud policy
+`[[permissions]]` and `overrides.lua`'s `emit_package` set for a
+mistyped path. Defaults are exempt from that check; they legitimately
+match nothing in almost every package.
+
+`classify_outputs` returns `Result` now (it can fail on the above).
+Defaults live in autobuilder-classify (`/usr/lib/firmware/**`); see that
+crate's STATUS for the design rationale and the two rejected
+alternatives (subpackage-level force, `e_machine` sniffing).
+
+New tests: default_arch_neutral_keeps_firmware_elf_in_data,
+recipe_arch_neutral_keeps_a_sample_binary_from_stamping_doc (the
+gettext pure-MSIL `csharpexec-test.exe` case),
+recipe_arch_neutral_pattern_matching_nothing_fails_loudly,
+default_arch_neutral_matching_nothing_is_not_an_error, and
+classify_arch_neutral_parses_and_rejects_an_empty_glob in recipe.rs.
+
+Cross-component note: this changes the recipe.toml shape, so
+dispatch-web's committed `static/recipe-schema.json` was regenerated
+via its documented `make schema` (additive diff, no dispatch-web code
+touched) to keep the schema-drift test green on main.
+
+Operational: FUTURE builds only. linux-firmware and gettext each need a
+release-bump rebuild to move from the `x86_64` slot to `noarch`.
+
 2026-08-14 (perl module autodep): autodep generator 3 (declared
 functional imports) lands for perl -- `perl:<Module::Name>`, two-sided,
 both halves from the package's own files. A shipped .pm in a real @INC

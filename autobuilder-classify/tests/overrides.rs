@@ -4,7 +4,10 @@
 //! on first-match-wins, including for paths that the default ruleset would
 //! otherwise have routed to `data` or `lib`.
 
-use autobuilder_classify::{default_classifier, from_overrides, ClassifyOverrides, Rule};
+use autobuilder_classify::{
+    arch_neutral_from_overrides, default_arch_neutral, default_classifier, from_overrides,
+    ArchNeutral, ClassifyOverrides, Pattern, Rule,
+};
 use pkg_format::{FileEntry, RegularFile};
 
 fn reg(path: &str) -> FileEntry {
@@ -29,6 +32,7 @@ fn override_demotes_unversioned_so_back_to_bin() {
     let base = default_classifier();
     let overrides = ClassifyOverrides {
         prepend: vec![Rule::fixed("/usr/lib*/lib*.so", "bin")],
+        ..Default::default()
     };
     let c = from_overrides(&base, &overrides);
     let files = vec![
@@ -52,6 +56,7 @@ fn override_creates_new_subpackage_with_extras_in_name() {
     let base = default_classifier();
     let overrides = ClassifyOverrides {
         prepend: vec![Rule::fixed("/opt/foo/**", "extras")],
+        ..Default::default()
     };
     let c = from_overrides(&base, &overrides);
     let files = vec![
@@ -69,6 +74,7 @@ fn override_redirects_locale_to_data() {
     let base = default_classifier();
     let overrides = ClassifyOverrides {
         prepend: vec![Rule::fixed("/usr/share/locale/**", "data")],
+        ..Default::default()
     };
     let c = from_overrides(&base, &overrides);
     let files = vec![
@@ -86,6 +92,7 @@ fn override_can_carve_locale_into_custom_bucket() {
     let base = default_classifier();
     let overrides = ClassifyOverrides {
         prepend: vec![Rule::locale("/usr/share/locale/<L>/**", "i18n")],
+        ..Default::default()
     };
     let c = from_overrides(&base, &overrides);
     let files = vec![reg("/usr/share/locale/fr/LC_MESSAGES/foo.mo")];
@@ -106,8 +113,41 @@ fn override_does_not_mutate_the_baseline() {
     let base = default_classifier();
     let overrides = ClassifyOverrides {
         prepend: vec![Rule::fixed("/opt/**", "extras")],
+        ..Default::default()
     };
     let _c = from_overrides(&base, &overrides);
     let fresh = default_classifier();
     assert_eq!(base.rules.len(), fresh.rules.len());
+}
+
+#[test]
+fn default_arch_neutral_covers_the_firmware_tree_and_nothing_else() {
+    let n = default_arch_neutral();
+    assert!(n.matches("/usr/lib/firmware/qcom/sm8550/adsp.mbn"));
+    assert!(n.matches("/usr/lib/firmware/ath11k/board-2.bin"));
+    // The firmware rule is anchored: a libdir sibling must stay a
+    // candidate arch object.
+    assert!(!n.matches("/usr/lib/firmware-tools/helper"));
+    assert!(!n.matches("/usr/lib64/libfoo.so.1"));
+    assert!(!n.matches("/usr/share/doc/foo/README"));
+}
+
+#[test]
+fn recipe_arch_neutral_adds_to_the_defaults_rather_than_replacing_them() {
+    let sample = "/usr/share/doc/gettext/examples/build-aux/csharpexec-test.exe";
+    let overrides = ClassifyOverrides {
+        arch_neutral: vec![Pattern::compile(sample)],
+        ..Default::default()
+    };
+    let n = arch_neutral_from_overrides(&default_arch_neutral(), &overrides);
+    assert!(n.matches(sample));
+    assert!(n.matches("/usr/lib/firmware/amdgpu/vega10_ce.bin"));
+    assert!(!n.matches("/usr/share/doc/gettext/examples/README"));
+}
+
+#[test]
+fn arch_neutral_defaults_to_empty_and_matches_nothing() {
+    let n = ArchNeutral::default();
+    assert!(n.is_empty());
+    assert!(!n.matches("/usr/lib/firmware/anything"));
 }
