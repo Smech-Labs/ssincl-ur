@@ -576,6 +576,17 @@ runner = "gtest"
 prepend = [
     { pattern = "usr/lib/foo/plugins/*.so", target = "plugins" },
 ]
+# Globs whose files carry an architecture object's magic bytes but are
+# payload this host never executes: a device firmware image, a prebuilt
+# sample or test binary the tarball ships verbatim. Matching files stop
+# counting toward the `[elf]` routing rules and toward per-subpackage
+# arch detection, so one stray blob cannot stamp a noarch tree with the
+# build target. `/usr/lib/firmware/**` is already a default. A pattern
+# that matches no staged regular file is a hard build error, never a
+# silent no-op. See docs/design/arch.md.
+arch_neutral = [
+    "/usr/share/doc/foo/examples/prebuilt-probe.exe",
+]
 
 # [[permissions]] -- force the mode of a staged file at manifest emit,
 # independent of what `make install` produced. This is the setuid/setgid

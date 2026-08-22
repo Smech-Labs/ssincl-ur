@@ -40,7 +40,8 @@ Detection wires up what the schema already permits.
 
 A subpackage is `noarch` if and only if zero regular files in its
 file list match any of the [arch-specific magic-byte
-signatures](#arch-specific-magic-bytes) below.
+signatures](#arch-specific-magic-bytes) below, ignoring files an
+[`arch_neutral`](#override-path) glob excludes.
 
 Otherwise, the subpackage inherits the package-level target arch
 (today: the value of `[recipe].arch`, defaulted to `x86_64`).
@@ -105,10 +106,76 @@ not emit foreign-arch binaries.
 
 The recipe's `[recipe].arch` field is optional and unchanged in
 meaning: it is the "target arch for arch-specific subpackages."
-Per-subpackage forcing -- "ship this subpackage as noarch even
-though it has one stray ELF binary I'm aware of" -- is out of scope
-for v1 and added as `[[classify.arch]]` rows later if a real recipe
-needs it.
+
+Forcing -- "these bytes are an architecture object, but they are
+payload this host never executes" -- is `[classify].arch_neutral`:
+
+```toml
+[classify]
+arch_neutral = [
+    "/usr/share/doc/gettext/examples/build-aux/csharpexec-test.exe",
+]
+```
+
+A regular file matching one of these globs contributes nothing to the
+build's arch-object set. Two consequences follow from that one
+subtraction:
+
+- detection above skips the file, so it cannot by itself make its
+  subpackage arch-specific; and
+- the classifier's `[elf]` rules stop matching it, so it falls through
+  to whichever path rule claims it (usually the `data` catch-all)
+  rather than being pulled into `lib`.
+
+Both effects are wanted together in every real case. `[classify]
+prepend` still evaluates first, so a recipe that wants such a file
+routed somewhere specific can say so and keep the noarch stamp.
+
+The glob alphabet is the classifier's (`*`, `**`); see
+[`autobuilder-classify`](../components/autobuilder-classify.md).
+
+### Why a file glob and not a subpackage force
+
+The obvious alternative -- `{ subpkg = "doc", arch = "noarch" }` -- is
+rejected. It suppresses detection for that subpackage permanently: a
+genuine host-arch binary landing in `doc` next release would ship from
+a noarch slot with nobody the wiser. The glob form excludes exactly
+the files the recipe author examined; anything new stays subject to
+detection, so the subpackage flips back to the target arch and the
+change is visible.
+
+### Loudness
+
+A pattern in a recipe's `arch_neutral` that matches no staged regular
+file is a hard build error, not a silent no-op -- the same policy
+`[[permissions]]` and `overrides.lua`'s `emit_package` already set for
+a mistyped path. The build log reports every pattern in effect and how
+many staged files it covers.
+
+### Defaults
+
+`/usr/lib/firmware/**` is in the default set, so no recipe has to
+declare it.
+
+Device firmware is the case that forced this mechanism.
+`linux-firmware` stages 7344 files, 245 of them ELF -- Hexagon, ARM,
+RISC-V, Xtensa, MIPS, SPARC and friends, not one of them `EM_X86_64`.
+They are images handed to a device at probe time, byte-identical
+whichever host built the package, and every distribution ships them
+noarch. Without the default, one Hexagon blob stamps an 855 MB tree
+`x86_64` and duplicates it once per supported arch.
+
+### Rejected: deciding from `e_machine`
+
+Reading the ELF `e_machine` (and PE `Machine`) field and counting a
+file only when it matches the package target would get firmware and
+pure-MSIL right with no declaration at all. It is still wrong: a
+cross-toolchain package ships genuine target libraries for another
+architecture, and those must stay arch-stamped. "Foreign machine" and
+"device payload" are the same bytes; only the recipe author knows
+which is on disk. Machine-awareness may still arrive later as a
+diagnostic -- flagging a subpackage whose objects disagree with its
+stamp -- but not as the decision.
 
 ## Pipeline change
 

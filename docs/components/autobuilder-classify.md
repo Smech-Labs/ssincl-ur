@@ -21,6 +21,14 @@ pub struct Classifier { /* compiled rules */ }
 pub fn default_classifier() -> Classifier;
 pub fn from_overrides(default: &Classifier, overrides: &ClassifyOverrides) -> Classifier;
 
+pub struct ArchNeutral { /* compiled globs */ }
+
+pub fn default_arch_neutral() -> ArchNeutral;
+pub fn arch_neutral_from_overrides(
+    default: &ArchNeutral,
+    overrides: &ClassifyOverrides,
+) -> ArchNeutral;
+
 impl Classifier {
     pub fn classify(&self, files: &[FileEntry]) -> HashMap<SubpkgName, Vec<FileEntry>>;
 }
@@ -146,6 +154,15 @@ under `/usr/<triple>/bin/`.
   lack the note. The content scan is independent of the strip pass, so
   the predicate holds regardless. It needs no pkg-format schema change --
   the set lives only in memory at classify time, never on the wire.
+- An `ArchNeutral` glob subtracts from that set before the classifier
+  sees it. A file it matches is an arch object by content but not by
+  intent -- device firmware, a prebuilt sample or test binary shipped
+  verbatim from the tarball -- so the `[elf]` rules skip it and it
+  routes by path like any other payload. The same subtraction drives
+  per-subpackage arch detection in `autobuilder-core`, so routing and
+  the `noarch` stamp cannot disagree. `/usr/lib/firmware/**` is in the
+  default set; recipes add to it via `[classify].arch_neutral`. See
+  [`docs/design/arch.md`](../design/arch.md#override-path).
 - `<L>` placeholder in locale rule is captured and used in subpackage name.
 - Empty subpackages (no files matched) are not emitted.
 
