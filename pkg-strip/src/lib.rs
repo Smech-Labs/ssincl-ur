@@ -31,7 +31,7 @@ pub use elf_read::is_elf;
 pub use error::Error;
 pub use layout::{
     build_id_link_path, build_id_link_target, debug_file_path, debugedit_argv, debugsrc_dest_path,
-    debugsrc_dir, eu_strip_argv,
+    debugsrc_dir, eu_strip_argv, is_strip_exempt,
 };
 
 /// Read the GNU build-id from `.note.gnu.build-id`, lowercase-hex encoded.

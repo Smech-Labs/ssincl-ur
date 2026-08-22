@@ -3,9 +3,9 @@ use std::path::Path;
 
 use pkg_strip::{
     build_id_link_path, build_id_link_target, debug_file_path, debugedit_argv, debugsrc_dest_path,
-    debugsrc_dir, eu_strip_argv, generate_debugsrc, is_elf, read_build_id, scan, strip_entries,
-    strip_tree, DebugEditor, DebugeditEditor, DebugsrcConfig, ElfScan, EuStripSeparator, Separator,
-    StripConfig, StrippedBinary,
+    debugsrc_dir, eu_strip_argv, generate_debugsrc, is_elf, is_strip_exempt, read_build_id, scan,
+    strip_entries, strip_tree, DebugEditor, DebugeditEditor, DebugsrcConfig, ElfScan,
+    EuStripSeparator, Separator, StripConfig, StrippedBinary,
 };
 
 /// Records the inputs it was handed and writes a placeholder debug file,
@@ -53,6 +53,38 @@ fn read_build_id_malformed_elf_errors() {
 #[test]
 fn read_build_id_bad_class_errors() {
     assert!(read_build_id(b"\x7fELF\x09junk").is_err());
+}
+
+#[test]
+fn strip_exempt_covers_rustlib_and_firmware() {
+    assert!(is_strip_exempt("/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libfoo.so"));
+    assert!(is_strip_exempt("/usr/lib/firmware/ath11k/QCA6390/hw2.0/amss.bin"));
+    assert!(is_strip_exempt("/usr/lib/firmware/regulatory.db"));
+}
+
+#[test]
+fn strip_exempt_rejects_ordinary_install_paths() {
+    assert!(!is_strip_exempt("/usr/bin/ls"));
+    assert!(!is_strip_exempt("/usr/lib/libc.so.6"));
+    assert!(!is_strip_exempt("/usr/lib/NetworkManager/1.50.0/libnm-device-plugin-wifi.so"));
+}
+
+/// The match is a prefix on the directory, so a sibling whose name merely
+/// starts with the same letters is not exempt, and neither is the bare
+/// directory path without its trailing slash.
+#[test]
+fn strip_exempt_does_not_match_sibling_or_bare_dir() {
+    assert!(!is_strip_exempt("/usr/lib/firmware-tools/loader"));
+    assert!(!is_strip_exempt("/usr/lib/rustlib-extra/thing.so"));
+    assert!(!is_strip_exempt("/usr/lib/firmware"));
+    assert!(!is_strip_exempt(""));
+}
+
+/// A firmware path that only appears mid-string must not be exempted --
+/// the predicate anchors at the start of the install path.
+#[test]
+fn strip_exempt_is_anchored_at_the_start() {
+    assert!(!is_strip_exempt("/opt/vendor/usr/lib/firmware/blob.bin"));
 }
 
 #[test]

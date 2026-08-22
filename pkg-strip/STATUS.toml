@@ -2,8 +2,26 @@ phase = "implementing"
 api_stable = false
 spec = "docs/design/debuginfo.md"
 progress_pct = 90
-last_updated = "2026-06-30"
+last_updated = "2026-08-21"
 notes = """
+2026-08-21: new pure predicate is_strip_exempt(install_path) in layout.rs,
+re-exported from the crate root, owning the list of install-path prefixes whose
+ELF must never reach eu-strip. It absorbs the /usr/lib/rustlib/ filter that
+pkg-build had inline (crate metadata lives in a non-alloc .rustc section that
+eu-strip removes, and rustc then rejects the crate with E0786) and adds
+/usr/lib/firmware/. The firmware case was found while packaging linux-firmware:
+device firmware images are routinely ELF built for the device's own CPU
+(xtensa, ARC, ARM), scan() recognizes ELF by 4-byte magic with no e_machine
+check and exempts only ET_REL, so an ET_EXEC/ET_DYN blob would have been
+stripped -- discarding sections the device loader needs, with a clean build and
+firmware that fails to load at runtime. Two crates were filtering for the same
+reason, which is the "almost the same" cross-crate anti-pattern; the list now
+has one home and the reasoning sits with it. 5 new tests (positive, negative,
+sibling-prefix, bare-dir-without-slash, non-anchored mid-string). pkg-strip 37
+tests green; cargo mutants on layout.rs 27/27 caught. NOT a fix for the general
+class: any foreign-arch ELF shipped outside these two trees is still stripped.
+The general fix is an e_machine filter in scan() -- nothing in pkg-strip,
+elf-read or autobuilder-core looks at e_machine today.
 2026-06-30: debugsrc core reworked to debugedit's real -l semantics, and
 pkg-build wiring landed. Read tools/debugedit.c: -l writes the source list
 with the -b base already stripped (skip_dir_prefix), so listed paths are

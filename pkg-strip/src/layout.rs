@@ -1,5 +1,33 @@
 //! Pure path computations for the build-id debug tree. No filesystem access.
 
+/// Install-path prefixes whose ELF files must never be handed to `eu-strip`.
+///
+/// Both hold ELF that is not a host binary we own the debug story for, and in
+/// both cases stripping silently destroys something a consumer needs rather
+/// than failing loudly:
+///
+/// - `/usr/lib/rustlib/`: a proc-macro or dylib crate's `.so` carries its
+///   crate metadata in a non-alloc `.rustc` section that a consumer's rustc
+///   reads via `--extern`. eu-strip removes it and rustc then rejects the
+///   crate with "no `.rustc` section" (E0786). (`.rlib` are `ar` archives, so
+///   the scan never sees them.) See `docs/design/rust-packaging.md`.
+/// - `/usr/lib/firmware/`: device firmware images are frequently ELF built for
+///   the device's own CPU (xtensa, ARC, ARM), not ours. `scan` recognizes ELF
+///   by magic alone and exempts only `ET_REL`, so an `ET_EXEC`/`ET_DYN` blob
+///   would otherwise be stripped -- discarding sections the device loader
+///   needs and yielding firmware that fails to load at runtime, with nothing
+///   wrong at build time.
+const STRIP_EXEMPT_PREFIXES: [&str; 2] = ["/usr/lib/rustlib/", "/usr/lib/firmware/"];
+
+/// Whether an install path is exempt from stripping.
+///
+/// Prefix match against [`STRIP_EXEMPT_PREFIXES`], whose doc comment records
+/// why each tree is listed. The path is the leading-slash install path
+/// [`crate::ElfScan`] carries, not a host path.
+pub fn is_strip_exempt(install_path: &str) -> bool {
+    STRIP_EXEMPT_PREFIXES.iter().any(|p| install_path.starts_with(p))
+}
+
 /// The `.debug` file path mirroring an install path under `/usr/lib/debug`.
 ///
 /// `/usr/lib64/libfoo.so.1` -> `/usr/lib/debug/usr/lib64/libfoo.so.1.debug`.
