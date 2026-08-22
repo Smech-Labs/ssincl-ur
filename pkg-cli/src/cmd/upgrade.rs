@@ -135,9 +135,9 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
 /// apply failures; the transaction has committed and the payloads are
 /// installed either way.
 fn reclaim_staged(ctx: &Ctx, keep: bool) {
-    use crate::common::{cache, verbose};
+    use crate::common::{units, verbose};
     if keep {
-        verbose::log(1, "keeping staged blobs (--keep-staged)".to_string());
+        verbose::log(1, "keeping staged payloads (--keep-staged)");
         return;
     }
     let (dropped, freed) = reclaim_installed(&ctx.state_root);
@@ -146,15 +146,15 @@ fn reclaim_staged(ctx: &Ctx, keep: bool) {
     }
     verbose::log(
         1,
-        format!("reclaimed {dropped} staged blob(s), {}", cache::human_bytes(freed)),
+        format!("reclaimed {dropped} staged package(s), {}", units::bytes(freed)),
     );
     // Worth one line even though it is the default: a cache quietly emptying
     // itself is the kind of thing that reads as a bug to whoever is watching
     // disk usage.
     if !ctx.json {
         println!(
-            "reclaimed {dropped} staged blob(s), freed {} (--keep-staged to retain)",
-            cache::human_bytes(freed)
+            "reclaimed {dropped} staged package(s), freed {} (--keep-staged to retain)",
+            units::bytes(freed)
         );
     }
 }
@@ -214,6 +214,7 @@ pub(crate) fn apply_goals(
     }
     use crate::common::confirm;
     confirm::gate(ctx, confirm::Op::Upgrade, force, confirm::plan_has_changes(&plan))?;
+    crate::common::progress::expect_fetches(&plan.fetches);
     let result = engine
         .apply_with(plan, pkg_install::ApplyOptions { force, skip_triggers: false })
         .map_err(|e| Error::Install(e.to_string()))?;

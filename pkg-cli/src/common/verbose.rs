@@ -48,6 +48,10 @@ pub fn log(at: u8, msg: impl AsRef<str>) {
     if !enabled(at) {
         return;
     }
+    // Both streams are stderr, and a progress line is a bare `\r` with no
+    // newline: writing over it without taking it down first leaves its tail
+    // hanging off the end of this line.
+    super::progress::clear();
     let _ = writeln!(
         std::io::stderr(),
         "[{:7.3}s] {}",

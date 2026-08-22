@@ -89,22 +89,6 @@ pub fn drop_staged(state_root: &Path, digests: &[String]) -> (usize, u64) {
     (dropped, freed)
 }
 
-/// Byte counts an operator reads rather than parses.
-pub fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut v = bytes as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i < UNITS.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{v:.1} {}", UNITS[i])
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,14 +125,6 @@ mod tests {
         assert_eq!(a, PathBuf::from("/var/lib/pkg/cache/blobs"));
         // A different system gets different blobs.
         assert_ne!(blobs_dir(Path::new("/other/root")), a);
-    }
-
-    #[test]
-    fn human_sizes_read_naturally() {
-        assert_eq!(human_bytes(0), "0 B");
-        assert_eq!(human_bytes(512), "512 B");
-        assert_eq!(human_bytes(2048), "2.0 KiB");
-        assert_eq!(human_bytes(5 * 1024 * 1024), "5.0 MiB");
     }
 
     #[test]

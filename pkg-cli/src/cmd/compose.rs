@@ -78,6 +78,7 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
         })?;
     }
     let store = payload_store_for(ctx)?;
+    crate::common::progress::expect_closure(&repo_idx, closure.install.iter());
     let composer = compose_fhs::FhsComposer::open_at(&state_root, &args.output, &repo_idx, &*store)
         .map_err(|e| Error::Compose(e.to_string()))?;
     let p = verbose::phase("materialize");
@@ -109,6 +110,7 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
     // every repo in a chain (a closure resolved across Base+Common has
     // payloads in both) and what consults the staged-blob cache.
     let store = payload_store_for(ctx)?;
+    crate::common::progress::expect_closure(&repo_idx, closure.install.iter());
     let composer = compose_slice::open(
         &args.output,
         compose_slice::SliceMode::Base,
@@ -185,6 +187,7 @@ pub fn image_with(
     // every repo in a chain (a closure resolved across Base+Common has
     // payloads in both) and what consults the staged-blob cache.
     let store = payload_store_for(ctx)?;
+    crate::common::progress::expect_closure(&repo_idx, closure.install.iter());
     let composer = compose_disk::open(spec, &staging, &repo_idx, &*store);
     let p = verbose::phase("materialize");
     let out = compose_core::compose(

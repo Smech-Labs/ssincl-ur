@@ -1313,8 +1313,16 @@ impl Fetcher {
         crate::common::verbose::log(3, format!("GET {url}"));
         let bytes = match ureq::get(&url).call() {
             Ok(resp) => {
+                // A rebuild pulls source tarballs and payloads, which are the
+                // large fetches in this command; Content-Length is what turns
+                // the line into a percentage rather than a rising number.
+                let size = resp
+                    .header("Content-Length")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(0);
+                let label = url.rsplit('/').next().unwrap_or("").to_string();
                 let mut buf = Vec::new();
-                resp.into_reader()
+                crate::common::progress::named_reader(label, size, resp.into_reader())
                     .read_to_end(&mut buf)
                     .map_err(|e| FetchError::Other(format!("read body {url}: {e}")))?;
                 buf

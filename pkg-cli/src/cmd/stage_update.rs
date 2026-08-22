@@ -65,7 +65,7 @@ use pkg_resolve::{Goal, PackageId, Selected};
 
 use crate::cli::StageUpdateArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::{build_chain, cache, payload_store_uncached, verbose};
+use crate::common::{build_chain, cache, payload_store_uncached, progress, units, verbose};
 
 pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
     let plan = plan_for(ctx, &args)?;
@@ -94,7 +94,7 @@ pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
     verbose::log(
         1,
         format!(
-            "stage: {} blob(s) in plan, {} already staged, {} to fetch",
+            "stage: {} package(s) in plan, {} already staged, {} to fetch",
             wanted.len(),
             wanted.len() - missing.len(),
             missing.len()
@@ -107,6 +107,18 @@ pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
     }
 
     let store = payload_store_uncached(ctx)?;
+    // Only the ones actually being fetched: a second run that re-stages one
+    // payload of fifty should count to one, not sit at 1/50.
+    let staging: std::collections::BTreeSet<&str> =
+        missing.iter().map(|(sha, _)| sha.as_str()).collect();
+    progress::expect_fetches(
+        &plan
+            .fetches
+            .iter()
+            .filter(|f| staging.contains(f.data_sha256.as_str()))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
     let mut fetched = 0usize;
     let mut fetched_bytes = 0u64;
     for (sha, _) in &missing {
@@ -340,11 +352,11 @@ fn report_plan(ctx: &Ctx, count: usize, total: usize, bytes: u64, dry_run: bool)
         return;
     }
     if count == 0 {
-        println!("nothing to stage ({total} blob(s) already present)");
+        println!("nothing to stage ({total} package(s) already present)");
         return;
     }
     let verb = if dry_run { "would stage" } else { "staged" };
-    println!("{verb} {count} of {total} blob(s), {}", cache::human_bytes(bytes));
+    println!("{verb} {count} of {total} package(s), {}", units::bytes(bytes));
 }
 
 fn report_prune(ctx: &Ctx, dropped: usize, freed: u64) {
@@ -359,7 +371,7 @@ fn report_prune(ctx: &Ctx, dropped: usize, freed: u64) {
         println!("nothing to prune");
         return;
     }
-    println!("pruned {dropped} staged blob(s), freed {}", cache::human_bytes(freed));
+    println!("pruned {dropped} staged package(s), freed {}", units::bytes(freed));
 }
 
 #[cfg(test)]

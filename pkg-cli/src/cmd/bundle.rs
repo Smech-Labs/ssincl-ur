@@ -88,7 +88,7 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     }
 
     let snapshot = read_tuf(&args.tuf_dir)?;
-    p.done_with(format!("{} blob(s)", data_blobs.len()));
+    p.done_with(format!("{} payload(s)", data_blobs.len()));
     let closure = Closure { manifests, data_blobs };
 
     let out = File::create(&args.output).map_err(|e| Error::Io {

@@ -2,8 +2,31 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 84
-last_updated = "2026-08-15"
+last_updated = "2026-08-21"
 notes = """
+2026-08-21 (fetch reporting, maintainer-requested): the plan's fetch line said
+"190 blob(s), 159771259 byte(s) estimated". Three complaints, three fixes.
+
+"blob" is transport vocabulary that leaked into operator vocabulary; the thing
+being counted is a package. Renamed across the human output (plan line, stage,
+reclaim, prune); the JSON keys are a machine contract and are untouched.
+
+Raw byte counts are unreadable at a glance. New common/units.rs is the single
+formatter -- offline.rs had grown its own copy of human_bytes beside cache.rs's
+-- and `units::bytes` prints a magnitude by default, appending the exact count
+from -vv up. That tier is now an invariant in VERBOSITY.md rather than a
+per-call-site judgement.
+
+Downloads were silent. New common/progress.rs draws one repainted stderr line:
+a counter for the per-manifest metadata walk (the longest silence in a remote
+command -- 1674 GETs against Base), and package/bytes/percent/rate for each
+payload. Hooked in MultiHttpStore only, deliberately: a staged or local-repo
+hit is a file read, and calling that a download is a lie an operator learns to
+ignore. Totals come from the plan (progress::expect_fetches / expect_closure),
+since PayloadStore hands back a reader and no size. Off unless stderr is a
+terminal, off under --json, off under --no-progress. verbose::log clears the
+line before writing so -vvv and the bar coexist.
+
 2026-08-15 (`pkg list --collapse=roots`, maintainer-requested): closes the gap
 the collapse inversion left open below. A set covered its DECLARED members
 only, so libX11 -- which no curated set will ever list, and which is on the

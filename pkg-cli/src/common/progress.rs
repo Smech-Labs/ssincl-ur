@@ -1,0 +1,438 @@
+//! Live progress for the parts of a command that wait on the network.
+//!
+//! A remote `pkg install` spends nearly all of its wall clock in two places:
+//! walking the repo metadata, and pulling payloads. Both were silent, so a
+//! command that was working and a command that was wedged looked identical for
+//! minutes at a time. This draws what is in flight.
+//!
+//! ### Where it is drawn
+//!
+//! stderr, with a carriage return, so it never reaches `--json` stdout and
+//! never has to be parsed by anything. It is off unless stderr is a terminal:
+//! a redirected log gets no `\r` spam, and neither does a systemd timer.
+//! `--no-progress` turns it off outright.
+//!
+//! One line is on screen at a time and it is repainted in place, across items
+//! as well as within one -- a plan of 190 payloads is one line that counts up,
+//! not 190 lines. [`clear`] takes it back down, and `verbose::log` calls that
+//! first, so a `-vvv` waterfall and a progress line coexist without smearing.
+//!
+//! ### Where the numbers come from
+//!
+//! Nothing here measures the work; it only reports it. The transport hands
+//! over a `Read` and no size, so the totals -- how many payloads, how many
+//! bytes, which package a digest belongs to -- come from the plan, registered
+//! by whichever command built it via [`expect_fetches`] or [`expect_closure`].
+//! Without a registration a fetch still reports its own bytes and rate; it
+//! just cannot say which of how many it is.
+
+use std::collections::BTreeMap;
+use std::io::{IsTerminal, Read, Write};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// Repaint no faster than this. A 64 KiB read at line rate fires hundreds of
+/// times a second; the eye wants about ten.
+const REPAINT_EVERY: Duration = Duration::from_millis(100);
+
+static ON: AtomicBool = AtomicBool::new(false);
+
+/// Width of the line currently on screen, 0 when the line is clear. Held so
+/// [`clear`] and the next paint can wipe a longer previous line rather than
+/// leaving its tail behind.
+static PAINTED: Mutex<usize> = Mutex::new(0);
+
+static PLAN: Mutex<Option<Plan>> = Mutex::new(None);
+
+/// What the command said it would fetch, and how much of it is behind us.
+struct Plan {
+    /// payload digest -> (label, declared size).
+    items: BTreeMap<String, (String, u64)>,
+    total_items: usize,
+    done_items: usize,
+}
+
+/// Turn progress on, subject to stderr actually being a terminal. Called once
+/// from `dispatch`; everything else only reads the answer.
+pub fn configure(wanted: bool) {
+    ON.store(wanted && std::io::stderr().is_terminal(), Ordering::Relaxed);
+}
+
+pub fn enabled() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// Register the payloads a [`pkg_install::Plan`] will pull.
+pub fn expect_fetches(fetches: &[pkg_install::FetchSpec]) {
+    expect(fetches.iter().map(|f| {
+        (
+            f.data_sha256.clone(),
+            format!("{}/{}", f.selected.id.name, f.selected.id.subpkg),
+            f.data_size,
+        )
+    }));
+}
+
+/// Register the payloads a resolved closure will pull, looking each selection's
+/// digest and declared size up in `idx`.
+///
+/// Version *and* release, as everywhere else: two builds of one version coexist
+/// in a store, and matching on version alone labels the line with the wrong
+/// build's size.
+pub fn expect_closure<'a, I>(idx: &pkg_resolve::RepoIndex, selected: I)
+where
+    I: IntoIterator<Item = &'a pkg_resolve::Selected>,
+{
+    if !enabled() {
+        return;
+    }
+    let items = selected.into_iter().filter_map(|s| {
+        idx.candidates(&s.id)
+            .iter()
+            .find(|m| m.package.version == s.version && m.package.release == s.release)
+            .map(|m| {
+                (
+                    m.payload.sha256.clone(),
+                    format!("{}/{}", s.id.name, s.id.subpkg),
+                    m.payload.size,
+                )
+            })
+    });
+    expect(items);
+}
+
+pub fn expect<I: IntoIterator<Item = (String, String, u64)>>(items: I) {
+    if !enabled() {
+        return;
+    }
+    let mut map = BTreeMap::new();
+    let mut total_items = 0usize;
+    for (sha, label, size) in items {
+        total_items += 1;
+        map.insert(sha, (label, size));
+    }
+    *lock(&PLAN) = Some(Plan { items: map, total_items, done_items: 0 });
+}
+
+/// Wrap a payload stream so its bytes are reported as they arrive. The digest
+/// is the key into whatever [`expect_fetches`] registered; an unregistered one
+/// still gets a line, just without a name or a percentage.
+pub fn reader<'a>(sha256: &str, inner: Box<dyn Read + 'a>) -> Box<dyn Read + 'a> {
+    if !enabled() {
+        return inner;
+    }
+    let (label, size, index, total) = match lock(&PLAN).as_mut() {
+        Some(plan) => {
+            let (label, size) = plan
+                .items
+                .get(sha256)
+                .cloned()
+                .unwrap_or_else(|| (short(sha256), 0));
+            plan.done_items += 1;
+            (label, size, plan.done_items, plan.total_items)
+        }
+        None => (short(sha256), 0, 0, 0),
+    };
+    Box::new(Meter::new(inner, label, size, index, total))
+}
+
+/// Wrap a stream whose size and name the caller already knows -- a content
+/// fetch that does not go through a payload store.
+pub fn named_reader<'a>(
+    label: impl Into<String>,
+    size: u64,
+    inner: impl Read + 'a,
+) -> Box<dyn Read + 'a> {
+    if !enabled() {
+        return Box::new(inner);
+    }
+    Box::new(Meter::new(inner, label.into(), size, 0, 0))
+}
+
+/// A counted walk with no byte total: the per-manifest metadata fetch, where
+/// what an operator wants is "45 of 190", not a transfer rate.
+pub struct Steps {
+    label: String,
+    total: usize,
+    done: usize,
+    last: Instant,
+}
+
+pub fn steps(label: impl Into<String>, total: usize) -> Steps {
+    Steps {
+        label: label.into(),
+        total,
+        done: 0,
+        last: Instant::now() - REPAINT_EVERY,
+    }
+}
+
+impl Steps {
+    pub fn tick(&mut self) {
+        self.done += 1;
+        if !enabled() || self.last.elapsed() < REPAINT_EVERY {
+            return;
+        }
+        self.last = Instant::now();
+        paint(&render_steps(&self.label, self.done, self.total));
+    }
+}
+
+impl Drop for Steps {
+    fn drop(&mut self) {
+        clear();
+    }
+}
+
+/// A stream that reports itself as it is drained.
+///
+/// Finalisation hangs off `Drop` rather than off the EOF read: a payload whose
+/// extraction fails part-way is dropped without ever reaching EOF, and the line
+/// still has to come down before the error is printed.
+struct Meter<R> {
+    inner: R,
+    label: String,
+    size: u64,
+    index: usize,
+    total: usize,
+    done: u64,
+    started: Instant,
+    last: Instant,
+}
+
+impl<R: Read> Meter<R> {
+    fn new(inner: R, label: String, size: u64, index: usize, total: usize) -> Self {
+        let now = Instant::now();
+        Self {
+            inner,
+            label,
+            size,
+            index,
+            total,
+            done: 0,
+            started: now,
+            last: now - REPAINT_EVERY,
+        }
+    }
+
+    /// Bytes per second, once enough of the transfer has elapsed for the figure
+    /// to mean anything. A rate computed over the first few milliseconds is
+    /// noise, and a wrong one is worse than none.
+    fn rate(&self) -> Option<f64> {
+        let secs = self.started.elapsed().as_secs_f64();
+        (secs >= 0.25 && self.done > 0).then(|| self.done as f64 / secs)
+    }
+
+    fn repaint(&mut self) {
+        self.last = Instant::now();
+        paint(&render_bytes(
+            self.index,
+            self.total,
+            &self.label,
+            self.done,
+            self.size,
+            self.rate(),
+        ));
+    }
+}
+
+impl<R: Read> Read for Meter<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.done += n as u64;
+        if n > 0 && self.last.elapsed() >= REPAINT_EVERY {
+            self.repaint();
+        }
+        Ok(n)
+    }
+}
+
+impl<R> Drop for Meter<R> {
+    fn drop(&mut self) {
+        clear();
+    }
+}
+
+/// `fetch [ 12/190] glibc/lib  4.2 MiB / 9.1 MiB  46%  5.3 MiB/s`
+///
+/// Fixed columns rather than a bar: the width of a terminal is not knowable
+/// here without a dependency, and a line that fits 80 columns everywhere beats
+/// one that wraps into a smear on the narrow ones.
+fn render_bytes(
+    index: usize,
+    total: usize,
+    label: &str,
+    done: u64,
+    size: u64,
+    rate: Option<f64>,
+) -> String {
+    let mut out = String::from("fetch ");
+    if total > 0 {
+        let w = digits(total);
+        out.push_str(&format!("[{index:>w$}/{total}] "));
+    }
+    out.push_str(&format!("{:<22} ", elide(label, 22)));
+    let human = super::units::human_bytes;
+    match size {
+        0 => out.push_str(&format!("{:>9}          ", human(done))),
+        _ => out.push_str(&format!(
+            "{:>9} / {:<9} {:>3}%",
+            human(done),
+            human(size),
+            percent(done, size)
+        )),
+    }
+    if let Some(r) = rate {
+        out.push_str(&format!("  {}/s", human(r as u64)));
+    }
+    out
+}
+
+fn render_steps(label: &str, done: usize, total: usize) -> String {
+    let w = digits(total);
+    format!("{label} [{done:>w$}/{total}]")
+}
+
+/// Never 100% before the last byte: a plan that reads "100%" and then keeps
+/// going is the specific thing a progress line exists to avoid.
+fn percent(done: u64, size: u64) -> u64 {
+    if size == 0 {
+        return 0;
+    }
+    // u128 because `done * 100` overflows u64 for a size past ~184 PiB, and a
+    // saturating multiply there returns a percentage of nonsense rather than a
+    // number that is merely large.
+    let pct = (done as u128 * 100 / size as u128) as u64;
+    if pct >= 100 && done < size { 99 } else { pct.min(100) }
+}
+
+fn digits(n: usize) -> usize {
+    n.to_string().len()
+}
+
+/// Keep the tail, which is the subpkg: `linux-kernel-stable/mod` truncated from
+/// the left still says which package it is, truncated from the right does not.
+fn elide(s: &str, width: usize) -> String {
+    let n = s.chars().count();
+    if n <= width {
+        return s.to_string();
+    }
+    let keep: String = s.chars().skip(n - (width - 3)).collect();
+    format!("...{keep}")
+}
+
+fn short(sha256: &str) -> String {
+    sha256[..sha256.len().min(12)].to_string()
+}
+
+fn paint(text: &str) {
+    let mut painted = lock(&PAINTED);
+    let width = text.chars().count();
+    let pad = painted.saturating_sub(width);
+    let mut err = std::io::stderr();
+    let _ = write!(err, "\r{text}{:pad$}", "");
+    let _ = err.flush();
+    *painted = width;
+}
+
+/// Take the line down. Anything that writes to stderr calls this first --
+/// without it a full-width `-vvv` line lands on top of a half-width bar and
+/// the tail of the bar survives as garbage at the end of it.
+pub fn clear() {
+    if !enabled() {
+        return;
+    }
+    let mut painted = lock(&PAINTED);
+    if *painted == 0 {
+        return;
+    }
+    let mut err = std::io::stderr();
+    let _ = write!(err, "\r{:width$}\r", "", width = *painted);
+    let _ = err.flush();
+    *painted = 0;
+}
+
+/// A panic in a formatting path must not wedge every later fetch behind a
+/// poisoned lock; progress is decoration, and the command still has to finish.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_known_size_reports_position_percentage_and_rate() {
+        let line = render_bytes(12, 190, "glibc/lib", 4 * 1024 * 1024, 9 * 1024 * 1024, None);
+        assert!(line.starts_with("fetch [ 12/190] glibc/lib"), "{line}");
+        assert!(line.contains("4.0 MiB / 9.0 MiB"), "{line}");
+        assert!(line.contains("44%"), "{line}");
+        // No rate until the transfer has run long enough to have one.
+        assert!(!line.contains("/s"), "{line}");
+
+        let with_rate = render_bytes(1, 2, "a/bin", 1024, 2048, Some(5.0 * 1024.0 * 1024.0));
+        assert!(with_rate.contains("5.0 MiB/s"), "{with_rate}");
+    }
+
+    // An unregistered digest still gets a line: bytes and rate are the fetch's
+    // own, and the counter simply has nothing to say.
+    #[test]
+    fn an_unknown_size_reports_what_it_has() {
+        let line = render_bytes(0, 0, "aabbccddeeff", 2048, 0, None);
+        assert!(!line.contains('['), "{line}");
+        assert!(!line.contains('%'), "{line}");
+        assert!(line.contains("2.0 KiB"), "{line}");
+    }
+
+    #[test]
+    fn the_counter_is_width_aligned_to_the_total() {
+        assert_eq!(render_steps("metadata Common", 45, 190), "metadata Common [ 45/190]");
+        assert_eq!(render_steps("metadata Base", 7, 9), "metadata Base [7/9]");
+    }
+
+    #[test]
+    fn percentage_never_completes_early_and_never_overflows() {
+        assert_eq!(percent(0, 100), 0);
+        assert_eq!(percent(50, 100), 50);
+        assert_eq!(percent(100, 100), 100);
+        // A repo that under-declares the size must not read 100% mid-stream,
+        // nor exceed it once past the declared end.
+        assert_eq!(percent(u64::MAX, u64::MAX - 1), 100);
+        assert_eq!(percent(999, 1000), 99);
+        assert_eq!(percent(5, 0), 0);
+    }
+
+    #[test]
+    fn a_long_label_keeps_the_subpkg_it_ends_with() {
+        assert_eq!(elide("vim/bin", 22), "vim/bin");
+        let long = elide("linux-kernel-stable-lts/mod", 22);
+        assert_eq!(long.chars().count(), 22);
+        assert!(long.ends_with("/mod"), "{long}");
+        assert!(long.starts_with("..."), "{long}");
+    }
+
+    // Progress is off by default, so a wrapper is the identity function and
+    // nothing is painted from a test run or a redirected pipe.
+    #[test]
+    fn disabled_progress_wraps_nothing() {
+        assert!(!enabled());
+        let body = b"payload bytes";
+        let mut r = reader(&"aa".repeat(32), Box::new(&body[..]));
+        let mut got = Vec::new();
+        r.read_to_end(&mut got).unwrap();
+        assert_eq!(got, body);
+    }
+
+    #[test]
+    fn a_meter_passes_every_byte_through_and_counts_them() {
+        let body: Vec<u8> = (0..4096u32).map(|i| i as u8).collect();
+        let mut m = Meter::new(&body[..], "x/bin".into(), body.len() as u64, 1, 1);
+        let mut got = Vec::new();
+        m.read_to_end(&mut got).unwrap();
+        assert_eq!(got, body);
+        assert_eq!(m.done, body.len() as u64);
+        assert!(m.rate().is_none(), "no rate over a few microseconds");
+    }
+}

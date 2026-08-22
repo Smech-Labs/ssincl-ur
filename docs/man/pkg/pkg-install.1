@@ -76,8 +76,27 @@ Plan:
     ~ libc/lib 2.41-3 \-> 2.41-4
   remove:
     \- oldthing/bin 1.0-1
-  fetch: 3 blob(s), 8123456 byte(s) estimated
+  fetch: 3 package(s), 7.7 MiB to download
 .EE
+.PP
+Sizes are magnitudes; pass
+.B \-vv
+to have the exact byte count printed alongside each one
+(\fB7.7 MiB (8123456 bytes)\fR).
+.PP
+While the payloads are pulled, a progress line is drawn on stderr naming the
+package in flight, its position in the plan, and the transfer rate:
+.PP
+.EX
+fetch [ 2/9] gcc/lib               86.4 MiB / 92.8 MiB   93%  13.4 MiB/s
+.EE
+.PP
+It is drawn only when stderr is a terminal, never under
+.BR \-\-json ,
+and
+.B \-\-no\-progress
+turns it off outright. See
+.BR pkg (1).
 .PP
 An upgrade line between two identical version-releases is a move between
 repositories or a rebuild, and shows the payload digests that actually differ:

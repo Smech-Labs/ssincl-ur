@@ -107,6 +107,37 @@ behave as
 Verbosity never changes behaviour, exit codes or stdout bytes. The full
 contract and a per-command map live in
 .IR pkg-cli/VERBOSITY.md .
+.IP
+Byte counts are printed as magnitudes
+.RB ( "152.4 MiB" ).
+From
+.B \-vv
+up the exact count rides along with each one
+.RB ( "152.4 MiB (159771259 bytes)" ),
+which is the tier for reconciling a number against something else.
+.TP
+.B \-\-no\-progress
+Do not draw the download progress line. While
+.B pkg
+waits on the network -- the per-manifest metadata walk, and each payload fetch
+-- a single line is repainted on stderr naming what is in flight, how far in it
+is and how fast:
+.PP
+.RS
+.EX
+metadata Common [ 145/1674]
+fetch [ 2/9] gcc/lib               86.4 MiB / 92.8 MiB   93%  13.4 MiB/s
+.EE
+.RE
+.IP
+It is already off whenever stderr is not a terminal or
+.B \-\-json
+was given, so a redirected log, a timer and a pipeline all get nothing to
+filter; this flag is for the interactive run that wants silence anyway.
+Progress is never drawn for a local repository directory or for payloads
+already staged by
+.B pkg stage-update
+-- those are file reads, not downloads.
 .TP
 .BI \-\-state\-root " DIR"
 Root directory holding the client state database. Default

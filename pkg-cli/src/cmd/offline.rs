@@ -35,7 +35,7 @@ use crate::cli::{OfflineBundleCreateArgs, OfflineExportPinsArgs, OfflineUpgradeA
 use crate::cmd::{Ctx, Error};
 use crate::common::offline_pins::PinsFile;
 use crate::common::store::BundleStore;
-use crate::common::{chain, payload_store_for, verbose};
+use crate::common::{chain, payload_store_for, progress, units, verbose};
 
 // ---------------------------------------------------------------- leg 1: A
 
@@ -152,7 +152,7 @@ pub fn bundle_create(ctx: &Ctx, args: OfflineBundleCreateArgs) -> Result<(), Err
 
     let p = verbose::phase(format!("collect {} payload(s)", selected.len()));
     let (manifests, data_blobs) = collect(ctx, &repo_idx, &selected)?;
-    p.done_with(format!("{} blob(s)", data_blobs.len()));
+    p.done_with(format!("{} payload(s)", data_blobs.len()));
     warn_on_unknown_signer(&manifests, &pins);
     let bytes: u64 = data_blobs.values().map(|b| b.len() as u64).sum();
 
@@ -189,7 +189,7 @@ pub fn bundle_create(ctx: &Ctx, args: OfflineBundleCreateArgs) -> Result<(), Err
         out_path.display(),
         ship.len(),
         selected.len(),
-        human(bytes)
+        units::bytes(bytes)
     );
     Ok(())
 }
@@ -277,6 +277,7 @@ fn collect(
     selected: &[&Selected],
 ) -> Result<BundleContents, Error> {
     let store = payload_store_for(ctx)?;
+    progress::expect_closure(repo_idx, selected.iter().copied());
     let mut manifests = Vec::with_capacity(selected.len());
     let mut data_blobs: HashMap<[u8; 32], Vec<u8>> = HashMap::new();
     for s in selected {
@@ -467,7 +468,7 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
     let reader = pkg_tar::read_bundle(f).map_err(|e| Error::Bundle(e.to_string()))?;
     let closure = reader.closure();
     p.done_with(format!(
-        "{} manifest(s), {} blob(s)",
+        "{} manifest(s), {} payload(s)",
         closure.manifests.len(),
         closure.data_blobs.len()
     ));
@@ -655,21 +656,6 @@ fn verify_manifests(manifests: &[Manifest], trusted: &[PublicKey]) -> Result<(),
     }
     p.done_with(format!("{} ok", manifests.len()));
     Ok(())
-}
-
-fn human(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut v = bytes as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i < UNITS.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{v:.1} {}", UNITS[i])
-    }
 }
 
 #[cfg(test)]
@@ -936,12 +922,5 @@ mod tests {
     fn no_verify_yields_no_keys_at_all() {
         let from_state: BTreeSet<String> = [key_hex()].into_iter().collect();
         assert!(trust_keys(&upgrade_args(&[], true), &from_state).unwrap().is_empty());
-    }
-
-    #[test]
-    fn human_sizes_read_naturally() {
-        assert_eq!(human(0), "0 B");
-        assert_eq!(human(512), "512 B");
-        assert_eq!(human(2048), "2.0 KiB");
     }
 }

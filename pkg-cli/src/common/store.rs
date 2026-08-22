@@ -24,7 +24,7 @@ use std::path::PathBuf;
 
 use pkg_install::PayloadStore;
 
-use crate::common::verbose;
+use crate::common::{progress, verbose};
 
 /// Every blob the apply pulls, at `-vvv`. This is the only place the CLI sees
 /// payload traffic -- pkg-install does the extracting -- so it is where the
@@ -178,7 +178,11 @@ impl PayloadStore for MultiHttpStore {
             match store.open(sha256) {
                 Ok(r) => {
                     blob(sha256, &format!("repo-url #{i}"));
-                    return Ok(r);
+                    // Only here, and deliberately: this is the one store whose
+                    // bytes cross a network. A staged or local-directory hit is
+                    // a file read, and reporting "download progress" for one
+                    // would be a lie an operator has to learn to ignore.
+                    return Ok(progress::reader(sha256, r));
                 }
                 Err(e) => last_err = Some(e),
             }

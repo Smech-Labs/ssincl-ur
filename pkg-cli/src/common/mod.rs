@@ -6,6 +6,7 @@ pub mod confirm;
 pub mod depgraph;
 pub mod offline_pins;
 pub mod pins;
+pub mod progress;
 pub mod repo;
 pub mod repos;
 pub mod roots;
@@ -13,6 +14,7 @@ pub mod sets;
 pub mod store;
 pub mod subpkg;
 pub mod triggers;
+pub mod units;
 pub mod verbose;
 
 use pkg_install::PayloadStore;
@@ -368,7 +370,7 @@ fn repo_index_inner(ctx: &Ctx, include_history: bool) -> Result<pkg_resolve::Rep
             }
             let mut per_repo = Vec::with_capacity(ctx.repo_url.len());
             for (url, root_path) in ctx.repo_url.iter().zip(&ctx.tuf_root) {
-                per_repo.push(remote_index_one(url, root_path, include_history)?);
+                per_repo.push(remote_index_one(url, url, root_path, include_history)?);
             }
             Ok(union(per_repo))
         }
@@ -718,7 +720,7 @@ fn remote_chain_repo(
     url: &str,
     root_path: &std::path::Path,
 ) -> Result<(chain::ChainRepo, Vec<String>), Error> {
-    let index = remote_index_one(url, root_path, false)?;
+    let index = remote_index_one(&name, url, root_path, false)?;
     // The pin file is a hash-pinned target, so it and the consume edge it
     // carries arrive verified through the same signature chain as the
     // manifests. A repo that predates it falls back to the pointer-derived
@@ -999,7 +1001,7 @@ fn history_index(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
             )));
         }
         for (url, root) in ctx.repo_url.iter().zip(&ctx.tuf_root) {
-            per_repo.push(remote_index_one(url, root, true)?);
+            per_repo.push(remote_index_one(url, url, root, true)?);
         }
     } else {
         for cfg in &ctx.configured {
@@ -1008,7 +1010,7 @@ fn history_index(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
                     let root = cfg.tuf_root.as_ref().ok_or_else(|| {
                         Error::InvalidArg(format!("repo {} has url but no tuf_root", cfg.name))
                     })?;
-                    remote_index_one(url, root, true)?
+                    remote_index_one(&cfg.name, url, root, true)?
                 }
                 (None, Some(path)) => repo::load(path)?,
                 (None, None) => {
@@ -1026,6 +1028,7 @@ fn history_index(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
 /// Build the [`RepoIndex`] for a single remote TUF repo -- verbatim the logic
 /// the single-`--repo-url` path has always run.
 fn remote_index_one(
+    label: &str,
     url: &str,
     root_path: &std::path::Path,
     include_history: bool,
@@ -1065,22 +1068,30 @@ fn remote_index_one(
         let archive = client
             .fetch_archive(&view)
             .map_err(|e| Error::Resolve(format!("fetch archive.json: {e}")))?;
-        for key in archive.pkg_meta_keys() {
+        let keys: Vec<&String> = archive.pkg_meta_keys().collect();
+        // One GET per manifest, and a full history is thousands of them: this
+        // is the longest silence in a remote command, so it gets the counter.
+        let mut steps = progress::steps(format!("metadata {label}"), keys.len());
+        for key in keys {
             let t = std::time::Instant::now();
             let bytes = client
                 .fetch_archived_bytes(&archive, key)
                 .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
             tally.fetch += t.elapsed();
             parse_into(&mut idx, &mut tally, key, &bytes);
+            steps.tick();
         }
     } else {
-        for key in view.pkg_meta_keys() {
+        let keys: Vec<&String> = view.pkg_meta_keys().collect();
+        let mut steps = progress::steps(format!("metadata {label}"), keys.len());
+        for key in keys {
             let t = std::time::Instant::now();
             let bytes = client
                 .fetch_target_bytes(&view, key)
                 .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
             tally.fetch += t.elapsed();
             parse_into(&mut idx, &mut tally, key, &bytes);
+            steps.tick();
         }
     }
     verbose::log_tally(&tally, &format!("repo {url}"));

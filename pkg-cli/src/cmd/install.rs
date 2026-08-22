@@ -59,6 +59,9 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     }
     use crate::common::confirm;
     confirm::gate(ctx, confirm::Op::Install, args.force, confirm::plan_has_changes(&plan))?;
+    // The store hands back a reader and no size; what the progress line knows
+    // about how many payloads and how big they are, it knows from here.
+    crate::common::progress::expect_fetches(&plan.fetches);
     let p = verbose::phase("apply");
     let result = engine
         .apply_with(
@@ -122,12 +125,12 @@ pub(crate) fn goal_label(g: &Goal) -> String {
 /// The `-v` outcome line for a plan: what the resolver decided to do.
 pub(crate) fn plan_detail(plan: &pkg_install::Plan) -> String {
     format!(
-        "{} install, {} upgrade, {} remove, {} fetch(es), {} byte(s)",
+        "{} install, {} upgrade, {} remove, {} to fetch, {}",
         plan.closure.install.len(),
         plan.closure.upgrade.len(),
         plan.closure.remove.len(),
         plan.fetches.len(),
-        plan.estimated_disk,
+        crate::common::units::bytes(plan.estimated_disk),
     )
 }
 
@@ -152,7 +155,16 @@ pub(crate) fn log_plan_items(plan: &pkg_install::Plan) {
         verbose::log(3, format!("closure - {}/{} {}", s.id.name, s.id.subpkg, s.nvr()));
     }
     for f in &plan.fetches {
-        verbose::log(3, format!("fetch {} ({} byte(s))", short_digest(&f.data_sha256), f.data_size));
+        verbose::log(
+            3,
+            format!(
+                "fetch {}/{} {} ({})",
+                f.selected.id.name,
+                f.selected.id.subpkg,
+                short_digest(&f.data_sha256),
+                crate::common::units::bytes(f.data_size),
+            ),
+        );
     }
 }
 
@@ -216,7 +228,11 @@ pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool) {
         }
     }
     if !plan.fetches.is_empty() {
-        println!("  fetch: {} blob(s), {} byte(s) estimated", plan.fetches.len(), plan.estimated_disk);
+        println!(
+            "  fetch: {} package(s), {} to download",
+            plan.fetches.len(),
+            crate::common::units::bytes(plan.estimated_disk)
+        );
     }
     if let Some(report) = relaxed_report(plan) {
         println!("{report}");

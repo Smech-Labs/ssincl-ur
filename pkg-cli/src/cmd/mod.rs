@@ -121,6 +121,9 @@ pub struct Ctx {
 
 pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
     crate::common::verbose::set_level(cli.verbose);
+    // --json output must stay byte-exact, and a `\r` line on stderr is still
+    // something a caller capturing both streams would have to filter.
+    crate::common::progress::configure(!cli.no_progress && !cli.json);
     let payload_dir = cli.payload_dir.unwrap_or_else(|| cli.repo.clone());
     // Explicit flags win outright: a caller naming repos on the command line
     // is deliberately bypassing whatever the machine is configured with.
@@ -149,10 +152,14 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
     // ExitCode::SUCCESS/FAILURE already covers. `check-update` answers a
     // three-value one -- no updates / updates / could not tell -- so it owns
     // its exit code rather than having one inferred from Ok vs Err.
-    match cli.command {
-        Command::CheckUpdate(a) => return check_update::run(&ctx, a),
+    let outcome = match cli.command {
+        Command::CheckUpdate(a) => check_update::run(&ctx, a),
         other => dispatch_unit(other, &ctx).map(|()| ExitCode::SUCCESS),
-    }
+    };
+    // Whatever happened, the terminal goes back to the operator with no
+    // half-drawn line on it.
+    crate::common::progress::clear();
+    outcome
 }
 
 fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {

@@ -45,6 +45,17 @@ pub struct Cli {
     pub verbose: u8,
 
     #[arg(
+        long = "no-progress",
+        global = true,
+        help = "Do not draw the download progress line. Progress is drawn on \
+                stderr while pkg waits on the network -- the per-manifest \
+                metadata walk and each payload fetch -- and is already off \
+                whenever stderr is not a terminal or --json was given, so this \
+                is for the interactive run that wants silence anyway."
+    )]
+    pub no_progress: bool,
+
+    #[arg(
         long,
         global = true,
         default_value = "/var/lib/pkg",
@@ -591,7 +602,7 @@ pub struct UpgradeArgs {
     pub force: bool,
     #[arg(
         long,
-        help = "Keep blobs staged by `pkg stage-update` after they have been \
+        help = "Keep payloads staged by `pkg stage-update` after they have been \
                 installed. By default a successful upgrade drops the ones it \
                 consumed, since an extracted payload's staged copy is the same \
                 bytes stored twice. Keep them to re-apply offline, or when the \
@@ -645,14 +656,14 @@ pub struct StageUpdateArgs {
     pub dry_run: bool,
     #[arg(
         long,
-        help = "Delete staged blobs no current plan needs, then exit. Staging \
+        help = "Delete staged payloads no current plan needs, then exit. Staging \
                 pins bytes for a plan that may never be applied, so this is \
                 how the cache stays bounded."
     )]
     pub prune: bool,
     #[arg(
         long,
-        help = "Re-hash every already-staged blob instead of trusting its \
+        help = "Re-hash every already-staged payload instead of trusting its \
                 size. Catches same-size corruption a size check cannot, at \
                 the cost of reading everything staged."
     )]
@@ -1038,7 +1049,7 @@ pub struct OfflineUpgradeArgs {
     pub force: bool,
     #[arg(
         long,
-        help = "Keep blobs staged by `pkg stage-update` after they have been \
+        help = "Keep payloads staged by `pkg stage-update` after they have been \
                 installed. A bundle carries its own payloads, but applying one \
                 still installs artifacts an earlier online staging may have \
                 fetched, and those staged copies become the same bytes stored \

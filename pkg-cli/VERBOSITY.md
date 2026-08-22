@@ -23,6 +23,11 @@ too much beats too little at the level you only reach when something is wrong.
 ## Invariants
 
 - **stderr only.** stdout carries results, so `--json | jq` works at any level.
+- **Byte counts are magnitudes.** `152.4 MiB`, not `159771259`, everywhere an
+  operator reads a size. From `-vv` up the exact count rides along
+  (`152.4 MiB (159771259 bytes)`), that being the tier where a number is being
+  reconciled against something else rather than merely read. Format sizes with
+  `units::bytes`, never `{}` on a `u64` of bytes.
 - **Timestamped from process start**: `[  4.305s] `. The numbers read as a
   timeline, not as isolated durations.
 - **Never affects behavior**: no exit code, stdout byte, or JSON field changes
@@ -66,6 +71,22 @@ Naming: phase labels are lowercase verb phrases (`resolve + plan`, `apply`,
 (`goal:`, `closure +`, `read`, `blob`, `fetch`, `keep`) so `-vvv` output greps
 cleanly.
 
+## Progress vs verbosity
+
+The progress line (`common::progress`) is a different thing from a verbosity
+tier and is not gated on one. Verbosity answers "what did it do"; progress
+answers "is it still going", which is a question the default run has to be able
+to answer too -- a silent five-minute metadata walk reads as a hang at every
+level, `-v` included.
+
+It shares stderr with this contract, so the two have to stay out of each
+other's way. `verbose::log` calls `progress::clear` before it writes, which is
+what keeps a `-vvv` waterfall from landing on top of a half-drawn bar. Anything
+else that writes to stderr while a fetch is in flight owes the same call.
+
+Progress is drawn only when stderr is a terminal and `--json` was not given,
+and `--no-progress` turns it off outright.
+
 ## Per-command map
 
 Phases in order. Every command also inherits the index phase from the shared
@@ -106,6 +127,11 @@ seam when it builds one.
   one call, so `-v` times the whole apply and `-vvv` sees only the blobs the
   CLI's own `PayloadStore` opens. Per-file extraction progress needs a progress
   hook in `pkg-install` -- a cross-component change, not a pkg-cli one.
+- **Progress has no per-item totals outside a plan.** The payload meter learns
+  how many payloads and how big they are from the plan the command registered
+  (`progress::expect_fetches` / `expect_closure`); a fetch through a path that
+  registers nothing still reports its own bytes and rate, but cannot say which
+  of how many it is.
 - **`provenance` has no `-v` tier.** Its lines are all 2 and 3; the outcome
   tier was never filled in. It predates this contract and is otherwise
   well-behaved, so it is left as-is rather than churned.
