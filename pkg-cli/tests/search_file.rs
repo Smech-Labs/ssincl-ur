@@ -216,3 +216,52 @@ fn a_missing_state_root_is_an_empty_install_set_not_a_failure() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stdout).contains("(no matches)"));
 }
+
+/// The two answers gdb's missing-debug handler parses. It shells out to pkg
+/// per objfile, so a change to either shape breaks debugging on a live system
+/// with nothing in this workspace noticing. Pinned here rather than in the
+/// recipe, because the contract is pkg's to keep.
+#[test]
+fn the_debuginfo_hook_contract_holds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = fixture(tmp.path());
+
+    // 1. Which installed package ships this objfile? Answered from pkg-state
+    //    alone -- the handler cannot afford a chain index per objfile.
+    let out = run(&[
+        "--json",
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "search", "--file", "--installed", "/usr/bin/gzip",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let fh = v["file_hits"].as_array().unwrap();
+    assert_eq!(fh.len(), 1, "installed scope yields exactly the installed row: {fh:?}");
+    assert_eq!(fh[0]["source"], "installed");
+    assert_eq!(fh[0]["name"], "gzip", "the handler builds <name>/debug from this");
+    assert_eq!(fh[0]["subpkg"], "bin");
+    assert_eq!(fh[0]["path"], "/usr/bin/gzip", "search globs, so the handler re-checks this");
+
+    // 2. Is that debug subpkg already installed? A hit is a package it should
+    //    not try to install again; a miss must be a non-zero exit, not an
+    //    empty hit list, or "already installed" and "not installed" look the
+    //    same to a caller that only reads stdout.
+    let query = |spec: &str| {
+        run(&[
+            "--json",
+            "--state-root", state.to_str().unwrap(),
+            "query", spec,
+        ])
+    };
+    let out = query("gzip/bin");
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let hits = v["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["name"], "gzip");
+    assert_eq!(hits[0]["subpkg"], "bin");
+
+    let out = query("gzip/debug");
+    assert!(!out.status.success(), "an uninstalled subpkg must exit non-zero");
+}
