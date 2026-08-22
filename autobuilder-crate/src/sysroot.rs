@@ -69,17 +69,87 @@ pub fn scan_staged_deps(rustlib_lib_dir: &Path) -> BTreeMap<String, DepArtifact>
     let Ok(entries) = std::fs::read_dir(rustlib_lib_dir) else {
         return out;
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
+    // Sorted, so which artifact wins never depends on readdir order.
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .collect();
+    names.sort();
+
+    for name in names {
         if name.ends_with(".rmeta") {
             continue;
         }
-        if let Some(art) = parse_rlib_filename(name) {
-            out.entry(art.ident.clone()).or_insert(art);
+        let Some(art) = parse_rlib_filename(&name) else {
+            continue;
+        };
+        let linkable = rlib_carries_objects(&rustlib_lib_dir.join(&name));
+        match out.get(&art.ident) {
+            // A linkable artifact displaces a metadata stub for the same
+            // ident; nothing displaces a linkable one.
+            Some(_) if !linkable => {}
+            Some(prev) if rlib_carries_objects(&rustlib_lib_dir.join(rlib_name(prev))) => {}
+            _ => {
+                out.insert(art.ident.clone(), art);
+            }
         }
     }
     out
+}
+
+fn rlib_name(art: &DepArtifact) -> String {
+    let ext = if art.proc_macro { "so" } else { "rlib" };
+    format!("lib{}-{}.{}", art.ident, art.token, ext)
+}
+
+/// Whether an `.rlib` carries compiled objects, as opposed to being one of
+/// rustc's private metadata stubs.
+///
+/// Base's `rust` package stages rustc's own std-build copies into the same
+/// `/usr/lib/rustlib/<triple>/lib` that Common's crate packages use, so two
+/// differently-hashed `liblibc-*.rlib` can sit side by side: a ~20KB stub
+/// whose real metadata lives in the sibling `.rmeta`, and the full crate. Link
+/// against the stub and rustc fails with "only metadata stub found for rlib
+/// dependency". Which one a build drew used to be decided by readdir order --
+/// a coin flip per job, which reads as a flake.
+///
+/// An rlib is an `ar` archive; the full one has `.o` members, the stub has
+/// only `lib.rmeta` (plus the bookkeeping members). Read just the member
+/// headers rather than trusting file size. A proc-macro `.so` is not an
+/// archive and is always linkable; an unreadable or malformed file is treated
+/// as linkable so this can only ever break a tie, never drop an artifact.
+fn rlib_carries_objects(path: &Path) -> bool {
+    use std::io::Read;
+
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return true;
+    };
+    let mut magic = [0u8; 8];
+    if f.read_exact(&mut magic).is_err() || &magic != b"!<arch>\n" {
+        return true;
+    }
+    // ar member header: 16B name, 12B mtime, 6B uid, 6B gid, 8B mode,
+    // 10B size, 2B terminator.
+    let mut header = [0u8; 60];
+    while f.read_exact(&mut header).is_ok() {
+        let name = String::from_utf8_lossy(&header[0..16]);
+        let name = name.trim_end_matches(['/', ' ']);
+        let Ok(size) = String::from_utf8_lossy(&header[48..58])
+            .trim()
+            .parse::<u64>()
+        else {
+            return true;
+        };
+        if name.ends_with(".o") {
+            return true;
+        }
+        // Members are padded to an even offset.
+        let skip = size + (size % 2);
+        if std::io::copy(&mut f.by_ref().take(skip), &mut std::io::sink()).is_err() {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -140,6 +210,83 @@ mod tests {
         assert_eq!(deps.len(), 2);
         assert_eq!(deps["serde"].token, "aaaa1111");
         assert_eq!(deps["cfg_if"].token, "bbbb2222");
+    }
+
+    /// Build an `ar` archive with the given member names, so a test can make
+    /// a real metadata stub (`lib.rmeta` only) and a real linkable rlib
+    /// (carrying a `.o`) without shipping binary fixtures.
+    fn ar_with_members(members: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = b"!<arch>\n".to_vec();
+        for (name, body) in members {
+            let header = format!(
+                "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                format!("{name}/"),
+                0,
+                0,
+                0,
+                100644,
+                body.len()
+            );
+            out.extend_from_slice(header.as_bytes());
+            out.extend_from_slice(body);
+            if body.len() % 2 == 1 {
+                out.push(b'\n');
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn linkable_rlib_wins_over_a_metadata_stub() {
+        // Base's rust toolchain stages its own private std-build copy of a
+        // crate beside Common's real one. Before this, which one a build drew
+        // was readdir order -- a coin flip that failed the job with "only
+        // metadata stub found for rlib dependency libc".
+        let td = TempDir::new().unwrap();
+        let dir = td.path();
+        let stub = ar_with_members(&[("lib.rmeta", b"stub")]);
+        let full = ar_with_members(&[("libc.o", b"\x7fELF-ish"), ("lib.rmeta", b"real")]);
+        fs::write(dir.join("liblibc-f477184450659c12.rlib"), &stub).unwrap();
+        fs::write(dir.join("liblibc-29d1d38ea8b0ad4d.rlib"), &full).unwrap();
+
+        let deps = scan_staged_deps(dir);
+        assert_eq!(deps.len(), 1);
+        assert_eq!(
+            deps["libc"].token, "29d1d38ea8b0ad4d",
+            "the crate carrying objects wins, whichever order the names sort in"
+        );
+    }
+
+    #[test]
+    fn stub_only_ident_is_still_reported() {
+        // A tie can only ever be broken, never turned into a dropped dep: an
+        // ident whose sole artifact is a stub still shows up, so the failure
+        // stays rustc's clear message rather than an unexplained missing
+        // --extern.
+        let td = TempDir::new().unwrap();
+        let dir = td.path();
+        let stub = ar_with_members(&[("lib.rmeta", b"stub")]);
+        fs::write(dir.join("liblibc-f477184450659c12.rlib"), &stub).unwrap();
+        let deps = scan_staged_deps(dir);
+        assert_eq!(deps["libc"].token, "f477184450659c12");
+    }
+
+    #[test]
+    fn scan_is_stable_across_equivalent_dirs() {
+        // Two same-ident artifacts that are both linkable: the winner is
+        // decided by sorted filename, not by whatever order the filesystem
+        // hands back.
+        let full = ar_with_members(&[("x.o", b"objects")]);
+        let mut seen = Vec::new();
+        for order in [[0usize, 1usize], [1, 0]] {
+            let td = TempDir::new().unwrap();
+            let names = ["libserde-aaaa1111.rlib", "libserde-bbbb2222.rlib"];
+            for i in order {
+                fs::write(td.path().join(names[i]), &full).unwrap();
+            }
+            seen.push(scan_staged_deps(td.path())["serde"].token.clone());
+        }
+        assert_eq!(seen[0], seen[1]);
     }
 
     #[test]
