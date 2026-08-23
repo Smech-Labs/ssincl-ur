@@ -12,6 +12,7 @@ mod canonical;
 pub mod contents;
 pub mod provenance;
 mod error;
+mod head;
 mod parse;
 mod spdx;
 mod validate;
@@ -381,6 +382,8 @@ pub fn provided_abi_token(manifest: &Manifest, soname: &str) -> Option<String> {
 pub fn parse(bytes: &[u8]) -> Result<Manifest, Error> {
     parse::parse(bytes)
 }
+
+pub use head::parse_head;
 
 pub fn write(m: &Manifest) -> Vec<u8> {
     canonical::canonical_bytes(m)

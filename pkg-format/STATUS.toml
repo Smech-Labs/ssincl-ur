@@ -2,8 +2,51 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-08-14"
+last_updated = "2026-08-23"
 notes = """
+2026-08-23 (parse_head, maintainer-approved, first stage of the client
+index-scaling work): a strict parse that skips the `[[files]]` bulk. The
+client rebuilds a whole-repo index on every invocation and pays a full TOML
+parse for it; measured on Common's current set that is 19,189 manifests and
+113 MiB, of which about 5 MiB is everything resolution actually reads. The
+distribution is brutally skewed -- the top 1% of manifests carry 56% of the
+bytes, and one `linux-kernel-stable/source` manifest is 17.3 MiB on its own,
+about a second of parse in front of every command.
+
+`parse_head(bytes, &keep)` finds the canonical framing in the raw bytes,
+splices the head onto the trailing `[signature]` with only the wanted
+`[[files]]` entries in between, and hands that to the same strict `parse`.
+Everything outside `[[files]]` is parsed and validated identically.
+Measured over 37,396 manifests of the live Common tree (398 MiB, history
+included): 8.72s -> 1.19s, 7.3x, single-threaded.
+
+THE INVARIANT THAT MAKES ELISION SAFE, and it is not the obvious one:
+`provided_abi_token` reads the FILE LIST for the realname behind a soname
+provided without an explicit `abi` attribute -- 1,664 of Common's 2,343
+soname provides are in that shape. Drop those entries and the provider looks
+bare, and pkg-resolve satisfies any interface floor from a bare provider
+unconditionally. Eliding them would therefore SILENTLY RELAX resolution
+rather than break it loudly. So parse_head always retains the realname and
+the soname symlink for such a provide, whatever `keep` says, and the
+contract is that `provided_abi_token` answers identically against a head
+parse and a full one. Soaked over all 37,392 parseable manifests in
+/data/repo/Common: every non-file section byte-identical, every soname token
+identical, `keep_all` reproducing the full parse exactly. 1,768,158 entries
+elided, 2,620 retained.
+
+WHAT IS GIVEN UP: elided entries are not validated, so a duplicate path or a
+malformed entry among the skipped files goes unreported. That is why a head
+parse is a planning input and never grounds to lay files down -- the full
+parse still runs against every manifest actually installed. Non-canonical
+framing (a section between `[[files]]` and `[signature]`) falls back to a
+full parse, so the answer is always right and only sometimes fast.
+
+Nothing calls it yet: this stage is the primitive plus its tests. Wiring it
+into pkg-cli's index build is the next one, and the seam pkg-install needs
+so `install` can plan on heads and apply on full manifests is the one after.
+Two ignored soak tests (`PKG_FORMAT_SOAK_REPO=<repo root>`) carry the
+whole-repo equivalence check and the timing.
+
 2026-08-14 (perlapi namespace, cross-lane, maintainer-approved):
 Namespace::perlapi() + Capability::perlapi(). The capability name is the
 perl version scoping @INC (`perlapi:5.44.0`), so the version lives behind
