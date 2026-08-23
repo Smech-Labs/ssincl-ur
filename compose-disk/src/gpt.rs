@@ -504,6 +504,36 @@ pub fn build_root_ext4(
     Ok(())
 }
 
+/// Publish the assembled raw image as raw bytes at `out`.
+///
+/// Raw is what a physical medium takes: `dd` and every USB writer expect the
+/// image to *be* the disk, byte for byte, and qcow2 written to a stick boots
+/// nothing. A copy rather than a rename because the raw intermediate stays put
+/// -- it is what mtools and debugfs inspect at an offset, which is how the
+/// image gets verified after the fact.
+///
+/// `cp` rather than `std::fs::copy` for `--sparse=always`: a 8 GiB image is
+/// mostly holes, and a dense copy of it costs 8 GiB of real blocks and the
+/// time to write them. `--reflink=auto` makes it free on btrfs and xfs and
+/// falls back to the sparse copy elsewhere.
+pub fn to_raw(raw: &Path, out: &Path) -> Result<(), Error> {
+    if raw == out {
+        return Ok(());
+    }
+    if out.exists() {
+        std::fs::remove_file(out).map_err(|e| Error::io(out, e))?;
+    }
+    run(
+        "cp",
+        &[
+            "--reflink=auto".into(),
+            "--sparse=always".into(),
+            raw.display().to_string(),
+            out.display().to_string(),
+        ],
+    )
+}
+
 /// Convert the assembled raw image to qcow2 (the shape libvirt wants).
 pub fn to_qcow2(raw: &Path, out: &Path) -> Result<(), Error> {
     if out.exists() {

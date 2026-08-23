@@ -53,7 +53,7 @@ pub use selection::{expand_selection, is_runtime, NON_RUNTIME};
 pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore, RepoChain};
 pub use gpt::{
     build_root_ext4, create_raw, esp_copy, esp_list, esp_mkdir, format_esp, format_seed, partition,
-    seed_copy, seed_list, to_qcow2, GptLayout, ALIGN, ROOT_PARTUUID, SECTOR,
+    seed_copy, seed_list, to_qcow2, to_raw, GptLayout, ALIGN, ROOT_PARTUUID, SECTOR,
 };
 pub use seed::{write_seed, SeedSpec, DEFAULT_SEED_BYTES, NOCLOUD_LABEL};
 pub use writable_root::{
@@ -317,6 +317,20 @@ impl Composer for DiskImageComposer<'_, '_> {
     }
 }
 
+/// The shape the finished image is published in.
+///
+/// Not a cosmetic choice: a VM consumes qcow2 and a physical medium consumes
+/// raw, and handing either the other one produces a file that boots nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImageFormat {
+    /// What libvirt takes, and what keeps a mostly-empty disk from costing its
+    /// full size on the host.
+    #[default]
+    Qcow2,
+    /// What `dd` and every USB writer take: the image *is* the disk.
+    Raw,
+}
+
 /// Assemble the image and write it to `out` as qcow2.
 ///
 /// `finalize` produces the raw image beside the staging tree; this converts it
@@ -325,6 +339,18 @@ impl Composer for DiskImageComposer<'_, '_> {
 /// in place: it is the thing `mtools` and `debugfs` can still inspect at an
 /// offset, which is how the image is verified.
 pub fn write_image(out: &Path, composer: DiskImageComposer<'_, '_>) -> Result<(), Error> {
+    write_image_as(out, composer, ImageFormat::Qcow2)
+}
+
+/// As [`write_image`], in the caller's choice of format.
+pub fn write_image_as(
+    out: &Path,
+    composer: DiskImageComposer<'_, '_>,
+    format: ImageFormat,
+) -> Result<(), Error> {
     let raw = composer.assemble()?;
-    gpt::to_qcow2(&raw, out)
+    match format {
+        ImageFormat::Qcow2 => gpt::to_qcow2(&raw, out),
+        ImageFormat::Raw => gpt::to_raw(&raw, out),
+    }
 }

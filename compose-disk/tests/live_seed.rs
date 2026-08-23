@@ -157,3 +157,38 @@ fn a_seedless_image_still_partitions_into_exactly_two() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_raw_publish_is_byte_identical_and_stays_sparse() {
+    if !tools_present() {
+        eprintln!("skipping: sgdisk/mkfs.fat/mtools not all present");
+        return;
+    }
+    let dir = scratch("raw");
+    let (raw, _layout) = build(&dir);
+    let out = dir.join("published.img");
+    compose_disk::to_raw(&raw, &out).expect("to_raw");
+
+    // Byte-identical: a stick is written from this file verbatim, so any
+    // transformation at all is a bug.
+    let a = std::fs::read(&raw).expect("read raw");
+    let b = std::fs::read(&out).expect("read published");
+    assert_eq!(a.len(), b.len(), "published image changed size");
+    assert!(a == b, "published image is not byte-identical to the raw one");
+
+    // And sparse: the image is mostly holes, and a dense copy of a multi-GiB
+    // one costs its full size in real blocks. Compare allocated blocks, not
+    // apparent size.
+    let meta = std::fs::metadata(&out).expect("metadata");
+    let apparent = meta.len();
+    let allocated = {
+        use std::os::unix::fs::MetadataExt;
+        meta.blocks() * 512
+    };
+    assert!(
+        allocated < apparent,
+        "published image is dense: {allocated} allocated for {apparent} apparent"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
