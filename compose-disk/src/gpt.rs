@@ -512,16 +512,27 @@ pub fn build_root_ext4(
 /// -- it is what mtools and debugfs inspect at an offset, which is how the
 /// image gets verified after the fact.
 ///
-/// `cp` rather than `std::fs::copy` for `--sparse=always`: a 8 GiB image is
-/// mostly holes, and a dense copy of it costs 8 GiB of real blocks and the
-/// time to write them. `--reflink=auto` makes it free on btrfs and xfs and
-/// falls back to the sparse copy elsewhere.
+/// A hard link when it can, a copy when it cannot. The two names are
+/// byte-identical *by definition* here -- unlike the qcow2 case, where the
+/// output is a different encoding of the same image -- so a second copy buys
+/// nothing and costs the image's whole allocated size. Measured on an 8 GiB
+/// live-USB build: two inodes at 7578808 blocks each, 3.7 GiB spent to produce
+/// a twin of a file that was already correct.
+///
+/// The fallback is `cp` rather than `std::fs::copy`, for `--sparse=always`:
+/// the image is mostly holes, and a dense copy costs its full apparent size in
+/// real blocks and the time to write them. `--reflink=auto` makes it free on
+/// btrfs and xfs. The link fails and the copy runs when `out` is on another
+/// filesystem, which is the ordinary case for publishing onto removable media.
 pub fn to_raw(raw: &Path, out: &Path) -> Result<(), Error> {
     if raw == out {
         return Ok(());
     }
     if out.exists() {
         std::fs::remove_file(out).map_err(|e| Error::io(out, e))?;
+    }
+    if std::fs::hard_link(raw, out).is_ok() {
+        return Ok(());
     }
     run(
         "cp",

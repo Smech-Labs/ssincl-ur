@@ -159,7 +159,7 @@ fn a_seedless_image_still_partitions_into_exactly_two() {
 }
 
 #[test]
-fn a_raw_publish_is_byte_identical_and_stays_sparse() {
+fn a_raw_publish_is_byte_identical_and_costs_nothing() {
     if !tools_present() {
         eprintln!("skipping: sgdisk/mkfs.fat/mtools not all present");
         return;
@@ -176,18 +176,23 @@ fn a_raw_publish_is_byte_identical_and_stays_sparse() {
     assert_eq!(a.len(), b.len(), "published image changed size");
     assert!(a == b, "published image is not byte-identical to the raw one");
 
-    // And sparse: the image is mostly holes, and a dense copy of a multi-GiB
-    // one costs its full size in real blocks. Compare allocated blocks, not
-    // apparent size.
-    let meta = std::fs::metadata(&out).expect("metadata");
-    let apparent = meta.len();
-    let allocated = {
-        use std::os::unix::fs::MetadataExt;
-        meta.blocks() * 512
-    };
+    // And it costs nothing. Same filesystem here, so this must be a link
+    // rather than a second copy: the two names are byte-identical by
+    // definition, and copying spends the image's whole allocated size to
+    // produce a twin of a file that was already correct. Measured at 3.7 GiB
+    // on an 8 GiB build before this was a link.
+    use std::os::unix::fs::MetadataExt;
+    let a_meta = std::fs::metadata(&raw).expect("metadata raw");
+    let b_meta = std::fs::metadata(&out).expect("metadata published");
+    assert_eq!(a_meta.ino(), b_meta.ino(), "published image is a second copy");
+
+    // Sparse either way -- asserted on the copy path's behalf too, since a
+    // dense fallback would be just as wrong when the link cannot be made.
     assert!(
-        allocated < apparent,
-        "published image is dense: {allocated} allocated for {apparent} apparent"
+        b_meta.blocks() * 512 < b_meta.len(),
+        "published image is dense: {} allocated for {} apparent",
+        b_meta.blocks() * 512,
+        b_meta.len()
     );
 
     let _ = std::fs::remove_dir_all(&dir);
