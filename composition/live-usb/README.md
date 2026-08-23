@@ -53,10 +53,25 @@ in two files, which is the one piece of duplication here:
 | the account is created | `seed/user-data` |
 | gdm is pointed at it | `composition.toml`, `[guest] graphical_autologin` |
 
-They are separate because `instance-setup` cannot yet write files -- pointing
-gdm at an account is a `write_files` job, and that keyword is recognised but
-not implemented. When it lands, the `[guest]` setting goes away and the seed
-owns the whole live-USB posture.
+They are separate because the *published* `instance-setup` (0.3.0) cannot write
+files -- pointing gdm at an account is a `write_files` job. That keyword is now
+implemented upstream (`instance-setup` d44a502), so once 0.4.0 is cut and
+promoted the `[guest]` setting goes away and the seed owns the whole live-USB
+posture:
+
+```
+write_files:
+  - path: /etc/gdm/custom.conf
+    permissions: "0644"
+    content: |
+      [daemon]
+      AutomaticLoginEnable=True
+      AutomaticLogin=live-usb-user
+```
+
+Until then the seed must not carry that block: 0.3.0 recognises `write_files`
+and reports it as unimplemented, so the file would simply never appear and the
+stick would stop at a login prompt for an account with no password.
 
 Enabling gdm needs nothing at all, which looks like an omission and is not:
 `gdm.service` carries `[Install] Alias=display-manager.service` and no
