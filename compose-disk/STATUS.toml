@@ -1,9 +1,54 @@
 phase = "scaffolded"
 api_stable = false
 spec = "docs/components/compose-disk.md"
-progress_pct = 70
-last_updated = "2026-08-11"
+progress_pct = 75
+last_updated = "2026-08-23"
 notes = """
+2026-08-23 (an image can provision itself where nothing can attach a config
+drive): three additions, all driven by composition/live-usb -- a GNOME desktop
+on a USB stick booted on real Intel hardware.
+
+A seed partition. GptLayout takes an optional third partition between the ESP
+and the root; seed_bytes == 0 omits it and leaves every other offset
+byte-identical, so generic-cloud composes exactly the bytes it did before. The
+reason it has to be a partition is worth recording, because the obvious cheaper
+answer does not work: instance-setup finds its seed as a block device by
+filesystem label, and it writes what it reads into /run/credstore -- a tmpfs
+recreated empty on every boot. So unlike seed_boot_entries, whose offline run
+persists because its output lands on the ESP, nothing baked into the root at
+compose time survives to be read. FAT16 rather than FAT32, since a 16 MiB
+volume cannot reach the 65525 clusters a FAT32 needs; nothing but the kernel
+vfat driver reads it, so that costs nothing. Written after assemble_raw rather
+than inside it -- the seed is provisioning input, not part of the boot chain,
+and keeping it outside means it can be rewritten on a built image.
+
+ImageFormat, and to_raw. write_image only ever produced qcow2, which a VM
+consumes and a stick does not. to_raw shells out to cp for
+--sparse=always/--reflink=auto rather than using std::fs::copy: an 8 GiB image
+is mostly holes and a dense copy costs its full size in real blocks. The test
+asserts byte-identity AND sparseness (as allocated blocks, not apparent size);
+either assertion alone passes a broken implementation.
+
+[guest] graphical_autologin, which bakes /etc/gdm/custom.conf. It replaces the
+file rather than appending -- gdm has no drop-in directory and the package
+already ships a [daemon] section, so an append leaves two and gdm reads the
+first. Enabling gdm is deliberately absent: gdm.service carries [Install]
+Alias=display-manager.service with no WantedBy=, and systemd graphical.target
+has Wants=display-manager.service, so the preset alias IS the enablement and
+there is no .wants symlink for anything to add.
+
+tests/live_seed.rs gates on the tools rather than on a repo, so unlike the
+other live_* tests it runs anywhere with sgdisk/mkfs.fat/mtools and needs no
+artifacts or privilege. It caught the ESP FAT32 cluster floor again, from the
+other side -- a 256 MiB ESP in the test itself was refused, correctly.
+
+Still not done here, and now the blocker for live-usb: pkg-cli cannot express
+any of it. composition_toml.rs has no [seed] table and no [disk].format,
+[disk].seed_mib or [guest].graphical_autologin, so a descriptor using them
+cannot be composed by `pkg compose`. That is four fields on three structs plus
+an ImageFormat branch in cmd/compose.rs, left alone because pkg-cli is another
+component's lane.
+
 2026-08-11 (state root): src/state.rs STATE_DIR is var/lib/pkg, matching the
 flag day in pkg-cli and what docs/ has said all along. docs/components/compose-disk.md
 now carries the recording requirement as a key invariant, so the spec states it
