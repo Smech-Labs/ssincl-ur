@@ -36,6 +36,12 @@ pub struct GuestConfig {
     pub root_password_hash: Option<String>,
     /// Console to autologin root on, e.g. `ttyS0`. `None` installs no drop-in.
     pub autologin_console: Option<String>,
+    /// User for gdm to log straight into on the graphical console. `None`
+    /// leaves gdm's shipped `custom.conf` alone, which draws a login screen.
+    ///
+    /// The account itself is NOT created here -- instance-setup makes it from
+    /// the seed. This only points gdm at the name, so the two have to agree.
+    pub graphical_autologin: Option<String>,
     pub root_shell: String,
     /// Bring interfaces up by DHCP and enable systemd-networkd.
     pub dhcp: bool,
@@ -55,6 +61,7 @@ impl Default for GuestConfig {
             cmdline: default_cmdline(),
             root_password_hash: None,
             autologin_console: None,
+            graphical_autologin: None,
             root_shell: "/bin/bash".into(),
             dhcp: true,
             esp_label: "URLINUXESP".into(),
@@ -90,6 +97,9 @@ pub fn apply(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
     }
     if let Some(hash) = &cfg.root_password_hash {
         set_root_password(staging, hash, &cfg.root_shell)?;
+    }
+    if let Some(user) = &cfg.graphical_autologin {
+        write_gdm_autologin(staging, user)?;
     }
     Ok(())
 }
@@ -177,6 +187,40 @@ fn write_autologin_drop(staging: &Path, console: &str) -> Result<(), Error> {
             .join("autologin.conf"),
         "[Service]\nExecStart=\n\
          ExecStart=-/sbin/agetty --autologin root --noclear %I 115200,38400,9600 $TERM\n",
+    )
+}
+
+/// Point gdm at an account to log in without asking.
+///
+/// This REPLACES `/etc/gdm/custom.conf` rather than appending to it. gdm has no
+/// drop-in directory -- it reads exactly this one file -- and the package ships
+/// a `[daemon]` section already, so appending a second one would leave two, and
+/// gdm keys read from the first. Replacing keeps the shipped sections that
+/// matter and states the whole file, which is the only unambiguous form.
+///
+/// Enabling gdm is deliberately not done here. `gdm.service` carries
+/// `[Install] Alias=display-manager.service` and no `WantedBy=`, and systemd's
+/// own `graphical.target` has `Wants=display-manager.service`. So the alias the
+/// preset pass writes at install time is the entire enablement, and there is no
+/// `.wants` symlink for anything to add.
+fn write_gdm_autologin(staging: &Path, user: &str) -> Result<(), Error> {
+    write(
+        &staging.join("etc/gdm/custom.conf"),
+        &format!(
+            "# GDM configuration storage\n\
+             \n\
+             [daemon]\n\
+             AutomaticLoginEnable=True\n\
+             AutomaticLogin={user}\n\
+             \n\
+             [security]\n\
+             \n\
+             [xdmcp]\n\
+             \n\
+             [chooser]\n\
+             \n\
+             [debug]\n"
+        ),
     )
 }
 
@@ -387,6 +431,42 @@ mod tests {
         apply(&s.0, &GuestConfig::default()).expect("apply");
         assert!(!s.0.join("etc/shadow").exists());
         assert!(s.read("usr/lib/systemd/system/serial-getty@ttyS0.service.d/autologin.conf").is_empty());
+    }
+
+    #[test]
+    fn graphical_autologin_names_the_user_in_the_daemon_section() {
+        let s = Scratch::new("gdm");
+        let cfg = GuestConfig {
+            graphical_autologin: Some("live-usb-user".into()),
+            ..GuestConfig::default()
+        };
+        apply(&s.0, &cfg).expect("apply");
+        let conf = s.read("etc/gdm/custom.conf");
+
+        // Both keys, and both under [daemon]: gdm reads AutomaticLogin from the
+        // first [daemon] it finds, and ignores the name entirely unless
+        // AutomaticLoginEnable is also true.
+        let daemon = conf
+            .split("[daemon]")
+            .nth(1)
+            .expect("no [daemon] section")
+            .split("\n[")
+            .next()
+            .unwrap()
+            .to_string();
+        assert!(daemon.contains("AutomaticLoginEnable=True"), "{conf}");
+        assert!(daemon.contains("AutomaticLogin=live-usb-user"), "{conf}");
+        assert_eq!(conf.matches("[daemon]").count(), 1, "duplicate section:\n{conf}");
+    }
+
+    #[test]
+    fn no_graphical_autologin_leaves_gdm_config_untouched() {
+        let s = Scratch::new("gdm-off");
+        apply(&s.0, &GuestConfig::default()).expect("apply");
+        assert!(
+            !s.0.join("etc/gdm/custom.conf").exists(),
+            "wrote a gdm config nobody asked for, shadowing the package's"
+        );
     }
 
     #[test]
