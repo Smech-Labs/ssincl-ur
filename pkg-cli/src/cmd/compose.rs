@@ -172,6 +172,20 @@ pub fn image_with(
     args: ComposeImageArgs,
     spec: compose_disk::DiskImageSpec,
 ) -> Result<(), Error> {
+    image_with_format(ctx, args, spec, compose_disk::ImageFormat::Qcow2)
+}
+
+/// As [`image_with`], in the caller's choice of output format.
+///
+/// Separate rather than a fifth field on `ComposeImageArgs`: the format is a
+/// property of what the operator is going to do with the file, not of the
+/// image being built, and every subcommand path wants qcow2.
+pub fn image_with_format(
+    ctx: &Ctx,
+    args: ComposeImageArgs,
+    spec: compose_disk::DiskImageSpec,
+    format: compose_disk::ImageFormat,
+) -> Result<(), Error> {
     let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
@@ -202,19 +216,61 @@ pub fn image_with(
 
     // finalize writes the raw image beside the staging tree, that being the
     // one place guaranteed not to be inside the tree it is imaging. It is an
-    // intermediate: convert it to qcow2 at the path the operator actually
-    // asked for, which --output previously did not name at all. Driving this
+    // intermediate: publish it at the path the operator actually asked for,
+    // in the shape they are going to use it in -- qcow2 for a VM, raw for a
+    // medium that is written byte for byte. The intermediate stays put either
+    // way; it is what mtools and debugfs inspect at an offset. Driving this
     // through compose_core rather than calling compose_disk::write_image
     // directly is deliberate -- compose() is what verifies the signatures.
-    let p = verbose::phase("qcow2");
-    compose_disk::to_qcow2(&out.artifact, &args.output)
-        .map_err(|e| Error::Compose(e.to_string()))?;
+    let label = match format {
+        compose_disk::ImageFormat::Qcow2 => "qcow2",
+        compose_disk::ImageFormat::Raw => "raw",
+    };
+    let p = verbose::phase(label);
+    match format {
+        compose_disk::ImageFormat::Qcow2 => compose_disk::to_qcow2(&out.artifact, &args.output),
+        compose_disk::ImageFormat::Raw => compose_disk::to_raw(&out.artifact, &args.output),
+    }
+    .map_err(|e| Error::Compose(e.to_string()))?;
     p.done_with(args.output.display().to_string());
     if !ctx.json {
         println!("composed disk image: {}", args.output.display());
         println!("  raw intermediate: {}", out.artifact.display());
     }
     Ok(())
+}
+
+/// Read the `[seed]` documents off disk into the spec compose-disk writes.
+///
+/// `user-data` is required and the other two are optional, which is what
+/// instance-setup itself treats as legitimate. A missing `user-data` is an
+/// error rather than an empty seed: a seed partition with nothing on it boots
+/// to a machine with no account, and the failure surfaces at a login screen
+/// hours later rather than here.
+fn load_seed(
+    doc: &crate::common::composition_toml::CompositionToml,
+    descriptor: &Path,
+    disk: &crate::common::composition_toml::DiskTable,
+) -> Result<Option<compose_disk::SeedSpec>, Error> {
+    let Some(dir) = doc.seed_dir(descriptor)? else {
+        return Ok(None);
+    };
+    let table = doc.seed.as_ref().expect("seed_dir returned Some");
+    let read = |name: &str, required: bool| -> Result<Option<String>, Error> {
+        let p = dir.join(name);
+        match std::fs::read_to_string(&p) {
+            Ok(s) => Ok(Some(s)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !required => Ok(None),
+            Err(e) => Err(Error::Io { path: p, source: e }),
+        }
+    };
+    Ok(Some(compose_disk::SeedSpec {
+        bytes: disk.seed_mib * 1024 * 1024,
+        label: table.label.clone(),
+        meta_data: read("meta-data", false)?,
+        user_data: read("user-data", true)?,
+        network_config: read("network-config", false)?,
+    }))
 }
 
 fn print_closure(c: &pkg_resolve::Closure, json: bool, output: &Path) {
@@ -343,6 +399,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                     seed_boot_entries: g.seed_boot_entries,
                     root_password_hash: g.root_password_hash.clone(),
                     autologin_console: g.autologin_console.clone(),
+                    graphical_autologin: g.graphical_autologin.clone(),
                     ..compose_disk::GuestConfig::default()
                 };
                 if let Some(id) = &g.machine_id {
@@ -355,15 +412,22 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 }
                 gc
             });
+            let seed = load_seed(&doc, path, &d)?;
+            let format = match d.format.as_str() {
+                "raw" => compose_disk::ImageFormat::Raw,
+                // Validated at parse time, so anything else cannot reach here.
+                _ => compose_disk::ImageFormat::Qcow2,
+            };
             let spec = compose_disk::DiskImageSpec {
                 size: compose_disk::DiskSize::Bytes(d.size_mib * 1024 * 1024),
                 esp_bytes: d.esp_mib * 1024 * 1024,
                 esp_label: d.esp_label.clone(),
                 root_label: d.root_label.clone(),
                 guest,
+                seed,
                 ..compose_disk::DiskImageSpec::default()
             };
-            image_with(
+            image_with_format(
                 ctx,
                 crate::cli::ComposeImageArgs {
                     output,
@@ -372,6 +436,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                     dry_run: args.dry_run,
                 },
                 spec,
+                format,
             )
         }
         Kind::Slice => slice(

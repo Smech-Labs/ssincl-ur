@@ -25,6 +25,12 @@ use serde::Deserialize;
 
 use crate::cmd::Error;
 
+/// Smallest seed partition compose-disk will format, mirroring
+/// `GptLayout::MIN_SEED_BYTES`. Stated here too so a bad descriptor is
+/// rejected by the line the author wrote rather than by a byte count from the
+/// layout.
+const MIN_SEED_MIB: u64 = 4;
+
 /// What the descriptor builds. Mirrors `[composition].type` in images.md.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -91,6 +97,13 @@ pub struct DiskTable {
     /// Not optional in practice: these images carry no initramfs, so the root
     /// must be named by PARTUUID -- a bare kernel cannot resolve a label.
     pub cmdline: Option<String>,
+    /// Size of the NoCloud seed partition. `0` omits it, which is the default
+    /// and leaves every other partition offset unchanged.
+    pub seed_mib: u64,
+    /// `qcow2` (a VM consumes it) or `raw` (a physical medium is written from
+    /// it byte for byte). Not cosmetic: either one written where the other
+    /// belongs produces a file that boots nothing.
+    pub format: String,
 }
 
 impl Default for DiskTable {
@@ -106,6 +119,8 @@ impl Default for DiskTable {
             root_label: "urlinux-root".into(),
             machine_id: None,
             cmdline: None,
+            seed_mib: 0,
+            format: "qcow2".into(),
         }
     }
 }
@@ -130,6 +145,13 @@ pub struct GuestTable {
     pub root_password_hash: Option<String>,
     /// Console to autologin root on, e.g. "ttyS0". Absent installs no drop-in.
     pub autologin_console: Option<String>,
+    /// User for gdm to log straight in on the graphical console. Absent leaves
+    /// gdm's shipped custom.conf alone, which draws a login screen.
+    ///
+    /// Names an account this table does not create -- the seed does. The two
+    /// have to agree, and the descriptor is where they are written down
+    /// together.
+    pub graphical_autologin: Option<String>,
     pub root_shell: String,
     pub dhcp: bool,
     pub boot_timeout: u32,
@@ -146,6 +168,7 @@ impl Default for GuestTable {
             cmdline: None,
             root_password_hash: None,
             autologin_console: None,
+            graphical_autologin: None,
             root_shell: "/bin/bash".into(),
             dhcp: true,
             boot_timeout: 5,
@@ -160,6 +183,38 @@ impl Default for GuestTable {
 pub struct OciTable {
     pub layer_strategy: String,
     pub labels: BTreeMap<String, String>,
+}
+
+/// `[seed]`: the NoCloud documents an image provisions itself from.
+///
+/// Only images that boot where nothing can attach a config drive need this --
+/// a USB stick on bare metal is the case. instance-setup finds a seed as a
+/// block device by filesystem label, and its credential sink is
+/// `/run/credstore`, a tmpfs recreated empty every boot, so there is no way to
+/// hand it content baked into the root. Hence a real partition.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct SeedTable {
+    /// Only `nocloud` today. `openstack` is the other layout instance-setup
+    /// reads, and is refused by name rather than silently substituted.
+    pub layout: String,
+    /// The filesystem label. This is the entire mechanism by which the seed is
+    /// found, so a correct volume with the wrong label is invisible.
+    pub label: String,
+    /// Directory holding `meta-data`, `user-data` and optionally
+    /// `network-config`. Relative paths resolve against the descriptor's own
+    /// directory, so a composition and its seed move as a unit.
+    pub path: PathBuf,
+}
+
+impl Default for SeedTable {
+    fn default() -> Self {
+        SeedTable {
+            layout: "nocloud".into(),
+            label: "cidata".into(),
+            path: PathBuf::from("seed"),
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -219,6 +274,8 @@ pub struct CompositionToml {
     pub slice: Option<SliceTable>,
     #[serde(default)]
     pub guest: Option<GuestTable>,
+    #[serde(default)]
+    pub seed: Option<SeedTable>,
     /// Where packages come from. Empty means fall back to the command line
     /// (`--repo` / `--repos-dir` / `--repo-url`), so an existing invocation
     /// keeps working and a descriptor can pin its own repos.
@@ -327,6 +384,59 @@ impl CompositionToml {
                     disk.firmware
                 )));
             }
+            if disk.format != "qcow2" && disk.format != "raw" {
+                return Err(Error::InvalidArg(format!(
+                    "{where_}: [disk].format = \"{}\"; expected qcow2 or raw",
+                    disk.format
+                )));
+            }
+            // Caught here rather than at assembly, where the layout error names
+            // bytes and not the line the author wrote.
+            if disk.seed_mib != 0 && disk.seed_mib < MIN_SEED_MIB {
+                return Err(Error::InvalidArg(format!(
+                    "{where_}: [disk].seed_mib = {} is under the {MIN_SEED_MIB} MiB minimum \
+                     (below that a FAT16 cannot reach the 4085 clusters that make it one). \
+                     Use 0 to omit the seed partition entirely.",
+                    disk.seed_mib
+                )));
+            }
+        }
+
+        // A seed the image has nowhere to put is the quiet failure this pair
+        // invites: the documents are read, the partition is never written, and
+        // the stick boots with no account on it.
+        match (&self.seed, self.disk.as_ref().map(|d| d.seed_mib)) {
+            (Some(_), Some(0)) | (Some(_), None) => {
+                return Err(Error::InvalidArg(format!(
+                    "{where_}: [seed] is set but [disk].seed_mib is 0, so there is no partition \
+                     to write it to. Set seed_mib, or drop [seed]."
+                )));
+            }
+            (None, Some(n)) if n != 0 => {
+                return Err(Error::InvalidArg(format!(
+                    "{where_}: [disk].seed_mib = {n} reserves a seed partition but there is no \
+                     [seed] table saying what to put on it."
+                )));
+            }
+            _ => {}
+        }
+
+        if let Some(seed) = &self.seed {
+            if seed.layout != "nocloud" {
+                return Err(Error::InvalidArg(format!(
+                    "{where_}: [seed].layout = \"{}\"; only nocloud is implemented \
+                     (instance-setup also reads openstack config drives, but compose-disk \
+                     writes only the NoCloud document set)",
+                    seed.layout
+                )));
+            }
+            if seed.label.is_empty() {
+                return Err(Error::InvalidArg(format!(
+                    "{where_}: [seed].label is empty. The label is the entire mechanism by \
+                     which instance-setup finds the seed; without one the partition is \
+                     invisible to it."
+                )));
+            }
         }
 
         Ok(())
@@ -384,6 +494,30 @@ impl CompositionToml {
         Ok(out)
     }
 
+    /// Where the `[seed]` documents live, resolved against the descriptor's
+    /// own directory so a composition and its seed move as a unit.
+    ///
+    /// `None` when the file declares no seed. The directory is checked for
+    /// existence here rather than at write time: a seed path that is simply
+    /// mistyped would otherwise produce an image with an empty seed partition
+    /// and no account on it, which only shows up at the login screen.
+    pub fn seed_dir(&self, descriptor: &Path) -> Result<Option<PathBuf>, Error> {
+        let Some(seed) = &self.seed else {
+            return Ok(None);
+        };
+        let dir = descriptor.parent().unwrap_or(Path::new("."));
+        let resolved = resolve_rel(dir, &seed.path);
+        if !resolved.is_dir() {
+            return Err(Error::InvalidArg(format!(
+                "{}: [seed].path = \"{}\" resolves to {}, which is not a directory",
+                descriptor.display(),
+                seed.path.display(),
+                resolved.display()
+            )));
+        }
+        Ok(Some(resolved))
+    }
+
     /// The `[disk]` table, defaulted when the file omits it.
     pub fn disk_or_default(&self) -> DiskTable {
         match &self.disk {
@@ -402,6 +536,8 @@ impl CompositionToml {
                     root_label: d.root_label.clone(),
                     machine_id: d.machine_id.clone(),
                     cmdline: d.cmdline.clone(),
+                    seed_mib: d.seed_mib,
+                    format: d.format.clone(),
                 }
             }
             None => DiskTable::default(),
@@ -439,6 +575,84 @@ type = "disk"
 [packages]
 needed = ["+sys", "openssh/server"]
 "#;
+
+    fn with_disk(extra_disk: &str, seed: &str) -> Result<CompositionToml, Error> {
+        parse(&format!(
+            "[composition]\nname = \"t\"\ntype = \"disk\"\n\
+             [packages]\nneeded = [\"+sys\"]\n\
+             [disk]\n{extra_disk}\n{seed}"
+        ))
+    }
+
+    #[test]
+    fn a_descriptor_with_no_seed_defaults_to_no_seed_partition() {
+        let d = parse(MINIMAL).expect("parse");
+        assert!(d.seed.is_none());
+        assert_eq!(d.disk_or_default().seed_mib, 0);
+        assert_eq!(d.disk_or_default().format, "qcow2");
+    }
+
+    #[test]
+    fn a_seed_table_and_a_seed_partition_go_together_or_not_at_all() {
+        // A seed with nowhere to put it: the documents are read, no partition
+        // is written, and the stick boots with no account on it.
+        let e = with_disk("seed_mib = 0", "[seed]\npath = \"seed\"")
+            .expect_err("seed with no partition must be refused");
+        assert!(format!("{e}").contains("no partition"), "{e}");
+
+        // And the reverse: space reserved with nothing to put in it.
+        let e = with_disk("seed_mib = 16", "").expect_err("partition with no seed must be refused");
+        assert!(format!("{e}").contains("no\n[seed] table") || format!("{e}").contains("[seed] table"), "{e}");
+
+        with_disk("seed_mib = 16", "[seed]\npath = \"seed\"").expect("the matched pair parses");
+    }
+
+    #[test]
+    fn a_seed_under_the_fat16_floor_is_refused_by_the_line_the_author_wrote() {
+        let e = with_disk("seed_mib = 1", "[seed]\npath = \"seed\"").expect_err("under floor");
+        let msg = format!("{e}");
+        assert!(msg.contains("seed_mib"), "{msg}");
+        assert!(msg.contains("0 to omit"), "the message must say how to opt out: {msg}");
+    }
+
+    #[test]
+    fn only_the_two_real_output_formats_are_accepted() {
+        with_disk("format = \"raw\"", "").expect("raw");
+        with_disk("format = \"qcow2\"", "").expect("qcow2");
+        let e = with_disk("format = \"vmdk\"", "").expect_err("vmdk");
+        assert!(format!("{e}").contains("expected qcow2 or raw"), "{e}");
+    }
+
+    #[test]
+    fn a_seed_layout_compose_disk_cannot_write_is_refused_by_name() {
+        // instance-setup reads openstack config drives too, but compose-disk
+        // writes only the NoCloud document set -- so accepting the word here
+        // would produce a seed nothing reads.
+        let e = with_disk("seed_mib = 16", "[seed]\nlayout = \"openstack\"\npath = \"seed\"")
+            .expect_err("openstack");
+        assert!(format!("{e}").contains("only nocloud"), "{e}");
+    }
+
+    #[test]
+    fn an_empty_seed_label_is_refused_because_the_label_is_the_mechanism() {
+        let e = with_disk("seed_mib = 16", "[seed]\nlabel = \"\"\npath = \"seed\"")
+            .expect_err("empty label");
+        assert!(format!("{e}").contains("label"), "{e}");
+    }
+
+    #[test]
+    fn graphical_autologin_reaches_the_guest_table() {
+        let d = parse(
+            "[composition]\nname = \"t\"\ntype = \"disk\"\n\
+             [packages]\nneeded = [\"+sys\"]\n\
+             [guest]\ngraphical_autologin = \"live-usb-user\"\n",
+        )
+        .expect("parse");
+        assert_eq!(
+            d.guest.expect("guest").graphical_autologin.as_deref(),
+            Some("live-usb-user")
+        );
+    }
 
     #[test]
     fn a_minimal_descriptor_parses_and_defaults_the_backend_table() {
