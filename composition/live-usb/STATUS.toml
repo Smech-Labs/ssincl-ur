@@ -1,0 +1,72 @@
+phase = "design"
+api_stable = false
+progress_pct = 40
+last_updated = "2026-08-23"
+notes = """
+2026-08-23 (descriptor written, not yet composable): the live-usb composition
+targets a machine nobody enumerated in advance -- a GNOME desktop on a USB
+stick, on real Intel hardware -- and the descriptor states the whole shape.
+What it needs from compose-disk exists; what it needs from pkg-cli does not.
+
+Landed in compose-disk this session:
+  - an optional third GPT partition for the seed (seed_bytes == 0 leaves every
+    other offset byte-identical, so generic-cloud composes what it composed
+    before);
+  - ImageFormat::Raw, since a physical medium takes the image byte for byte;
+  - [guest] graphical_autologin, which bakes /etc/gdm/custom.conf.
+
+NOT yet in pkg-cli, so `pkg compose` cannot read this file yet:
+`[disk] seed_mib`, `[disk] format`, the `[seed]` table, and
+`[guest] graphical_autologin`. Four fields on three structs in
+pkg-cli/src/common/composition_toml.rs plus the ImageFormat branch in
+cmd/compose.rs. Deliberately not written here -- pkg-cli is another
+component's lane, and it does not currently build in this tree.
+
+The kernel is the other gate. linux-kernel-stable 7.1.5-5 is filed (closure
+kernel-live-usb-20260823, registry common) adding IWLWIFI/IWLMVM/IWLDVM and
+SND_HDA_CODEC_REALTEK/HDMI as modules. All five were off by inheriting
+x86_64_defconfig rather than by decision -- the Clear config fragment names
+none of them, which is exactly the implicit-inheritance hazard that config
+strategy carries. Before that release the stick has no wireless and no audio
+however much firmware is installed. ~6h build, promotion human-gated.
+
+Verified rather than assumed while writing this:
+  - the `gnome` set resolves completely -- all 68 members are pinned in
+    Base+Common. A member no repo pins is a compose-time ERROR, so this was
+    the single largest risk to the whole composition and it is clear.
+  - `wireplumber` and `power-profiles-daemon` are NOT pinned (they sit in the
+    pending gnome-sysmenu-20260823 closure), so they are left out of
+    [packages].needed rather than named aspirationally. Consequence: no audio
+    until that closure promotes, since PipeWire exposes no devices without a
+    session manager.
+  - the shipped kernel already has the entire USB root path builtin --
+    USB_XHCI_HCD, USB_STORAGE, USB_UAS, SCSI, BLK_DEV_SD, EXT4_FS,
+    EFI_PARTITION -- read out of the `data` subpkg payload rather than out of
+    the fragment. So no initramfs is needed to boot from a stick, and the
+    decision to ship without one stands.
+  - linux-firmware carries amd-ucode and NO intel-ucode (0 files of 7361), so
+    early Intel microcode needs a new recipe before it needs an initrd.
+  - gdm.service has [Install] Alias=display-manager.service and no WantedBy=,
+    and systemd's graphical.target has Wants=display-manager.service. The
+    preset alias is the entire enablement; nothing needs to add a .wants
+    symlink, from here or from a seed.
+  - the gdm-autologin PAM stack includes system-auth and postlogin, and
+    linux-pam 1.7.2-17 ships both plus password-auth in /usr/lib/pam.d. A
+    missing PAM include is a hard fail, and this is the path autologin takes.
+  - seed/user-data uses only implemented cloud-config keywords (users,
+    hostname, repos). write_files is recognised-but-inert, which is why gdm's
+    autologin is baked from [guest] instead of seeded.
+
+Sizing is measured, not guessed: the named packages are 1.09 GB compressed
+(855 MB of it linux-firmware, 122 MB the kernel), and every pinned runtime
+subpackage in Base and Common together is 4.25 GB compressed. 8 GiB holds the
+transitive closure with room to use the stick rather than only boot it.
+"""
+
+[blockers]
+internal = [
+    "pkg-cli (composition_toml.rs does not parse [seed], [disk].format, [disk].seed_mib or [guest].graphical_autologin)",
+    "linux-kernel-stable 7.1.5-5 (building; no wireless or audio before it)",
+    "wireplumber, power-profiles-daemon (unpinned; no audio, no power-mode row)",
+]
+external = []

@@ -1,0 +1,168 @@
+[composition]
+name        = "live-usb"
+description = "GNOME desktop on a USB stick, booted on real Intel hardware"
+type        = "disk"
+arch        = "x86_64"
+
+# Chain order is file order, lowest precedence first. Common shadows Base by
+# name. Trust is per repo because it is per repo in reality: Base and Common
+# are signed by different keys.
+[[repos]]
+name      = "Base"
+path      = "/data/repo/Base"
+trust_key = "9c8084eb4024ab2dc503a3d5b2098095a76fd2093df045dc20ca3073b16ef704"
+
+[[repos]]
+name      = "Common"
+path      = "/data/repo/Common"
+trust_key = "543df49455f62f44255d46c11c33a07f2ee5e61bdb5217bd66b9b21c74b79bb4"
+
+[packages]
+needed = [
+    "+sys",
+
+    # The kernel per the boot-manager contract: the erofs image + .meta +
+    # default-stable tip. `mod` rides along transitionally so the running
+    # kernel has modules before boot-manager owns that mount. Named by subpkg
+    # because a bare name would also drag in the unpacked `data` tree, which
+    # installs /boot/vmlinuz-* under the ESP mount point.
+    #
+    # This image needs 7.1.5-5 or later specifically. Earlier releases have
+    # IWLWIFI, SND_HDA_CODEC_REALTEK and SND_HDA_CODEC_HDMI all unset -- not
+    # by decision but by inheriting x86_64_defconfig, since the Clear config
+    # fragment names none of them. Wireless and audio are simply absent
+    # before that release.
+    "linux-kernel-stable/boot",
+    "linux-kernel-stable/mod",
+
+    # The whole firmware tree, ~2 GB installed. On a stick meant to boot
+    # hardware nobody has enumerated in advance, "the driver loads but the
+    # device never comes up" is the failure being bought out, and the images
+    # for a device you have not met yet are the ones you cannot select for.
+    # linux-firmware ships one unsplittable `data` subpkg, so this is
+    # all-or-nothing today.
+    #
+    # Note it carries amd-ucode but NO intel-ucode: Intel publishes CPU
+    # microcode from a separate repository which is not packaged here. An
+    # Intel machine therefore runs whatever microcode its firmware loaded.
+    # Closing that needs a new recipe AND an early-cpio initrd (or
+    # CONFIG_EXTRA_FIRMWARE), since CONFIG_MICROCODE_LATE_LOADING is off.
+    "linux-firmware",
+
+    # Regulatory rules for the wireless stack. Without it the kernel falls
+    # back to the world domain, which is the most restrictive there is.
+    "wireless-regdb",
+
+    # Reads the seed partition and creates live-usb-user. This is what makes
+    # the stick generic rather than an image with an account baked into it.
+    "instance-setup",
+
+    # The package manager, so the stick can update itself.
+    "pkg",
+
+    # The desktop. `+gnome` nests `+gdm-login`, so the display manager and the
+    # shell it runs as its greeter come with it.
+    "+gnome",
+
+    # Named individually because the `gnome` set does not carry them, and the
+    # set file is the maintainer's. Each one is a row missing from the system
+    # menu rather than a broken desktop: NetworkManager is the network row
+    # (and the only way to join wifi at all), pipewire the volume row, bluez
+    # and gnome-bluetooth the bluetooth row, libsecret and libnma what the
+    # network dialogs store and draw credentials with.
+    #
+    # NOT named, because no repo pins them yet: `wireplumber` and
+    # `power-profiles-daemon`. A member no repo pins is a compose-time error,
+    # not a warning. wireplumber is load-bearing -- PipeWire exposes no
+    # devices without a session manager no matter what is compiled in -- so
+    # this image has no working audio until that closure promotes.
+    "NetworkManager",
+    "libnma",
+    "libsecret",
+    "gnome-bluetooth",
+    "bluez",
+    "pipewire",
+
+    # Enough shell to work in when the desktop is not the answer.
+    # shell-defaults supplies /etc/profile, /etc/bashrc, /etc/inputrc and
+    # /etc/skel as factory content, which the tmpfiles trigger copies into
+    # /etc; without it a login shell gets no prompt and a seeded user's home
+    # is created empty.
+    "shell-defaults",
+    "procps-ng",
+    "grep",
+    "sed",
+    "gawk",
+    "findutils",
+    "which",
+    "less",
+    "vim/minimal",
+    "sudo",
+]
+
+[disk]
+# Measured, not guessed: the named packages come to 1.09 GB compressed (855 MB
+# of that linux-firmware, 122 MB the kernel), and every pinned runtime
+# subpackage in Base and Common together is only 4.25 GB compressed. 8 GiB
+# leaves room for the transitive closure at roughly 2.5x expansion and for the
+# stick to be used rather than only booted.
+size_mib        = 8192
+esp_mib         = 512
+seed_mib        = 16
+firmware        = "uefi"
+bootloader      = "systemd-boot"
+filesystem_root = "ext4"
+
+# Raw, not qcow2. This image is written to a physical medium byte for byte;
+# qcow2 on a stick boots nothing.
+format = "raw"
+
+[guest]
+machine_id = "0ec1a5d4b7f24c0e9a3b6d8f10245c37"
+dhcp       = true
+
+# gdm logs this account in without asking. The account itself is created by
+# instance-setup from seed/user-data -- the two names have to agree, and this
+# is the only place they are written down together.
+graphical_autologin = "live-usb-user"
+
+# Three differences from generic-cloud's cmdline, each of which is a boot
+# failure or a blind machine on real hardware:
+#
+#   rootwait -- the one that matters. USB enumeration is asynchronous and slow.
+#     With no initramfs the kernel opens the root device itself, and without
+#     this it reaches that point before the stick has enumerated and panics
+#     with "VFS: Unable to mount root fs". A SATA or NVMe root does not need
+#     it; a USB root always does.
+#
+#   console=tty0 LAST -- the kernel prints to every console listed, but
+#     /dev/console, which PID 1 and every unit with StandardOutput=...+console
+#     writes to, is the last one. generic-cloud ends with ttyS0 because a
+#     headless cloud instance has nothing else. A laptop usually has no serial
+#     port at all, so ending with ttyS0 there sends the entire boot report
+#     somewhere nobody can read.
+#
+#   PARTUUID, not LABEL -- unchanged and still load-bearing: this image
+#     carries no initramfs, and resolving a label needs udev, which is not
+#     running when the kernel opens the root. The value is compose-disk's
+#     pinned root partition GUID.
+#
+# audit=0 is carried over: the kernel is CONFIG_AUDIT=y and rejects
+# systemd-update-utmp's user record with EINVAL, which systemd does not
+# tolerate, so the unit fails and the boot is `degraded` for no reason. No
+# auditd ships, so nothing reads those messages anyway.
+cmdline = "root=PARTUUID=55524c49-4e55-4d00-0000-000000000002 rw rootwait console=ttyS0,115200 console=tty0 audit=0 systemd.firstboot=off"
+
+seed_boot_entries = true
+boot_timeout      = 5
+boot_extra        = 3
+
+[seed]
+# NoCloud, label `cidata`. instance-setup finds its seed as a block device by
+# filesystem label under /dev/disk/by-label, which is why this is a partition
+# and not a directory: its credential sink is /run/credstore, a tmpfs
+# recreated empty on every boot, so nothing baked into the root at compose
+# time would survive to be read.
+layout = "nocloud"
+label  = "cidata"
+path   = "seed"
