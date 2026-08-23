@@ -5,6 +5,8 @@ pub mod config;
 pub mod confirm;
 pub mod depgraph;
 pub mod full_manifests;
+pub mod index_cache;
+pub mod index_codec;
 pub mod offline_pins;
 pub mod pins;
 pub mod progress;
@@ -1224,6 +1226,34 @@ fn current_index_cached(
     facet: repo::Facet,
 ) -> Result<pkg_resolve::RepoIndex, Error> {
     let keys: Vec<&String> = view.pkg_meta_keys().collect();
+
+    // The signed pointer names every current pkg-meta and the sha256 it is
+    // pinned at, so this identifies the manifest set exactly -- and it is
+    // already verified metadata, so a hit asserts nothing new.
+    let cacheable = keys.len() >= index_cache::MIN_MANIFESTS;
+    let mut key = index_cache::Key::new("tuf-targets", facet);
+    key.push(url.as_bytes());
+    for k in &keys {
+        key.push(k.as_bytes());
+        key.push(
+            view.target(k)
+                .and_then(|t| t.hashes.get("sha256"))
+                .map(String::as_bytes)
+                .unwrap_or_default(),
+        );
+    }
+    if cacheable {
+        if let Some(manifests) = index_cache::load(key.clone(), label) {
+            if manifests.len() == keys.len() {
+                let mut idx = pkg_resolve::RepoIndex::new();
+                for m in manifests {
+                    idx.insert(m);
+                }
+                return Ok(idx);
+            }
+        }
+    }
+
     let dir = cache::targets_dir();
     let mut tally = verbose::Tally::default();
 
@@ -1251,7 +1281,7 @@ fn current_index_cached(
     // Order matters: RepoIndex::candidates reports insertion order, and
     // pkg_meta_keys is a sorted, deterministic walk.
     let mut idx = pkg_resolve::RepoIndex::new();
-    for (key, r) in keys.iter().zip(parsed) {
+    for (k, r) in keys.iter().zip(parsed) {
         match r {
             Ok((manifest, len)) => {
                 tally.bytes += len;
@@ -1260,8 +1290,17 @@ fn current_index_cached(
             }
             // Same tolerance the local walk has: one malformed manifest must
             // not brick every command that reads this repo.
-            Err(e) => eprintln!("warning: skipping unreadable manifest {key}: {e}"),
+            Err(e) => eprintln!("warning: skipping unreadable manifest {k}: {e}"),
         }
+    }
+    // Only a complete set is cached: a skipped manifest means the next run
+    // would silently inherit the gap instead of warning about it again.
+    //
+    // `manifests()` walks each id's candidate vector in insertion order, so
+    // re-inserting in this order rebuilds a byte-identical index.
+    if cacheable && tally.count == keys.len() {
+        let all: Vec<&pkg_format::Manifest> = idx.manifests().collect();
+        index_cache::store(key, &all, label);
     }
     verbose::log_tally(&tally, &format!("repo {url}"));
     Ok(idx)

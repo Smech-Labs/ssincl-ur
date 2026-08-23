@@ -4,6 +4,60 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 84
 last_updated = "2026-08-23"
 notes = """
+2026-08-23 (on-disk index cache, fifth stage of the index-scaling work):
+new common/index_codec.rs (a hand-rolled binary encoding for a manifest list)
+and common/index_cache.rs (that encoding under ~/.cache/pkg/index, keyed on
+what the index was built from). A built index now survives the process.
+
+Measured against the same live Common+Base state, `pkg install --dry-run
+htop` with the cache disabled versus warm:
+
+    uncached   1.02s wall / 1.44s user
+    warm       0.32s wall / 0.22s user      3.2x wall, 6.5x CPU
+
+Cold (the first command after a repo rolls) pays the uncached build plus
+0.04s encode and 0.01s write per repo. Common encodes to 21.3 MiB at
+Facet::Resolve and decodes in 0.051s; Full is 80.6 MiB and 0.143s.
+
+THE KEY HAS TO BE ANSWERABLE WITHOUT WALKING pkgs/, which is the thing that
+took two tries. A stat-per-path key looked exact and was useless: selecting
+the current set from pins means enumerating every superseded N-V-R too, and
+that walk is 0.374s of a 0.75s cold Common build -- so a key derived from the
+walk saves only the parse. The key is now the repo's own metadata: the
+pointer file the loader resolved through plus targets.json, which the
+publisher re-rolls on every publish. That trusts a published repo to move its
+metadata when its content moves, which is exactly what docs/design/repo.md
+states. A repo with no targets.json -- scratch, dev fixture, flat layout --
+gets no key and is walked and parsed every time, which is the right answer
+for a tree somebody edits in place. There is a test asserting the staleness
+this buys is the documented behaviour (remove a pkg-meta without rolling, the
+cached answer stands; roll the pointer, it does not).
+
+THE BODY DIGEST IS NOT OPTIONAL, and an exhaustive single-bit-flip test is
+what showed it. Framing alone catches truncation and bad tags, but a bit
+flipped inside a string turns `bare` into `care` and decodes perfectly --
+which would put a manifest nothing ever verified into resolution. The blob
+now carries a trailing sha256 of its own body, checked before a byte is
+interpreted, the same standard the target cache already holds itself to. A
+hash of a few MiB against a parse of a hundred.
+
+No fsync on the write, deliberately, unlike repo_layout::atomic_write: the
+rename is what readers need, and crash-durability of a derived cache is worth
+nothing when the entry would simply be rebuilt.
+
+MIN_MANIFESTS (256) has a second job beyond "not worth it for a fixture". On
+the remote path an index hit does not consult the target cache at all, so a
+tampered target-cache entry is bypassed rather than detected. That is safe
+either way (nothing unverified ever reached the index), but it is only true
+above the threshold, which keeps the target cache's own self-repair the thing
+that runs for small repos -- including the test that covers it.
+
+NOT CACHED, deliberately: the history walk (load_canonical, which tolerates a
+bad manifest and would bake the gap in), archive.json-backed history indexes,
+and anything under the threshold. The remote current-set path IS cached,
+keyed on the signed targets entries (key plus sha256 per manifest), which is
+a content identity straight out of verified metadata.
+
 2026-08-23 (the mutating verbs, fourth stage of the index-scaling work):
 install, upgrade, remove and autoremove now resolve against Facet::Resolve
 too, and take complete manifests from a new common/full_manifests.rs

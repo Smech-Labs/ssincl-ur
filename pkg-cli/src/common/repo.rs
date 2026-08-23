@@ -5,6 +5,7 @@ use pkg_format::Manifest;
 use pkg_resolve::{PackageId, RepoIndex};
 
 use crate::cmd::Error;
+use crate::common::index_cache;
 
 /// How much of each manifest an index build needs to read.
 ///
@@ -197,6 +198,14 @@ pub fn load_current_tiered(
 /// manifest anywhere in history fail every command, which is how a typo in a
 /// long-superseded ca-trust build took out the whole local path.
 fn load_from_pins(repo_dir: &Path, pins_path: &Path, facet: Facet) -> Result<RepoIndex, Error> {
+    let key = published_key(repo_dir, pins_path, facet);
+    if let Some(key) = key.clone() {
+        if let Some(manifests) = index_cache::load(key, "pins") {
+            if manifests.len() >= index_cache::MIN_MANIFESTS {
+                return Ok(index_of(manifests));
+            }
+        }
+    }
     let pins = read_pin_file(pins_path)?;
 
     // Flat dev layout (no pkgs/): no canonical paths to resolve against, and
@@ -236,11 +245,19 @@ fn load_from_pins(repo_dir: &Path, pins_path: &Path, facet: Facet) -> Result<Rep
             }
         }
     }
-    let mut idx = RepoIndex::new();
-    for m in read_manifests_strict(&wanted, facet)? {
-        idx.insert(m);
+    // Worth its own line: on a cache miss the walk is about half the build,
+    // and it is the half a hit skips entirely.
+    crate::common::verbose::log(
+        2,
+        format!("pins {}: {} current manifest(s) selected", repo_dir.display(), wanted.len()),
+    );
+    let manifests = read_manifests_strict(&wanted, facet)?;
+    if manifests.len() >= index_cache::MIN_MANIFESTS {
+        if let Some(key) = key {
+            index_cache::store(key, &manifests, "pins");
+        }
     }
-    Ok(idx)
+    Ok(index_of(manifests))
 }
 
 fn read_pin_file(pins_path: &Path) -> Result<BTreeMap<String, (String, u32)>, Error> {
@@ -302,6 +319,14 @@ fn pkg_metas_under(dir: &Path) -> Result<Vec<PathBuf>, Error> {
 /// missing from disk is a repo inconsistency and errors loudly rather than
 /// being skipped.
 fn load_pointer(repo_dir: &Path, targets_path: &Path, facet: Facet) -> Result<RepoIndex, Error> {
+    let key = published_key(repo_dir, targets_path, facet);
+    if let Some(key) = key.clone() {
+        if let Some(manifests) = index_cache::load(key, "targets") {
+            if manifests.len() >= index_cache::MIN_MANIFESTS {
+                return Ok(index_of(manifests));
+            }
+        }
+    }
     #[derive(serde::Deserialize)]
     struct Envelope {
         signed: pkg_tuf::Targets,
@@ -321,11 +346,13 @@ fn load_pointer(repo_dir: &Path, targets_path: &Path, facet: Facet) -> Result<Re
         .filter(|k| k.starts_with("pkgs/") && k.ends_with("/pkg-meta"))
         .map(|k| repo_dir.join(k))
         .collect();
-    let mut idx = RepoIndex::new();
-    for m in read_manifests_strict(&wanted, facet)? {
-        idx.insert(m);
+    let manifests = read_manifests_strict(&wanted, facet)?;
+    if manifests.len() >= index_cache::MIN_MANIFESTS {
+        if let Some(key) = key {
+            index_cache::store(key, &manifests, "targets");
+        }
     }
-    Ok(idx)
+    Ok(index_of(manifests))
 }
 
 fn load_flat(dir: &Path, idx: &mut RepoIndex, facet: Facet) -> Result<(), Error> {
@@ -426,6 +453,44 @@ fn read_manifests(paths: &[PathBuf], facet: Facet) -> Vec<Result<Manifest, Error
 fn read_manifests_strict(paths: &[PathBuf], facet: Facet) -> Result<Vec<Manifest>, Error> {
     read_manifests(paths, facet).into_iter().collect()
 }
+
+/// The index-cache key for a *published* local repo, or `None` for one that
+/// cannot be keyed safely.
+///
+/// It has to be answerable without walking `pkgs/`, because on Common that
+/// walk is the expensive half -- 0.56s of a 0.66s index build once the parse
+/// is cached, since selecting the current set means enumerating every
+/// superseded N-V-R too. So the key is the repo's own metadata: the pointer
+/// file the caller resolved through, plus `targets.json`, which the publisher
+/// re-rolls on every publish and which enumerates the current set with a
+/// hash per manifest.
+///
+/// That trusts a published repo to move its metadata when its content moves,
+/// which is the contract `docs/design/repo.md` states (a pkg-meta is
+/// immutable once published, and a roll rewrites the pointer). A repo with no
+/// `targets.json` -- a signer-less scratch tree, a dev fixture, anything
+/// hand-assembled -- gets `None` and is walked and parsed every time, which
+/// is the right answer for a tree somebody edits in place.
+fn published_key(repo_dir: &Path, pointer: &Path, facet: Facet) -> Option<index_cache::Key> {
+    let targets = std::fs::read(repo_dir.join("metadata").join("targets.json")).ok()?;
+    let mut key = index_cache::Key::new("local-published", facet);
+    key.push(repo_dir.as_os_str().as_encoded_bytes());
+    key.push(pointer.file_name()?.as_encoded_bytes());
+    key.push(&std::fs::read(pointer).ok()?);
+    key.push(&targets);
+    Some(key)
+}
+
+/// Rebuild an index from a cache hit. Insertion order is preserved by the
+/// encoding, so this reproduces the candidate ordering the parse produced.
+fn index_of(manifests: Vec<Manifest>) -> RepoIndex {
+    let mut idx = RepoIndex::new();
+    for m in manifests {
+        idx.insert(m);
+    }
+    idx
+}
+
 
 /// Manifest count below which parsing stays on the calling thread.
 const PARALLEL_PARSE_MIN: usize = 64;

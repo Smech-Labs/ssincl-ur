@@ -1,0 +1,238 @@
+//! What the on-disk index cache promises: a hit is the same index the parse
+//! would have produced, and every way the input can change is a miss.
+
+use std::path::{Path, PathBuf};
+
+use pkg_cli::common::index_cache;
+use pkg_cli::common::repo::{self, Facet};
+use pkg_format::{
+    Deps, Drops, License, Manifest, MultiInstallable, PackageHeader, PayloadRef, Signature,
+};
+
+/// Comfortably over `index_cache::MIN_MANIFESTS`, so the fixture is in the
+/// regime the cache exists for.
+fn population() -> usize {
+    index_cache::MIN_MANIFESTS + 8
+}
+
+fn manifest(i: usize) -> Manifest {
+    Manifest {
+        meta: Default::default(),
+        package: PackageHeader {
+            name: format!("pkg{i:04}"),
+            subpkg: "bin".into(),
+            version: "1.0.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: format!("{i:064x}"),
+            size: i as u64,
+        },
+        deps: Deps::default(),
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Drops::default(),
+        license: License { spdx: "MIT".into(), files: Vec::new() },
+        files: Vec::new(),
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    }
+}
+
+fn meta_path(root: &Path, m: &Manifest) -> PathBuf {
+    root.join("pkgs")
+        .join(&m.package.name)
+        .join(&m.package.subpkg)
+        .join(&m.package.version)
+        .join(m.package.release.to_string())
+        .join(&m.package.arch)
+        .join("pkg-meta")
+}
+
+/// A published-shaped repo: canonical `pkgs/` tree, a pin per name, and a
+/// `targets.json` standing in for the signed pointer (the pins tier never
+/// parses it -- only the cache key reads its bytes).
+fn repo_fixture(dir: &Path) -> Vec<Manifest> {
+    let manifests: Vec<Manifest> = (0..population()).map(manifest).collect();
+    let mut pins = String::from("{\"pins\":{");
+    for (n, m) in manifests.iter().enumerate() {
+        let p = meta_path(dir, m);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, pkg_format::canonical_bytes(m)).unwrap();
+        if n > 0 {
+            pins.push(',');
+        }
+        pins.push_str(&format!("\"{}\":{{\"version\":\"1.0.0\",\"release\":1}}", m.package.name));
+    }
+    pins.push_str("}}");
+    let meta = dir.join("metadata");
+    std::fs::create_dir_all(&meta).unwrap();
+    std::fs::write(meta.join("pins.json"), pins).unwrap();
+    write_targets(dir, "v1");
+    manifests
+}
+
+/// Stand-in pointer. Its *bytes* are what the key folds in, so a rewrite is
+/// what a publish looks like from the cache's point of view.
+fn write_targets(dir: &Path, marker: &str) {
+    std::fs::write(
+        dir.join("metadata").join("targets.json"),
+        format!("{{\"signed\":{{\"targets\":{{}},\"marker\":\"{marker}\"}}}}"),
+    )
+    .unwrap();
+}
+
+/// Point the cache at a scratch dir. Serialized, since the cache home is
+/// process-global state.
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_cache_home(dir: &Path) {
+    // SAFETY-ish: guarded by `lock()`, and these tests are the only writers.
+    unsafe { std::env::set_var("XDG_CACHE_HOME", dir) };
+}
+
+fn entries(cache_home: &Path) -> Vec<PathBuf> {
+    let dir = cache_home.join("pkg/index");
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("idx"))
+        .collect();
+    out.sort();
+    out
+}
+
+fn load(dir: &Path, facet: Facet) -> Vec<Manifest> {
+    let idx = repo::load_current_tiered(dir, false, facet).expect("load").index;
+    idx.manifests().cloned().collect()
+}
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    repo: PathBuf,
+    cache: PathBuf,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+fn env() -> (Env, Vec<Manifest>) {
+    let guard = lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let cache = tmp.path().join("cache");
+    std::fs::create_dir_all(&repo).unwrap();
+    set_cache_home(&cache);
+    let manifests = repo_fixture(&repo);
+    (Env { _tmp: tmp, repo, cache, _guard: guard }, manifests)
+}
+
+#[test]
+fn a_second_build_comes_back_identical() {
+    let (e, _) = env();
+    let first = load(&e.repo, Facet::Resolve);
+    assert_eq!(entries(&e.cache).len(), 1, "the first build stores one entry");
+    let second = load(&e.repo, Facet::Resolve);
+    assert_eq!(first, second);
+    assert_eq!(first.len(), population());
+}
+
+/// The contract, stated as a test rather than left implicit: a hit does not
+/// re-walk `pkgs/`, so a manifest removed without a metadata roll is still
+/// reported. That is why the key is the repo's own pointer -- a published
+/// repo rolls it, and a tree edited underneath pkg is not one.
+#[test]
+fn a_hit_does_not_re_walk_the_tree() {
+    let (e, manifests) = env();
+    assert_eq!(load(&e.repo, Facet::Resolve).len(), population());
+    std::fs::remove_file(meta_path(&e.repo, &manifests[0])).unwrap();
+    assert_eq!(
+        load(&e.repo, Facet::Resolve).len(),
+        population(),
+        "unchanged metadata means the cached answer stands"
+    );
+    // Rolling the pointer is what a publish does, and it invalidates.
+    write_targets(&e.repo, "v2");
+    assert_eq!(load(&e.repo, Facet::Resolve).len(), population() - 1);
+}
+
+#[test]
+fn rewriting_the_pin_file_invalidates() {
+    let (e, _) = env();
+    load(&e.repo, Facet::Resolve);
+    let pins = e.repo.join("metadata/pins.json");
+    let bumped = std::fs::read_to_string(&pins).unwrap().replacen("1.0.0", "1.0.1", 1);
+    std::fs::write(&pins, bumped).unwrap();
+    load(&e.repo, Facet::Resolve);
+    assert_eq!(entries(&e.cache).len(), 2, "a different pin set is a different entry");
+}
+
+#[test]
+fn the_facet_is_part_of_the_key() {
+    let (e, _) = env();
+    load(&e.repo, Facet::Resolve);
+    load(&e.repo, Facet::Full);
+    assert_eq!(entries(&e.cache).len(), 2, "a head index must not answer for a full one");
+}
+
+/// A repo with no signed pointer is a tree somebody edits, so it is re-walked
+/// every time rather than keyed on something weaker.
+#[test]
+fn a_repo_without_targets_json_is_never_cached() {
+    let (e, _) = env();
+    std::fs::remove_file(e.repo.join("metadata/targets.json")).unwrap();
+    load(&e.repo, Facet::Resolve);
+    assert!(entries(&e.cache).is_empty());
+}
+
+#[test]
+fn a_corrupt_entry_is_dropped_and_rebuilt() {
+    let (e, _) = env();
+    let want = load(&e.repo, Facet::Resolve);
+    let entry = entries(&e.cache).remove(0);
+
+    // Flip a byte inside the body. The framing still decodes; the body digest
+    // is what refuses it.
+    let mut bytes = std::fs::read(&entry).unwrap();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0x01;
+    std::fs::write(&entry, &bytes).unwrap();
+
+    assert_eq!(load(&e.repo, Facet::Resolve), want, "a bad entry rebuilds, it does not lie");
+    let rewritten = std::fs::read(&entry).unwrap();
+    assert_ne!(rewritten, bytes, "and the bad entry is replaced");
+}
+
+#[test]
+fn a_truncated_entry_is_dropped_and_rebuilt() {
+    let (e, _) = env();
+    let want = load(&e.repo, Facet::Resolve);
+    let entry = entries(&e.cache).remove(0);
+    let bytes = std::fs::read(&entry).unwrap();
+    std::fs::write(&entry, &bytes[..bytes.len() / 2]).unwrap();
+    assert_eq!(load(&e.repo, Facet::Resolve), want);
+}
+
+#[test]
+fn an_unwritable_cache_is_slower_not_broken() {
+    let (e, _) = env();
+    let dir = e.cache.join("pkg/index");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut perms = std::fs::metadata(&dir).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(0o500);
+    }
+    std::fs::set_permissions(&dir, perms).unwrap();
+    assert_eq!(load(&e.repo, Facet::Resolve).len(), population());
+    assert!(entries(&e.cache).is_empty());
+}
