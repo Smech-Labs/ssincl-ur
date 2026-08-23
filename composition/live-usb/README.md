@@ -71,13 +71,6 @@ asks for something.
 
 ## Known gaps
 
-**No audio yet.** `wireplumber` is not pinned in any repo -- it is in the
-`gnome-sysmenu-20260823` closure, pending promotion -- and PipeWire exposes no
-devices without a session manager no matter what is compiled in. Same for
-`power-profiles-daemon` and the power-mode row. Both are deliberately left out
-of `[packages].needed`: a member no repo pins is a compose-time *error*, not a
-warning, so naming them early breaks the build outright.
-
 **No Intel CPU microcode.** `linux-firmware` ships `amd-ucode` and no
 `intel-ucode` -- Intel publishes it from a separate repository that is not
 packaged here. The machine runs whatever microcode its firmware loaded.
@@ -87,11 +80,12 @@ Closing it needs a new recipe *and* an early-cpio initrd (or
 **Secure Boot must be off.** Our systemd-boot is unsigned and enrolled in no
 vendor chain, so firmware with Secure Boot enabled will refuse it.
 
-**Kernel 7.1.5-5 or later is required.** Before that release `IWLWIFI`,
-`SND_HDA_CODEC_REALTEK` and `SND_HDA_CODEC_HDMI` are all unset -- not by
-decision but by inheriting `x86_64_defconfig`, since the Clear config fragment
-names none of them. Wireless and audio are simply absent on an older kernel,
-however much firmware is installed.
+**Kernel 7.1.5-5 is built but not yet published into Common.** Before that
+release `IWLWIFI`, `SND_HDA_CODEC_REALTEK` and `SND_HDA_CODEC_HDMI` are all
+unset -- not by decision but by inheriting `x86_64_defconfig`, since the Clear
+config fragment names none of them. Wireless and audio are simply absent on an
+older kernel, however much firmware is installed. Composing today therefore
+resolves `7.1.5-4` and produces a stick with neither.
 
 ## Writing the stick
 

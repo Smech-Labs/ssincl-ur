@@ -1,6 +1,6 @@
 phase = "design"
 api_stable = false
-progress_pct = 40
+progress_pct = 75
 last_updated = "2026-08-23"
 notes = """
 2026-08-23 (descriptor written, not yet composable): the live-usb composition
@@ -15,30 +15,42 @@ Landed in compose-disk this session:
   - ImageFormat::Raw, since a physical medium takes the image byte for byte;
   - [guest] graphical_autologin, which bakes /etc/gdm/custom.conf.
 
-NOT yet in pkg-cli, so `pkg compose` cannot read this file yet:
-`[disk] seed_mib`, `[disk] format`, the `[seed]` table, and
-`[guest] graphical_autologin`. Four fields on three structs in
-pkg-cli/src/common/composition_toml.rs plus the ImageFormat branch in
-cmd/compose.rs. Deliberately not written here -- pkg-cli is another
-component's lane, and it does not currently build in this tree.
+Landed in pkg-cli with maintainer approval: `[disk] seed_mib`,
+`[disk] format`, the `[seed]` table and `[guest] graphical_autologin`, plus
+four validations for the ways each fails quietly (a seed table with no
+partition and a partition with no seed table are caught as a PAIR, since
+neither field is wrong alone). `pkg compose --composition
+composition/live-usb/composition.toml --dry-run` now resolves the full
+closure -- 450 packages.
 
-The kernel is the other gate. linux-kernel-stable 7.1.5-5 is filed (closure
-kernel-live-usb-20260823, registry common) adding IWLWIFI/IWLMVM/IWLDVM and
+The kernel is the remaining gate. linux-kernel-stable 7.1.5-5 (closure
+kernel-live-usb-20260823, registry common) adds IWLWIFI/IWLMVM/IWLDVM and
 SND_HDA_CODEC_REALTEK/HDMI as modules. All five were off by inheriting
 x86_64_defconfig rather than by decision -- the Clear config fragment names
 none of them, which is exactly the implicit-inheritance hazard that config
-strategy carries. Before that release the stick has no wireless and no audio
-however much firmware is installed. ~6h build, promotion human-gated.
+strategy carries.
+
+The recipe landed at release 5 and the build passed; the seven artifacts are
+in the closure store and Common still points at 7.1.5-4, so composing today
+resolves the old kernel. Verified from the ARTIFACT rather than the fragment,
+which is the standing rule for this package: all five symbols are =m in
+boot/config-7.1.5-stable, and the modules shipped -- iwlwifi.ko, iwlmvm.ko,
+iwldvm.ko, snd-hda-codec-hdmi.ko and ten snd-hda-codec-alc*.ko. Kernel 7.x
+splits SND_HDA_CODEC_REALTEK into per-ALC modules under codecs/realtek/, so a
+grep for "snd-hda-codec-realtek.ko" finds nothing and means nothing. The whole
+release-4-to-5 config diff is 48 lines, every one of them audio or wifi; the
+boot path is unchanged.
 
 Verified rather than assumed while writing this:
   - the `gnome` set resolves completely -- all 68 members are pinned in
     Base+Common. A member no repo pins is a compose-time ERROR, so this was
     the single largest risk to the whole composition and it is clear.
-  - `wireplumber` and `power-profiles-daemon` are NOT pinned (they sit in the
-    pending gnome-sysmenu-20260823 closure), so they are left out of
-    [packages].needed rather than named aspirationally. Consequence: no audio
-    until that closure promotes, since PipeWire exposes no devices without a
-    session manager.
+  - `wireplumber` 0.5.14-2 and `power-profiles-daemon` 0.30-1 were published
+    into Common at 20:31 UTC, DURING this session -- an earlier check in the
+    same session found them missing. Both are now named, so audio works:
+    PipeWire exposes no devices without a session manager however much is
+    compiled into it. Re-read a pointer before repeating a conclusion drawn
+    from it.
   - the shipped kernel already has the entire USB root path builtin --
     USB_XHCI_HCD, USB_STORAGE, USB_UAS, SCSI, BLK_DEV_SD, EXT4_FS,
     EFI_PARTITION -- read out of the `data` subpkg payload rather than out of
@@ -65,8 +77,6 @@ transitive closure with room to use the stick rather than only boot it.
 
 [blockers]
 internal = [
-    "pkg-cli (composition_toml.rs does not parse [seed], [disk].format, [disk].seed_mib or [guest].graphical_autologin)",
-    "linux-kernel-stable 7.1.5-5 (building; no wireless or audio before it)",
-    "wireplumber, power-profiles-daemon (unpinned; no audio, no power-mode row)",
+    "linux-kernel-stable 7.1.5-5 (built and verified in the closure store; Common still points at 7.1.5-4, so a stick composed today has no wireless and no audio)",
 ]
 external = []

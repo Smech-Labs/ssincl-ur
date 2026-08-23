@@ -71,17 +71,20 @@ needed = [
     # and gnome-bluetooth the bluetooth row, libsecret and libnma what the
     # network dialogs store and draw credentials with.
     #
-    # NOT named, because no repo pins them yet: `wireplumber` and
-    # `power-profiles-daemon`. A member no repo pins is a compose-time error,
-    # not a warning. wireplumber is load-bearing -- PipeWire exposes no
-    # devices without a session manager no matter what is compiled in -- so
-    # this image has no working audio until that closure promotes.
+    # wireplumber is load-bearing rather than a nicety: PipeWire exposes no
+    # devices at all without a session manager, however much is compiled into
+    # it. power-profiles-daemon is the power-mode row, and stays invisible on
+    # a VM -- with no platform_profile and no intel_pstate it loads a
+    # placeholder driver exposing one profile, and the shell hides a selector
+    # with fewer than two. On the bare metal this image targets it is real.
     "NetworkManager",
     "libnma",
     "libsecret",
     "gnome-bluetooth",
     "bluez",
     "pipewire",
+    "wireplumber",
+    "power-profiles-daemon",
 
     # Enough shell to work in when the desktop is not the answer.
     # shell-defaults supplies /etc/profile, /etc/bashrc, /etc/inputrc and
