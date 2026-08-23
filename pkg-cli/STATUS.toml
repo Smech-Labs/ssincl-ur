@@ -2,8 +2,49 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 84
-last_updated = "2026-08-22"
+last_updated = "2026-08-23"
 notes = """
+2026-08-23 (Facet, second stage of the index-scaling work): the read-only
+commands stop parsing file lists they never look at. Every loader in
+common/repo.rs and every index build in common/mod.rs now takes a
+`repo::Facet`, and the choice is made at the call site rather than being a
+property of the repo.
+
+Facet::Resolve routes through pkg_format::parse_head (see
+pkg-format/STATUS.toml): the header, payload ref, deps, license and meta, plus
+only the file entries resolution itself reads. Measured on the live Common
+repo, `pkg search --repo /data/repo/Common htop`: 0.88s wall / 3.49s user ->
+0.25s / 0.97s, with the index build itself 0.75s -> 0.219s for the same 19,189
+manifests. On the VM, where the wall clock tracks the CPU because there are
+fewer cores, that is the 5.3s the maintainer reported coming down by the same
+factor.
+
+WHO GOT IT: `search` without --file, `list`, `set list` / `set show`, the set
+overlay in common/sets.rs, and `check_update`. Everything that writes -- the
+four mutating verbs, offline, stage-update, compose, bundle -- stays on
+Facet::Full, along with `info` (it reports a file count) and `search --file`
+(the file list IS the answer, 1.09s, unchanged and correctly so). The engine
+gets full manifests because it hashes canonical bytes for the fetch spec and
+writes the file list into pkg-state; planning on heads there needs a seam in
+pkg-install and is the next stage.
+
+TWO WAYS A FILE ENTRY CAN CHANGE A RESOLUTION, both handled. pkg-format keeps
+the soname realnames on its own account (a bare-looking provider would satisfy
+any interface floor -- a silent yes, not a loud no; there is a unit test that a
+1.0.0 realname still fails a >=9.9 floor under both facets). The other is
+`interp:`, satisfied by SHIPPING the interpreter: resolution_relevant keeps
+/usr/bin and /usr/sbin entries, which is exactly what pkg-resolve's
+provides_interp can match. An absolute interp key naming something outside
+those dirs would be unanswerable from a head index, so build_chain and
+repo_index_inner check for one and rebuild at Facet::Full when they find it.
+None exists in the published chain -- all 135 interp requires in Common name a
+/usr/bin path or a bare basename -- and the fallback is what keeps that from
+being a silent assumption.
+
+check_update is the one Resolve caller that actually runs pkg-resolve
+(`--exact` resolves the real plan), which is why the interp guard sits at index
+construction rather than at the mutating verbs.
+
 2026-08-22 (index build cost, maintainer-reported): gdb's missing-debug
 handler runs `pkg search` then `pkg install` per objfile and each took 5+
 seconds. The whole of it was the repo index build; the file scan that

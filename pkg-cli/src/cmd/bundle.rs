@@ -22,7 +22,7 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     // BundleCreateArgs has no version-pinning flag, so nothing here wants
     // history.
     let p = verbose::phase(format!("repo local {} (current)", ctx.repo_dir.display()));
-    let repo_idx = crate::common::current_index(ctx)?;
+    let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
     p.done_with(format!("{} ids", repo_idx.ids().count()));
     // Expand `+name` set references. An offline bundle must be complete, so a
     // held member (no repo pins it) is fatal, as for compose.

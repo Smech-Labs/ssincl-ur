@@ -134,7 +134,7 @@ pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
 /// come from. Mirrors upgrade's goal construction so the staged set is the
 /// set that will actually be needed.
 fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Error> {
-    let chain = build_chain(ctx, args.provisional)?;
+    let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Full)?;
     let state = pkg_state::open_readonly(&ctx.state_root)
         .map_err(|e| Error::State(e.to_string()))?;
     let wanted: BTreeSet<&str> = args.names.iter().map(|s| s.as_str()).collect();

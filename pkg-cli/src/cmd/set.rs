@@ -159,7 +159,7 @@ pub fn list(ctx: &Ctx, args: ListSetsArgs) -> Result<(), Error> {
         }
         return Ok(());
     }
-    let chain = build_chain(ctx, false)?;
+    let chain = build_chain(ctx, false, crate::common::repo::Facet::Resolve)?;
     let merged = chain.merged_sets();
     let mut names: BTreeSet<String> = roots;
     if args.all {
@@ -264,7 +264,7 @@ pub fn show(ctx: &Ctx, args: SetShowArgs) -> Result<(), Error> {
         )));
     }
 
-    let chain = build_chain(ctx, false)?;
+    let chain = build_chain(ctx, false, crate::common::repo::Facet::Resolve)?;
     let merged = chain.merged_sets();
     if !merged.contains(name) {
         return Err(Error::Set(format!("unknown set: +{name}")));

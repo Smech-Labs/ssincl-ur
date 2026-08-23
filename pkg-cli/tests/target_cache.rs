@@ -215,13 +215,13 @@ fn the_second_index_build_fetches_no_manifests() {
     let cache_home = f._tmp.path().join("cache");
     set_cache_home(&cache_home);
 
-    let first = repo_index_for(&f.ctx()).expect("first index");
+    let first = repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("first index");
     assert_eq!(first.manifests().count(), 3);
     let cold = f.server.take_hits();
     assert_eq!(pkg_meta_gets(&cold).len(), 3, "cold run fetches every manifest: {cold:?}");
     assert_eq!(cached_entries(&cache_home).len(), 3, "each verified manifest is cached");
 
-    let second = repo_index_for(&f.ctx()).expect("second index");
+    let second = repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("second index");
     assert_eq!(second.manifests().count(), 3);
     let warm = f.server.take_hits();
     assert!(
@@ -246,7 +246,7 @@ fn publishing_one_package_does_not_invalidate_the_others() {
     let cache_home = f._tmp.path().join("cache");
     set_cache_home(&cache_home);
 
-    repo_index_for(&f.ctx()).expect("first index");
+    repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("first index");
     f.server.take_hits();
 
     let delta = build_item("delta", "/usr/bin/delta", b"delta");
@@ -254,7 +254,7 @@ fn publishing_one_package_does_not_invalidate_the_others() {
     pinned.push(delta.clone());
     publish_current(&f.repo_root, std::slice::from_ref(&delta), &pinned, &f.signer);
 
-    let idx = repo_index_for(&f.ctx()).expect("index after publish");
+    let idx = repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("index after publish");
     assert_eq!(idx.manifests().count(), 4);
     let hits = f.server.take_hits();
     let fetched = pkg_meta_gets(&hits);
@@ -269,7 +269,7 @@ fn a_tampered_cache_entry_is_refused_and_dropped() {
     let cache_home = f._tmp.path().join("cache");
     set_cache_home(&cache_home);
 
-    repo_index_for(&f.ctx()).expect("first index");
+    repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("first index");
     f.server.take_hits();
 
     // Rewrite one entry with a manifest that is well-formed but not the one
@@ -280,7 +280,7 @@ fn a_tampered_cache_entry_is_refused_and_dropped() {
     let forged = manifest_with_one_file("alpha", "9.9.9", "/usr/bin/pwned", b"pwned");
     std::fs::write(&entries[0], pkg_format::canonical_bytes(&forged)).unwrap();
 
-    let idx = repo_index_for(&f.ctx()).expect("index with a tampered entry");
+    let idx = repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("index with a tampered entry");
     assert!(
         !idx.manifests().any(|m| m.package.version == "9.9.9"),
         "bytes that do not match the hash targets.json pins must never reach the index"
@@ -289,6 +289,6 @@ fn a_tampered_cache_entry_is_refused_and_dropped() {
     assert!(!entries[0].exists(), "a mismatching entry is deleted, not left to fail again");
 
     // And the next run repairs itself from the network.
-    let idx = repo_index_for(&f.ctx()).expect("index after repair");
+    let idx = repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("index after repair");
     assert_eq!(idx.manifests().count(), 3);
 }

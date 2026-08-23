@@ -112,7 +112,7 @@ pub fn bundle_create(ctx: &Ctx, args: OfflineBundleCreateArgs) -> Result<(), Err
     let pins = PinsFile::read(&args.pins)?;
     warn_on_chain_mismatch(ctx, &pins);
 
-    let chain = crate::common::build_chain(ctx, args.provisional)?;
+    let chain = crate::common::build_chain(ctx, args.provisional, crate::common::repo::Facet::Full)?;
     let p = verbose::phase(format!("converge {} name(s)", pins.names().len()));
     let (goals, held) = converge_goals(&chain, &pins);
     p.done_with(format!("{} goal(s), {} held", goals.len(), held.len()));

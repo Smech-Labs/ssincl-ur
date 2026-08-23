@@ -168,13 +168,13 @@ pub fn reject_version_pins(specs: &[String]) -> Result<(), Error> {
 /// A pointerless repo holding one id at several coexisting N-V-Rs is refused
 /// by name rather than resolved by comparison: picking a maximum over the
 /// content store is exactly what the pointer discipline forbids.
-pub fn current_index(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
+pub fn current_index(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoIndex, Error> {
     // A configured chain answers this itself, with name-level shadowing and
     // each repo's own pin map -- the same path the interactive commands take.
     if !ctx.configured.is_empty() {
-        return Ok(build_chain(ctx, false)?.shadowed_index());
+        return Ok(build_chain(ctx, false, facet)?.shadowed_index());
     }
-    let loaded = repo::load_current_tiered(&ctx.repo_dir, false)?;
+    let loaded = repo::load_current_tiered(&ctx.repo_dir, false, facet)?;
     if !loaded.ambiguous.is_empty() {
         let detail = loaded
             .ambiguous
@@ -217,8 +217,8 @@ pub fn current_index(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
 ///
 /// - both `None` -> local FS via [`repo::load(&ctx.repo_dir)`].
 ///   Same behaviour as the pre-TUF slice.
-pub fn repo_index_for(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
-    repo_index_inner(ctx, false)
+pub fn repo_index_for(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoIndex, Error> {
+    repo_index_inner(ctx, false, facet)
 }
 
 /// A current-only repo index plus any pointerless ambiguity (see
@@ -235,10 +235,10 @@ pub struct CurrentRepo {
 /// default (unversioned) package feed each requested id through
 /// [`refuse_ambiguous`] so an ambiguous name fails loudly instead of being
 /// silently maxed. Identical index to [`repo_index_for`] for every path.
-pub fn current_repo(ctx: &Ctx) -> Result<CurrentRepo, Error> {
+pub fn current_repo(ctx: &Ctx, facet: repo::Facet) -> Result<CurrentRepo, Error> {
     if is_bare_local(ctx) {
         let p = verbose::phase(format!("repo local {} (current)", ctx.repo_dir.display()));
-        let l = repo::load_current(&ctx.repo_dir)?;
+        let l = repo::load_current(&ctx.repo_dir, facet)?;
         p.done_with(index_detail(&l.index));
         return Ok(CurrentRepo { index: l.index, ambiguous: l.ambiguous });
     }
@@ -247,7 +247,7 @@ pub fn current_repo(ctx: &Ctx) -> Result<CurrentRepo, Error> {
     // different repo set from upgrade is how `pkg install` ended up looking
     // at an empty /var/lib/pkg/repo while repos.d was configured.
     Ok(CurrentRepo {
-        index: build_chain(ctx, false)?.shadowed_index(),
+        index: build_chain(ctx, false, facet)?.shadowed_index(),
         ambiguous: std::collections::BTreeMap::new(),
     })
 }
@@ -270,13 +270,17 @@ fn is_bare_local(ctx: &Ctx) -> bool {
 /// blessed coincide. Fetching a distinct blessed `pins.json` over TUF and
 /// selecting from `archive.json` is a follow-up; the signed pointer stays
 /// authoritative here.
-pub fn current_repo_for_upgrade(ctx: &Ctx, provisional: bool) -> Result<CurrentRepo, Error> {
+pub fn current_repo_for_upgrade(
+    ctx: &Ctx,
+    provisional: bool,
+    facet: repo::Facet,
+) -> Result<CurrentRepo, Error> {
     if ctx.repo_url.is_empty() && ctx.tuf_root.is_empty() {
-        let l = repo::load_current_tiered(&ctx.repo_dir, provisional)?;
+        let l = repo::load_current_tiered(&ctx.repo_dir, provisional, facet)?;
         Ok(CurrentRepo { index: l.index, ambiguous: l.ambiguous })
     } else {
         Ok(CurrentRepo {
-            index: repo_index_inner(ctx, false)?,
+            index: repo_index_inner(ctx, false, facet)?,
             ambiguous: std::collections::BTreeMap::new(),
         })
     }
@@ -305,8 +309,11 @@ pub fn refuse_ambiguous(cr: &CurrentRepo, id: &pkg_resolve::PackageId) -> Result
 /// [`repo_index_for`] stays current-only (the install-latest hot path). The
 /// local-FS path already carries every version, so this is identical to
 /// [`repo_index_for`] there.
-pub fn repo_index_for_history(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
-    repo_index_inner(ctx, true)
+pub fn repo_index_for_history(
+    ctx: &Ctx,
+    facet: repo::Facet,
+) -> Result<pkg_resolve::RepoIndex, Error> {
+    repo_index_inner(ctx, true, facet)
 }
 
 /// The `-v` outcome detail for a built index: how much it can answer for.
@@ -314,15 +321,35 @@ fn index_detail(idx: &pkg_resolve::RepoIndex) -> String {
     format!("{} ids, {} manifest(s)", idx.ids().count(), idx.manifests().count())
 }
 
-fn repo_index_inner(ctx: &Ctx, include_history: bool) -> Result<pkg_resolve::RepoIndex, Error> {
+fn repo_index_inner(
+    ctx: &Ctx,
+    include_history: bool,
+    facet: repo::Facet,
+) -> Result<pkg_resolve::RepoIndex, Error> {
+    let idx = repo_index_uncheck(ctx, include_history, facet)?;
+    if facet == repo::Facet::Resolve {
+        let unanswerable = repo::interp_beyond_bindirs(&idx);
+        if !unanswerable.is_empty() {
+            verbose::log(1, interp_fallback_note(&unanswerable));
+            return repo_index_uncheck(ctx, include_history, repo::Facet::Full);
+        }
+    }
+    Ok(idx)
+}
+
+fn repo_index_uncheck(
+    ctx: &Ctx,
+    include_history: bool,
+    facet: repo::Facet,
+) -> Result<pkg_resolve::RepoIndex, Error> {
     if !is_bare_local(ctx) {
         if !include_history {
-            return Ok(build_chain(ctx, false)?.shadowed_index());
+            return Ok(build_chain(ctx, false, facet)?.shadowed_index());
         }
         // History spans superseded N-V-Rs, which the pin-backed chain
         // deliberately does not carry, so fold each configured repo's full
         // enumeration instead. Cold path (explicit `name=version`, rollback).
-        return history_index(ctx);
+        return history_index(ctx, facet);
     }
     match (ctx.repo_url.is_empty(), ctx.tuf_root.is_empty()) {
         // Local FS: the default (current-only) index honors the
@@ -338,9 +365,9 @@ fn repo_index_inner(ctx: &Ctx, include_history: bool) -> Result<pkg_resolve::Rep
             let what = if include_history { "full history" } else { "current" };
             let p = verbose::phase(format!("repo local {} ({what})", ctx.repo_dir.display()));
             let idx = if include_history {
-                repo::load(&ctx.repo_dir)?
+                repo::load(&ctx.repo_dir, facet)?
             } else {
-                repo::load_current(&ctx.repo_dir)?.index
+                repo::load_current(&ctx.repo_dir, facet)?.index
             };
             p.done_with(index_detail(&idx));
             Ok(idx)
@@ -370,7 +397,7 @@ fn repo_index_inner(ctx: &Ctx, include_history: bool) -> Result<pkg_resolve::Rep
             }
             let mut per_repo = Vec::with_capacity(ctx.repo_url.len());
             for (url, root_path) in ctx.repo_url.iter().zip(&ctx.tuf_root) {
-                per_repo.push(remote_index_one(url, url, root_path, include_history)?);
+                per_repo.push(remote_index_one(url, url, root_path, include_history, facet)?);
             }
             Ok(union(per_repo))
         }
@@ -384,7 +411,41 @@ fn repo_index_inner(ctx: &Ctx, include_history: bool) -> Result<pkg_resolve::Rep
 /// - `--repo-url` / `--tuf-root` pairs, in the order given
 /// - `/etc/pkg/repos.d`, ordered by consume edges then priority
 /// - the single local `--repo` directory
-pub fn build_chain(ctx: &Ctx, provisional: bool) -> Result<chain::RepoChain, Error> {
+pub fn build_chain(
+    ctx: &Ctx,
+    provisional: bool,
+    facet: repo::Facet,
+) -> Result<chain::RepoChain, Error> {
+    let chain = build_chain_inner(ctx, provisional, facet)?;
+    if facet == repo::Facet::Resolve {
+        let unanswerable: Vec<String> =
+            chain.repos.iter().flat_map(|r| repo::interp_beyond_bindirs(&r.index)).collect();
+        if !unanswerable.is_empty() {
+            verbose::log(1, interp_fallback_note(&unanswerable));
+            return build_chain_inner(ctx, provisional, repo::Facet::Full);
+        }
+    }
+    Ok(chain)
+}
+
+/// A resolve-facet index elides the file entries outside the canonical PATH
+/// dirs, so an absolute `interp:` require naming one of them has no provider
+/// it can see. Rebuild rather than answer wrongly. Nothing in the published
+/// chain does this today; the fallback is what keeps that from becoming a
+/// silent correctness assumption.
+fn interp_fallback_note(unanswerable: &[String]) -> String {
+    format!(
+        "interp require(s) outside /usr/bin and /usr/sbin ({}); \
+         rebuilding with full file lists",
+        unanswerable.join(", ")
+    )
+}
+
+fn build_chain_inner(
+    ctx: &Ctx,
+    provisional: bool,
+    facet: repo::Facet,
+) -> Result<chain::RepoChain, Error> {
     if ctx.repo_url.is_empty() && !ctx.tuf_root.is_empty() {
         return Err(Error::InvalidArg(
             "--tuf-root is set but --repo-url is not; \
@@ -403,7 +464,7 @@ pub fn build_chain(ctx: &Ctx, provisional: bool) -> Result<chain::RepoChain, Err
         }
         let mut repos = Vec::new();
         for (url, root) in ctx.repo_url.iter().zip(&ctx.tuf_root) {
-            repos.push(remote_chain_repo(url.clone(), url, root)?.0);
+            repos.push(remote_chain_repo(url.clone(), url, root, facet)?.0);
         }
         return Ok(chain::RepoChain::new(repos));
     }
@@ -416,9 +477,11 @@ pub fn build_chain(ctx: &Ctx, provisional: bool) -> Result<chain::RepoChain, Err
                     let root = cfg.tuf_root.as_ref().ok_or_else(|| {
                         Error::InvalidArg(format!("repo {} has url but no tuf_root", cfg.name))
                     })?;
-                    remote_chain_repo(cfg.name.clone(), url, root)?
+                    remote_chain_repo(cfg.name.clone(), url, root, facet)?
                 }
-                (None, Some(path)) => local_chain_repo(cfg.name.clone(), path, provisional)?,
+                (None, Some(path)) => {
+                    local_chain_repo(cfg.name.clone(), path, provisional, facet)?
+                }
                 (None, None) => {
                     return Err(Error::InvalidArg(format!(
                         "repo {} has neither url nor path",
@@ -459,7 +522,7 @@ pub fn build_chain(ctx: &Ctx, provisional: bool) -> Result<chain::RepoChain, Err
     }
 
     Ok(chain::RepoChain::new(vec![
-        local_chain_repo("local".to_string(), &ctx.repo_dir, provisional)?.0,
+        local_chain_repo("local".to_string(), &ctx.repo_dir, provisional, facet)?.0,
     ]))
 }
 
@@ -469,13 +532,14 @@ fn local_chain_repo(
     name: String,
     dir: &std::path::Path,
     provisional: bool,
+    facet: repo::Facet,
 ) -> Result<(chain::ChainRepo, Vec<String>), Error> {
     // Tiered pointer resolution builds the current set FROM the pins, so a
     // name published at several N-V-Rs resolves to the pinned one. Going
     // through load_current instead would drop such a name as ambiguous and
     // leave the pin unanswerable.
     let p = verbose::phase(format!("repo {name} (local {})", dir.display()));
-    let index = repo::load_current_tiered(dir, provisional)?.index;
+    let index = repo::load_current_tiered(dir, provisional, facet)?.index;
     p.done_with(index_detail(&index));
     let meta = dir.join("metadata");
     let mut pins = None;
@@ -719,8 +783,9 @@ fn remote_chain_repo(
     name: String,
     url: &str,
     root_path: &std::path::Path,
+    facet: repo::Facet,
 ) -> Result<(chain::ChainRepo, Vec<String>), Error> {
-    let index = remote_index_one(&name, url, root_path, false)?;
+    let index = remote_index_one(&name, url, root_path, false, facet)?;
     // The pin file is a hash-pinned target, so it and the consume edge it
     // carries arrive verified through the same signature chain as the
     // manifests. A repo that predates it falls back to the pointer-derived
@@ -989,7 +1054,7 @@ fn repo_server_pins_key() -> &'static str {
 
 /// Full-history index across the configured repos (or the flag-supplied
 /// ones), unioned. Used only for explicit-version / rollback lookups.
-fn history_index(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
+fn history_index(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoIndex, Error> {
     let mut per_repo = Vec::new();
     if !ctx.repo_url.is_empty() {
         if ctx.repo_url.len() != ctx.tuf_root.len() {
@@ -1001,7 +1066,7 @@ fn history_index(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
             )));
         }
         for (url, root) in ctx.repo_url.iter().zip(&ctx.tuf_root) {
-            per_repo.push(remote_index_one(url, url, root, true)?);
+            per_repo.push(remote_index_one(url, url, root, true, facet)?);
         }
     } else {
         for cfg in &ctx.configured {
@@ -1010,9 +1075,9 @@ fn history_index(ctx: &Ctx) -> Result<pkg_resolve::RepoIndex, Error> {
                     let root = cfg.tuf_root.as_ref().ok_or_else(|| {
                         Error::InvalidArg(format!("repo {} has url but no tuf_root", cfg.name))
                     })?;
-                    remote_index_one(&cfg.name, url, root, true)?
+                    remote_index_one(&cfg.name, url, root, true, facet)?
                 }
-                (None, Some(path)) => repo::load(path)?,
+                (None, Some(path)) => repo::load(path, facet)?,
                 (None, None) => {
                     return Err(Error::InvalidArg(format!(
                         "repo {} has neither url nor path",
@@ -1032,6 +1097,7 @@ fn remote_index_one(
     url: &str,
     root_path: &std::path::Path,
     include_history: bool,
+    facet: repo::Facet,
 ) -> Result<pkg_resolve::RepoIndex, Error> {
     let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
         path: root_path.to_path_buf(),
@@ -1052,7 +1118,7 @@ fn remote_index_one(
                       key: &str,
                       bytes: &[u8]| {
         let t = std::time::Instant::now();
-        match pkg_format::parse(bytes) {
+        match repo::parse_facet(bytes, facet) {
             Ok(manifest) => {
                 tally.parse += t.elapsed();
                 tally.bytes += bytes.len() as u64;
@@ -1082,7 +1148,7 @@ fn remote_index_one(
             steps.tick();
         }
     } else {
-        return current_index_cached(&client, &view, label, url);
+        return current_index_cached(&client, &view, label, url, facet);
     }
     verbose::log_tally(&tally, &format!("repo {url}"));
     Ok(idx)
@@ -1118,6 +1184,7 @@ fn current_index_cached(
     view: &pkg_fetch_blob::TufView,
     label: &str,
     url: &str,
+    facet: repo::Facet,
 ) -> Result<pkg_resolve::RepoIndex, Error> {
     let keys: Vec<&String> = view.pkg_meta_keys().collect();
     let dir = cache::targets_dir();
@@ -1141,7 +1208,7 @@ fn current_index_cached(
     }
 
     let t = std::time::Instant::now();
-    let parsed = parse_targets(&sources);
+    let parsed = parse_targets(&sources, facet);
     tally.parse = t.elapsed();
 
     // Order matters: RepoIndex::candidates reports insertion order, and
@@ -1244,11 +1311,14 @@ fn store_target(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 /// That is what keeps the cache outside the trust boundary: a corrupted or
 /// tampered entry fails here exactly as a tampered download would, and is
 /// dropped rather than believed.
-fn parse_targets(sources: &[TargetBytes]) -> Vec<Result<(pkg_format::Manifest, u64), String>> {
+fn parse_targets(
+    sources: &[TargetBytes],
+    facet: repo::Facet,
+) -> Vec<Result<(pkg_format::Manifest, u64), String>> {
     let n = sources.len();
     let workers = std::thread::available_parallelism().map_or(1, |w| w.get()).min(n.max(1));
     if n < 64 || workers < 2 {
-        return sources.iter().map(parse_one_target).collect();
+        return sources.iter().map(|s| parse_one_target(s, facet)).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let per_worker: Vec<Vec<(usize, Result<(pkg_format::Manifest, u64), String>)>> =
@@ -1262,7 +1332,7 @@ fn parse_targets(sources: &[TargetBytes]) -> Vec<Result<(pkg_format::Manifest, u
                             if i >= n {
                                 return mine;
                             }
-                            mine.push((i, parse_one_target(&sources[i])));
+                            mine.push((i, parse_one_target(&sources[i], facet)));
                         }
                     })
                 })
@@ -1277,7 +1347,10 @@ fn parse_targets(sources: &[TargetBytes]) -> Vec<Result<(pkg_format::Manifest, u
     out.into_iter().map(|r| r.expect("every index was assigned exactly once")).collect()
 }
 
-fn parse_one_target(src: &TargetBytes) -> Result<(pkg_format::Manifest, u64), String> {
+fn parse_one_target(
+    src: &TargetBytes,
+    facet: repo::Facet,
+) -> Result<(pkg_format::Manifest, u64), String> {
     let bytes = match src {
         TargetBytes::Held(b) => std::borrow::Cow::Borrowed(b.as_slice()),
         TargetBytes::Cached(path, sha) => {
@@ -1296,7 +1369,7 @@ fn parse_one_target(src: &TargetBytes) -> Result<(pkg_format::Manifest, u64), St
         }
     };
     let len = bytes.len() as u64;
-    pkg_format::parse(&bytes).map(|m| (m, len)).map_err(|e| e.to_string())
+    repo::parse_facet(&bytes, facet).map(|m| (m, len)).map_err(|e| e.to_string())
 }
 
 /// Fold several per-repo indexes into one. `RepoIndex::insert` appends
@@ -1409,7 +1482,7 @@ mod tests {
     #[test]
     fn current_repo_local_empty_dir_has_no_ambiguity() {
         let tmp = tempfile::tempdir().unwrap();
-        let cr = current_repo(&local_ctx(tmp.path())).unwrap();
+        let cr = current_repo(&local_ctx(tmp.path()), repo::Facet::Full).unwrap();
         assert!(cr.ambiguous.is_empty());
         assert_eq!(cr.index.ids().count(), 0);
     }

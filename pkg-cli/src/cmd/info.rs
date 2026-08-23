@@ -52,7 +52,7 @@ fn resolve_manifest(ctx: &Ctx, target: &str) -> Result<Manifest, Error> {
     if as_path.is_file() {
         return repo::read_manifest(as_path);
     }
-    let cr = current_repo(ctx)?;
+    let cr = current_repo(ctx, repo::Facet::Full)?;
     // info renders one manifest, so a bare name has to land on exactly one
     // runtime subpkg. When several qualify, name them rather than pick one.
     let ids = crate::common::subpkg::expand_repo(&cr.index, target, &crate::common::repo_labels(ctx), &[])

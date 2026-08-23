@@ -233,7 +233,7 @@ fn install_loop_against_signed_http_repo_lands_file() {
         Some(server.base_url.clone()),
         Some(root_path),
     );
-    let repo_idx = repo_index_for(&ctx).expect("repo_index_for");
+    let repo_idx = repo_index_for(&ctx, pkg_cli::common::repo::Facet::Full).expect("repo_index_for");
     let store = payload_store_for(&ctx).expect("payload_store_for");
 
     let mut engine = Engine::open_with(
@@ -306,7 +306,7 @@ fn install_across_two_signed_http_repos_lands_second_repo_package() {
         json: false,
     };
 
-    let repo_idx = repo_index_for(&ctx).expect("repo_index_for");
+    let repo_idx = repo_index_for(&ctx, pkg_cli::common::repo::Facet::Full).expect("repo_index_for");
     // The union carries both repos' packages.
     assert!(!repo_idx.candidates(&PackageId::new("hello", "bin")).is_empty());
     assert!(!repo_idx.candidates(&PackageId::new("world", "bin")).is_empty());
@@ -342,7 +342,7 @@ fn repo_index_for_rejects_mismatched_repo_url_and_tuf_root_counts() {
         assume_yes: true,
         json: false,
     };
-    let err = match repo_index_for(&ctx) {
+    let err = match repo_index_for(&ctx, pkg_cli::common::repo::Facet::Full) {
         Ok(_) => panic!("expected InvalidArg on count mismatch"),
         Err(e) => e,
     };
@@ -359,7 +359,7 @@ fn repo_index_for_rejects_repo_url_without_tuf_root() {
         Some("https://repo.example.invalid".into()),
         None,
     );
-    let err = match repo_index_for(&ctx) {
+    let err = match repo_index_for(&ctx, pkg_cli::common::repo::Facet::Full) {
         Ok(_) => panic!("expected InvalidArg"),
         Err(e) => e,
     };
@@ -378,7 +378,7 @@ fn repo_index_for_rejects_tuf_root_without_repo_url() {
         None,
         Some(fake_root),
     );
-    let err = match repo_index_for(&ctx) {
+    let err = match repo_index_for(&ctx, pkg_cli::common::repo::Facet::Full) {
         Ok(_) => panic!("expected InvalidArg"),
         Err(e) => e,
     };
@@ -395,7 +395,7 @@ fn repo_index_for_surfaces_missing_root_file() {
         Some("https://repo.example.invalid".into()),
         Some(tmp.path().join("nope/1.root.json")),
     );
-    let err = match repo_index_for(&ctx) {
+    let err = match repo_index_for(&ctx, pkg_cli::common::repo::Facet::Full) {
         Ok(_) => panic!("expected Io error"),
         Err(e) => e,
     };
@@ -416,7 +416,7 @@ fn repo_index_for_surfaces_bad_root_bytes() {
         Some("https://repo.example.invalid".into()),
         Some(bad_root),
     );
-    let err = match repo_index_for(&ctx) {
+    let err = match repo_index_for(&ctx, pkg_cli::common::repo::Facet::Full) {
         Ok(_) => panic!("expected InvalidArg"),
         Err(e) => e,
     };

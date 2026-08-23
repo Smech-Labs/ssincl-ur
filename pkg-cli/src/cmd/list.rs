@@ -60,7 +60,7 @@ pub fn run(ctx: &Ctx, args: ListArgs) -> Result<(), Error> {
     // always is -- it carries every attribution at every level.
     let want_graph = level == Collapse::Roots || ctx.json;
     let (rows, graph, published) = if args.all {
-        let chain = build_chain(ctx, false)?;
+        let chain = build_chain(ctx, false, crate::common::repo::Facet::Resolve)?;
         let published =
             want_view.then(|| chain.repos.iter().map(|r| (r.name.clone(), r.sets.clone())).collect());
         (gather_repo(&chain), None, published)

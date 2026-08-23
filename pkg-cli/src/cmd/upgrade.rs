@@ -46,7 +46,7 @@ use crate::common::{build_chain, payload_store_for, subpkg::expand_installed};
 ///
 /// The unit files are packaging, not code, which is why they are not here.
 pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
-    let chain = build_chain(ctx, args.provisional)?;
+    let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Full)?;
 
     let state: State =
         pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;

@@ -156,7 +156,14 @@ fn chain_scope(
     args: &SearchArgs,
     q: &str,
 ) -> Result<(Vec<FileHit>, Vec<(String, String, String, Vec<CapHit>)>), Error> {
-    let idx = repo_index_for(ctx)?;
+    // Only --file reads the file lists; every other dimension of a search is
+    // answered from the head of each manifest.
+    let facet = if args.file {
+        crate::common::repo::Facet::Full
+    } else {
+        crate::common::repo::Facet::Resolve
+    };
+    let idx = repo_index_for(ctx, facet)?;
     let mut file_hits = Vec::new();
     if args.file {
         let p = verbose::phase("scan file lists");

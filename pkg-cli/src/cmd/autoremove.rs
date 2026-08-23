@@ -49,7 +49,7 @@ pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Resul
         return Ok(());
     }
 
-    let chain = crate::common::build_chain(ctx, false)?;
+    let chain = crate::common::build_chain(ctx, false, repo::Facet::Full)?;
     // May HOLD: an unresolvable set root aborts here, removing nothing.
     let p = verbose::phase(format!(
         "expand {} set + {} package root(s)",
@@ -86,7 +86,7 @@ pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Resul
         verbose::log(3, format!("goal: {}", super::install::goal_label(g)));
     }
     let p = verbose::phase(format!("repo local {} (full history)", ctx.repo_dir.display()));
-    let repo_idx = repo::load(&ctx.repo_dir)?;
+    let repo_idx = repo::load(&ctx.repo_dir, repo::Facet::Full)?;
     p.done_with(format!("{} ids", repo_idx.ids().count()));
     let store = FilesystemStore { dir: ctx.payload_dir.clone() };
     let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &store)

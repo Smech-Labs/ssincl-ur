@@ -31,11 +31,11 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     // knows which those are.
     let repos = repo_labels(ctx);
     let (goals, repo_idx) = if specs.iter().any(|s| s.contains('=')) {
-        let idx = repo_index_for_history(ctx)?;
+        let idx = repo_index_for_history(ctx, crate::common::repo::Facet::Full)?;
         let goals = expand_spec_goals(&idx, &specs, &repos, ctx)?;
         (goals, idx)
     } else {
-        let cr = current_repo(ctx)?;
+        let cr = current_repo(ctx, crate::common::repo::Facet::Full)?;
         let goals = expand_spec_goals(&cr.index, &specs, &repos, ctx)?;
         for g in &goals {
             if let Goal::Install(spec) = g {

@@ -33,7 +33,7 @@ pub fn expand_set_specs(ctx: &Ctx, specs: &[String]) -> Result<SetExpansion, Err
     if !specs.iter().any(|s| pkg_set::is_set_ref(s)) {
         return Ok(SetExpansion { specs: specs.to_vec(), ..Default::default() });
     }
-    let chain = super::build_chain(ctx, false)?;
+    let chain = super::build_chain(ctx, false, super::repo::Facet::Resolve)?;
     expand_against_chain(&chain, specs)
 }
 

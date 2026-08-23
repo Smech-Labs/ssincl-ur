@@ -109,7 +109,7 @@ fn install_loop_against_canonical_repo_layout() {
     write_manifest_canonical(&repo_root, &manifest);
     write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload_bytes);
 
-    let repo_idx = repo::load(&repo_root).unwrap();
+    let repo_idx = repo::load(&repo_root, repo::Facet::Full).unwrap();
     let store = FilesystemStore {
         dir: repo_root.clone(),
     };

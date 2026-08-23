@@ -6,6 +6,62 @@ use pkg_resolve::{PackageId, RepoIndex};
 
 use crate::cmd::Error;
 
+/// How much of each manifest an index build needs to read.
+///
+/// A published manifest is almost entirely its `[[files]]` table -- 108 MiB
+/// of Common's 113 MiB current set -- and resolution reads almost none of it.
+/// Every loader here takes a facet so the choice is made by the command, at
+/// the call site, rather than being a property of the repo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Facet {
+    /// Every file entry, fully validated. Required to lay files down, to
+    /// answer a `--file` query, and to hash a manifest's canonical bytes.
+    /// Anything that writes to `pkg-state` needs this.
+    Full,
+    /// What planning reads: the header, payload ref, deps, license and meta,
+    /// plus only the file entries resolution itself inspects. Cheap, and
+    /// never grounds to install -- see [`pkg_format::parse_head`].
+    Resolve,
+}
+
+/// The only file entries `pkg-resolve` looks at: an `interp:` capability is
+/// satisfied by *shipping* the interpreter, matched either as an exact
+/// absolute path or by basename under a canonical PATH dir (`provides_interp`).
+/// `pkg-format` retains the soname realnames on its own account, so this
+/// predicate does not have to.
+///
+/// An absolute `interp:` key naming something outside these dirs would not be
+/// answerable from this set; [`interp_beyond_bindirs`] catches that case and
+/// the caller rebuilds at [`Facet::Full`]. No such key exists in the published
+/// chain today -- all 135 interp requires in Common name a `/usr/bin` path or
+/// a bare basename.
+fn resolution_relevant(path: &str) -> bool {
+    matches!(
+        path.rsplit_once('/'),
+        Some(("/usr/bin", _)) | Some(("/usr/sbin", _))
+    )
+}
+
+/// Absolute `interp:` requires in `idx` that a [`Facet::Resolve`] index cannot
+/// answer, because the file that would satisfy them was elided. Empty in
+/// practice; the fallback exists so a future shebang pointing at, say,
+/// `/opt/thing/bin/lua` degrades to a slow correct answer rather than a wrong
+/// fast one.
+pub fn interp_beyond_bindirs(idx: &RepoIndex) -> Vec<String> {
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for m in idx.manifests() {
+        for cap in m.deps.requires.keys() {
+            if cap.namespace.as_str() == "interp"
+                && cap.name.starts_with('/')
+                && !resolution_relevant(&cap.name)
+            {
+                out.insert(cap.name.clone());
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// Build a [`RepoIndex`] by walking `repo_dir`.
 ///
 /// Two layouts are accepted in the same call:
@@ -23,15 +79,15 @@ use crate::cmd::Error;
 /// Both are scanned in the same call; a missing `<repo_dir>/pkgs/`
 /// makes the canonical walk a no-op, an empty flat layer means the
 /// canonical walk is the sole contributor.
-pub fn load(repo_dir: &Path) -> Result<RepoIndex, Error> {
+pub fn load(repo_dir: &Path, facet: Facet) -> Result<RepoIndex, Error> {
     let mut idx = RepoIndex::new();
     if !repo_dir.exists() {
         return Ok(idx);
     }
-    load_flat(repo_dir, &mut idx)?;
+    load_flat(repo_dir, &mut idx, facet)?;
     let pkgs_root = repo_dir.join("pkgs");
     if pkgs_root.is_dir() {
-        load_canonical(&pkgs_root, &mut idx)?;
+        load_canonical(&pkgs_root, &mut idx, facet)?;
     }
     Ok(idx)
 }
@@ -59,15 +115,15 @@ pub struct CurrentLoad {
 ///   coexisting N-V-Rs is refused (recorded in `ambiguous`, absent from
 ///   `index`), never picked by comparison. Mirrors the dispatcher's
 ///   `sole_unpinned_nvr` rule.
-pub fn load_current(repo_dir: &Path) -> Result<CurrentLoad, Error> {
+pub fn load_current(repo_dir: &Path, facet: Facet) -> Result<CurrentLoad, Error> {
     let targets_path = repo_dir.join("metadata").join("targets.json");
     if targets_path.is_file() {
         return Ok(CurrentLoad {
-            index: load_pointer(repo_dir, &targets_path)?,
+            index: load_pointer(repo_dir, &targets_path, facet)?,
             ambiguous: BTreeMap::new(),
         });
     }
-    let full = load(repo_dir)?;
+    let full = load(repo_dir, facet)?;
     let mut index = RepoIndex::new();
     let mut ambiguous: BTreeMap<PackageId, Vec<String>> = BTreeMap::new();
     for id in full.ids() {
@@ -103,13 +159,17 @@ pub fn load_current(repo_dir: &Path) -> Result<CurrentLoad, Error> {
 /// A pin file (`{ "pins": { name: { version, release } } }`) names one current
 /// N-V-R per package *name*; every subpkg of that name at that N-V-R is the
 /// current set. Pins carry no ambiguity -- they are the authoritative pointer.
-pub fn load_current_tiered(repo_dir: &Path, provisional: bool) -> Result<CurrentLoad, Error> {
+pub fn load_current_tiered(
+    repo_dir: &Path,
+    provisional: bool,
+    facet: Facet,
+) -> Result<CurrentLoad, Error> {
     let meta = repo_dir.join("metadata");
     if !provisional {
         let pins = meta.join("pins.json");
         if pins.is_file() {
             return Ok(CurrentLoad {
-                index: load_from_pins(repo_dir, &pins)?,
+                index: load_from_pins(repo_dir, &pins, facet)?,
                 ambiguous: BTreeMap::new(),
             });
         }
@@ -117,11 +177,11 @@ pub fn load_current_tiered(repo_dir: &Path, provisional: bool) -> Result<Current
     let prov = meta.join("provisional_pins.json");
     if prov.is_file() {
         return Ok(CurrentLoad {
-            index: load_from_pins(repo_dir, &prov)?,
+            index: load_from_pins(repo_dir, &prov, facet)?,
             ambiguous: BTreeMap::new(),
         });
     }
-    load_current(repo_dir)
+    load_current(repo_dir, facet)
 }
 
 /// Build a current-only [`RepoIndex`] from a pin file. Each pin names a current
@@ -136,14 +196,14 @@ pub fn load_current_tiered(repo_dir: &Path, provisional: bool) -> Result<Current
 /// select 1,862, about 10s of pure TOML parsing. It also makes one unparseable
 /// manifest anywhere in history fail every command, which is how a typo in a
 /// long-superseded ca-trust build took out the whole local path.
-fn load_from_pins(repo_dir: &Path, pins_path: &Path) -> Result<RepoIndex, Error> {
+fn load_from_pins(repo_dir: &Path, pins_path: &Path, facet: Facet) -> Result<RepoIndex, Error> {
     let pins = read_pin_file(pins_path)?;
 
     // Flat dev layout (no pkgs/): no canonical paths to resolve against, and
     // such fixtures are tiny, so the walk-and-filter shape is fine there.
     let pkgs_root = repo_dir.join("pkgs");
     if !pkgs_root.is_dir() {
-        let full = load(repo_dir)?;
+        let full = load(repo_dir, facet)?;
         let mut idx = RepoIndex::new();
         for id in full.ids() {
             let Some(pin) = pins.get(&id.name) else { continue };
@@ -177,7 +237,7 @@ fn load_from_pins(repo_dir: &Path, pins_path: &Path) -> Result<RepoIndex, Error>
         }
     }
     let mut idx = RepoIndex::new();
-    for m in read_manifests_strict(&wanted)? {
+    for m in read_manifests_strict(&wanted, facet)? {
         idx.insert(m);
     }
     Ok(idx)
@@ -241,7 +301,7 @@ fn pkg_metas_under(dir: &Path) -> Result<Vec<PathBuf>, Error> {
 /// only the pkg-meta paths it names -- the current set. A named pkg-meta
 /// missing from disk is a repo inconsistency and errors loudly rather than
 /// being skipped.
-fn load_pointer(repo_dir: &Path, targets_path: &Path) -> Result<RepoIndex, Error> {
+fn load_pointer(repo_dir: &Path, targets_path: &Path, facet: Facet) -> Result<RepoIndex, Error> {
     #[derive(serde::Deserialize)]
     struct Envelope {
         signed: pkg_tuf::Targets,
@@ -262,13 +322,13 @@ fn load_pointer(repo_dir: &Path, targets_path: &Path) -> Result<RepoIndex, Error
         .map(|k| repo_dir.join(k))
         .collect();
     let mut idx = RepoIndex::new();
-    for m in read_manifests_strict(&wanted)? {
+    for m in read_manifests_strict(&wanted, facet)? {
         idx.insert(m);
     }
     Ok(idx)
 }
 
-fn load_flat(dir: &Path, idx: &mut RepoIndex) -> Result<(), Error> {
+fn load_flat(dir: &Path, idx: &mut RepoIndex, facet: Facet) -> Result<(), Error> {
     for entry in std::fs::read_dir(dir).map_err(|e| Error::Io {
         path: dir.to_path_buf(),
         source: e,
@@ -285,14 +345,14 @@ fn load_flat(dir: &Path, idx: &mut RepoIndex) -> Result<(), Error> {
         if ext != "toml" && ext != "pkg-meta" {
             continue;
         }
-        idx.insert(read_manifest(&path)?);
+        idx.insert(read_manifest_facet(&path, facet)?);
     }
     Ok(())
 }
 
-fn load_canonical(pkgs_root: &Path, idx: &mut RepoIndex) -> Result<(), Error> {
+fn load_canonical(pkgs_root: &Path, idx: &mut RepoIndex, facet: Facet) -> Result<(), Error> {
     let paths = pkg_metas_under(pkgs_root)?;
-    for (path, m) in paths.iter().zip(read_manifests(&paths)) {
+    for (path, m) in paths.iter().zip(read_manifests(&paths, facet)) {
         // A single malformed manifest must not brick every command that walks
         // history: a long-superseded ca-trust build with a typo'd homepage
         // took out the whole local path this way. Skip it with a loud warning
@@ -315,20 +375,22 @@ fn load_canonical(pkgs_root: &Path, idx: &mut RepoIndex) -> Result<(), Error> {
 /// candidate list.
 ///
 /// Parsing is essentially the whole cost of building an index -- Common is
-/// 118 MiB of TOML across 18,998 manifests, and TOML parses at roughly
-/// 20 MiB/s -- and each file is independent, so this is the one place where
-/// spending cores buys seconds. It scales sub-linearly (allocator contention,
-/// not CPU): on 16 cores a Common+Base chain index goes 6.8s -> 2.3s.
+/// 113 MiB of TOML across 19,189 current manifests, and TOML parses at
+/// roughly 20 MiB/s -- and each file is independent, so this is the one place
+/// where spending cores buys seconds. It scales sub-linearly (allocator
+/// contention, not CPU): on 16 cores a Common+Base chain index goes 6.8s ->
+/// 2.3s. At [`Facet::Resolve`] most of those bytes are never parsed at all,
+/// which is the larger factor and the one that keeps scaling.
 ///
 /// Results come back one per input path so the caller owns the failure
 /// policy: the current-set loaders propagate the first error, the history
 /// walk skips a bad manifest with a warning.
-fn read_manifests(paths: &[PathBuf]) -> Vec<Result<Manifest, Error>> {
+fn read_manifests(paths: &[PathBuf], facet: Facet) -> Vec<Result<Manifest, Error>> {
     let n = paths.len();
     let workers = std::thread::available_parallelism().map_or(1, |w| w.get()).min(n);
     // Below these the thread setup costs more than the parse it saves.
     if n < PARALLEL_PARSE_MIN || workers < 2 {
-        return paths.iter().map(|p| read_manifest(p)).collect();
+        return paths.iter().map(|p| read_manifest_facet(p, facet)).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     // Work-stealing off one counter rather than fixed chunks: manifests differ
@@ -344,7 +406,7 @@ fn read_manifests(paths: &[PathBuf]) -> Vec<Result<Manifest, Error>> {
                         if i >= n {
                             return mine;
                         }
-                        mine.push((i, read_manifest(&paths[i])));
+                        mine.push((i, read_manifest_facet(&paths[i], facet)));
                     }
                 })
             })
@@ -361,24 +423,38 @@ fn read_manifests(paths: &[PathBuf]) -> Vec<Result<Manifest, Error>> {
 /// [`read_manifests`], failing on the first unreadable manifest in input
 /// order. What every current-set loader wants: the pointer named these, so
 /// one that will not parse is a broken repo, not a skippable oddity.
-fn read_manifests_strict(paths: &[PathBuf]) -> Result<Vec<Manifest>, Error> {
-    read_manifests(paths).into_iter().collect()
+fn read_manifests_strict(paths: &[PathBuf], facet: Facet) -> Result<Vec<Manifest>, Error> {
+    read_manifests(paths, facet).into_iter().collect()
 }
 
 /// Manifest count below which parsing stays on the calling thread.
 const PARALLEL_PARSE_MIN: usize = 64;
+
+/// Parse manifest bytes at `facet`. The single crossing from raw bytes to a
+/// `Manifest` in this crate, so the choice is made in exactly one place.
+pub fn parse_facet(bytes: &[u8], facet: Facet) -> Result<Manifest, pkg_format::Error> {
+    match facet {
+        Facet::Full => pkg_format::parse(bytes),
+        Facet::Resolve => pkg_format::parse_head(bytes, &resolution_relevant),
+    }
+}
 
 /// Read + parse one manifest. Every local index path funnels through here, so
 /// it is the single place the `-vvv` per-manifest waterfall has to live: a
 /// local index build is thousands of these, and "which manifests did we read,
 /// and what did each cost" is the only way to see where the seconds went.
 pub fn read_manifest(path: &Path) -> Result<Manifest, Error> {
+    read_manifest_facet(path, Facet::Full)
+}
+
+/// [`read_manifest`] at a chosen [`Facet`].
+pub fn read_manifest_facet(path: &Path, facet: Facet) -> Result<Manifest, Error> {
     let t = std::time::Instant::now();
     let bytes = std::fs::read(path).map_err(|e| Error::Io {
         path: path.to_path_buf(),
         source: e,
     })?;
-    let m = pkg_format::parse(&bytes).map_err(|e| Error::Manifest {
+    let m = parse_facet(&bytes, facet).map_err(|e| Error::Manifest {
         path: path.to_path_buf(),
         source: Box::new(e),
     })?;
@@ -455,13 +531,179 @@ mod tests {
         p
     }
 
+    /// The predicate is the contract between this crate and pkg-resolve's
+    /// `provides_interp`: exactly the paths that function can match.
+    #[test]
+    fn resolution_relevant_is_the_canonical_path_dirs_only() {
+        assert!(resolution_relevant("/usr/bin/python3"));
+        assert!(resolution_relevant("/usr/sbin/nologin"));
+        assert!(!resolution_relevant("/usr/bin/nested/thing"));
+        assert!(!resolution_relevant("/usr/libexec/helper"));
+        assert!(!resolution_relevant("/usr/share/doc/README"));
+        assert!(!resolution_relevant("/opt/thing/bin/lua"));
+    }
+
+    fn with_interp_require(name: &str, key: &str) -> Manifest {
+        let mut m = fixture(name, "1.0.0");
+        m.deps.requires.insert(
+            pkg_format::Capability::interp(key),
+            String::new(),
+        );
+        m
+    }
+
+    #[test]
+    fn interp_beyond_bindirs_ignores_what_a_head_index_can_answer() {
+        let mut idx = RepoIndex::new();
+        idx.insert(with_interp_require("a", "/usr/bin/sh"));
+        idx.insert(with_interp_require("b", "/usr/sbin/nologin"));
+        // A bare key is matched by basename under the bindirs, which the head
+        // index retains, so it is answerable too.
+        idx.insert(with_interp_require("c", "python3"));
+        assert!(interp_beyond_bindirs(&idx).is_empty());
+    }
+
+    #[test]
+    fn interp_beyond_bindirs_names_an_absolute_key_outside_them() {
+        let mut idx = RepoIndex::new();
+        idx.insert(with_interp_require("a", "/usr/bin/sh"));
+        idx.insert(with_interp_require("d", "/opt/thing/bin/lua"));
+        assert_eq!(interp_beyond_bindirs(&idx), vec!["/opt/thing/bin/lua".to_string()]);
+    }
+
+    /// The end-to-end property the facet rests on: resolution reaches the same
+    /// answer whether the index kept every file entry or only the ones it
+    /// reads. Interp (satisfied by shipping the interpreter) and a soname
+    /// floor (satisfied by the realname in the file list) are the two ways
+    /// a file entry can change a resolution outcome.
+    #[test]
+    fn resolve_facet_resolves_identically_to_full() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let mut interpreter = fixture("python3", "3.14.0");
+        interpreter.files = vec![
+            FileEntry::Regular(RegularFile {
+                path: "/usr/bin/python3".into(),
+                mode: 0o755,
+                sha256: "22".repeat(32),
+                size: 1,
+                uid: 0,
+                gid: 0,
+                build_id: None,
+            }),
+            FileEntry::Regular(RegularFile {
+                path: "/usr/share/python3/bulk".into(),
+                mode: 0o644,
+                sha256: "33".repeat(32),
+                size: 1,
+                uid: 0,
+                gid: 0,
+                build_id: None,
+            }),
+        ];
+
+        let mut lib = fixture("libfoo", "1.0.0");
+        lib.deps
+            .provides
+            .insert(pkg_format::Capability::soname("libfoo.so.1"), Default::default());
+        lib.files = vec![FileEntry::Regular(RegularFile {
+            path: "/usr/lib64/libfoo.so.1.2.3".into(),
+            mode: 0o755,
+            sha256: "44".repeat(32),
+            size: 1,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        })];
+
+        let mut app = fixture("app", "2.0.0");
+        app.deps
+            .requires
+            .insert(pkg_format::Capability::interp("python3"), String::new());
+        app.deps
+            .requires
+            .insert(pkg_format::Capability::interp("/usr/bin/python3"), String::new());
+        app.deps
+            .requires
+            .insert(pkg_format::Capability::soname("libfoo.so.1"), ">=1.2".into());
+
+        for m in [&interpreter, &lib, &app] {
+            write_canonical(tmp.path(), m);
+        }
+
+        let goal = pkg_resolve::Goal::Install(pkg_resolve::PackageSpec::any(
+            pkg_resolve::PackageId::new("app", "bin"),
+        ));
+        let solve = |facet| {
+            let idx = load(tmp.path(), facet).unwrap();
+            pkg_resolve::from_repo(&idx)
+                .resolve(std::slice::from_ref(&goal))
+                .map(|c| {
+                    let mut ids: Vec<String> =
+                        c.install.iter().map(|s| format!("{}-{}", s.id, s.version)).collect();
+                    ids.sort();
+                    ids
+                })
+                .map_err(|e| e.to_string())
+        };
+        let full = solve(Facet::Full);
+        assert!(full.is_ok(), "full-facet resolution failed: {full:?}");
+        assert_eq!(full, solve(Facet::Resolve));
+
+        // And the elision really happened, or the assertion above is vacuous.
+        let head = load(tmp.path(), Facet::Resolve).unwrap();
+        let bulk = head
+            .manifests()
+            .flat_map(|m| m.files.iter().map(FileEntry::path))
+            .any(|p| p == "/usr/share/python3/bulk");
+        assert!(!bulk, "resolve facet kept a file entry resolution never reads");
+    }
+
+    /// A soname floor met only by the realname in the file list. Eliding it
+    /// would make the provider look bare, and a bare provider satisfies any
+    /// floor -- so the failure mode is a silent yes, not a loud no.
+    #[test]
+    fn resolve_facet_keeps_an_unmet_soname_floor_unmet() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut lib = fixture("libfoo", "1.0.0");
+        lib.deps
+            .provides
+            .insert(pkg_format::Capability::soname("libfoo.so.1"), Default::default());
+        lib.files = vec![FileEntry::Regular(RegularFile {
+            path: "/usr/lib64/libfoo.so.1.0.0".into(),
+            mode: 0o755,
+            sha256: "44".repeat(32),
+            size: 1,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        })];
+        let mut app = fixture("app", "2.0.0");
+        app.deps
+            .requires
+            .insert(pkg_format::Capability::soname("libfoo.so.1"), ">=9.9".into());
+        for m in [&lib, &app] {
+            write_canonical(tmp.path(), m);
+        }
+        let goal = pkg_resolve::Goal::Install(pkg_resolve::PackageSpec::any(
+            pkg_resolve::PackageId::new("app", "bin"),
+        ));
+        for facet in [Facet::Full, Facet::Resolve] {
+            let idx = load(tmp.path(), facet).unwrap();
+            assert!(
+                pkg_resolve::from_repo(&idx).resolve(std::slice::from_ref(&goal)).is_err(),
+                "{facet:?}: a 1.0.0 realname must not satisfy a >=9.9 floor"
+            );
+        }
+    }
+
     #[test]
     fn load_walks_canonical_pkgs_tree() {
         let tmp = tempfile::tempdir().unwrap();
         let m = fixture("libfoo", "1.0.0");
         write_canonical(tmp.path(), &m);
 
-        let idx = load(tmp.path()).unwrap();
+        let idx = load(tmp.path(), Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
         assert!(idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"));
     }
@@ -481,7 +723,7 @@ mod tests {
         std::fs::create_dir_all(&bad_dir).unwrap();
         std::fs::write(bad_dir.join("pkg-meta"), b"this is not valid toml : : :").unwrap();
 
-        let idx = load(tmp.path()).unwrap();
+        let idx = load(tmp.path(), Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
         let versions: Vec<&str> =
             idx.candidates(&id).iter().map(|m| m.package.version.as_str()).collect();
@@ -501,7 +743,7 @@ mod tests {
         let canonical = fixture("libcanonical", "0.2.0");
         write_canonical(tmp.path(), &canonical);
 
-        let idx = load(tmp.path()).unwrap();
+        let idx = load(tmp.path(), Facet::Full).unwrap();
         let flat_id = pkg_resolve::PackageId::new("libflat", "bin");
         let canon_id = pkg_resolve::PackageId::new("libcanonical", "bin");
         assert!(idx
@@ -525,7 +767,7 @@ mod tests {
         )
         .unwrap();
 
-        let idx = load(tmp.path()).unwrap();
+        let idx = load(tmp.path(), Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
         assert!(idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"));
     }
@@ -545,7 +787,7 @@ mod tests {
         )
         .unwrap();
 
-        let idx = load(tmp.path()).unwrap();
+        let idx = load(tmp.path(), Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("libmeta", "bin");
         assert!(
             idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"),
@@ -582,7 +824,7 @@ mod tests {
         write_canonical(tmp.path(), &fixture("openssl", "4.0.1"));
         write_targets_pointer(tmp.path(), &["pkgs/openssl/bin/3.5.6/1/x86_64/pkg-meta"]);
 
-        let loaded = load_current(tmp.path()).unwrap();
+        let loaded = load_current(tmp.path(), Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("openssl", "bin");
         let cands = loaded.index.candidates(&id);
         assert_eq!(cands.len(), 1, "pointer names exactly one current build");
@@ -600,7 +842,7 @@ mod tests {
             tmp.path(),
             &["pkgs/libfoo/bin/1.0.0/1/x86_64/pkg-meta", "metadata/archive.json"],
         );
-        let loaded = load_current(tmp.path()).unwrap();
+        let loaded = load_current(tmp.path(), Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
         assert_eq!(loaded.index.candidates(&id).len(), 1);
     }
@@ -611,7 +853,7 @@ mod tests {
         // inconsistency: fail loud, do not silently drop it.
         let tmp = tempfile::tempdir().unwrap();
         write_targets_pointer(tmp.path(), &["pkgs/ghost/bin/1.0.0/1/x86_64/pkg-meta"]);
-        assert!(load_current(tmp.path()).is_err());
+        assert!(load_current(tmp.path(), Facet::Full).is_err());
     }
 
     #[test]
@@ -620,7 +862,7 @@ mod tests {
         // unambiguous -> indexed, no refusal.
         let tmp = tempfile::tempdir().unwrap();
         write_canonical(tmp.path(), &fixture("libfoo", "1.0.0"));
-        let loaded = load_current(tmp.path()).unwrap();
+        let loaded = load_current(tmp.path(), Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
         assert_eq!(loaded.index.candidates(&id).len(), 1);
         assert!(loaded.ambiguous.is_empty());
@@ -633,7 +875,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_canonical(tmp.path(), &fixture("openssl", "3.5.6"));
         write_canonical(tmp.path(), &fixture("openssl", "4.0.1"));
-        let loaded = load_current(tmp.path()).unwrap();
+        let loaded = load_current(tmp.path(), Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("openssl", "bin");
         assert!(
             loaded.index.candidates(&id).is_empty(),
@@ -653,7 +895,7 @@ mod tests {
         write_canonical(tmp.path(), &fixture("openssl", "3.5.6"));
         write_canonical(tmp.path(), &fixture("openssl", "4.0.1"));
         write_canonical(tmp.path(), &fixture("zlib", "1.3.1"));
-        let loaded = load_current(tmp.path()).unwrap();
+        let loaded = load_current(tmp.path(), Facet::Full).unwrap();
         let zlib = pkg_resolve::PackageId::new("zlib", "bin");
         assert_eq!(loaded.index.candidates(&zlib).len(), 1);
         assert!(loaded
@@ -688,7 +930,7 @@ mod tests {
         write_canonical(tmp.path(), &at_rel("openssl", "4.0.1", 1));
         write_pins(tmp.path(), "provisional_pins.json", &[("openssl", "3.5.6", 14)]);
 
-        let loaded = load_current_tiered(tmp.path(), true).unwrap();
+        let loaded = load_current_tiered(tmp.path(), true, Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("openssl", "bin");
         let cands = loaded.index.candidates(&id);
         assert_eq!(cands.len(), 1, "only the pinned N-V-R is current");
@@ -707,7 +949,7 @@ mod tests {
         write_canonical(tmp.path(), &at_rel("audit", "4.1.4", 17));
         write_pins(tmp.path(), "provisional_pins.json", &[("audit", "4.1.4", 17)]);
 
-        let loaded = load_current_tiered(tmp.path(), false).unwrap();
+        let loaded = load_current_tiered(tmp.path(), false, Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("audit", "bin");
         let cands = loaded.index.candidates(&id);
         assert_eq!(cands.len(), 1);
@@ -725,10 +967,10 @@ mod tests {
         write_pins(tmp.path(), "provisional_pins.json", &[("curl", "8.21.0", 5)]);
         let id = pkg_resolve::PackageId::new("curl", "bin");
 
-        let blessed = load_current_tiered(tmp.path(), false).unwrap();
+        let blessed = load_current_tiered(tmp.path(), false, Facet::Full).unwrap();
         assert_eq!(blessed.index.candidates(&id)[0].package.version, "8.20.0");
 
-        let staged = load_current_tiered(tmp.path(), true).unwrap();
+        let staged = load_current_tiered(tmp.path(), true, Facet::Full).unwrap();
         assert_eq!(staged.index.candidates(&id)[0].package.version, "8.21.0");
     }
 
@@ -739,7 +981,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_canonical(tmp.path(), &fixture("libfoo", "1.0.0"));
         write_targets_pointer(tmp.path(), &["pkgs/libfoo/bin/1.0.0/1/x86_64/pkg-meta"]);
-        let loaded = load_current_tiered(tmp.path(), false).unwrap();
+        let loaded = load_current_tiered(tmp.path(), false, Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
         assert_eq!(loaded.index.candidates(&id).len(), 1);
     }
@@ -756,7 +998,7 @@ mod tests {
             "provisional_pins.json",
             &[("bash", "5.3", 13), ("ghost", "9.9", 1)],
         );
-        let loaded = load_current_tiered(tmp.path(), true).unwrap();
+        let loaded = load_current_tiered(tmp.path(), true, Facet::Full).unwrap();
         assert_eq!(
             loaded.index.candidates(&pkg_resolve::PackageId::new("bash", "bin")).len(),
             1
@@ -783,7 +1025,7 @@ mod tests {
         // Drop a stray file right where the walk will encounter it.
         std::fs::write(tmp.path().join("pkgs").join("README"), b"not a manifest").unwrap();
 
-        let idx = load(tmp.path()).expect("stray non-pkg-meta file must not fail the walk");
+        let idx = load(tmp.path(), Facet::Full).expect("stray non-pkg-meta file must not fail the walk");
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
         assert!(idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"));
     }
@@ -804,7 +1046,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let n = PARALLEL_PARSE_MIN * 3;
         let paths = many_paths(tmp.path(), n);
-        let got = read_manifests_strict(&paths).unwrap();
+        let got = read_manifests_strict(&paths, Facet::Full).unwrap();
         assert_eq!(got.len(), n);
         for (i, m) in got.iter().enumerate() {
             assert_eq!(m.package.name, format!("p{i:04}"), "position {i}");
@@ -821,7 +1063,7 @@ mod tests {
         std::fs::write(&paths[90], b"also not a manifest").unwrap();
         let blamed = paths[7].clone();
         for _ in 0..8 {
-            let err = read_manifests_strict(&paths).unwrap_err();
+            let err = read_manifests_strict(&paths, Facet::Full).unwrap_err();
             assert!(
                 err.to_string().contains(blamed.to_str().unwrap()),
                 "expected the first bad path in input order, got: {err}"
@@ -830,7 +1072,7 @@ mod tests {
         // And a good run after a bad one is still clean.
         paths.remove(90);
         paths.remove(7);
-        assert!(read_manifests_strict(&paths).is_ok());
+        assert!(read_manifests_strict(&paths, Facet::Full).is_ok());
     }
 
     #[test]
@@ -841,7 +1083,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let paths = many_paths(tmp.path(), PARALLEL_PARSE_MIN * 2);
         std::fs::write(&paths[3], b"not a manifest").unwrap();
-        let idx = load(tmp.path()).expect("one bad manifest must not fail the walk");
+        let idx = load(tmp.path(), Facet::Full).expect("one bad manifest must not fail the walk");
         assert!(idx.candidates(&PackageId::new("p0003", "bin")).is_empty());
         assert_eq!(idx.candidates(&PackageId::new("p0004", "bin")).len(), 1);
         assert_eq!(idx.manifests().count(), paths.len() - 1);

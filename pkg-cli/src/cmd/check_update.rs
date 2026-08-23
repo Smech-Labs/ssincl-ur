@@ -171,7 +171,7 @@ fn exact_rows(
     args: &CheckUpdateArgs,
     installed: &BTreeMap<String, (String, u32)>,
 ) -> Result<Vec<Row>, Error> {
-    let chain = crate::common::build_chain(ctx, args.provisional)?;
+    let chain = crate::common::build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
     let state =
         pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     let mut goals = Vec::new();

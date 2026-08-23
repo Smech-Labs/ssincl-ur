@@ -52,7 +52,7 @@ fn resolve_closure(
 }
 
 pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
-    let repo_idx = repo_index_for(ctx)?;
+    let repo_idx = repo_index_for(ctx, crate::common::repo::Facet::Full)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx.json, &args.output);
@@ -99,7 +99,7 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
 }
 
 pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
-    let repo_idx = crate::common::current_index(ctx)?;
+    let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx.json, &args.output);
@@ -135,7 +135,7 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
 }
 
 pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
-    let repo_idx = crate::common::current_index(ctx)?;
+    let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx.json, &args.output);
@@ -172,7 +172,7 @@ pub fn image_with(
     args: ComposeImageArgs,
     spec: compose_disk::DiskImageSpec,
 ) -> Result<(), Error> {
-    let repo_idx = crate::common::current_index(ctx)?;
+    let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx.json, &args.output);

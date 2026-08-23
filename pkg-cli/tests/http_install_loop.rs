@@ -178,7 +178,7 @@ fn install_loop_against_http_repo_lands_file_on_rootfs() {
     let server = StubServer::new([(route, payload_bytes.clone())]);
 
     let ctx = ctx_with(repo_root.clone(), state_root.clone(), Some(server.base_url.clone()));
-    let repo_idx = repo::load(&ctx.repo_dir).expect("repo::load");
+    let repo_idx = repo::load(&ctx.repo_dir, repo::Facet::Full).expect("repo::load");
     let store = payload_store_for(&ctx).expect("payload_store_for");
 
     let mut engine = Engine::open_with(
