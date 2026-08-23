@@ -4,6 +4,7 @@ pub mod composition_toml;
 pub mod config;
 pub mod confirm;
 pub mod depgraph;
+pub mod full_manifests;
 pub mod offline_pins;
 pub mod pins;
 pub mod progress;
@@ -854,6 +855,42 @@ fn remote_pins_bytes(
 /// client's identity, and one URL configured under two roots must not share a
 /// snapshot. Process-wide is exactly one command, which is the intended
 /// lifetime of a snapshot.
+/// The repo's `archive.json` view, once per (url, root) per process.
+///
+/// It is a single hash-pinned target, but a large one -- 7.9 MiB for Common --
+/// and the paths that need it ask repeatedly: an explicit-version install
+/// resolves against it and then goes back for each selected manifest. Same
+/// keying and same lifetime rationale as [`tuf_client`].
+fn tuf_archive(
+    url: &str,
+    root_path: &std::path::Path,
+) -> Result<std::sync::Arc<pkg_fetch_blob::ArchiveView>, Error> {
+    type Archives = std::collections::BTreeMap<
+        (String, std::path::PathBuf),
+        std::sync::Arc<pkg_fetch_blob::ArchiveView>,
+    >;
+    static ARCHIVES: std::sync::OnceLock<std::sync::Mutex<Archives>> = std::sync::OnceLock::new();
+    let key = (url.to_string(), root_path.to_path_buf());
+    let mut map = ARCHIVES
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|e| Error::Resolve(format!("tuf archive registry poisoned: {e}")))?;
+    if let Some(a) = map.get(&key) {
+        return Ok(a.clone());
+    }
+    let client = tuf_client(url, root_path)?;
+    let view = client
+        .refresh()
+        .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
+    let archive = std::sync::Arc::new(
+        client
+            .fetch_archive(&view)
+            .map_err(|e| Error::Resolve(format!("fetch archive.json: {e}")))?,
+    );
+    map.insert(key, archive.clone());
+    Ok(archive)
+}
+
 fn tuf_client(
     url: &str,
     root_path: &std::path::Path,

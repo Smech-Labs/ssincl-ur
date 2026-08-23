@@ -85,13 +85,15 @@ fn remove_packages(ctx: &Ctx, args: &RemoveArgs, names: &[String]) -> Result<(),
     }
     drop(state);
     let p = verbose::phase(format!("repo local {} (full history)", ctx.repo_dir.display()));
-    let repo_idx = repo::load(&ctx.repo_dir, repo::Facet::Full)?;
+    let repo_idx = repo::load(&ctx.repo_dir, repo::Facet::Resolve)?;
     p.done_with(format!("{} ids", repo_idx.ids().count()));
     let store = FilesystemStore {
         dir: ctx.payload_dir.clone(),
     };
-    let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &store)
-        .map_err(|e| Error::Install(e.to_string()))?;
+    let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
+    let mut engine =
+        pkg_install::open_with_manifests(&ctx.state_root, &repo_idx, &store, &manifests)
+            .map_err(|e| Error::Install(e.to_string()))?;
     let p = verbose::phase("resolve + plan");
     let plan = engine
         .plan_with(&goals, pkg_install::PlanOptions { force: args.force })

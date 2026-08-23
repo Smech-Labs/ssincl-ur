@@ -46,7 +46,7 @@ use crate::common::{build_chain, payload_store_for, subpkg::expand_installed};
 ///
 /// The unit files are packaging, not code, which is why they are not here.
 pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
-    let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Full)?;
+    let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
 
     let state: State =
         pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
@@ -107,9 +107,11 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
 
     let repo_idx = chain.shadowed_index();
     let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
+    let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
     apply_goals(
         ctx,
         &repo_idx,
+        &manifests,
         &*store,
         goals,
         orphaned.len(),
@@ -176,6 +178,7 @@ fn reclaim_staged(ctx: &Ctx, keep: bool) {
 pub(crate) fn apply_goals(
     ctx: &Ctx,
     repo_idx: &pkg_resolve::RepoIndex,
+    manifests: &dyn pkg_install::ManifestSource,
     store: &dyn PayloadStore,
     goals: Vec<Goal>,
     held: usize,
@@ -183,7 +186,7 @@ pub(crate) fn apply_goals(
     force: bool,
     keep_staged: bool,
 ) -> Result<(), Error> {
-    let mut engine = pkg_install::open(&ctx.state_root, repo_idx, store)
+    let mut engine = pkg_install::open_with_manifests(&ctx.state_root, repo_idx, store, manifests)
         .map_err(|e| Error::Install(e.to_string()))?;
     crate::common::verbose::log(
         1,

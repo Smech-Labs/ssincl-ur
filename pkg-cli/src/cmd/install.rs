@@ -31,11 +31,11 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     // knows which those are.
     let repos = repo_labels(ctx);
     let (goals, repo_idx) = if specs.iter().any(|s| s.contains('=')) {
-        let idx = repo_index_for_history(ctx, crate::common::repo::Facet::Full)?;
+        let idx = repo_index_for_history(ctx, crate::common::repo::Facet::Resolve)?;
         let goals = expand_spec_goals(&idx, &specs, &repos, ctx)?;
         (goals, idx)
     } else {
-        let cr = current_repo(ctx, crate::common::repo::Facet::Full)?;
+        let cr = current_repo(ctx, crate::common::repo::Facet::Resolve)?;
         let goals = expand_spec_goals(&cr.index, &specs, &repos, ctx)?;
         for g in &goals {
             if let Goal::Install(spec) = g {
@@ -45,8 +45,12 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
         (goals, cr.index)
     };
     let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
-    let mut engine = pkg_install::open(&ctx.state_root, &repo_idx, &*store)
-        .map_err(|e| Error::Install(e.to_string()))?;
+    // The index above carries no file lists; the engine takes those, and the
+    // canonical bytes it identifies a package by, from here.
+    let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
+    let mut engine =
+        pkg_install::open_with_manifests(&ctx.state_root, &repo_idx, &*store, &manifests)
+            .map_err(|e| Error::Install(e.to_string()))?;
     let p = verbose::phase("resolve + plan");
     let plan = engine
         .plan_with(&goals, pkg_install::PlanOptions { force: args.force })

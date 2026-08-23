@@ -4,6 +4,43 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 84
 last_updated = "2026-08-23"
 notes = """
+2026-08-23 (the mutating verbs, fourth stage of the index-scaling work):
+install, upgrade, remove and autoremove now resolve against Facet::Resolve
+too, and take complete manifests from a new common/full_manifests.rs
+implementing pkg_install::ManifestSource (see pkg-install/STATUS.toml for
+why the engine cannot read them off the index).
+
+Measured on the live Common+Base chain, `pkg install --dry-run htop`
+(20,858 ids): 1.49s wall / 4.42s user -> 0.59s / 1.26s, 3.5x less CPU. The
+index build is 0.46s of that 0.59s and resolve+plan is 0.022s, so what is
+left really is the walk-and-parse. On the VM the wall clock tracks the CPU
+because there are fewer cores, which is the 5.3s the maintainer reported.
+
+FullManifests re-reads whole manifests from the same repos the index came
+from, keyed by repo_layout::pkgs_target_key off the head (which supplies the
+arch -- Selected does not carry one). No memo: about three calls per
+installed package, each a local read, and the remote arm goes through the
+content-addressed target cache the index build just populated, so it is a
+file read there too rather than a GET. Three layouts are covered because
+three exist: the canonical pkgs/ tree, the flat dev layout (matched on the
+payload digest, since there is no path to address it by), and archive.json
+for a superseded N-V-R that the current pointer does not name. That last one
+made archive.json worth memoizing per process next to tuf_client -- 7.9 MiB
+for Common, and the explicit-version path asks for it once per manifest.
+
+WHAT THE SOAK CAUGHT, and it is why the soak exists: hand-formatting the
+target key gets `lang/be@latin` wrong. The subpkg is escaped on disk
+(`lang/be\\x40latin`), repo-layout owns that encoding, and a locale-modifier
+subpkg would simply have failed to install. tests/full_manifests.rs
+(ignored; PKG_CLI_SOAK_REPOS=/data/repo/Common:/data/repo/Base) now walks
+the whole chain and asserts every head takes back to a byte-identical whole
+manifest -- 20,858 of them.
+
+Offline keeps Facet::Full and passes its index as its own source: there is
+nothing to go back to, so the index has to carry everything. apply_goals
+(shared by upgrade and offline) takes the source explicitly rather than
+building one, which is what keeps that true.
+
 2026-08-23 (Facet, second stage of the index-scaling work): the read-only
 commands stop parsing file lists they never look at. Every loader in
 common/repo.rs and every index build in common/mod.rs now takes a

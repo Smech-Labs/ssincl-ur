@@ -509,8 +509,11 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
     // `held` is zero by construction: a name the bundle does not carry is
     // unchanged, not orphaned, and saying otherwise restates the exact failure
     // this command exists to avoid.
+    // Offline: the index carries full manifests and is its own source, since
+    // there is nothing to go back to for the rest.
     super::upgrade::apply_goals(
         ctx,
+        &repo_idx,
         &repo_idx,
         &store as &dyn PayloadStore,
         goals,
