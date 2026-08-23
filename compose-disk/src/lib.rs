@@ -43,6 +43,7 @@ mod selection;
 mod repo;
 mod state;
 mod gpt;
+mod seed;
 mod writable_root;
 
 pub use assemble::{assemble_raw, copy_boot_to_esp, install_bootloader};
@@ -51,9 +52,10 @@ pub use guest::{apply as apply_guest_config, default_cmdline, seed_boot_entries,
 pub use selection::{expand_selection, is_runtime, NON_RUNTIME};
 pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore, RepoChain};
 pub use gpt::{
-    build_root_ext4, create_raw, esp_copy, esp_list, esp_mkdir, format_esp, partition, to_qcow2,
-    GptLayout, ALIGN, ROOT_PARTUUID, SECTOR,
+    build_root_ext4, create_raw, esp_copy, esp_list, esp_mkdir, format_esp, format_seed, partition,
+    seed_copy, seed_list, to_qcow2, GptLayout, ALIGN, ROOT_PARTUUID, SECTOR,
 };
+pub use seed::{write_seed, SeedSpec, DEFAULT_SEED_BYTES, NOCLOUD_LABEL};
 pub use writable_root::{
     build_ext4, open_writable_root, PayloadStore, RepoIndex, WritableRootComposer,
     DEFAULT_SIZE_BYTES,
@@ -103,6 +105,10 @@ pub struct DiskImageSpec {
     pub root_label: String,
     /// Guest configuration and boot-menu seeding. `None` skips both.
     pub guest: Option<GuestConfig>,
+    /// A NoCloud seed partition to provision from. `None` omits the partition,
+    /// leaving the two-partition layout byte-identical to what it was. Set it
+    /// for images that boot where no config drive can be attached.
+    pub seed: Option<SeedSpec>,
 }
 
 impl Default for DiskImageSpec {
@@ -115,6 +121,7 @@ impl Default for DiskImageSpec {
             esp_label: "URLINUXESP".to_string(),
             root_label: "urlinux-root".to_string(),
             guest: None,
+            seed: None,
         }
     }
 }
@@ -139,6 +146,8 @@ pub struct DiskImageComposer<'r, 's> {
     /// assembly. `None` composes the packages and nothing else -- a tree with
     /// no machine-id, no fstab and no boot menu, which will not boot itself.
     pub guest: Option<GuestConfig>,
+    /// The NoCloud seed partition, written after assembly. `None` omits it.
+    pub seed: Option<SeedSpec>,
     staging_dir: PathBuf,
     /// Where `finalize` writes the raw image: a sibling of `staging_dir`, so
     /// it is never nested inside the tree being imaged. Same rule as
@@ -168,6 +177,7 @@ pub fn open<'r, 's>(
         esp_label: spec.esp_label,
         root_label: spec.root_label,
         guest: spec.guest,
+        seed: spec.seed,
         output: raw_output_path(staging_dir),
         staging_dir: staging_dir.to_path_buf(),
         repo,
@@ -229,6 +239,19 @@ impl DiskImageComposer<'_, '_> {
             &self.esp_label,
             &self.root_label,
         )?;
+
+        // After assemble_raw, not inside it: the seed is provisioning input,
+        // not part of the boot chain, and keeping it out of assemble_raw means
+        // the seed can be rewritten on an already-built image without
+        // reformatting anything else.
+        if let Some(seed) = &self.seed {
+            let work = self
+                .output
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join("seed-staging");
+            seed::write_seed(&self.output, &layout, &work, seed)?;
+        }
         Ok(self.output.clone())
     }
 
@@ -237,7 +260,8 @@ impl DiskImageComposer<'_, '_> {
             DiskSize::Bytes(n) => n,
             DiskSize::Smallest => return Err(Error::Unimplemented("DiskSize::Smallest")),
         };
-        GptLayout::new(total, self.esp_bytes)
+        let seed_bytes = self.seed.as_ref().map_or(0, |s| s.bytes);
+        GptLayout::new_with_seed(total, self.esp_bytes, seed_bytes)
     }
 
     /// Run the ruleset against the staged tree. Rules match FHS paths, so the

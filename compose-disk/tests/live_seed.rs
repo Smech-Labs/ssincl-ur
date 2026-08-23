@@ -1,0 +1,159 @@
+//! The seed partition, built with the real tools.
+//!
+//! Gated on the tools themselves rather than on a repo: this exercises only
+//! `sgdisk`, `mkfs.fat` and `mtools`, needs no artifacts and no privilege, and
+//! the whole image is 1 GiB of sparse file. It is inert on a host missing
+//! any of them.
+//!
+//! What it is here to catch is the thing unit tests over `GptLayout` cannot:
+//! that the arithmetic the layout hands `sgdisk` and `mkfs.fat` actually
+//! produces a third partition those tools agree on, that the filesystem lands
+//! at the offset the layout claims, and that the label reaches the volume --
+//! because the label is the entire mechanism by which instance-setup finds
+//! this partition at boot.
+
+use std::path::Path;
+use std::process::Command;
+
+use compose_disk::{GptLayout, SeedSpec, ALIGN, NOCLOUD_LABEL};
+
+/// The ESP has a hard floor: below ~512 MiB at 4 KiB clusters a FAT32 cannot
+/// reach the 65525 clusters that make it a FAT32, and `format_esp` refuses
+/// rather than hand firmware a volume it will not read. Sizing this test's ESP
+/// under that floor is how the floor got rediscovered.
+const ESP_BYTES: u64 = 512 * 1024 * 1024;
+const SEED_BYTES: u64 = 16 * 1024 * 1024;
+const TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+
+fn have(tool: &str) -> bool {
+    Command::new(tool)
+        .arg("--help")
+        .output()
+        .map(|o| o.status.code().is_some())
+        .unwrap_or(false)
+}
+
+fn tools_present() -> bool {
+    ["sgdisk", "mkfs.fat", "mcopy", "mdir"].iter().all(|t| have(t))
+}
+
+fn build(dir: &Path) -> (std::path::PathBuf, GptLayout) {
+    let raw = dir.join("disk.raw");
+    let layout = GptLayout::new_with_seed(TOTAL_BYTES, ESP_BYTES, SEED_BYTES).expect("layout");
+    compose_disk::create_raw(&raw, &layout).expect("create_raw");
+    compose_disk::partition(&raw, &layout).expect("partition");
+    compose_disk::format_esp(&raw, &layout, "URLINUXESP").expect("format_esp");
+    (raw, layout)
+}
+
+fn scratch(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("compose-disk-seed-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("scratch");
+    d
+}
+
+#[test]
+fn the_seed_partition_carries_its_documents_and_its_label() {
+    if !tools_present() {
+        eprintln!("skipping: sgdisk/mkfs.fat/mtools not all present");
+        return;
+    }
+    let dir = scratch("documents");
+    let (raw, layout) = build(&dir);
+
+    let spec = SeedSpec {
+        bytes: SEED_BYTES,
+        label: NOCLOUD_LABEL.to_string(),
+        meta_data: Some("instance-id: urlinux-live\nlocal-hostname: urlinux-live\n".into()),
+        user_data: Some("#cloud-config\nusers:\n  - name: live-usb-user\n".into()),
+        network_config: None,
+    };
+    compose_disk::write_seed(&raw, &layout, &dir.join("work"), &spec).expect("write_seed");
+
+    let listing = compose_disk::seed_list(&raw, &layout).expect("seed_list");
+    assert!(listing.contains("meta-data"), "meta-data missing:\n{listing}");
+    assert!(listing.contains("user-data"), "user-data missing:\n{listing}");
+    assert!(
+        !listing.contains("network-config"),
+        "an absent document was written anyway:\n{listing}"
+    );
+
+    // The label is the whole mechanism: instance-setup resolves the seed
+    // through /dev/disk/by-label, so a volume without it is invisible no
+    // matter how correct its contents are. FAT stores it upper-cased.
+    assert!(
+        listing.to_lowercase().contains(NOCLOUD_LABEL),
+        "volume label missing:\n{listing}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sgdisk_reads_back_three_partitions_at_the_layout_offsets() {
+    if !tools_present() {
+        eprintln!("skipping: sgdisk/mkfs.fat/mtools not all present");
+        return;
+    }
+    let dir = scratch("table");
+    let (raw, layout) = build(&dir);
+
+    let out = Command::new("sgdisk")
+        .arg("-p")
+        .arg(&raw)
+        .output()
+        .expect("sgdisk -p");
+    let table = String::from_utf8_lossy(&out.stdout).to_string();
+
+    // Sector numbers, because that is the unit sgdisk prints and the unit the
+    // layout computes; a byte-offset assertion would be testing the test.
+    let seed_first = layout.seed_offset() / compose_disk::SECTOR;
+    let root_first = layout.root_offset() / compose_disk::SECTOR;
+    assert!(
+        table.contains(&seed_first.to_string()),
+        "no partition starts at the seed offset {seed_first}:\n{table}"
+    );
+    assert!(
+        table.contains(&root_first.to_string()),
+        "no partition starts at the root offset {root_first}:\n{table}"
+    );
+    assert!(
+        table.contains("EF00") && table.contains("0700") && table.contains("8304"),
+        "expected ESP + basic-data seed + discoverable root type codes:\n{table}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_seedless_image_still_partitions_into_exactly_two() {
+    if !tools_present() {
+        eprintln!("skipping: sgdisk/mkfs.fat/mtools not all present");
+        return;
+    }
+    let dir = scratch("seedless");
+    let raw = dir.join("disk.raw");
+    let layout = GptLayout::new(TOTAL_BYTES, ESP_BYTES).expect("layout");
+    compose_disk::create_raw(&raw, &layout).expect("create_raw");
+    compose_disk::partition(&raw, &layout).expect("partition");
+
+    let out = Command::new("sgdisk")
+        .arg("-p")
+        .arg(&raw)
+        .output()
+        .expect("sgdisk -p");
+    let table = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        !table.contains("0700"),
+        "a seedless layout emitted a seed partition:\n{table}"
+    );
+    // The root is partition 2 again, and starts immediately after the ESP.
+    let root_first = (ALIGN + ESP_BYTES) / compose_disk::SECTOR;
+    assert!(
+        table.contains(&root_first.to_string()),
+        "root not at {root_first}:\n{table}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

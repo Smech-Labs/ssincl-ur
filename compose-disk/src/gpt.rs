@@ -11,13 +11,25 @@
 //! same bytes):
 //!
 //! ```text
-//! 0                 1 MiB            1 MiB + esp_bytes      total - 1 MiB
-//! | protective MBR  | p1 EF00 ESP    | p2 8304 root         | backup GPT |
+//! 0                1 MiB          + esp_bytes    + seed_bytes    total - 1 MiB
+//! | protective MBR | p1 EF00 ESP  | p2 0700 seed | p3 8304 root  | backup GPT |
 //! ```
 //!
-//! Partition 2 carries the discoverable-partitions type GUID for x86-64 root
-//! (`8304`), so systemd's gpt-auto-generator can find the root without a
+//! The root partition carries the discoverable-partitions type GUID for x86-64
+//! root (`8304`), so systemd's gpt-auto-generator can find the root without a
 //! `root=` argument once the image boots through a bootloader.
+//!
+//! The seed partition is optional (`seed_bytes == 0` omits it entirely, and the
+//! remaining offsets are then byte-identical to the two-partition layout). It
+//! exists for images that must provision themselves with no config drive
+//! attached -- a USB stick booted on bare metal is the case. instance-setup
+//! finds its seed by *filesystem label* via `/dev/disk/by-label`, and a label
+//! needs a filesystem on a block device: there is no way to hand it content
+//! baked into the root at compose time, because its credential sink is
+//! `/run/credstore`, a tmpfs recreated empty on every boot. So the seed has to
+//! be a real partition. Making it a separate one rather than a directory on the
+//! ESP also means it mounts as its own volume when the stick is plugged into
+//! another machine, which is how an operator edits `user-data`.
 
 use std::path::Path;
 use std::process::Command;
@@ -38,6 +50,11 @@ const TYPE_ESP: &str = "EF00";
 /// GPT type code for a discoverable x86-64 root partition.
 const TYPE_ROOT_X86_64: &str = "8304";
 
+/// GPT type code for Microsoft basic data, which is what a plain FAT data
+/// partition is. Deliberately NOT an ESP type: firmware must not consider the
+/// seed a boot volume, and systemd's gpt-auto-generator must not mount it.
+const TYPE_SEED: &str = "0700";
+
 /// Fixed identifiers. The real composer derives these from the closure hash
 /// (PATH-TO-BOOTABLE-VM Q6); pinning them keeps the bring-up image
 /// byte-reproducible in the meantime.
@@ -50,6 +67,12 @@ const ESP_VOLUME_ID: &str = "55524c49";
 /// resolve `root=PARTUUID=`, so this is what belongs on the command line.
 pub const ROOT_PARTUUID: &str = "55524c49-4e55-4d00-0000-000000000002";
 
+/// The seed partition's GUID. Nothing resolves the seed by PARTUUID --
+/// instance-setup goes by filesystem label -- but a pinned value keeps the
+/// image byte-reproducible, same as the other three.
+const SEED_GUID: &str = "55524c49-4e55-4d00-0000-000000000003";
+const SEED_VOLUME_ID: &str = "5524c149";
+
 /// Where each partition sits inside the image file.
 ///
 /// Pure arithmetic -- no I/O -- so the offsets the formatters and the mounters
@@ -58,6 +81,8 @@ pub const ROOT_PARTUUID: &str = "55524c49-4e55-4d00-0000-000000000002";
 pub struct GptLayout {
     total_bytes: u64,
     esp_bytes: u64,
+    /// Zero means no seed partition at all, not a zero-length one.
+    seed_bytes: u64,
 }
 
 impl GptLayout {
@@ -65,23 +90,45 @@ impl GptLayout {
     /// is what boot-manager's keep-set mirrors there.
     pub const DEFAULT_ESP_BYTES: u64 = 512 * 1024 * 1024;
 
+    /// Smallest seed partition worth formatting. Under this a FAT16 cannot
+    /// reach the 4085 clusters that make it a FAT16 rather than a FAT12, and
+    /// the seed documents are a few KiB in any case.
+    pub const MIN_SEED_BYTES: u64 = 4 * 1024 * 1024;
+
     /// Both sizes must be whole MiB, and the root partition must have room
     /// left after the ESP and the reserved head/tail.
     pub fn new(total_bytes: u64, esp_bytes: u64) -> Result<Self, Error> {
-        if total_bytes % ALIGN != 0 || esp_bytes % ALIGN != 0 {
+        Self::new_with_seed(total_bytes, esp_bytes, 0)
+    }
+
+    /// As [`GptLayout::new`], plus a seed partition between the ESP and the
+    /// root. `seed_bytes == 0` yields exactly the two-partition layout.
+    pub fn new_with_seed(
+        total_bytes: u64,
+        esp_bytes: u64,
+        seed_bytes: u64,
+    ) -> Result<Self, Error> {
+        if total_bytes % ALIGN != 0 || esp_bytes % ALIGN != 0 || seed_bytes % ALIGN != 0 {
             return Err(Error::Layout(format!(
-                "total ({total_bytes}) and ESP ({esp_bytes}) sizes must be whole MiB"
+                "total ({total_bytes}), ESP ({esp_bytes}) and seed ({seed_bytes}) sizes must be whole MiB"
             )));
         }
-        let overhead = ALIGN * 2 + esp_bytes;
+        if seed_bytes != 0 && seed_bytes < Self::MIN_SEED_BYTES {
+            return Err(Error::Layout(format!(
+                "seed partition of {seed_bytes} bytes is under the {} minimum; 0 omits it entirely",
+                Self::MIN_SEED_BYTES
+            )));
+        }
+        let overhead = ALIGN * 2 + esp_bytes + seed_bytes;
         if total_bytes <= overhead {
             return Err(Error::Layout(format!(
-                "total {total_bytes} leaves no room for a root partition after {overhead} of ESP and GPT overhead"
+                "total {total_bytes} leaves no room for a root partition after {overhead} of ESP, seed and GPT overhead"
             )));
         }
         Ok(GptLayout {
             total_bytes,
             esp_bytes,
+            seed_bytes,
         })
     }
 
@@ -97,8 +144,21 @@ impl GptLayout {
         self.esp_bytes
     }
 
-    pub fn root_offset(&self) -> u64 {
+    /// True when this layout carries a seed partition.
+    pub fn has_seed(&self) -> bool {
+        self.seed_bytes != 0
+    }
+
+    pub fn seed_offset(&self) -> u64 {
         ALIGN + self.esp_bytes
+    }
+
+    pub fn seed_len(&self) -> u64 {
+        self.seed_bytes
+    }
+
+    pub fn root_offset(&self) -> u64 {
+        ALIGN + self.esp_bytes + self.seed_bytes
     }
 
     /// Everything between the ESP and the reserved tail, so the filesystem
@@ -113,6 +173,14 @@ impl GptLayout {
 
     fn esp_last_sector(&self) -> u64 {
         (self.esp_offset() + self.esp_len()) / SECTOR - 1
+    }
+
+    fn seed_first_sector(&self) -> u64 {
+        self.seed_offset() / SECTOR
+    }
+
+    fn seed_last_sector(&self) -> u64 {
+        (self.seed_offset() + self.seed_len()) / SECTOR - 1
     }
 
     fn root_first_sector(&self) -> u64 {
@@ -135,7 +203,8 @@ pub fn create_raw(image: &Path, layout: &GptLayout) -> Result<(), Error> {
     Ok(())
 }
 
-/// Write the GPT: an ESP and a discoverable x86-64 root partition.
+/// Write the GPT: an ESP, an optional seed partition, and a discoverable
+/// x86-64 root partition.
 pub fn partition(image: &Path, layout: &GptLayout) -> Result<(), Error> {
     run(
         "sgdisk",
@@ -144,40 +213,63 @@ pub fn partition(image: &Path, layout: &GptLayout) -> Result<(), Error> {
             image.display().to_string(),
         ],
     )?;
-    run(
-        "sgdisk",
-        &[
-            "-a".into(),
-            (ALIGN / SECTOR).to_string(),
-            "-n".into(),
-            format!(
-                "1:{}:{}",
-                layout.esp_first_sector(),
-                layout.esp_last_sector()
-            ),
-            "-t".into(),
-            format!("1:{TYPE_ESP}"),
-            "-c".into(),
-            "1:esp".into(),
-            "-u".into(),
-            format!("1:{ESP_GUID}"),
+    let mut args: Vec<String> = vec![
+        "-a".into(),
+        (ALIGN / SECTOR).to_string(),
+        "-n".into(),
+        format!(
+            "1:{}:{}",
+            layout.esp_first_sector(),
+            layout.esp_last_sector()
+        ),
+        "-t".into(),
+        format!("1:{TYPE_ESP}"),
+        "-c".into(),
+        "1:esp".into(),
+        "-u".into(),
+        format!("1:{ESP_GUID}"),
+    ];
+    // The root is the LAST partition either way, so its number moves with the
+    // seed's presence. Nothing resolves the root by partition number -- the
+    // cmdline names ROOT_PARTUUID and the type GUID is what gpt-auto-generator
+    // reads -- so the shift costs nothing.
+    let root_no = if layout.has_seed() {
+        args.extend([
             "-n".into(),
             format!(
                 "2:{}:{}",
-                layout.root_first_sector(),
-                layout.root_last_sector()
+                layout.seed_first_sector(),
+                layout.seed_last_sector()
             ),
             "-t".into(),
-            format!("2:{TYPE_ROOT_X86_64}"),
+            format!("2:{TYPE_SEED}"),
             "-c".into(),
-            "2:root".into(),
+            "2:seed".into(),
             "-u".into(),
-            format!("2:{ROOT_PARTUUID}"),
-            "-U".into(),
-            DISK_GUID.into(),
-            image.display().to_string(),
-        ],
-    )
+            format!("2:{SEED_GUID}"),
+        ]);
+        3
+    } else {
+        2
+    };
+    args.extend([
+        "-n".into(),
+        format!(
+            "{root_no}:{}:{}",
+            layout.root_first_sector(),
+            layout.root_last_sector()
+        ),
+        "-t".into(),
+        format!("{root_no}:{TYPE_ROOT_X86_64}"),
+        "-c".into(),
+        format!("{root_no}:root"),
+        "-u".into(),
+        format!("{root_no}:{ROOT_PARTUUID}"),
+        "-U".into(),
+        DISK_GUID.into(),
+        image.display().to_string(),
+    ]);
+    run("sgdisk", &args)
 }
 
 /// Below this, a volume is not FAT32 no matter what its BPB says. The FAT
@@ -251,6 +343,60 @@ pub fn format_esp(image: &Path, layout: &GptLayout, label: &str) -> Result<(), E
     )
 }
 
+/// Format the seed partition in place as FAT16, labelled `label`.
+///
+/// FAT16, not FAT32: the FAT type is derived from the cluster count, and a
+/// partition this small cannot reach [`FAT32_MIN_CLUSTERS`] (see
+/// [`format_esp`], where getting that wrong made firmware refuse the volume).
+/// Nothing here is read by firmware, so the only reader that matters is the
+/// kernel's vfat driver, which handles FAT16 identically. Cluster size is left
+/// to mkfs.fat: it derives one deterministically from the volume size, and
+/// pinning a value risks tripping the FAT16 ceiling instead of its floor.
+pub fn format_seed(image: &Path, layout: &GptLayout, label: &str) -> Result<(), Error> {
+    if !layout.has_seed() {
+        return Err(Error::Layout(
+            "format_seed on a layout with no seed partition".into(),
+        ));
+    }
+    run(
+        "mkfs.fat",
+        &[
+            "-F".into(),
+            "16".into(),
+            "-n".into(),
+            label.into(),
+            "-i".into(),
+            SEED_VOLUME_ID.into(),
+            format!("--offset={}", layout.seed_offset() / SECTOR),
+            image.display().to_string(),
+            (layout.seed_len() / 1024).to_string(),
+        ],
+    )
+}
+
+/// Copy a host file onto the seed partition at `dest` (an absolute FAT path).
+pub fn seed_copy(image: &Path, layout: &GptLayout, src: &Path, dest: &str) -> Result<(), Error> {
+    run(
+        "mcopy",
+        &[
+            "-i".into(),
+            seed_spec(image, layout),
+            "-o".into(),
+            src.display().to_string(),
+            format!("::{dest}"),
+        ],
+    )
+}
+
+/// List the seed partition, for verification after a build.
+pub fn seed_list(image: &Path, layout: &GptLayout) -> Result<String, Error> {
+    mdir(&seed_spec(image, layout))
+}
+
+fn seed_spec(image: &Path, layout: &GptLayout) -> String {
+    format!("{}@@{}", image.display(), layout.seed_offset())
+}
+
 /// Create directories on the ESP, parents first. Existing ones are not an
 /// error, so this is safe to re-run.
 pub fn esp_mkdir(image: &Path, layout: &GptLayout, dirs: &[&str]) -> Result<(), Error> {
@@ -292,9 +438,14 @@ pub fn esp_copy(image: &Path, layout: &GptLayout, src: &Path, dest: &str) -> Res
 
 /// List the ESP, for verification after a build.
 pub fn esp_list(image: &Path, layout: &GptLayout) -> Result<String, Error> {
+    mdir(&esp_spec(image, layout))
+}
+
+/// Recursive listing of an mtools image spec.
+fn mdir(spec: &str) -> Result<String, Error> {
     let out = Command::new("mdir")
         .arg("-i")
-        .arg(esp_spec(image, layout))
+        .arg(spec)
         .arg("-/")
         .arg("::/")
         .output()
@@ -421,6 +572,72 @@ mod tests {
         assert_eq!(l.root_first_sector(), l.esp_last_sector() + 1);
         assert_eq!(l.root_first_sector() % (ALIGN / SECTOR), 0);
         assert_eq!(l.root_last_sector(), l.total_bytes() / SECTOR - ALIGN / SECTOR - 1);
+    }
+
+    fn seeded() -> GptLayout {
+        GptLayout::new_with_seed(20 * GIB, GptLayout::DEFAULT_ESP_BYTES, 16 * ALIGN).unwrap()
+    }
+
+    #[test]
+    fn a_seedless_layout_has_the_offsets_it_had_before_seeds_existed() {
+        let l = layout();
+        assert!(!l.has_seed());
+        assert_eq!(l.seed_len(), 0);
+        assert_eq!(l.root_offset(), ALIGN + l.esp_len());
+    }
+
+    #[test]
+    fn the_seed_sits_between_the_esp_and_the_root_and_nothing_overlaps() {
+        let l = seeded();
+        assert!(l.has_seed());
+        assert_eq!(l.esp_offset() + l.esp_len(), l.seed_offset());
+        assert_eq!(l.seed_offset() + l.seed_len(), l.root_offset());
+        assert_eq!(l.root_offset() + l.root_len() + ALIGN, l.total_bytes());
+    }
+
+    #[test]
+    fn a_seed_takes_its_space_from_the_root_not_from_the_disk() {
+        let plain = layout();
+        let with_seed = seeded();
+        assert_eq!(plain.total_bytes(), with_seed.total_bytes());
+        assert_eq!(plain.esp_len(), with_seed.esp_len());
+        assert_eq!(plain.root_len() - with_seed.root_len(), with_seed.seed_len());
+    }
+
+    #[test]
+    fn seed_sector_bounds_are_inclusive_and_aligned() {
+        let l = seeded();
+        assert_eq!(l.seed_first_sector(), l.esp_last_sector() + 1);
+        assert_eq!(l.seed_last_sector(), l.root_first_sector() - 1);
+        assert_eq!(l.seed_first_sector() % (ALIGN / SECTOR), 0);
+    }
+
+    #[test]
+    fn a_seed_under_the_minimum_is_refused_rather_than_rounded_up() {
+        let under = GptLayout::MIN_SEED_BYTES - ALIGN;
+        assert!(GptLayout::new_with_seed(20 * GIB, GptLayout::DEFAULT_ESP_BYTES, under).is_err());
+        assert!(GptLayout::new_with_seed(
+            20 * GIB,
+            GptLayout::DEFAULT_ESP_BYTES,
+            GptLayout::MIN_SEED_BYTES
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn a_seed_that_leaves_no_room_for_a_root_is_refused() {
+        let esp = 16 * ALIGN;
+        // Head + tail + ESP + seed exactly fills the disk: no root fits.
+        assert!(GptLayout::new_with_seed(esp + 2 * ALIGN + 8 * ALIGN, esp, 8 * ALIGN).is_err());
+        assert!(GptLayout::new_with_seed(esp + 3 * ALIGN + 8 * ALIGN, esp, 8 * ALIGN).is_ok());
+    }
+
+    #[test]
+    fn a_seed_size_that_is_not_whole_mib_is_refused() {
+        assert!(
+            GptLayout::new_with_seed(20 * GIB, GptLayout::DEFAULT_ESP_BYTES, 16 * ALIGN + 1)
+                .is_err()
+        );
     }
 
     #[test]
