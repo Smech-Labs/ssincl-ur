@@ -466,14 +466,12 @@ impl ApproveContext {
 /// filesystem, and the accept path deliberately does not use one.
 #[derive(Default)]
 pub struct GatePreviewCache {
-    overlays: Vec<(Vec<PathBuf>, crate::abi_index::RustlibScan)>,
-    sonames: Vec<(Vec<PathBuf>, crate::abi_index::SonameOverlay)>,
-    resolutions: Vec<(Vec<PathBuf>, crate::abi_index::ResolutionIndex)>,
+    stacks: Vec<(Vec<PathBuf>, crate::abi_index::OverlayIndexes)>,
 }
 
 impl GatePreviewCache {
-    /// Both cached walks for `roots`, in one borrow -- the gate needs them
-    /// together and they live in separate fields.
+    /// Every cached index for `roots`, in one borrow -- the gate needs them
+    /// together, and they come out of one walk.
     fn overlays_for(
         &mut self,
         roots: &[PathBuf],
@@ -482,47 +480,15 @@ impl GatePreviewCache {
         &crate::abi_index::SonameOverlay,
         &crate::abi_index::ResolutionIndex,
     ) {
-        let rustlib = self.rustlib_at(roots);
-        let soname = self.soname_at(roots);
-        let resolution = self.resolution_at(roots);
-        (
-            &self.overlays[rustlib].1,
-            &self.sonames[soname].1,
-            &self.resolutions[resolution].1,
-        )
-    }
-
-    fn resolution_at(&mut self, roots: &[PathBuf]) -> usize {
-        match self.resolutions.iter().position(|(r, _)| r == roots) {
+        let at = match self.stacks.iter().position(|(r, _)| r == roots) {
             Some(i) => i,
             None => {
-                self.resolutions
-                    .push((roots.to_vec(), crate::abi_index::ResolutionIndex::load(roots)));
-                self.resolutions.len() - 1
+                self.stacks.push((roots.to_vec(), crate::abi_index::overlay_indexes(roots)));
+                self.stacks.len() - 1
             }
-        }
-    }
-
-    fn rustlib_at(&mut self, roots: &[PathBuf]) -> usize {
-        match self.overlays.iter().position(|(r, _)| r == roots) {
-            Some(i) => i,
-            None => {
-                self.overlays
-                    .push((roots.to_vec(), crate::abi_index::overlay_rustlib_index(roots)));
-                self.overlays.len() - 1
-            }
-        }
-    }
-
-    fn soname_at(&mut self, roots: &[PathBuf]) -> usize {
-        match self.sonames.iter().position(|(r, _)| r == roots) {
-            Some(i) => i,
-            None => {
-                self.sonames
-                    .push((roots.to_vec(), crate::abi_index::overlay_soname_index(roots)));
-                self.sonames.len() - 1
-            }
-        }
+        };
+        let idx = &self.stacks[at].1;
+        (&idx.rustlib, &idx.soname, &idx.resolution)
     }
 }
 

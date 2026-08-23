@@ -17,7 +17,6 @@ use autobuilder_rebuild::{
     classify_requires_caps,
 };
 use pkg_format::Manifest;
-use serde::Deserialize;
 
 /// Reverse-dependency index built from a stage repo's `pkgs/` tree.
 /// Holds, per recipe, the union of ABI capabilities it requires (soname +
@@ -34,27 +33,12 @@ impl StageRepoIndex {
     /// under-reports when the repo is absent, never invents consumers.
     pub fn load(stage_root: &Path) -> Self {
         let mut requires: BTreeMap<String, BTreeSet<AbiCap>> = BTreeMap::new();
-        let pins = repo_pins(stage_root);
-        let pkgs = stage_root.join("pkgs");
-        let Ok(entries) = std::fs::read_dir(&pkgs) else {
-            return Self { requires };
-        };
-        for entry in entries.flatten() {
-            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
+        walk_root_heads(stage_root, |recipe, _path, head| {
+            let set = requires.entry(recipe.to_string()).or_default();
+            for cap in classify_requires_caps(&head.manifest) {
+                set.insert(cap);
             }
-            let recipe = entry.file_name().to_string_lossy().into_owned();
-            let manifests = latest_nvr_manifests(&entry.path(), pins.get(&recipe));
-            if manifests.is_empty() {
-                continue;
-            }
-            let set = requires.entry(recipe).or_default();
-            for m in &manifests {
-                for cap in classify_requires_caps(m) {
-                    set.insert(cap);
-                }
-            }
-        }
+        });
         Self { requires }
     }
 }
@@ -280,129 +264,63 @@ pub fn overlay_soname_index(roots: &[PathBuf]) -> SonameOverlay {
     }
 }
 
+/// Every index a promotion gate reads, from one pass over the overlay stack.
+///
+/// The three used to walk separately: rustlib and resolution each read every
+/// winning pkg-meta and soname read every head, so previewing a closure paid
+/// for the tree two and a half times over. They are folds over the same
+/// stream of heads, so one walk feeds all of them.
+///
+/// Any gate added later that wants a stage-repo answer belongs in this fold.
+/// A fourth walk beside it is how the preview got slow twice.
+pub struct OverlayIndexes {
+    pub rustlib: RustlibScan,
+    pub soname: SonameOverlay,
+    pub resolution: ResolutionIndex,
+}
+
+pub fn overlay_indexes(roots: &[PathBuf]) -> OverlayIndexes {
+    let mut rustlib = RustlibAcc::default();
+    let mut resolution = ResolutionIndex::default();
+    let mut soname = Vec::with_capacity(roots.len());
+    for root in roots {
+        let mut providers = Vec::new();
+        walk_root_heads(root, |recipe, path, head| {
+            rustlib.absorb(recipe, &head.manifest, None);
+            resolution.absorb_head(head);
+            let sonames = soname_provide_keys(&head.manifest);
+            if !sonames.is_empty() {
+                providers.push(SonameProvider { path: path.to_path_buf(), sonames });
+            }
+        });
+        soname.push(providers);
+    }
+    OverlayIndexes {
+        rustlib: rustlib.finish(),
+        soname: SonameOverlay { roots: soname },
+        resolution,
+    }
+}
+
 /// Every winning-N-V-R pkg-meta under `<root>/pkgs` that declares at least one
 /// soname provide, with those soname keys.
 fn root_soname_providers(root: &Path) -> Vec<SonameProvider> {
     let mut out = Vec::new();
-    let pins = repo_pins(root);
-    let Ok(entries) = std::fs::read_dir(root.join("pkgs")) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
+    walk_root_heads(root, |_recipe, path, head| {
+        let sonames = soname_provide_keys(&head.manifest);
+        if !sonames.is_empty() {
+            out.push(SonameProvider { path: path.to_path_buf(), sonames });
         }
-        let recipe = entry.file_name().to_string_lossy().into_owned();
-        out.extend(latest_nvr_soname_providers(&entry.path(), pins.get(&recipe)));
-    }
+    });
     out
 }
 
-/// Cheap head of a pkg-meta: just the `[package]` N-V-R and the keys of
-/// `[deps.provides.soname]`. Unknown tables (payload, requires, files,
-/// signature, ...) are ignored by serde, so this parses against the head
-/// slice without the file manifest.
-#[derive(Deserialize)]
-struct SonameHead {
-    package: HeadPackage,
-    #[serde(default)]
-    deps: HeadDeps,
-}
-
-#[derive(Deserialize)]
-struct HeadPackage {
-    version: String,
-    release: u32,
-}
-
-#[derive(Deserialize, Default)]
-struct HeadDeps {
-    #[serde(default)]
-    provides: HeadProvides,
-}
-
-#[derive(Deserialize, Default)]
-struct HeadProvides {
-    #[serde(default)]
-    soname: BTreeMap<String, toml::Value>,
-}
-
-/// Read a pkg-meta only up to (excluding) the first `[[files]]` table.
-/// The canonical writer emits `[[files]]` after `[package]`/`[deps]` with
-/// only `[signature]` after it, so the head carries everything
-/// [`SonameHead`] reads and stays valid TOML (complete tables). Stopping
-/// the read here is what keeps the kernel's ~20MB file manifest off both
-/// the I/O and the parser. `None` if unreadable / the head won't parse.
-fn read_soname_head(path: &Path) -> Option<(NvrKey, BTreeSet<String>)> {
-    use std::io::BufRead;
-    let reader = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let mut head = String::new();
-    for line in reader.lines() {
-        let line = line.ok()?;
-        if line.trim_end() == "[[files]]" {
-            break;
-        }
-        head.push_str(&line);
-        head.push('\n');
-    }
-    let head: SonameHead = toml::from_str(&head).ok()?;
-    let sonames = head.deps.provides.soname.into_keys().collect();
-    Some((NvrKey::new(&head.package.version, head.package.release), sonames))
-}
-
-fn collect_soname_heads(dir: &Path, out: &mut Vec<(PathBuf, NvrKey, BTreeSet<String>)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(ft) = entry.file_type() else { continue };
-        if ft.is_dir() {
-            collect_soname_heads(&path, out);
-        } else if entry.file_name() == "pkg-meta" {
-            if let Some((nvr, sonames)) = read_soname_head(&path) {
-                out.push((path, nvr, sonames));
-            }
-        }
-    }
-}
-
-/// The soname-declaring pkg-metas of `recipe_dir`'s winning N-V-R. Empty when
-/// that build declares none -- the common case, and what lets the caller skip
-/// a full parse of the whole recipe.
-///
-/// The N-V-R comes from the paths ([`latest_nvr_manifest_paths`]) so the head
-/// read is proportional to one build rather than to every build ever made
-/// here: a real recipe dir holds every N-V-R it has ever had, and reading all
-/// their heads just to find the winner is the bulk of a stage-repo walk. Only
-/// a layout the path parser cannot key falls back to reading every head.
-fn latest_nvr_soname_providers(
-    recipe_dir: &Path,
-    pin: Option<&(String, i64)>,
-) -> Vec<SonameProvider> {
-    if let Some(paths) = latest_nvr_manifest_paths(recipe_dir, pin) {
-        return paths
-            .into_iter()
-            .filter_map(|path| {
-                let (_, sonames) = read_soname_head(&path)?;
-                (!sonames.is_empty()).then_some(SonameProvider { path, sonames })
-            })
-            .collect();
-    }
-    let mut heads = Vec::new();
-    collect_soname_heads(recipe_dir, &mut heads);
-    // Named pointer first: the pinned N-V-R when present here (a lingering
-    // higher build never shadows it), else newest-on-disk (soft fallback).
-    let pinned = pin
-        .and_then(|(pv, pr)| u32::try_from(*pr).ok().map(|r| NvrKey::new(pv, r)))
-        .filter(|target| heads.iter().any(|(_, nvr, _)| nvr == target));
-    let Some(best) = pinned.or_else(|| heads.iter().map(|(_, nvr, _)| nvr.clone()).max()) else {
-        return Vec::new();
-    };
-    heads
-        .into_iter()
-        .filter(|(_, nvr, sonames)| *nvr == best && !sonames.is_empty())
-        .map(|(path, _, sonames)| SonameProvider { path, sonames })
+fn soname_provide_keys(m: &Manifest) -> BTreeSet<String> {
+    m.deps
+        .provides
+        .keys()
+        .filter(|c| c.namespace.as_str() == "soname")
+        .map(|c| c.name.clone())
         .collect()
 }
 
@@ -462,31 +380,7 @@ pub struct RustlibLink {
 /// roots at the same token appears once. Unreadable roots contribute nothing,
 /// the same conservative direction as [`StageRepoIndex::load`].
 pub fn overlay_rustlib_links(roots: &[PathBuf], bases: &BTreeSet<String>) -> Vec<RustlibLink> {
-    let mut out = BTreeSet::new();
-    for root in roots {
-        let pins = repo_pins(root);
-        let Ok(entries) = std::fs::read_dir(root.join("pkgs")) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
-            }
-            let consumer = entry.file_name().to_string_lossy().into_owned();
-            for m in latest_nvr_manifests(&entry.path(), pins.get(&consumer)) {
-                for cap in classify_requires_caps(&m) {
-                    if cap.namespace == "rustlib" && bases.contains(&cap.base) {
-                        out.insert(RustlibLink {
-                            crate_name: cap.base.clone(),
-                            consumer: consumer.clone(),
-                            token: cap.token.clone(),
-                        });
-                    }
-                }
-            }
-        }
-    }
-    out.into_iter().collect()
+    overlay_rustlib_scan(roots, bases).0
 }
 
 /// Which recipes across a stage-repo overlay stack currently provide each
@@ -548,45 +442,44 @@ pub fn filter_rustlib_scan(index: &RustlibScan, bases: &BTreeSet<String>) -> Rus
 }
 
 fn scan_overlay_rustlib(roots: &[PathBuf], bases: Option<&BTreeSet<String>>) -> RustlibScan {
-    let keep = |base: &str| bases.is_none_or(|b| b.contains(base));
-    let mut links = BTreeSet::new();
-    let mut provides: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    let mut acc = RustlibAcc::default();
     for root in roots {
-        let pins = repo_pins(root);
-        let Ok(entries) = std::fs::read_dir(root.join("pkgs")) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
+        walk_root_heads(root, |recipe, _path, head| acc.absorb(recipe, &head.manifest, bases));
+    }
+    acc.finish()
+}
+
+/// The rustlib half of a stage-repo walk, as a fold -- so the shared walk in
+/// [`overlay_indexes`] and the filtered single-candidate scan build it the
+/// same way.
+#[derive(Default)]
+struct RustlibAcc {
+    links: BTreeSet<RustlibLink>,
+    provides: BTreeMap<(String, String), BTreeSet<String>>,
+}
+
+impl RustlibAcc {
+    fn absorb(&mut self, recipe: &str, m: &Manifest, bases: Option<&BTreeSet<String>>) {
+        let keep = |base: &str| bases.is_none_or(|b| b.contains(base));
+        for cap in classify_requires_caps(m) {
+            if cap.namespace == "rustlib" && keep(&cap.base) {
+                self.links.insert(RustlibLink {
+                    crate_name: cap.base,
+                    consumer: recipe.to_string(),
+                    token: cap.token,
+                });
             }
-            let recipe = entry.file_name().to_string_lossy().into_owned();
-            let manifests = match latest_nvr_manifest_paths(&entry.path(), pins.get(&recipe)) {
-                Some(paths) => rustlib_manifests(&paths),
-                None => latest_nvr_manifests(&entry.path(), pins.get(&recipe)),
-            };
-            for m in manifests {
-                for cap in classify_requires_caps(&m) {
-                    if cap.namespace == "rustlib" && keep(&cap.base) {
-                        links.insert(RustlibLink {
-                            crate_name: cap.base.clone(),
-                            consumer: recipe.clone(),
-                            token: cap.token.clone(),
-                        });
-                    }
-                }
-                for cap in classify_provides_caps(&m) {
-                    if cap.namespace == "rustlib" && keep(&cap.base) {
-                        provides
-                            .entry((cap.base.clone(), cap.token.clone()))
-                            .or_default()
-                            .insert(recipe.clone());
-                    }
-                }
+        }
+        for cap in classify_provides_caps(m) {
+            if cap.namespace == "rustlib" && keep(&cap.base) {
+                self.provides.entry((cap.base, cap.token)).or_default().insert(recipe.to_string());
             }
         }
     }
-    (links.into_iter().collect(), provides)
+
+    fn finish(self) -> RustlibScan {
+        (self.links.into_iter().collect(), self.provides)
+    }
 }
 
 /// Numeric-dotted interface-token components, reusing the N-V-R ordering
@@ -731,21 +624,6 @@ fn latest_nvr_manifest_paths(recipe_dir: &Path, pin: Option<&(String, i64)>) -> 
     )
 }
 
-/// Parse only if the bytes mention `rustlib` at all. A manifest with no such
-/// substring cannot yield a rustlib capability, and most do not -- a recipe's
-/// winning N-V-R can span hundreds of manifests once localized subpackages
-/// (`lang/<locale>`) are counted, none of which carry crate deps.
-fn rustlib_manifests(paths: &[PathBuf]) -> Vec<Manifest> {
-    paths
-        .iter()
-        .filter_map(|p| {
-            let bytes = std::fs::read(p).ok()?;
-            bytes.windows(7).any(|w| w == b"rustlib").then_some(bytes)
-        })
-        .filter_map(|bytes| pkg_format::parse(&bytes).ok())
-        .collect()
-}
-
 /// `(version, release)` from a `<subpkg>[/<locale>]/<version>/<release>/<arch>/pkg-meta`
 /// path under `recipe_dir`. `None` if the shape does not match or the release
 /// is not numeric -- the caller then falls back to reading the manifests.
@@ -797,6 +675,166 @@ fn collect_pkg_metas(dir: &Path, out: &mut Vec<Manifest>) {
             if let Ok(m) = pkg_format::parse(&bytes) {
                 out.push(m);
             }
+        }
+    }
+}
+
+/// One pkg-meta read the cheap way: everything outside the `[[files]]` table
+/// parsed by the canonical parser, plus the bindir paths the resolution gate
+/// needs, lifted from the file table by a byte scan.
+///
+/// A stage-repo walk touches every winning-N-V-R pkg-meta in every root, and
+/// roughly three quarters of those bytes are the file manifest -- 127MB of it
+/// in Common alone. Handing that to `pkg_format::parse` builds a `FileEntry`
+/// per file, several `String`s each, only for the walks to drop all but the
+/// `/usr/bin` and `/usr/sbin` entries. That allocation storm, not the I/O, is
+/// what put a closure-wide gate preview back at ten seconds.
+pub(crate) struct MetaHead {
+    manifest: Manifest,
+    /// Non-directory paths whose parent is exactly `/usr/bin` or `/usr/sbin`.
+    bindirs: Vec<String>,
+}
+
+impl MetaHead {
+    fn nvr(&self) -> NvrKey {
+        NvrKey::new(&self.manifest.package.version, self.manifest.package.release)
+    }
+}
+
+/// The canonical writer emits `[[files]]` after `[meta]` and `[signature]`
+/// after the files, so head + signature is a complete manifest minus its file
+/// list and goes through `pkg_format::parse` unchanged -- there is no second
+/// schema here to drift from the real one. `None` if the file is unreadable or
+/// the reassembled manifest will not parse.
+fn read_meta_head(path: &Path) -> Option<MetaHead> {
+    let bytes = std::fs::read(path).ok()?;
+    let Some(files_at) = section_start(&bytes, b"[[files]]") else {
+        return Some(MetaHead { manifest: pkg_format::parse(&bytes).ok()?, bindirs: Vec::new() });
+    };
+    let (bindirs, sig_at) = scan_file_table(&bytes[files_at..]);
+    let mut head = Vec::with_capacity(files_at + 512);
+    head.extend_from_slice(&bytes[..files_at]);
+    if let Some(sig) = sig_at {
+        head.extend_from_slice(&bytes[files_at + sig..]);
+    }
+    Some(MetaHead { manifest: pkg_format::parse(&head).ok()?, bindirs })
+}
+
+/// Byte offset of the line that is exactly `header`.
+fn section_start(bytes: &[u8], header: &[u8]) -> Option<usize> {
+    let mut at = 0usize;
+    for line in bytes.split(|&b| b == b'\n') {
+        if trim_cr(line) == header {
+            return Some(at);
+        }
+        at += line.len() + 1;
+    }
+    None
+}
+
+fn trim_cr(line: &[u8]) -> &[u8] {
+    line.strip_suffix(b"\r").unwrap_or(line)
+}
+
+/// The bindir paths in a `[[files]]` region, and the offset of the
+/// `[signature]` line that ends it.
+///
+/// One byte of lookahead settles the overwhelming majority of lines: only
+/// `path`, `type` and a section header can matter, and the canonical writer
+/// emits `path` before `type` in every entry shape.
+fn scan_file_table(tail: &[u8]) -> (Vec<String>, Option<usize>) {
+    let mut out = Vec::new();
+    let mut pending: Option<String> = None;
+    let mut at = 0usize;
+    for raw in tail.split(|&b| b == b'\n') {
+        let line = trim_cr(raw);
+        match line.first() {
+            Some(b'p') => {
+                if let Some(v) = line.strip_prefix(b"path = ") {
+                    pending = toml_string(v).filter(|p| is_bindir_path(p));
+                }
+            }
+            Some(b't') => {
+                if let Some(v) = line.strip_prefix(b"type = ") {
+                    if v != b"\"directory\"" {
+                        out.extend(pending.take());
+                    }
+                    pending = None;
+                }
+            }
+            Some(b'[') if line == b"[signature]" => return (out, Some(at)),
+            _ => {}
+        }
+        at += raw.len() + 1;
+    }
+    (out, None)
+}
+
+fn is_bindir_path(path: &str) -> bool {
+    matches!(path.rsplit_once('/').map(|(d, _)| d), Some("/usr/bin") | Some("/usr/sbin"))
+}
+
+/// A TOML basic string value. The fast path is the unescaped one, which is
+/// every path in a real repo; anything carrying an escape goes back through
+/// the real parser rather than a hand-rolled unescape.
+fn toml_string(value: &[u8]) -> Option<String> {
+    let s = std::str::from_utf8(value).ok()?;
+    let inner = s.strip_prefix('"')?.strip_suffix('"')?;
+    if !inner.contains('\\') {
+        return Some(inner.to_string());
+    }
+    toml::from_str::<BTreeMap<String, String>>(&format!("v = {s}"))
+        .ok()?
+        .into_values()
+        .next()
+}
+
+/// Every pkg-meta of `recipe_dir`'s winning N-V-R, read as a head. Same
+/// selection as [`latest_nvr_manifests`] -- named pointer first, else
+/// newest-on-disk -- and the same path-derived shortcut, so only a layout the
+/// path parser cannot key reads more than one build's worth of files.
+fn winning_heads(recipe_dir: &Path, pin: Option<&(String, i64)>) -> Vec<(PathBuf, MetaHead)> {
+    if let Some(paths) = latest_nvr_manifest_paths(recipe_dir, pin) {
+        return paths
+            .into_iter()
+            .filter_map(|path| {
+                let head = read_meta_head(&path)?;
+                Some((path, head))
+            })
+            .collect();
+    }
+    let mut all: Vec<(PathBuf, MetaHead)> = repo_layout::pkg_meta_paths(recipe_dir)
+        .filter_map(Result::ok)
+        .filter_map(|path| {
+            let head = read_meta_head(&path)?;
+            Some((path, head))
+        })
+        .collect();
+    let pinned = pin
+        .and_then(|(pv, pr)| u32::try_from(*pr).ok().map(|r| NvrKey::new(pv, r)))
+        .filter(|want| all.iter().any(|(_, h)| h.nvr() == *want));
+    let Some(best) = pinned.or_else(|| all.iter().map(|(_, h)| h.nvr()).max()) else {
+        return Vec::new();
+    };
+    all.retain(|(_, h)| h.nvr() == best);
+    all
+}
+
+/// Call `f` once per pkg-meta of every recipe's winning N-V-R under
+/// `<root>/pkgs`. Every stage-repo walk goes through here, so a repo is read
+/// once per walk and the walks cannot drift apart in which build they picked.
+fn walk_root_heads(root: &Path, mut f: impl FnMut(&str, &Path, &MetaHead)) {
+    let pins = repo_pins(root);
+    let Ok(entries) = std::fs::read_dir(root.join("pkgs")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let recipe = entry.file_name().to_string_lossy().into_owned();
+        for (path, head) in winning_heads(&entry.path(), pins.get(&recipe)) {
+            f(&recipe, &path, &head);
         }
     }
 }
@@ -950,35 +988,27 @@ impl ResolutionIndex {
     pub fn absorb_recipe(&mut self, root: &Path, recipe: &str) {
         let pins = repo_pins(root);
         let dir = root.join("pkgs").join(recipe);
-        for m in latest_nvr_manifests(&dir, pins.get(recipe)) {
-            self.absorb_manifest(&m);
+        for (_, head) in winning_heads(&dir, pins.get(recipe)) {
+            self.absorb_head(&head);
         }
     }
 
     fn absorb_root(&mut self, root: &Path) {
-        let pins = repo_pins(root);
-        let pkgs = root.join("pkgs");
-        let Ok(entries) = std::fs::read_dir(&pkgs) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
+        walk_root_heads(root, |_recipe, _path, head| self.absorb_head(head));
+    }
+
+    fn absorb_head(&mut self, head: &MetaHead) {
+        self.absorb_caps(&head.manifest);
+        for path in &head.bindirs {
+            if let Some((_, base)) = path.rsplit_once('/') {
+                self.bin_names.insert(base.to_string());
             }
-            let recipe = entry.file_name().to_string_lossy().into_owned();
-            for m in latest_nvr_manifests(&entry.path(), pins.get(&recipe)) {
-                self.absorb_manifest(&m);
-            }
+            self.bin_paths.insert(path.clone());
         }
     }
 
     pub fn absorb_manifest(&mut self, m: &Manifest) {
-        for cap in m.deps.provides.keys() {
-            self.caps.insert((cap.namespace.as_str().to_string(), cap.name.clone()));
-        }
-        if !m.package.subpkg.is_empty() {
-            self.coords.insert(format!("{}/{}", m.package.name, m.package.subpkg));
-        }
+        self.absorb_caps(m);
         for f in &m.files {
             if matches!(f, pkg_format::FileEntry::Directory(_)) {
                 continue;
@@ -991,6 +1021,15 @@ impl ResolutionIndex {
                 self.bin_paths.insert(path.to_string());
                 self.bin_names.insert(base.to_string());
             }
+        }
+    }
+
+    fn absorb_caps(&mut self, m: &Manifest) {
+        for cap in m.deps.provides.keys() {
+            self.caps.insert((cap.namespace.as_str().to_string(), cap.name.clone()));
+        }
+        if !m.package.subpkg.is_empty() {
+            self.coords.insert(format!("{}/{}", m.package.name, m.package.subpkg));
         }
     }
 
@@ -1037,8 +1076,8 @@ pub fn latest_resolvable_requires(root: &Path, recipe: &str) -> BTreeSet<(String
     let pins = repo_pins(root);
     let dir = root.join("pkgs").join(recipe);
     let mut out = BTreeSet::new();
-    for m in latest_nvr_manifests(&dir, pins.get(recipe)) {
-        for cap in m.deps.requires.keys() {
+    for (_, head) in winning_heads(&dir, pins.get(recipe)) {
+        for cap in head.manifest.deps.requires.keys() {
             let ns = cap.namespace.as_str();
             if matches!(ns, "rustlib" | "pkgconfig" | "perlapi") {
                 continue;
@@ -1343,6 +1382,152 @@ mod tests {
         })];
         let m = test_manifest(recipe, "lib", version, release, BTreeMap::new(), prov, files);
         write_meta_at(root, recipe, "lib", version, release, &m);
+    }
+
+    /// A canonical manifest carrying one file of each shape in and around a
+    /// bindir, so the byte scan is checked against every case it filters on.
+    fn bindir_fixture() -> Manifest {
+        use pkg_format::{DirectoryEntry, SymlinkEntry};
+        let files = vec![
+            pkg_format::FileEntry::Directory(DirectoryEntry {
+                path: "/usr/bin".into(),
+                mode: 0o755,
+                ..Default::default()
+            }),
+            pkg_format::FileEntry::Regular(RegularFile {
+                path: "/usr/bin/nano".into(),
+                mode: 0o755,
+                sha256: "0".repeat(64),
+                ..Default::default()
+            }),
+            pkg_format::FileEntry::Symlink(SymlinkEntry {
+                path: "/usr/bin/rnano".into(),
+                target: "nano".into(),
+                ..Default::default()
+            }),
+            pkg_format::FileEntry::Directory(DirectoryEntry {
+                path: "/usr/bin/wrappers".into(),
+                mode: 0o755,
+                ..Default::default()
+            }),
+            pkg_format::FileEntry::Regular(RegularFile {
+                path: "/usr/bin/wrappers/deep".into(),
+                mode: 0o755,
+                sha256: "0".repeat(64),
+                ..Default::default()
+            }),
+            pkg_format::FileEntry::Regular(RegularFile {
+                path: "/usr/sbin/nologin".into(),
+                mode: 0o755,
+                sha256: "0".repeat(64),
+                ..Default::default()
+            }),
+            pkg_format::FileEntry::Regular(RegularFile {
+                path: "/usr/lib64/libnano.so".into(),
+                mode: 0o755,
+                sha256: "0".repeat(64),
+                ..Default::default()
+            }),
+        ];
+        let requires = std::iter::once((Capability::soname("libc.so.6"), String::new())).collect();
+        let provides =
+            std::iter::once((Capability::soname("libnano.so.1"), ProvideAttrs { abi: None }))
+                .collect();
+        test_manifest("nano", "bin", "9.1", 3, requires, provides, files)
+    }
+
+    #[test]
+    fn head_read_agrees_with_a_full_parse_outside_the_file_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pkg-meta");
+        let m = bindir_fixture();
+        fs::write(&path, pkg_format::write(&m)).unwrap();
+
+        let head = read_meta_head(&path).unwrap();
+        let full = pkg_format::parse(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(head.manifest.package, full.package);
+        assert_eq!(head.manifest.deps, full.deps);
+        assert_eq!(head.manifest.license, full.license);
+        assert_eq!(head.manifest.meta, full.meta);
+        assert_eq!(head.manifest.signature, full.signature);
+        assert!(head.manifest.files.is_empty());
+    }
+
+    #[test]
+    fn head_read_keeps_only_files_directly_under_a_bindir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pkg-meta");
+        fs::write(&path, pkg_format::write(&bindir_fixture())).unwrap();
+
+        let mut got = read_meta_head(&path).unwrap().bindirs;
+        got.sort();
+        assert_eq!(got, ["/usr/bin/nano", "/usr/bin/rnano", "/usr/sbin/nologin"]);
+    }
+
+    #[test]
+    fn head_read_handles_a_manifest_with_no_files_at_all() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pkg-meta");
+        let m = test_manifest(
+            "empty",
+            "data",
+            "1.0",
+            1,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Vec::new(),
+        );
+        fs::write(&path, pkg_format::write(&m)).unwrap();
+
+        let head = read_meta_head(&path).unwrap();
+        assert_eq!(head.manifest.package.name, "empty");
+        assert!(head.bindirs.is_empty());
+    }
+
+    #[test]
+    fn head_read_decodes_an_escaped_path_through_the_real_parser() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pkg-meta");
+        let files = vec![pkg_format::FileEntry::Regular(RegularFile {
+            path: r"/usr/bin/od\dity".into(),
+            mode: 0o755,
+            sha256: "0".repeat(64),
+            ..Default::default()
+        })];
+        let m = test_manifest(
+            "odd",
+            "bin",
+            "1.0",
+            1,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            files,
+        );
+        fs::write(&path, pkg_format::write(&m)).unwrap();
+
+        assert_eq!(read_meta_head(&path).unwrap().bindirs, [r"/usr/bin/od\dity"]);
+    }
+
+    #[test]
+    fn a_shared_overlay_walk_matches_the_three_separate_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Base");
+        write_meta_at(&root, "nano", "bin", "9.1", 3, &bindir_fixture());
+        let roots = vec![root];
+
+        let shared = overlay_indexes(&roots);
+        assert_eq!(shared.rustlib, overlay_rustlib_index(&roots));
+        assert_eq!(
+            shared.soname.roots[0].iter().map(|p| p.sonames.clone()).collect::<Vec<_>>(),
+            overlay_soname_index(&roots).roots[0]
+                .iter()
+                .map(|p| p.sonames.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(shared.resolution.satisfies("interp", "nano"), Satisfaction::Yes);
+        assert_eq!(shared.resolution.satisfies("interp", "/usr/bin/nano"), Satisfaction::Yes);
+        assert_eq!(shared.resolution.satisfies("interp", "deep"), Satisfaction::No);
+        assert_eq!(shared.resolution.satisfies("package", "nano/bin"), Satisfaction::Yes);
     }
 
     #[test]
