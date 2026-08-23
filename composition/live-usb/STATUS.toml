@@ -3,6 +3,39 @@ api_stable = false
 progress_pct = 75
 last_updated = "2026-08-23"
 notes = """
+2026-08-23 (an 8 GiB stick exists and every part of it was verified): composed
+end to end via `pkg compose --composition`, 450 packages, exit 0. Checked in
+the artifact, not in the log:
+
+  - GPT is the three partitions designed: 512 MiB EF00 esp, 16 MiB 0700 seed,
+    7.5 GiB 8304 root. Sparse -- 8.0 GiB apparent, 3.7 GiB allocated.
+  - The seed partition is labelled `cidata` and carries meta-data and
+    user-data. The label is the whole mechanism instance-setup uses.
+  - The ESP has sd-boot at /EFI/BOOT/BOOTX64.EFI -- the removable-media
+    fallback path, which is what makes the stick boot on a machine that has
+    never seen it -- plus loader.conf, a seeded BLS entry and the kernel.
+  - /etc/gdm/custom.conf carries AutomaticLoginEnable=True and
+    AutomaticLogin=live-usb-user, in a single [daemon] section.
+  - /etc/systemd/system/display-manager.service -> gdm.service. The preset
+    alias IS the enablement, exactly as predicted; nothing wrote a .wants
+    symlink and nothing needed to.
+  - The cmdline has rootwait and ends with console=tty0; fstab names root by
+    PARTUUID and the ESP by label.
+  - instance-setup-pre-network.service is enabled in sysinit.target.wants;
+    power-profiles-daemon, accounts-daemon, udisks2 and upower are in
+    graphical.target.wants.
+
+And the blocker, confirmed rather than assumed: the image's
+/usr/lib/modules/7.1.5-stable/kernel/drivers/net/wireless/intel holds only
+ipw2x00 and iwlegacy. No iwlwifi. This stick has no modern Intel wireless
+until 7.1.5-5 is published into Common and the image is recomposed.
+
+The build also exposed a waste in compose-disk's own raw publish -- two
+inodes at 7578808 blocks each, 3.7 GiB spent on a byte-identical twin. Now a
+hard link, with the sparse copy kept as the cross-filesystem fallback.
+
+Image left at /var/tmp/live-usb-build/live-usb.img.
+
 2026-08-23 (descriptor written, not yet composable): the live-usb composition
 targets a machine nobody enumerated in advance -- a GNOME desktop on a USB
 stick, on real Intel hardware -- and the descriptor states the whole shape.
