@@ -2,8 +2,59 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-08-21"
+last_updated = "2026-08-23"
 notes = """
+2026-08-23 (the stage-repo walk grew a third head, and three mouths):
+proposal-gates was back at 9-10s unfiltered. Per-closure it was 2.85s for a
+closure with ONE pending proposal and 6.48s for one with 119, so it was fixed
+per-request walk cost, not per-proposal work -- GatePreviewCache was still
+amortizing correctly within a request.
+
+Two causes. The unsatisfiable-requires gate added a third cached walk, and
+unlike the soname walk (head-read, stops at the file table) and the rustlib
+walk (parse only what mentions rustlib) it full-parsed every winning pkg-meta
+in every root. About three quarters of those bytes are the file manifest --
+127MB of it in Common -- so it built a FileEntry per file, several Strings
+each, to keep the /usr/bin and /usr/sbin entries. perf on the live designer-api
+showed ~40% of cycles in the libc allocator and memmove, which is that and
+nothing else. Common has also tripled since the August walk fix: 13,804
+pkg-meta then, 37,396 now. And the three walks each opened the same files, so
+one preview read ~650MB to answer a 7.8KB question.
+
+read_meta_head now splits a pkg-meta at [[files]], hands head plus [signature]
+to pkg_format::parse -- a complete manifest minus its file list, so there is no
+second schema here to drift from the real one -- and byte-scans the file table
+for bindir paths. walk_root_heads is the single walk every stage-repo reader
+goes through (StageRepoIndex, the rustlib scan, the soname index, the
+resolution index, latest_resolvable_requires), so a repo is read once per walk
+and the walks cannot disagree about which build won. overlay_indexes folds all
+three indexes out of that one stream; GatePreviewCache holds it.
+
+Verified against the full parser over all 37,392 pkg-meta in Common: identical
+package, deps, license, meta, drops, signature, and identical bindir sets. On
+the live instance the gate verdicts are byte-identical before and after (120
+checked, the same 13 blocked, the same reason strings).
+
+Measured as CPU seconds, because a parallel build had the machine at load 30
+when the after-numbers were taken:
+  unfiltered      ~9s  -> 4.0-4.7s
+  loupe (119)     6.5s -> 3.1s
+  base-bumps (1)  2.9s -> 1.3s
+Bytes read per request roughly halved (650MB -> 308MB unfiltered): the walk
+still reads every winning pkg-meta's bytes to scan for bindir paths, it just
+reads them once instead of about two and a half times. Offline, indexing the
+Common+Base+Buildroot-4.5 stack is 1.16s.
+
+What is left, and why the next step matters more now: for a large closure the
+per-proposal half of check_promotion_gates (~16ms x N) is now the bigger share,
+and the cache still lives only as long as the request, so every page render
+re-walks. Lifting GatePreviewCache into ApiState, keyed on the roots plus a
+per-root invalidation stamp, is the remaining win; the accept path, which still
+builds ResolutionIndex fresh per accept, wants the same treatment.
+
+Any gate added later that wants a stage-repo answer belongs in the
+overlay_indexes fold. A fourth walk beside it is how this got slow twice.
+
 2026-08-21 (a comment inside an array is still a comment):
 designer fmt silently deleted every comment written between the brackets of a
 string array, so a note explaining why a build_dep was omitted did not survive
