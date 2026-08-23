@@ -7,6 +7,7 @@ use pkg_state::State;
 use triggers_runner::TriggerResult;
 
 use crate::error::Error;
+use crate::manifests::ManifestSource;
 use crate::options::ApplyOptions;
 use crate::plan::{FetchSpec, Plan, PlanOptions, RemoveBlocker};
 use crate::result::TxResult;
@@ -23,6 +24,11 @@ use crate::store::PayloadStore;
 pub struct Engine<'r, 's> {
     state: State,
     repo: &'r RepoIndex,
+    /// Where complete manifests come from. Defaults to `repo`, which is
+    /// right whenever the index was built with file lists; a caller that
+    /// resolved against head-only manifests passes something that can go
+    /// back for the rest. See [`ManifestSource`].
+    manifests: &'r dyn ManifestSource,
     store: &'s dyn PayloadStore,
     rootfs: PathBuf,
     proc_dir: PathBuf,
@@ -37,9 +43,22 @@ pub fn open<'r, 's>(
     repo: &'r RepoIndex,
     store: &'s dyn PayloadStore,
 ) -> Result<Engine<'r, 's>, Error> {
-    Engine::open_with(
+    open_with_manifests(state_root, repo, store, repo)
+}
+
+/// [`open`], with complete manifests coming from somewhere other than the
+/// resolution index. Use when `repo` was built at a reduced facet (no file
+/// lists) -- see [`ManifestSource`] for what the engine needs them for.
+pub fn open_with_manifests<'r, 's>(
+    state_root: &Path,
+    repo: &'r RepoIndex,
+    store: &'s dyn PayloadStore,
+    manifests: &'r dyn ManifestSource,
+) -> Result<Engine<'r, 's>, Error> {
+    Engine::open_full(
         state_root,
         repo,
+        manifests,
         store,
         PathBuf::from("/"),
         PathBuf::from("/proc"),
@@ -57,10 +76,23 @@ impl<'r, 's> Engine<'r, 's> {
         rootfs: PathBuf,
         proc_dir: PathBuf,
     ) -> Result<Self, Error> {
+        Self::open_full(state_root, repo, repo, store, rootfs, proc_dir)
+    }
+
+    /// [`Engine::open_with`] with an explicit [`ManifestSource`].
+    pub fn open_full(
+        state_root: &Path,
+        repo: &'r RepoIndex,
+        manifests: &'r dyn ManifestSource,
+        store: &'s dyn PayloadStore,
+        rootfs: PathBuf,
+        proc_dir: PathBuf,
+    ) -> Result<Self, Error> {
         let state = pkg_state::open(state_root).map_err(|e| Error::state(state_root, e))?;
         Ok(Self {
             state,
             repo,
+            manifests,
             store,
             rootfs,
             proc_dir,
@@ -114,7 +146,7 @@ impl<'r, 's> Engine<'r, 's> {
     }
 
     fn build_plan(&self, closure: Closure, relaxed: Vec<ResolutionError>) -> Result<Plan, Error> {
-        let fetches = derive_fetches(self.repo, &closure)?;
+        let fetches = derive_fetches(self.manifests, &closure)?;
         let estimated_disk = sum_install_bytes(self.repo, &closure);
         let gc_checks = self.scan_remove_blockers(&closure);
         Ok(Plan {
@@ -240,8 +272,7 @@ impl<'r, 's> Engine<'r, 's> {
         })?;
 
         for fetch in &plan.fetches {
-            let manifest = repo_manifest(self.repo, &fetch.selected)
-                .ok_or_else(|| Error::ManifestMissing(fetch.selected.clone()))?;
+            let manifest = full_manifest(self.manifests, &fetch.selected)?;
             let reader = self
                 .store
                 .open(&fetch.data_sha256)
@@ -249,7 +280,7 @@ impl<'r, 's> Engine<'r, 's> {
                     sha256: fetch.data_sha256.clone(),
                     source,
                 })?;
-            let mut payload = pkg_payload::open(reader, manifest);
+            let mut payload = pkg_payload::open(reader, &manifest);
             payload
                 .extract_to(&staging)
                 .map_err(|source| Error::Payload {
@@ -288,10 +319,9 @@ impl<'r, 's> Engine<'r, 's> {
             .iter()
             .chain(plan.closure.upgrade.iter().map(|(_, new)| new))
         {
-            let manifest = repo_manifest(self.repo, sel)
-                .ok_or_else(|| Error::ManifestMissing(sel.clone()))?;
-            installed.push(pkg_state::PackageId::from_manifest(manifest));
-            txn.add(manifest.clone())
+            let manifest = full_manifest(self.manifests, sel)?;
+            installed.push(pkg_state::PackageId::from_manifest(&manifest));
+            txn.add(manifest.into_owned())
                 .map_err(|e| Error::state(&state_root, e))?;
         }
 
@@ -561,28 +591,48 @@ fn state_view_from(state: &State) -> StateView {
 /// needed" when the truth was "this package cannot be fetched at all."
 /// Two stories for one condition. Now plan and apply agree.
 pub(crate) fn derive_fetches(
-    repo: &RepoIndex,
+    manifests: &dyn ManifestSource,
     closure: &Closure,
 ) -> Result<Vec<FetchSpec>, Error> {
     let mut fetches = Vec::with_capacity(closure.install.len() + closure.upgrade.len());
     for sel in &closure.install {
-        fetches.push(fetch_for(repo, sel)?);
+        fetches.push(fetch_for(manifests, sel)?);
     }
     for (_, new) in &closure.upgrade {
-        fetches.push(fetch_for(repo, new)?);
+        fetches.push(fetch_for(manifests, new)?);
     }
     Ok(fetches)
 }
 
-fn fetch_for(repo: &RepoIndex, selected: &Selected) -> Result<FetchSpec, Error> {
-    let manifest = repo_manifest(repo, selected)
-        .ok_or_else(|| Error::ManifestMissing(selected.clone()))?;
+/// `meta_sha256` is the canonical-bytes hash, so this is one of the two
+/// places a head-only manifest would produce a wrong answer rather than no
+/// answer -- hence the [`ManifestSource`] rather than the index.
+fn fetch_for(manifests: &dyn ManifestSource, selected: &Selected) -> Result<FetchSpec, Error> {
+    let manifest = full_manifest(manifests, selected)?;
     Ok(FetchSpec {
         selected: selected.clone(),
-        meta_sha256: canonical_sha256_hex(manifest),
+        meta_sha256: canonical_sha256_hex(&manifest),
         data_sha256: manifest.payload.sha256.clone(),
         data_size: manifest.payload.size,
     })
+}
+
+/// The complete manifest for `selected`, or the same loud failure a package
+/// missing from the index gets. The digest re-check is the guard against a
+/// source that answers with the wrong artifact: `Selected` identifies a
+/// package by payload content, so a manifest carrying another payload is not
+/// the thing the resolver picked, whatever its name says.
+fn full_manifest<'m>(
+    manifests: &'m dyn ManifestSource,
+    selected: &Selected,
+) -> Result<std::borrow::Cow<'m, Manifest>, Error> {
+    let m = manifests
+        .full(selected)
+        .ok_or_else(|| Error::ManifestMissing(selected.clone()))?;
+    if m.payload.sha256 != selected.digest {
+        return Err(Error::ManifestMissing(selected.clone()));
+    }
+    Ok(m)
 }
 
 pub(crate) fn sum_install_bytes(repo: &RepoIndex, closure: &Closure) -> u64 {

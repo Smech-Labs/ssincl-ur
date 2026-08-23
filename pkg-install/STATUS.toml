@@ -2,8 +2,44 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-08-14"
+last_updated = "2026-08-23"
 notes = """
+2026-08-23 (ManifestSource, maintainer-approved, third stage of the client
+index-scaling work): the engine no longer reads file lists off the resolution
+index. New `ManifestSource` trait, new `open_with_manifests` /
+`Engine::open_full`; `RepoIndex` implements the trait by handing back what it
+already holds, so `open` and `open_with` are unchanged and every existing
+caller keeps its behavior exactly.
+
+WHY: pkg-cli can now build an index from head-only manifests
+(pkg_format::parse_head -- 113 MiB of Common's current set down to about 5
+MiB, 7.3x on the parse) because resolution reads none of the file list. The
+engine does. Three places, and the first is the dangerous one:
+
+  - FetchSpec.meta_sha256 is the manifest's canonical-bytes hash. Off a head
+    manifest that is a WRONG VALUE, not a missing one -- a plausible 64 hex
+    chars naming an artifact that does not exist. It is computed at PLAN
+    time, so this is not an apply-only concern.
+  - pkg_payload verifies each extracted file against the file list. Empty
+    list, nothing verified.
+  - txn.add writes the file list into pkg-state, which is what pkg verify,
+    pkg repair and the removal unlink walk read back later.
+
+So all three go through `full_manifest(self.manifests, sel)`, and the
+resolution index is used for resolution and the disk estimate only.
+
+THE GUARD: `Selected` identifies a package by payload content, so
+full_manifest re-checks `manifest.payload.sha256 == selected.digest` and
+returns Error::ManifestMissing on a mismatch -- the same loud failure a
+package absent from the index gets. A source that answers with the wrong
+artifact cannot install it. Tested, along with a source that cannot answer at
+all, and an end-to-end install off a head-only index that must produce the
+same meta_sha256, the same rootfs bytes, and the same file list in pkg-state
+as a full index would.
+
+Wiring pkg-cli's mutating verbs to pass a source is the next stage; nothing
+in-tree passes one yet.
+
 2026-08-14 (--force spans both phases, cross-lane, maintainer-sanctioned):
 added Engine::plan_with(goals, PlanOptions { force }) and Plan.relaxed.
 --force was wired only to ApplyOptions, so it overrode GC blockers and

@@ -14,12 +14,14 @@
 
 mod engine;
 mod error;
+mod manifests;
 mod options;
 mod plan;
 mod result;
 mod store;
 
-pub use engine::{Engine, open};
+pub use engine::{Engine, open, open_with_manifests};
+pub use manifests::ManifestSource;
 pub use error::Error;
 pub use options::ApplyOptions;
 pub use plan::{BlockerReason, FetchSpec, Plan, PlanOptions, RemoveBlocker, describe_blockers};

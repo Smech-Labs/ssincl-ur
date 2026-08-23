@@ -1,0 +1,244 @@
+//! The seam that lets a caller resolve against head-only manifests: the
+//! engine takes file lists and canonical bytes from a `ManifestSource`, never
+//! off the resolution index.
+
+mod common;
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+use common::MapStore;
+use pkg_format::{
+    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
+    RegularFile, Signature,
+};
+use pkg_install::{Goal, ManifestSource, PackageSpec, Selected};
+use pkg_resolve::{PackageId, RepoIndex};
+use sha2::{Digest, Sha256};
+use tempfile::tempdir;
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    hex::encode(h.finalize())
+}
+
+fn manifest(name: &str, abs_path: &str, content: &[u8]) -> Manifest {
+    Manifest {
+        meta: Default::default(),
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: "bin".into(),
+            version: "1.0.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: "00".repeat(32),
+            size: 0,
+        },
+        deps: Deps::default(),
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Drops::default(),
+        license: License {
+            spdx: "MIT".into(),
+            files: vec![],
+        },
+        files: vec![FileEntry::Regular(RegularFile {
+            path: abs_path.into(),
+            mode: 0o755,
+            sha256: sha256_hex(content),
+            size: content.len() as u64,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        })],
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    }
+}
+
+fn build_payload(mut m: Manifest, abs_path: &str, content: &[u8]) -> (Manifest, Vec<u8>) {
+    let staging = tempdir().unwrap();
+    let staged = staging.path().join(abs_path.trim_start_matches('/'));
+    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    std::fs::write(&staged, content).unwrap();
+    let mut buf: Vec<u8> = Vec::new();
+    pkg_payload::write_payload(staging.path(), &m, &mut buf).unwrap();
+    m.payload.size = buf.len() as u64;
+    m.payload.sha256 = sha256_hex(&buf);
+    (m, buf)
+}
+
+/// What a head-only index looks like: the manifest with its file list gone.
+fn headless(m: &Manifest) -> Manifest {
+    let mut h = m.clone();
+    h.files.clear();
+    h
+}
+
+#[derive(Default)]
+struct Source(BTreeMap<String, Manifest>);
+
+impl Source {
+    fn of(manifests: &[Manifest]) -> Self {
+        Self(manifests.iter().map(|m| (m.payload.sha256.clone(), m.clone())).collect())
+    }
+}
+
+impl ManifestSource for Source {
+    fn full(&self, selected: &Selected) -> Option<Cow<'_, Manifest>> {
+        self.0.get(&selected.digest).map(Cow::Borrowed)
+    }
+}
+
+struct Empty;
+
+impl ManifestSource for Empty {
+    fn full(&self, _: &Selected) -> Option<Cow<'_, Manifest>> {
+        None
+    }
+}
+
+/// Answers with a real manifest that is not the one asked for.
+struct WrongArtifact(Manifest);
+
+impl ManifestSource for WrongArtifact {
+    fn full(&self, _: &Selected) -> Option<Cow<'_, Manifest>> {
+        Some(Cow::Borrowed(&self.0))
+    }
+}
+
+fn goal() -> Vec<Goal> {
+    vec![Goal::Install(PackageSpec::any(PackageId::new("hello", "bin")))]
+}
+
+/// The whole point: plan and apply off an index with no file lists, and end
+/// up with exactly what a full index would have produced.
+#[test]
+fn a_head_only_index_installs_identically() {
+    let content = b"#!/bin/sh\necho hello\n";
+    let (full, payload) = build_payload(
+        manifest("hello", "/usr/bin/hello", content),
+        "/usr/bin/hello",
+        content,
+    );
+    let store = MapStore::new();
+    store.insert(full.payload.sha256.clone(), payload);
+
+    let heads = RepoIndex::from_manifests([headless(&full)]);
+    let source = Source::of(std::slice::from_ref(&full));
+    let (state_root, rootfs, proc_dir) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let mut engine = pkg_install::Engine::open_full(
+        state_root.path(),
+        &heads,
+        &source,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine.plan(&goal()).unwrap();
+    // meta_sha256 is the canonical-bytes hash, and the head manifest's bytes
+    // are not the manifest's bytes -- this is the value that goes wrong
+    // silently if the engine reads the index instead of the source.
+    assert_eq!(
+        plan.fetches[0].meta_sha256,
+        sha256_hex(&pkg_format::canonical_bytes(&full))
+    );
+    assert_ne!(
+        plan.fetches[0].meta_sha256,
+        sha256_hex(&pkg_format::canonical_bytes(&headless(&full)))
+    );
+
+    engine.apply(plan).unwrap();
+    assert_eq!(std::fs::read(rootfs.path().join("usr/bin/hello")).unwrap(), content);
+
+    // And the file list reached pkg-state, which is what pkg verify, pkg
+    // repair and the removal unlink walk read back.
+    let state = pkg_state::open_readonly(state_root.path()).unwrap();
+    let (_, committed) = state.list().next().expect("one package installed");
+    assert_eq!(committed.files, full.files);
+}
+
+/// A full index is its own source, so the ordinary call path is unchanged.
+#[test]
+fn a_repo_index_is_its_own_manifest_source() {
+    let content = b"x";
+    let (full, _) = build_payload(
+        manifest("hello", "/usr/bin/hello", content),
+        "/usr/bin/hello",
+        content,
+    );
+    let idx = RepoIndex::from_manifests([full.clone()]);
+    let sel = Selected::from_manifest(&full);
+    assert_eq!(idx.full(&sel).map(|m| m.into_owned()), Some(full));
+}
+
+#[test]
+fn a_source_that_cannot_answer_fails_the_plan_loudly() {
+    let content = b"x";
+    let (full, _) = build_payload(
+        manifest("hello", "/usr/bin/hello", content),
+        "/usr/bin/hello",
+        content,
+    );
+    let heads = RepoIndex::from_manifests([headless(&full)]);
+    let (state_root, rootfs, proc_dir) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let store = MapStore::new();
+    let engine = pkg_install::Engine::open_full(
+        state_root.path(),
+        &heads,
+        &Empty,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    assert!(matches!(
+        engine.plan(&goal()),
+        Err(pkg_install::Error::ManifestMissing(_))
+    ));
+}
+
+/// `Selected` identifies a package by payload content, so a source answering
+/// with a different artifact is refused rather than installed.
+#[test]
+fn a_source_answering_with_another_artifact_is_refused() {
+    let content = b"x";
+    let (full, _) = build_payload(
+        manifest("hello", "/usr/bin/hello", content),
+        "/usr/bin/hello",
+        content,
+    );
+    let other = b"different";
+    let (impostor, _) = build_payload(
+        manifest("hello", "/usr/bin/hello", other),
+        "/usr/bin/hello",
+        other,
+    );
+    assert_ne!(full.payload.sha256, impostor.payload.sha256);
+
+    let heads = RepoIndex::from_manifests([headless(&full)]);
+    let (state_root, rootfs, proc_dir) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let store = MapStore::new();
+    let wrong = WrongArtifact(impostor);
+    let engine = pkg_install::Engine::open_full(
+        state_root.path(),
+        &heads,
+        &wrong,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    assert!(matches!(
+        engine.plan(&goal()),
+        Err(pkg_install::Error::ManifestMissing(_))
+    ));
+}
