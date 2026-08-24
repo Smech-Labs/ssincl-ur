@@ -55,7 +55,11 @@ pub fn parse_rlib_filename(fname: &str) -> Option<DepArtifact> {
     if !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    Some(DepArtifact { ident: ident.to_string(), token: token.to_string(), proc_macro })
+    Some(DepArtifact {
+        ident: ident.to_string(),
+        token: token.to_string(),
+        proc_macro,
+    })
 }
 
 /// Scan a rustlib lib directory for staged dependency crates, keyed by ident.
@@ -148,20 +152,45 @@ fn rlib_carries_objects(path: &Path) -> bool {
     // ar member header: 16B name, 12B mtime, 6B uid, 6B gid, 8B mode,
     // 10B size, 2B terminator.
     let mut header = [0u8; 60];
+    let mut long_names = Vec::new();
     while f.read_exact(&mut header).is_ok() {
-        let name = String::from_utf8_lossy(&header[0..16]);
-        let name = name.trim_end_matches(['/', ' ']);
+        let raw = String::from_utf8_lossy(&header[0..16])
+            .trim_end()
+            .to_string();
         let Ok(size) = String::from_utf8_lossy(&header[48..58])
             .trim()
             .parse::<u64>()
         else {
             return true;
         };
+        // Members are padded to an even offset.
+        let skip = size + (size % 2);
+        // rustc's member names run well past ar's 16-byte name field, so GNU ar
+        // parks them in the `//` string table and the header carries `/<offset>`
+        // into it. Reading only the header field sees no `.o` for ANY real
+        // rlib -- which is how eefa36ff's member scan came to pass its
+        // short-name tests and still decide nothing in a live sysroot.
+        if raw == "//" {
+            long_names.resize(size as usize, 0u8);
+            if f.read_exact(&mut long_names).is_err() {
+                return true;
+            }
+            if size % 2 == 1 && f.read_exact(&mut [0u8; 1]).is_err() {
+                return true;
+            }
+            continue;
+        }
+        let name = match raw.strip_prefix('/').and_then(|r| r.parse::<usize>().ok()) {
+            Some(off) => String::from_utf8_lossy(&long_names[off.min(long_names.len())..])
+                .split(['/', '\n'])
+                .next()
+                .unwrap_or("")
+                .to_string(),
+            None => raw.trim_end_matches('/').to_string(),
+        };
         if name.ends_with(".o") {
             return true;
         }
-        // Members are padded to an even offset.
-        let skip = size + (size % 2);
         if std::io::copy(&mut f.by_ref().take(skip), &mut std::io::sink()).is_err() {
             return true;
         }
@@ -193,7 +222,11 @@ mod tests {
         );
         assert_eq!(
             parse_rlib_filename("libcfg_if-deadbeef.rmeta"),
-            Some(DepArtifact { ident: "cfg_if".into(), token: "deadbeef".into(), proc_macro: false })
+            Some(DepArtifact {
+                ident: "cfg_if".into(),
+                token: "deadbeef".into(),
+                proc_macro: false
+            })
         );
         // A proc-macro crate's host dylib -> proc_macro = true.
         assert_eq!(
@@ -253,6 +286,39 @@ mod tests {
         out
     }
 
+    /// GNU ar parks any member name past 16 bytes in a `//` string table and
+    /// leaves `/<offset>` in the header. Every name rustc emits is that long,
+    /// so a scan that reads only the header field is the shape that matters.
+    fn ar_with_long_named_members(members: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut table = String::new();
+        let mut offsets = Vec::new();
+        for (name, _) in members {
+            offsets.push(table.len());
+            table.push_str(name);
+            table.push_str("/\n");
+        }
+        if table.len() % 2 == 1 {
+            table.push('\n');
+        }
+        let mut out = b"!<arch>\n".to_vec();
+        let header = |name: String, len: usize| {
+            format!(
+                "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                name, 0, 0, 0, 100644, len
+            )
+        };
+        out.extend_from_slice(header("//".into(), table.len()).as_bytes());
+        out.extend_from_slice(table.as_bytes());
+        for ((_, body), off) in members.iter().zip(offsets) {
+            out.extend_from_slice(header(format!("/{off}"), body.len()).as_bytes());
+            out.extend_from_slice(body);
+            if body.len() % 2 == 1 {
+                out.push(b'\n');
+            }
+        }
+        out
+    }
+
     #[test]
     fn linkable_rlib_wins_over_a_metadata_stub() {
         // Base's rust toolchain stages its own private std-build copy of a
@@ -276,24 +342,51 @@ mod tests {
 
     #[test]
     fn stub_carrying_an_object_still_loses_to_the_real_crate() {
-        // The shape that broke pkg 0.0.15: the toolchain's `object` stub does
-        // carry one `.rcgu.o`, so the member scan sees two linkable rlibs and
-        // sorted order hands the tie to the stub. Its `-Zembed-metadata=no`
-        // build is what gives it away -- the sibling `.rmeta` is the bigger
-        // file, where ours embeds the metadata and the `.rlib` is bigger.
+        // The shape that broke pkg 0.0.15, in the encoding rustc actually
+        // emits. Two things defeated the member scan at once: the toolchain's
+        // `object` stub does carry a `.rcgu.o`, and every real member name is
+        // long enough to live in the `//` table, so neither archive looked
+        // like it held an object. Sorted order then handed the tie to the
+        // stub, and 110445ef sorts ahead of 2abcdbb8.
         let td = TempDir::new().unwrap();
         let dir = td.path();
-        let stub = ar_with_members(&[("object.rcgu.o", b"tiny"), ("lib.rmeta", b"stub")]);
-        let full = ar_with_members(&[("object.rcgu.o", b"objects"), ("lib.rmeta", b"real")]);
-        // 110445ef sorts before 2abcdbb8 -- the stub wins on name alone.
+        let stub = ar_with_long_named_members(&[
+            (
+                "object-110445ef6c41ac6e.object.e3c14f2842eaa460-cgu.0.rcgu.o",
+                b"tiny",
+            ),
+            ("lib.rmeta", b"stub"),
+        ]);
+        let full = ar_with_long_named_members(&[
+            (
+                "object-2abcdbb8e53b0cf0.object.657b48565b43e228-cgu.0.rcgu.o",
+                b"objects",
+            ),
+            ("lib.rmeta", b"real"),
+        ]);
+        assert!(
+            rlib_carries_objects_of(&stub),
+            "long member names must resolve"
+        );
         fs::write(dir.join("libobject-110445ef6c41ac6e.rlib"), &stub).unwrap();
-        fs::write(dir.join("libobject-110445ef6c41ac6e.rmeta"), vec![0u8; 4096]).unwrap();
+        fs::write(
+            dir.join("libobject-110445ef6c41ac6e.rmeta"),
+            vec![0u8; 4096],
+        )
+        .unwrap();
         fs::write(dir.join("libobject-2abcdbb8e53b0cf0.rlib"), &full).unwrap();
         fs::write(dir.join("libobject-2abcdbb8e53b0cf0.rmeta"), b"small").unwrap();
 
         let deps = scan_staged_deps(dir);
         assert_eq!(deps.len(), 1);
         assert_eq!(deps["object"].token, "2abcdbb8e53b0cf0");
+    }
+
+    fn rlib_carries_objects_of(bytes: &[u8]) -> bool {
+        let td = TempDir::new().unwrap();
+        let p = td.path().join("x.rlib");
+        fs::write(&p, bytes).unwrap();
+        rlib_carries_objects(&p)
     }
 
     #[test]
