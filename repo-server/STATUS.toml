@@ -2,8 +2,48 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
 progress_pct = 78
-last_updated = "2026-08-08"
+last_updated = "2026-08-24"
 notes = """
+2026-08-24 (metadata/resolve-index, maintainer-approved cross-lane): the
+repo now publishes a resolution index -- every manifest in the current set
+minus the `[[files]]` bulk, zstd-framed, hash-pinned in the signed
+`targets.json` exactly like `archive.json` and `sets.json` already are.
+
+WHY IT EXISTS: a client resolving against this repo needs the header, payload
+ref and deps of every current package and almost none of the file lists. It
+was fetching that as one GET per pkg-meta -- 19,329 of them against Common,
+114 MiB. The index is 2.84 MiB. One target instead of nineteen thousand, and
+a cold client stops being O(repo).
+
+Built inside roll_tuf_metadata from the same current set the roll just
+rebuilt from the pins, so it cannot describe a different set than
+targets.json does. Incremental: an entry is carried over when its target's
+sha256 is unchanged, so publishing one package parses one pkg-meta rather
+than all of them. Encode is 0.05s on Common.
+
+ZSTD LEVEL 3, MEASURED NOT GUESSED. Over Common's 21.43 MiB stored form:
+-1 gives 2.74 MiB in 0.02s, -3 gives 2.84 MiB in 0.04s, -19 gives 2.50 MiB in
+2.86s. The shape of the data does the compressing, not the level; 19 buys
+0.34 MiB for 2.8 seconds on every roll, and this repo rolls on every publish.
+The level is fixed rather than configurable because the bytes are hash-pinned
+-- two publishers compressing the same set differently would produce two
+hashes for one index.
+
+ADVISORY, NOT AUTHORITATIVE. The pkg-meta targets remain the source of truth
+and the index is derived from them, which is what licenses two decisions: an
+unreadable manifest costs that package its entry rather than failing the roll
+(same posture as validate reporting it separately), and a client that does not
+find the index, or refuses it, falls back to reading manifests. Both tested.
+
+Determinism is a requirement, not a nicety: canonical_order before encode, so
+an unchanged current set reproduces byte-identical bytes and a roll that
+changed nothing does not churn the hash and re-fetch on every client. Tested
+via a pins-only reconcile that restates the same pins.
+
+Format, facet rule and codec live in pkg_format::index -- shared with the
+consumer in pkg-cli, because "almost the same projection in two crates" is
+how a producer and a consumer drift.
+
 2026-08-08 (revert/downgrade design, maintainer-sanctioned): documented two
 UNIMPLEMENTED producer-side pieces in the crate module doc. (1) The revert
 horizon is currently unbounded BY ACCIDENT: gc() reaps only orphans, and a

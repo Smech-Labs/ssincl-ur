@@ -422,3 +422,31 @@ fn soak_a_published_repo() {
     );
     assert!(!entries.is_empty());
 }
+#[test]
+#[ignore]
+fn soak_zstd_levels() {
+    use std::path::PathBuf;
+    let root = PathBuf::from(std::env::var("PKG_FORMAT_SOAK_REPO").expect("PKG_FORMAT_SOAK_REPO"));
+    let targets: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("metadata/targets.json")).unwrap()).unwrap();
+    let keys: Vec<String> = targets["signed"]["targets"].as_object().unwrap().keys()
+        .filter(|k| k.starts_with("pkgs/") && k.ends_with("/pkg-meta")).cloned().collect();
+    let mut entries = Vec::new();
+    for k in &keys {
+        if let Ok(b) = std::fs::read(root.join(k)) {
+            if let Ok(m) = index::facet(&b) { entries.push(m); }
+        }
+    }
+    index::canonical_order(&mut entries);
+    let raw = index::encode_uncompressed(&entries);
+    println!("uncompressed {:.2} MiB, {} manifests", raw.len() as f64 / 1048576.0, entries.len());
+    for lvl in [1, 3, 6, 9, 12, 19] {
+        let t = std::time::Instant::now();
+        let z = zstd::encode_all(&raw[..], lvl).unwrap();
+        let enc = t.elapsed();
+        let t = std::time::Instant::now();
+        let _ = zstd::decode_all(&z[..]).unwrap();
+        println!("  -{lvl:<2}  {:.2} MiB  encode {:.2}s  decode {:.3}s",
+            z.len() as f64 / 1048576.0, enc.as_secs_f64(), t.elapsed().as_secs_f64());
+    }
+}

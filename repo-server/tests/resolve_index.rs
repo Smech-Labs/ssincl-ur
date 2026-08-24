@@ -1,0 +1,321 @@
+//! metadata/resolve-index: every current manifest minus the `[[files]]` bulk,
+//! as one compressed hash-pinned target, rebuilt on every roll and reusing the
+//! previous index for anything whose target did not move.
+
+use pkg_format::{
+    Capability, Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader,
+    PayloadRef, RegularFile, Signature, SymlinkEntry,
+};
+use pkg_tuf::Signer;
+use repo_server::{Nvr, PinSet, PublishItem, Repo, RESOLVE_INDEX_FILE};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn fresh_signer() -> Signer {
+    let (_, priv_key) = pkg_sign::generate();
+    Signer::new(priv_key).expect("tuf signer")
+}
+
+/// A manifest with the two things resolution reads out of a file list: an
+/// interpreter under a canonical PATH dir, and a soname realname that is not.
+/// Plus bulk that must not survive into the index.
+fn manifest(name: &str, version: &str, payload: &[u8]) -> Manifest {
+    let mut provides = BTreeMap::new();
+    provides.insert(Capability::soname("libfoo.so.1"), Default::default());
+    let mut requires = BTreeMap::new();
+    requires.insert(Capability::interp("/usr/bin/sh"), String::new());
+    Manifest {
+        meta: Default::default(),
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: "bin".into(),
+            version: version.into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: sha256_hex(payload),
+            size: payload.len() as u64,
+        },
+        deps: Deps { requires, provides, conflicts: BTreeMap::new() },
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Drops::default(),
+        license: License { spdx: "MIT".into(), files: Vec::new() },
+        files: vec![
+            FileEntry::Regular(RegularFile {
+                path: "/usr/bin/sh".into(),
+                mode: 0o755,
+                sha256: "11".repeat(32),
+                size: 1,
+                uid: 0,
+                gid: 0,
+                build_id: None,
+            }),
+            FileEntry::Symlink(SymlinkEntry {
+                path: "/usr/lib64/libfoo.so.1".into(),
+                target: "libfoo.so.1.2.3".into(),
+                uid: 0,
+                gid: 0,
+            }),
+            FileEntry::Regular(RegularFile {
+                path: "/usr/lib64/libfoo.so.1.2.3".into(),
+                mode: 0o755,
+                sha256: "22".repeat(32),
+                size: 2,
+                uid: 0,
+                gid: 0,
+                build_id: None,
+            }),
+            FileEntry::Regular(RegularFile {
+                path: format!("/usr/share/doc/{name}/bulk"),
+                mode: 0o644,
+                sha256: "33".repeat(32),
+                size: 3,
+                uid: 0,
+                gid: 0,
+                build_id: None,
+            }),
+        ],
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    }
+}
+
+fn item(dir: &std::path::Path, name: &str, version: &str, payload: &[u8]) -> PublishItem {
+    let m = manifest(name, version, payload);
+    let payload_path = dir.join(format!("{name}-{version}.payload"));
+    std::fs::write(&payload_path, payload).unwrap();
+    PublishItem {
+        name: name.into(),
+        subpkg: "bin".into(),
+        version: version.into(),
+        release: 1,
+        arch: "x86_64".into(),
+        claimed_sha256: sha256_hex(payload),
+        payload_path,
+        manifest_bytes: pkg_format::canonical_bytes(&m),
+    }
+}
+
+fn pins(names: &[(&str, &str)]) -> PinSet {
+    PinSet {
+        current: names
+            .iter()
+            .map(|(n, v)| {
+                (n.to_string(), Nvr { version: v.to_string(), release: 1 })
+            })
+            .collect(),
+        consumes: None,
+    }
+}
+
+fn targets_doc(root: &std::path::Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(root.join("metadata/targets.json")).unwrap()).unwrap()
+}
+
+fn index_target_sha(root: &std::path::Path) -> Option<String> {
+    targets_doc(root)["signed"]["targets"][RESOLVE_INDEX_FILE]["hashes"]["sha256"]
+        .as_str()
+        .map(str::to_string)
+}
+
+fn read_index(root: &std::path::Path) -> Vec<Manifest> {
+    let bytes = std::fs::read(root.join(RESOLVE_INDEX_FILE)).expect("index on disk");
+    pkg_format::index::decode(&bytes).expect("index decodes")
+}
+
+struct Fixture {
+    tmp: tempfile::TempDir,
+    signer: Signer,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self { tmp: tempfile::tempdir().unwrap(), signer: fresh_signer() }
+    }
+    fn root(&self) -> &std::path::Path {
+        self.tmp.path()
+    }
+    fn publish(&self, items: &[PublishItem], p: &PinSet) {
+        Repo::open(self.root())
+            .unwrap()
+            .publish_layer(items, Some(p), Some(&self.signer))
+            .expect("publish");
+    }
+}
+
+#[test]
+fn a_publish_writes_a_signed_index_of_the_current_set() {
+    let f = Fixture::new();
+    let items = vec![
+        item(f.root(), "alpha", "1.0.0", b"alpha"),
+        item(f.root(), "beta", "1.0.0", b"beta"),
+    ];
+    f.publish(&items, &pins(&[("alpha", "1.0.0"), ("beta", "1.0.0")]));
+
+    let index = read_index(f.root());
+    let names: Vec<&str> = index.iter().map(|m| m.package.name.as_str()).collect();
+    assert_eq!(names, vec!["alpha", "beta"], "canonically ordered current set");
+
+    // Hash-pinned in the signed targets, and the pin matches the bytes.
+    let bytes = std::fs::read(f.root().join(RESOLVE_INDEX_FILE)).unwrap();
+    assert_eq!(index_target_sha(f.root()), Some(sha256_hex(&bytes)));
+
+    // And the snapshot chain covers the freshly signed targets.
+    let meta = f.root().join("metadata");
+    let targets_bytes = std::fs::read(meta.join("targets.json")).unwrap();
+    let snapshot: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(meta.join("snapshot.json")).unwrap()).unwrap();
+    assert_eq!(
+        snapshot["signed"]["meta"]["targets.json"]["hashes"]["sha256"].as_str(),
+        Some(sha256_hex(&targets_bytes).as_str())
+    );
+}
+
+/// The facet, end to end: bulk dropped, and both things resolution reads out
+/// of a file list kept.
+#[test]
+fn entries_keep_what_resolution_reads_and_drop_the_bulk() {
+    let f = Fixture::new();
+    f.publish(&[item(f.root(), "alpha", "1.0.0", b"alpha")], &pins(&[("alpha", "1.0.0")]));
+
+    let entry = read_index(f.root()).remove(0);
+    let paths: Vec<&str> = entry.files.iter().map(FileEntry::path).collect();
+    assert!(paths.contains(&"/usr/bin/sh"), "interp provider: {paths:?}");
+    assert!(paths.contains(&"/usr/lib64/libfoo.so.1.2.3"), "soname realname: {paths:?}");
+    assert!(!paths.iter().any(|p| p.contains("/doc/")), "bulk survived: {paths:?}");
+
+    // The realname is what makes an interface floor mean anything.
+    assert_eq!(
+        pkg_format::provided_abi_token(&entry, "libfoo.so.1").as_deref(),
+        Some("2.3")
+    );
+    // Everything outside [[files]] is verbatim.
+    let full = manifest("alpha", "1.0.0", b"alpha");
+    assert_eq!(entry.deps, full.deps);
+    assert_eq!(entry.payload, full.payload);
+    assert_eq!(entry.signature, full.signature);
+}
+
+/// Superseded builds live in archive.json, not the current set, so the index
+/// must follow the pins rather than the tree.
+#[test]
+fn the_index_follows_the_pins_not_the_tree() {
+    let f = Fixture::new();
+    f.publish(&[item(f.root(), "alpha", "1.0.0", b"a1")], &pins(&[("alpha", "1.0.0")]));
+    f.publish(&[item(f.root(), "alpha", "2.0.0", b"a2")], &pins(&[("alpha", "2.0.0")]));
+
+    let index = read_index(f.root());
+    assert_eq!(index.len(), 1, "only the pinned build");
+    assert_eq!(index[0].package.version, "2.0.0");
+
+    // Pinning back is a downgrade, and the index has to follow it.
+    Repo::open(f.root())
+        .unwrap()
+        .publish_layer(&[], Some(&pins(&[("alpha", "1.0.0")])), Some(&f.signer))
+        .unwrap();
+    let index = read_index(f.root());
+    assert_eq!(index[0].package.version, "1.0.0");
+}
+
+/// Hash-pinned means a roll that changed nothing must not churn the artifact,
+/// or every client re-fetches an index that is identical.
+#[test]
+fn an_unchanged_current_set_reproduces_the_same_bytes() {
+    let f = Fixture::new();
+    let p = pins(&[("alpha", "1.0.0")]);
+    f.publish(&[item(f.root(), "alpha", "1.0.0", b"alpha")], &p);
+    let first = std::fs::read(f.root().join(RESOLVE_INDEX_FILE)).unwrap();
+
+    // A pins-only reconcile that restates the same pins: a roll, no change.
+    Repo::open(f.root())
+        .unwrap()
+        .publish_layer(&[], Some(&p), Some(&f.signer))
+        .unwrap();
+    assert_eq!(std::fs::read(f.root().join(RESOLVE_INDEX_FILE)).unwrap(), first);
+}
+
+/// The incremental path has to produce exactly what a cold build would. The
+/// evidence is that deleting the pkg-meta of an unchanged package leaves the
+/// index intact -- it was carried over, not re-read -- while the result still
+/// matches a full rebuild for everything that did move.
+#[test]
+fn a_roll_carries_over_what_did_not_move() {
+    let f = Fixture::new();
+    f.publish(&[item(f.root(), "alpha", "1.0.0", b"alpha")], &pins(&[("alpha", "1.0.0")]));
+
+    let alpha_meta = f.root().join(repo_layout::pkgs_target_key(
+        "alpha", "bin", "1.0.0", 1, "x86_64",
+    ));
+    assert!(alpha_meta.exists());
+    std::fs::remove_file(&alpha_meta).unwrap();
+
+    // Publishing beta rolls the chain; alpha is unchanged and must survive
+    // even though its pkg-meta is now unreadable.
+    f.publish(
+        &[item(f.root(), "beta", "1.0.0", b"beta")],
+        &pins(&[("alpha", "1.0.0"), ("beta", "1.0.0")]),
+    );
+    let names: Vec<String> = read_index(f.root())
+        .iter()
+        .map(|m| m.package.name.clone())
+        .collect();
+    assert_eq!(names, vec!["alpha".to_string(), "beta".to_string()]);
+}
+
+/// The index is derived from targets that stay the source of truth, so one
+/// unreadable manifest must cost that package's entry and nothing else.
+#[test]
+fn an_unreadable_manifest_costs_its_entry_not_the_index() {
+    let f = Fixture::new();
+    let items = vec![
+        item(f.root(), "alpha", "1.0.0", b"alpha"),
+        item(f.root(), "beta", "1.0.0", b"beta"),
+    ];
+    f.publish(&items, &pins(&[("alpha", "1.0.0"), ("beta", "1.0.0")]));
+
+    // Corrupt alpha's pkg-meta and force a cold rebuild by changing its hash
+    // in a way the reuse check will notice.
+    let alpha_meta = f.root().join(repo_layout::pkgs_target_key(
+        "alpha", "bin", "1.0.0", 1, "x86_64",
+    ));
+    std::fs::write(&alpha_meta, b"not toml at all").unwrap();
+    std::fs::remove_file(f.root().join(RESOLVE_INDEX_FILE)).unwrap();
+
+    Repo::open(f.root())
+        .unwrap()
+        .publish_layer(&[], Some(&pins(&[("alpha", "1.0.0"), ("beta", "1.0.0")])), Some(&f.signer))
+        .unwrap();
+
+    let names: Vec<String> = read_index(f.root())
+        .iter()
+        .map(|m| m.package.name.clone())
+        .collect();
+    assert_eq!(names, vec!["beta".to_string()], "the good entry still publishes");
+}
+
+/// The index is one target among several; a later roll that says nothing
+/// about it must not drop it, the way sets.json is preserved.
+#[test]
+fn later_rolls_keep_the_index_pinned() {
+    let f = Fixture::new();
+    f.publish(&[item(f.root(), "alpha", "1.0.0", b"alpha")], &pins(&[("alpha", "1.0.0")]));
+    let first = index_target_sha(f.root()).expect("pinned");
+
+    f.publish(
+        &[item(f.root(), "beta", "1.0.0", b"beta")],
+        &pins(&[("alpha", "1.0.0"), ("beta", "1.0.0")]),
+    );
+    let second = index_target_sha(f.root()).expect("still pinned");
+    assert_ne!(first, second, "the set changed, so the artifact must have");
+    let bytes = std::fs::read(f.root().join(RESOLVE_INDEX_FILE)).unwrap();
+    assert_eq!(second, sha256_hex(&bytes));
+}
