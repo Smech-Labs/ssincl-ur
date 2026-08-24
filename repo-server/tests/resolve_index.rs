@@ -319,3 +319,100 @@ fn later_rolls_keep_the_index_pinned() {
     let bytes = std::fs::read(f.root().join(RESOLVE_INDEX_FILE)).unwrap();
     assert_eq!(second, sha256_hex(&bytes));
 }
+
+/// The index is derived and clients resolve against it, so it has to be
+/// re-derivable and checkable. A freshly published repo agrees with itself.
+#[test]
+fn validate_reports_agreement_on_a_freshly_published_repo() {
+    let f = Fixture::new();
+    f.publish(
+        &[item(f.root(), "alpha", "1.0.0", b"alpha"), item(f.root(), "beta", "1.0.0", b"beta")],
+        &pins(&[("alpha", "1.0.0"), ("beta", "1.0.0")]),
+    );
+
+    let check = Repo::open(f.root())
+        .unwrap()
+        .validate()
+        .unwrap()
+        .resolve_index
+        .expect("an index was published");
+    assert_eq!(check.entries, 2);
+    assert_eq!(check.current, 2);
+    assert!(check.missing.is_empty(), "{:?}", check.missing);
+    assert!(check.mismatched.is_empty(), "{:?}", check.mismatched);
+    assert!(check.unexpected.is_empty(), "{:?}", check.unexpected);
+}
+
+/// A repo that publishes no index has nothing to disagree with, which is not
+/// the same as disagreeing.
+#[test]
+fn validate_says_nothing_about_a_repo_with_no_index() {
+    let f = Fixture::new();
+    f.publish(&[item(f.root(), "alpha", "1.0.0", b"alpha")], &pins(&[("alpha", "1.0.0")]));
+    std::fs::remove_file(f.root().join(RESOLVE_INDEX_FILE)).unwrap();
+    assert!(Repo::open(f.root()).unwrap().validate().unwrap().resolve_index.is_none());
+}
+
+/// The check has to actually catch a wrong entry, or it is decoration. Swap
+/// the published index for one describing a different build of the same
+/// package: same key, different content.
+#[test]
+fn validate_catches_an_index_that_disagrees_with_the_manifests() {
+    let f = Fixture::new();
+    f.publish(&[item(f.root(), "alpha", "1.0.0", b"alpha")], &pins(&[("alpha", "1.0.0")]));
+
+    let mut entries = read_index(f.root());
+    entries[0].payload.sha256 = "99".repeat(32);
+    std::fs::write(
+        f.root().join(RESOLVE_INDEX_FILE),
+        pkg_format::index::encode(&entries),
+    )
+    .unwrap();
+
+    let check = Repo::open(f.root()).unwrap().validate().unwrap().resolve_index.unwrap();
+    assert_eq!(check.entries, 1);
+    assert_eq!(check.mismatched.len(), 1, "a doctored entry must be caught");
+    assert!(check.mismatched[0].contains("alpha"));
+}
+
+/// An index that covers the wrong set is reported as missing/unexpected
+/// rather than as a mismatch: it is not describing these packages wrongly, it
+/// is describing different ones.
+#[test]
+fn validate_reports_coverage_gaps_and_strays() {
+    let f = Fixture::new();
+    f.publish(
+        &[item(f.root(), "alpha", "1.0.0", b"alpha"), item(f.root(), "beta", "1.0.0", b"beta")],
+        &pins(&[("alpha", "1.0.0"), ("beta", "1.0.0")]),
+    );
+
+    let mut entries = read_index(f.root());
+    entries.retain(|m| m.package.name == "alpha");
+    let mut stray = entries[0].clone();
+    stray.package.name = "not-published".into();
+    entries.push(stray);
+    pkg_format::index::canonical_order(&mut entries);
+    std::fs::write(
+        f.root().join(RESOLVE_INDEX_FILE),
+        pkg_format::index::encode(&entries),
+    )
+    .unwrap();
+
+    let check = Repo::open(f.root()).unwrap().validate().unwrap().resolve_index.unwrap();
+    assert_eq!(check.missing.len(), 1, "beta is uncovered: {:?}", check.missing);
+    assert!(check.missing[0].contains("beta"));
+    assert_eq!(check.unexpected.len(), 1, "{:?}", check.unexpected);
+    assert!(check.unexpected[0].contains("not-published"));
+}
+
+/// Bytes that will not decode are total disagreement, not a crash.
+#[test]
+fn validate_treats_an_undecodable_index_as_covering_nothing() {
+    let f = Fixture::new();
+    f.publish(&[item(f.root(), "alpha", "1.0.0", b"alpha")], &pins(&[("alpha", "1.0.0")]));
+    std::fs::write(f.root().join(RESOLVE_INDEX_FILE), b"garbage").unwrap();
+
+    let check = Repo::open(f.root()).unwrap().validate().unwrap().resolve_index.unwrap();
+    assert_eq!(check.entries, 0);
+    assert_eq!(check.missing.len(), 1);
+}

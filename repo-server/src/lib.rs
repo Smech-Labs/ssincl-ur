@@ -199,6 +199,37 @@ pub struct ValidateReport {
     /// corresponding source is unavailable. Legacy (schema 1/2) records, whose
     /// primary source predates the `sources/` store, are not flagged here.
     pub missing_sources: Vec<MissingSource>,
+    /// Whether [`RESOLVE_INDEX_FILE`] agrees with the manifests it summarizes.
+    /// `None` for a repo that publishes no index (it predates one, or has
+    /// never rolled). See [`ResolveIndexCheck`].
+    pub resolve_index: Option<ResolveIndexCheck>,
+}
+
+/// Whether the published resolution index still says what the current
+/// `pkg-meta` targets say.
+///
+/// The index is DERIVED and clients resolve against it, so a publisher bug
+/// would be signed-but-wrong: the hash pin proves the bytes are the ones the
+/// repo meant to publish, not that they describe the packages correctly. The
+/// trust boundary has not moved -- the same key already vouches for which
+/// manifests are current -- but the blast radius of a producer bug has, and a
+/// derived artifact nobody can re-derive is one nobody can audit.
+///
+/// So this re-derives it from the manifests and compares. `entries ==
+/// current` and an empty `mismatched` is agreement.
+#[derive(Debug, Clone, Default)]
+pub struct ResolveIndexCheck {
+    /// Entries the published index carries.
+    pub entries: usize,
+    /// Current `pkg-meta` targets it should have covered.
+    pub current: usize,
+    /// Current targets the index does not carry an entry for.
+    pub missing: Vec<String>,
+    /// Entries whose content differs from re-deriving the facet from the
+    /// manifest on disk. Each is a `pkgs/...` target key.
+    pub mismatched: Vec<String>,
+    /// Entries naming a package that is not in the current set at all.
+    pub unexpected: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -561,7 +592,72 @@ impl Repo {
             referenced_sources: source_roots.len(),
             orphan_sources,
             missing_sources,
+            resolve_index: self.check_resolve_index(),
         })
+    }
+
+    /// Re-derive [`RESOLVE_INDEX_FILE`] from the manifests and compare. See
+    /// [`ResolveIndexCheck`] for why a derived artifact has to be checkable.
+    ///
+    /// `None` when the repo publishes no index, or when `targets.json` cannot
+    /// be read to say what the current set is -- there is nothing to compare
+    /// against, which is not the same as a disagreement.
+    fn check_resolve_index(&self) -> Option<ResolveIndexCheck> {
+        let root = self.root.as_path();
+        let bytes = std::fs::read(root.join(RESOLVE_INDEX_FILE)).ok()?;
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("metadata/targets.json")).ok()?).ok()?;
+        let current: Vec<String> = doc["signed"]["targets"]
+            .as_object()?
+            .keys()
+            .filter(|k| k.starts_with("pkgs/") && k.ends_with("/pkg-meta"))
+            .cloned()
+            .collect();
+
+        let mut out = ResolveIndexCheck { current: current.len(), ..Default::default() };
+        // Undecodable is total disagreement, not a crash: every current target
+        // is missing from it.
+        let Some(entries) = pkg_format::index::decode(&bytes) else {
+            out.missing = current;
+            return Some(out);
+        };
+        out.entries = entries.len();
+
+        let mut by_key: BTreeMap<String, Manifest> = entries
+            .into_iter()
+            .map(|m| {
+                let key = repo_layout::pkgs_target_key(
+                    &m.package.name,
+                    &m.package.subpkg,
+                    &m.package.version,
+                    m.package.release.into(),
+                    &m.package.arch,
+                );
+                (key, m)
+            })
+            .collect();
+
+        for key in current {
+            match by_key.remove(&key) {
+                None => out.missing.push(key),
+                Some(entry) => {
+                    // The manifest is the source of truth; the entry has to be
+                    // exactly what the shared facet makes of it.
+                    let derived = std::fs::read(root.join(&key))
+                        .ok()
+                        .and_then(|b| pkg_format::index::facet(&b).ok());
+                    match derived {
+                        // An unreadable manifest cannot condemn the entry --
+                        // validate reports that separately.
+                        None => {}
+                        Some(d) if d == entry => {}
+                        Some(_) => out.mismatched.push(key),
+                    }
+                }
+            }
+        }
+        out.unexpected = by_key.into_keys().collect();
+        Some(out)
     }
 
     /// Publish a layer atomically.

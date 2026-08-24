@@ -4,6 +4,30 @@ spec = "docs/components/repo-server.md"
 progress_pct = 78
 last_updated = "2026-08-24"
 notes = """
+2026-08-24 (validate re-derives the resolution index): ValidateReport gains
+`resolve_index: Option<ResolveIndexCheck>` -- entries, current, and three
+disagreement lists (missing, mismatched, unexpected).
+
+WHY IT IS NOT OPTIONAL. The index is DERIVED and clients now resolve against
+it, so a producer bug would be signed-but-wrong: the hash pin proves the bytes
+are the ones the repo meant to publish, not that they describe the packages
+correctly. The trust boundary has not moved -- the same key already vouched
+for which manifests are current -- but the blast radius of a bug in this crate
+has, and a derived artifact nobody can re-derive is one nobody can audit. So
+validate re-runs pkg_format::index::facet over the manifests on disk and
+compares entry for entry.
+
+Deliberate shape. `None` for a repo publishing no index: nothing to compare is
+not the same as disagreeing. An undecodable index covers nothing rather than
+panicking. A manifest that will not parse cannot condemn its entry -- validate
+reports that separately, and the two failures should not be conflated. And a
+coverage gap is reported as missing/unexpected rather than mismatched: an
+index over the wrong set is not describing these packages wrongly, it is
+describing different ones.
+
+Five tests, including the one that keeps it from being decoration: a doctored
+entry (same target key, changed payload sha) must show up in `mismatched`.
+
 2026-08-24 (metadata/resolve-index, maintainer-approved cross-lane): the
 repo now publishes a resolution index -- every manifest in the current set
 minus the `[[files]]` bulk, zstd-framed, hash-pinned in the signed
