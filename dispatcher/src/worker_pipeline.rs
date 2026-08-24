@@ -1504,6 +1504,11 @@ fn assemble_sysroot_if_needed(
     // collecting both passes -- including a stage0 package later
     // shadowed by its dev rebuild of the same name -- is harmless.
     let mut closure_manifests = collect_closure_manifests(&floor.installed, &floor_chain);
+    // Manifests staged for the recipe's OWN declared build-deps (the dev and
+    // host_only passes below), kept apart from `closure_manifests`, which also
+    // carries the floor, injected tools and the runtime closure. Only these
+    // seed the inherited-pkgconfig harvest -- see `inherited_pkgconfig_reqs`.
+    let mut declared_manifests: Vec<pkg_format::Manifest> = Vec::new();
 
     // Overlay repos for cross-recipe deps, highest priority first: the
     // per-closure store (an earlier closure member not yet promoted to
@@ -1589,7 +1594,9 @@ fn assemble_sysroot_if_needed(
         total_pkgs += summary1.installed.len();
         total_bytes += summary1.bytes_extracted;
         seed_installed.extend(summary1.installed.iter().cloned());
-        closure_manifests.extend(collect_closure_manifests(&summary1.installed, &chain));
+        let staged1 = collect_closure_manifests(&summary1.installed, &chain);
+        declared_manifests.extend(staged1.iter().cloned());
+        closure_manifests.extend(staged1);
     }
 
     // Provision `[build_deps].host_only` tools: a host-only dep is a build
@@ -1676,8 +1683,9 @@ fn assemble_sysroot_if_needed(
             total_pkgs += summary_host.installed.len();
             total_bytes += summary_host.bytes_extracted;
             seed_installed.extend(summary_host.installed.iter().cloned());
-            closure_manifests
-                .extend(collect_closure_manifests(&summary_host.installed, &host_chain));
+            let staged_host = collect_closure_manifests(&summary_host.installed, &host_chain);
+            declared_manifests.extend(staged_host.iter().cloned());
+            closure_manifests.extend(staged_host);
         }
     }
 
@@ -1796,16 +1804,33 @@ fn assemble_sysroot_if_needed(
         }
     }
 
-    // Dedicated `-sys` pkgconfig build-sysroot pass. A dynamic pkg-config
-    // `-sys` crate (glib-sys, ...) declares its native modules as
-    // `pkgconfig:<module>` build-deps (rust_plan derives them from the crate's
-    // `[package.metadata.system-deps]`); those are invisible to the name-based
-    // passes above. Resolve them in SysBuild so the `.pc`-shipping `-devel`
-    // package plus its transitive `.pc` chain land in the compile sysroot
-    // before build.rs runs pkg-config. Inert for every recipe with no
-    // `pkgconfig:` build-dep (the overwhelmingly common case).
+    // pkgconfig build-sysroot pass. Two things feed it.
+    //
+    // Explicit `pkgconfig:<module>` build-deps: a dynamic pkg-config `-sys`
+    // crate (glib-sys, ...) declares its native modules that way (rust_plan
+    // derives them from `[package.metadata.system-deps]`), and they are
+    // invisible to the name-based passes above.
+    //
+    // Inherited modules: a `.pc` file's own `Requires:` line is a build edge
+    // too. `pkg-config --cflags gdk-pixbuf-2.0` fails outright unless
+    // `libjpeg.pc` is also present, so a recipe naming `gdk-pixbuf` was
+    // silently required to name libjpeg-turbo and libtiff as well. Harvest
+    // those from the declared deps' manifests instead of asking every recipe
+    // to restate a fact the `.pc` already records.
+    //
+    // Either way SysBuild stages the `.pc`-shipping subpackage plus its
+    // transitive `.pc` chain into the compile sysroot. Inert when the recipe
+    // has no `pkgconfig:` dep and its deps' `.pc` requires are all already
+    // satisfied -- the overwhelmingly common case, in which the pass is
+    // skipped entirely.
     {
-        let pkgconfig_reqs = collect_pkgconfig_reqs(recipe);
+        let mut pkgconfig_reqs = collect_pkgconfig_reqs(recipe);
+        pkgconfig_reqs.extend(inherited_pkgconfig_reqs(
+            &declared_manifests,
+            &closure_manifests,
+        ));
+        pkgconfig_reqs.sort();
+        pkgconfig_reqs.dedup();
         let mut sys_chain: Vec<&Path> = overlay_repos.clone();
         sys_chain.push(stage0.root.as_path());
         let sys_specs =
@@ -2312,6 +2337,51 @@ fn collect_pkgconfig_reqs(recipe: &autobuilder_deps::RecipeRef) -> Vec<String> {
         .chain(recipe.build_deps_host_only.iter())
         .map(|n| n.as_str().to_string())
         .filter(|n| is_pkgconfig_dep(n))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The pkg-config modules a recipe's DECLARED build-deps require through the
+/// `Requires:` lines of their shipped `.pc` files, minus every module already
+/// provided by something staged. Returned as `pkgconfig:<module>` tokens, so
+/// the caller can hand them to the same SysBuild pass an explicit
+/// `pkgconfig:` build-dep drives.
+///
+/// This is what makes the `.pc` `Requires:` edge implicit. Build deps are
+/// otherwise non-transitive here, so enabling a loader in gdk-pixbuf (which
+/// added `libjpeg` and `libtiff-4` to `gdk-pixbuf-2.0.pc`) silently required
+/// every one of its ~69 consumers to restate those two names or fail at
+/// configure. The `.pc` already records the fact; read it instead.
+///
+/// Wedge safety: `declared` holds ONLY the manifests staged for the recipe's
+/// own `[build_deps]` -- never the floor, injected build tools or the runtime
+/// closure. That is deliberate. The strip toolchain's `elfutils/dev` requires
+/// `pkgconfig:liblzma`, and following requires reachable from injected state
+/// is precisely the leak `ResolveMode::Build` exists to prevent
+/// (pkg-resolve/src/resolver.rs L60-64). A recipe that genuinely wants
+/// liblzma's `.pc` chain names elfutils itself.
+///
+/// Returning empty (the common case) leaves the pass skipped entirely, so a
+/// recipe whose deps' `.pc` requires are already satisfied resolves exactly as
+/// it did before.
+fn inherited_pkgconfig_reqs(
+    declared: &[pkg_format::Manifest],
+    staged: &[pkg_format::Manifest],
+) -> Vec<String> {
+    let ns = pkg_format::Namespace::pkgconfig();
+    let provided: std::collections::BTreeSet<&str> = staged
+        .iter()
+        .flat_map(|m| m.deps.provides.keys())
+        .filter(|c| c.namespace == ns)
+        .map(|c| c.name.as_str())
+        .collect();
+    let mut out: Vec<String> = declared
+        .iter()
+        .flat_map(|m| m.deps.requires.keys())
+        .filter(|c| c.namespace == ns && !provided.contains(c.name.as_str()))
+        .map(|c| format!("pkgconfig:{}", c.name))
         .collect();
     out.sort();
     out.dedup();
@@ -4982,6 +5052,142 @@ mod tests {
         // Re-point atomically onto the second target.
         point_build_symlink(&link, &t2).unwrap();
         assert_eq!(std::fs::read_link(&link).unwrap(), t2);
+    }
+
+    // ---- inherited .pc Requires edge ----
+
+    #[test]
+    fn inherited_pkgconfig_reqs_harvests_declared_dep_pc_requires() {
+        use pkg_format::Capability;
+        // The real case: gdk-pixbuf-2.0.pc Requires libjpeg and libtiff-4
+        // after r10 enabled those loaders. A recipe naming gdk-pixbuf gets
+        // both without restating them.
+        let gdk = manifest_with_deps(
+            "gdk-pixbuf",
+            "dev",
+            "2.42.12",
+            10,
+            &[
+                (Capability::pkgconfig("libjpeg"), ""),
+                (Capability::pkgconfig("libtiff-4"), ""),
+                (Capability::pkgconfig("glib-2.0"), ""),
+            ],
+            &[Capability::pkgconfig("gdk-pixbuf-2.0")],
+        );
+        // glib-2.0 is already staged, so only the two genuinely missing
+        // modules are asked for.
+        let glib = manifest_with_deps(
+            "glib",
+            "dev",
+            "2.88.3",
+            1,
+            &[],
+            &[Capability::pkgconfig("glib-2.0")],
+        );
+        let staged = vec![gdk.clone(), glib];
+        assert_eq!(
+            inherited_pkgconfig_reqs(&[gdk], &staged),
+            vec![
+                "pkgconfig:libjpeg".to_string(),
+                "pkgconfig:libtiff-4".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn inherited_pkgconfig_reqs_is_empty_when_every_module_is_staged() {
+        use pkg_format::Capability;
+        // The overwhelmingly common case -- the recipe already names what its
+        // deps' .pc files Require, so the SysBuild pass stays skipped and the
+        // build resolves exactly as it did before this edge existed.
+        let secret = manifest_with_deps(
+            "libsecret",
+            "dev",
+            "0.21.7",
+            1,
+            &[(Capability::pkgconfig("libgcrypt"), "")],
+            &[Capability::pkgconfig("libsecret-1")],
+        );
+        let gcrypt = manifest_with_deps(
+            "libgcrypt",
+            "dev",
+            "1.11.0",
+            1,
+            &[],
+            &[Capability::pkgconfig("libgcrypt")],
+        );
+        let staged = vec![secret.clone(), gcrypt];
+        assert!(inherited_pkgconfig_reqs(&[secret], &staged).is_empty());
+    }
+
+    #[test]
+    fn inherited_pkgconfig_reqs_ignores_injected_tool_requires() {
+        use pkg_format::Capability;
+        // The elfutils/dev -> pkgconfig:liblzma wedge. elfutils is injected as
+        // the strip toolchain, never declared, so it is absent from `declared`
+        // and its .pc chain must not be dragged into the compile sysroot --
+        // the leak ResolveMode::Build exists to prevent.
+        let elfutils = manifest_with_deps(
+            "elfutils",
+            "dev",
+            "0.195",
+            12,
+            &[(Capability::pkgconfig("liblzma"), "")],
+            &[Capability::pkgconfig("libelf")],
+        );
+        // Staged (injected tool), but NOT declared.
+        assert!(inherited_pkgconfig_reqs(&[], &[elfutils]).is_empty());
+    }
+
+    #[test]
+    fn inherited_pkgconfig_reqs_ignores_non_pkgconfig_namespaces() {
+        use pkg_format::Capability;
+        // Only the pkgconfig namespace is inherited. soname and package
+        // edges are already closed by the runtime-requires pass.
+        let m = manifest_with_deps(
+            "cairo",
+            "dev",
+            "1.18.4",
+            1,
+            &[
+                (Capability::soname("libz.so.1"), ""),
+                (Capability::package("cairo/lib"), ""),
+                (Capability::pkgconfig("pixman-1"), ""),
+            ],
+            &[Capability::pkgconfig("cairo")],
+        );
+        let staged = vec![m.clone()];
+        assert_eq!(
+            inherited_pkgconfig_reqs(std::slice::from_ref(&m), &staged),
+            vec!["pkgconfig:pixman-1".to_string()]
+        );
+    }
+
+    #[test]
+    fn inherited_pkgconfig_reqs_dedups_across_declared_deps() {
+        use pkg_format::Capability;
+        // Two declared deps both Require glib-2.0; the goal names it once.
+        let a = manifest_with_deps(
+            "libnotify",
+            "dev",
+            "0.8.6",
+            1,
+            &[(Capability::pkgconfig("glib-2.0"), "")],
+            &[Capability::pkgconfig("libnotify")],
+        );
+        let b = manifest_with_deps(
+            "libsecret",
+            "dev",
+            "0.21.7",
+            1,
+            &[(Capability::pkgconfig("glib-2.0"), "")],
+            &[Capability::pkgconfig("libsecret-1")],
+        );
+        let staged = vec![a.clone(), b.clone()];
+        assert_eq!(
+            inherited_pkgconfig_reqs(&[a, b], &staged),
+            vec!["pkgconfig:glib-2.0".to_string()]
+        );
     }
 
     // ---- -sys pkgconfig SysBuild pass ----
