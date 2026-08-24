@@ -164,15 +164,90 @@ fn a_hit_does_not_re_walk_the_tree() {
     assert_eq!(load(&e.repo, Facet::Resolve).len(), population() - 1);
 }
 
+/// A roll must not leave the previous 21 MiB entry behind: the slot is one
+/// per repo per pointer tier per facet, and a rebuild overwrites it.
+#[test]
+fn a_roll_reuses_the_slot_rather_than_orphaning_it() {
+    let (e, _) = env();
+    load(&e.repo, Facet::Resolve);
+    let before = entries(&e.cache);
+    assert_eq!(before.len(), 1);
+    for marker in ["v2", "v3", "v4"] {
+        write_targets(&e.repo, marker);
+        load(&e.repo, Facet::Resolve);
+    }
+    assert_eq!(entries(&e.cache), before, "same slot, rewritten");
+}
+
+/// The point of the reuse tokens: after a roll, a manifest whose file did not
+/// change is taken from the entry rather than re-read. Proven by making the
+/// file unreadable while leaving its length and mtime -- its token -- intact.
+/// A rebuild that re-parsed it would fail; one that reused it cannot notice.
+#[test]
+fn a_roll_reparses_only_what_moved() {
+    let (e, manifests) = env();
+    let want = load(&e.repo, Facet::Resolve);
+
+    let victim = meta_path(&e.repo, &manifests[0]);
+    let good = std::fs::read(&victim).unwrap();
+    let stat = std::fs::metadata(&victim).unwrap();
+    std::fs::write(&victim, vec![b'!'; good.len()]).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&victim)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(stat.modified().unwrap()))
+        .unwrap();
+
+    // Roll the pointer so the exact key moves and the incremental path runs.
+    write_targets(&e.repo, "v2");
+    assert_eq!(load(&e.repo, Facet::Resolve), want, "an unmoved manifest is reused, not re-read");
+
+    // And a manifest whose file really did change IS re-read: restoring the
+    // bytes changes the length back and the mtime forward.
+    std::fs::write(&victim, &good).unwrap();
+    write_targets(&e.repo, "v3");
+    assert_eq!(load(&e.repo, Facet::Resolve), want);
+}
+
+/// A manifest that moved must come back with its new content, not the cached
+/// one -- the reuse token has to be sensitive to the edit.
+#[test]
+fn a_changed_manifest_is_re_read() {
+    let (e, manifests) = env();
+    load(&e.repo, Facet::Resolve);
+
+    let mut edited = manifests[0].clone();
+    edited.package.version = "2.0.0".into();
+    let old = meta_path(&e.repo, &manifests[0]);
+    std::fs::write(&old, pkg_format::canonical_bytes(&edited)).unwrap();
+    // The pin still names 1.0.0, and the path still says 1.0.0, so the
+    // selection is unchanged -- only the bytes moved.
+    write_targets(&e.repo, "v2");
+
+    let got = load(&e.repo, Facet::Resolve);
+    assert!(
+        got.iter().any(|m| m.package.version == "2.0.0"),
+        "the edited manifest was served from cache"
+    );
+}
+
 #[test]
 fn rewriting_the_pin_file_invalidates() {
     let (e, _) = env();
-    load(&e.repo, Facet::Resolve);
+    let first = load(&e.repo, Facet::Resolve);
+    assert_eq!(first.len(), population());
     let pins = e.repo.join("metadata/pins.json");
-    let bumped = std::fs::read_to_string(&pins).unwrap().replacen("1.0.0", "1.0.1", 1);
-    std::fs::write(&pins, bumped).unwrap();
-    load(&e.repo, Facet::Resolve);
-    assert_eq!(entries(&e.cache).len(), 2, "a different pin set is a different entry");
+    // Drop one name from the pin set entirely.
+    let text = std::fs::read_to_string(&pins).unwrap();
+    let cut = text.replacen(&format!(",\"{}\":{{\"version\":\"1.0.0\",\"release\":1}}", "pkg0001"), "", 1);
+    assert_ne!(cut, text, "the fixture should name pkg0001");
+    std::fs::write(&pins, cut).unwrap();
+    assert_eq!(
+        load(&e.repo, Facet::Resolve).len(),
+        population() - 1,
+        "a different pin set is a different answer"
+    );
 }
 
 #[test]

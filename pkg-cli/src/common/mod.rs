@@ -1227,45 +1227,72 @@ fn current_index_cached(
 ) -> Result<pkg_resolve::RepoIndex, Error> {
     let keys: Vec<&String> = view.pkg_meta_keys().collect();
 
-    // The signed pointer names every current pkg-meta and the sha256 it is
-    // pinned at, so this identifies the manifest set exactly -- and it is
-    // already verified metadata, so a hit asserts nothing new.
+    // A pkg-meta's reuse token is the sha256 `targets.json` pins it at: it is
+    // the target's content identity, straight out of verified metadata.
+    let token = |k: &str| {
+        view.target(k)
+            .and_then(|t| t.hashes.get("sha256"))
+            .cloned()
+            .unwrap_or_default()
+    };
     let cacheable = keys.len() >= index_cache::MIN_MANIFESTS;
-    let mut key = index_cache::Key::new("tuf-targets", facet);
-    key.push(url.as_bytes());
-    for k in &keys {
-        key.push(k.as_bytes());
-        key.push(
-            view.target(k)
-                .and_then(|t| t.hashes.get("sha256"))
-                .map(String::as_bytes)
-                .unwrap_or_default(),
-        );
+    let mut lineage = index_cache::Key::new("tuf-targets", facet);
+    lineage.push(url.as_bytes());
+    let mut exact = index_cache::Key::new("tuf-targets-exact", facet);
+    exact.push(url.as_bytes());
+    let tokens: Vec<String> = keys.iter().map(|k| token(k)).collect();
+    for (k, t) in keys.iter().zip(&tokens) {
+        exact.push(k.as_bytes());
+        exact.push(t.as_bytes());
     }
+    let lookup = index_cache::Lookup { lineage, exact: exact.hex() };
+
+    let mut reusable = None;
     if cacheable {
-        if let Some(manifests) = index_cache::load(key.clone(), label) {
-            if manifests.len() == keys.len() {
+        match index_cache::load(&lookup, label) {
+            Some(index_cache::Hit::Whole(manifests)) => {
                 let mut idx = pkg_resolve::RepoIndex::new();
                 for m in manifests {
                     idx.insert(m);
                 }
                 return Ok(idx);
             }
+            Some(index_cache::Hit::Reusable(map)) => reusable = Some(map),
+            None => {}
         }
+    }
+
+    // What the cache cannot answer for. On a repo that published one package
+    // this is one key, so the fetch, the hash check and the parse below all
+    // shrink to it -- the cached target bytes for the other 19,000 are not
+    // even read.
+    let wanted: Vec<&String> = match &reusable {
+        Some(map) => keys.iter().zip(&tokens).filter(|(_, t)| !map.contains_key(*t)).map(|(k, _)| *k).collect(),
+        None => keys.clone(),
+    };
+    if reusable.is_some() {
+        verbose::log(
+            2,
+            format!(
+                "index cache {label}: reusing {} manifest(s), fetching and parsing {}",
+                keys.len() - wanted.len(),
+                wanted.len()
+            ),
+        );
     }
 
     let dir = cache::targets_dir();
     let mut tally = verbose::Tally::default();
 
     let t = std::time::Instant::now();
-    let (sources, fetched) = ensure_cached(client, view, &keys, &dir, label)?;
+    let (sources, fetched) = ensure_cached(client, view, &wanted, &dir, label)?;
     tally.fetch = t.elapsed();
     verbose::log(
         2,
         format!(
             "targets {label}: {} of {} manifest(s) from cache, {fetched} fetched",
-            keys.len() - fetched,
-            keys.len()
+            wanted.len() - fetched,
+            wanted.len()
         ),
     );
 
@@ -1278,29 +1305,45 @@ fn current_index_cached(
     let parsed = parse_targets(&sources, facet);
     tally.parse = t.elapsed();
 
-    // Order matters: RepoIndex::candidates reports insertion order, and
-    // pkg_meta_keys is a sorted, deterministic walk.
-    let mut idx = pkg_resolve::RepoIndex::new();
-    for (k, r) in keys.iter().zip(parsed) {
+    let mut fresh: std::collections::HashMap<&String, pkg_format::Manifest> =
+        std::collections::HashMap::with_capacity(wanted.len());
+    for (k, r) in wanted.iter().zip(parsed) {
         match r {
             Ok((manifest, len)) => {
                 tally.bytes += len;
                 tally.count += 1;
-                idx.insert(manifest);
+                fresh.insert(*k, manifest);
             }
             // Same tolerance the local walk has: one malformed manifest must
             // not brick every command that reads this repo.
             Err(e) => eprintln!("warning: skipping unreadable manifest {k}: {e}"),
         }
     }
+
+    // Order matters: RepoIndex::candidates reports insertion order, and
+    // pkg_meta_keys is a sorted, deterministic walk -- so rebuilding in
+    // `keys` order gives the same candidate lists whether a manifest was
+    // reused or freshly parsed, and storing in that order means the next
+    // decode replays it.
+    let mut reusable = reusable.unwrap_or_default();
+    let mut ordered: Vec<(String, pkg_format::Manifest)> = Vec::with_capacity(keys.len());
+    let mut complete = true;
+    for (k, t) in keys.iter().zip(&tokens) {
+        match fresh.remove(*k).or_else(|| reusable.remove(t)) {
+            Some(m) => ordered.push((t.clone(), m)),
+            None => complete = false,
+        }
+    }
     // Only a complete set is cached: a skipped manifest means the next run
     // would silently inherit the gap instead of warning about it again.
-    //
-    // `manifests()` walks each id's candidate vector in insertion order, so
-    // re-inserting in this order rebuilds a byte-identical index.
-    if cacheable && tally.count == keys.len() {
-        let all: Vec<&pkg_format::Manifest> = idx.manifests().collect();
-        index_cache::store(key, &all, label);
+    if cacheable && complete {
+        let ts: Vec<String> = ordered.iter().map(|(t, _)| t.clone()).collect();
+        let ms: Vec<&pkg_format::Manifest> = ordered.iter().map(|(_, m)| m).collect();
+        index_cache::store(&lookup, &ts, &ms, label);
+    }
+    let mut idx = pkg_resolve::RepoIndex::new();
+    for (_, m) in ordered {
+        idx.insert(m);
     }
     verbose::log_tally(&tally, &format!("repo {url}"));
     Ok(idx)

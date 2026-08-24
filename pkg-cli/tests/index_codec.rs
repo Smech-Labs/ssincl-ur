@@ -132,31 +132,59 @@ fn minimal() -> Manifest {
     }
 }
 
+fn tokens(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("token-{i}")).collect()
+}
+
+fn round_trip(manifests: Vec<Manifest>) -> index_codec::Entry {
+    let ts = tokens(manifests.len());
+    let bytes = index_codec::encode("exact-key", &ts, &manifests);
+    let got = index_codec::decode(&bytes).expect("decodes");
+    assert_eq!(got.exact, "exact-key");
+    assert_eq!(got.tokens, ts);
+    assert_eq!(got.manifests, manifests);
+    got
+}
+
 #[test]
 fn round_trips_every_field_shape() {
-    let want = vec![kitchen_sink(), minimal()];
-    let got = index_codec::decode(&index_codec::encode(&want)).expect("decodes");
-    assert_eq!(got, want);
+    round_trip(vec![kitchen_sink(), minimal()]);
 }
 
 #[test]
 fn an_empty_index_round_trips() {
-    let want: Vec<Manifest> = Vec::new();
-    assert_eq!(index_codec::decode(&index_codec::encode(&want)).unwrap(), want);
+    let got = round_trip(Vec::new());
+    assert!(got.manifests.is_empty());
+}
+
+/// The exact key and the tokens are what make a partial reuse possible, so
+/// they have to survive as exactly as the manifests do.
+#[test]
+fn the_exact_key_and_tokens_survive() {
+    let ms = vec![kitchen_sink(), minimal()];
+    // A token shaped like the local path token: NUL-separated fields.
+    let ts = vec!["sha:aaa".to_string(), "path\u{0}123\u{0}456".to_string()];
+    let got = index_codec::decode(&index_codec::encode("K", &ts, &ms)).expect("decodes");
+    assert_eq!(got.exact, "K");
+    assert_eq!(got.tokens, ts);
 }
 
 #[test]
 fn encodes_from_references_too() {
     let m = kitchen_sink();
+    let ts = tokens(1);
     let refs = vec![&m];
-    assert_eq!(index_codec::encode(&refs), index_codec::encode(&[m]));
+    assert_eq!(
+        index_codec::encode("k", &ts, &refs),
+        index_codec::encode("k", &ts, &[m])
+    );
 }
 
 /// A cache entry is a file on disk, so every way it can be wrong has to be a
 /// miss rather than a wrong manifest.
 #[test]
 fn anything_but_the_exact_bytes_decodes_to_nothing() {
-    let good = index_codec::encode(&[kitchen_sink(), minimal()]);
+    let good = index_codec::encode("k", &tokens(2), &[kitchen_sink(), minimal()]);
     assert!(index_codec::decode(&good).is_some());
 
     assert!(index_codec::decode(b"").is_none(), "empty");
@@ -182,9 +210,11 @@ fn anything_but_the_exact_bytes_decodes_to_nothing() {
 /// an allocation or to reach past the end.
 #[test]
 fn a_lying_length_prefix_is_refused_not_allocated() {
-    let mut b = index_codec::encode(&[minimal()]);
-    // The manifest count sits right after the 8-byte magic and 2-byte version.
-    b[10..14].copy_from_slice(&u32::MAX.to_le_bytes());
+    // The manifest count sits after the magic, the version, and the exact key
+    // (itself a length-prefixed string), which an empty key makes easy to
+    // locate: 8 + 2 + 4 = 14.
+    let mut b = index_codec::encode("", &tokens(1), &[minimal()]);
+    b[14..18].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(index_codec::decode(&b).is_none());
 }
 
@@ -195,14 +225,14 @@ fn a_lying_length_prefix_is_refused_not_allocated() {
 #[test]
 fn no_single_byte_flip_decodes_to_a_different_index() {
     let want = vec![minimal()];
-    let good = index_codec::encode(&want);
+    let good = index_codec::encode("k", &tokens(1), &want);
     for i in 0..good.len() {
         for bit in 0..8 {
             let mut bad = good.clone();
             bad[i] ^= 1 << bit;
             if let Some(got) = index_codec::decode(&bad) {
                 assert_eq!(
-                    got, want,
+                    got.manifests, want,
                     "byte {i} bit {bit}: decoded to a DIFFERENT index instead of failing"
                 );
             }
@@ -234,14 +264,16 @@ fn soak_a_published_repo() {
                 .unwrap_or_else(|e| panic!("{}: {e}", root.display()))
                 .index;
             let want: Vec<&Manifest> = idx.manifests().collect();
+            let ts = tokens(want.len());
             let t = std::time::Instant::now();
-            let bytes = index_codec::encode(&want);
+            let bytes = index_codec::encode("soak", &ts, &want);
             let encoded = t.elapsed();
             let t = std::time::Instant::now();
             let got = index_codec::decode(&bytes).expect("decodes");
             let decoded = t.elapsed();
-            assert_eq!(got.len(), want.len(), "{}: count changed", root.display());
-            for (g, w) in got.iter().zip(&want) {
+            assert_eq!(got.manifests.len(), want.len(), "{}: count changed", root.display());
+            assert_eq!(got.tokens, ts, "{}: tokens changed", root.display());
+            for (g, w) in got.manifests.iter().zip(&want) {
                 assert_eq!(&g, w, "{}: manifest changed through the codec", root.display());
             }
             println!(

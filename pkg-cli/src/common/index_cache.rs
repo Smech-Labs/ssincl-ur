@@ -6,10 +6,20 @@
 //! only when a repo rolls. This stores the decoded result under
 //! `~/.cache/pkg/index`, addressed by a key that identifies the exact input.
 //!
-//! **The key is the whole safety argument.** An entry is only ever read back
-//! when the key matches, so the key has to change whenever any byte of any
-//! input manifest would change. Two kinds of input, two derivations, both
-//! exact:
+//! **Two keys, and the distinction is the point.** The *lineage* key names
+//! the slot: one per repo per facet, so a rolled repo overwrites its entry
+//! instead of leaving a 21 MiB orphan behind every publish. The *exact* key
+//! rides inside the entry and says what it was built from.
+//!
+//! Equal exact keys mean the whole entry is still the answer. Different ones
+//! do not mean start over: each manifest carries a reuse token, so a build
+//! whose input moved keeps every manifest whose token did not and parses only
+//! the rest. Publishing one package into a 19,000-manifest repo costs one
+//! parse.
+//!
+//! **The exact key is the safety argument.** It has to change whenever any
+//! byte of any input manifest would change. Two kinds of input, two
+//! derivations, both exact:
 //!
 //! - a published local repo keys on its own metadata: the pointer file the
 //!   loader resolved through plus `targets.json`, which the publisher
@@ -69,8 +79,8 @@ pub fn dir() -> PathBuf {
     cache::base().join("index")
 }
 
-/// Identifies one built index. Callers build it from whatever exactly
-/// describes their input set, then hand it to [`load`] / [`store`].
+/// A rolling sha256 over whatever describes an input set. Used for both keys;
+/// see the module docs for the difference between them.
 #[derive(Clone)]
 pub struct Key(Sha256);
 
@@ -94,51 +104,72 @@ impl Key {
         self.0.update(part);
     }
 
-    fn hex(self) -> String {
+    pub fn hex(self) -> String {
         hex::encode(self.0.finalize())
     }
 }
 
-/// The cached index for `key`, or `None` on any miss: no entry, unreadable,
-/// or bytes this build cannot decode exactly.
-pub fn load(key: Key, label: &str) -> Option<Vec<Manifest>> {
-    let path = dir().join(format!("{}.idx", key.hex()));
+/// What a caller hands to [`load`]: which slot to look in, and what the
+/// current input is, so the entry can report a full hit, a partial one, or
+/// nothing.
+pub struct Lookup {
+    pub lineage: Key,
+    pub exact: String,
+}
+
+/// What was in the slot, if anything readable was.
+pub enum Hit {
+    /// The exact key matched: this is the index, whole.
+    Whole(Vec<Manifest>),
+    /// The input moved. These manifests are still good, by reuse token;
+    /// whatever the caller wants that is not in here has to be parsed.
+    Reusable(std::collections::HashMap<String, Manifest>),
+}
+
+pub fn load(lookup: &Lookup, label: &str) -> Option<Hit> {
+    let path = path_for(&lookup.lineage);
     let t = std::time::Instant::now();
     let bytes = std::fs::read(&path).ok()?;
-    match index_codec::decode(&bytes) {
-        Some(manifests) => {
-            touch(&path);
-            verbose::log(
-                2,
-                format!(
-                    "index cache {label}: hit, {} manifest(s) from {} in {:.3}s",
-                    manifests.len(),
-                    super::units::bytes(bytes.len() as u64),
-                    t.elapsed().as_secs_f64()
-                ),
-            );
-            Some(manifests)
-        }
-        None => {
-            // Written by an older codec, or truncated by something outside
-            // the atomic write. Either way it is not readable and not worth
-            // keeping around for the sweep to find.
-            let _ = std::fs::remove_file(&path);
-            None
-        }
+    let Some(entry) = index_codec::decode(&bytes) else {
+        // Written by an older codec, or damaged by something outside the
+        // rename. Not readable, and not worth leaving for the sweep.
+        let _ = std::fs::remove_file(&path);
+        return None;
+    };
+    touch(&path);
+    let n = entry.manifests.len();
+    let size = super::units::bytes(bytes.len() as u64);
+    let took = t.elapsed().as_secs_f64();
+    if entry.exact == lookup.exact {
+        verbose::log(2, format!("index cache {label}: hit, {n} manifest(s) from {size} in {took:.3}s"));
+        return Some(Hit::Whole(entry.manifests));
     }
+    verbose::log(
+        2,
+        format!("index cache {label}: input moved, {n} manifest(s) offered for reuse from {size} in {took:.3}s"),
+    );
+    Some(Hit::Reusable(entry.tokens.into_iter().zip(entry.manifests).collect()))
+}
+
+fn path_for(lineage: &Key) -> PathBuf {
+    dir().join(format!("{}.idx", lineage.clone().hex()))
 }
 
 /// Best-effort: a cache that cannot be written is not an error, it is a
 /// slower run.
-pub fn store<M: std::borrow::Borrow<Manifest>>(key: Key, manifests: &[M], label: &str) {
+pub fn store<M: std::borrow::Borrow<Manifest>>(
+    lookup: &Lookup,
+    tokens: &[String],
+    manifests: &[M],
+    label: &str,
+) {
     let dir = dir();
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let path = dir.join(format!("{}.idx", key.hex()));
+    let path = path_for(&lookup.lineage);
     let t = std::time::Instant::now();
-    let bytes = index_codec::encode(manifests);
+    let bytes = index_codec::encode(&lookup.exact, tokens, manifests);
     let encoded = t.elapsed();
     let t = std::time::Instant::now();
     if write_atomic(&path, &bytes).is_ok() {

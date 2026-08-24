@@ -1,5 +1,12 @@
-//! A compact binary encoding for a list of manifests, so an index built once
-//! can be rebuilt without re-parsing TOML.
+//! A compact binary encoding for a built index, so the next command does not
+//! re-parse TOML to get it back.
+//!
+//! An [`Entry`] is a list of manifests plus two things that let a *rolled*
+//! repo reuse most of it: the exact key of the input it was built from (a
+//! match means the whole thing is still valid) and a per-manifest reuse
+//! token, so a build whose input moved can keep the manifests whose token did
+//! not and parse only the rest. Publishing one package into a 19,000-manifest
+//! repo should cost one parse, not 19,000.
 //!
 //! Hand-rolled rather than a serde binary format: `pkg_format::Manifest` has
 //! no derives, and adding a codec crate to the workspace is a shared-file
@@ -33,19 +40,41 @@ const MAGIC: &[u8; 8] = b"PKGIDX\0\0";
 /// Bump on ANY change to the encoding or to what a facet retains. It is part
 /// of the cache key, so a bump orphans old entries rather than misreading
 /// them; the sweep collects them.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
+
+/// One cached index.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Hex digest of the exact input this was built from. Equal means the
+    /// whole entry is still the right answer.
+    pub exact: String,
+    /// Per manifest, in order: an opaque string the producer can compare to
+    /// decide "this one has not changed". The remote path uses the sha256
+    /// `targets.json` pins the pkg-meta at; the local path uses the source
+    /// path with its length and mtime.
+    pub tokens: Vec<String>,
+    pub manifests: Vec<Manifest>,
+}
 
 /// Generic over `&Manifest` as well as `Manifest` so a caller that already
 /// holds an index can encode straight out of it rather than cloning 19,000
 /// manifests to hand over a slice.
-pub fn encode<M: std::borrow::Borrow<Manifest>>(manifests: &[M]) -> Vec<u8> {
+/// `tokens` must be one per manifest, in the same order.
+pub fn encode<M: std::borrow::Borrow<Manifest>>(
+    exact: &str,
+    tokens: &[String],
+    manifests: &[M],
+) -> Vec<u8> {
+    debug_assert_eq!(tokens.len(), manifests.len(), "one reuse token per manifest");
     // Roughly 300 bytes a head manifest, which beats growing from nothing
     // 19,000 times.
-    let mut out = Vec::with_capacity(MAGIC.len() + 6 + DIGEST + manifests.len() * 320);
+    let mut out = Vec::with_capacity(MAGIC.len() + 6 + DIGEST + manifests.len() * 400);
     out.extend_from_slice(MAGIC);
     put_u16(&mut out, VERSION);
+    put_str(&mut out, exact);
     put_u32(&mut out, manifests.len() as u32);
-    for m in manifests {
+    for (t, m) in tokens.iter().zip(manifests) {
+        put_str(&mut out, t);
         put_manifest(&mut out, m.borrow());
     }
     let digest = Sha256::digest(&out);
@@ -59,7 +88,7 @@ const DIGEST: usize = 32;
 /// `None` for anything this build cannot read back exactly: a body digest
 /// that does not check out, wrong magic, wrong version, truncated, trailing
 /// bytes, or a field that does not decode.
-pub fn decode(bytes: &[u8]) -> Option<Vec<Manifest>> {
+pub fn decode(bytes: &[u8]) -> Option<Entry> {
     let body_len = bytes.len().checked_sub(DIGEST)?;
     let (body, want) = bytes.split_at(body_len);
     if Sha256::digest(body).as_slice() != want {
@@ -72,15 +101,18 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<Manifest>> {
     if r.u16()? != VERSION {
         return None;
     }
+    let exact = r.string()?;
     let n = r.u32()? as usize;
     // A count is a length prefix from a file on disk, so it is not trusted to
-    // size an allocation; the loop grows what is actually there.
-    let mut out = Vec::new();
+    // size an allocation; the loops grow to what is actually there.
+    let mut tokens = Vec::new();
+    let mut manifests = Vec::new();
     for _ in 0..n {
-        out.push(r.manifest()?);
+        tokens.push(r.string()?);
+        manifests.push(r.manifest()?);
     }
     // Trailing bytes mean this is not the blob we think it is.
-    (r.at == body.len()).then_some(out)
+    (r.at == body.len()).then_some(Entry { exact, tokens, manifests })
 }
 
 fn put_u16(out: &mut Vec<u8>, v: u16) {

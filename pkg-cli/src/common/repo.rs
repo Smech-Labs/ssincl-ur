@@ -198,14 +198,12 @@ pub fn load_current_tiered(
 /// manifest anywhere in history fail every command, which is how a typo in a
 /// long-superseded ca-trust build took out the whole local path.
 fn load_from_pins(repo_dir: &Path, pins_path: &Path, facet: Facet) -> Result<RepoIndex, Error> {
-    let key = published_key(repo_dir, pins_path, facet);
-    if let Some(key) = key.clone() {
-        if let Some(manifests) = index_cache::load(key, "pins") {
-            if manifests.len() >= index_cache::MIN_MANIFESTS {
-                return Ok(index_of(manifests));
-            }
-        }
-    }
+    let lookup = published_key(repo_dir, pins_path, facet);
+    let reusable = match lookup.as_ref().and_then(|l| index_cache::load(l, "pins")) {
+        Some(index_cache::Hit::Whole(manifests)) => return Ok(index_of(manifests)),
+        Some(index_cache::Hit::Reusable(map)) => Some(map),
+        None => None,
+    };
     let pins = read_pin_file(pins_path)?;
 
     // Flat dev layout (no pkgs/): no canonical paths to resolve against, and
@@ -251,10 +249,10 @@ fn load_from_pins(repo_dir: &Path, pins_path: &Path, facet: Facet) -> Result<Rep
         2,
         format!("pins {}: {} current manifest(s) selected", repo_dir.display(), wanted.len()),
     );
-    let manifests = read_manifests_strict(&wanted, facet)?;
+    let (tokens, manifests) = read_or_reuse(&wanted, facet, reusable, "pins")?;
     if manifests.len() >= index_cache::MIN_MANIFESTS {
-        if let Some(key) = key {
-            index_cache::store(key, &manifests, "pins");
+        if let Some(lookup) = lookup {
+            index_cache::store(&lookup, &tokens, &manifests, "pins");
         }
     }
     Ok(index_of(manifests))
@@ -319,14 +317,12 @@ fn pkg_metas_under(dir: &Path) -> Result<Vec<PathBuf>, Error> {
 /// missing from disk is a repo inconsistency and errors loudly rather than
 /// being skipped.
 fn load_pointer(repo_dir: &Path, targets_path: &Path, facet: Facet) -> Result<RepoIndex, Error> {
-    let key = published_key(repo_dir, targets_path, facet);
-    if let Some(key) = key.clone() {
-        if let Some(manifests) = index_cache::load(key, "targets") {
-            if manifests.len() >= index_cache::MIN_MANIFESTS {
-                return Ok(index_of(manifests));
-            }
-        }
-    }
+    let lookup = published_key(repo_dir, targets_path, facet);
+    let reusable = match lookup.as_ref().and_then(|l| index_cache::load(l, "targets")) {
+        Some(index_cache::Hit::Whole(manifests)) => return Ok(index_of(manifests)),
+        Some(index_cache::Hit::Reusable(map)) => Some(map),
+        None => None,
+    };
     #[derive(serde::Deserialize)]
     struct Envelope {
         signed: pkg_tuf::Targets,
@@ -346,10 +342,10 @@ fn load_pointer(repo_dir: &Path, targets_path: &Path, facet: Facet) -> Result<Re
         .filter(|k| k.starts_with("pkgs/") && k.ends_with("/pkg-meta"))
         .map(|k| repo_dir.join(k))
         .collect();
-    let manifests = read_manifests_strict(&wanted, facet)?;
+    let (tokens, manifests) = read_or_reuse(&wanted, facet, reusable, "targets")?;
     if manifests.len() >= index_cache::MIN_MANIFESTS {
-        if let Some(key) = key {
-            index_cache::store(key, &manifests, "targets");
+        if let Some(lookup) = lookup {
+            index_cache::store(&lookup, &tokens, &manifests, "targets");
         }
     }
     Ok(index_of(manifests))
@@ -471,14 +467,75 @@ fn read_manifests_strict(paths: &[PathBuf], facet: Facet) -> Result<Vec<Manifest
 /// `targets.json` -- a signer-less scratch tree, a dev fixture, anything
 /// hand-assembled -- gets `None` and is walked and parsed every time, which
 /// is the right answer for a tree somebody edits in place.
-fn published_key(repo_dir: &Path, pointer: &Path, facet: Facet) -> Option<index_cache::Key> {
+fn published_key(repo_dir: &Path, pointer: &Path, facet: Facet) -> Option<index_cache::Lookup> {
     let targets = std::fs::read(repo_dir.join("metadata").join("targets.json")).ok()?;
-    let mut key = index_cache::Key::new("local-published", facet);
-    key.push(repo_dir.as_os_str().as_encoded_bytes());
-    key.push(pointer.file_name()?.as_encoded_bytes());
-    key.push(&std::fs::read(pointer).ok()?);
-    key.push(&targets);
-    Some(key)
+    // The slot: one per repo per pointer tier per facet, so a roll overwrites
+    // rather than accumulating an entry per publish.
+    let mut lineage = index_cache::Key::new("local-published", facet);
+    lineage.push(repo_dir.as_os_str().as_encoded_bytes());
+    lineage.push(pointer.file_name()?.as_encoded_bytes());
+    // What it was built from.
+    let mut exact = index_cache::Key::new("local-published-exact", facet);
+    exact.push(repo_dir.as_os_str().as_encoded_bytes());
+    exact.push(&std::fs::read(pointer).ok()?);
+    exact.push(&targets);
+    Some(index_cache::Lookup { lineage, exact: exact.hex() })
+}
+
+/// A source file's reuse token: its path with the length and mtime the walk
+/// already stat'd. A published pkg-meta is immutable, so this changes exactly
+/// when the file is a different file.
+fn file_token(path: &Path) -> String {
+    let (len, mtime) = std::fs::metadata(path)
+        .map(|m| {
+            let t = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            (m.len(), t)
+        })
+        .unwrap_or((0, 0));
+    format!("{}\0{len}\0{mtime}", path.display())
+}
+
+/// Parse `paths`, taking whatever `reusable` already holds by token. Returns
+/// the manifests in input order alongside their tokens, ready to store.
+fn read_or_reuse(
+    paths: &[PathBuf],
+    facet: Facet,
+    reusable: Option<std::collections::HashMap<String, Manifest>>,
+    label: &str,
+) -> Result<(Vec<String>, Vec<Manifest>), Error> {
+    let tokens: Vec<String> = paths.iter().map(|p| file_token(p)).collect();
+    let Some(mut reusable) = reusable else {
+        return Ok((tokens, read_manifests_strict(paths, facet)?));
+    };
+    // Parse only what moved. On a repo that published one package that is one
+    // manifest instead of nineteen thousand.
+    let fresh: Vec<PathBuf> = paths
+        .iter()
+        .zip(&tokens)
+        .filter(|(_, t)| !reusable.contains_key(*t))
+        .map(|(p, _)| p.clone())
+        .collect();
+    crate::common::verbose::log(
+        2,
+        format!(
+            "index cache {label}: reusing {} manifest(s), parsing {}",
+            paths.len() - fresh.len(),
+            fresh.len()
+        ),
+    );
+    let mut parsed = read_manifests_strict(&fresh, facet)?.into_iter();
+    let mut out = Vec::with_capacity(paths.len());
+    for t in &tokens {
+        match reusable.remove(t) {
+            Some(m) => out.push(m),
+            None => out.push(parsed.next().expect("one parse per token not reused")),
+        }
+    }
+    Ok((tokens, out))
 }
 
 /// Rebuild an index from a cache hit. Insertion order is preserved by the
@@ -514,7 +571,11 @@ pub fn read_manifest(path: &Path) -> Result<Manifest, Error> {
 
 /// [`read_manifest`] at a chosen [`Facet`].
 pub fn read_manifest_facet(path: &Path, facet: Facet) -> Result<Manifest, Error> {
-    let t = std::time::Instant::now();
+    // Gated, not just discarded: this runs tens of thousands of times per
+    // cold index build, and `format!` runs before `log` gets to drop it --
+    // so an ungated call formatted 19,000 waterfall lines nobody asked for.
+    let waterfall = crate::common::verbose::enabled(3);
+    let t = waterfall.then(std::time::Instant::now);
     let bytes = std::fs::read(path).map_err(|e| Error::Io {
         path: path.to_path_buf(),
         source: e,
@@ -523,15 +584,17 @@ pub fn read_manifest_facet(path: &Path, facet: Facet) -> Result<Manifest, Error>
         path: path.to_path_buf(),
         source: Box::new(e),
     })?;
-    crate::common::verbose::log(
-        3,
-        format!(
-            "read {} ({} byte(s), {:.4}s)",
-            path.display(),
-            bytes.len(),
-            t.elapsed().as_secs_f64()
-        ),
-    );
+    if let Some(t) = t {
+        crate::common::verbose::log(
+            3,
+            format!(
+                "read {} ({} byte(s), {:.4}s)",
+                path.display(),
+                bytes.len(),
+                t.elapsed().as_secs_f64()
+            ),
+        );
+    }
     Ok(m)
 }
 

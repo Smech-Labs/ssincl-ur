@@ -4,6 +4,44 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 84
 last_updated = "2026-08-23"
 notes = """
+2026-08-23 (incremental index cache + the waterfall format leak, follow-up):
+two fixes to the entry below, both found by using it rather than by reading it.
+
+A ROLLED REPO WAS COSTING A FULL REBUILD AND LEAKING A 21 MiB ENTRY. The
+cache was addressed by its content key, so every publish wrote a new file and
+left the old one for the 30-day sweep -- on a host that rolls Common a few
+times a day that is hundreds of MB of cache and a full re-parse each time.
+
+Split into two keys. The LINEAGE key names the slot: one per repo per pointer
+tier per facet, so a roll overwrites. The EXACT key rides inside the entry and
+says what it was built from. Equal exact keys mean the whole entry stands;
+different ones now mean a partial reuse rather than starting over, because
+each manifest carries a reuse token -- the sha256 targets.json pins it at on
+the remote path, the source path with its length and mtime locally. Measured
+on a 19,330-manifest mirror, publishing one package and rolling the pointer:
+"reusing 19330 manifest(s), parsing 0", 0.53s wall / 1.25s user cold down to
+0.41s / 0.18s on the roll. On the remote path the reuse skips the cached
+target-byte reads too, not just the parse.
+
+Codec VERSION 1 -> 2 for the exact key and the tokens. Three new tests: the
+slot is reused across rolls rather than orphaned; an unmoved manifest is
+reused (proved by making its file unreadable while restoring its length and
+mtime, so a re-parse would fail and a reuse cannot notice); and a manifest
+that really moved is re-read.
+
+THE PER-MANIFEST WATERFALL WAS FORMATTING 19,000 STRINGS NOBODY ASKED FOR.
+read_manifest built its `-vvv` line with `format!` unconditionally and handed
+it to `verbose::log`, which dropped it -- at every verbosity level including
+none. Gated on `verbose::enabled(3)`. Worth 0.38s of wall on every uncached
+build: `pkg install --dry-run htop` over the live Common+Base chain went 1.02s
+wall / 1.44s user -> 0.64s / 1.24s uncached. Pre-existing, not introduced by
+this work; it only became visible once the parse stopped hiding it.
+
+Where the client stands after all of it, same command, live chain:
+
+    uncached   0.64s wall / 1.24s user
+    warm       0.17s wall / 0.11s user
+
 2026-08-23 (on-disk index cache, fifth stage of the index-scaling work):
 new common/index_codec.rs (a hand-rolled binary encoding for a manifest list)
 and common/index_cache.rs (that encoding under ~/.cache/pkg/index, keyed on
