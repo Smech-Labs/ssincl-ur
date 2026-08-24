@@ -4,6 +4,52 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-08-23"
 notes = """
+2026-08-23 (the preview stopped re-walking, and accept stopped walking thrice):
+Follow-on to the head-read work below. Two things still re-walked the stage
+repos for no new information.
+
+The preview cache lived only as long as the request that made it, and every
+review surface that draws an approve button fetches proposal-gates before it
+renders -- the designer overview, the closure page, and every target page an
+operator clicks into. Each page paid for a full walk, and nothing was reused.
+
+GatePreviewCache now lives in ApiState, and an entry carries the stamp its walk
+ran against: the (mtime, len) of metadata/timestamp.json and
+metadata/targets.json for every root. That pair is the right thing to watch
+because it is where a repo commits -- repo-server writes pkg-meta first and
+rolls the TUF metadata last, and calls the timestamp.json rename its visibility
+commit point; retract re-rolls the same pair; gc never touches pkgs/; publishes
+serialize under the repo lock. The sweep revalidates once before it starts, not
+once per candidate: a publish landing mid-sweep is no more visible to a fresh
+walk than a cached one, since the walk is not atomic either. A root with no
+signed metadata has no commit point to observe, so it is amortized within the
+sweep and never kept past it. The insert stamps before AND after the walk, so a
+publish that commits while the walk runs leaves an entry this sweep can use and
+the next one drops. Bounded at 8 stacks.
+
+The accept path still walks fresh -- a promotion is the decision this cache
+exists to predict, and predicting is the only job a snapshot of the filesystem
+should have. But it walked THREE times for one candidate, once per gate,
+because it passed None for all three overlays. It now builds them from one
+overlay_indexes walk: same inputs, same verdicts, a third of the reads. The TUI
+approve path had the same shape, under a comment reasoning that one candidate
+has no repeated walk to amortize -- true of candidates, not of gates.
+
+Live, on a quiet machine, GET /designer/v1/proposal-gates:
+  unfiltered      9-10s  -> 2.55s cold, 0.93s warm
+  loupe (119)     6.5s   -> 0.58s warm
+  base-bumps (1)  2.9s   -> 0.36s warm
+Verdicts are still identical to the pre-optimization baseline (120 checked, the
+same 13 blocked, the same reason strings). strace of a warm request shows the
+six stamp files stat'd (two cached stacks) and 506 pkg-meta touches instead of
+~21,000 -- the cache is used AND its stamp is checked every request. Process
+memory 139M peak, against 737M before this change and 1.1G before the head-read
+one; holding the indexes resident costs far less than parsing them did.
+
+What is left: the residual ~0.93s unfiltered is the per-proposal half of
+check_promotion_gates (~5ms x 120) reading the closure store, not the stage
+repo. That is the next thing to look at if the review surface still drags.
+
 2026-08-23 (the stage-repo walk grew a third head, and three mouths):
 proposal-gates was back at 9-10s unfiltered. Per-closure it was 2.85s for a
 closure with ONE pending proposal and 6.48s for one with 119, so it was fixed
