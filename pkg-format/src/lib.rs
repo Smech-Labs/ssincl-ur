@@ -13,6 +13,7 @@ pub mod contents;
 pub mod provenance;
 mod error;
 mod head;
+pub mod index;
 mod parse;
 mod spdx;
 mod validate;

@@ -25,22 +25,17 @@ pub enum Facet {
     Resolve,
 }
 
-/// The only file entries `pkg-resolve` looks at: an `interp:` capability is
-/// satisfied by *shipping* the interpreter, matched either as an exact
-/// absolute path or by basename under a canonical PATH dir (`provides_interp`).
-/// `pkg-format` retains the soname realnames on its own account, so this
-/// predicate does not have to.
+/// The file entries a resolve-facet index keeps, which is now a *published*
+/// contract rather than a client choice -- see
+/// [`pkg_format::index::retains_file`], and the module docs there for why.
 ///
-/// An absolute `interp:` key naming something outside these dirs would not be
+/// An absolute `interp:` key naming something outside those dirs would not be
 /// answerable from this set; [`interp_beyond_bindirs`] catches that case and
 /// the caller rebuilds at [`Facet::Full`]. No such key exists in the published
 /// chain today -- all 135 interp requires in Common name a `/usr/bin` path or
 /// a bare basename.
 fn resolution_relevant(path: &str) -> bool {
-    matches!(
-        path.rsplit_once('/'),
-        Some(("/usr/bin", _)) | Some(("/usr/sbin", _))
-    )
+    pkg_format::index::retains_file(path)
 }
 
 /// Absolute `interp:` requires in `idx` that a [`Facet::Resolve`] index cannot
@@ -557,7 +552,10 @@ const PARALLEL_PARSE_MIN: usize = 64;
 pub fn parse_facet(bytes: &[u8], facet: Facet) -> Result<Manifest, pkg_format::Error> {
     match facet {
         Facet::Full => pkg_format::parse(bytes),
-        Facet::Resolve => pkg_format::parse_head(bytes, &resolution_relevant),
+        // The published resolution index is built from exactly this, so a
+        // client that parses locally and one that downloads an index get the
+        // same entries. `facet` IS parse_head with `retains_file`.
+        Facet::Resolve => pkg_format::index::facet(bytes),
     }
 }
 

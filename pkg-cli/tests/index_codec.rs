@@ -147,7 +147,7 @@ fn round_trip(manifests: Vec<Manifest>) -> index_codec::Entry {
 }
 
 #[test]
-fn round_trips_every_field_shape() {
+fn round_trips_the_header_and_the_manifests() {
     round_trip(vec![kitchen_sink(), minimal()]);
 }
 
@@ -206,15 +206,15 @@ fn anything_but_the_exact_bytes_decodes_to_nothing() {
     }
 }
 
-/// Length prefixes come from the file, so they must never be trusted to size
-/// an allocation or to reach past the end.
+/// A token count out of the file must not be trusted to size an allocation.
 #[test]
-fn a_lying_length_prefix_is_refused_not_allocated() {
-    // The manifest count sits after the magic, the version, and the exact key
-    // (itself a length-prefixed string), which an empty key makes easy to
-    // locate: 8 + 2 + 4 = 14.
+fn a_lying_token_count_is_refused_not_allocated() {
+    // magic (8) + version (2) + the exact key, which an empty key makes 4.
     let mut b = index_codec::encode("", &tokens(1), &[minimal()]);
     b[14..18].copy_from_slice(&u32::MAX.to_le_bytes());
+    let body_len = b.len() - 32;
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(&b[..body_len]);
+    b[body_len..].copy_from_slice(&digest);
     assert!(index_codec::decode(&b).is_none());
 }
 
@@ -238,54 +238,4 @@ fn no_single_byte_flip_decodes_to_a_different_index() {
             }
         }
     }
-}
-
-/// The codec against a real repo: encode every head the loader produces,
-/// decode it back, and require equality manifest for manifest. Ignored; needs
-/// a repo on disk.
-///
-///   PKG_CLI_SOAK_REPOS=/data/repo/Common:/data/repo/Base \
-///     cargo test -p pkg-cli --test index_codec -- --ignored --nocapture
-#[test]
-#[ignore]
-fn soak_a_published_repo() {
-    use pkg_cli::common::repo::{self, Facet};
-
-    let roots: Vec<std::path::PathBuf> = std::env::var("PKG_CLI_SOAK_REPOS")
-        .expect("set PKG_CLI_SOAK_REPOS")
-        .split(':')
-        .map(std::path::PathBuf::from)
-        .collect();
-
-    let mut total = 0usize;
-    for root in &roots {
-        for facet in [Facet::Resolve, Facet::Full] {
-            let idx = repo::load_current_tiered(root, false, facet)
-                .unwrap_or_else(|e| panic!("{}: {e}", root.display()))
-                .index;
-            let want: Vec<&Manifest> = idx.manifests().collect();
-            let ts = tokens(want.len());
-            let t = std::time::Instant::now();
-            let bytes = index_codec::encode("soak", &ts, &want);
-            let encoded = t.elapsed();
-            let t = std::time::Instant::now();
-            let got = index_codec::decode(&bytes).expect("decodes");
-            let decoded = t.elapsed();
-            assert_eq!(got.manifests.len(), want.len(), "{}: count changed", root.display());
-            assert_eq!(got.tokens, ts, "{}: tokens changed", root.display());
-            for (g, w) in got.manifests.iter().zip(&want) {
-                assert_eq!(&g, w, "{}: manifest changed through the codec", root.display());
-            }
-            println!(
-                "{} {facet:?}: {} manifests, {:.1} MiB, encode {:.3}s decode {:.3}s",
-                root.display(),
-                want.len(),
-                bytes.len() as f64 / 1048576.0,
-                encoded.as_secs_f64(),
-                decoded.as_secs_f64(),
-            );
-            total += want.len();
-        }
-    }
-    assert!(total > 0);
 }

@@ -2,8 +2,57 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-08-23"
+last_updated = "2026-08-24"
 notes = """
+2026-08-24 (pkg_format::index -- the resolution-index wire format,
+maintainer-approved cross-lane): the format a repo publishes so a client can
+fetch one artifact instead of every current pkg-meta. Producer (repo-server)
+and consumer (pkg-cli) both live downstream of this crate, which is why the
+format is here rather than duplicated at each end.
+
+An entry is `parse_head` with a FIXED predicate: everything outside
+`[[files]]`, plus the file entries resolution actually reads. That predicate,
+`index::retains_file`, is now a published contract rather than a client
+choice -- /usr/bin and /usr/sbin, because `pkg-resolve`'s provides_interp
+matches an absolute path or a basename under a canonical PATH dir and reads
+the file list nowhere else. `index::facet` is the single way to make an entry,
+so the two ends cannot drift. (parse_head keeps soname realnames on its own
+account whatever the predicate says; see the entry below for why that one is
+a silent-relaxation hazard rather than a missing-data one.)
+
+Measured over Common's current set: 19,329 manifests, 114.2 MiB of pkg-meta
+-> a 2.50 MiB index. 45.7x. Encode 3.04s (the publisher, once per roll),
+decode 0.041s (every client, every cold fetch).
+
+TWO PROPERTIES THE ARTIFACT NEEDS BEYOND A CLEAN ROUND TRIP, both tested.
+It is hash-pinned in signed metadata, so identical input must give
+byte-identical bytes or every roll churns the hash and every client re-fetches
+an index that did not change -- hence a fixed zstd level and
+`index::canonical_order` for the publisher to call. And ORDER IS THE CALLER'S:
+`RepoIndex` reports candidates in insertion order, so `encode` must not
+quietly sort. A publisher sorts first; a local cache keeps its build order.
+
+Two frames, recorded in the header so `decode` reads either without being
+told: zstd for the wire, stored for a local cache that would rather spend disk
+than an inflate on every read. pkg-cli's cache now wraps this instead of
+carrying its own copy of the manifest codec -- 330 lines down to 102, and the
+duplication that would have let producer and consumer drift is gone.
+
+The digest is not optional here and compression is why: framing catches
+truncation, but a bit flipped inside a zstd frame corrupts everything after
+it. sha256 over the framed body, checked before a byte is interpreted.
+Exhaustive single-bit-flip test.
+
+FOUND IN PASSING, not fixed, no ticket: `parse(write(m))` is not total.
+A `PayloadRef.size` above `i64::MAX` writes fine and then fails to parse
+(TOML integers are i64), and `[meta].description` accepts any String from a
+constructor but only single-line printable ASCII from the parser. Both are
+unreachable for real manifests -- no payload is 8 exabytes and the emit side
+is ASCII -- but the crate states `parse(write(m)) == m` for all valid
+manifests as an invariant, so either the types or the invariant is slightly
+wrong. The index codec carries the full range regardless; there are tests
+pinning that.
+
 2026-08-23 (parse_head, maintainer-approved, first stage of the client
 index-scaling work): a strict parse that skips the `[[files]]` bulk. The
 client rebuilds a whole-repo index on every invocation and pays a full TOML
