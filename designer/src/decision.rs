@@ -462,14 +462,53 @@ impl ApproveContext {
 /// multi-registry instance whose closures resolve to different overlay stacks
 /// gets one entry per stack and never crosses them.
 ///
-/// Lives only as long as the request that made it: it is a cache of the
-/// filesystem, and the accept path deliberately does not use one.
+/// Long-lived: the review surface re-fetches the preview on the designer
+/// overview, the closure page, and every target page an operator clicks into,
+/// and a request-scoped cache made every one of those re-walk the tree. Held
+/// across requests, an entry survives only while [`stack_stamp`] says its
+/// repos have not moved -- see [`Self::revalidate`], which the sweep calls
+/// once before it starts.
+///
+/// The accept path still walks fresh. It reads the same three indexes and so
+/// builds them from one walk rather than three, but it does not read this: a
+/// promotion is the decision this cache exists to *predict*, and predicting is
+/// the only job a snapshot of the filesystem should have.
 #[derive(Default)]
 pub struct GatePreviewCache {
-    stacks: Vec<(Vec<PathBuf>, crate::abi_index::OverlayIndexes)>,
+    stacks: Vec<CachedStack>,
 }
 
+struct CachedStack {
+    roots: Vec<PathBuf>,
+    /// The stamp the walk ran against, or `None` when it cannot be trusted to
+    /// outlive this sweep -- an unsigned root, or a publish that landed while
+    /// the walk was running. Such an entry answers the sweep that built it and
+    /// is then dropped.
+    stamp: Option<StackStamp>,
+    indexes: crate::abi_index::OverlayIndexes,
+}
+
+/// How many overlay stacks to keep. Stacks come from registries and their
+/// floor chains, so a real instance has a handful; the cap only exists so a
+/// daemon that runs for weeks cannot accumulate them without bound.
+const MAX_CACHED_STACKS: usize = 8;
+
 impl GatePreviewCache {
+    /// Drop every entry whose stage repos have moved since it was walked, and
+    /// every entry that was never safe to keep.
+    ///
+    /// Called once per sweep rather than once per candidate: the sweep holds
+    /// this cache for its whole run, and a publish that lands mid-sweep is no
+    /// more visible to a fresh walk than to a cached one -- the walk itself is
+    /// not atomic either.
+    pub fn revalidate(&mut self) {
+        self.stacks.retain(|s| {
+            s.stamp
+                .as_ref()
+                .is_some_and(|stamp| stack_stamp(&s.roots).as_ref() == Some(stamp))
+        });
+    }
+
     /// Every cached index for `roots`, in one borrow -- the gate needs them
     /// together, and they come out of one walk.
     fn overlays_for(
@@ -480,16 +519,63 @@ impl GatePreviewCache {
         &crate::abi_index::SonameOverlay,
         &crate::abi_index::ResolutionIndex,
     ) {
-        let at = match self.stacks.iter().position(|(r, _)| r == roots) {
+        let at = match self.stacks.iter().position(|s| s.roots == roots) {
             Some(i) => i,
             None => {
-                self.stacks.push((roots.to_vec(), crate::abi_index::overlay_indexes(roots)));
+                // Stamp before and after: a publish that commits while the
+                // walk runs leaves an entry that is fine as this sweep's
+                // answer but must not be served to the next one.
+                let before = stack_stamp(roots);
+                let indexes = crate::abi_index::overlay_indexes(roots);
+                let stamp = before.filter(|b| stack_stamp(roots).as_ref() == Some(b));
+                if self.stacks.len() >= MAX_CACHED_STACKS {
+                    self.stacks.remove(0);
+                }
+                self.stacks.push(CachedStack { roots: roots.to_vec(), stamp, indexes });
                 self.stacks.len() - 1
             }
         };
-        let idx = &self.stacks[at].1;
+        let idx = &self.stacks[at].indexes;
         (&idx.rustlib, &idx.soname, &idx.resolution)
     }
+}
+
+/// A stage-repo overlay stack's on-disk identity, cheap enough to take on
+/// every request.
+///
+/// Every visible change to a signed stage repo commits by re-rolling
+/// `metadata/timestamp.json` and `metadata/targets.json`: repo-server's
+/// `publish_layer` writes pkg-meta first and rolls the TUF metadata last
+/// (the `timestamp.json` rename is its commit point), `retract` re-rolls the
+/// same pair, and `gc` never touches `pkgs/`. Publishes are serialized under
+/// the repo's advisory lock, so the pair moving is exactly "this repo now
+/// answers differently".
+///
+/// `None` when any root is not a signed repo. Such a root has no commit point
+/// to observe, so nothing about it is ever cached across requests -- the
+/// conservative direction, and the one a fresh instance and the tests take.
+#[derive(PartialEq, Eq)]
+struct StackStamp(Vec<(u128, u64)>);
+
+fn stack_stamp(roots: &[PathBuf]) -> Option<StackStamp> {
+    let mut out = Vec::with_capacity(roots.len() * 2);
+    for root in roots {
+        let meta = root.join("metadata");
+        out.push(file_stamp(&meta.join("timestamp.json"))?);
+        out.push(file_stamp(&meta.join("targets.json"))?);
+    }
+    Some(StackStamp(out))
+}
+
+fn file_stamp(path: &Path) -> Option<(u128, u64)> {
+    let md = std::fs::metadata(path).ok()?;
+    let mtime = md
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((mtime, md.len()))
 }
 
 fn approve_context(
@@ -582,7 +668,16 @@ pub fn decide_proposal(
             // would drift from the canonical tree. Refuse when no
             // canonical root is configured -- same contract as the TUI.
             let resolved = approve_context(ctx, id)?;
-            let gate = resolved.abi_gate(ctx, None, None, None);
+            // Fresh, but once: the three gates below read three indexes off
+            // the same stage-repo walk, and building them separately read the
+            // tree three times for a single candidate.
+            let overlay = crate::abi_index::overlay_indexes(&resolved.stage_roots);
+            let gate = resolved.abi_gate(
+                ctx,
+                Some(&overlay.rustlib),
+                Some(&overlay.soname),
+                Some(&overlay.resolution),
+            );
             let promote =
                 crate::promote::promote_proposal(ctx.journal, &resolved.root, id, actor, note, gate)
                     .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
@@ -1170,6 +1265,102 @@ mod tests {
 
     fn journal() -> Journal {
         Journal::open_in_memory().unwrap()
+    }
+
+    /// A stage root shaped like a signed repo: one recipe under `pkgs/` and
+    /// the TUF pair whose re-roll is a publish's commit point.
+    fn signed_root(at: &Path) -> PathBuf {
+        let root = at.to_path_buf();
+        std::fs::create_dir_all(root.join("pkgs")).unwrap();
+        let meta = root.join("metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("timestamp.json"), b"{}").unwrap();
+        std::fs::write(meta.join("targets.json"), b"{}").unwrap();
+        root
+    }
+
+    #[test]
+    fn a_cached_stack_survives_revalidation_while_its_repos_hold_still() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = vec![signed_root(&tmp.path().join("Base"))];
+
+        let mut cache = GatePreviewCache::default();
+        cache.overlays_for(&roots);
+        assert_eq!(cache.stacks.len(), 1);
+
+        cache.revalidate();
+        assert_eq!(cache.stacks.len(), 1, "nothing moved, so the walk should still be there");
+    }
+
+    #[test]
+    fn a_rolled_timestamp_drops_the_cached_stack() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = signed_root(&tmp.path().join("Base"));
+        let roots = vec![root.clone()];
+
+        let mut cache = GatePreviewCache::default();
+        cache.overlays_for(&roots);
+
+        // A publish's visibility commit. Longer bytes, so the stamp differs
+        // even where mtime granularity would not show it.
+        std::fs::write(root.join("metadata").join("timestamp.json"), b"{\"version\":2}").unwrap();
+        cache.revalidate();
+        assert!(cache.stacks.is_empty(), "a rolled repo must not answer from cache");
+    }
+
+    #[test]
+    fn a_rolled_targets_file_drops_the_cached_stack() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = signed_root(&tmp.path().join("Base"));
+        let roots = vec![root.clone()];
+
+        let mut cache = GatePreviewCache::default();
+        cache.overlays_for(&roots);
+
+        std::fs::write(root.join("metadata").join("targets.json"), b"{\"signed\":{}}").unwrap();
+        cache.revalidate();
+        assert!(cache.stacks.is_empty());
+    }
+
+    #[test]
+    fn a_root_with_no_signed_metadata_is_amortized_but_never_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("bare");
+        std::fs::create_dir_all(root.join("pkgs")).unwrap();
+        let roots = vec![root];
+
+        let mut cache = GatePreviewCache::default();
+        cache.overlays_for(&roots);
+        assert_eq!(cache.stacks.len(), 1, "one walk still serves the whole sweep");
+
+        cache.revalidate();
+        assert!(cache.stacks.is_empty(), "no commit point to watch, so nothing to trust");
+    }
+
+    #[test]
+    fn one_root_moving_drops_a_stack_that_spans_several() {
+        let tmp = tempfile::tempdir().unwrap();
+        let own = signed_root(&tmp.path().join("Common"));
+        let floor = signed_root(&tmp.path().join("Base"));
+        let roots = vec![own, floor.clone()];
+
+        let mut cache = GatePreviewCache::default();
+        cache.overlays_for(&roots);
+
+        std::fs::write(floor.join("metadata").join("timestamp.json"), b"{\"version\":2}").unwrap();
+        cache.revalidate();
+        assert!(cache.stacks.is_empty(), "a floor publish changes what the stack answers");
+    }
+
+    #[test]
+    fn the_stack_cache_is_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cache = GatePreviewCache::default();
+        for i in 0..(MAX_CACHED_STACKS + 3) {
+            let roots = vec![signed_root(&tmp.path().join(format!("r{i}")))];
+            cache.overlays_for(&roots);
+        }
+        assert_eq!(cache.stacks.len(), MAX_CACHED_STACKS);
     }
 
     /// A closure member with a recipe on disk, so the cascade can read

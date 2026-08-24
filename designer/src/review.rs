@@ -1064,6 +1064,9 @@ fn approve_proposal(
         };
     let stage_roots =
         crate::decision::abi_gate_stage_roots(registry_set, &registry_name, stage_root, None);
+    // One candidate, but three gates reading three indexes off the same
+    // stage-repo walk -- so one walk, not one per gate.
+    let overlay = crate::abi_index::overlay_indexes(&stage_roots);
     let gate = crate::promote::AbiGate {
         data_dirs: dirs,
         stage_roots: &stage_roots,
@@ -1073,10 +1076,9 @@ fn approve_proposal(
         // Approving through dispatch-web (which does resolve it) is the
         // path that honors the flag.
         malware_enabled: true,
-        // One candidate, so there is no repeated walk to amortize.
-        rustlib_overlay: None,
-        soname_overlay: None,
-        resolution_index: None,
+        rustlib_overlay: Some(&overlay.rustlib),
+        soname_overlay: Some(&overlay.soname),
+        resolution_index: Some(&overlay.resolution),
     };
     match promote_proposal(journal, &root, proposal_id, DECIDED_BY, note, gate) {
         Ok(outcome) if outcome.staged => {

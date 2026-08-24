@@ -87,6 +87,12 @@ pub struct ApiState {
     /// (or a fetch that returns `None`) preserves the pre-floor-chain
     /// behaviour. See `docs/design/topology-store.md`.
     pub topology_fetch: Option<TopologyFetch>,
+    /// The stage-repo walks behind the promotion-gate preview, held across
+    /// requests. Every review surface that draws an approve button fetches
+    /// `proposal-gates` before it renders, so without this each page paid for
+    /// a fresh walk of every stage repo in the stack. Entries are dropped as
+    /// soon as their repos move; see [`crate::decision::GatePreviewCache`].
+    pub gate_cache: Mutex<crate::decision::GatePreviewCache>,
 }
 
 /// A live topology fetcher: resolves the dispatcher's current layout snapshot,
@@ -111,6 +117,14 @@ impl ApiState {
     /// unreachable dispatcher -- degrades the stack to the target registry
     /// alone, which is what these paths did before the floor chain was folded
     /// back in.
+    /// The shared gate-preview cache, recovering from a poisoned lock on the
+    /// same terms as [`Self::journal`]. Always taken *after* the journal --
+    /// `proposal_gates` is the only holder of both, and it takes them in that
+    /// order.
+    fn gate_cache(&self) -> std::sync::MutexGuard<'_, crate::decision::GatePreviewCache> {
+        self.gate_cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn topology(&self) -> Option<crate::decision::TopologyView> {
         self.topology_fetch.as_ref().and_then(|f| f())
     }
@@ -675,9 +689,11 @@ fn proposal_gates(state: &ApiState, closure_filter: Option<&str>) -> HttpRespons
         None => None,
     };
     let ctx = state.decision_ctx(&journal);
-    // One stage-repo walk for the whole sweep rather than one per
-    // proposal; see GatePreviewCache.
-    let mut cache = crate::decision::GatePreviewCache::default();
+    // One stage-repo walk for the whole sweep rather than one per proposal,
+    // and none at all when the repos have not moved since the last sweep;
+    // see GatePreviewCache.
+    let mut cache = state.gate_cache();
+    cache.revalidate();
     // Closure state per id, resolved once. Every pending proposal needs it
     // (the abandoned skip below), and a closure holds many of them.
     let mut closure_states: std::collections::HashMap<crate::id::ClosureId, ClosureState> =
@@ -2170,6 +2186,7 @@ mod tests {
         // Leak the tempdir so the sqlite file outlives the test body.
         std::mem::forget(dir);
         ApiState {
+            gate_cache: Mutex::default(),
             journal: Mutex::new(journal),
             verifier: verifier(),
             registry: registry.map(|s| s.to_string()),
@@ -2433,6 +2450,7 @@ mod tests {
         let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
         std::mem::forget(dir);
         ApiState {
+            gate_cache: Mutex::default(),
             journal: Mutex::new(journal),
             verifier: verifier(),
             registry: registry.map(|s| s.to_string()),
@@ -3330,6 +3348,7 @@ mod tests {
         std::mem::forget(canon);
 
         ApiState {
+            gate_cache: Mutex::default(),
             journal: Mutex::new(journal),
             verifier: verifier(),
             registry: Some(registry.to_string()),

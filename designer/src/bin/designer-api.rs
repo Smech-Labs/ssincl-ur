@@ -205,6 +205,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     });
 
     let state = Arc::new(ApiState {
+        gate_cache: Mutex::default(),
         malware_journal_dir,
         journal: Mutex::new(journal),
         verifier,
