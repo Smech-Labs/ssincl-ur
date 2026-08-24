@@ -2,8 +2,43 @@ phase = "scaffolded"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 84
-last_updated = "2026-08-23"
+last_updated = "2026-08-24"
 notes = """
+2026-08-24 (consuming metadata/resolve-index, maintainer-approved
+cross-lane): a cold remote client now builds its whole index from ONE target
+instead of one GET per current manifest. Against Common that is 2.84 MiB in
+place of 19,329 GETs totalling 114 MiB, and it is what makes a fresh VM stop
+being O(repo). Publish side and format: repo-server/STATUS.toml and
+pkg_format::index.
+
+NOT A TRUST SHORTCUT. The index is a hash-pinned target inside the
+freshly-refreshed, signature-verified targets.json, fetched and checked
+against that pin like any other target, cache-first through the same
+content-addressed store the per-manifest walk uses. What it saves is round
+trips, not verification. It IS a source change -- the manifests now come from
+an artifact the publisher derived rather than from the pkg-meta files -- and
+the fallbacks are where that is taken seriously.
+
+FOUR WAYS IT FALLS BACK TO READING MANIFESTS, all tested over real HTTP:
+the repo does not publish one (predates it); it advertises one it cannot
+serve; the bytes do not decode (wrong version, corrupt, truncated); or it
+decodes but covers a different number of manifests than the pointer names,
+which is a producer/consumer disagreement the manifests win. And Facet::Full
+never touches it, because the index carries no file lists beyond what
+resolution reads.
+
+The test that matters most is not the fast one: `the_index_agrees_with
+_reading_the_manifests` builds the index both ways over the same served repo
+and requires them equal, manifest for manifest and in the same order. That is
+what makes the ordering work in pkg_format::index::canonical_order load-
+bearing rather than cosmetic -- it sorts by the pkgs target-key STRING,
+because a client walking targets.json inserts in the TUF map's byte order,
+and sorting by the component tuple instead would put release 9 after 10 and
+hand RepoIndex a different candidate order for a multi-installable id.
+
+A fetched index is stored in the local index cache like any other build, so
+the second command does not re-fetch it either.
+
 2026-08-24 (compose arranges its own uid-0 semantics): `pkg compose` enters a
 user namespace mapping the caller to uid 0 before any backend runs, replacing
 the `unshare -Ur` wrapper every README used to require.

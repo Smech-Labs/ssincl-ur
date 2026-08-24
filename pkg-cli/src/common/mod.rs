@@ -1263,6 +1263,11 @@ fn current_index_cached(
         }
     }
 
+    // One target instead of one per manifest, when the repo publishes it.
+    if let Some(idx) = published_resolve_index(client, view, label, facet, &lookup, &tokens)? {
+        return Ok(idx);
+    }
+
     // What the cache cannot answer for. On a repo that published one package
     // this is one key, so the fetch, the hash check and the parse below all
     // shrink to it -- the cached target bytes for the other 19,000 are not
@@ -1348,6 +1353,126 @@ fn current_index_cached(
     }
     verbose::log_tally(&tally, &format!("repo {url}"));
     Ok(idx)
+}
+
+/// Build the whole index from the repo's published `metadata/resolve-index`,
+/// if it has one and this build can use it.
+///
+/// This is the entire point of the artifact: a cold client goes from one GET
+/// per current manifest -- 19,329 of them against Common, 114 MiB -- to one
+/// GET of 2.84 MiB. `None` means fall back to the per-manifest walk, which is
+/// the right answer for a repo that predates the index, one whose index this
+/// build cannot decode, and any request for file lists.
+///
+/// NOT A TRUST SHORTCUT. The index is a hash-pinned target inside the
+/// freshly-refreshed, signature-verified `targets.json`, fetched and checked
+/// against that pin like any other target. What it saves is round trips, not
+/// verification. It IS a source change -- the manifests now come from an
+/// artifact the publisher derived rather than from the pkg-meta files
+/// themselves -- which is why the entry count is checked against the pointer
+/// and a mismatch falls back rather than being accepted.
+fn published_resolve_index(
+    client: &pkg_fetch_blob::TufClient,
+    view: &pkg_fetch_blob::TufView,
+    label: &str,
+    facet: repo::Facet,
+    lookup: &index_cache::Lookup,
+    tokens: &[String],
+) -> Result<Option<pkg_resolve::RepoIndex>, Error> {
+    // The index carries no file lists beyond what resolution reads, so it
+    // cannot answer a Full request -- see pkg_format::index::retains_file.
+    if facet != repo::Facet::Resolve {
+        return Ok(None);
+    }
+    let Some(target) = view.target(repo_server_resolve_index_key()) else {
+        return Ok(None);
+    };
+    let t = std::time::Instant::now();
+    let bytes = match target_bytes_cached(client, view, repo_server_resolve_index_key(), target) {
+        Ok(b) => b,
+        // A repo that advertises an index but cannot serve it is a repo
+        // problem, not a reason to fail a command the manifests can answer.
+        Err(e) => {
+            verbose::log(1, format!("resolve-index {label}: {e}; reading manifests instead"));
+            return Ok(None);
+        }
+    };
+    let Some(manifests) = pkg_format::index::decode(&bytes) else {
+        verbose::log(
+            1,
+            format!("resolve-index {label}: not readable by this build; reading manifests instead"),
+        );
+        return Ok(None);
+    };
+    // The pointer says how many current manifests there are. An index that
+    // does not cover them describes a different set than targets.json does,
+    // and the manifests are the source of truth.
+    if manifests.len() != tokens.len() {
+        verbose::log(
+            1,
+            format!(
+                "resolve-index {label}: covers {} of {} current manifest(s); reading manifests instead",
+                manifests.len(),
+                tokens.len()
+            ),
+        );
+        return Ok(None);
+    }
+    verbose::log(
+        1,
+        format!(
+            "resolve-index {label}: {} manifest(s) from one {} target in {:.3}s",
+            manifests.len(),
+            units::bytes(bytes.len() as u64),
+            t.elapsed().as_secs_f64()
+        ),
+    );
+    if tokens.len() >= index_cache::MIN_MANIFESTS {
+        index_cache::store(lookup, tokens, &manifests, label);
+    }
+    let mut idx = pkg_resolve::RepoIndex::new();
+    for m in manifests {
+        idx.insert(m);
+    }
+    Ok(Some(idx))
+}
+
+fn repo_server_resolve_index_key() -> &'static str {
+    "metadata/resolve-index"
+}
+
+/// Verified bytes for one target, cache-first, the same way the per-manifest
+/// walk gets them: the signed view names the sha256, the cache is addressed
+/// by it, and a mismatching entry is discarded rather than trusted.
+fn target_bytes_cached(
+    client: &pkg_fetch_blob::TufClient,
+    view: &pkg_fetch_blob::TufView,
+    key: &str,
+    target: &pkg_tuf::TargetFile,
+) -> Result<Vec<u8>, Error> {
+    if let Some(sha) = target.hashes.get("sha256") {
+        if let Ok(path) = repo_layout::data_path(&cache::targets_dir(), sha) {
+            if let Ok(bytes) = std::fs::read(&path) {
+                if &hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes)) == sha {
+                    cache::touch_target(&path, path.metadata().ok().and_then(|m| m.modified().ok()));
+                    return Ok(bytes);
+                }
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let bytes = client
+        .fetch_target_bytes(view, key)
+        .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
+    if let Some(sha) = target.hashes.get("sha256") {
+        if let Ok(path) = repo_layout::data_path(&cache::targets_dir(), sha) {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = repo_layout::atomic_write(&path, &bytes);
+        }
+    }
+    Ok(bytes)
 }
 
 /// Put every key's verified bytes within local reach, fetching the ones the

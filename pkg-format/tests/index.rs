@@ -177,7 +177,7 @@ fn order_is_preserved_not_imposed() {
 /// What a publisher must call first, so its bytes are a pure function of the
 /// set rather than of the order it happened to walk in.
 #[test]
-fn canonical_order_sorts_by_repo_coordinates() {
+fn canonical_order_is_independent_of_input_order() {
     let mut ms = vec![kitchen_sink(), minimal()];
     index::canonical_order(&mut ms);
     let mut reversed = vec![minimal(), kitchen_sink()];
@@ -185,6 +185,53 @@ fn canonical_order_sorts_by_repo_coordinates() {
     assert_eq!(index::encode(&ms), index::encode(&reversed));
     let names: Vec<&str> = ms.iter().map(|m| m.package.name.as_str()).collect();
     assert_eq!(names, vec!["bare", "foo"]);
+}
+
+/// It has to be the order a client walking `targets.json` builds, not merely
+/// *a* deterministic order: TUF target maps are keyed by the target-key
+/// string, so a client iterating them inserts in byte order. Sorting by the
+/// component tuple would put release 9 after 10.
+#[test]
+fn canonical_order_is_target_key_order() {
+    let coords = [
+        ("pkg", "bin", "1.0", 9u32, "x86_64"),
+        ("pkg", "bin", "1.0", 10, "x86_64"),
+        ("pkg", "lang/de", "1.0", 1, "noarch"),
+        ("pkg", "bin", "1.0", 1, "noarch"),
+        ("apkg", "bin", "1.0", 1, "x86_64"),
+    ];
+    let mut ms: Vec<Manifest> = coords
+        .iter()
+        .map(|(n, s, v, r, a)| {
+            let mut m = minimal();
+            m.package.name = (*n).into();
+            m.package.subpkg = (*s).into();
+            m.package.version = (*v).into();
+            m.package.release = *r;
+            m.package.arch = (*a).into();
+            m
+        })
+        .collect();
+    index::canonical_order(&mut ms);
+
+    let mut want: Vec<String> = coords
+        .iter()
+        .map(|(n, s, v, r, a)| repo_layout::pkgs_target_key(n, s, v, u64::from(*r), a))
+        .collect();
+    want.sort();
+    let got: Vec<String> = ms
+        .iter()
+        .map(|m| {
+            repo_layout::pkgs_target_key(
+                &m.package.name,
+                &m.package.subpkg,
+                &m.package.version,
+                m.package.release.into(),
+                &m.package.arch,
+            )
+        })
+        .collect();
+    assert_eq!(got, want);
 }
 
 /// The codec carries bytes, not a schema: it must round-trip strings the
@@ -226,7 +273,7 @@ fn extreme_integers_survive_the_codec() {
 #[test]
 fn encodes_from_references_too() {
     let m = kitchen_sink();
-    assert_eq!(index::encode(&[&m]), index::encode(&[m.clone()]));
+    assert_eq!(index::encode(&[&m]), index::encode(std::slice::from_ref(&m)));
 }
 
 #[test]

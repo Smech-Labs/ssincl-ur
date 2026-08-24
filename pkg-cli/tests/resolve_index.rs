@@ -1,0 +1,343 @@
+//! Consuming `metadata/resolve-index`: one GET where there were 19,329.
+//!
+//! The artifact is a hash-pinned target inside the signed `targets.json`, so
+//! using it saves round trips and not verification. What these hold is that
+//! it is actually used, that it produces the same index the manifests would,
+//! and that every way it can be wrong falls back to reading them.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::thread;
+
+use pkg_cli::cmd::Ctx;
+use pkg_cli::common::repo::Facet;
+use pkg_cli::common::repo_index_for;
+use repo_server::{Nvr, PinSet, PublishItem, Repo, RESOLVE_INDEX_FILE};
+use sha2::{Digest, Sha256};
+use tiny_http::{Method, Response, Server, StatusCode};
+
+use support::manifest_with_one_file;
+
+/// XDG_CACHE_HOME is process-global and these tests run in one process.
+fn env_lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_cache_home(dir: &Path) {
+    unsafe { std::env::set_var("XDG_CACHE_HOME", dir) };
+}
+
+fn build_item(name: &str) -> PublishItem {
+    let abs_path = format!("/usr/bin/{name}");
+    let content = name.as_bytes();
+    let staging = tempfile::tempdir().unwrap();
+    let staged = staging.path().join(abs_path.trim_start_matches('/'));
+    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    std::fs::write(&staged, content).unwrap();
+
+    let mut manifest = manifest_with_one_file(name, "1.0.0", &abs_path, content);
+    let mut payload_bytes: Vec<u8> = Vec::new();
+    pkg_payload::write_payload(staging.path(), &manifest, &mut payload_bytes).unwrap();
+    manifest.payload.size = payload_bytes.len() as u64;
+    manifest.payload.sha256 = hex::encode(Sha256::digest(&payload_bytes));
+
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let payload_path = std::env::temp_dir().join(format!(
+        "urlinux-pkgcli-resolveidx-{}-{seq}-{name}.pkg-data",
+        std::process::id()
+    ));
+    std::fs::write(&payload_path, &payload_bytes).unwrap();
+    PublishItem {
+        name: manifest.package.name.clone(),
+        subpkg: manifest.package.subpkg.clone(),
+        version: manifest.package.version.clone(),
+        release: manifest.package.release as u64,
+        arch: manifest.package.arch.clone(),
+        claimed_sha256: manifest.payload.sha256.clone(),
+        manifest_bytes: pkg_format::canonical_bytes(&manifest),
+        payload_path,
+    }
+}
+
+struct CountingServer {
+    base_url: String,
+    hits: Arc<Mutex<Vec<String>>>,
+    _shutdown: mpsc::Sender<()>,
+}
+
+impl CountingServer {
+    fn new(root: PathBuf) -> Self {
+        let server = Server::http("127.0.0.1:0").expect("bind");
+        let addr = server.server_addr().to_ip().expect("ip addr");
+        let base_url = format!("http://{}:{}", addr.ip(), addr.port());
+        let (tx, rx) = mpsc::channel::<()>();
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&hits);
+        thread::spawn(move || loop {
+            if rx.try_recv().is_ok() {
+                break;
+            }
+            match server.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(Some(req)) => {
+                    if req.method() != &Method::Get {
+                        let _ = req.respond(Response::empty(StatusCode(405)));
+                        continue;
+                    }
+                    let rel = req.url().trim_start_matches('/').to_string();
+                    seen.lock().unwrap().push(rel.clone());
+                    match std::fs::read(root.join(&rel)) {
+                        Ok(bytes) => {
+                            let _ = req.respond(Response::from_data(bytes));
+                        }
+                        Err(_) => {
+                            let _ = req.respond(Response::empty(404));
+                        }
+                    }
+                }
+                Ok(None) => continue,
+                Err(_) => break,
+            }
+        });
+        Self { base_url, hits, _shutdown: tx }
+    }
+
+    fn take_hits(&self) -> Vec<String> {
+        std::mem::take(&mut *self.hits.lock().unwrap())
+    }
+}
+
+struct Fixture {
+    tmp: tempfile::TempDir,
+    repo_root: PathBuf,
+    server: CountingServer,
+    signer: pkg_tuf::Signer,
+    names: Vec<&'static str>,
+}
+
+fn fixture() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+    let (_, priv_key) = pkg_sign::generate();
+    let signer = pkg_tuf::Signer::new(priv_key).expect("tuf signer");
+    let names = vec!["alpha", "beta", "gamma"];
+    let items: Vec<PublishItem> = names.iter().map(|n| build_item(n)).collect();
+    let repo = Repo::open(&repo_root).unwrap();
+    repo.publish_layer(&items, None, Some(&signer)).unwrap();
+    let current = items
+        .iter()
+        .map(|i| (i.name.clone(), Nvr { version: i.version.clone(), release: i.release }))
+        .collect();
+    repo.publish_layer(&[], Some(&PinSet { current, consumes: None }), Some(&signer))
+        .unwrap();
+    let server = CountingServer::new(repo_root.clone());
+    Fixture { tmp, repo_root, server, signer, names }
+}
+
+impl Fixture {
+    fn ctx(&self) -> Ctx {
+        Ctx {
+            state_root: self.tmp.path().join("state"),
+            repo_dir: self.repo_root.clone(),
+            payload_dir: self.repo_root.clone(),
+            repo_url: vec![self.server.base_url.clone()],
+            tuf_root: vec![self.repo_root.join("metadata/1.root.json")],
+            repos_dir: PathBuf::new(),
+            configured: Vec::new(),
+            include_subpkgs: Vec::new(),
+            confirm: Default::default(),
+            assume_yes: true,
+            json: false,
+        }
+    }
+
+    /// A cache home nothing has written, so each call is a genuinely cold
+    /// client rather than one reading its own previous run.
+    fn cold_cache(&self, tag: &str) {
+        let dir = self.tmp.path().join(format!("cache-{tag}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        set_cache_home(&dir);
+    }
+
+    /// Replace the published index and re-pin it, re-signing targets.json so
+    /// the client still verifies it. Used to stage the failure modes.
+    fn republish_index(&self, bytes: &[u8]) {
+        let meta = self.repo_root.join("metadata");
+        repo_layout::atomic_write(&self.repo_root.join(RESOLVE_INDEX_FILE), bytes).unwrap();
+
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(meta.join("targets.json")).unwrap()).unwrap();
+        let mut targets: pkg_tuf::Targets =
+            serde_json::from_value(doc["signed"].clone()).unwrap();
+        let entry = targets.targets.get_mut(RESOLVE_INDEX_FILE).expect("pinned");
+        entry.length = bytes.len() as u64;
+        entry
+            .hashes
+            .insert("sha256".to_string(), hex::encode(Sha256::digest(bytes)));
+        targets.version += 1;
+
+        let signed = self.signer.sign_role(targets).unwrap();
+        let targets_bytes = signed.to_json_bytes().unwrap();
+        repo_layout::atomic_write(&meta.join("targets.json"), &targets_bytes).unwrap();
+
+        // The snapshot has to cover the targets we just re-signed, or the
+        // client refuses the whole view and we would be testing the wrong
+        // rejection.
+        let snap_doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(meta.join("snapshot.json")).unwrap()).unwrap();
+        let mut snapshot: pkg_tuf::Snapshot =
+            serde_json::from_value(snap_doc["signed"].clone()).unwrap();
+        snapshot.version += 1;
+        let m = snapshot.meta.get_mut("targets.json").expect("targets in snapshot");
+        m.version = signed.signed.version;
+        m.length = Some(targets_bytes.len() as u64);
+        if let Some(h) = m.hashes.as_mut() {
+            h.insert("sha256".to_string(), hex::encode(Sha256::digest(&targets_bytes)));
+        }
+        let signed_snap = self.signer.sign_role(snapshot).unwrap();
+        let snap_bytes = signed_snap.to_json_bytes().unwrap();
+        repo_layout::atomic_write(&meta.join("snapshot.json"), &snap_bytes).unwrap();
+
+        let ts_doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(meta.join("timestamp.json")).unwrap()).unwrap();
+        let mut timestamp: pkg_tuf::Timestamp =
+            serde_json::from_value(ts_doc["signed"].clone()).unwrap();
+        timestamp.version += 1;
+        let m = timestamp.meta.get_mut("snapshot.json").expect("snapshot in timestamp");
+        m.version = signed_snap.signed.version;
+        m.length = Some(snap_bytes.len() as u64);
+        if let Some(h) = m.hashes.as_mut() {
+            h.insert("sha256".to_string(), hex::encode(Sha256::digest(&snap_bytes)));
+        }
+        let signed_ts = self.signer.sign_role(timestamp).unwrap();
+        repo_layout::atomic_write(&meta.join("timestamp.json"), &signed_ts.to_json_bytes().unwrap())
+            .unwrap();
+    }
+}
+
+fn pkg_meta_gets(hits: &[String]) -> Vec<&String> {
+    hits.iter().filter(|h| h.ends_with("/pkg-meta")).collect()
+}
+
+fn names_of(idx: &pkg_resolve::RepoIndex) -> Vec<String> {
+    let mut v: Vec<String> = idx.manifests().map(|m| m.package.name.clone()).collect();
+    v.sort();
+    v
+}
+
+/// The whole point: a cold client builds its index from one target and asks
+/// the network for no manifests at all.
+#[test]
+fn a_cold_client_fetches_the_index_and_no_manifests() {
+    let _g = env_lock();
+    let f = fixture();
+    f.cold_cache("a");
+    f.server.take_hits();
+
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
+    assert_eq!(names_of(&idx), f.names);
+
+    let hits = f.server.take_hits();
+    assert!(
+        pkg_meta_gets(&hits).is_empty(),
+        "a published index means no manifest GETs: {hits:?}"
+    );
+    assert!(
+        hits.iter().any(|h| h == RESOLVE_INDEX_FILE),
+        "the index itself was not fetched: {hits:?}"
+    );
+}
+
+/// It has to be the same index, not merely a fast one: same packages, same
+/// deps, same payload refs, same order.
+#[test]
+fn the_index_agrees_with_reading_the_manifests() {
+    let _g = env_lock();
+    let f = fixture();
+
+    f.cold_cache("from-index");
+    let from_index = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
+
+    // Take the artifact away so the same facet has to read manifests.
+    f.cold_cache("from-manifests");
+    std::fs::remove_file(f.repo_root.join(RESOLVE_INDEX_FILE)).unwrap();
+    let from_manifests = repo_index_for(&f.ctx(), Facet::Resolve).expect("manifest walk");
+
+    let a: Vec<_> = from_index.manifests().collect();
+    let b: Vec<_> = from_manifests.manifests().collect();
+    assert_eq!(a, b, "the published index differs from the manifests it summarizes");
+}
+
+/// A repo that advertises an index it cannot serve is a repo problem, not a
+/// reason to fail a command the manifests can answer.
+#[test]
+fn an_unservable_index_falls_back_to_manifests() {
+    let _g = env_lock();
+    let f = fixture();
+    f.cold_cache("unservable");
+    std::fs::remove_file(f.repo_root.join(RESOLVE_INDEX_FILE)).unwrap();
+    f.server.take_hits();
+
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("falls back");
+    assert_eq!(names_of(&idx), f.names);
+    assert_eq!(pkg_meta_gets(&f.server.take_hits()).len(), 3, "read every manifest instead");
+}
+
+/// Bytes that do not decode are a miss, not a partial index.
+#[test]
+fn an_undecodable_index_falls_back_to_manifests() {
+    let _g = env_lock();
+    let f = fixture();
+    f.cold_cache("undecodable");
+    f.republish_index(b"this is not a resolution index");
+    f.server.take_hits();
+
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("falls back");
+    assert_eq!(names_of(&idx), f.names);
+    assert_eq!(pkg_meta_gets(&f.server.take_hits()).len(), 3);
+}
+
+/// An index that decodes but describes a different set than the pointer does
+/// is a producer/consumer disagreement. The manifests are the source of
+/// truth, so it loses.
+#[test]
+fn an_index_that_does_not_cover_the_pointer_falls_back() {
+    let _g = env_lock();
+    let f = fixture();
+
+    // A valid index over two of the three current packages.
+    f.cold_cache("short-a");
+    let full = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
+    let mut short: Vec<pkg_format::Manifest> =
+        full.manifests().take(2).cloned().collect();
+    pkg_format::index::canonical_order(&mut short);
+    f.republish_index(&pkg_format::index::encode(&short));
+
+    f.cold_cache("short-b");
+    f.server.take_hits();
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("falls back");
+    assert_eq!(names_of(&idx), f.names, "the short index must not be believed");
+    assert_eq!(pkg_meta_gets(&f.server.take_hits()).len(), 3);
+}
+
+/// The index carries no file lists beyond what resolution reads, so a request
+/// for whole manifests must never be answered from it.
+#[test]
+fn a_full_facet_request_ignores_the_index() {
+    let _g = env_lock();
+    let f = fixture();
+    f.cold_cache("full");
+    f.server.take_hits();
+
+    let idx = repo_index_for(&f.ctx(), Facet::Full).expect("index");
+    assert_eq!(pkg_meta_gets(&f.server.take_hits()).len(), 3, "Full must read manifests");
+    for m in idx.manifests() {
+        assert!(!m.files.is_empty(), "a Full index must carry file lists");
+    }
+}

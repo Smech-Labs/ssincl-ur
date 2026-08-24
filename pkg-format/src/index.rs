@@ -49,10 +49,12 @@ const DIGEST: usize = 32;
 ///
 /// Measured over Common's 19,329-manifest current set (21.43 MiB stored):
 ///
-///     -1    2.74 MiB   encode 0.02s
-///     -3    2.84 MiB   encode 0.04s
-///     -9    2.86 MiB   encode 0.12s
-///     -19   2.50 MiB   encode 2.86s
+/// ```text
+/// -1    2.74 MiB   encode 0.02s
+/// -3    2.84 MiB   encode 0.04s
+/// -9    2.86 MiB   encode 0.12s
+/// -19   2.50 MiB   encode 2.86s
+/// ```
 ///
 /// The shape of the data does the compressing, not the level. 19 buys 0.34
 /// MiB for 2.8 seconds on every roll, and a repo rolls on every publish, so
@@ -101,18 +103,24 @@ pub fn facet(bytes: &[u8]) -> Result<Manifest, crate::Error> {
 /// always produces byte-identical bytes and a roll that changed nothing does
 /// not churn the artifact's hash.
 pub fn canonical_order(manifests: &mut [Manifest]) {
-    manifests.sort_by(|a, b| {
-        let k = |m: &Manifest| {
-            (
-                m.package.name.clone(),
-                m.package.subpkg.clone(),
-                m.package.version.clone(),
-                m.package.release,
-                m.package.arch.clone(),
-            )
-        };
-        k(a).cmp(&k(b))
-    });
+    manifests.sort_by_cached_key(target_key);
+}
+
+/// The `pkgs/...` target key a manifest is published under. Sorting by this
+/// exact string is what makes a published index agree with the order a client
+/// walking `targets.json` would build: TUF target maps are keyed by this
+/// string, so a client iterating them inserts in byte order. Sorting by the
+/// component tuple instead would be *a* deterministic order but not *that*
+/// one -- release 10 sorts before 9 as a string, and the two paths would
+/// hand `RepoIndex` different candidate orders for a multi-installable id.
+fn target_key(m: &Manifest) -> String {
+    repo_layout::pkgs_target_key(
+        &m.package.name,
+        &m.package.subpkg,
+        &m.package.version,
+        m.package.release.into(),
+        &m.package.arch,
+    )
 }
 
 /// How the manifest list is framed inside the blob. The frame is recorded in
