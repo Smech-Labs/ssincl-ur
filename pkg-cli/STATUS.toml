@@ -4,6 +4,36 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 84
 last_updated = "2026-08-23"
 notes = """
+2026-08-24 (compose arranges its own uid-0 semantics): `pkg compose` enters a
+user namespace mapping the caller to uid 0 before any backend runs, replacing
+the `unshare -Ur` wrapper every README used to require.
+
+The wrapper was the wrong shape because forgetting it does not fail.
+Extraction chowns to 0:0 and sets setuid bits, and the backend reads those
+back into the filesystem it builds; without the namespace the chowns are
+silently refused and the image composes cleanly with its whole /usr owned by
+the invoking user and no setuid binary actually setuid. Nothing surfaces that
+until the image is booted.
+
+common/userns.rs replicates `unshare -Ur` exactly: unshare(CLONE_NEWUSER),
+deny setgroups, map effective uid/gid to 0. No-op when already uid 0, so real
+root and an outer wrapper both still work -- backward compatible with every
+existing invocation.
+
+Placed in the Compose dispatch arm, not per backend: one place to forget, and
+the last reliably single-threaded point, since unshare(CLONE_NEWUSER) refuses
+a multi-threaded process. EINVAL and EPERM are translated rather than passed
+through -- they mean "multi-threaded" and "unprivileged user namespaces are
+disabled", and the remedies differ completely. EPERM's message also warns off
+fakeroot, the workaround it invites: fakeroot reports uid 0 without the
+namespace, pkg-sandbox then writes an identity uid_map the kernel refuses, and
+every prebake trigger dies at spawn.
+
+Verified by composing live-usb with no wrapper and diffing against the
+`unshare -Ur` build: 1823 entries across /usr/bin, /usr/lib, /etc and
+/usr/sbin identical in mode and ownership, uid 0 gid 0 throughout, same 13
+setuid files at the same modes.
+
 2026-08-23 (incremental index cache + the waterfall format leak, follow-up):
 two fixes to the entry below, both found by using it rather than by reading it.
 
