@@ -102,6 +102,21 @@ config fragment names none of them. Wireless and audio are simply absent on an
 older kernel, however much firmware is installed. Composing today therefore
 resolves `7.1.5-4` and produces a stick with neither.
 
+## Building it
+
+```
+cargo run -p pkg-cli --bin pkg -- compose \
+    --composition=composition/live-usb/composition.toml \
+    --output=/var/tmp/live-usb.img
+```
+
+No `unshare -Ur` wrapper: `pkg compose` enters a user namespace as uid 0
+itself. Never fakeroot -- it reports uid 0 without the namespace, and every
+prebake trigger then dies at spawn.
+
+Takes a few minutes and produces an 8 GiB raw image (~3.7 GiB on disk; it is
+sparse, and `dd` writes the holes as zeroes).
+
 ## Writing the stick
 
 The composed artifact is a raw image. Write it to the whole device, not to a

@@ -37,6 +37,7 @@ compose-slice = { path = "../compose-slice" }
 compose-oci = { path = "../compose-oci" }
 compose-disk = { path = "../compose-disk" }
 clap = { version = "4", features = ["derive"] }
+libc = { workspace = true }
 clap_complete = "4"
 ureq = { workspace = true }
 serde = { workspace = true }

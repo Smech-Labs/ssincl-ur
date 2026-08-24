@@ -47,15 +47,21 @@ setting is not lost at upgrade time.
 ## Build
 
 ```
-unshare -Ur cargo run -p pkg-cli --bin pkg -- compose \
+cargo run -p pkg-cli --bin pkg -- compose \
     --composition=composition/generic-cloud/composition.toml \
     --output=/var/tmp/generic-cloud.qcow2
 ```
 
-`unshare -Ur`, not fakeroot: extraction needs real uid-0 semantics for chown
-and the setuid bits, and pkg-sandbox nests its own namespace inside ours.
-fakeroot makes `getuid()` report 0, after which `unshare(CLONE_NEWUSER)` writes
-an identity uid_map that the kernel refuses, and every prebake trigger dies at
+No `unshare -Ur` wrapper any more: `pkg compose` puts itself in a user
+namespace as uid 0 before it does anything. Extraction needs real uid-0
+semantics for `chown` and the setuid bits, and pkg-sandbox nests its own
+namespace inside ours -- and forgetting the wrapper did not fail, it produced
+an image whose whole `/usr` was owned by the invoking user and whose setuid
+binaries were not setuid, which looks fine until it is booted.
+
+Still never fakeroot. It makes `getuid()` report 0 while the process is
+genuinely unprivileged, after which `unshare(CLONE_NEWUSER)` writes an
+identity uid_map that the kernel refuses, and every prebake trigger dies at
 spawn with EPERM.
 
 Takes about 75s and produces a 4 GiB qcow2 (~900 MiB on disk).

@@ -18,6 +18,7 @@ pub mod store;
 pub mod subpkg;
 pub mod triggers;
 pub mod units;
+pub mod userns;
 pub mod verbose;
 
 use pkg_install::PayloadStore;

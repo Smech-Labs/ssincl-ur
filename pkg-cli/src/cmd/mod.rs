@@ -178,13 +178,35 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
         Command::Verify(a) => verify::run(ctx, a),
         Command::Repair(a) => repair::run(ctx, a),
         Command::Info(a) => info::run(ctx, a),
-        Command::Compose(mut a) => match a.backend.take() {
-            None => compose::from_composition(ctx, a),
-            Some(ComposeBackend::Root(r)) => compose::root(ctx, r),
-            Some(ComposeBackend::Slice(s)) => compose::slice(ctx, s),
-            Some(ComposeBackend::Oci(o)) => compose::oci(ctx, o),
-            Some(ComposeBackend::Image(i)) => compose::image(ctx, i),
-        },
+        // Every compose backend needs uid-0 semantics: extraction chowns to
+        // 0:0 and sets setuid bits, and the backend then reads those back off
+        // the staging tree. Done here rather than in each backend so there is
+        // one place it can be forgotten, and done BEFORE the backend runs
+        // because unshare(CLONE_NEWUSER) refuses a multi-threaded process --
+        // this is the last point in dispatch that is reliably single-threaded.
+        //
+        // Skipping it does not fail; it produces an image whose whole /usr is
+        // owned by the invoking user and whose setuid binaries are not setuid.
+        // That looks fine until the image is booted, which is why this is not
+        // left to the operator remembering `unshare -Ur`.
+        Command::Compose(mut a) => {
+            match crate::common::userns::enter()? {
+                crate::common::userns::Entered::NewNamespace => {
+                    crate::common::verbose::log(
+                        1,
+                        "entered a user namespace as uid 0".to_string(),
+                    );
+                }
+                crate::common::userns::Entered::AlreadyRoot => {}
+            }
+            match a.backend.take() {
+                None => compose::from_composition(ctx, a),
+                Some(ComposeBackend::Root(r)) => compose::root(ctx, r),
+                Some(ComposeBackend::Slice(s)) => compose::slice(ctx, s),
+                Some(ComposeBackend::Oci(o)) => compose::oci(ctx, o),
+                Some(ComposeBackend::Image(i)) => compose::image(ctx, i),
+            }
+        }
         Command::Bundle(a) => match a.action {
             BundleAction::Create(c) => bundle::create(ctx, c),
             BundleAction::Install(i) => bundle::install(ctx, i),
