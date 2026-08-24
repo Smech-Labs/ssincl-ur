@@ -83,12 +83,12 @@ pub fn scan_staged_deps(rustlib_lib_dir: &Path) -> BTreeMap<String, DepArtifact>
         let Some(art) = parse_rlib_filename(&name) else {
             continue;
         };
-        let linkable = rlib_carries_objects(&rustlib_lib_dir.join(&name));
+        let linkable = rlib_is_linkable(&rustlib_lib_dir.join(&name));
         match out.get(&art.ident) {
             // A linkable artifact displaces a metadata stub for the same
             // ident; nothing displaces a linkable one.
             Some(_) if !linkable => {}
-            Some(prev) if rlib_carries_objects(&rustlib_lib_dir.join(rlib_name(prev))) => {}
+            Some(prev) if rlib_is_linkable(&rustlib_lib_dir.join(rlib_name(prev))) => {}
             _ => {
                 out.insert(art.ident.clone(), art);
             }
@@ -102,22 +102,39 @@ fn rlib_name(art: &DepArtifact) -> String {
     format!("lib{}-{}.{}", art.ident, art.token, ext)
 }
 
-/// Whether an `.rlib` carries compiled objects, as opposed to being one of
-/// rustc's private metadata stubs.
+/// Whether an `.rlib` can actually be linked through `--extern`, as opposed
+/// to being one of rustc's private metadata stubs.
 ///
 /// Base's `rust` package stages rustc's own std-build copies into the same
 /// `/usr/lib/rustlib/<triple>/lib` that Common's crate packages use, so two
-/// differently-hashed `liblibc-*.rlib` can sit side by side: a ~20KB stub
-/// whose real metadata lives in the sibling `.rmeta`, and the full crate. Link
-/// against the stub and rustc fails with "only metadata stub found for rlib
-/// dependency". Which one a build drew used to be decided by readdir order --
-/// a coin flip per job, which reads as a flake.
+/// differently-hashed `liblibc-*.rlib` can sit side by side: a stub whose real
+/// metadata lives in the sibling `.rmeta`, and the full crate. Link against the
+/// stub and rustc fails with "only metadata stub found for rlib dependency".
 ///
-/// An rlib is an `ar` archive; the full one has `.o` members, the stub has
-/// only `lib.rmeta` (plus the bookkeeping members). Read just the member
-/// headers rather than trusting file size. A proc-macro `.so` is not an
-/// archive and is always linkable; an unreadable or malformed file is treated
-/// as linkable so this can only ever break a tie, never drop an artifact.
+/// Two signals, because neither alone covers the field. Most toolchain stubs
+/// still carry one `.rcgu.o`, so the member scan cannot see them -- but every
+/// one is built `-Zembed-metadata=no`, which leaves its metadata in the sibling
+/// `.rmeta` and so makes that file the larger of the pair. Ours embeds the
+/// metadata, so our `.rlib` is always the larger. Measured on the four idents
+/// the toolchain and Common both ship (object, libc, memchr, hashbrown), the
+/// size relation separates every case.
+fn rlib_is_linkable(path: &Path) -> bool {
+    !rmeta_holds_the_metadata(path) && rlib_carries_objects(path)
+}
+
+fn rmeta_holds_the_metadata(path: &Path) -> bool {
+    let (Ok(rlib), Ok(rmeta)) = (
+        std::fs::metadata(path),
+        std::fs::metadata(path.with_extension("rmeta")),
+    ) else {
+        return false;
+    };
+    rmeta.len() > rlib.len()
+}
+
+/// A proc-macro `.so` is not an archive and is always linkable; an unreadable
+/// or malformed file is treated as linkable so this can only ever break a tie,
+/// never drop an artifact.
 fn rlib_carries_objects(path: &Path) -> bool {
     use std::io::Read;
 
@@ -255,6 +272,28 @@ mod tests {
             deps["libc"].token, "29d1d38ea8b0ad4d",
             "the crate carrying objects wins, whichever order the names sort in"
         );
+    }
+
+    #[test]
+    fn stub_carrying_an_object_still_loses_to_the_real_crate() {
+        // The shape that broke pkg 0.0.15: the toolchain's `object` stub does
+        // carry one `.rcgu.o`, so the member scan sees two linkable rlibs and
+        // sorted order hands the tie to the stub. Its `-Zembed-metadata=no`
+        // build is what gives it away -- the sibling `.rmeta` is the bigger
+        // file, where ours embeds the metadata and the `.rlib` is bigger.
+        let td = TempDir::new().unwrap();
+        let dir = td.path();
+        let stub = ar_with_members(&[("object.rcgu.o", b"tiny"), ("lib.rmeta", b"stub")]);
+        let full = ar_with_members(&[("object.rcgu.o", b"objects"), ("lib.rmeta", b"real")]);
+        // 110445ef sorts before 2abcdbb8 -- the stub wins on name alone.
+        fs::write(dir.join("libobject-110445ef6c41ac6e.rlib"), &stub).unwrap();
+        fs::write(dir.join("libobject-110445ef6c41ac6e.rmeta"), vec![0u8; 4096]).unwrap();
+        fs::write(dir.join("libobject-2abcdbb8e53b0cf0.rlib"), &full).unwrap();
+        fs::write(dir.join("libobject-2abcdbb8e53b0cf0.rmeta"), b"small").unwrap();
+
+        let deps = scan_staged_deps(dir);
+        assert_eq!(deps.len(), 1);
+        assert_eq!(deps["object"].token, "2abcdbb8e53b0cf0");
     }
 
     #[test]
