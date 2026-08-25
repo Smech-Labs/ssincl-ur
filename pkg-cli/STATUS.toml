@@ -4,6 +4,30 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 84
 last_updated = "2026-08-24"
 notes = """
+2026-08-24 (mutation sweep over the facet + resolve-index work): the run
+found a real bug, and not in a mutant -- in writing the test for one.
+interp_beyond_bindirs had unit tests; the WIRING did not. Only
+repo_index_inner and build_chain consulted it. The bare-local arms of
+current_repo, current_repo_for_upgrade and current_index call
+repo::load_current* directly, so `pkg install --repo <dir>` built a
+resolve-facet index and then REFUSED a package whose interpreter lives
+outside /usr/bin and /usr/sbin, with "no installed or candidate package
+provides". The path with no signed metadata is the one most likely pointed at
+a hand-built repo. All five builders now go through interp_answerable.
+
+Also closed, each with the mutant that exposed it: the whole-manifest cache
+read (the one an install lays files down from) had its digest check and no
+test; FullManifests' chain guard, which is what keeps a repo answering for
+the same key with a different artifact from being installed; the flat dev
+layout every e2e fixture uses; the remote incremental path, where inverting
+the reuse filter makes a freshly published package simply absent from the
+index; and the index cache sweep, which had never run in a test at all.
+
+Left alive deliberately, with reasons rather than a shrug: the parallel-parse
+thresholds and the MIN_MANIFESTS store gates, where both branches compute the
+same answer by construction, and the log-only counters. Detail and the full
+survivor list: memory project_facet_mutation_sweep.
+
 2026-08-24 (consuming metadata/resolve-index, maintainer-approved
 cross-lane): a cold remote client now builds its whole index from ONE target
 instead of one GET per current manifest. Against Common that is 2.84 MiB in
