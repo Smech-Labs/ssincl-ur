@@ -18,7 +18,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::Error;
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -28,6 +28,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, include_str!("../migrations/0005_version_transforms.sql")),
     (6, include_str!("../migrations/0006_rust_managed.sql")),
     (7, include_str!("../migrations/0007_rust_root.sql")),
+    (8, include_str!("../migrations/0008_last_success.sql")),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +121,10 @@ pub struct UpstreamRow {
     pub added_at: String,
     pub last_seen: Option<String>,
     pub last_poll: Option<u64>,
+    /// Unix secs of the last poll that actually reached the upstream and
+    /// determined a version. Unlike `last_poll` it does not advance on a
+    /// hard error, so it is the staleness signal curation ranks on.
+    pub last_success: Option<u64>,
     pub outcome: Option<String>,
     pub detail: Option<String>,
     pub flagged: bool,
@@ -181,6 +186,7 @@ impl UpstreamRow {
             added_at: added_at.into(),
             last_seen: None,
             last_poll: None,
+            last_success: None,
             outcome: None,
             detail: None,
             flagged: false,
@@ -220,7 +226,7 @@ pub struct Db {
 const COLS: &str = "name, state, backend, backend_param, backend_extra, track, closure, \
      poll_interval, api_base, source, disable_reason, recipe_dir, added_at, last_seen, \
      last_poll, outcome, detail, flagged, consecutive_failures, available, behind_since, target, \
-     base_recipe_hash, regenerate_requested, base_release, pack, unpack, rust_root";
+     base_recipe_hash, regenerate_requested, base_release, pack, unpack, rust_root, last_success";
 
 impl Db {
     pub fn open_or_init(path: &Path) -> Result<Self, Error> {
@@ -291,7 +297,7 @@ impl Db {
             &format!(
                 "INSERT OR IGNORE INTO upstreams ({COLS}) VALUES \
                  (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,\
-                  ?23,?24,?25,?26,?27,?28)"
+                  ?23,?24,?25,?26,?27,?28,?29)"
             ),
             params![
                 row.name,
@@ -322,6 +328,7 @@ impl Db {
                 row.pack,
                 row.unpack,
                 row.rust_root as i64,
+                row.last_success.map(|v| v as i64),
             ],
         )?;
         Ok(n > 0)
@@ -365,7 +372,8 @@ impl Db {
     pub fn record_status(&self, name: &str, s: &StatusUpdate) -> Result<(), Error> {
         self.conn.execute(
             "UPDATE upstreams SET last_poll = ?2, outcome = ?3, detail = ?4, flagged = ?5, \
-             consecutive_failures = ?6, available = ?7, behind_since = ?8, target = ?9 \
+             consecutive_failures = ?6, available = ?7, behind_since = ?8, target = ?9, \
+             last_success = CASE WHEN ?10 THEN ?2 ELSE last_success END \
              WHERE name = ?1",
             params![
                 name,
@@ -377,6 +385,7 @@ impl Db {
                 s.available,
                 s.behind_since.map(|v| v as i64),
                 s.target,
+                crate::state::is_successful_check(s.outcome) as i64,
             ],
         )?;
         Ok(())
@@ -614,6 +623,7 @@ fn row_from(r: &rusqlite::Row) -> rusqlite::Result<UpstreamRow> {
     let regenerate_requested: i64 = r.get(23)?;
     let base_release: Option<i64> = r.get(24)?;
     let rust_root: i64 = r.get(27)?;
+    let last_success: Option<i64> = r.get(28)?;
     Ok(UpstreamRow {
         name: r.get(0)?,
         state: WatchState::parse(&r.get::<_, String>(1)?),
@@ -630,6 +640,7 @@ fn row_from(r: &rusqlite::Row) -> rusqlite::Result<UpstreamRow> {
         added_at: r.get(12)?,
         last_seen: r.get(13)?,
         last_poll: last_poll.map(|v| v as u64),
+        last_success: last_success.map(|v| v as u64),
         outcome: r.get(15)?,
         detail: r.get(16)?,
         flagged: r.get::<_, i64>(17)? != 0,
@@ -811,6 +822,66 @@ mod tests {
         assert_eq!(r.behind_since, Some(900));
         assert_eq!(r.target.as_deref(), Some("01TGT"));
         assert_eq!(r.last_poll, Some(1000));
+    }
+
+    #[test]
+    fn last_success_advances_only_on_a_successful_check() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_if_absent(&discovered("acl")).unwrap();
+        fn up(at: u64, outcome: &str) -> StatusUpdate<'_> {
+            StatusUpdate {
+                last_poll: at,
+                outcome,
+                detail: "",
+                flagged: false,
+                consecutive_failures: 0,
+                available: None,
+                behind_since: None,
+                target: None,
+            }
+        }
+
+        db.record_status("acl", &up(100, "unchanged")).unwrap();
+        assert_eq!(db.get("acl").unwrap().unwrap().last_success, Some(100));
+
+        // A hard error stamps last_poll but must not touch last_success.
+        db.record_status("acl", &up(200, "error")).unwrap();
+        let r = db.get("acl").unwrap().unwrap();
+        assert_eq!(r.last_poll, Some(200));
+        assert_eq!(r.last_success, Some(100));
+
+        db.record_status("acl", &up(300, "submitted")).unwrap();
+        assert_eq!(db.get("acl").unwrap().unwrap().last_success, Some(300));
+    }
+
+    #[test]
+    fn a_row_that_has_only_ever_errored_has_no_last_success() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_if_absent(&discovered("kio")).unwrap();
+        db.record_status(
+            "kio",
+            &StatusUpdate {
+                last_poll: 500,
+                outcome: "error",
+                detail: "bad response",
+                flagged: false,
+                consecutive_failures: 3,
+                available: None,
+                behind_since: None,
+                target: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(db.get("kio").unwrap().unwrap().last_success, None);
+    }
+
+    #[test]
+    fn rust_managed_skip_is_not_a_successful_check() {
+        assert!(!crate::state::is_successful_check("rust-managed"));
+        assert!(!crate::state::is_successful_check("error"));
+        for ok in ["unchanged", "already-current", "submitted", "off-track", "planned", "plan-skipped"] {
+            assert!(crate::state::is_successful_check(ok), "{ok}");
+        }
     }
 
     #[test]

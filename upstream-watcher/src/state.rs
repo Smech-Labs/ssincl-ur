@@ -54,6 +54,20 @@ pub struct StatusWrite<'a> {
     pub target: Option<&'a str>,
 }
 
+/// Did this poll outcome reach the upstream and determine a version?
+///
+/// True for every outcome except a hard `error` and the `rust-managed`
+/// skip (an interior crate whose version comes from a consumer root, so
+/// no upstream was ever contacted). Drives the `last_success` column:
+/// a watched row whose last success is over 30 days old is a hard error
+/// in the curation view, regardless of how recently it was polled.
+pub fn is_successful_check(outcome: &str) -> bool {
+    matches!(
+        outcome,
+        "unchanged" | "already-current" | "submitted" | "off-track" | "planned" | "plan-skipped"
+    )
+}
+
 /// Pluggable watcher state: the idempotency-critical last-seen plus the
 /// per-poll monitoring trail, behind one interface. [`FileStore`] backs
 /// it with `<state_root>/<name>.toml` + `status/<name>.toml` (the one-

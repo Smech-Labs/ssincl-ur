@@ -45,7 +45,7 @@ const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --ani
        upstream-watcher import [--state-root DIR]
        upstream-watcher export-curation [-o FILE] [--state-root DIR]
        upstream-watcher import-curation FILE [--state-root DIR]
-       upstream-watcher list   [--state watched|unwatchable|disabled] [--state-root DIR]
+       upstream-watcher list   [--state watched|unwatchable|disabled] [--stale [DAYS]] [--state-root DIR]
        upstream-watcher disable --recipe NAME --reason STR [--state-root DIR]
        upstream-watcher assign  --recipe NAME (--github OWNER/REPO | --anitya PKG [--distro NAME] | --index URL [--pattern RE]) [--track PREDICATE] [--pack LUA] [--unpack LUA] [--state-root DIR]
 
@@ -1054,9 +1054,47 @@ fn import_curation_cmd(args: &[String]) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Days without a successful upstream check after which a watched row
+/// is a hard error rather than a slow one.
+const STALE_DAYS: u64 = 30;
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// "3w" / "5d" / "never" -- how long since this row last learned
+/// anything about its upstream.
+fn success_age(now: u64, last_success: Option<u64>) -> String {
+    match last_success {
+        None => "never".into(),
+        Some(t) => {
+            let d = now.saturating_sub(t) / 86_400;
+            if d >= 7 {
+                format!("{}w", d / 7)
+            } else {
+                format!("{d}d")
+            }
+        }
+    }
+}
+
 fn list_cmd(args: &[String]) -> Result<(), Failure> {
     let (state_root, rest) = state_root_flag(args)?;
     let only = one_flag(&rest, "--state")?;
+    // --stale [DAYS]: the curation triage view -- watched rows with no
+    // successful check inside the window, worst first. A bare --stale
+    // takes STALE_DAYS.
+    let stale_days: Option<u64> = match rest.iter().position(|a| a == "--stale") {
+        None => None,
+        Some(i) => match rest.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
+            Some(d) => Some(d),
+            None => Some(STALE_DAYS),
+        },
+    };
+    let now = now_unix();
     let db = open_db(&state_root)?;
     let rows = db.list().map_err(runtime)?;
     let mut shown = 0;
@@ -1068,7 +1106,16 @@ fn list_cmd(args: &[String]) -> Result<(), Failure> {
         WatchState::RustManaged => 3,
     };
     let mut rows = rows;
-    rows.sort_by_key(|r| (order(r.state), r.name.clone()));
+    if let Some(days) = stale_days {
+        let cutoff = now.saturating_sub(days.saturating_mul(86_400));
+        rows.retain(|r| {
+            r.state == WatchState::Watched && r.last_success.map(|t| t < cutoff).unwrap_or(true)
+        });
+        // Worst first: never-succeeded, then oldest success.
+        rows.sort_by_key(|r| (r.last_success.unwrap_or(0), r.name.clone()));
+    } else {
+        rows.sort_by_key(|r| (order(r.state), r.name.clone()));
+    }
     for r in &rows {
         if let Some(want) = &only {
             if r.state.as_str() != want {
@@ -1085,10 +1132,19 @@ fn list_cmd(args: &[String]) -> Result<(), Failure> {
             (_, Some(reason)) => format!("  ({reason})"),
             _ => String::new(),
         };
-        println!("{:<24} {:<12} {backend}{extra}", r.name, r.state.as_str());
+        if stale_days.is_some() {
+            println!(
+                "{:<24} last-ok {:<6} {backend}  {}",
+                r.name,
+                success_age(now, r.last_success),
+                r.detail.as_deref().unwrap_or("-"),
+            );
+        } else {
+            println!("{:<24} {:<12} {backend}{extra}", r.name, r.state.as_str());
+        }
         shown += 1;
     }
-    if shown == 0 {
+    if shown == 0 && stale_days.is_none() {
         return Err(Failure::Runtime("no matching upstreams".into()));
     }
     Ok(())
