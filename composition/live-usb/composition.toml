@@ -25,15 +25,19 @@ needed = [
     # System.map, config and the depmod'd module tree in a single image.
     # boot-manager mounts it, extracts the kernel onto the ESP at compose time
     # (`update --offline`), and re-establishes /lib/modules/<kver> on every
-    # boot from boot-manager-modules.service. Nothing reads a loose
-    # /usr/lib/modules any more, and nothing reads /boot -- that path is the
-    # ESP mount point, so anything installed there on the root filesystem is
-    # invisible at runtime.
+    # boot from boot-manager-modules.service. That is the whole kernel, so
+    # this one name is all an image needs.
     #
-    # Needs 7.1.5-6 or later. Before that release the erofs shipped in a
-    # subpackage named `boot`, a separate `mod` carried 400 MB of duplicate
-    # modules, and `data` held only the ESP-shadowed /boot copies -- so naming
-    # `data` against an older repo resolves a kernel with no erofs at all.
+    # The package still ships the same content as loose files -- `boot` for
+    # /boot, `mod` for /usr/lib/modules -- and anything that reads a path
+    # rather than mounting an image wants those. An image does not: /boot is
+    # the ESP mount point here, so a copy installed there on the root
+    # filesystem is shadowed the moment the ESP mounts, and boot-manager
+    # already serves the modules.
+    #
+    # Needs 7.1.5-7 or later, which is where the erofs moved into `data`.
+    # Before it `data` held the /boot copies and the erofs was in `boot`, so
+    # this name resolves a kernel with no erofs at all against an older repo.
     #
     # 7.1.5-5 is also the floor for this image on its own account: earlier
     # releases leave IWLWIFI, SND_HDA_CODEC_REALTEK and SND_HDA_CODEC_HDMI

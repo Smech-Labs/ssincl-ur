@@ -30,8 +30,15 @@ Both are listed; only the order changed.
 
 The whole kernel is one file: `/usr/lib/kernels/<kver>.erofs`, shipped by
 `linux-kernel-stable/data`. It carries `vmlinuz`, `System.map`, `config` and
-the depmod'd module tree -- 2489 modules, byte-identical to the loose
-`/usr/lib/modules` tree the package used to ship alongside it.
+the depmod'd module tree -- 2489 modules, the same set the package's `mod`
+subpackage ships loose.
+
+Those loose deliveries are still there and still supported: `boot` for the
+files under `/boot`, `mod` for the tree under `/usr/lib/modules`. Anything
+that reads a path rather than mounting an image wants them. This image does
+not, for two specific reasons -- `/boot` is the ESP mount point here, so a
+copy on the root filesystem is shadowed the moment the ESP mounts, and
+boot-manager already serves the modules out of the erofs.
 
 Two things unpack it, and they run at opposite ends of the image's life:
 
@@ -40,16 +47,12 @@ Two things unpack it, and they run at opposite ends of the image's life:
 | compose time | `boot-manager update --offline` | kernel copied onto the ESP, BLS entry written, erofs imported to `/var/lib/boot-manager/kernels/<kver>/` |
 | every boot | `boot-manager-modules.service` | erofs mounted read-only, overlay stacked, bound onto `/lib/modules/<kver>` |
 
-The second one is why the loose module tree could go away, and why it could
-not go away any earlier: `update` leaves its work in the kernel's mount table,
-which a reboot discards, so without a per-boot unit `/lib/modules/<kver>` comes
-up empty and every `modprobe`, every udev `MODALIAS` hotplug and every
-in-kernel `request_module` fails. That unit ships in `boot-manager/data` from
-release 10; before it, the package installed only the binary.
-
-Nothing reads `/boot` on the root filesystem. `/boot` is the ESP mount point
-(see the `fstab` line `compose-disk` writes), so anything installed there is
-shadowed the moment the ESP mounts.
+The second one is why this image can leave `mod` out, and why it could not
+have any earlier: `update` leaves its work in the kernel's mount table, which
+a reboot discards, so without a per-boot unit `/lib/modules/<kver>` comes up
+empty and every `modprobe`, every udev `MODALIAS` hotplug and every in-kernel
+`request_module` fails. That unit ships in `boot-manager/data` from release
+10; before it, the package installed only the binary.
 
 ## The seed partition
 
@@ -120,10 +123,10 @@ Closing it needs a new recipe *and* an early-cpio initrd (or
 **Secure Boot must be off.** Our systemd-boot is unsigned and enrolled in no
 vendor chain, so firmware with Secure Boot enabled will refuse it.
 
-**Kernel 7.1.5-6 is not published into Common yet.** It is the release that
-makes `linux-kernel-stable/data` mean the erofs; against an older repo that
-name resolves a kernel with no erofs at all, and the compose produces an
-unbootable image. 7.1.5-5 (published) is where `IWLWIFI`,
+**Kernel 7.1.5-7 is not published into Common yet.** It is the release that
+moves the erofs into `linux-kernel-stable/data`; against an older repo that
+name resolves the `/boot` copies and no erofs at all, and the compose produces
+an unbootable image. 7.1.5-5 (published) is where `IWLWIFI`,
 `SND_HDA_CODEC_REALTEK` and `SND_HDA_CODEC_HDMI` first turn on -- they were
 unset before it not by decision but by inheriting `x86_64_defconfig`, since
 the Clear config fragment names none of them.
