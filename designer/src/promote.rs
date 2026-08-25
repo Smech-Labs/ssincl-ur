@@ -1574,10 +1574,9 @@ fn refuse_on_unsatisfiable_requires(
     let repo_label = stage_repo_label(gate.stage_roots);
     let mut unmet: Vec<String> = Vec::new();
     for (ns, name) in &wanted {
-        use crate::abi_index::Satisfaction::{No, Unknown, Yes};
+        use crate::abi_index::Satisfaction::{No, Yes};
         match (local.satisfies(ns, name), overlay.satisfies(ns, name)) {
             (Yes, _) | (_, Yes) => continue,
-            (Unknown, _) | (_, Unknown) => continue,
             (No, No) => unmet.push(format!("{ns}:{name}")),
         }
     }

@@ -691,8 +691,11 @@ fn collect_pkg_metas(dir: &Path, out: &mut Vec<Manifest>) {
 /// what put a closure-wide gate preview back at ten seconds.
 pub(crate) struct MetaHead {
     manifest: Manifest,
-    /// Non-directory paths whose parent is exactly `/usr/bin` or `/usr/sbin`.
-    bindirs: Vec<String>,
+    /// Non-directory paths a shebang could name: everything under `/usr/bin`
+    /// or `/usr/sbin`, plus every executable file and every symlink
+    /// elsewhere. See [`ResolutionIndex`] for why the second half is worth
+    /// its bytes.
+    exec_paths: Vec<String>,
 }
 
 impl MetaHead {
@@ -709,15 +712,15 @@ impl MetaHead {
 fn read_meta_head(path: &Path) -> Option<MetaHead> {
     let bytes = std::fs::read(path).ok()?;
     let Some(files_at) = section_start(&bytes, b"[[files]]") else {
-        return Some(MetaHead { manifest: pkg_format::parse(&bytes).ok()?, bindirs: Vec::new() });
+        return Some(MetaHead { manifest: pkg_format::parse(&bytes).ok()?, exec_paths: Vec::new() });
     };
-    let (bindirs, sig_at) = scan_file_table(&bytes[files_at..]);
+    let (exec_paths, sig_at) = scan_file_table(&bytes[files_at..]);
     let mut head = Vec::with_capacity(files_at + 512);
     head.extend_from_slice(&bytes[..files_at]);
     if let Some(sig) = sig_at {
         head.extend_from_slice(&bytes[files_at + sig..]);
     }
-    Some(MetaHead { manifest: pkg_format::parse(&head).ok()?, bindirs })
+    Some(MetaHead { manifest: pkg_format::parse(&head).ok()?, exec_paths })
 }
 
 /// Byte offset of the line that is exactly `header`.
@@ -736,38 +739,68 @@ fn trim_cr(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\r").unwrap_or(line)
 }
 
-/// The bindir paths in a `[[files]]` region, and the offset of the
-/// `[signature]` line that ends it.
+/// The shebang-reachable paths in a `[[files]]` region, and the offset of
+/// the `[signature]` line that ends it.
 ///
 /// One byte of lookahead settles the overwhelming majority of lines: only
-/// `path`, `type` and a section header can matter, and the canonical writer
-/// emits `path` before `type` in every entry shape.
+/// `mode`, `path`, `type` and a section header can matter, and the canonical
+/// writer emits them in that order within every entry shape. `mode` is
+/// absent from a symlink entry, so it is reset at the `[[files]]` line that
+/// opens each one rather than carried over from the entry before.
 fn scan_file_table(tail: &[u8]) -> (Vec<String>, Option<usize>) {
     let mut out = Vec::new();
     let mut pending: Option<String> = None;
+    let mut executable = false;
     let mut at = 0usize;
     for raw in tail.split(|&b| b == b'\n') {
         let line = trim_cr(raw);
         match line.first() {
+            Some(b'm') => {
+                if let Some(v) = line.strip_prefix(b"mode = ") {
+                    executable = mode_is_executable(v);
+                }
+            }
             Some(b'p') => {
                 if let Some(v) = line.strip_prefix(b"path = ") {
-                    pending = toml_string(v).filter(|p| is_bindir_path(p));
+                    pending = toml_string(v);
                 }
             }
             Some(b't') => {
                 if let Some(v) = line.strip_prefix(b"type = ") {
-                    if v != b"\"directory\"" {
+                    let keep = match v {
+                        b"\"directory\"" => false,
+                        b"\"symlink\"" => true,
+                        _ => executable || pending.as_deref().is_some_and(is_bindir_path),
+                    };
+                    if keep {
                         out.extend(pending.take());
                     }
                     pending = None;
                 }
             }
-            Some(b'[') if line == b"[signature]" => return (out, Some(at)),
+            Some(b'[') => {
+                if line == b"[signature]" {
+                    return (out, Some(at));
+                }
+                pending = None;
+                executable = false;
+            }
             _ => {}
         }
         at += raw.len() + 1;
     }
     (out, None)
+}
+
+/// A TOML octal-string `mode` value (`"0755"`) carrying any exec bit. The
+/// kernel will not exec a file without one, so a shebang naming it is not
+/// satisfied by its presence.
+fn mode_is_executable(value: &[u8]) -> bool {
+    std::str::from_utf8(value)
+        .ok()
+        .and_then(|s| s.strip_prefix('"')?.strip_suffix('"'))
+        .and_then(|inner| u32::from_str_radix(inner, 8).ok())
+        .is_some_and(|mode| mode & 0o111 != 0)
 }
 
 fn is_bindir_path(path: &str) -> bool {
@@ -951,26 +984,29 @@ pub fn provides_only_manifest(name: &str, version: &str, provides: &BTreeSet<Abi
 ///   subpackage existing.
 /// - everything else is a virtual capability matched against provides.
 ///
-/// Only bindir files are indexed. Every `interp` require in the repo today is
-/// a bare name or a bindir path (1252 + 339 of them, none elsewhere), and
-/// indexing every file in every package to cover a shape that does not occur
-/// would cost far more than it buys. An absolute interp outside a bindir is
-/// therefore reported as unknown, not as missing -- see [`Self::satisfies`].
-#[derive(Debug, Default, Clone)]
+/// Indexed paths are the ones a shebang can name: everything under
+/// `/usr/bin` or `/usr/sbin`, plus every executable file and every symlink
+/// elsewhere in the tree. The bindir half carries the bare-name lookups and
+/// covers every `interp` require in the repo today; the rest exists so an
+/// absolute interpreter *outside* a bindir -- a venv's
+/// `/opt/x/venv/bin/python3`, a private `/usr/libexec` helper -- gets a real
+/// answer instead of a shrug. Answering "unknown" there let a package that
+/// nothing can satisfy through the gate and fail at install instead, which
+/// is the one outcome the gate exists to prevent. It costs about 38k paths
+/// across Base and Common, against the 460k the file tables hold.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ResolutionIndex {
     caps: BTreeSet<(String, String)>,
     coords: BTreeSet<String>,
-    bin_paths: BTreeSet<String>,
+    exec_paths: BTreeSet<String>,
     bin_names: BTreeSet<String>,
 }
 
-/// Whether the index can satisfy a capability, or cannot tell.
+/// Whether the index can satisfy a capability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Satisfaction {
     Yes,
     No,
-    /// A shape the index deliberately does not cover. Never refuse on this.
-    Unknown,
 }
 
 impl ResolutionIndex {
@@ -999,29 +1035,34 @@ impl ResolutionIndex {
 
     fn absorb_head(&mut self, head: &MetaHead) {
         self.absorb_caps(&head.manifest);
-        for path in &head.bindirs {
-            if let Some((_, base)) = path.rsplit_once('/') {
-                self.bin_names.insert(base.to_string());
-            }
-            self.bin_paths.insert(path.clone());
+        for path in &head.exec_paths {
+            self.absorb_path(path);
         }
     }
 
     pub fn absorb_manifest(&mut self, m: &Manifest) {
         self.absorb_caps(m);
         for f in &m.files {
-            if matches!(f, pkg_format::FileEntry::Directory(_)) {
-                continue;
-            }
-            let path = f.path();
-            let Some((dir, base)) = path.rsplit_once('/') else {
-                continue;
+            let shebangable = match f {
+                pkg_format::FileEntry::Directory(_) => false,
+                pkg_format::FileEntry::Symlink(_) => true,
+                pkg_format::FileEntry::Regular(r) => {
+                    r.mode & 0o111 != 0 || is_bindir_path(&r.path)
+                }
             };
-            if dir == "/usr/bin" || dir == "/usr/sbin" {
-                self.bin_paths.insert(path.to_string());
+            if shebangable {
+                self.absorb_path(f.path());
+            }
+        }
+    }
+
+    fn absorb_path(&mut self, path: &str) {
+        if is_bindir_path(path) {
+            if let Some((_, base)) = path.rsplit_once('/') {
                 self.bin_names.insert(base.to_string());
             }
         }
+        self.exec_paths.insert(path.to_string());
     }
 
     fn absorb_caps(&mut self, m: &Manifest) {
@@ -1036,13 +1077,7 @@ impl ResolutionIndex {
     pub fn satisfies(&self, namespace: &str, name: &str) -> Satisfaction {
         let yes = |b: bool| if b { Satisfaction::Yes } else { Satisfaction::No };
         match namespace {
-            "interp" if name.starts_with('/') => {
-                let bindir = matches!(
-                    name.rsplit_once('/').map(|(d, _)| d),
-                    Some("/usr/bin") | Some("/usr/sbin")
-                );
-                if bindir { yes(self.bin_paths.contains(name)) } else { Satisfaction::Unknown }
-            }
+            "interp" if name.starts_with('/') => yes(self.exec_paths.contains(name)),
             "interp" => yes(self.bin_names.contains(name)),
             "package" => yes(self.coords.contains(name)),
             _ => yes(self.caps.contains(&(namespace.to_string(), name.to_string()))),
@@ -1050,7 +1085,7 @@ impl ResolutionIndex {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.caps.is_empty() && self.coords.is_empty() && self.bin_paths.is_empty()
+        self.caps.is_empty() && self.coords.is_empty() && self.exec_paths.is_empty()
     }
 }
 
@@ -1454,14 +1489,89 @@ mod tests {
     }
 
     #[test]
-    fn head_read_keeps_only_files_directly_under_a_bindir() {
+    fn head_read_keeps_every_path_a_shebang_could_name() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("pkg-meta");
         fs::write(&path, pkg_format::write(&bindir_fixture())).unwrap();
 
-        let mut got = read_meta_head(&path).unwrap().bindirs;
+        let mut got = read_meta_head(&path).unwrap().exec_paths;
         got.sort();
-        assert_eq!(got, ["/usr/bin/nano", "/usr/bin/rnano", "/usr/sbin/nologin"]);
+        // Directories are out; a nested bindir file and an executable
+        // outside any bindir are in -- an absolute shebang can name either.
+        assert_eq!(
+            got,
+            [
+                "/usr/bin/nano",
+                "/usr/bin/rnano",
+                "/usr/bin/wrappers/deep",
+                "/usr/lib64/libnano.so",
+                "/usr/sbin/nologin",
+            ]
+        );
+    }
+
+    #[test]
+    fn head_read_skips_non_executable_files_outside_a_bindir() {
+        use pkg_format::SymlinkEntry;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pkg-meta");
+        let files = vec![
+            pkg_format::FileEntry::Regular(RegularFile {
+                path: "/usr/share/doc/README".into(),
+                mode: 0o644,
+                sha256: "0".repeat(64),
+                ..Default::default()
+            }),
+            // No mode line of its own: the 0644 above must not carry over,
+            // and a symlink is reachable whatever it points at.
+            pkg_format::FileEntry::Symlink(SymlinkEntry {
+                path: "/opt/venv/bin/python3".into(),
+                target: "/usr/bin/python3".into(),
+                ..Default::default()
+            }),
+        ];
+        let m = test_manifest("v", "bin", "1.0", 1, BTreeMap::new(), BTreeMap::new(), files);
+        fs::write(&path, pkg_format::write(&m)).unwrap();
+
+        assert_eq!(read_meta_head(&path).unwrap().exec_paths, ["/opt/venv/bin/python3"]);
+    }
+
+    #[test]
+    fn the_head_scan_and_the_full_parse_index_the_same_paths() {
+        // Two readers, one rule. A drift here is invisible until a gate
+        // decides differently depending on which path loaded the manifest.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pkg-meta");
+        let m = bindir_fixture();
+        fs::write(&path, pkg_format::write(&m)).unwrap();
+
+        let mut from_head = ResolutionIndex::default();
+        from_head.absorb_head(&read_meta_head(&path).unwrap());
+        let mut from_full = ResolutionIndex::default();
+        from_full.absorb_manifest(&m);
+
+        assert_eq!(from_head, from_full);
+    }
+
+    #[test]
+    fn absolute_interp_outside_a_bindir_is_answered_not_shrugged() {
+        let mut index = ResolutionIndex::default();
+        index.absorb_manifest(&bindir_fixture());
+
+        // Shipped and executable: satisfied, exactly as pkg-resolve reads it.
+        assert_eq!(
+            index.satisfies("interp", "/usr/bin/wrappers/deep"),
+            Satisfaction::Yes
+        );
+        // Nothing ships it. Answering "unknown" here is what let a venv
+        // shebang land uninstallable.
+        assert_eq!(
+            index.satisfies("interp", "/opt/venv/bin/python3"),
+            Satisfaction::No
+        );
+        // Bare names still resolve by basename, bindir-only.
+        assert_eq!(index.satisfies("interp", "nano"), Satisfaction::Yes);
+        assert_eq!(index.satisfies("interp", "deep"), Satisfaction::No);
     }
 
     #[test]
@@ -1481,7 +1591,7 @@ mod tests {
 
         let head = read_meta_head(&path).unwrap();
         assert_eq!(head.manifest.package.name, "empty");
-        assert!(head.bindirs.is_empty());
+        assert!(head.exec_paths.is_empty());
     }
 
     #[test]
@@ -1505,7 +1615,7 @@ mod tests {
         );
         fs::write(&path, pkg_format::write(&m)).unwrap();
 
-        assert_eq!(read_meta_head(&path).unwrap().bindirs, [r"/usr/bin/od\dity"]);
+        assert_eq!(read_meta_head(&path).unwrap().exec_paths, [r"/usr/bin/od\dity"]);
     }
 
     #[test]
