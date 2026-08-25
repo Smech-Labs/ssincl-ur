@@ -341,3 +341,65 @@ fn a_full_facet_request_ignores_the_index() {
         assert!(!m.files.is_empty(), "a Full index must carry file lists");
     }
 }
+
+/// Every target the client caches is re-hashed against the pin `targets.json`
+/// carries, and the index is a target like any other. Without that check a
+/// cache entry is an unsigned side channel into resolution -- the fetch is
+/// verified once and then trusted forever off disk.
+#[test]
+fn a_tampered_cached_index_is_refused_and_dropped() {
+    let _g = env_lock();
+    let f = fixture();
+    let cache_home = f.tmp.path().join("cache-tamper");
+    let _ = std::fs::remove_dir_all(&cache_home);
+    set_cache_home(&cache_home);
+
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
+    assert_eq!(names_of(&idx), f.names);
+    let entries = cached_targets(&cache_home);
+    assert_eq!(entries.len(), 1, "only the index should have been cached: {entries:?}");
+
+    // Well-formed and decodable, but not the bytes the pin names. A parse
+    // failure would be caught by the decode path anyway; this is the case
+    // that needs the hash.
+    let forged = pkg_format::index::encode(std::slice::from_ref(&manifest_with_one_file(
+        "pwned",
+        "9.9.9",
+        "/usr/bin/pwned",
+        b"pwned",
+    )));
+    assert!(pkg_format::index::decode(&forged).is_some(), "the forgery must be readable");
+    std::fs::write(&entries[0], &forged).unwrap();
+
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index after tampering");
+    assert_eq!(
+        names_of(&idx),
+        f.names,
+        "bytes that do not match the pin must never reach resolution"
+    );
+    // Dropped and re-fetched, not left to fail again. The path is derived
+    // from the pinned hash, so the repaired entry lands back at it.
+    assert_ne!(
+        std::fs::read(&entries[0]).expect("entry repaired"),
+        forged,
+        "the forgery was left in the cache to be re-read next run"
+    );
+}
+
+fn cached_targets(cache_home: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![cache_home.join("pkg/targets/data")];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
