@@ -721,6 +721,12 @@ struct RawClassify {
     /// the default set; see `docs/design/arch.md`.
     #[serde(default)]
     arch_neutral: Vec<String>,
+    /// The converse: globs whose files carry none of the magic detection
+    /// keys on but are built for one machine (a kernel inside an erofs
+    /// image, a bare bzImage). Feeds arch detection only, never the `[elf]`
+    /// routing rules. No default set; see `docs/design/arch.md`.
+    #[serde(default)]
+    arch_specific: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -917,6 +923,14 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         arch_neutral.push(Pattern::compile(&pattern));
     }
 
+    let mut arch_specific = Vec::with_capacity(raw.classify.arch_specific.len());
+    for pattern in raw.classify.arch_specific {
+        if pattern.is_empty() {
+            return Err(Error::ArchSpecificPatternEmpty);
+        }
+        arch_specific.push(Pattern::compile(&pattern));
+    }
+
     let mut env: BTreeMap<String, EnvValue> = BTreeMap::new();
     for (key, val) in raw.env {
         validate_env_key(&key)?;
@@ -1033,7 +1047,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             cwd: raw.check.cwd,
             runner: raw.check.runner,
         },
-        classify: ClassifyOverrides { prepend, arch_neutral },
+        classify: ClassifyOverrides { prepend, arch_neutral, arch_specific },
         env,
         exclude: raw.package.exclude,
         permissions,
@@ -3137,6 +3151,71 @@ arch_neutral = [{neutral}]
             parse_recipe(&root),
             Err(Error::ArchNeutralPatternEmpty)
         ));
+    }
+
+    #[test]
+    fn classify_arch_specific_parses_and_rejects_an_empty_glob() {
+        let (_td, root) = minimal_recipe_dir();
+        let body = |specific: &str| {
+            format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[classify]
+arch_specific = [{specific}]
+"#
+            )
+        };
+
+        write(&root.join("recipe.toml"), &body(r#""/usr/lib/kernels/*.erofs""#));
+        let r = parse_recipe(&root).unwrap();
+        assert_eq!(
+            r.classify.arch_specific,
+            vec![Pattern::compile("/usr/lib/kernels/*.erofs")]
+        );
+        // Declaring one says nothing about the other: they are separate
+        // lists on one axis, not a partition of it.
+        assert!(r.classify.arch_neutral.is_empty());
+        assert!(r.classify.prepend.is_empty());
+
+        write(&root.join("recipe.toml"), &body(r#""""#));
+        assert!(matches!(
+            parse_recipe(&root),
+            Err(Error::ArchSpecificPatternEmpty)
+        ));
+    }
+
+    #[test]
+    fn classify_arch_specific_defaults_to_empty_when_absent() {
+        // No default set, deliberately -- the paths that need this are
+        // consumer contracts, and a classifier that knows one is wrong
+        // the day the contract moves.
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+            ),
+        );
+        assert!(parse_recipe(&root).unwrap().classify.arch_specific.is_empty());
     }
 
     #[test]

@@ -108,6 +108,12 @@ pub enum Error {
     #[error("recipe.toml: [classify].arch_neutral pattern {pattern:?} matched no staged regular file")]
     ArchNeutralUnmatched { pattern: String },
 
+    #[error("recipe.toml: [classify].arch_specific entry must be a non-empty glob")]
+    ArchSpecificPatternEmpty,
+
+    #[error("recipe.toml: [classify].arch_specific pattern {pattern:?} matched no staged regular file")]
+    ArchSpecificUnmatched { pattern: String },
+
     #[error("recipe.toml: [package].exclude entry must be a non-empty glob")]
     PackageExcludeEmpty,
 

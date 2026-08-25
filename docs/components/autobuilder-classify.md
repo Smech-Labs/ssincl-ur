@@ -29,6 +29,10 @@ pub fn arch_neutral_from_overrides(
     overrides: &ClassifyOverrides,
 ) -> ArchNeutral;
 
+pub struct ArchSpecific { /* compiled globs */ }
+
+pub fn arch_specific_from_overrides(overrides: &ClassifyOverrides) -> ArchSpecific;
+
 impl Classifier {
     pub fn classify(&self, files: &[FileEntry]) -> HashMap<SubpkgName, Vec<FileEntry>>;
 }
@@ -163,6 +167,15 @@ under `/usr/<triple>/bin/`.
   the `noarch` stamp cannot disagree. `/usr/lib/firmware/**` is in the
   default set; recipes add to it via `[classify].arch_neutral`. See
   [`docs/design/arch.md`](../design/arch.md#override-path).
+- `ArchSpecific` is the converse declaration and is consumed by
+  `autobuilder-core`'s arch detection *only* -- the classifier itself
+  never consults it. A file it matches carries none of the magic
+  detection keys on but is built for one machine: a kernel inside an
+  erofs image, a bare `bzImage`. It has no default set, and it does not
+  belong in the `[elf]` path because a file with no arch magic was never
+  in the arch-object set. It lives here so both halves of the
+  arch question compile from one `ClassifyOverrides`. See
+  [`docs/design/arch.md`](../design/arch.md#declaring-a-file-arch-binding).
 - `<L>` placeholder in locale rule is captured and used in subpackage name.
 - Empty subpackages (no files matched) are not emitted.
 

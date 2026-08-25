@@ -2,8 +2,40 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-08-22"
+last_updated = "2026-08-25"
 notes = """
+2026-08-25 (arch_specific): `[classify].arch_specific` -- the converse of
+arch_neutral. Globs whose files carry none of the magic detection keys on but
+are built for one machine: a kernel inside an erofs/squashfs/cpio image, a
+bare bzImage. Matching paths count as arch-binding, so the subpackage takes
+the target arch instead of `noarch`.
+
+Recipe surface: `[classify].arch_specific = ["<glob>"]`, parsed in recipe.rs
+into `ClassifyOverrides.arch_specific` (empty glob -> `ArchSpecificPatternEmpty`).
+`report_arch_specific` runs inside `classify_outputs`; a pattern matching no
+staged regular file is `ArchSpecificUnmatched`, a hard build error -- the
+silent no-op would ship a kernel from a noarch slot and nothing downstream
+flags that. No default set, so every entry is recipe-declared and there is no
+origin to distinguish (contrast `report_arch_neutral`).
+
+`subpackage_arch` takes a fifth argument. Precedence: `arch_neutral` wins
+where a recipe names one path in both -- that is a contradiction, and the
+reading that does not stamp a whole tree is the safe one. The check runs
+BEFORE the magic read, so a declared path stamps without being opened (and
+without needing to exist).
+
+New tests: arch_specific_stamps_a_file_carrying_no_magic,
+arch_specific_stamps_without_reading_the_file,
+arch_neutral_wins_when_a_path_is_named_by_both,
+arch_specific_does_not_rescue_a_genuinely_neutral_sibling,
+classify_arch_specific_parses_and_rejects_an_empty_glob,
+classify_arch_specific_defaults_to_empty_when_absent,
+recipe_arch_specific_pattern_matching_nothing_fails_loudly,
+recipe_arch_specific_does_not_reroute_what_it_binds.
+
+NOT yet live on the farm: the dispatcher loads autobuilder-core at startup,
+so this takes effect only after a restart. Do not restart during a build.
+
 2026-08-22 (arch-neutral globs): `[classify].arch_neutral` -- paths that
 are an architecture object by magic but payload by intent.
 

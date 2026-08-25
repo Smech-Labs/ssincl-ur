@@ -185,6 +185,14 @@
           },
           "type": "array"
         },
+        "arch_specific": {
+          "default": [],
+          "description": "The converse: globs whose files carry none of the magic detection keys on but are built for one machine (a kernel inside an erofs image, a bare bzImage). Feeds arch detection only, never the `[elf]` routing rules. No default set; see `docs/design/arch.md`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "prepend": {
           "description": "Routing rules prepended ahead of the default subpackage classifier.",
           "items": {

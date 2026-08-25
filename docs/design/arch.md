@@ -39,9 +39,14 @@ Detection wires up what the schema already permits.
 ## Detection rule
 
 A subpackage is `noarch` if and only if zero regular files in its
-file list match any of the [arch-specific magic-byte
-signatures](#arch-specific-magic-bytes) below, ignoring files an
-[`arch_neutral`](#override-path) glob excludes.
+file list are arch-binding. A regular file is arch-binding iff it
+matches one of the [arch-specific magic-byte
+signatures](#arch-specific-magic-bytes) below, or an
+[`arch_specific`](#declaring-a-file-arch-binding) glob names it --
+and in either case no [`arch_neutral`](#override-path) glob names it.
+`arch_neutral` wins over `arch_specific`, because a recipe that says
+both about one path is stating a contradiction and the safe reading is
+the one that does not stamp a whole tree.
 
 Otherwise, the subpackage inherits the package-level target arch
 (today: the value of `[recipe].arch`, defaulted to `x86_64`).
@@ -62,11 +67,19 @@ A file is arch-specific iff its first 16 bytes match one of:
 | a.out | First u16 (little-endian) is one of `0x0107` (OMAGIC), `0x0108` (NMAGIC), `0x010B` (ZMAGIC) | Legacy but still emitted by a handful of old toolchains. QMAGIC (`0x00CC`) is omitted -- the byte pattern is generic enough to false-positive. |
 | ar archive | `! < a r c h > \n` (`21 3C 61 72 63 68 3E 0A`) at offset 0 | Catches `.a` static archives without having to descend into ELF object members. |
 
-Out of scope for v1: Mach-O, COFF objects without `ar` wrapping,
-raw kernel images. Mach-O in a Linux staging tree is itself a
-packaging bug; if one shows up, the subpackage gets misclassified as
-noarch (the operator notices on install). The signature set extends
-without a schema change when needed.
+Out of scope: Mach-O and COFF objects without `ar` wrapping. Mach-O in
+a Linux staging tree is itself a packaging bug; if one shows up, the
+subpackage gets misclassified as noarch (the operator notices on
+install). The signature set extends without a schema change when
+needed.
+
+Raw and containerised kernel images were listed here too, and are now
+handled by declaration rather than by magic -- see
+[`arch_specific`](#declaring-a-file-arch-binding). A bare `bzImage` or
+a kernel packed inside an erofs, squashfs or cpio has no signature at
+offset 0 to key on, and adding one per container format would mean
+descending into arbitrary filesystem images to decide a packaging
+question the recipe author already knows the answer to.
 
 ### Arch-neutral formats not to trip on
 
@@ -133,6 +146,76 @@ routed somewhere specific can say so and keep the noarch stamp.
 
 The glob alphabet is the classifier's (`*`, `**`); see
 [`autobuilder-classify`](../components/autobuilder-classify.md).
+
+### Declaring a file arch-binding
+
+The opposite forcing -- "these bytes carry no signature we key on, but
+the file is built for one machine and nothing else" -- is
+`[classify].arch_specific`:
+
+```toml
+[classify]
+arch_specific = [
+    "/usr/lib/kernels/*.erofs",
+]
+```
+
+A regular file matching one of these globs counts as arch-binding, so
+its subpackage inherits the package-level target arch exactly as an
+ELF would.
+
+The case that forced it is the kernel. `linux-kernel-stable` ships the
+whole kernel as one self-contained erofs image -- `vmlinuz`, its
+`System.map` and `config`, and the depmod'd module tree, some 2489
+modules. Every byte inside is x86_64. None of it is visible at offset
+0, where an erofs superblock sits, so detection sees an arch-neutral
+file and stamps the subpackage `noarch`: a noarch slot holding an
+x86_64 kernel, duplicated across no arches and installable on the
+wrong one. The same shape recurs for any kernel packed in a container
+-- squashfs, cpio, a UKI -- and for a bare `bzImage`, whose header is
+a boot sector.
+
+#### Not a mirror of `arch_neutral`
+
+`arch_neutral` makes two subtractions: from detection, and from the
+classifier's arch-object set so the `[elf]` routing rules stop
+claiming the file. `arch_specific` makes **one** addition, to
+detection only.
+
+The asymmetry is deliberate, and the names invite the wrong
+assumption, so: a file that carries no arch magic was never in the
+arch-object set to begin with. Adding it would put the erofs in front
+of the `[elf]` routing rules and pull the kernel into `lib`. Routing
+stays a question for `[classify] prepend`, which is where a recipe
+already says where a file belongs.
+
+#### Why not read the arch off the package
+
+A tempting shortcut is to skip the glob and let a subpackage that is
+otherwise empty inherit the package arch anyway. That is wrong in the
+direction that matters: a `doc` or `lang/<L>` subpackage is *correctly*
+noarch precisely because it holds nothing arch-binding, and the whole
+point of per-subpackage detection is that emptiness of arch content is
+the signal. The glob names the files the recipe author examined and
+leaves every other file subject to detection, the same bargain
+`arch_neutral` strikes.
+
+Nor is `[recipe].arch` an answer. It is already the *value* detection
+stamps when it fires; setting it does not make detection fire, and
+hardcoding it to a literal breaks the moment a second architecture is
+supported. The declaration a recipe is missing here is "this file
+binds", never "this arch is x86_64".
+
+#### Loudness and defaults
+
+A pattern matching no staged regular file is a hard build error, on
+the same policy as `arch_neutral` above.
+
+The default set is empty. `/usr/lib/kernels/**` was considered and
+rejected: it is a path from the boot-manager kernel-package contract,
+and baking a consumer's layout into the classifier makes the
+classifier wrong the day that contract moves. A kernel recipe declares
+it, in one line, where a reader of the recipe can see it.
 
 ### Why a file glob and not a subpackage force
 

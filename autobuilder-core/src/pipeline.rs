@@ -6,8 +6,9 @@ use autobuilder_patch::{PatchStage, apply_stage};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use autobuilder_classify::{
-    arch_neutral_from_overrides, default_arch_neutral, default_classifier, from_overrides,
-    ArchNeutral, ClassifyOverrides,
+    arch_neutral_from_overrides, arch_specific_from_overrides, default_arch_neutral,
+    default_classifier, from_overrides,
+    ArchNeutral, ArchSpecific, ClassifyOverrides,
 };
 use autobuilder_cve::CveGroup;
 use autobuilder_license::{LicenseReport, builtin_store, detect_with_store_filtered, is_bundled};
@@ -1981,6 +1982,7 @@ fn emit_manifests(
     let mut manifests = Vec::with_capacity(subpackages.len());
     let mut payloads = Vec::with_capacity(subpackages.len());
     let arch_neutral = arch_neutral_for(&overrides.classify);
+    let arch_specific = arch_specific_for(&overrides.classify);
 
     // Payloads stream to temp files here (sibling of the merged tree)
     // rather than into memory: a full-tree RelWithDebInfo debug payload
@@ -2078,6 +2080,7 @@ fn emit_manifests(
                 merged_root,
                 &identity.arch,
                 &arch_neutral,
+                &arch_specific,
             ),
         };
 
@@ -2641,6 +2644,30 @@ fn report_arch_neutral(
     Ok(())
 }
 
+/// Same loudness for `[classify].arch_specific`: a pattern that matches
+/// no staged regular file is a mistyped path, and a silent no-op there
+/// ships a kernel from a noarch slot. Every entry is recipe-declared --
+/// there is no default set -- so unlike `report_arch_neutral` this has
+/// no origin to distinguish.
+fn report_arch_specific(arch_specific: &ArchSpecific, files: &[FileEntry]) -> Result<(), Error> {
+    for pattern in &arch_specific.patterns {
+        let hits = files
+            .iter()
+            .filter(|f| matches!(f, FileEntry::Regular(r) if pattern.matches(&r.path).is_some()))
+            .count();
+        if hits == 0 {
+            return Err(Error::ArchSpecificUnmatched {
+                pattern: pattern.source().to_string(),
+            });
+        }
+        eprintln!(
+            "autobuilder-core: arch-specific: [classify].arch_specific {:?} binds {hits} file(s) to the target arch",
+            pattern.source()
+        );
+    }
+    Ok(())
+}
+
 /// Route the merged file pool through the path-glob classifier.
 ///
 /// The classifier is built from `autobuilder_classify::default_classifier()`
@@ -2656,6 +2683,7 @@ fn classify_outputs(
     let arch_neutral = arch_neutral_for(overrides);
     let (files, arch_objects) = merge_output_files(outputs, &arch_neutral);
     report_arch_neutral(overrides, &arch_neutral, &files)?;
+    report_arch_specific(&arch_specific_for(overrides), &files)?;
     Ok(classifier.with_arch_objects(arch_objects).classify(&files))
 }
 
@@ -2664,6 +2692,13 @@ fn classify_outputs(
 /// rather than thread through every signature.
 fn arch_neutral_for(overrides: &ClassifyOverrides) -> ArchNeutral {
     arch_neutral_from_overrides(&default_arch_neutral(), overrides)
+}
+
+/// Whatever `[classify].arch_specific` declares, and nothing else --
+/// there is no default set. Same rebuild-at-each-use bargain as
+/// `arch_neutral_for`.
+fn arch_specific_for(overrides: &ClassifyOverrides) -> ArchSpecific {
+    arch_specific_from_overrides(overrides)
 }
 
 /// Move each file a classify-time `overrides.lua` `emit_package` call
@@ -3582,6 +3617,7 @@ mod classify_outputs_tests {
                 staging.path(),
                 "x86_64",
                 &arch_neutral_for(&overrides),
+                &arch_specific_for(&overrides),
             ),
             "noarch"
         );
@@ -3610,6 +3646,7 @@ mod classify_outputs_tests {
                 staging.path(),
                 "x86_64",
                 &arch_neutral_for(&plain),
+                &arch_specific_for(&plain),
             ),
             "x86_64"
         );
@@ -3624,6 +3661,7 @@ mod classify_outputs_tests {
                 staging.path(),
                 "x86_64",
                 &arch_neutral_for(&declared),
+                &arch_specific_for(&declared),
             ),
             "noarch"
         );
@@ -3643,6 +3681,46 @@ mod classify_outputs_tests {
             Err(Error::ArchNeutralUnmatched { ref pattern })
                 if pattern == "usr/share/doc/foo/typo.exe"
         ));
+    }
+
+    #[test]
+    fn recipe_arch_specific_pattern_matching_nothing_fails_loudly() {
+        // Same policy as arch_neutral, and it matters more here: a typo
+        // that silently does nothing ships a kernel from a noarch slot,
+        // which nothing downstream flags.
+        let outputs = vec![output(vec![reg("/usr/lib/kernels/7.1.5-stable.erofs")])];
+        let overrides = ClassifyOverrides {
+            arch_specific: vec![autobuilder_classify::Pattern::compile(
+                "/usr/lib/kernel/*.erofs",
+            )],
+            ..Default::default()
+        };
+        assert!(matches!(
+            classify_outputs(&outputs, &overrides),
+            Err(Error::ArchSpecificUnmatched { ref pattern })
+                if pattern == "usr/lib/kernel/*.erofs"
+        ));
+    }
+
+    #[test]
+    fn recipe_arch_specific_does_not_reroute_what_it_binds() {
+        // The whole point of the asymmetry with arch_neutral: declaring a
+        // file arch-binding must not put it in front of the `[elf]` rules
+        // and pull it into `lib`. It routes by path, exactly as before.
+        let outputs = vec![output(vec![reg("/usr/lib/kernels/7.1.5-stable.erofs")])];
+        let declared = ClassifyOverrides {
+            arch_specific: vec![autobuilder_classify::Pattern::compile(
+                "/usr/lib/kernels/*.erofs",
+            )],
+            ..Default::default()
+        };
+        let with = classify_outputs(&outputs, &declared).unwrap();
+        let without = classify_outputs(&outputs, &ClassifyOverrides::default()).unwrap();
+        assert_eq!(
+            with.keys().collect::<Vec<_>>(),
+            without.keys().collect::<Vec<_>>(),
+            "arch_specific changed routing; it must only feed arch detection"
+        );
     }
 
     /// The defaults are inert in the overwhelming majority of packages, so

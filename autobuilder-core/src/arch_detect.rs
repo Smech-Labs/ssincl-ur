@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use autobuilder_classify::ArchNeutral;
+use autobuilder_classify::{ArchNeutral, ArchSpecific};
 use pkg_format::FileEntry;
 
 /// Compute the arch string for a single subpackage's file list.
@@ -24,11 +24,23 @@ use pkg_format::FileEntry;
 /// an otherwise arch-neutral tree with the build target. The same set
 /// is subtracted from the classifier's arch-object set, so routing and
 /// this stamp always agree.
+///
+/// `arch_specific` is the converse: paths carrying none of the magic
+/// below, yet built for one machine -- a kernel inside an erofs image,
+/// a bare bzImage. They stamp without their bytes being read. It is
+/// consumed here and nowhere else; unlike `arch_neutral` it does not
+/// touch the classifier's arch-object set, because a file with no arch
+/// magic was never in it.
+///
+/// `arch_neutral` wins where a recipe names one path in both. That is a
+/// contradiction, and the reading that does not stamp a whole tree is
+/// the safe one.
 pub fn subpackage_arch(
     files: &[FileEntry],
     merged_root: &Path,
     target_arch: &str,
     arch_neutral: &ArchNeutral,
+    arch_specific: &ArchSpecific,
 ) -> String {
     for entry in files {
         let FileEntry::Regular(r) = entry else {
@@ -36,6 +48,9 @@ pub fn subpackage_arch(
         };
         if arch_neutral.matches(&r.path) {
             continue;
+        }
+        if arch_specific.matches(&r.path) {
+            return target_arch.to_string();
         }
         let abs = merged_root.join(r.path.trim_start_matches('/'));
         if is_arch_specific(&abs) {
@@ -255,7 +270,7 @@ mod tests {
             reg("/usr/share/doc/foo/README"),
         ];
         assert_eq!(
-            subpackage_arch(&files, tmp.path(), "x86_64", &ArchNeutral::default()),
+            subpackage_arch(&files, tmp.path(), "x86_64", &ArchNeutral::default(), &ArchSpecific::default()),
             "noarch"
         );
     }
@@ -267,7 +282,7 @@ mod tests {
         write_file(tmp.path(), "usr/bin/foo", b"\x7FELF\x02\x01\x01\x00rest");
         let files = vec![reg("/usr/share/man/man1/foo.1"), reg("/usr/bin/foo")];
         assert_eq!(
-            subpackage_arch(&files, tmp.path(), "x86_64", &ArchNeutral::default()),
+            subpackage_arch(&files, tmp.path(), "x86_64", &ArchNeutral::default(), &ArchSpecific::default()),
             "x86_64"
         );
     }
@@ -295,7 +310,100 @@ mod tests {
             }),
         ];
         assert_eq!(
-            subpackage_arch(&files, tmp.path(), "aarch64", &ArchNeutral::default()),
+            subpackage_arch(&files, tmp.path(), "aarch64", &ArchNeutral::default(), &ArchSpecific::default()),
+            "noarch"
+        );
+    }
+
+    #[test]
+    fn arch_specific_stamps_a_file_carrying_no_magic() {
+        // The kernel case: an erofs superblock at offset 0, an x86_64
+        // kernel and 2489 modules inside. Detection reads the first 16
+        // bytes and correctly sees nothing it knows -- which is exactly
+        // why the recipe has to say so.
+        let tmp = tempfile::tempdir().unwrap();
+        let erofs = "/usr/lib/kernels/7.1.5-stable.erofs";
+        write_file(tmp.path(), erofs.trim_start_matches('/'), b"\x00\x00\x00\x00\xe2\xe1\xf5\xe0not-elf");
+        let files = vec![reg(erofs)];
+
+        assert_eq!(
+            subpackage_arch(&files, tmp.path(), "x86_64", &ArchNeutral::default(), &ArchSpecific::default()),
+            "noarch",
+            "undeclared, this is the bug the knob exists to fix"
+        );
+
+        let declared = ArchSpecific {
+            patterns: vec![autobuilder_classify::Pattern::compile("/usr/lib/kernels/*.erofs")],
+        };
+        assert_eq!(
+            subpackage_arch(&files, tmp.path(), "x86_64", &ArchNeutral::default(), &declared),
+            "x86_64"
+        );
+    }
+
+    #[test]
+    fn arch_specific_stamps_without_reading_the_file() {
+        // The glob is a declaration, not a hint to go looking: a path
+        // that does not exist on disk at all still stamps. Anything else
+        // would make the knob depend on the very read it exists to
+        // bypass.
+        let tmp = tempfile::tempdir().unwrap();
+        let declared = ArchSpecific {
+            patterns: vec![autobuilder_classify::Pattern::compile("/usr/lib/kernels/**")],
+        };
+        assert_eq!(
+            subpackage_arch(
+                &[reg("/usr/lib/kernels/absent.erofs")],
+                tmp.path(),
+                "aarch64",
+                &ArchNeutral::default(),
+                &declared,
+            ),
+            "aarch64"
+        );
+    }
+
+    #[test]
+    fn arch_neutral_wins_when_a_path_is_named_by_both() {
+        // A recipe stating both about one path is stating a
+        // contradiction. Resolve toward not stamping: a wrongly-noarch
+        // subpackage is visible on install, a wrongly-stamped one
+        // silently duplicates a tree per arch.
+        let tmp = tempfile::tempdir().unwrap();
+        let p = "/usr/lib/kernels/k.erofs";
+        write_file(tmp.path(), p.trim_start_matches('/'), b"not-magic-at-all");
+        let pat = |g: &str| autobuilder_classify::Pattern::compile(g);
+        assert_eq!(
+            subpackage_arch(
+                &[reg(p)],
+                tmp.path(),
+                "x86_64",
+                &ArchNeutral { patterns: vec![pat(p)] },
+                &ArchSpecific { patterns: vec![pat(p)] },
+            ),
+            "noarch"
+        );
+    }
+
+    #[test]
+    fn arch_specific_does_not_rescue_a_genuinely_neutral_sibling() {
+        // Scoping: the glob binds the files it names, not the
+        // subpackage. A doc file next to a declared image stays exactly
+        // as arch-neutral as it was, so removing the image from a future
+        // release flips the subpackage back to noarch on its own.
+        let tmp = tempfile::tempdir().unwrap();
+        write_file(tmp.path(), "usr/share/doc/k/README", b"hello\n");
+        let declared = ArchSpecific {
+            patterns: vec![autobuilder_classify::Pattern::compile("/usr/lib/kernels/**")],
+        };
+        assert_eq!(
+            subpackage_arch(
+                &[reg("/usr/share/doc/k/README")],
+                tmp.path(),
+                "x86_64",
+                &ArchNeutral::default(),
+                &declared,
+            ),
             "noarch"
         );
     }
@@ -304,7 +412,7 @@ mod tests {
     fn subpackage_arch_empty_file_list_is_noarch() {
         let tmp = tempfile::tempdir().unwrap();
         assert_eq!(
-            subpackage_arch(&[], tmp.path(), "x86_64", &ArchNeutral::default()),
+            subpackage_arch(&[], tmp.path(), "x86_64", &ArchNeutral::default(), &ArchSpecific::default()),
             "noarch"
         );
     }

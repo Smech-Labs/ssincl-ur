@@ -126,6 +126,34 @@ impl ArchNeutral {
     }
 }
 
+/// Compiled globs naming install paths that carry none of the magic
+/// arch detection keys on, yet are built for one machine and nothing
+/// else: a kernel packed inside an erofs, squashfs or cpio image, a bare
+/// bzImage whose header is a boot sector. A match makes the path count
+/// as arch-binding, so its subpackage takes the target arch instead of
+/// being stamped `noarch`.
+///
+/// Consumed by `autobuilder-core`'s arch detection ONLY. This is not the
+/// mirror of [`ArchNeutral`], which also subtracts from the arch-object
+/// set: a file with no arch magic was never in that set, so adding it
+/// would only put the image in front of the `[elf]` routing rules and
+/// pull a kernel into `lib`. Routing stays `[classify] prepend`'s job.
+/// See `docs/design/arch.md`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ArchSpecific {
+    pub patterns: Vec<Pattern>,
+}
+
+impl ArchSpecific {
+    pub fn matches(&self, path: &str) -> bool {
+        self.patterns.iter().any(|p| p.matches(path).is_some())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.patterns.is_empty()
+    }
+}
+
 /// Per-package overrides. Rules in `prepend` are evaluated before the defaults,
 /// so they win on first-match-wins. `arch_neutral` globs are added to the
 /// default set, never replacing it.
@@ -133,6 +161,7 @@ impl ArchNeutral {
 pub struct ClassifyOverrides {
     pub prepend: Vec<Rule>,
     pub arch_neutral: Vec<Pattern>,
+    pub arch_specific: Vec<Pattern>,
 }
 
 /// Firmware images are loaded by a device, not run by the host: ELF
@@ -153,6 +182,16 @@ pub fn arch_neutral_from_overrides(
     let mut patterns = default.patterns.clone();
     patterns.extend(overrides.arch_neutral.iter().cloned());
     ArchNeutral { patterns }
+}
+
+/// Compile the arch-specific set. No baseline argument, because there is
+/// no default set: the paths that need this are consumer contracts (the
+/// boot-manager kernel layout), and baking one into the classifier makes
+/// the classifier wrong the day the contract moves.
+pub fn arch_specific_from_overrides(overrides: &ClassifyOverrides) -> ArchSpecific {
+    ArchSpecific {
+        patterns: overrides.arch_specific.clone(),
+    }
 }
 
 pub fn default_classifier() -> Classifier {

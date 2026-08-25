@@ -2,8 +2,40 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-classify.md"
 progress_pct = 100
-last_updated = "2026-08-22"
+last_updated = "2026-08-25"
 notes = """
+2026-08-25: `arch_specific`, the converse declaration.
+
+The kernel ships as one self-contained erofs (`/usr/lib/kernels/<kver>.erofs`
+-- vmlinuz, System.map, config and the depmod'd tree, 2489 modules). Every
+byte inside is x86_64; none of it is at offset 0, where an erofs superblock
+sits. Detection therefore saw an arch-neutral file and stamped the
+subpackage `noarch` -- a noarch slot holding an x86_64 kernel. Same shape for
+squashfs, cpio, a UKI, or a bare bzImage whose header is a boot sector.
+
+New `ArchSpecific` + `arch_specific_from_overrides()`, and
+`ClassifyOverrides` gained `arch_specific: Vec<Pattern>`.
+
+NOT a mirror of `arch_neutral`, and the naming invites the wrong guess:
+`arch_neutral` subtracts from BOTH arch detection and the classifier's
+arch-object set; `arch_specific` adds to arch detection ONLY. A file with no
+arch magic was never in the arch-object set, so adding it would just put the
+image in front of the `[elf]` rules and pull a kernel into `lib`. The
+classifier never consults `ArchSpecific` at all -- it lives here so both
+halves of the arch question compile from one `ClassifyOverrides`, and
+`autobuilder-core` is the sole consumer. Routing stays `[classify] prepend`.
+
+No default set, unlike `/usr/lib/firmware/**`. `/usr/lib/kernels/**` was
+considered and rejected: it is a path from the boot-manager kernel-package
+contract, and baking a consumer's layout into the classifier makes the
+classifier wrong the day that contract moves.
+
+Rejected alongside: hardcoding `[recipe].arch`. It is already the VALUE
+detection stamps when it fires -- setting it does not make detection fire,
+and a literal breaks the moment a second architecture is supported.
+
+API: additive.
+
 2026-08-22: arch-neutral globs -- an arch object by magic, payload by
 intent.
 

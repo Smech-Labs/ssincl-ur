@@ -587,6 +587,19 @@ prepend = [
 arch_neutral = [
     "/usr/share/doc/foo/examples/prebuilt-probe.exe",
 ]
+# The converse: globs whose files carry none of the magic detection
+# keys on, but are built for one machine and nothing else -- a kernel
+# packed inside an erofs/squashfs/cpio image, a bare bzImage. Matching
+# files count toward per-subpackage arch detection, so the subpackage
+# takes the target arch instead of being stamped noarch. NOT a mirror
+# of arch_neutral: this touches arch detection only and never the
+# `[elf]` routing rules, because a file with no arch magic was never in
+# the arch-object set to begin with. Route it with `prepend`. Empty by
+# default. A pattern that matches no staged regular file is a hard
+# build error. See docs/design/arch.md.
+arch_specific = [
+    "/usr/lib/kernels/*.erofs",
+]
 
 # [[permissions]] -- force the mode of a staged file at manifest emit,
 # independent of what `make install` produced. This is the setuid/setgid
