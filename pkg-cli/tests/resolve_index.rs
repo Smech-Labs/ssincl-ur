@@ -103,7 +103,11 @@ impl CountingServer {
                 Err(_) => break,
             }
         });
-        Self { base_url, hits, _shutdown: tx }
+        Self {
+            base_url,
+            hits,
+            _shutdown: tx,
+        }
     }
 
     fn take_hits(&self) -> Vec<String> {
@@ -116,28 +120,67 @@ struct Fixture {
     repo_root: PathBuf,
     server: CountingServer,
     signer: pkg_tuf::Signer,
-    names: Vec<&'static str>,
+    names: Vec<String>,
 }
 
 fn fixture() -> Fixture {
+    fixture_named(
+        ["alpha", "beta", "gamma"]
+            .iter()
+            .map(|n| n.to_string())
+            .collect(),
+    )
+}
+
+/// Comfortably over `index_cache::MIN_MANIFESTS`, so the fixture is in the
+/// regime the on-disk index cache exists for.
+fn big_fixture() -> Fixture {
+    fixture_named(
+        (0..pkg_cli::common::index_cache::MIN_MANIFESTS + 8)
+            .map(|i| format!("pkg{i:04}"))
+            .collect(),
+    )
+}
+
+fn fixture_named(names: Vec<String>) -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
     std::fs::create_dir_all(&repo_root).unwrap();
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
     let (_, priv_key) = pkg_sign::generate();
     let signer = pkg_tuf::Signer::new(priv_key).expect("tuf signer");
-    let names = vec!["alpha", "beta", "gamma"];
     let items: Vec<PublishItem> = names.iter().map(|n| build_item(n)).collect();
     let repo = Repo::open(&repo_root).unwrap();
     repo.publish_layer(&items, None, Some(&signer)).unwrap();
     let current = items
         .iter()
-        .map(|i| (i.name.clone(), Nvr { version: i.version.clone(), release: i.release }))
+        .map(|i| {
+            (
+                i.name.clone(),
+                Nvr {
+                    version: i.version.clone(),
+                    release: i.release,
+                },
+            )
+        })
         .collect();
-    repo.publish_layer(&[], Some(&PinSet { current, consumes: None }), Some(&signer))
-        .unwrap();
+    repo.publish_layer(
+        &[],
+        Some(&PinSet {
+            current,
+            consumes: None,
+        }),
+        Some(&signer),
+    )
+    .unwrap();
     let server = CountingServer::new(repo_root.clone());
-    Fixture { tmp, repo_root, server, signer, names }
+    Fixture {
+        tmp,
+        repo_root,
+        server,
+        signer,
+        names,
+    }
 }
 
 impl Fixture {
@@ -168,18 +211,77 @@ impl Fixture {
     /// Replace the published index and re-pin it, re-signing targets.json so
     /// the client still verifies it. Used to stage the failure modes.
     fn republish_index(&self, bytes: &[u8]) {
-        let meta = self.repo_root.join("metadata");
         repo_layout::atomic_write(&self.repo_root.join(RESOLVE_INDEX_FILE), bytes).unwrap();
+        self.reseal(|targets| {
+            let entry = targets.targets.get_mut(RESOLVE_INDEX_FILE).expect("pinned");
+            entry.length = bytes.len() as u64;
+            entry
+                .hashes
+                .insert("sha256".to_string(), hex::encode(Sha256::digest(bytes)));
+        });
+    }
 
+    /// Publish one more package and re-pin the whole current set, the way a
+    /// real roll does.
+    fn publish_one_more(&mut self, name: &str) {
+        self.names.push(name.to_string());
+        self.names.sort();
+        let items: Vec<PublishItem> = self.names.iter().map(|n| build_item(n)).collect();
+        let new = build_item(name);
+        let repo = Repo::open(&self.repo_root).unwrap();
+        repo.publish_layer(std::slice::from_ref(&new), None, Some(&self.signer))
+            .unwrap();
+        let current = items
+            .iter()
+            .map(|i| {
+                (
+                    i.name.clone(),
+                    Nvr {
+                        version: i.version.clone(),
+                        release: i.release,
+                    },
+                )
+            })
+            .collect();
+        repo.publish_layer(
+            &[],
+            Some(&PinSet {
+                current,
+                consumes: None,
+            }),
+            Some(&self.signer),
+        )
+        .unwrap();
+    }
+
+    /// Drop the index pin entirely, so the client takes the path every repo
+    /// took before the index existed: fetch and parse every manifest.
+    fn unpin_index(&self) {
+        self.reseal(|targets| {
+            targets.targets.remove(RESOLVE_INDEX_FILE).expect("pinned");
+        });
+    }
+
+    /// Rewrite one published target's bytes and re-pin them, so the client
+    /// accepts the fetch and then has to deal with the content.
+    fn republish_target(&self, key: &str, bytes: &[u8]) {
+        repo_layout::atomic_write(&self.repo_root.join(key), bytes).unwrap();
+        self.reseal(|targets| {
+            let entry = targets.targets.get_mut(key).expect("pinned");
+            entry.length = bytes.len() as u64;
+            entry
+                .hashes
+                .insert("sha256".to_string(), hex::encode(Sha256::digest(bytes)));
+        });
+    }
+
+    /// Apply `edit` to `targets.json` and re-sign the whole chain above it.
+    fn reseal(&self, edit: impl FnOnce(&mut pkg_tuf::Targets)) {
+        let meta = self.repo_root.join("metadata");
         let doc: serde_json::Value =
             serde_json::from_slice(&std::fs::read(meta.join("targets.json")).unwrap()).unwrap();
-        let mut targets: pkg_tuf::Targets =
-            serde_json::from_value(doc["signed"].clone()).unwrap();
-        let entry = targets.targets.get_mut(RESOLVE_INDEX_FILE).expect("pinned");
-        entry.length = bytes.len() as u64;
-        entry
-            .hashes
-            .insert("sha256".to_string(), hex::encode(Sha256::digest(bytes)));
+        let mut targets: pkg_tuf::Targets = serde_json::from_value(doc["signed"].clone()).unwrap();
+        edit(&mut targets);
         targets.version += 1;
 
         let signed = self.signer.sign_role(targets).unwrap();
@@ -194,11 +296,17 @@ impl Fixture {
         let mut snapshot: pkg_tuf::Snapshot =
             serde_json::from_value(snap_doc["signed"].clone()).unwrap();
         snapshot.version += 1;
-        let m = snapshot.meta.get_mut("targets.json").expect("targets in snapshot");
+        let m = snapshot
+            .meta
+            .get_mut("targets.json")
+            .expect("targets in snapshot");
         m.version = signed.signed.version;
         m.length = Some(targets_bytes.len() as u64);
         if let Some(h) = m.hashes.as_mut() {
-            h.insert("sha256".to_string(), hex::encode(Sha256::digest(&targets_bytes)));
+            h.insert(
+                "sha256".to_string(),
+                hex::encode(Sha256::digest(&targets_bytes)),
+            );
         }
         let signed_snap = self.signer.sign_role(snapshot).unwrap();
         let snap_bytes = signed_snap.to_json_bytes().unwrap();
@@ -209,15 +317,24 @@ impl Fixture {
         let mut timestamp: pkg_tuf::Timestamp =
             serde_json::from_value(ts_doc["signed"].clone()).unwrap();
         timestamp.version += 1;
-        let m = timestamp.meta.get_mut("snapshot.json").expect("snapshot in timestamp");
+        let m = timestamp
+            .meta
+            .get_mut("snapshot.json")
+            .expect("snapshot in timestamp");
         m.version = signed_snap.signed.version;
         m.length = Some(snap_bytes.len() as u64);
         if let Some(h) = m.hashes.as_mut() {
-            h.insert("sha256".to_string(), hex::encode(Sha256::digest(&snap_bytes)));
+            h.insert(
+                "sha256".to_string(),
+                hex::encode(Sha256::digest(&snap_bytes)),
+            );
         }
         let signed_ts = self.signer.sign_role(timestamp).unwrap();
-        repo_layout::atomic_write(&meta.join("timestamp.json"), &signed_ts.to_json_bytes().unwrap())
-            .unwrap();
+        repo_layout::atomic_write(
+            &meta.join("timestamp.json"),
+            &signed_ts.to_json_bytes().unwrap(),
+        )
+        .unwrap();
     }
 }
 
@@ -271,7 +388,10 @@ fn the_index_agrees_with_reading_the_manifests() {
 
     let a: Vec<_> = from_index.manifests().collect();
     let b: Vec<_> = from_manifests.manifests().collect();
-    assert_eq!(a, b, "the published index differs from the manifests it summarizes");
+    assert_eq!(
+        a, b,
+        "the published index differs from the manifests it summarizes"
+    );
 }
 
 /// A repo that advertises an index it cannot serve is a repo problem, not a
@@ -286,7 +406,11 @@ fn an_unservable_index_falls_back_to_manifests() {
 
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("falls back");
     assert_eq!(names_of(&idx), f.names);
-    assert_eq!(pkg_meta_gets(&f.server.take_hits()).len(), 3, "read every manifest instead");
+    assert_eq!(
+        pkg_meta_gets(&f.server.take_hits()).len(),
+        3,
+        "read every manifest instead"
+    );
 }
 
 /// Bytes that do not decode are a miss, not a partial index.
@@ -314,15 +438,18 @@ fn an_index_that_does_not_cover_the_pointer_falls_back() {
     // A valid index over two of the three current packages.
     f.cold_cache("short-a");
     let full = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
-    let mut short: Vec<pkg_format::Manifest> =
-        full.manifests().take(2).cloned().collect();
+    let mut short: Vec<pkg_format::Manifest> = full.manifests().take(2).cloned().collect();
     pkg_format::index::canonical_order(&mut short);
     f.republish_index(&pkg_format::index::encode(&short));
 
     f.cold_cache("short-b");
     f.server.take_hits();
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("falls back");
-    assert_eq!(names_of(&idx), f.names, "the short index must not be believed");
+    assert_eq!(
+        names_of(&idx),
+        f.names,
+        "the short index must not be believed"
+    );
     assert_eq!(pkg_meta_gets(&f.server.take_hits()).len(), 3);
 }
 
@@ -336,7 +463,11 @@ fn a_full_facet_request_ignores_the_index() {
     f.server.take_hits();
 
     let idx = repo_index_for(&f.ctx(), Facet::Full).expect("index");
-    assert_eq!(pkg_meta_gets(&f.server.take_hits()).len(), 3, "Full must read manifests");
+    assert_eq!(
+        pkg_meta_gets(&f.server.take_hits()).len(),
+        3,
+        "Full must read manifests"
+    );
     for m in idx.manifests() {
         assert!(!m.files.is_empty(), "a Full index must carry file lists");
     }
@@ -357,7 +488,11 @@ fn a_tampered_cached_index_is_refused_and_dropped() {
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
     assert_eq!(names_of(&idx), f.names);
     let entries = cached_targets(&cache_home);
-    assert_eq!(entries.len(), 1, "only the index should have been cached: {entries:?}");
+    assert_eq!(
+        entries.len(),
+        1,
+        "only the index should have been cached: {entries:?}"
+    );
 
     // Well-formed and decodable, but not the bytes the pin names. A parse
     // failure would be caught by the decode path anyway; this is the case
@@ -368,7 +503,10 @@ fn a_tampered_cached_index_is_refused_and_dropped() {
         "/usr/bin/pwned",
         b"pwned",
     )));
-    assert!(pkg_format::index::decode(&forged).is_some(), "the forgery must be readable");
+    assert!(
+        pkg_format::index::decode(&forged).is_some(),
+        "the forgery must be readable"
+    );
     std::fs::write(&entries[0], &forged).unwrap();
 
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index after tampering");
@@ -390,7 +528,9 @@ fn cached_targets(cache_home: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![cache_home.join("pkg/targets/data")];
     while let Some(d) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
         for e in entries.flatten() {
             let p = e.path();
             if p.is_dir() {
@@ -402,4 +542,100 @@ fn cached_targets(cache_home: &Path) -> Vec<PathBuf> {
     }
     out.sort();
     out
+}
+
+/// Files under the on-disk index cache, which is where a whole built index
+/// lands so the next run does not rebuild it.
+fn cached_indexes(cache_home: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(cache_home.join("pkg/index")) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    out.sort();
+    out
+}
+
+/// The path every repo takes until it rolls, and the fallback for any repo
+/// whose index is unusable: fetch and parse the manifests, but only the ones
+/// that moved. A roll re-pins every manifest in `targets.json`, so "what
+/// moved" has to come from the per-manifest hashes, not from the pointer.
+#[test]
+fn a_roll_over_the_manifest_path_reads_only_the_new_manifest() {
+    let _g = env_lock();
+    let mut f = big_fixture();
+    f.unpin_index();
+    f.cold_cache("reuse");
+    f.server.take_hits();
+
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("cold index");
+    assert_eq!(names_of(&idx), f.names);
+    assert_eq!(
+        pkg_meta_gets(&f.server.take_hits()).len(),
+        f.names.len(),
+        "a cold client reads every manifest"
+    );
+
+    f.publish_one_more("zzz");
+    f.unpin_index();
+    f.server.take_hits();
+
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index after the roll");
+    assert!(
+        names_of(&idx).contains(&"zzz".to_string()),
+        "the package published by the roll is missing from the index"
+    );
+    assert_eq!(names_of(&idx), f.names);
+    let hits = f.server.take_hits();
+    let fetched = pkg_meta_gets(&hits);
+    assert_eq!(
+        fetched.len(),
+        1,
+        "only the new manifest should be read: {fetched:?}"
+    );
+    assert!(fetched[0].contains("zzz"), "{fetched:?}");
+}
+
+/// A manifest the client had to skip means the index describes less than the
+/// repo does. Caching that is how a transient gap becomes permanent: every
+/// later run reads the cache, sees the same set, and never warns again.
+#[test]
+fn an_index_with_a_skipped_manifest_is_not_cached() {
+    let _g = env_lock();
+    let f = big_fixture();
+    f.unpin_index();
+    let cache_home = f.tmp.path().join("cache-gap");
+    let _ = std::fs::remove_dir_all(&cache_home);
+    set_cache_home(&cache_home);
+
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
+    assert_eq!(names_of(&idx), f.names);
+    assert!(
+        !cached_indexes(&cache_home).is_empty(),
+        "a complete index is cached"
+    );
+
+    // Pinned to bytes the client will accept and then fail to parse, so it
+    // skips exactly one manifest instead of refusing the repo.
+    let key = f
+        .server
+        .take_hits()
+        .into_iter()
+        .find(|h| h.ends_with("/pkg-meta") && h.contains("pkg0000"))
+        .expect("a manifest was fetched");
+    f.republish_target(&key, b"this is not a manifest\n");
+
+    let cache_home = f.tmp.path().join("cache-gap2");
+    let _ = std::fs::remove_dir_all(&cache_home);
+    set_cache_home(&cache_home);
+
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index with a gap");
+    assert_eq!(
+        idx.manifests().count(),
+        f.names.len() - 1,
+        "one manifest should be skipped"
+    );
+    assert!(
+        cached_indexes(&cache_home).is_empty(),
+        "an index missing a manifest must not be cached"
+    );
 }
