@@ -1199,6 +1199,88 @@ fn read_shebang_line(path: &Path) -> Option<String> {
     std::str::from_utf8(&rest[..end]).ok().map(str::to_string)
 }
 
+/// How `env` treats one token of its argument list.
+enum EnvOpt<'a> {
+    /// Consumes nothing beyond itself (`-i`, `--unset=NAME`, `-S`).
+    Flag,
+    /// Takes the following token as its value (`-u NAME`, `-C DIR`).
+    TakesNext,
+    /// Carries the start of the command line in the same token
+    /// (`-Sperl`, `--split-string=perl`).
+    Inline(&'a str),
+}
+
+fn env_option(tok: &str) -> EnvOpt<'_> {
+    if let Some(long) = tok.strip_prefix("--") {
+        if let Some(rest) = long.strip_prefix("split-string=") {
+            return EnvOpt::Inline(rest);
+        }
+        return match long {
+            "unset" | "chdir" => EnvOpt::TakesNext,
+            _ => EnvOpt::Flag,
+        };
+    }
+    // A short cluster (`-iu NAME`) is scanned char by char: the first
+    // value-taking letter ends it, either attached or from the next token.
+    let short = &tok[1..];
+    for (i, c) in short.char_indices() {
+        let rest = &short[i + c.len_utf8()..];
+        match c {
+            'S' if !rest.is_empty() => return EnvOpt::Inline(rest),
+            'u' | 'C' if rest.is_empty() => return EnvOpt::TakesNext,
+            'u' | 'C' => return EnvOpt::Flag,
+            _ => {}
+        }
+    }
+    EnvOpt::Flag
+}
+
+/// A `VAR=value` assignment, which `env` consumes before the program name.
+fn is_env_assignment(tok: &str) -> bool {
+    tok.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric())
+    })
+}
+
+/// The interpreter word in an `env` argument list: the first token `env`
+/// itself does not consume. Taking the first non-`-` token instead is wrong
+/// twice over -- `env -u FOO python3` would mint a capability named `FOO`
+/// and lose `python3`, and `env PYTHONPATH=/x python3` would mint
+/// `PYTHONPATH=/x`. Nothing can ever provide such a key, so the package
+/// lands uninstallable.
+///
+/// A multi-token list only reaches the interpreter under `-S`: without it
+/// the kernel hands `env` the whole remainder as one argv. Parsing both the
+/// same way costs nothing and keeps a `-S`-less script's intent visible.
+fn env_interpreter(arg: &str) -> Option<&str> {
+    let mut toks: Vec<&str> = arg.split_whitespace().collect();
+    let mut i = 0;
+    let mut opts_done = false;
+    while i < toks.len() {
+        let tok = toks[i];
+        i += 1;
+        if !opts_done && tok == "--" {
+            opts_done = true;
+        } else if !opts_done && tok.len() > 1 && tok.starts_with('-') {
+            match env_option(tok) {
+                EnvOpt::Flag => {}
+                EnvOpt::TakesNext => i += 1,
+                // Reconsider the inline remainder in place; it is strictly
+                // shorter than the token it replaces, so this terminates.
+                EnvOpt::Inline(rest) => {
+                    i -= 1;
+                    toks[i] = rest;
+                }
+            }
+        } else if !is_env_assignment(tok) {
+            return Some(tok);
+        }
+    }
+    None
+}
+
 /// Parse a shebang line body into the interpreter capability keys it
 /// requires, mirroring kernel `binfmt_script`: leading blanks stripped,
 /// a single optional argument. An absolute interpreter path becomes a
@@ -1217,10 +1299,13 @@ fn shebang_requires(line: &str) -> Vec<String> {
     let arg = parts.next().unwrap_or("").trim();
     if Path::new(&interp).file_name().and_then(|n| n.to_str()) == Some("env") {
         let mut out = vec![interp];
-        // Skip env flags (`-S`, `-i`, ...) to the real interpreter name.
-        if let Some(name) = arg.split_whitespace().find(|t| !t.starts_with('-')) {
-            out.push(name.to_string());
-        }
+        // `env /bin/perl` names a path, not a PATH lookup: it has to
+        // collapse through the merge dirs like any other path key or it
+        // meets nothing.
+        out.extend(env_interpreter(arg).map(|word| match word.starts_with('/') {
+            true => canonicalize_usrmerge(word),
+            false => word.to_string(),
+        }));
         return out;
     }
     vec![interp]
@@ -4123,6 +4208,80 @@ mod shebang_autodep_tests {
         place(root, "usr/bin/tool", b"#!/usr/bin/env -S perl -w\n");
         let needed = scan_shebangs(&[exec("/usr/bin/tool")], root);
         assert_eq!(v(needed), vec!["/usr/bin/env", "perl"]);
+    }
+
+    #[test]
+    fn env_option_values_are_not_mistaken_for_the_interpreter() {
+        // `-u NAME` and `-C DIR` take the next token. Reading it as the
+        // program mints a capability nothing can provide and loses the
+        // real interpreter.
+        for line in [
+            "/usr/bin/env -S -u FOO python3",
+            "/usr/bin/env -S --unset FOO python3",
+            "/usr/bin/env -S -C /tmp python3",
+            "/usr/bin/env -S -iu FOO python3",
+        ] {
+            assert_eq!(shebang_requires(line), vec!["/usr/bin/env", "python3"], "{line}");
+        }
+    }
+
+    #[test]
+    fn env_attached_option_values_leave_the_interpreter_visible() {
+        for line in [
+            "/usr/bin/env -S -uFOO python3",
+            "/usr/bin/env -S --unset=FOO python3",
+            "/usr/bin/env -S --chdir=/tmp python3",
+            "/usr/bin/env -S -i python3",
+            "/usr/bin/env -S -- python3",
+        ] {
+            assert_eq!(shebang_requires(line), vec!["/usr/bin/env", "python3"], "{line}");
+        }
+    }
+
+    #[test]
+    fn env_assignments_are_consumed_not_required() {
+        for line in [
+            "/usr/bin/env -S PYTHONPATH=/x python3",
+            "/usr/bin/env -S A=1 B=2 python3",
+            "/usr/bin/env PERL5LIB=inc perl",
+        ] {
+            let want = line.rsplit(' ').next().unwrap().to_string();
+            assert_eq!(shebang_requires(line), vec!["/usr/bin/env".to_string(), want], "{line}");
+        }
+    }
+
+    #[test]
+    fn env_split_string_carries_the_interpreter_in_its_own_token() {
+        for line in [
+            "/usr/bin/env -Sperl -w",
+            "/usr/bin/env --split-string=perl -w",
+            "/usr/bin/env -S-uFOO perl",
+        ] {
+            assert_eq!(shebang_requires(line), vec!["/usr/bin/env", "perl"], "{line}");
+        }
+    }
+
+    #[test]
+    fn env_without_a_program_requires_only_env() {
+        for line in ["/usr/bin/env", "/usr/bin/env -i", "/usr/bin/env -S -u FOO"] {
+            assert_eq!(shebang_requires(line), vec!["/usr/bin/env"], "{line}");
+        }
+    }
+
+    #[test]
+    fn env_naming_an_absolute_interpreter_canonicalizes_it() {
+        assert_eq!(
+            shebang_requires("/usr/bin/env -S /bin/perl -w"),
+            vec!["/usr/bin/env", "/usr/bin/perl"]
+        );
+    }
+
+    #[test]
+    fn env_with_a_nonsense_program_is_still_recorded() {
+        // The kernel's own samples/check-exec/*.inc really do carry
+        // `#!/usr/bin/env inc`. Junk in, junk out -- the generator reports
+        // what the script names, it does not second-guess it.
+        assert_eq!(shebang_requires("/usr/bin/env inc"), vec!["/usr/bin/env", "inc"]);
     }
 
     #[test]
