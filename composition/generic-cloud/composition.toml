@@ -24,13 +24,20 @@ trust_key = "543df49455f62f44255d46c11c33a07f2ee5e61bdb5217bd66b9b21c74b79bb4"
 needed = [
     "+sys",
 
-    # The kernel per the boot-manager contract: the erofs image + .meta +
-    # default-stable tip. `mod` rides along transitionally so the running
-    # kernel has modules before boot-manager owns that mount. Named by subpkg
-    # because a bare name would also drag in the unpacked `data` tree, which
-    # installs /boot/vmlinuz-* under the ESP mount point.
-    "linux-kernel-stable/boot",
-    "linux-kernel-stable/mod",
+    # The kernel, as one self-contained erofs under /usr/lib/kernels: vmlinuz,
+    # System.map, config and the depmod'd module tree in a single image.
+    # boot-manager mounts it, extracts the kernel onto the ESP at compose time
+    # (`update --offline`), and re-establishes /lib/modules/<kver> on every
+    # boot from boot-manager-modules.service. Nothing reads a loose
+    # /usr/lib/modules any more, and nothing reads /boot -- that path is the
+    # ESP mount point, so anything installed there on the root filesystem is
+    # invisible at runtime.
+    #
+    # Needs 7.1.5-6 or later. Before that release the erofs shipped in a
+    # subpackage named `boot`, a separate `mod` carried 400 MB of duplicate
+    # modules, and `data` held only the ESP-shadowed /boot copies -- so naming
+    # `data` against an older repo resolves a kernel with no erofs at all.
+    "linux-kernel-stable/data",
 
     # The instance reads its own configuration. This is what makes the image
     # generic: no user, no key and no hostname is baked in, so one image serves

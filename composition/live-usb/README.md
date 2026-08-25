@@ -26,6 +26,31 @@ Both are listed; only the order changed.
 
 **A third partition.** See below.
 
+## Where the kernel comes from
+
+The whole kernel is one file: `/usr/lib/kernels/<kver>.erofs`, shipped by
+`linux-kernel-stable/data`. It carries `vmlinuz`, `System.map`, `config` and
+the depmod'd module tree -- 2489 modules, byte-identical to the loose
+`/usr/lib/modules` tree the package used to ship alongside it.
+
+Two things unpack it, and they run at opposite ends of the image's life:
+
+| when | what | result |
+|---|---|---|
+| compose time | `boot-manager update --offline` | kernel copied onto the ESP, BLS entry written, erofs imported to `/var/lib/boot-manager/kernels/<kver>/` |
+| every boot | `boot-manager-modules.service` | erofs mounted read-only, overlay stacked, bound onto `/lib/modules/<kver>` |
+
+The second one is why the loose module tree could go away, and why it could
+not go away any earlier: `update` leaves its work in the kernel's mount table,
+which a reboot discards, so without a per-boot unit `/lib/modules/<kver>` comes
+up empty and every `modprobe`, every udev `MODALIAS` hotplug and every
+in-kernel `request_module` fails. That unit ships in `boot-manager/data` from
+release 10; before it, the package installed only the binary.
+
+Nothing reads `/boot` on the root filesystem. `/boot` is the ESP mount point
+(see the `fstab` line `compose-disk` writes), so anything installed there is
+shadowed the moment the ESP mounts.
+
 ## The seed partition
 
 `instance-setup` is what creates `live-usb-user`, and it finds its seed as a
@@ -95,12 +120,19 @@ Closing it needs a new recipe *and* an early-cpio initrd (or
 **Secure Boot must be off.** Our systemd-boot is unsigned and enrolled in no
 vendor chain, so firmware with Secure Boot enabled will refuse it.
 
-**Kernel 7.1.5-5 is built but not yet published into Common.** Before that
-release `IWLWIFI`, `SND_HDA_CODEC_REALTEK` and `SND_HDA_CODEC_HDMI` are all
-unset -- not by decision but by inheriting `x86_64_defconfig`, since the Clear
-config fragment names none of them. Wireless and audio are simply absent on an
-older kernel, however much firmware is installed. Composing today therefore
-resolves `7.1.5-4` and produces a stick with neither.
+**Kernel 7.1.5-6 is not published into Common yet.** It is the release that
+makes `linux-kernel-stable/data` mean the erofs; against an older repo that
+name resolves a kernel with no erofs at all, and the compose produces an
+unbootable image. 7.1.5-5 (published) is where `IWLWIFI`,
+`SND_HDA_CODEC_REALTEK` and `SND_HDA_CODEC_HDMI` first turn on -- they were
+unset before it not by decision but by inheriting `x86_64_defconfig`, since
+the Clear config fragment names none of them.
+
+**`boot-manager mount-modules` has not been exercised on real hardware.** Its
+suite is green and the compose-time half is verified end to end, but the
+runtime half -- loop-mounting the erofs, stacking the overlay, binding it onto
+`/lib/modules/<kver>` -- needs root and a real boot. Until a stick has come up
+and shown modules, treat the first boot as the test.
 
 ## Building it
 

@@ -21,19 +21,26 @@ trust_key = "543df49455f62f44255d46c11c33a07f2ee5e61bdb5217bd66b9b21c74b79bb4"
 needed = [
     "+sys",
 
-    # The kernel per the boot-manager contract: the erofs image + .meta +
-    # default-stable tip. `mod` rides along transitionally so the running
-    # kernel has modules before boot-manager owns that mount. Named by subpkg
-    # because a bare name would also drag in the unpacked `data` tree, which
-    # installs /boot/vmlinuz-* under the ESP mount point.
+    # The kernel, as one self-contained erofs under /usr/lib/kernels: vmlinuz,
+    # System.map, config and the depmod'd module tree in a single image.
+    # boot-manager mounts it, extracts the kernel onto the ESP at compose time
+    # (`update --offline`), and re-establishes /lib/modules/<kver> on every
+    # boot from boot-manager-modules.service. Nothing reads a loose
+    # /usr/lib/modules any more, and nothing reads /boot -- that path is the
+    # ESP mount point, so anything installed there on the root filesystem is
+    # invisible at runtime.
     #
-    # This image needs 7.1.5-5 or later specifically. Earlier releases have
-    # IWLWIFI, SND_HDA_CODEC_REALTEK and SND_HDA_CODEC_HDMI all unset -- not
-    # by decision but by inheriting x86_64_defconfig, since the Clear config
-    # fragment names none of them. Wireless and audio are simply absent
-    # before that release.
-    "linux-kernel-stable/boot",
-    "linux-kernel-stable/mod",
+    # Needs 7.1.5-6 or later. Before that release the erofs shipped in a
+    # subpackage named `boot`, a separate `mod` carried 400 MB of duplicate
+    # modules, and `data` held only the ESP-shadowed /boot copies -- so naming
+    # `data` against an older repo resolves a kernel with no erofs at all.
+    #
+    # 7.1.5-5 is also the floor for this image on its own account: earlier
+    # releases leave IWLWIFI, SND_HDA_CODEC_REALTEK and SND_HDA_CODEC_HDMI
+    # unset -- not by decision but by inheriting x86_64_defconfig, since the
+    # Clear config fragment names none of them. Wireless and audio are simply
+    # absent before it, however much firmware is installed.
+    "linux-kernel-stable/data",
 
     # The whole firmware tree, ~2 GB installed. On a stick meant to boot
     # hardware nobody has enumerated in advance, "the driver loads but the
