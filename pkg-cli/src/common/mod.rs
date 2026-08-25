@@ -178,7 +178,11 @@ pub fn current_index(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoI
     if !ctx.configured.is_empty() {
         return Ok(build_chain(ctx, false, facet)?.shadowed_index());
     }
-    let loaded = repo::load_current_tiered(&ctx.repo_dir, false, facet)?;
+    let loaded = interp_answerable(
+        facet,
+        |f| Ok(repo::load_current_tiered(&ctx.repo_dir, false, f)?),
+        |l| vec![&l.index],
+    )?;
     if !loaded.ambiguous.is_empty() {
         let detail = loaded
             .ambiguous
@@ -242,7 +246,11 @@ pub struct CurrentRepo {
 pub fn current_repo(ctx: &Ctx, facet: repo::Facet) -> Result<CurrentRepo, Error> {
     if is_bare_local(ctx) {
         let p = verbose::phase(format!("repo local {} (current)", ctx.repo_dir.display()));
-        let l = repo::load_current(&ctx.repo_dir, facet)?;
+        let l = interp_answerable(
+            facet,
+            |f| Ok(repo::load_current(&ctx.repo_dir, f)?),
+            |l| vec![&l.index],
+        )?;
         p.done_with(index_detail(&l.index));
         return Ok(CurrentRepo { index: l.index, ambiguous: l.ambiguous });
     }
@@ -280,7 +288,11 @@ pub fn current_repo_for_upgrade(
     facet: repo::Facet,
 ) -> Result<CurrentRepo, Error> {
     if ctx.repo_url.is_empty() && ctx.tuf_root.is_empty() {
-        let l = repo::load_current_tiered(&ctx.repo_dir, provisional, facet)?;
+        let l = interp_answerable(
+            facet,
+            |f| Ok(repo::load_current_tiered(&ctx.repo_dir, provisional, f)?),
+            |l| vec![&l.index],
+        )?;
         Ok(CurrentRepo { index: l.index, ambiguous: l.ambiguous })
     } else {
         Ok(CurrentRepo {
@@ -330,15 +342,11 @@ fn repo_index_inner(
     include_history: bool,
     facet: repo::Facet,
 ) -> Result<pkg_resolve::RepoIndex, Error> {
-    let idx = repo_index_uncheck(ctx, include_history, facet)?;
-    if facet == repo::Facet::Resolve {
-        let unanswerable = repo::interp_beyond_bindirs(&idx);
-        if !unanswerable.is_empty() {
-            verbose::log(1, interp_fallback_note(&unanswerable));
-            return repo_index_uncheck(ctx, include_history, repo::Facet::Full);
-        }
-    }
-    Ok(idx)
+    interp_answerable(
+        facet,
+        |f| repo_index_uncheck(ctx, include_history, f),
+        |idx| vec![idx],
+    )
 }
 
 fn repo_index_uncheck(
@@ -420,16 +428,41 @@ pub fn build_chain(
     provisional: bool,
     facet: repo::Facet,
 ) -> Result<chain::RepoChain, Error> {
-    let chain = build_chain_inner(ctx, provisional, facet)?;
-    if facet == repo::Facet::Resolve {
-        let unanswerable: Vec<String> =
-            chain.repos.iter().flat_map(|r| repo::interp_beyond_bindirs(&r.index)).collect();
-        if !unanswerable.is_empty() {
-            verbose::log(1, interp_fallback_note(&unanswerable));
-            return build_chain_inner(ctx, provisional, repo::Facet::Full);
-        }
+    interp_answerable(
+        facet,
+        |f| build_chain_inner(ctx, provisional, f),
+        |c| c.repos.iter().map(|r| &r.index).collect(),
+    )
+}
+
+/// Build at `facet`, and build again at [`repo::Facet::Full`] if the result
+/// carries an `interp:` require the resolve facet cannot answer.
+///
+/// Every index builder goes through here rather than each checking for
+/// itself. The bare-local arms of [`current_repo`], [`current_repo_for_upgrade`]
+/// and [`current_index`] originally did not check at all, so `pkg install`
+/// against a plain `--repo` directory refused an interpreter shipped outside
+/// the bindirs -- the one path with no signed metadata is the one most likely
+/// to be pointed at a hand-built repo.
+fn interp_answerable<T>(
+    facet: repo::Facet,
+    build: impl Fn(repo::Facet) -> Result<T, Error>,
+    indexes: impl Fn(&T) -> Vec<&pkg_resolve::RepoIndex>,
+) -> Result<T, Error> {
+    let built = build(facet)?;
+    if facet != repo::Facet::Resolve {
+        return Ok(built);
     }
-    Ok(chain)
+    let unanswerable: std::collections::BTreeSet<String> = indexes(&built)
+        .into_iter()
+        .flat_map(repo::interp_beyond_bindirs)
+        .collect();
+    if unanswerable.is_empty() {
+        return Ok(built);
+    }
+    let unanswerable: Vec<String> = unanswerable.into_iter().collect();
+    verbose::log(1, interp_fallback_note(&unanswerable));
+    build(repo::Facet::Full)
 }
 
 /// A resolve-facet index elides the file entries outside the canonical PATH
