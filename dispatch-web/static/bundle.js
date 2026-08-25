@@ -14579,6 +14579,18 @@
   // The status cell: unwatchable (needs a backend) and disabled show the
   // state; watched rows show the last poll outcome.
   function upstreamStatusCell(u) {
+    if (u.stale) {
+      return h(
+        "td",
+        {
+          class: "s-failed",
+          title:
+            `no successful upstream check in ${u.last_success_age} -- the backend config is wrong, ` +
+            `not merely unlucky. last poll said: ${u.detail || u.outcome}`,
+        },
+        u.outcome,
+      );
+    }
     if (u.state === "unwatchable") {
       return h("td", { class: "up-behind", title: "no upstream inferred -- assign a backend" }, "unwatchable");
     }
@@ -14680,6 +14692,12 @@
     meta.push(["version", u.available ? `${u.current} -> ${u.available}` : u.current]);
     meta.push(["behind", u.behind_age || "-"]);
     meta.push(["last poll", u.outcome]);
+    meta.push([
+      "last ok",
+      u.stale
+        ? h("span", { class: "s-failed" }, `${u.last_success_age} (stale)`)
+        : u.last_success_age,
+    ]);
     if (u.detail) meta.push(["detail", u.detail]);
     meta.push(["fails", String(u.failures)]);
     if (u.target) {
@@ -14777,10 +14795,19 @@
     wrap.appendChild(
       h(
         "p",
-        { class: c.unwatchable ? "s-failed" : "fg-mute" },
+        { class: "fg-mute" },
         `${c.watched} watched, ${c.unwatchable} unwatchable, ${c.disabled} disabled`,
       ),
     );
+    if (c.stale) {
+      wrap.appendChild(
+        h(
+          "p",
+          { class: "s-failed", title: "these rows are polled on schedule but have learned nothing about their upstream in over a month" },
+          `${c.stale} with no successful check in 30 days -- broken backend config, not slow upstreams`,
+        ),
+      );
+    }
 
     const flagged = d.upstreams.filter((u) => u.flagged);
     if (flagged.length) {
@@ -14814,6 +14841,7 @@
             h("th", null, "upstream"),
             h("th", null, "registry"),
             h("th", null, "status"),
+            h("th", { title: "how long since a poll actually reached this upstream -- over 30 days is a hard error" }, "last ok"),
             h("th", null, "version"),
             h("th", null, "behind"),
             h("th", null, "target"),
@@ -14844,6 +14872,14 @@
                   : h("span", { class: "fg-mute" }, "-"),
               ),
               upstreamStatusCell(u),
+              h(
+                "td",
+                {
+                  class: u.stale ? "s-failed" : "fg-mute",
+                  title: u.stale ? "over 30 days without a successful check" : "",
+                },
+                u.last_success_age,
+              ),
               h(
                 "td",
                 { class: u.available ? "up-behind" : "fg-mute" },

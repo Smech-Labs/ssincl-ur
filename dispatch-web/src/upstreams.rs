@@ -148,7 +148,16 @@ pub struct Counts {
     /// Interior `rust-*` crates: root-derived via rust_plan, never polled.
     /// Covered, not drift -- their own coverage class.
     pub rust_managed: usize,
+    /// Watched rows with no successful upstream check inside
+    /// [`STALE_SECS`]. A hard error: the row looks alive (it is polled
+    /// every interval) but has learned nothing about its upstream in a
+    /// month, so its backend config is wrong, not merely unlucky.
+    pub stale: usize,
 }
+
+/// A watched row with no successful check inside this window is a hard
+/// error, not a slow one. 30 days.
+pub const STALE_SECS: u64 = 30 * 86_400;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct UpstreamRow {
@@ -175,6 +184,14 @@ pub struct UpstreamRow {
     /// The recipe's current `[recipe] version` (read from recipe.toml),
     /// or `-` when unreadable.
     pub current: String,
+    /// Unix secs of the last poll that reached the upstream and
+    /// determined a version -- unlike the last *poll*, this does not
+    /// advance on an error. `None` when it has never succeeded.
+    pub last_success: Option<u64>,
+    /// Humanized age of `last_success` (`3w`), or `never`.
+    pub last_success_age: String,
+    /// No successful check inside [`STALE_SECS`] on a watched row.
+    pub stale: bool,
     /// Last poll outcome, or `never polled`.
     pub outcome: String,
     pub detail: String,
@@ -205,6 +222,7 @@ struct Row {
     recipe_dir: String,
     outcome: Option<String>,
     detail: Option<String>,
+    last_success: Option<u64>,
     flagged: bool,
     consecutive_failures: u32,
     available: Option<String>,
@@ -232,6 +250,7 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
         unwatchable: 0,
         disabled: 0,
         rust_managed: 0,
+        stale: 0,
     };
     let mut upstreams: Vec<UpstreamRow> = rows
         .into_iter()
@@ -241,6 +260,11 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
                 "unwatchable" => counts.unwatchable += 1,
                 "rustmanaged" => counts.rust_managed += 1,
                 _ => counts.watched += 1,
+            }
+            let stale = r.state == "watched"
+                && r.last_success.map(|t| now.saturating_sub(t) > STALE_SECS).unwrap_or(true);
+            if stale {
+                counts.stale += 1;
             }
             let backend = backend_label(&r);
             let registry = registry_of(&r.recipe_dir);
@@ -263,6 +287,12 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
                 track,
                 regex,
                 current,
+                last_success: r.last_success,
+                last_success_age: match r.last_success {
+                    Some(t) => age(now, t),
+                    None => "never".into(),
+                },
+                stale,
                 outcome: r.outcome.unwrap_or_else(|| "never polled".into()),
                 detail: r.detail.unwrap_or_default(),
                 failures: r.consecutive_failures,
@@ -348,10 +378,11 @@ fn read_rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
     let mut stmt = conn.prepare(
         "SELECT name, state, backend, backend_param, backend_extra, track, disable_reason, \
          recipe_dir, outcome, detail, flagged, consecutive_failures, \
-         available, behind_since, target FROM upstreams",
+         available, behind_since, target, last_success FROM upstreams",
     )?;
     let rows = stmt.query_map([], |r| {
         let behind_since: Option<i64> = r.get(13)?;
+        let last_success: Option<i64> = r.get(15)?;
         Ok(Row {
             name: r.get(0)?,
             state: r.get(1)?,
@@ -368,6 +399,7 @@ fn read_rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
             available: r.get(12)?,
             behind_since: behind_since.map(|v| v as u64),
             target: r.get(14)?,
+            last_success: last_success.map(|v| v as u64),
         })
     })?;
     let mut out = Vec::new();
@@ -426,24 +458,30 @@ fn registry_of(recipe_dir: &str) -> Option<String> {
 /// on every poll and should stay calm and out of the way, not grab
 /// attention like a real failure. Disabled rows sit at the very bottom.
 fn row_rank(r: &UpstreamRow) -> u8 {
+    // A month with no successful check outranks everything: the row is
+    // being polled, so nothing else on it flags, yet it has told us
+    // nothing about its upstream since before the last release.
+    if r.stale {
+        return 0;
+    }
     match r.state.as_str() {
-        "unwatchable" => 0,
+        "unwatchable" => 1,
         // rust-managed rows are a large, calm, expected class (interior
         // crates, never polled); sink them near disabled, above nothing
         // actionable.
-        "rustmanaged" => 6,
-        "disabled" => 7,
+        "rustmanaged" => 7,
+        "disabled" => 8,
         _ => {
             if r.outcome == "error" {
-                1
-            } else if r.available.is_some() {
                 2
-            } else if r.flagged {
+            } else if r.available.is_some() {
                 3
-            } else if r.outcome == "off-track" {
-                5
-            } else {
+            } else if r.flagged {
                 4
+            } else if r.outcome == "off-track" {
+                6
+            } else {
+                5
             }
         }
     }
@@ -478,16 +516,20 @@ mod tests {
     use rusqlite::params;
 
     const SCHEMA: &str = include_str!("../../upstream-watcher/migrations/0001_initial.sql");
+    const SCHEMA2: &str = include_str!("../../upstream-watcher/migrations/0002_events.sql");
     const SCHEMA3: &str = include_str!("../../upstream-watcher/migrations/0003_regeneration.sql");
     const SCHEMA4: &str = include_str!("../../upstream-watcher/migrations/0004_base_release.sql");
+    const SCHEMA8: &str = include_str!("../../upstream-watcher/migrations/0008_last_success.sql");
 
     fn db(root: &Path) -> Connection {
         let path = root.join("state/upstream-watcher/upstreams.db");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(SCHEMA2).unwrap();
         conn.execute_batch(SCHEMA3).unwrap();
         conn.execute_batch(SCHEMA4).unwrap();
+        conn.execute_batch(SCHEMA8).unwrap();
         conn
     }
 
@@ -509,7 +551,7 @@ mod tests {
         conn.execute(
             "INSERT INTO upstreams (name, state, backend, backend_param, backend_extra, \
              disable_reason, recipe_dir, added_at, outcome, last_poll, available, behind_since, \
-             target) VALUES (?1,?2,?3,?4,?5,?6,?7,'now',?8,?9,?10,?11,?12)",
+             target, last_success) VALUES (?1,?2,?3,?4,?5,?6,?7,'now',?8,?9,?10,?11,?12,?9)",
             params![
                 name,
                 state,
@@ -550,7 +592,7 @@ mod tests {
         let v = load_upstreams(root, 2_000_000).unwrap().unwrap();
         assert_eq!(
             v.counts,
-            Counts { watched: 2, unwatchable: 1, disabled: 1, rust_managed: 1 }
+            Counts { watched: 2, unwatchable: 1, disabled: 1, rust_managed: 1, stale: 0 }
         );
         // One list: unwatchable (needs decision) -> behind -> healthy ->
         // rust-managed (calm) -> disabled (bottom).
@@ -568,6 +610,96 @@ mod tests {
         let bash = v.upstreams.iter().find(|u| u.name == "bash").unwrap();
         assert_eq!(bash.state, "disabled");
         assert_eq!(bash.disable_reason.as_deref(), Some("tracking a fork"));
+    }
+
+    #[test]
+    fn a_freshly_polled_row_that_never_succeeds_is_stale_and_outranks_everything() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let conn = db(root);
+        let now = 100_000_000;
+        // kcoreaddons is the live shape: polled 20 minutes ago, every poll
+        // an error, so last_poll looks healthy and last_success is null.
+        insert(&conn, "kcoreaddons", "watched", "anitya", Some("kcoreaddons"), Some("Fedora"), None, Some("error"), None, None, None, None);
+        conn.execute("UPDATE upstreams SET last_poll = ?1 WHERE name = 'kcoreaddons'", params![now - 1200]).unwrap();
+        insert(&conn, "filesystem", "unwatchable", "none", None, None, None, None, None, None, None, None);
+        insert(&conn, "zlib", "watched", "github", Some("madler/zlib"), None, None, Some("unchanged"), Some(now - 3600), None, None, None);
+        drop(conn);
+
+        let v = load_upstreams(root, now as u64).unwrap().unwrap();
+        assert_eq!(v.counts.stale, 1);
+        // Stale sorts above even an unwatchable row wanting a decision.
+        assert_eq!(
+            v.upstreams.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(),
+            vec!["kcoreaddons", "filesystem", "zlib"]
+        );
+        let k = &v.upstreams[0];
+        assert!(k.stale);
+        assert_eq!(k.last_success, None);
+        assert_eq!(k.last_success_age, "never");
+        let z = v.upstreams.iter().find(|u| u.name == "zlib").unwrap();
+        assert!(!z.stale);
+        assert_eq!(z.last_success_age, "1h");
+    }
+
+    #[test]
+    fn staleness_turns_over_at_thirty_days_and_only_for_watched_rows() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let conn = db(root);
+        let now: i64 = 100_000_000;
+        let day = 86_400;
+        insert(&conn, "just-inside", "watched", "anitya", Some("a"), None, None, Some("unchanged"), Some(now - 30 * day), None, None, None);
+        insert(&conn, "just-outside", "watched", "anitya", Some("b"), None, None, Some("unchanged"), Some(now - 30 * day - 1), None, None, None);
+        // Never-polled rows in a deliberate opt-out state are not stale --
+        // they are a curation decision, not a broken backend.
+        insert(&conn, "rust-serde", "rustmanaged", "cratesio", Some("serde"), None, None, None, None, None, None, None);
+        insert(&conn, "bash", "disabled", "anitya", Some("bash"), None, Some("forked"), None, None, None, None, None);
+        insert(&conn, "filesystem", "unwatchable", "none", None, None, None, None, None, None, None, None);
+        drop(conn);
+
+        let v = load_upstreams(root, now as u64).unwrap().unwrap();
+        assert_eq!(v.counts.stale, 1, "only just-outside crosses the window");
+        let by = |n: &str| v.upstreams.iter().find(|u| u.name == n).unwrap();
+        assert!(!by("just-inside").stale);
+        assert!(by("just-outside").stale);
+        assert!(!by("rust-serde").stale);
+        assert!(!by("bash").stale);
+        assert!(!by("filesystem").stale);
+    }
+
+    #[test]
+    fn migration_backfills_last_success_from_the_event_trail() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("state/upstream-watcher/upstreams.db");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(SCHEMA2).unwrap();
+        conn.execute_batch(SCHEMA3).unwrap();
+        conn.execute_batch(SCHEMA4).unwrap();
+        // Pre-migration shape: an erroring row whose trail remembers when it
+        // last worked, and one that has only ever errored.
+        for (n, o) in [("attica", "error"), ("kio", "error")] {
+            conn.execute(
+                "INSERT INTO upstreams (name, state, backend, recipe_dir, added_at, outcome, last_poll) \
+                 VALUES (?1, 'watched', 'anitya', ?2, 'now', ?3, 99_000_000)",
+                params![n, format!("/r/{n}"), o],
+            )
+            .unwrap();
+        }
+        conn.execute("INSERT INTO upstream_events (name, at, outcome, detail) VALUES ('attica', 90000000, 'unchanged', '')", []).unwrap();
+        conn.execute("INSERT INTO upstream_events (name, at, outcome, detail) VALUES ('attica', 95000000, 'error', 'http 404')", []).unwrap();
+        conn.execute("INSERT INTO upstream_events (name, at, outcome, detail) VALUES ('kio', 95000000, 'error', 'no mapping')", []).unwrap();
+        conn.execute_batch(SCHEMA8).unwrap();
+        drop(conn);
+
+        let v = load_upstreams(d.path(), 100_000_000).unwrap().unwrap();
+        let by = |n: &str| v.upstreams.iter().find(|u| u.name == n).unwrap();
+        // The newest non-error event, not the error that overwrote the row.
+        assert_eq!(by("attica").last_success, Some(90_000_000));
+        assert_eq!(by("kio").last_success, None);
+        assert_eq!(v.counts.stale, 2, "both are months past a success");
     }
 
     #[test]
@@ -595,9 +727,9 @@ mod tests {
         // A deliberate pin (off-track) must sort below a healthy row and a
         // waiting bump, just above disabled -- it re-fires every poll and is
         // expected, not a failure that should grab attention.
-        insert(&conn, "zlib", "watched", "github", Some("madler/zlib"), None, None, Some("unchanged"), None, None, None, None);
-        insert(&conn, "clang", "watched", "github", Some("llvm/llvm-project"), None, None, Some("off-track"), None, None, None, None);
-        insert(&conn, "acl", "watched", "anitya", Some("acl"), None, None, Some("submitted"), None, Some("2.3.2"), Some(1), Some("01TGTACL"));
+        insert(&conn, "zlib", "watched", "github", Some("madler/zlib"), None, None, Some("unchanged"), Some(1_999_900), None, None, None);
+        insert(&conn, "clang", "watched", "github", Some("llvm/llvm-project"), None, None, Some("off-track"), Some(1_999_900), None, None, None);
+        insert(&conn, "acl", "watched", "anitya", Some("acl"), None, None, Some("submitted"), Some(1_999_900), Some("2.3.2"), Some(1), Some("01TGTACL"));
         insert(&conn, "bash", "disabled", "anitya", Some("bash"), None, Some("forked"), None, None, None, None, None);
         drop(conn);
         let v = load_upstreams(root, 2_000_000).unwrap().unwrap();
@@ -612,9 +744,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
         let conn = db(root);
-        insert(&conn, "isl", "watched", "index", Some("https://libisl.sourceforge.io/"), Some("isl-(.+)\\.tar"), None, Some("unchanged"), None, None, None, None);
+        insert(&conn, "isl", "watched", "index", Some("https://libisl.sourceforge.io/"), Some("isl-(.+)\\.tar"), None, Some("unchanged"), Some(999), None, None, None);
         conn.execute("UPDATE upstreams SET track = 'return v.minor % 2 == 0' WHERE name = 'isl'", []).unwrap();
-        insert(&conn, "zlib", "watched", "github", Some("madler/zlib"), None, None, Some("unchanged"), None, None, None, None);
+        insert(&conn, "zlib", "watched", "github", Some("madler/zlib"), None, None, Some("unchanged"), Some(999), None, None, None);
         drop(conn);
         let v = load_upstreams(root, 1000).unwrap().unwrap();
         let isl = v.upstreams.iter().find(|u| u.name == "isl").unwrap();
