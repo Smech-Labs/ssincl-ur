@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::manifests::ManifestSource;
 use crate::options::ApplyOptions;
 use crate::plan::{FetchSpec, Plan, PlanOptions, RemoveBlocker};
-use crate::result::TxResult;
+use crate::result::{NeedsReboot, TxResult};
 use crate::store::PayloadStore;
 
 /// Transaction engine. Holds the live `pkg-state::State`, a borrowed
@@ -148,7 +148,7 @@ impl<'r, 's> Engine<'r, 's> {
     fn build_plan(&self, closure: Closure, relaxed: Vec<ResolutionError>) -> Result<Plan, Error> {
         let fetches = derive_fetches(self.manifests, &closure)?;
         let estimated_disk = sum_install_bytes(self.repo, &closure);
-        let gc_checks = self.scan_remove_blockers(&closure);
+        let gc_checks = self.scan_remove_blockers(&closure).blockers;
         Ok(Plan {
             closure,
             fetches,
@@ -203,8 +203,9 @@ impl<'r, 's> Engine<'r, 's> {
     /// 6. Triggers and needs-restart are wired; `TxResult` carries
     ///    install + remove ids (upgrade-new ends up under
     ///    `installed`, upgrade-old under `removed`),
-    ///    `triggers_run`, `needs_restart`, and -- when `opts.force`
-    ///    bypassed pre-flight blockers -- `overridden_blockers`.
+    ///    `triggers_run`, `needs_restart`, `needs_reboot`, and --
+    ///    when `opts.force` bypassed pre-flight blockers --
+    ///    `overridden_blockers`.
     pub fn apply_with(&mut self, plan: Plan, opts: ApplyOptions) -> Result<TxResult, Error> {
         // Decide on what is true now, not on what the operator reviewed
         // however long ago. The /proc side (mapped libraries, loaded
@@ -212,15 +213,16 @@ impl<'r, 's> Engine<'r, 's> {
         // installed-package set is still this Engine's `State` snapshot,
         // so a package another process installed since `open()` is not
         // visible either way (see pkg-state's missing open() lock).
-        let live_blockers = self.scan_remove_blockers(&plan.closure);
-        let overridden_blockers = if live_blockers.is_empty() {
+        let live = self.scan_remove_blockers(&plan.closure);
+        let needs_reboot = live.needs_reboot;
+        let overridden_blockers = if live.blockers.is_empty() {
             Vec::new()
         } else if opts.force {
             // Report what was actually overridden at apply time, which
             // may differ from what plan() showed in either direction.
-            live_blockers
+            live.blockers
         } else {
-            return Err(Error::Blocked(live_blockers));
+            return Err(Error::Blocked(live.blockers));
         };
 
         let mut to_remove: Vec<(pkg_state::PackageId, Manifest)> =
@@ -355,6 +357,7 @@ impl<'r, 's> Engine<'r, 's> {
             removed,
             triggers_run,
             needs_restart,
+            needs_reboot,
             overridden_blockers,
         })
     }
@@ -455,7 +458,7 @@ impl<'r, 's> Engine<'r, 's> {
         }
     }
 
-    fn scan_remove_blockers(&self, closure: &Closure) -> Vec<RemoveBlocker> {
+    fn scan_remove_blockers(&self, closure: &Closure) -> RemovalScan {
         // The candidate set is everything leaving installed/ in this
         // transaction: explicit removes plus the old side of every
         // upgrade. Pre-fix, upgrade-old was excluded entirely -- so a
@@ -478,7 +481,7 @@ impl<'r, 's> Engine<'r, 's> {
         all_candidates.extend(upgrade_old_candidates.iter().cloned());
 
         if all_candidates.is_empty() {
-            return Vec::new();
+            return RemovalScan::default();
         }
 
         let scanner = pkg_gc::Scanner::new(self.rootfs.clone(), self.proc_dir.clone());
@@ -524,10 +527,16 @@ impl<'r, 's> Engine<'r, 's> {
             pkg_gc::RemoveBlocker::RunningProcessHolds { mapped_path, .. } => mapped_path
                 .to_str()
                 .is_some_and(|p| post_paths.contains(p)),
-            // A loaded module is not fixed by the replacement arriving, and an
-            // unavailable scan is not evidence of anything -- both stand.
-            pkg_gc::RemoveBlocker::KernelModuleHolds { .. }
-            | pkg_gc::RemoveBlocker::ScanUnavailable { .. } => false,
+            // A loaded module whose .ko the post-state still owns at the same
+            // path is being overwritten, not taken away -- see the
+            // `needs_reboot` note below. One whose path is gone (a kernel
+            // *version* bump moves /usr/lib/modules/<ver>/) really is a
+            // removal under a running kernel, and stands.
+            pkg_gc::RemoveBlocker::KernelModuleHolds { path, .. } => {
+                path.to_str().is_some_and(|p| post_paths.contains(p))
+            }
+            // An unavailable scan is not evidence of anything.
+            pkg_gc::RemoveBlocker::ScanUnavailable { .. } => false,
         };
 
         // Upgrade-old candidates drop two of the three blocker kinds, because
@@ -551,27 +560,50 @@ impl<'r, 's> Engine<'r, 's> {
         //   which trains operators to pass --force habitually and so bypass
         //   the removal blockers that are the point of the mechanism.
         //
-        // `KernelModuleHolds` stays a blocker for both: a module loaded
-        // against the old image is not fixed by a userspace restart.
-        raw.into_iter()
-            .filter_map(|(package, reason)| {
-                let replaced_not_removed = upgrade_old_candidates.contains(&package)
-                    && matches!(
-                        reason,
-                        pkg_gc::RemoveBlocker::InstalledBinaryNeeds { .. }
-                            | pkg_gc::RemoveBlocker::RunningProcessHolds { .. }
-                    );
-                // ... and any candidate whose subject the post-state still
-                // supplies: the thing the blocker protects has not gone away,
-                // it has changed owner.
-                if replaced_not_removed || still_supplied(&reason) {
-                    None
-                } else {
-                    Some(RemoveBlocker { package, reason })
+        // `KernelModuleHolds` is not on that list, because a loaded module is
+        // NOT fixed by a userspace restart -- but it is not automatically a
+        // removal either. It is decided by path, in `still_supplied` above:
+        // linux-kernel-stable 7.1.5-4 -> 7.1.5-5 ships kvm-intel.ko at the
+        // same /usr/lib/modules/7.1.5-stable/... path, so the file is
+        // overwritten while the module goes on executing from memory. Nothing
+        // is pulled out from under the running kernel; it just runs the old
+        // code until reboot, which is `needs_reboot` -- the module-level
+        // analogue of `needs_restart`. Blocking it made every kernel rebuild
+        // refuse while its sibling linux-kernel-stable/boot, the very image
+        // those modules belong to, was replaced in the same transaction
+        // unblocked.
+        let mut scan = RemovalScan::default();
+        for (package, reason) in raw {
+            let replaced_not_removed = upgrade_old_candidates.contains(&package)
+                && matches!(
+                    reason,
+                    pkg_gc::RemoveBlocker::InstalledBinaryNeeds { .. }
+                        | pkg_gc::RemoveBlocker::RunningProcessHolds { .. }
+                );
+            // ... and any candidate whose subject the post-state still
+            // supplies: the thing the blocker protects has not gone away,
+            // it has changed owner.
+            if replaced_not_removed || still_supplied(&reason) {
+                if let pkg_gc::RemoveBlocker::KernelModuleHolds { module, path } = reason {
+                    scan.needs_reboot.push(NeedsReboot { module, path });
                 }
-            })
-            .collect()
+                continue;
+            }
+            scan.blockers.push(RemoveBlocker { package, reason });
+        }
+        scan
     }
+}
+
+/// What one pre-flight removal scan concluded: the removals that are
+/// genuinely unsafe, and the loaded kernel modules this transaction
+/// overwrites in place. The two are complements -- a module that lands in
+/// `needs_reboot` is one that did *not* block -- so they are produced
+/// together rather than by two walks that could disagree.
+#[derive(Debug, Default)]
+struct RemovalScan {
+    blockers: Vec<RemoveBlocker>,
+    needs_reboot: Vec<NeedsReboot>,
 }
 
 fn state_view_from(state: &State) -> StateView {

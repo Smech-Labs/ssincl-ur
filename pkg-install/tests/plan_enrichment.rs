@@ -138,7 +138,7 @@ fn gc_checks_blocks_remove_of_loaded_kernel_module() {
     let blocker = &plan.gc_checks[0];
     assert_eq!(blocker.package.name, "nv");
     match &blocker.reason {
-        BlockerReason::KernelModuleHolds { module } => assert_eq!(module, "nvidia"),
+        BlockerReason::KernelModuleHolds { module, .. } => assert_eq!(module, "nvidia"),
         other => panic!("expected KernelModuleHolds, got {other:?}"),
     }
 }

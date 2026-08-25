@@ -116,6 +116,11 @@ pub struct TxResult {
     pub removed: Vec<PackageId>,
     pub triggers_run: Vec<TriggerResult>,
     pub needs_restart: Vec<NeedsRestart>,
+    /// Loaded kernel modules whose `.ko` this transaction overwrote in
+    /// place. `needs_restart` one level down: the module goes on
+    /// executing the code already in memory, and the new file takes
+    /// effect at the next boot.
+    pub needs_reboot: Vec<NeedsReboot>,
     /// Blockers that `apply_with(force=true)` overrode. Empty when
     /// strict `apply` was called or when there were none.
     pub overridden_blockers: Vec<RemoveBlocker>,

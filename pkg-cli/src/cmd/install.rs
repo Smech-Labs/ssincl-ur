@@ -286,6 +286,10 @@ pub(crate) fn render_result(r: &pkg_install::TxResult, json: bool) -> String {
                 "command": n.command,
                 "stale":   n.stale_mappings,
             })).collect::<Vec<_>>(),
+            "needs_reboot": r.needs_reboot.iter().map(|n| serde_json::json!({
+                "module": n.module,
+                "path":   n.path,
+            })).collect::<Vec<_>>(),
             "overridden_blockers": r.overridden_blockers.len(),
         });
         return serde_json::to_string_pretty(&v).unwrap();
@@ -302,6 +306,15 @@ pub(crate) fn render_result(r: &pkg_install::TxResult, json: bool) -> String {
         out.push_str("\nneeds restart (still running the replaced files):");
         for n in &r.needs_restart {
             out.push_str(&format!("\n  pid {} {}", n.pid, n.command));
+        }
+    }
+    // The module-level twin of the above: the .ko was overwritten under a
+    // module that is still executing the old build. Nothing broke, and
+    // nothing will report it later -- so it is said here or not at all.
+    if !r.needs_reboot.is_empty() {
+        out.push_str("\nneeds reboot (loaded modules whose files were replaced):");
+        for n in &r.needs_reboot {
+            out.push_str(&format!("\n  {}", n.module));
         }
     }
     if !r.overridden_blockers.is_empty() {
@@ -346,6 +359,22 @@ mod tests {
             removed: mk(removed, "rm"),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_replaced_loaded_module_is_reported_as_needing_a_reboot() {
+        // The signal that replaces the blocker a kernel-module upgrade used
+        // to raise. Nothing else in the transaction mentions it, so if this
+        // line is missing the operator simply never learns the running
+        // kernel is still on the old build.
+        let mut r = result(2, 1);
+        r.needs_reboot = vec![pkg_install::NeedsReboot {
+            module: "kvm_intel".into(),
+            path: "/usr/lib/modules/7.1.5-stable/kernel/arch/x86/kvm/kvm-intel.ko".into(),
+        }];
+        let s = render_result(&r, false);
+        assert!(s.contains("needs reboot"), "{s}");
+        assert!(s.contains("kvm_intel"), "{s}");
     }
 
     #[test]

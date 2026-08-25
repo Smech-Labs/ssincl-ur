@@ -2,8 +2,34 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-08-23"
+last_updated = "2026-08-24"
 notes = """
+2026-08-24 (maintainer-approved, spans pkg-gc + pkg-cli): a loaded
+kernel module no longer blocks an upgrade that overwrites its .ko in
+place. `sudo pkg upgrade` on the live VM refused linux-kernel-stable
+7.1.5-4 -> 7.1.5-5 with "kernel module 'kvm_intel' is loaded", while
+linux-kernel-stable/boot -- the very image those modules belong to --
+was replaced in the same transaction unblocked. Both releases ship
+kvm-intel.ko at /usr/lib/modules/7.1.5-stable/..., so nothing was being
+taken away from the running kernel: the file is overwritten and the
+module goes on executing from memory.
+
+The rule is now drawn by path, not by "is this an upgrade".
+KernelModuleHolds joins the post-state test in scan_remove_blockers
+(`still_supplied`): if the post-state still owns the .ko path, this is
+a replacement and it lands on the new TxResult.needs_reboot instead --
+the module-level analogue of needs_restart, rendered by pkg-cli. If the
+path is gone (a kernel version bump moves /usr/lib/modules/<ver>/
+wholesale) it stays a blocker and --force stays the only way past. Pure
+removals are untouched.
+
+scan_remove_blockers returns a RemovalScan { blockers, needs_reboot }
+rather than a Vec, so the blocked and replaced sets are produced by one
+walk and cannot disagree. Two tests in tests/install_apply.rs pin both
+halves; docs/design/install.md gained the "Replacement is not removal"
+rule, which the earlier RunningProcessHolds carve-out had established
+in code without ever being written down.
+
 2026-08-23 (ManifestSource, maintainer-approved, third stage of the client
 index-scaling work): the engine no longer reads file lists off the resolution
 index. New `ManifestSource` trait, new `open_with_manifests` /

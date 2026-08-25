@@ -9,7 +9,8 @@ use crate::plan::RemoveBlocker;
 /// (advisory) trigger outcomes -- failures here are warnings, not
 /// rollbacks; `needs_restart` is the pre-commit DT_NEEDED /
 /// `/proc/<pid>/maps` scan that names processes pinned to a now-stale
-/// library; `overridden_blockers` records the GC blockers that
+/// library; `needs_reboot` names the loaded kernel modules whose `.ko`
+/// this transaction overwrote in place; `overridden_blockers` records the GC blockers that
 /// `apply_with(force=true)` deliberately bypassed (empty for strict
 /// `apply`).
 #[derive(Debug, Default)]
@@ -18,7 +19,22 @@ pub struct TxResult {
     pub removed: Vec<PackageId>,
     pub triggers_run: Vec<TriggerResult>,
     pub needs_restart: Vec<NeedsRestart>,
+    pub needs_reboot: Vec<NeedsReboot>,
     pub overridden_blockers: Vec<RemoveBlocker>,
+}
+
+/// A kernel module that was loaded when this transaction overwrote the
+/// `.ko` it came from. The module keeps executing the code already in
+/// memory; the new file only takes effect on the next boot.
+///
+/// This is `needs_restart` one level down. Both name the same situation --
+/// live code outliving the bytes it was loaded from -- and both exist so
+/// the operator learns it from the transaction rather than from a driver
+/// behaving like the old build days later.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NeedsReboot {
+    pub module: String,
+    pub path: std::path::PathBuf,
 }
 
 /// Re-export of `pkg_gc::NeedsRestart`. Each entry names a process

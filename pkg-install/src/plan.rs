@@ -145,8 +145,9 @@ pub fn describe_blockers(blockers: &[RemoveBlocker]) -> String {
 ///   ELF still DT_NEEDs a soname provided by this package.
 /// - `RunningProcessHolds { pid, mapped_path }` -- a live process has
 ///   one of this package's files mapped (via `/proc/<pid>/maps`).
-/// - `KernelModuleHolds { module }` -- a `.ko` shipped by this
-///   package is currently loaded (per `/proc/modules`).
+/// - `KernelModuleHolds { module, path }` -- a `.ko` shipped by this
+///   package is currently loaded (per `/proc/modules`). `path` is how
+///   `Engine` tells a replaced module from a removed one.
 pub use pkg_gc::RemoveBlocker as BlockerReason;
 
 #[cfg(test)]
@@ -156,7 +157,10 @@ mod blocker_tests {
     fn blocker(name: &str, module: &str) -> RemoveBlocker {
         RemoveBlocker {
             package: pkg_state::PackageId::new(name, "bin"),
-            reason: BlockerReason::KernelModuleHolds { module: module.into() },
+            reason: BlockerReason::KernelModuleHolds {
+                module: module.into(),
+                path: format!("/usr/lib/modules/7.1.5/{module}.ko").into(),
+            },
         }
     }
 

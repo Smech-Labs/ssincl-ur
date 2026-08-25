@@ -233,7 +233,16 @@ fn refuses_when_kernel_module_loaded() {
         .check_removable(&state, &PackageId::new("myfs", "module"))
         .unwrap_err();
     match err {
-        RemoveBlocker::KernelModuleHolds { module } => assert_eq!(module, "myfs"),
+        RemoveBlocker::KernelModuleHolds { module, path } => {
+            assert_eq!(module, "myfs");
+            // The path is what tells an upgrade (same path, file replaced)
+            // from a removal (path gone), so it has to be the .ko that
+            // matched, not just any file in the package.
+            assert_eq!(
+                path,
+                std::path::PathBuf::from("/usr/lib/modules/6.7.0/extra/myfs.ko")
+            );
+        }
         other => panic!("expected KernelModuleHolds, got {other:?}"),
     }
 }
@@ -269,7 +278,13 @@ fn refuses_when_compressed_kernel_module_loaded() {
         .check_removable(&state, &PackageId::new("myfs", "module"))
         .unwrap_err();
     match err {
-        RemoveBlocker::KernelModuleHolds { module } => assert_eq!(module, "my_fs"),
+        RemoveBlocker::KernelModuleHolds { module, path } => {
+            assert_eq!(module, "my_fs");
+            assert_eq!(
+                path,
+                std::path::PathBuf::from("/usr/lib/modules/6.7.0/extra/my-fs.ko.zst")
+            );
+        }
         other => panic!("expected KernelModuleHolds, got {other:?}"),
     }
 }

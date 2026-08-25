@@ -2,8 +2,22 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-gc.md"
 progress_pct = 90
-last_updated = "2026-07-27"
+last_updated = "2026-08-24"
 notes = """
+2026-08-24 (maintainer-approved, spans pkg-install): RemoveBlocker::
+KernelModuleHolds now carries `path` -- the .ko the loaded module came
+from -- alongside the module name. pkg-gc's own verdict is unchanged: a
+loaded module still blocks its package's removal, and the Display text
+is byte-identical. The path exists because pkg-gc reports a fact about
+live state while only the caller knows the transaction shape, and the
+two answers differ: linux-kernel-stable 7.1.5-4 -> 7.1.5-5 ships
+kvm-intel.ko at the same path (the file is overwritten under a module
+that goes on executing from memory), whereas a kernel version bump
+moves /usr/lib/modules/<ver>/ wholesale and really does take the
+running kernel's modules away. pkg-install decides between them by
+asking whether the post-state still owns `path`. Spec block in
+docs/components/pkg-gc.md updated to match.
+
 2026-07-27 (review sweep, BLOCKER): the DT_NEEDED liveness scan is now
 fail-closed on ELF read errors, matching what the /proc scans already
 did. Pre-fix, collect_binary_needs matched elf::read_deps with

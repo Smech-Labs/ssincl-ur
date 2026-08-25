@@ -84,6 +84,10 @@ Override with `--force` (see "The one override" below). "No guarantees" caveat: 
 
 The same scan answers `needs-restart` after upgrade -- if a process maps an old library that's been replaced, the process needs a restart to pick up the new one.
 
+**Replacement is not removal.** All three roots are asked about a *removal*, and the old side of an upgrade only looks like one. A blocker whose subject the post-state still supplies has lost nothing: the soname is still provided, the mapped path is still owned, the loaded module's `.ko` is still shipped at the same path. Those turn into the needs-restart class of signal rather than a refusal -- `needs-restart` for a process on a replaced library, `needs-reboot` for a loaded kernel module whose file was overwritten under it. A kernel *version* bump is the case that still blocks: it moves `/usr/lib/modules/<ver>/` wholesale, so the running kernel's modules really are being taken away.
+
+The line is drawn by path, not by "is this an upgrade". Keeping every in-use upgrade a refusal is what trains an operator to type `--force` by reflex, and that costs the mechanism the removals it exists to catch.
+
 ## The one override
 
 There is exactly one override flag, `--force`, and it means **"I know, do it anyway."** It is `--yes` with teeth: not "skip the prompt" but "proceed past the refusal."

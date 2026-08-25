@@ -23,6 +23,11 @@ pub enum RemoveBlocker {
     },
     KernelModuleHolds {
         module: String,
+        /// The `.ko` file in the candidate that carries this module.
+        /// Callers that know the transaction shape need it to tell a
+        /// module whose file is being *replaced* (upgrade in place --
+        /// the path survives) from one whose file is being taken away.
+        path: PathBuf,
     },
     /// A required /proc safety scan could not be performed for a reason
     /// other than the path being absent (e.g. /proc unreadable). Fail
@@ -48,7 +53,7 @@ impl std::fmt::Display for RemoveBlocker {
                 pid,
                 mapped_path.display()
             ),
-            RemoveBlocker::KernelModuleHolds { module } => {
+            RemoveBlocker::KernelModuleHolds { module, .. } => {
                 write!(f, "kernel module '{}' is loaded", module)
             }
             RemoveBlocker::ScanUnavailable { what } => {
@@ -162,7 +167,7 @@ impl Scanner {
     }
 
     fn module_blocker(&self, manifest: &Manifest) -> Option<RemoveBlocker> {
-        let module_basenames: Vec<String> = manifest
+        let modules: Vec<(String, PathBuf)> = manifest
             .files
             .iter()
             .filter_map(|f| match f {
@@ -170,12 +175,12 @@ impl Scanner {
                     Path::new(&r.path)
                         .file_stem()
                         .and_then(|s| s.to_str())
-                        .map(sanitize_modname)
+                        .map(|stem| (sanitize_modname(stem), PathBuf::from(&r.path)))
                 }
                 _ => None,
             })
             .collect();
-        if module_basenames.is_empty() {
+        if modules.is_empty() {
             return None;
         }
         let loaded = match proc_modules::loaded(&self.proc_dir) {
@@ -186,9 +191,12 @@ impl Scanner {
                 });
             }
         };
-        for name in &module_basenames {
+        for (name, path) in &modules {
             if loaded.iter().any(|m| m == name) {
-                return Some(RemoveBlocker::KernelModuleHolds { module: name.clone() });
+                return Some(RemoveBlocker::KernelModuleHolds {
+                    module: name.clone(),
+                    path: path.clone(),
+                });
             }
         }
         None

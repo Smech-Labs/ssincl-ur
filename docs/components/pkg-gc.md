@@ -50,7 +50,12 @@ pub fn needs_restart(transaction: &Transaction<'_>) -> Vec<NeedsRestart>;
 pub enum RemoveBlocker {
     InstalledBinaryNeeds { binary: PathBuf, soname: String },
     RunningProcessHolds { pid: i32, mapped_path: PathBuf },
-    KernelModuleHolds { module: String },
+    /// `path` is the `.ko` the loaded module came from. pkg-gc reports the
+    /// fact; only a caller that knows the transaction shape can tell a
+    /// module whose file is being *replaced* (upgrade in place, the path
+    /// survives in the post-state) from one whose file is going away
+    /// (a kernel version bump moves the whole modules tree).
+    KernelModuleHolds { module: String, path: PathBuf },
     /// A required safety scan could not be performed for a reason other
     /// than the path being absent -- an unreadable /proc, a malformed
     /// ELF among the retained binaries. Fail closed: refuse the removal

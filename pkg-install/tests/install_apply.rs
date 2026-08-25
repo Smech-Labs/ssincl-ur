@@ -1469,3 +1469,112 @@ fn force_records_the_blockers_live_at_apply_time() {
         BlockerReason::RunningProcessHolds { pid: 9001, .. }
     ));
 }
+
+/// The live case: linux-kernel-stable 7.1.5-4 -> 7.1.5-5 with kvm_intel
+/// loaded. Both releases ship the .ko at the same path, so the upgrade
+/// overwrites the file under a module that goes on executing from memory --
+/// nothing is taken away from the running kernel. Blocking it made every
+/// kernel rebuild refuse while the sibling boot subpackage, the very image
+/// those modules belong to, was replaced in the same transaction unblocked.
+#[test]
+fn upgrade_replacing_a_loaded_module_in_place_is_a_reboot_not_a_blocker() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let ko = "/usr/lib/modules/7.1.5-stable/kernel/arch/x86/kvm/kvm-intel.ko";
+    let v1_content = b"module rel 4";
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        ko,
+        v1_content,
+        manifest_with_one_file("linux-kernel-stable", "7.1.5", ko, v1_content),
+    );
+    // /proc/modules spells it with an underscore; the shipped file has a dash.
+    std::fs::write(proc_dir.path().join("modules"), "kvm_intel 462848 0 - Live 0xff\n").unwrap();
+
+    let v2_content = b"module rel 5";
+    let (v2_manifest, v2_payload) = build_payload(
+        manifest_with_one_file("linux-kernel-stable", "7.1.6", ko, v2_content),
+        ko,
+        v2_content,
+    );
+    let store = MapStore::new();
+    store.insert(v2_manifest.payload.sha256.clone(), v2_payload);
+    let repo = RepoIndex::from_manifests([v2_manifest.clone()]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[Goal::Converge(Selected::from_manifest(&v2_manifest))])
+        .unwrap();
+    assert_eq!(plan.closure.upgrade.len(), 1);
+    assert!(plan.gc_checks.is_empty(), "not a removal: {:?}", plan.gc_checks);
+
+    let result = engine.apply(plan).unwrap();
+    assert_eq!(
+        std::fs::read(rootfs.path().join(ko.trim_start_matches('/'))).unwrap(),
+        v2_content
+    );
+
+    // Dropping the blocker is only honest if the operator still learns the
+    // running kernel is on the old build until it reboots.
+    assert_eq!(result.needs_reboot.len(), 1);
+    assert_eq!(result.needs_reboot[0].module, "kvm_intel");
+    assert_eq!(result.needs_reboot[0].path, std::path::PathBuf::from(ko));
+}
+
+/// The other half of the same rule. A kernel *version* bump moves the whole
+/// /usr/lib/modules/<ver>/ tree, so the running kernel's modules really are
+/// being taken away -- no path in the post-state owns them. That still
+/// blocks, and --force is still the only way past it.
+#[test]
+fn upgrade_that_moves_the_module_tree_still_blocks() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let old_ko = "/usr/lib/modules/7.1.5-stable/kernel/arch/x86/kvm/kvm-intel.ko";
+    let new_ko = "/usr/lib/modules/7.2.0-stable/kernel/arch/x86/kvm/kvm-intel.ko";
+    let v1_content = b"7.1.5 module";
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        old_ko,
+        v1_content,
+        manifest_with_one_file("linux-kernel-stable", "7.1.5", old_ko, v1_content),
+    );
+    std::fs::write(proc_dir.path().join("modules"), "kvm_intel 462848 0 - Live 0xff\n").unwrap();
+
+    let v2_content = b"7.2.0 module";
+    let (v2_manifest, v2_payload) = build_payload(
+        manifest_with_one_file("linux-kernel-stable", "7.2.0", new_ko, v2_content),
+        new_ko,
+        v2_content,
+    );
+    let store = MapStore::new();
+    store.insert(v2_manifest.payload.sha256.clone(), v2_payload);
+    let repo = RepoIndex::from_manifests([v2_manifest.clone()]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[Goal::Converge(Selected::from_manifest(&v2_manifest))])
+        .unwrap();
+    assert_eq!(plan.gc_checks.len(), 1);
+    assert!(matches!(
+        plan.gc_checks[0].reason,
+        BlockerReason::KernelModuleHolds { .. }
+    ));
+    let err = engine.apply(plan).unwrap_err();
+    let msg = format!("{err}");
+    assert!(msg.contains("kvm_intel"), "names the module: {msg}");
+    assert!(rootfs.path().join(old_ko.trim_start_matches('/')).exists());
+}

@@ -33,7 +33,10 @@ fn remove_blocker_display_for_each_variant() {
     };
     assert_eq!(format!("{proc}"), "pid 4242 maps /usr/lib/libx.so");
 
-    let module = RemoveBlocker::KernelModuleHolds { module: "ext4".into() };
+    let module = RemoveBlocker::KernelModuleHolds {
+        module: "ext4".into(),
+        path: PathBuf::from("/usr/lib/modules/6.7.0/kernel/fs/ext4/ext4.ko"),
+    };
     assert_eq!(format!("{module}"), "kernel module 'ext4' is loaded");
 }
 
