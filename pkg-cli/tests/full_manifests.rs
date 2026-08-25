@@ -138,3 +138,44 @@ fn the_flat_dev_layout_is_read_by_extension() {
         assert_eq!(&*got, want);
     }
 }
+
+/// Two repos in a chain, both carrying the same package at the same N-V-R and
+/// so at the same key, but built to different artifacts. The engine asked for
+/// one payload digest; handing back the other repo's manifest because it
+/// happened to come first would install a package nobody resolved.
+#[test]
+fn a_repo_answering_for_the_key_with_another_artifact_is_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut roots = Vec::new();
+    let mut manifests = Vec::new();
+    for (i, marker) in ["first", "second"].iter().enumerate() {
+        let root = tmp.path().join(format!("repo{i}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut m = support::fixture_manifest("alpha", "1.0.0");
+        m.payload.sha256 = support::sha256_hex(marker.as_bytes());
+        support::write_manifest_canonical(&root, &m);
+        roots.push(root);
+        manifests.push(m);
+    }
+
+    // Resolution ran against the second repo -- because the first was added
+    // afterwards, or republished between planning and applying. The chain the
+    // engine then reads reaches the first repo's file for that key first, and
+    // it is a different artifact than the one that was planned.
+    let heads =
+        pkg_cli::common::repo_index_for(&soak_ctx(&roots[1..]), Facet::Resolve).expect("index");
+    let ctx = soak_ctx(&roots);
+    let source = FullManifests::new(&ctx, &heads).expect("manifest source");
+
+    let want = &manifests[1];
+    let sel = Selected::new(
+        pkg_resolve::PackageId::new(&want.package.name, &want.package.subpkg),
+        want.package.version.clone(),
+        want.package.release,
+        want.payload.sha256.clone(),
+    );
+    let got = source
+        .full(&sel)
+        .expect("no whole manifest for the second repo's artifact");
+    assert_eq!(&*got, want, "the chain answered with a different artifact");
+}
