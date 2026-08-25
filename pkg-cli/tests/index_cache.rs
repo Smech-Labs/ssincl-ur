@@ -33,7 +33,10 @@ fn manifest(i: usize) -> Manifest {
         deps: Deps::default(),
         multi_installable: MultiInstallable { enabled: false },
         drops: Drops::default(),
-        license: License { spdx: "MIT".into(), files: Vec::new() },
+        license: License {
+            spdx: "MIT".into(),
+            files: Vec::new(),
+        },
         files: Vec::new(),
         signature: Signature {
             algorithm: "ed25519".into(),
@@ -66,7 +69,10 @@ fn repo_fixture(dir: &Path) -> Vec<Manifest> {
         if n > 0 {
             pins.push(',');
         }
-        pins.push_str(&format!("\"{}\":{{\"version\":\"1.0.0\",\"release\":1}}", m.package.name));
+        pins.push_str(&format!(
+            "\"{}\":{{\"version\":\"1.0.0\",\"release\":1}}",
+            m.package.name
+        ));
     }
     pins.push_str("}}");
     let meta = dir.join("metadata");
@@ -113,7 +119,9 @@ fn entries(cache_home: &Path) -> Vec<PathBuf> {
 }
 
 fn load(dir: &Path, facet: Facet) -> Vec<Manifest> {
-    let idx = repo::load_current_tiered(dir, false, facet).expect("load").index;
+    let idx = repo::load_current_tiered(dir, false, facet)
+        .expect("load")
+        .index;
     idx.manifests().cloned().collect()
 }
 
@@ -132,14 +140,26 @@ fn env() -> (Env, Vec<Manifest>) {
     std::fs::create_dir_all(&repo).unwrap();
     set_cache_home(&cache);
     let manifests = repo_fixture(&repo);
-    (Env { _tmp: tmp, repo, cache, _guard: guard }, manifests)
+    (
+        Env {
+            _tmp: tmp,
+            repo,
+            cache,
+            _guard: guard,
+        },
+        manifests,
+    )
 }
 
 #[test]
 fn a_second_build_comes_back_identical() {
     let (e, _) = env();
     let first = load(&e.repo, Facet::Resolve);
-    assert_eq!(entries(&e.cache).len(), 1, "the first build stores one entry");
+    assert_eq!(
+        entries(&e.cache).len(),
+        1,
+        "the first build stores one entry"
+    );
     let second = load(&e.repo, Facet::Resolve);
     assert_eq!(first, second);
     assert_eq!(first.len(), population());
@@ -201,7 +221,11 @@ fn a_roll_reparses_only_what_moved() {
 
     // Roll the pointer so the exact key moves and the incremental path runs.
     write_targets(&e.repo, "v2");
-    assert_eq!(load(&e.repo, Facet::Resolve), want, "an unmoved manifest is reused, not re-read");
+    assert_eq!(
+        load(&e.repo, Facet::Resolve),
+        want,
+        "an unmoved manifest is reused, not re-read"
+    );
 
     // And a manifest whose file really did change IS re-read: restoring the
     // bytes changes the length back and the mtime forward.
@@ -240,7 +264,11 @@ fn rewriting_the_pin_file_invalidates() {
     let pins = e.repo.join("metadata/pins.json");
     // Drop one name from the pin set entirely.
     let text = std::fs::read_to_string(&pins).unwrap();
-    let cut = text.replacen(&format!(",\"{}\":{{\"version\":\"1.0.0\",\"release\":1}}", "pkg0001"), "", 1);
+    let cut = text.replacen(
+        &format!(",\"{}\":{{\"version\":\"1.0.0\",\"release\":1}}", "pkg0001"),
+        "",
+        1,
+    );
     assert_ne!(cut, text, "the fixture should name pkg0001");
     std::fs::write(&pins, cut).unwrap();
     assert_eq!(
@@ -255,7 +283,11 @@ fn the_facet_is_part_of_the_key() {
     let (e, _) = env();
     load(&e.repo, Facet::Resolve);
     load(&e.repo, Facet::Full);
-    assert_eq!(entries(&e.cache).len(), 2, "a head index must not answer for a full one");
+    assert_eq!(
+        entries(&e.cache).len(),
+        2,
+        "a head index must not answer for a full one"
+    );
 }
 
 /// A repo with no signed pointer is a tree somebody edits, so it is re-walked
@@ -281,7 +313,11 @@ fn a_corrupt_entry_is_dropped_and_rebuilt() {
     bytes[mid] ^= 0x01;
     std::fs::write(&entry, &bytes).unwrap();
 
-    assert_eq!(load(&e.repo, Facet::Resolve), want, "a bad entry rebuilds, it does not lie");
+    assert_eq!(
+        load(&e.repo, Facet::Resolve),
+        want,
+        "a bad entry rebuilds, it does not lie"
+    );
     let rewritten = std::fs::read(&entry).unwrap();
     assert_ne!(rewritten, bytes, "and the bad entry is replaced");
 }
@@ -310,4 +346,97 @@ fn an_unwritable_cache_is_slower_not_broken() {
     std::fs::set_permissions(&dir, perms).unwrap();
     assert_eq!(load(&e.repo, Facet::Resolve).len(), population());
     assert!(entries(&e.cache).is_empty());
+}
+
+/// Set `path`'s mtime `age` into the past.
+fn age(path: &Path, age: std::time::Duration) {
+    let when = std::time::SystemTime::now() - age;
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(when))
+        .unwrap();
+}
+
+const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// Nothing else collects this directory: whoever runs `pkg` writes an entry,
+/// so whoever runs `pkg` has to drop the dead ones. An entry is ~20 MiB, so a
+/// sweep that never fires is a cache that grows without bound.
+///
+/// The dead entry is a slot nothing writes any more -- a repo that was
+/// removed, or a facet no command asks for -- which is the only kind the TTL
+/// can ever reach. A slot still in use is rewritten before the sweep looks.
+#[test]
+fn an_entry_past_the_ttl_is_swept() {
+    let (e, _) = env();
+    load(&e.repo, Facet::Resolve);
+    let live = entries(&e.cache);
+    assert_eq!(live.len(), 1);
+
+    let dir = e.cache.join("pkg/index");
+    let dead = dir.join("0000000000000000000000000000000000000000000000000000000000000000.idx");
+    std::fs::write(&dead, b"stale\n").unwrap();
+    age(&dead, 40 * DAY);
+    // A file the sweep does not own, next to one it does.
+    let keep = dir.join("notes.txt");
+    std::fs::write(&keep, b"not an entry\n").unwrap();
+    age(&keep, 40 * DAY);
+
+    let stamp = dir.join(".last-prune");
+    let _ = std::fs::remove_file(&stamp);
+    write_targets(&e.repo, "v2");
+    load(&e.repo, Facet::Resolve);
+
+    assert!(!dead.exists(), "an entry past the TTL survived the sweep");
+    assert!(
+        keep.exists(),
+        "the sweep deleted a file that is not an entry"
+    );
+    assert!(
+        live[0].exists(),
+        "the sweep deleted the entry this run just wrote"
+    );
+    assert!(
+        stamp.exists(),
+        "the sweep left no stamp, so it will run again immediately"
+    );
+}
+
+#[test]
+fn a_fresh_entry_survives_the_sweep() {
+    let (e, _) = env();
+    load(&e.repo, Facet::Resolve);
+    let dir = e.cache.join("pkg/index");
+    let recent = dir.join("1111111111111111111111111111111111111111111111111111111111111111.idx");
+    std::fs::write(&recent, b"recent\n").unwrap();
+    age(&recent, 2 * DAY);
+
+    let _ = std::fs::remove_file(dir.join(".last-prune"));
+    write_targets(&e.repo, "v2");
+    load(&e.repo, Facet::Resolve);
+    assert!(recent.exists(), "an entry inside the TTL was swept");
+}
+
+/// The sweep walks the directory, so it is rate-limited rather than run on
+/// every store. A stamp younger than the interval means no walk at all.
+#[test]
+fn the_sweep_does_not_run_twice_in_a_day() {
+    let (e, _) = env();
+    load(&e.repo, Facet::Resolve);
+    let dir = e.cache.join("pkg/index");
+    let dead = dir.join("2222222222222222222222222222222222222222222222222222222222222222.idx");
+    std::fs::write(&dead, b"stale\n").unwrap();
+    age(&dead, 40 * DAY);
+
+    let stamp = dir.join(".last-prune");
+    // Hours old, so the interval being an interval -- and not merely a
+    // non-zero number of seconds -- is what keeps the sweep from running.
+    std::fs::write(&stamp, b"").unwrap();
+    age(&stamp, std::time::Duration::from_secs(2 * 3600));
+
+    write_targets(&e.repo, "v2");
+    load(&e.repo, Facet::Resolve);
+    assert!(dead.exists(), "the sweep ran again inside its own interval");
 }
