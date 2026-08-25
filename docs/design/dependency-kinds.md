@@ -21,7 +21,8 @@ this order, each shadowing the ones before it:
    ...). Either the whole prior stage (wholesale) or a curated set. Config, not
    recipe-authored.
 2. **Cross-recipe build deps** -- everything in `[build_deps].needed` and
-   `[build_deps].host_only`, merged, with their `dev` (headers/link stubs).
+   `[build_deps].host_only`, merged, with their `dev` (headers/link stubs), plus
+   the `.pc` modules those `dev` files declare `Requires:` on (Axis 4).
 3. **A host_only-only pass** -- the run bits of `host_only` names again, to
    guarantee a heavy prior-stage tool lands even when the curated floor omits it.
 4. **Probe tools** -- build-system tools (cmake, meson ...) the winning probe
@@ -108,14 +109,33 @@ floor would otherwise drop it -- and it is where the self-pin is dropped
 
 ### Axis 4 -- transitivity and resolution chain (identical)
 
-- Declared `[build_deps]` names are direct only. The **transitive runtime
-  closure** is computed at assembly time (`runtime_closure_specs`): the declared
-  set is closed under each package's runtime Requires (`package:` / `soname:`)
-  against the pinned chain snapshot, staging providers the floor lacks
-  (the dejagnu -> expect -> tcl case).
+Declared `[build_deps]` names are direct only, but **two** separate closures are
+computed over them at assembly time. Both apply to `needed` and `host_only`
+alike.
+
+- **The runtime closure** (`runtime_closure_specs`): the declared set is closed
+  under each package's runtime Requires (`package:` / `soname:`) against the
+  pinned chain snapshot, staging providers the floor lacks (the
+  dejagnu -> expect -> tcl case).
+- **The pkg-config closure** (`inherited_pkgconfig_reqs` feeding
+  `sysbuild_pkgconfig_specs`): a `.pc` module's `Requires:` line is a *build*
+  edge, because `pkg-config --cflags gdk-pixbuf-2.0` fails outright when
+  `libjpeg.pc` is absent. The `pkgconfig:` requires of the manifests staged for
+  the declared deps are harvested, every module already provided by something
+  staged is subtracted, and the remainder resolves in `ResolveMode::SysBuild` --
+  which follows each provider's own `.pc` requires onward. So naming
+  `gdk-pixbuf` stages libjpeg-turbo and libtiff without restating what the `.pc`
+  already records. Staging a `.pc`-shipping `dev` subpackage pulls its `lib`
+  along the ordinary `soname:` edge, so no link-time symlink dangles.
 - **Precedence:** overlay repos highest-first (per-closure store, then
   stage-dev), the buildroot floor last. A freshly rebuilt dep in the overlay
   shadows the seed copy in the floor.
+
+The pkg-config closure is seeded from the **declared deps alone** -- never the
+floor, the injected probe tools, or the runtime closure above. `elfutils/dev`
+requires `pkgconfig:liblzma`, and following requires reachable from injected
+state is exactly the leak `ResolveMode::Build` exists to prevent. A recipe that
+wants liblzma's `.pc` chain names `elfutils` itself.
 
 ## Floor vs build_deps (scope, not just contents)
 
