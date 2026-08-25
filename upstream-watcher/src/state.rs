@@ -95,6 +95,14 @@ pub trait LastSeenStore {
     fn clear_regenerate_requested(&self, _name: &str) -> Result<(), Error> {
         Ok(())
     }
+    /// Forget the fork point of a candidate that is no longer in review
+    /// (promoted, abandoned, gone). Without this the recorded hash keeps
+    /// diverging from the canonical body forever, and the row takes the
+    /// regenerate branch on every tick instead of polling. Stores that
+    /// do not track regeneration no-op.
+    fn clear_candidate_base(&self, _name: &str) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 /// The file-backed [`LastSeenStore`] over a watcher state root.

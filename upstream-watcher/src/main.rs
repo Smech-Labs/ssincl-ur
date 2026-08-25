@@ -33,7 +33,7 @@ use upstream_watcher::handoff::McpHandoff;
 use upstream_watcher::{
     Outcome, Scheduler, ServiceDefaults, SourceKind, Track, UreqFetcher, WatchConfig, WatchEntry,
     assess_bump, bump, bump_to_version_store, default_state_root, export_curation,
-    import_curation, import_file_state, load_state, poll_once, reconcile, submit_once,
+    import_curation, import_file_state, load_state, observe, poll_once, reconcile, submit_once,
     submit_once_store, watch_db, watch_entry,
 };
 
@@ -45,6 +45,7 @@ const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --ani
        upstream-watcher import [--state-root DIR]
        upstream-watcher export-curation [-o FILE] [--state-root DIR]
        upstream-watcher import-curation FILE [--state-root DIR]
+       upstream-watcher check  --recipe NAME [--state-root DIR]
        upstream-watcher list   [--state watched|unwatchable|disabled] [--stale [DAYS]] [--state-root DIR]
        upstream-watcher disable --recipe NAME --reason STR [--state-root DIR]
        upstream-watcher assign  --recipe NAME (--github OWNER/REPO | --anitya PKG [--distro NAME] | --index URL [--pattern RE]) [--track PREDICATE] [--pack LUA] [--unpack LUA] [--state-root DIR]
@@ -122,6 +123,7 @@ fn run(args: &[String]) -> Result<(), Failure> {
         "import" => import_cmd(rest),
         "export-curation" => export_curation_cmd(rest),
         "import-curation" => import_curation_cmd(rest),
+        "check" => check_cmd(rest),
         "list" => list_cmd(rest),
         "disable" => disable_cmd(rest),
         "assign" => assign_cmd(rest),
@@ -1146,6 +1148,101 @@ fn list_cmd(args: &[String]) -> Result<(), Failure> {
     }
     if shown == 0 && stale_days.is_none() {
         return Err(Failure::Runtime("no matching upstreams".into()));
+    }
+    Ok(())
+}
+
+
+/// `check --recipe NAME`: poll one row's configured backend read-only
+/// and report what it actually sees.
+///
+/// The curation counterpart to `assign`: nothing is written -- not
+/// last_seen, not the monitoring trail, not a designer candidate -- so
+/// it is safe to run repeatedly while iterating on a backend, regex, or
+/// track predicate. It prints the row's config, every version the
+/// backend reports, the track verdict on the newest on-track one, and
+/// the source url a bump would derive, which is where a config that
+/// polls fine still fails.
+fn check_cmd(args: &[String]) -> Result<(), Failure> {
+    let (state_root, rest) = state_root_flag(args)?;
+    let name = one_flag(&rest, "--recipe")?
+        .ok_or_else(|| Failure::Usage("check requires --recipe NAME".into()))?;
+    let db = open_db(&state_root)?;
+    let row = db
+        .get(&name)
+        .map_err(runtime)?
+        .ok_or_else(|| Failure::Runtime(format!("no upstream named {name:?}")))?;
+
+    println!("recipe:    {} ({})", row.name, row.recipe_dir);
+    println!("state:     {}", row.state.as_str());
+    println!(
+        "backend:   {} {}{}",
+        row.backend,
+        row.backend_param.as_deref().unwrap_or("-"),
+        row.backend_extra
+            .as_deref()
+            .map(|e| format!(" [{e}]"))
+            .unwrap_or_default(),
+    );
+    println!("track:     {}", row.track.as_deref().unwrap_or("(none)"));
+    println!("last_seen: {}", row.last_seen.as_deref().unwrap_or("(none)"));
+
+    let defaults = ServiceDefaults {
+        closure: "check".into(),
+        registry_closures: Default::default(),
+        poll_interval: Duration::from_secs(21_600),
+        work_root: state_root.join("work"),
+    };
+    // A row whose stored config does not even build into an entry is
+    // already the answer: the backend addressing is malformed.
+    let entry = watch_entry(&row, &defaults).map_err(|e| {
+        Failure::Runtime(format!("config does not resolve into a pollable entry: {e}"))
+    })?;
+
+    let seen = observe(&entry.config).map_err(runtime)?;
+    if seen.is_empty() {
+        println!("\nobserved:  NOTHING -- the backend answered but reported no versions.");
+        println!("           The addressing param is wrong (an anitya package with no");
+        println!("           mapping, an index regex matching nothing), not the network.");
+        return Ok(());
+    }
+    println!("\nobserved {} version(s):", seen.len());
+    for v in seen.iter().take(15) {
+        println!("  {v}");
+    }
+    if seen.len() > 15 {
+        println!("  ... {} more", seen.len() - 15);
+    }
+
+    if let Some(track) = &entry.track {
+        let kept: Vec<&String> = seen
+            .iter()
+            .filter(|v| track.matches(v).unwrap_or(false))
+            .collect();
+        println!("\ntrack kept {} of {}", kept.len(), seen.len());
+        if kept.is_empty() {
+            println!("  the predicate rejects every observed version -- it is pinning a");
+            println!("  series upstream no longer publishes, or reading the wrong field");
+        }
+    }
+
+    // The stage that fails after a clean poll: the observed version has
+    // to be substitutable into the recipe's own source url.
+    let recipe = bump::recipe_path(std::path::Path::new(&row.recipe_dir));
+    match std::fs::read_to_string(&recipe) {
+        Err(e) => println!("\nrecipe:    unreadable ({e})"),
+        Ok(text) => {
+            let newest = seen.first().map(String::as_str).unwrap_or_default();
+            match bump::plan(&text, &recipe, newest) {
+                Err(e) => println!("\nbump {newest}: WOULD FAIL: {e}"),
+                Ok(None) => println!("\nbump {newest}: nothing to do (recipe already at or above it)"),
+                Ok(Some(p)) => {
+                    println!("\nbump {} -> {}", p.old_version, p.new_version);
+                    println!("  url: {}", p.new_url);
+                    println!("  (not fetched -- run the url by hand to confirm it resolves)");
+                }
+            }
+        }
     }
     Ok(())
 }

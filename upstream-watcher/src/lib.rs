@@ -58,7 +58,7 @@ pub use lua::validate as validate_lua;
 pub use version::NewVersion;
 pub use branch::BranchEvidence;
 pub use watch::{
-    Outcome, Report, Scheduler, assess_bump, bump_to_version, bump_to_version_store,
+    Outcome, Report, Scheduler, assess_bump, bump_to_version, bump_to_version_store, observe,
     bump_to_version_with, poll_once, poll_once_store, poll_once_with, submit_once, submit_once_store,
     submit_once_with, watch, watch_db,
 };

@@ -537,6 +537,21 @@ pub fn assess_bump(config: &WatchConfig, old_version: &str, new_version: &str) -
     branch::assess(old_version, new_version, &history)
 }
 
+/// Every version this config's backend currently reports, newest-first
+/// where the backend orders them. Read-only and state-free: no last-seen
+/// comparison, no track filter, no bump, no handoff.
+///
+/// This is the curation primitive -- it answers "what does the backend
+/// actually say", which is the question a row erroring on schedule needs
+/// answered before anyone touches its config. An empty list from a
+/// backend that returned 200 is the signature of a wrong addressing
+/// param (an anitya package nobody maps, an index regex matching
+/// nothing), as distinct from a transport error.
+pub fn observe(config: &WatchConfig) -> Result<Vec<String>, Error> {
+    let fetcher = UreqFetcher::new();
+    poll_history(&config.source_kind, &config.upstream_url, &fetcher)
+}
+
 fn poll_history(
     source_kind: &SourceKind,
     upstream_url: &str,
@@ -709,13 +724,20 @@ impl Scheduler {
             let prior = store.prior_status(&name);
             let result = {
                 let mut progress = |line: &str| emit(&format!("{name}: {line}"));
-                match regenerate_reason(&slot.entry, &prior) {
+                let regenerated = match regenerate_reason(&slot.entry, &prior) {
                     Some(reason) => regenerate(
                         &slot.entry, &prior, reason, store, fetcher, bytes, handoff, &mut progress,
                     ),
-                    None => {
+                    None => Ok(None),
+                };
+                match regenerated {
+                    // A regenerate that did not apply is not an answer
+                    // about the upstream; fall through and actually poll.
+                    Ok(None) => {
                         submit_once_store(&slot.entry, store, fetcher, bytes, handoff, &mut progress)
                     }
+                    Ok(Some(outcome)) => Ok(outcome),
+                    Err(e) => Err(e),
                 }
             };
             match &result {
@@ -795,7 +817,7 @@ fn regenerate(
     bytes: &dyn ByteSource,
     handoff: &dyn DesignerHandoff,
     progress: &mut dyn FnMut(&str),
-) -> Result<Outcome, Error> {
+) -> Result<Option<Outcome>, Error> {
     let name = upstream_name(&entry.config)?;
     let manual = prior.regenerate_requested;
     let clear_manual = |store: &dyn LastSeenStore| {
@@ -806,7 +828,7 @@ fn regenerate(
     // The version in flight is what the watcher last advanced to.
     let Some(version) = store.last_seen(name)? else {
         clear_manual(store);
-        return Ok(Outcome::Unchanged);
+        return Ok(None);
     };
     // Only re-emit over a target still in review; never resurrect a
     // promoted/terminal one or yank a building one. Read the live
@@ -821,12 +843,19 @@ fn regenerate(
         Some("proposed") | Some("blocked")
     );
     if !in_review {
+        // The candidate this fork point describes has left review, so the
+        // recorded hash will diverge from the canonical body forever.
+        // Forget it and poll normally -- returning Unchanged here parked
+        // the row permanently: it took this branch every tick, never
+        // reached the upstream, and never advanced last_seen again.
         progress(&format!(
-            "regenerate skipped ({reason}): target {} not in review",
+            "regenerate not applicable ({reason}): target {} not in review; \
+             dropping the stale fork point and polling",
             prior.target.as_deref().unwrap_or("none"),
         ));
         clear_manual(store);
-        return Ok(Outcome::Unchanged);
+        let _ = store.clear_candidate_base(name);
+        return Ok(None);
     }
     // Prefer the live designer release; fall back to the recorded base.
     let in_flight = info
@@ -855,7 +884,7 @@ fn regenerate(
     // The request has been acted on; a transient submit failure re-
     // detects staleness on the next poll if the body is still ahead.
     clear_manual(store);
-    result
+    result.map(Some)
 }
 
 /// The (outcome, detail, flagged) projection of a just-finished poll.
@@ -2753,7 +2782,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             &e, &prior, "manual request", &store, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {},
         )
         .unwrap();
-        assert!(matches!(out, Outcome::Submitted { .. }));
+        assert!(matches!(out, Some(Outcome::Submitted { .. })));
         // Re-emitted the in-flight version at base_release + 1.
         let staged = std::fs::read_to_string(h.last().recipe_dir.join("recipe.toml")).unwrap();
         assert!(staged.contains("version = \"1.2.3\""), "{staged}");
@@ -2810,7 +2839,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             &e, &prior, "manual request", &store, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {},
         )
         .unwrap();
-        assert!(matches!(out, Outcome::Submitted { .. }));
+        assert!(matches!(out, Some(Outcome::Submitted { .. })));
         let staged = std::fs::read_to_string(h.last().recipe_dir.join("recipe.toml")).unwrap();
         // Re-emitted at live release (2) + 1, not the base_release default.
         assert!(staged.contains("release = 3"), "{staged}");
@@ -2834,12 +2863,18 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             &e, &prior, "manual request", &store, &fetcher, &StaticBytes(b""), &h, &mut |_| {},
         )
         .unwrap();
-        assert!(matches!(out, Outcome::Unchanged));
+        // Not applicable -> the caller polls instead; the row must not be
+        // parked on a permanent Unchanged.
+        assert!(out.is_none(), "{out:?}");
         assert_eq!(h.count(), 0, "no submission to a promoted target");
         // The manual request is consumed so it does not loop forever.
         assert!(!db.get("repo").unwrap().unwrap().regenerate_requested);
-        // base_release untouched (no new candidate filed).
-        assert_eq!(db.get("repo").unwrap().unwrap().base_release, Some(3));
+        // The fork point is dropped: a promoted target's recorded hash can
+        // only diverge from the canonical body from here on, and keeping it
+        // would send this row back down the regenerate branch every tick.
+        let row = db.get("repo").unwrap().unwrap();
+        assert_eq!(row.base_recipe_hash, None);
+        assert_eq!(row.base_release, None);
     }
 
     #[test]
@@ -2857,7 +2892,44 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             &e, &prior, "manual request", &store, &fetcher, &StaticBytes(b""), &h, &mut |_| {},
         )
         .unwrap();
-        assert!(matches!(out, Outcome::Unchanged));
+        assert!(out.is_none(), "{out:?}");
         assert_eq!(h.count(), 0);
+    }
+
+    /// The regression the live DB was sitting in: 103 watched rows carried
+    /// a fork point whose target had left review, so every tick took the
+    /// regenerate branch, skipped, and reported Unchanged without ever
+    /// reaching the upstream. The kernel row was one of them -- pinned at
+    /// last_seen 7.1.5 while 7.1.10 shipped.
+    #[test]
+    fn a_stale_fork_point_does_not_park_the_row_off_the_poll_path() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let db = inflight_db(&e, 3);
+        let store = crate::db::DbStore::new(&db);
+        let h = MockHandoff::with_target_state("promoted");
+        // The canonical body moved after the candidate was filed -- the
+        // ordinary aftermath of a promotion.
+        db.record_candidate_base("repo", "a-hash-from-before-the-promotion", 3)
+            .unwrap();
+
+        // Tick one: the fork point is stale, the target is gone.
+        let prior = store.prior_status("repo");
+        assert!(prior.base_recipe_hash.is_some());
+        assert_eq!(
+            regenerate_reason(&e, &prior),
+            Some("stale base recipe"),
+            "precondition: the row would take the regenerate branch"
+        );
+        let out = regenerate(
+            &e, &prior, "stale base recipe", &store, &SeqFetcher::new(&[]),
+            &StaticBytes(b""), &h, &mut |_| {},
+        )
+        .unwrap();
+        assert!(out.is_none(), "falls through to a real poll");
+
+        // Tick two: the branch is not taken at all any more.
+        let prior = store.prior_status("repo");
+        assert_eq!(regenerate_reason(&e, &prior), None);
     }
 }

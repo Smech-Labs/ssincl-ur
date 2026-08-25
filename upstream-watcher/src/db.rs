@@ -545,6 +545,16 @@ impl Db {
 
     /// Clear the manual regenerate flag once the request has been
     /// honored (or found moot).
+    /// Drop a candidate fork point whose target has left review, so the
+    /// row stops taking the regenerate branch and goes back to polling.
+    pub fn clear_candidate_base(&self, name: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE upstreams SET base_recipe_hash = NULL, base_release = NULL WHERE name = ?1",
+            params![name],
+        )?;
+        Ok(())
+    }
+
     pub fn clear_regenerate_requested(&self, name: &str) -> Result<(), Error> {
         self.conn.execute(
             "UPDATE upstreams SET regenerate_requested = 0 WHERE name = ?1",
@@ -613,6 +623,10 @@ impl crate::state::LastSeenStore for DbStore<'_> {
 
     fn clear_regenerate_requested(&self, name: &str) -> Result<(), Error> {
         self.db.clear_regenerate_requested(name)
+    }
+
+    fn clear_candidate_base(&self, name: &str) -> Result<(), Error> {
+        self.db.clear_candidate_base(name)
     }
 }
 
