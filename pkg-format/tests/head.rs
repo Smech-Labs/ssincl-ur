@@ -271,7 +271,132 @@ fn escaped_path_reaches_the_predicate_decoded() {
     })
     .expect("head parse");
     assert!(head.files.is_empty());
-    assert_eq!(seen.into_inner(), vec!["/usr/share/odd/a\"b\\c".to_string()]);
+    assert_eq!(
+        seen.into_inner(),
+        vec!["/usr/share/odd/a\"b\\c".to_string()]
+    );
+}
+
+/// Every escape the canonical writer can emit, decoded before the predicate
+/// sees it. A wrong decode does not fail loudly: it hands `keep` a path that
+/// is not the entry's path, and the wrong entries are elided.
+#[test]
+fn every_canonical_escape_decodes_before_the_predicate() {
+    let odd = "/usr/share/odd/b\u{8}t\tn\nf\u{c}r\rc\u{1}q\"s\\\\";
+    let mut m = sample();
+    m.deps.provides.clear();
+    m.files = vec![FileEntry::Regular(RegularFile {
+        path: odd.into(),
+        mode: 0o644,
+        sha256: "d".repeat(64),
+        size: 1,
+        uid: 0,
+        gid: 0,
+        build_id: None,
+    })];
+    let bytes = pkg_format::write(&m);
+    let text = std::str::from_utf8(&bytes).expect("utf-8");
+    for esc in ["\\b", "\\t", "\\n", "\\f", "\\r", "\\u0001", "\\\"", "\\\\"] {
+        assert!(text.contains(esc), "writer did not emit {esc}");
+    }
+
+    let seen = std::cell::RefCell::new(Vec::new());
+    let head = pkg_format::parse_head(&bytes, &|p| {
+        seen.borrow_mut().push(p.to_string());
+        false
+    })
+    .expect("head parse");
+    assert!(head.files.is_empty());
+    assert_eq!(seen.into_inner(), vec![odd.to_string()]);
+}
+
+/// `\U` is unreachable from the canonical writer, which escapes only control
+/// characters, but a hand-written manifest may carry one and the two parses
+/// still have to agree on what the path is.
+#[test]
+fn an_eight_digit_escape_decodes_like_the_full_parse() {
+    let mut m = sample();
+    m.deps.provides.clear();
+    m.files.truncate(1);
+    let text = String::from_utf8(pkg_format::write(&m)).expect("utf-8");
+    let text = text.replace("/usr/lib64/libfoo.so.1.2.3", "/usr/share/odd/\\U0001F600");
+    let full = pkg_format::parse(text.as_bytes()).expect("full parse");
+
+    let seen = std::cell::RefCell::new(Vec::new());
+    pkg_format::parse_head(text.as_bytes(), &|p| {
+        seen.borrow_mut().push(p.to_string());
+        false
+    })
+    .expect("head parse");
+    assert_eq!(seen.into_inner(), vec![full.files[0].path().to_string()]);
+}
+
+/// An entry whose path cannot be read is kept, so the full parse reports it.
+/// The failure this guards is the opposite: reading past the newline finds
+/// some later field's quote, invents a path, and elides the entry into
+/// silence.
+#[test]
+fn an_unreadable_path_is_kept_rather_than_elided() {
+    let m = sample();
+    let text = String::from_utf8(pkg_format::write(&m)).expect("utf-8");
+    let broken = text.replace(
+        "path = \"/usr/share/doc/foo/README\"",
+        "path = \"/usr/share/doc/foo/README",
+    );
+    assert!(pkg_format::parse(broken.as_bytes()).is_err());
+    assert!(
+        pkg_format::parse_head(broken.as_bytes(), &keep_none).is_err(),
+        "an entry with an unterminated path must reach the strict parse"
+    );
+}
+
+/// The blank line between sections is the canonical writer's habit, not part
+/// of the framing contract: the offsets have to land on the `[` of the
+/// header, not one byte either side of it.
+#[test]
+fn framing_does_not_depend_on_blank_lines_between_sections() {
+    let m = sample();
+    let text = String::from_utf8(pkg_format::write(&m)).expect("utf-8");
+    let tight = text.replace("\n\n[", "\n[");
+    assert!(!tight.contains("\n\n"), "no blank line survives");
+    let full = pkg_format::parse(tight.as_bytes()).expect("full parse");
+    assert_eq!(
+        pkg_format::parse_head(tight.as_bytes(), &keep_all).expect("head parse"),
+        full
+    );
+    let head =
+        pkg_format::parse_head(tight.as_bytes(), &|p| p == "/usr/bin/foo").expect("head parse");
+    assert_eq!(
+        paths(&head),
+        vec![
+            "/usr/bin/foo",
+            "/usr/lib64/libfoo.so.1",
+            "/usr/lib64/libfoo.so.1.2.3"
+        ]
+    );
+}
+
+/// Truncated bytes reach `parse_head` whenever a fetch or a cache entry is
+/// short; every prefix has to come back as an error, never a panic.
+#[test]
+fn every_truncation_errors_instead_of_panicking() {
+    let bytes = pkg_format::write(&sample());
+    for n in 0..bytes.len() {
+        let prefix = &bytes[..n];
+        assert_eq!(
+            pkg_format::parse_head(prefix, &keep_all).ok(),
+            pkg_format::parse(prefix).ok(),
+            "a {n}-byte prefix disagreed with the full parse"
+        );
+    }
+    for probe in [
+        &b"\n[[files]]\n"[..],
+        &b"\n[signature]\n"[..],
+        &b"\n[[files]]\n\n[signature]\n"[..],
+        &b"[[files]]"[..],
+    ] {
+        assert!(pkg_format::parse_head(probe, &keep_none).is_err());
+    }
 }
 
 /// Non-canonical framing (a section after `[[files]]` that is not
@@ -302,7 +427,10 @@ fn head_errors_are_the_full_parse_errors() {
 fn a_broken_entry_that_is_kept_still_errors() {
     let m = sample();
     let text = String::from_utf8(pkg_format::write(&m)).expect("utf-8");
-    let broken = text.replace(&format!("sha256 = \"{}\"", "b".repeat(64)), "sha256 = \"nope\"");
+    let broken = text.replace(
+        &format!("sha256 = \"{}\"", "b".repeat(64)),
+        "sha256 = \"nope\"",
+    );
     assert!(pkg_format::parse_head(broken.as_bytes(), &|p| p == "/usr/bin/foo").is_err());
 }
 
@@ -313,7 +441,10 @@ fn a_broken_entry_that_is_kept_still_errors() {
 fn elided_entries_are_not_validated() {
     let m = sample();
     let text = String::from_utf8(pkg_format::write(&m)).expect("utf-8");
-    let broken = text.replace(&format!("sha256 = \"{}\"", "c".repeat(64)), "sha256 = \"nope\"");
+    let broken = text.replace(
+        &format!("sha256 = \"{}\"", "c".repeat(64)),
+        "sha256 = \"nope\"",
+    );
     assert!(pkg_format::parse(broken.as_bytes()).is_err());
     assert!(pkg_format::parse_head(broken.as_bytes(), &keep_none).is_ok());
 }
@@ -344,7 +475,8 @@ fn soak_a_published_repo() {
         panic!("set PKG_FORMAT_SOAK_REPO to a repo root");
     };
     let mut stack = vec![PathBuf::from(&root).join("pkgs")];
-    let (mut n, mut elided, mut kept, mut full_bytes, mut head_bytes) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut n, mut elided, mut kept, mut full_bytes, mut head_bytes) =
+        (0u64, 0u64, 0u64, 0u64, 0u64);
     while let Some(dir) = stack.pop() {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
@@ -418,7 +550,10 @@ fn soak_timing() {
     }
     let total: usize = blobs.iter().map(Vec::len).sum();
     let t = std::time::Instant::now();
-    let n = blobs.iter().filter(|b| pkg_format::parse(b).is_ok()).count();
+    let n = blobs
+        .iter()
+        .filter(|b| pkg_format::parse(b).is_ok())
+        .count();
     let full = t.elapsed();
     let t = std::time::Instant::now();
     let m = blobs
@@ -434,5 +569,8 @@ fn soak_timing() {
         head.as_secs_f64(),
         full.as_secs_f64() / head.as_secs_f64()
     );
-    assert_eq!(n, m, "head parse accepted a different set than the full parse");
+    assert_eq!(
+        n, m,
+        "head parse accepted a different set than the full parse"
+    );
 }
