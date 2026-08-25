@@ -1311,6 +1311,19 @@ fn assign_cmd(args: &[String]) -> Result<(), Failure> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn success_age_reads_in_weeks_past_the_first_one() {
+        let now = 1_000_000_000;
+        assert_eq!(success_age(now, None), "never");
+        assert_eq!(success_age(now, Some(now)), "0d");
+        assert_eq!(success_age(now, Some(now - 3 * 86_400)), "3d");
+        assert_eq!(success_age(now, Some(now - 6 * 86_400)), "6d");
+        assert_eq!(success_age(now, Some(now - 7 * 86_400)), "1w");
+        assert_eq!(success_age(now, Some(now - 30 * 86_400)), "4w");
+        // A clock that went backwards must not underflow into a huge age.
+        assert_eq!(success_age(now, Some(now + 86_400)), "0d");
+    }
+
     fn bump_args(extra: &[&str]) -> Vec<String> {
         let mut v = vec![
             "--recipe-root", "/r",
