@@ -8,6 +8,8 @@
 //!   PKG_CLI_SOAK_REPOS=/data/repo/Common:/data/repo/Base \
 //!     cargo test -p pkg-cli --test full_manifests -- --ignored --nocapture
 
+mod support;
+
 use pkg_cli::cmd::Ctx;
 use pkg_cli::common::full_manifests::FullManifests;
 use pkg_cli::common::repo::Facet;
@@ -80,6 +82,59 @@ fn every_head_can_be_taken_back_to_its_whole_manifest() {
         );
         n += 1;
     }
-    println!("{n} manifests taken back to whole across {} repo(s)", roots.len());
+    println!(
+        "{n} manifests taken back to whole across {} repo(s)",
+        roots.len()
+    );
     assert!(n > 0, "the chain carried nothing");
+}
+
+/// The flat dev layout: manifests sitting directly under the repo dir with no
+/// canonical path to address them by, matched on the payload digest instead.
+/// Every e2e fixture is shaped this way, so a source that cannot read it
+/// leaves the engine with no whole manifest to apply.
+#[test]
+fn the_flat_dev_layout_is_read_by_extension() {
+    use pkg_format::canonical_bytes;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let m = support::fixture_manifest("alpha", "1.0.0");
+    // Both accepted spellings, plus a file that is neither and must not be
+    // mistaken for one.
+    std::fs::write(repo.join("alpha.pkg-meta"), canonical_bytes(&m)).unwrap();
+    let mut other = support::fixture_manifest("beta", "2.0.0");
+    other.package.subpkg = "bin".into();
+    std::fs::write(repo.join("beta.toml"), canonical_bytes(&other)).unwrap();
+    std::fs::write(repo.join("README"), b"not a manifest\n").unwrap();
+
+    let ctx = Ctx {
+        state_root: tmp.path().join("state"),
+        repo_dir: repo.clone(),
+        payload_dir: repo.clone(),
+        repo_url: Vec::new(),
+        tuf_root: Vec::new(),
+        repos_dir: std::path::PathBuf::from("/nonexistent"),
+        configured: Vec::new(),
+        include_subpkgs: Vec::new(),
+        confirm: Default::default(),
+        assume_yes: true,
+        json: false,
+    };
+
+    let heads = pkg_cli::common::repo_index_for(&ctx, Facet::Resolve).expect("index");
+    let source = FullManifests::new(&ctx, &heads).expect("manifest source");
+    for want in [&m, &other] {
+        let head = heads
+            .manifests()
+            .find(|h| h.package.name == want.package.name)
+            .unwrap_or_else(|| panic!("{} missing from the index", want.package.name));
+        let sel = Selected::from_manifest(head);
+        let got = source
+            .full(&sel)
+            .unwrap_or_else(|| panic!("no whole manifest for {sel}"));
+        assert_eq!(&*got, want);
+    }
 }

@@ -639,3 +639,61 @@ fn an_index_with_a_skipped_manifest_is_not_cached() {
         "an index missing a manifest must not be cached"
     );
 }
+
+/// Planning reads heads; applying reads whole manifests, through the same
+/// target cache. That second read is what a `pkg install` lays files down
+/// from, so it re-hashes against the pin exactly like the first one -- and a
+/// forged entry has to be refused there too.
+#[test]
+fn a_tampered_cached_manifest_is_refused_when_the_engine_asks_for_it() {
+    use pkg_install::ManifestSource;
+
+    let _g = env_lock();
+    let f = fixture();
+    let cache_home = f.tmp.path().join("cache-full");
+    let _ = std::fs::remove_dir_all(&cache_home);
+    set_cache_home(&cache_home);
+
+    let ctx = f.ctx();
+    // A Full build puts every current manifest in the target cache, which is
+    // where the engine's read is meant to land.
+    repo_index_for(&ctx, Facet::Full).expect("full index");
+    let idx = repo_index_for(&ctx, Facet::Resolve).expect("index");
+    let head = idx
+        .manifests()
+        .find(|m| m.package.name == "alpha")
+        .expect("alpha");
+    let selected = pkg_resolve::Selected::from_manifest(head);
+
+    let source = pkg_cli::common::full_manifests::FullManifests::new(&ctx, &idx).expect("source");
+    let whole = source.full(&selected).expect("whole manifest").into_owned();
+    assert!(
+        !whole.files.is_empty(),
+        "a whole manifest carries its file list"
+    );
+    drop(source);
+
+    let entry = cached_targets(&cache_home)
+        .into_iter()
+        .find(|p| {
+            std::fs::read(p)
+                .ok()
+                .and_then(|b| pkg_format::parse(&b).ok())
+                .is_some_and(|m| m.package.name == "alpha")
+        })
+        .expect("the manifest the engine asked for was cached");
+
+    let mut forged = whole.clone();
+    forged.package.version = "9.9.9".into();
+    std::fs::write(&entry, pkg_format::canonical_bytes(&forged)).unwrap();
+
+    let source = pkg_cli::common::full_manifests::FullManifests::new(&ctx, &idx).expect("source");
+    let again = source
+        .full(&selected)
+        .expect("whole manifest after tampering")
+        .into_owned();
+    assert_eq!(
+        again, whole,
+        "a cache entry that is not what it claims must be refused"
+    );
+}
