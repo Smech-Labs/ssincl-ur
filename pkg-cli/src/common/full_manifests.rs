@@ -109,10 +109,12 @@ fn read_one(
         })
 }
 
-/// Verified bytes for one remote target, cache-first. The signed view names
-/// the sha256, the cache is addressed by it, and the index build for this
-/// same run already put every current manifest there -- so this is normally a
-/// local read that still went through the signature chain.
+/// Verified bytes for one remote target, cache-first: the signed view names
+/// the sha256, the cache is addressed by it, and a hit is re-hashed against
+/// that pin before it is used. Hits are the exception now -- only a
+/// `Facet::Full` index build fills the cache, and planning off the published
+/// `metadata/resolve-index` fetches no manifests at all -- so applying
+/// normally reads each manifest it lays down over the network.
 fn remote_bytes(url: &str, root: &Path, key: &str) -> Result<Option<Vec<u8>>, Error> {
     let client = tuf_client(url, root)?;
     let view = client
