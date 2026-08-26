@@ -317,7 +317,7 @@ fn submit_observed_store(
         progress(&format!("          series: {}", summarize_series(ev)));
     }
     let mut plan = plan;
-    let sha = fetch_artifact(&mut plan, &observed, bytes, progress)?;
+    let sha = fetch_artifact(&mut plan, &observed, bytes, fetcher, progress)?;
     progress(&format!("sha256:   {sha}"));
 
     let work = config.state_root.join("work").join(name);
@@ -364,28 +364,30 @@ fn submit_observed_store(
     })
 }
 
-/// Archive suffixes an observed artifact url must carry to be trusted
-/// as a download. Anitya hands back the project homepage in the same
-/// field, which must never be mistaken for a tarball.
-const ARCHIVE_SUFFIXES: [&str; 8] = [
-    ".tar.xz", ".tar.gz", ".tar.bz2", ".tar.zst", ".tgz", ".tar", ".zip", ".crate",
-];
-
 /// Fetch + hash the planned artifact, repairing `plan.new_url` when the
-/// derived url is gone but the backend observed a real one.
+/// derived url is gone but the real release can still be located.
 ///
 /// The derived url substitutes the new version into the recipe's pinned
 /// url, which breaks whenever upstream stops publishing the recipe's
 /// compression (xorg dropped `.tar.gz` mid-series: the recipe pins
 /// `libXau-1.0.11.tar.gz`, upstream ships only `libXau-1.0.12.tar.xz`).
-/// The index backend already matched the exact filename on the listing,
-/// so it knows the answer. Prefer the recipe's own url shape -- mirrors
-/// and asset layouts are a deliberate pin -- and fall back only on a
-/// 404, only to a url that actually looks like an archive.
+/// Two repairs, in order of authority. The backend may already know the
+/// answer -- the index backend matched the exact filename on a listing,
+/// metacpan hands back a real `download_url` -- so a url that actually
+/// looks like an archive is tried first. Failing that, the release's own
+/// directory is read as an HTML index and the sibling under the same
+/// stem is taken; that is the only repair available to a version-only
+/// backend like Anitya, which is what left xdg-user-dirs 0.20 stuck.
+///
+/// Prefer the recipe's own url shape throughout -- mirrors and asset
+/// layouts are a deliberate pin -- and repair only on a 404. A repair
+/// that does not itself download surfaces the original 404, not a
+/// second-order error about the listing.
 fn fetch_artifact(
     plan: &mut bump::BumpPlan,
     observed: &NewVersion,
     bytes: &dyn ByteSource,
+    fetcher: &dyn Fetcher,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String, Error> {
     progress(&format!("fetch:    {}", plan.new_url));
@@ -394,17 +396,31 @@ fn fetch_artifact(
         Ok(sha) => return Ok(sha),
         Err(e) => e,
     };
-    let observed_url = observed.artifact_url.trim();
-    let usable = matches!(err, Error::HttpStatus { status: 404, .. })
-        && observed_url != plan.new_url
-        && ARCHIVE_SUFFIXES.iter().any(|s| observed_url.ends_with(s));
-    if !usable {
+    if !matches!(err, Error::HttpStatus { status: 404, .. }) {
         return Err(err);
     }
-    progress(&format!("fetch:    404; retrying observed {observed_url}"));
-    let sha = artifact::fetch_sha256(observed_url, bytes, artifact::DEFAULT_MAX_ARTIFACT_BYTES)?;
-    plan.new_url = observed_url.to_string();
-    Ok(sha)
+    let observed_url = observed.artifact_url.trim();
+    if observed_url != plan.new_url
+        && index::ARCHIVE_SUFFIXES.iter().any(|s| observed_url.ends_with(s))
+    {
+        progress(&format!("fetch:    404; retrying observed {observed_url}"));
+        let sha = artifact::fetch_sha256(observed_url, bytes, artifact::DEFAULT_MAX_ARTIFACT_BYTES)?;
+        plan.new_url = observed_url.to_string();
+        return Ok(sha);
+    }
+    // Best-effort: a listing that cannot be read leaves the original
+    // 404 as the reported outcome.
+    let Ok(Some(sibling)) = index::sibling_archive(&plan.new_url, fetcher) else {
+        return Err(err);
+    };
+    progress(&format!("fetch:    404; directory index offers {sibling}"));
+    match artifact::fetch_sha256(&sibling, bytes, artifact::DEFAULT_MAX_ARTIFACT_BYTES) {
+        Ok(sha) => {
+            plan.new_url = sibling;
+            Ok(sha)
+        }
+        Err(_) => Err(err),
+    }
 }
 
 /// Regenerate a Rust root's crate closure from the new release's
@@ -1561,6 +1577,39 @@ mod tests {
         }
     }
 
+    /// Serves one canned directory listing for any url, recording what
+    /// was asked for so the index-url derivation is pinned.
+    struct IndexFetcher {
+        status: u16,
+        body: &'static str,
+        requested: Mutex<Vec<String>>,
+    }
+
+    impl IndexFetcher {
+        fn new(status: u16, body: &'static str) -> Self {
+            Self {
+                status,
+                body,
+                requested: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Fetcher for IndexFetcher {
+        fn get(&self, url: &str) -> Result<HttpResponse, Error> {
+            self.requested.lock().unwrap().push(url.to_string());
+            Ok(HttpResponse {
+                status: self.status,
+                body: self.body.into(),
+            })
+        }
+    }
+
+    /// A host with no browsable listing: the index repair finds nothing.
+    fn no_index() -> IndexFetcher {
+        IndexFetcher::new(404, "")
+    }
+
     /// Serves bytes for exactly one url; every other url is a 404.
     struct OnlyUrl(&'static str, &'static [u8]);
 
@@ -1603,8 +1652,14 @@ mod tests {
     fn fetch_artifact_falls_back_to_the_observed_url_on_404() {
         const XZ: &str = "https://m.example/lib/libXau-1.0.12.tar.xz";
         let mut plan = xorg_plan();
-        let sha = fetch_artifact(&mut plan, &observed(XZ), &OnlyUrl(XZ, b"payload"), &mut |_| {})
-            .unwrap();
+        let sha = fetch_artifact(
+            &mut plan,
+            &observed(XZ),
+            &OnlyUrl(XZ, b"payload"),
+            &no_index(),
+            &mut |_| {},
+        )
+        .unwrap();
         assert_eq!(plan.new_url, XZ);
         assert_eq!(sha, crate::artifact::fetch_sha256(XZ, &OnlyUrl(XZ, b"payload"), 64).unwrap());
     }
@@ -1619,6 +1674,7 @@ mod tests {
             &mut plan,
             &observed("https://m.example/lib/libXau-1.0.12.tar.xz"),
             &OnlyUrl(GZ, b"payload"),
+            &no_index(),
             &mut |_| {},
         )
         .unwrap();
@@ -1650,7 +1706,14 @@ mod tests {
             raw: "1.644".into(),
             artifact_url: NEW.into(),
         };
-        fetch_artifact(&mut plan, &observed, &OnlyUrl(NEW, b"payload"), &mut |_| {}).unwrap();
+        fetch_artifact(
+            &mut plan,
+            &observed,
+            &OnlyUrl(NEW, b"payload"),
+            &no_index(),
+            &mut |_| {},
+        )
+        .unwrap();
         assert_eq!(plan.new_url, NEW);
     }
 
@@ -1666,11 +1729,114 @@ mod tests {
             &mut plan,
             &observed("https://www.gnu.org/software/wget/"),
             &OnlyUrl("https://nothing", b""),
+            &no_index(),
             &mut |_| {},
         )
         .unwrap_err();
         assert!(matches!(err, Error::HttpStatus { status: 404, .. }), "{err:?}");
         assert_eq!(plan.new_url, xorg_plan().new_url);
+    }
+
+    /// A slice of the real user-dirs.freedesktop.org listing: .tar.gz
+    /// through 0.18, .tar.xz from 0.19, detached signatures alongside.
+    const XDG_INDEX: &str = r#"<html><body><table>
+      <tr><td><a href="xdg-user-dirs-0.18.tar.gz">xdg-user-dirs-0.18.tar.gz</a></td></tr>
+      <tr><td><a href="xdg-user-dirs-0.19.tar.xz">xdg-user-dirs-0.19.tar.xz</a></td></tr>
+      <tr><td><a href="xdg-user-dirs-0.20.tar.xz">xdg-user-dirs-0.20.tar.xz</a></td></tr>
+      <tr><td><a href="xdg-user-dirs-0.20.tar.xz.asc">xdg-user-dirs-0.20.tar.xz.asc</a></td></tr>
+    </table></body></html>"#;
+
+    fn xdg_plan() -> bump::BumpPlan {
+        bump::BumpPlan {
+            old_version: "0.18".into(),
+            new_version: "0.20".into(),
+            old_release: 1,
+            old_url: "https://user-dirs.freedesktop.org/releases/xdg-user-dirs-0.18.tar.gz".into(),
+            new_url: "https://user-dirs.freedesktop.org/releases/xdg-user-dirs-0.20.tar.gz".into(),
+            source_ordinal: 0,
+        }
+    }
+
+    /// xdg-user-dirs 0.20: Anitya sees the version but reports no
+    /// artifact, and the recipe-derived .tar.gz stopped existing at
+    /// 0.19. Nothing but the directory listing can close that gap, and
+    /// it does -- the same stem, one extension over.
+    #[test]
+    fn fetch_artifact_reads_the_directory_index_when_the_extension_moved() {
+        const XZ: &str = "https://user-dirs.freedesktop.org/releases/xdg-user-dirs-0.20.tar.xz";
+        let mut plan = xdg_plan();
+        let index = IndexFetcher::new(200, XDG_INDEX);
+        let sha = fetch_artifact(
+            &mut plan,
+            // Anitya's artifact_url: the project homepage, unusable.
+            &observed("https://freedesktop.org/wiki/Software/xdg-user-dirs/"),
+            &OnlyUrl(XZ, b"payload"),
+            &index,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(plan.new_url, XZ);
+        assert_eq!(sha, crate::artifact::fetch_sha256(XZ, &OnlyUrl(XZ, b"payload"), 64).unwrap());
+        // The listing read is the release's own directory, trailing
+        // slash included -- an autoindex host needs it.
+        assert_eq!(
+            index.requested.lock().unwrap().as_slice(),
+            ["https://user-dirs.freedesktop.org/releases/".to_string()]
+        );
+    }
+
+    /// The observed url is more authoritative than a listing guess (the
+    /// index backend matched an exact filename, metacpan hands back a
+    /// real download url), so a usable one short-circuits the fetch.
+    #[test]
+    fn fetch_artifact_prefers_the_observed_url_over_the_directory_index() {
+        const XZ: &str = "https://m.example/lib/libXau-1.0.12.tar.xz";
+        let mut plan = xorg_plan();
+        let index = IndexFetcher::new(200, XDG_INDEX);
+        fetch_artifact(&mut plan, &observed(XZ), &OnlyUrl(XZ, b"payload"), &index, &mut |_| {})
+            .unwrap();
+        assert_eq!(plan.new_url, XZ);
+        assert!(index.requested.lock().unwrap().is_empty());
+    }
+
+    /// A listing that carries no archive under this stem leaves the
+    /// upstream red on its original 404 -- the honest report -- rather
+    /// than on a second-order error about the index page.
+    #[test]
+    fn fetch_artifact_surfaces_the_original_404_when_the_listing_has_nothing() {
+        let mut plan = xdg_plan();
+        let err = fetch_artifact(
+            &mut plan,
+            &observed("https://freedesktop.org/wiki/Software/xdg-user-dirs/"),
+            &OnlyUrl("https://nothing", b""),
+            &IndexFetcher::new(200, "<html>an empty directory</html>"),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        match err {
+            Error::HttpStatus { url, status: 404 } => assert_eq!(url, xdg_plan().new_url),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(plan.new_url, xdg_plan().new_url);
+    }
+
+    /// A sibling named on the listing but not downloadable (a stale
+    /// row, a signature whose tarball was pulled) must not repoint the
+    /// recipe at a url that does not resolve.
+    #[test]
+    fn fetch_artifact_keeps_the_original_404_when_the_indexed_sibling_fails() {
+        let mut plan = xdg_plan();
+        let err = fetch_artifact(
+            &mut plan,
+            &observed("https://freedesktop.org/wiki/Software/xdg-user-dirs/"),
+            // Serves nothing: even the sibling the listing names 404s.
+            &OnlyUrl("https://nothing", b""),
+            &IndexFetcher::new(200, XDG_INDEX),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::HttpStatus { status: 404, .. }), "{err:?}");
+        assert_eq!(plan.new_url, xdg_plan().new_url);
     }
 
     /// Only a 404 means "gone"; a 503 is transient and must retry the
@@ -1682,6 +1848,7 @@ mod tests {
             &mut plan,
             &observed("https://m.example/lib/libXau-1.0.12.tar.xz"),
             &FailingBytes,
+            &no_index(),
             &mut |_| {},
         )
         .unwrap_err();

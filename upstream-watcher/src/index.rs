@@ -22,6 +22,15 @@ use crate::error::Error;
 use crate::fetcher::Fetcher;
 use crate::version::{NewVersion, Version};
 
+/// Archive suffixes a release filename may carry, most-preferred
+/// first. Two jobs: deciding whether a backend-observed url is a
+/// tarball at all (Anitya hands back the project homepage in the same
+/// field), and enumerating the compressions a vanished filename may
+/// have moved to.
+pub(crate) const ARCHIVE_SUFFIXES: [&str; 8] = [
+    ".tar.xz", ".tar.gz", ".tar.bz2", ".tar.zst", ".tgz", ".tar", ".zip", ".crate",
+];
+
 pub(crate) fn poll(
     index_url: &str,
     version_regex: &str,
@@ -83,6 +92,62 @@ pub(crate) fn history(
         .captures_iter(&resp.body)
         .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
         .collect())
+}
+
+/// Re-resolve a release filename that is gone from its directory by
+/// reading the directory's own HTML index.
+///
+/// A derived url substitutes the new version into the recipe's pinned
+/// url, so it breaks the moment upstream changes compression
+/// mid-series -- xdg-user-dirs shipped `.tar.gz` through 0.18 and only
+/// `.tar.xz` from 0.19, and Anitya (which reports versions, not
+/// artifacts) has no url to fall back to. The version is right and the
+/// directory is right; only the extension moved, and the listing says
+/// so. Returns the sibling's url, or `None` when the directory lists
+/// no archive under this stem (no autoindex, a listing-less host, or a
+/// release that genuinely is not there).
+pub(crate) fn sibling_archive(
+    artifact_url: &str,
+    fetcher: &dyn Fetcher,
+) -> Result<Option<String>, Error> {
+    let Some((dir, filename)) = artifact_url.rsplit_once('/') else {
+        return Ok(None);
+    };
+    // Anchor on the pinned suffix so `stem` is the release name minus
+    // its compression; without one there is nothing to vary.
+    let Some(pinned) = ARCHIVE_SUFFIXES.iter().find(|s| filename.ends_with(**s)) else {
+        return Ok(None);
+    };
+    let stem = &filename[..filename.len() - pinned.len()];
+    if stem.is_empty() {
+        return Ok(None);
+    }
+    let index_url = format!("{dir}/");
+    let resp = fetcher.get(&index_url)?;
+    if !resp.is_success() {
+        return Ok(None);
+    }
+    Ok(ARCHIVE_SUFFIXES
+        .iter()
+        .filter(|s| *s != pinned)
+        .map(|s| format!("{stem}{s}"))
+        .find(|candidate| mentions_file(&resp.body, candidate))
+        .map(|candidate| join(dir, &candidate)))
+}
+
+/// Does `body` name exactly the file `candidate`, rather than merely
+/// containing its name as a prefix or suffix of a longer one? Both
+/// directions matter: `.tar` is a prefix of every `.tar.gz` row on the
+/// page, and `p-1.2.tar.xz` sits inside `xp-1.2.tar.xz`. A filename
+/// boundary is any character a filename cannot extend through -- the
+/// quote, `>`, `/`, or whitespace an href or link text puts there.
+fn mentions_file(body: &str, candidate: &str) -> bool {
+    let extends = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '~' | '+');
+    body.match_indices(candidate).any(|(at, _)| {
+        let before = body[..at].chars().next_back();
+        let after = body[at + candidate.len()..].chars().next();
+        !before.is_some_and(extends) && !after.is_some_and(extends)
+    })
 }
 
 /// Compile `version_regex`, rejecting an uncompilable pattern or one
@@ -270,6 +335,125 @@ mod tests {
     #[test]
     fn derive_pattern_none_when_version_absent_from_filename() {
         assert_eq!(derive_pattern("isl-latest.tar.xz", "0.27"), None);
+    }
+
+    // The real user-dirs.freedesktop.org listing shape: .tar.gz through
+    // 0.18, .tar.xz from 0.19, detached signature rows alongside.
+    const XDG_INDEX: &str = r#"<html><body><table>
+      <tr><td><a href="xdg-user-dirs-0.18.tar.gz">xdg-user-dirs-0.18.tar.gz</a></td></tr>
+      <tr><td><a href="xdg-user-dirs-0.20.tar.xz">xdg-user-dirs-0.20.tar.xz</a></td></tr>
+      <tr><td><a href="xdg-user-dirs-0.20.tar.xz.asc">xdg-user-dirs-0.20.tar.xz.asc</a></td></tr>
+    </table></body></html>"#;
+
+    const XDG_GZ: &str = "https://user-dirs.freedesktop.org/releases/xdg-user-dirs-0.20.tar.gz";
+
+    /// Records every url asked for, always answering with one listing.
+    struct Recording(u16, &'static str, Mutex<Vec<String>>);
+
+    impl Recording {
+        fn new(status: u16, body: &'static str) -> Self {
+            Self(status, body, Mutex::new(Vec::new()))
+        }
+    }
+
+    impl Fetcher for Recording {
+        fn get(&self, url: &str) -> Result<HttpResponse, Error> {
+            self.2.lock().unwrap().push(url.to_string());
+            Ok(HttpResponse {
+                status: self.0,
+                body: self.1.into(),
+            })
+        }
+    }
+
+    #[test]
+    fn sibling_archive_finds_the_moved_extension_in_the_release_directory() {
+        let f = Recording::new(200, XDG_INDEX);
+        assert_eq!(
+            sibling_archive(XDG_GZ, &f).unwrap(),
+            Some("https://user-dirs.freedesktop.org/releases/xdg-user-dirs-0.20.tar.xz".into())
+        );
+        // The directory, with the trailing slash an autoindex needs.
+        assert_eq!(
+            f.2.lock().unwrap().as_slice(),
+            ["https://user-dirs.freedesktop.org/releases/".to_string()]
+        );
+    }
+
+    #[test]
+    fn sibling_archive_is_none_when_the_stem_is_absent_from_the_listing() {
+        let f = OneShot::new(200, ISL_INDEX);
+        assert_eq!(sibling_archive(XDG_GZ, &f).unwrap(), None);
+    }
+
+    /// A listing-less host (403 on the directory, a redirect to a
+    /// landing page, a CDN that only serves files) is not an error --
+    /// the caller still has its original 404 to report.
+    #[test]
+    fn sibling_archive_is_none_when_the_directory_is_not_browsable() {
+        for status in [403, 404, 500] {
+            let f = OneShot::new(status, "");
+            assert_eq!(sibling_archive(XDG_GZ, &f).unwrap(), None, "status {status}");
+        }
+    }
+
+    /// A url whose last segment carries no archive suffix has no stem
+    /// to vary, so the listing is never even fetched.
+    #[test]
+    fn sibling_archive_needs_an_archive_suffix_and_a_stem() {
+        let f = Recording::new(200, XDG_INDEX);
+        assert_eq!(sibling_archive("https://x/releases/latest", &f).unwrap(), None);
+        // Suffix-only filename: nothing left to match on.
+        assert_eq!(sibling_archive("https://x/releases/.tar.gz", &f).unwrap(), None);
+        // Not a url at all.
+        assert_eq!(sibling_archive("no-slashes.tar.gz", &f).unwrap(), None);
+        assert!(f.2.lock().unwrap().is_empty());
+    }
+
+    /// The pinned suffix is excluded from the search: a listing that
+    /// still shows the 404-ing filename must not hand it straight back.
+    #[test]
+    fn sibling_archive_never_returns_the_url_that_just_failed() {
+        let body = r#"<a href="xdg-user-dirs-0.20.tar.gz">xdg-user-dirs-0.20.tar.gz</a>"#;
+        let f = OneShot::new(200, body);
+        assert_eq!(sibling_archive(XDG_GZ, &f).unwrap(), None);
+    }
+
+    /// Suffix preference order decides when upstream publishes several.
+    #[test]
+    fn mentions_file_requires_both_filename_boundaries() {
+        // `.tar` must not match through the `.gz` that follows it.
+        assert!(!mentions_file(r#"<a href="p-1.2.tar.gz">x</a>"#, "p-1.2.tar"));
+        assert!(mentions_file(r#"<a href="p-1.2.tar">x</a>"#, "p-1.2.tar"));
+        // A longer stem must not be mistaken for this one.
+        assert!(!mentions_file(r#"<a href="xp-1.2.tar.xz">x</a>"#, "p-1.2.tar.xz"));
+        // A path-qualified href and a bare last line both count.
+        assert!(mentions_file(r#"href="/rel/p-1.2.tar.xz""#, "p-1.2.tar.xz"));
+        assert!(mentions_file("p-1.2.tar.xz", "p-1.2.tar.xz"));
+        // The detached signature alone is not the tarball.
+        assert!(!mentions_file("p-1.2.tar.xz.asc", "p-1.2.tar.xz"));
+    }
+
+    #[test]
+    fn sibling_archive_prefers_xz_when_the_directory_offers_a_choice() {
+        let body = r#"<a href="p-1.2.tar.bz2">a</a><a href="p-1.2.tar.xz">b</a>"#;
+        let f = OneShot::new(200, body);
+        assert_eq!(
+            sibling_archive("https://h/rel/p-1.2.tar.gz", &f).unwrap(),
+            Some("https://h/rel/p-1.2.tar.xz".into())
+        );
+    }
+
+    /// The row that motivated this repair: xdg-user-dirs pins
+    /// `.tar.gz` in Common and upstream ships only `.tar.xz` from 0.19.
+    #[test]
+    #[ignore = "network: reads user-dirs.freedesktop.org"]
+    fn sibling_archive_live_repairs_xdg_user_dirs() {
+        let found = sibling_archive(XDG_GZ, &crate::fetcher::UreqFetcher::new()).unwrap();
+        assert_eq!(
+            found,
+            Some("https://user-dirs.freedesktop.org/releases/xdg-user-dirs-0.20.tar.xz".into())
+        );
     }
 
     #[test]

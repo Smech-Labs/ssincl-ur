@@ -2,8 +2,24 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-08-14"
+last_updated = "2026-08-26"
 notes = """
+2026-08-26 (directory-index url repair): fetch_artifact gained a
+second repair, behind the observed-url one. When the derived url 404s
+and the backend observed nothing usable, the release's own directory is
+read as an HTML index and the sibling under the same stem is taken --
+index::sibling_archive. This is the only repair available to a
+version-only backend: xdg-user-dirs sat red on
+`http 404 .../xdg-user-dirs-0.20.tar.gz` because Anitya saw 0.20
+correctly but upstream stopped shipping .tar.gz after 0.18, and Anitya
+reports the project homepage, never an artifact. Whole-filename
+boundary matching (mentions_file) is load-bearing: `.tar` is a prefix
+of every `.tar.gz` row on a listing. A listing that is unreadable, that
+names nothing under the stem, or whose named sibling will not download
+leaves the original 404 as the reported outcome -- the repair never
+turns a clean 404 into a second-order error about the index page.
+Live-validated against user-dirs.freedesktop.org (#[ignore]d).
+
 2026-08-14 (metacpan backend): a fifth polling backend, for CPAN
 distributions. `/v1/release/{dist}` gives the one release MetaCPAN marks
 `status: latest` (single value, like GitHub releases/latest or crates.io
