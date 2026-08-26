@@ -186,14 +186,34 @@ pub(crate) fn derive_pattern(filename: &str, version: &str) -> Option<String> {
     ))
 }
 
-/// Resolve a matched filename against the index URL. An absolute
-/// match (already a URL) is taken as-is; otherwise it is the index
-/// directory's child.
+/// Resolve a matched href against the index URL, the way a browser
+/// would. Absolute is taken as-is; protocol-relative (`//host/path`)
+/// borrows the index's scheme; root-relative (`/path`) hangs off the
+/// index's origin -- which is how any listing that is a real web page
+/// rather than an autoindex writes its links, GitHub's `/tags` among
+/// them. Anything else is the index directory's child.
 fn join(index_url: &str, filename: &str) -> String {
     if filename.starts_with("http://") || filename.starts_with("https://") {
         return filename.to_string();
     }
+    if let Some(rest) = filename.strip_prefix("//") {
+        let scheme = index_url.split_once("://").map_or("https", |(s, _)| s);
+        return format!("{scheme}://{rest}");
+    }
+    if filename.starts_with('/') {
+        if let Some(origin) = origin_of(index_url) {
+            return format!("{origin}{filename}");
+        }
+    }
     format!("{}/{}", index_url.trim_end_matches('/'), filename)
+}
+
+/// `scheme://host[:port]` of an index url -- what a root-relative
+/// href resolves against. `None` when there is no scheme to speak of.
+fn origin_of(url: &str) -> Option<&str> {
+    let after = url.split_once("://")?.1;
+    let host_len = after.find('/').unwrap_or(after.len());
+    Some(&url[..url.len() - after.len() + host_len])
 }
 
 #[cfg(test)]
@@ -456,10 +476,74 @@ mod tests {
         );
     }
 
+    /// SPIRV-Tools ships two tag series on one repo -- its own
+    /// `v2026.N` and the Vulkan SDK lockstep `vulkan-sdk-1.4.NNN.0`
+    /// the recipe pins -- so the tags listing, filtered to one series,
+    /// is the only backend that can see the right release. Live because
+    /// the whole fix is about real page markup: GitHub writes these
+    /// hrefs root-relative.
+    #[test]
+    #[ignore = "network: reads github.com/KhronosGroup/SPIRV-Tools/tags"]
+    fn index_poll_live_filters_spirv_tools_to_the_vulkan_sdk_series() {
+        const RE: &str =
+            r"/KhronosGroup/SPIRV-Tools/archive/refs/tags/vulkan-sdk-([0-9][0-9.]*[0-9])\.tar\.gz";
+        let v = poll(
+            "https://github.com/KhronosGroup/SPIRV-Tools/tags",
+            RE,
+            &crate::fetcher::UreqFetcher::new(),
+        )
+        .unwrap()
+        .expect("the tags page lists vulkan-sdk releases");
+        assert!(v.raw.starts_with("1."), "picked the wrong series: {}", v.raw);
+        const ARCHIVE: &str = "https://github.com/KhronosGroup/SPIRV-Tools/archive/refs/tags";
+        assert_eq!(v.artifact_url, format!("{ARCHIVE}/vulkan-sdk-{}.tar.gz", v.raw));
+    }
+
     #[test]
     fn absolute_matched_url_is_taken_as_is() {
         assert_eq!(join("https://x/", "https://cdn/y-1.tar.xz"), "https://cdn/y-1.tar.xz");
         assert_eq!(join("https://x/", "y-1.tar.xz"), "https://x/y-1.tar.xz");
         assert_eq!(join("https://x", "y-1.tar.xz"), "https://x/y-1.tar.xz");
+    }
+
+    /// GitHub's /tags page -- the listing for any project that ships two
+    /// tag series and needs one of them filtered out -- writes its
+    /// archive links root-relative. Appending one to the index url
+    /// yields `.../tags//KhronosGroup/...`, which resolves nowhere.
+    #[test]
+    fn root_relative_href_resolves_against_the_index_origin() {
+        const HREF: &str = "/KhronosGroup/SPIRV-Tools/archive/refs/tags/vulkan-sdk-1.4.357.0.tar.gz";
+        assert_eq!(
+            join("https://github.com/KhronosGroup/SPIRV-Tools/tags", HREF),
+            format!("https://github.com{HREF}")
+        );
+        // A port rides along in the origin; a trailing slash on the
+        // index changes nothing.
+        assert_eq!(join("http://h:8080/a/b", "/c/d.tar.gz"), "http://h:8080/c/d.tar.gz");
+        assert_eq!(join("https://h/a/", "/c.tar.gz"), "https://h/c.tar.gz");
+        // Origin-only index url (no path) still resolves.
+        assert_eq!(join("https://h", "/c.tar.gz"), "https://h/c.tar.gz");
+    }
+
+    #[test]
+    fn protocol_relative_href_borrows_the_index_scheme() {
+        assert_eq!(join("http://h/a", "//cdn/y.tar.gz"), "http://cdn/y.tar.gz");
+        assert_eq!(join("https://h/a", "//cdn/y.tar.gz"), "https://cdn/y.tar.gz");
+    }
+
+    /// No scheme to resolve against: fall through to the child join
+    /// rather than fabricate an origin.
+    #[test]
+    fn root_relative_href_without_a_scheme_falls_through() {
+        assert_eq!(origin_of("not-a-url"), None);
+        assert_eq!(join("not-a-url", "/c.tar.gz"), "not-a-url//c.tar.gz");
+    }
+
+    #[test]
+    fn origin_of_stops_at_the_first_path_separator() {
+        assert_eq!(origin_of("https://h/a/b"), Some("https://h"));
+        assert_eq!(origin_of("https://h:8080/a"), Some("https://h:8080"));
+        assert_eq!(origin_of("https://h"), Some("https://h"));
+        assert_eq!(origin_of("https://h/"), Some("https://h"));
     }
 }

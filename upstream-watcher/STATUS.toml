@@ -4,6 +4,20 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-08-26"
 notes = """
+2026-08-26 (root-relative hrefs on a listing): index::join resolved
+only absolute matches and otherwise appended the match to the index
+url, so any listing that is a real web page rather than an autoindex
+produced a url that resolves nowhere. It now resolves protocol- and
+root-relative hrefs the way a browser would. This is what makes the
+GitHub /tags page usable as an index backend, which is the only way to
+watch a repo that ships two tag series: SPIRV-Tools tags both `v2026.N`
+and the Vulkan SDK lockstep `vulkan-sdk-1.4.NNN.0`, releases/latest
+reports the former, and the recipe deliberately pins the latter. That
+row now reads the tags listing filtered to `vulkan-sdk-`. Caveat: the
+tags page is one paginated screen, so a long run of off-series tags
+could push the newest on-series tag off it -- `list --stale` is the
+backstop.
+
 2026-08-26 (directory-index url repair): fetch_artifact gained a
 second repair, behind the observed-url one. When the derived url 404s
 and the backend observed nothing usable, the release's own directory is
