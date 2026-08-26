@@ -23,8 +23,8 @@ pub struct StatusRecord {
     pub name: String,
     /// Wall-clock of the last poll, unix seconds.
     pub last_poll: u64,
-    /// `unchanged` | `off-track` | `already-current` | `submitted` |
-    /// `error`.
+    /// `unchanged` | `off-track` | `already-current` | `downgrade` |
+    /// `submitted` | `error`.
     pub outcome: String,
     /// Human one-liner: the version transition, target id + flag, or
     /// the error message.

@@ -133,6 +133,19 @@ pub(crate) fn is_downgrade_or_same(target: &str, current: &str) -> bool {
     }
 }
 
+/// True when `observed` is strictly older than the recipe's `current`
+/// version -- a bump that would move the recipe BACKWARDS. Same
+/// conservative contract as [`is_downgrade_or_same`]: an unorderable
+/// pair judges nothing. Distinct from that guard because the equal case
+/// is not an anomaly -- `bump::plan` already resolves it to
+/// already-current -- while a strictly lower observed version is.
+pub(crate) fn is_downgrade(observed: &str, current: &str) -> bool {
+    match (Version::parse(observed), Version::parse(current)) {
+        (Some(o), Some(c)) => o < c,
+        _ => false,
+    }
+}
+
 /// True when `available` is strictly newer than the recipe's
 /// `current` version -- the recipe lags the upstream release the
 /// watcher already advanced `last_seen` to. Conservative: an
@@ -155,7 +168,7 @@ pub(crate) use version_line::{TagTemplate, normalize};
 
 #[cfg(test)]
 mod tests {
-    use super::{Series, TagTemplate, Version, is_behind, is_downgrade_or_same, normalize};
+    use super::{Series, TagTemplate, Version, is_behind, is_downgrade, is_downgrade_or_same, normalize};
 
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()
@@ -172,6 +185,19 @@ mod tests {
         // (let plan's equality check decide).
         assert!(!is_downgrade_or_same("3.6.2rc1", "3.5.6"));
         assert!(!is_downgrade_or_same("3.6.2", "main"));
+    }
+
+    #[test]
+    fn is_downgrade_is_strict_and_conservative() {
+        assert!(is_downgrade("3.5.6", "3.6.2"), "backwards");
+        assert!(is_downgrade("1.4.350.0", "1.4.357.0"), "backwards within a series");
+        // Equal is NOT a downgrade -- plan resolves it to already-current.
+        assert!(!is_downgrade("3.6.2", "3.6.2"));
+        assert!(!is_downgrade("3.6", "3.6.0"), "trailing-zero equal");
+        assert!(!is_downgrade("3.6.2", "3.5.6"), "forwards");
+        // Unorderable either side -> judge nothing.
+        assert!(!is_downgrade("3.5.6rc1", "3.6.2"));
+        assert!(!is_downgrade("3.5.6", "main"));
     }
 
     #[test]

@@ -513,6 +513,14 @@ fn report_outcome(outcome: Outcome) {
         Outcome::AlreadyCurrent { observed } => {
             println!("verdict:  recipe.toml is already at {observed}; last_seen advanced");
         }
+        Outcome::Downgrade { observed, current } => {
+            println!(
+                "verdict:  observed {observed} is OLDER than the recipe's {current}; refused\n\
+                 \x20         nothing staged or submitted, last_seen unchanged. Check the\n\
+                 \x20         backend's addressing: a too-loose index pattern matching an\n\
+                 \x20         old series is the usual cause."
+            );
+        }
         Outcome::Submitted {
             observed,
             receipt,

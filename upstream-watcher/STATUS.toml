@@ -4,6 +4,28 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-08-26"
 notes = """
+2026-08-26 (downgrade guard on the poll path): the poll pipeline had
+NO version-ordering check at all. bump::plan only compares for
+EQUALITY, so an observed version below the recipe's was planned,
+fetched, staged and filed at the designer, carrying nothing but a
+branch-flag annotation. Only `--to-version` ever refused to move a
+recipe backwards (bump_to_version_store, via
+version::is_downgrade_or_same). submit_observed_store now refuses a
+strictly-lower observed version ahead of the plan -- nothing fetched,
+nothing staged, `Outcome::Downgrade`, last_seen NOT advanced so the row
+stays visible instead of going quiet on a bad reading. Flagged in the
+status projection; dispatch-web already sorts an unknown flagged
+outcome above the healthy rows and renders it neutral, so no
+cross-component change was needed. A configured track does NOT suppress
+it (a track says which series to follow, never that going backwards
+inside one is fine) -- unlike the branch flag, which it does suppress.
+
+Scope, explicitly: this catches a version that is strictly backwards by
+the comparator. It does NOT catch the SPIRV-Tools shape, where the two
+numbering schemes are incomparable (2026.3 vs 1.4.357.0 -- 2026 > 1, so
+the comparator reads it as forward). That stays an `Anomaly::SeriesCross`
+flag for the maintainer to rule on, which is the documented design.
+
 2026-08-26 (root-relative hrefs on a listing): index::join resolved
 only absolute matches and otherwise appended the match to the index
 url, so any listing that is a real web page rather than an autoindex

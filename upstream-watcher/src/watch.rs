@@ -31,6 +31,11 @@ pub enum Outcome {
     /// hand, or via another node); last_seen advanced to quiet
     /// future polls.
     AlreadyCurrent { observed: String },
+    /// The observed version is strictly OLDER than the recipe's --
+    /// bumping would move it backwards. Refused: nothing staged, no
+    /// handoff, last_seen NOT advanced, so the row stays visible and
+    /// re-checks every poll rather than going quiet on a bad reading.
+    Downgrade { observed: String, current: String },
     /// A bump candidate was staged and handed to the designer;
     /// last_seen advanced. `flag` carries branch-anomaly evidence
     /// when the bump crossed a series boundary (submit-but-annotate).
@@ -281,6 +286,27 @@ fn submit_observed_store(
                 });
             }
         }
+    }
+    // A version below the recipe's own is never a bump, whatever the
+    // backend believed it was reporting -- a too-loose index regex
+    // matching an old series, an upstream that yanked a release, a
+    // rolled-back tag. The `--to-version` path has always refused this
+    // (bump_to_version_store, resolving it to already-current); the
+    // poll path did not, and would stage the downgrade and file it at
+    // the designer with nothing but a branch-flag annotation. Ahead of
+    // the plan, so nothing is fetched or staged. A configured track
+    // does NOT suppress it: a track says which series to follow, never
+    // that going backwards inside one is acceptable.
+    let current = bump::current_version(&config.recipe_dir)?;
+    if crate::version::is_downgrade(&observed.raw, &current) {
+        progress(&format!(
+            "DOWNGRADE: observed {} is older than the recipe's {current}; refused",
+            observed.raw
+        ));
+        return Ok(Outcome::Downgrade {
+            observed: observed.raw,
+            current,
+        });
     }
     let recipe = bump::recipe_path(&config.recipe_dir);
     let text = std::fs::read_to_string(&recipe).map_err(|source| Error::Read {
@@ -922,6 +948,7 @@ fn outcome_fields(result: &Result<Outcome, Error>) -> (String, String, bool) {
                 Outcome::Unchanged => "unchanged",
                 Outcome::OffTrack { .. } => "off-track",
                 Outcome::AlreadyCurrent { .. } => "already-current",
+                Outcome::Downgrade { .. } => "downgrade",
                 Outcome::Submitted { .. } => "submitted",
                 Outcome::RustManaged { .. } => "rust-managed",
                 Outcome::Planned { .. } => "planned",
@@ -932,7 +959,8 @@ fn outcome_fields(result: &Result<Outcome, Error>) -> (String, String, bool) {
             // skipped plan wants a look.
             let flagged = matches!(o, Outcome::Submitted { flag: Some(_), .. })
                 || matches!(o, Outcome::Planned { planned, submitted, .. } if submitted < planned)
-                || matches!(o, Outcome::PlanSkipped { .. });
+                || matches!(o, Outcome::PlanSkipped { .. })
+                || matches!(o, Outcome::Downgrade { .. });
             (kind.to_string(), describe(o), flagged)
         }
         Err(e) => ("error".to_string(), e.to_string(), false),
@@ -1008,6 +1036,9 @@ fn describe(outcome: &Outcome) -> String {
         }
         Outcome::AlreadyCurrent { observed } => {
             format!("recipe already at {observed}; last_seen advanced")
+        }
+        Outcome::Downgrade { observed, current } => {
+            format!("observed {observed} is older than the recipe's {current}; refused")
         }
         Outcome::Submitted {
             observed,
@@ -2515,6 +2546,95 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         assert_eq!(h.count(), 0);
         let state = load(&e.config.state_root, "repo").unwrap().unwrap();
         assert_eq!(state.last_seen, "v1.2.2");
+    }
+
+    /// The hole this closes: before the guard, an observed version
+    /// BELOW the recipe's was planned, fetched, staged and filed at the
+    /// designer, carrying nothing but a branch-flag annotation. Only
+    /// the `--to-version` path ever refused to move a recipe backwards.
+    #[test]
+    fn submit_once_refuses_a_version_older_than_the_recipe() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        // Recipe is at 1.2.2; upstream reports 1.2.1.
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.1"))]);
+        let h = MockHandoff::new();
+        let mut lines = Vec::new();
+        let outcome =
+            submit_once_with(&e, &fetcher, &FailingBytes, &h, &mut |l| lines.push(l.to_string()))
+                .unwrap();
+        match outcome {
+            Outcome::Downgrade { observed, current } => {
+                assert_eq!(observed, "v1.2.1");
+                assert_eq!(current, "1.2.2");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Nothing filed, and nothing even fetched -- FailingBytes would
+        // have surfaced a 503 had the guard sat after the artifact.
+        assert_eq!(h.count(), 0);
+        // last_seen untouched: the row re-checks every poll instead of
+        // going quiet on a bad reading.
+        assert!(load(&e.config.state_root, "repo").unwrap().is_none());
+        assert!(lines.iter().any(|l| l.contains("DOWNGRADE")), "{lines:?}");
+    }
+
+    /// A track says WHICH SERIES to follow, never that going backwards
+    /// inside one is acceptable -- so it must not suppress the guard the
+    /// way it suppresses a branch flag.
+    #[test]
+    fn a_configured_track_does_not_license_a_downgrade() {
+        let dir = tempdir().unwrap();
+        let mut e = entry(dir.path());
+        e.track = Some(crate::track::Track::parse("return v.major == 1").unwrap());
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.1"))]);
+        let h = MockHandoff::new();
+        let outcome =
+            submit_once_with(&e, &fetcher, &FailingBytes, &h, &mut |_| {}).unwrap();
+        assert!(matches!(outcome, Outcome::Downgrade { .. }), "{outcome:?}");
+        assert_eq!(h.count(), 0);
+    }
+
+    /// Equal is not a downgrade: the recipe already carrying the
+    /// observed version stays already-current (last_seen advances,
+    /// quieting the row), which the guard must not steal.
+    #[test]
+    fn the_downgrade_guard_leaves_an_equal_version_already_current() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.2"))]);
+        let h = MockHandoff::new();
+        let outcome =
+            submit_once_with(&e, &fetcher, &StaticBytes(b""), &h, &mut |_| {}).unwrap();
+        assert!(matches!(outcome, Outcome::AlreadyCurrent { .. }), "{outcome:?}");
+    }
+
+    /// An unorderable observed version judges nothing -- the guard must
+    /// not turn an rc/date tag into a refusal. 1.2.3rc1 flows on to the
+    /// normal pipeline (and is submitted, as it was before).
+    #[test]
+    fn an_unorderable_observed_version_is_not_read_as_a_downgrade() {
+        let dir = tempdir().unwrap();
+        let e = entry(dir.path());
+        let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3rc1")), (200, "[]")]);
+        let h = MockHandoff::new();
+        let outcome =
+            submit_once_with(&e, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap();
+        assert!(matches!(outcome, Outcome::Submitted { .. }), "{outcome:?}");
+    }
+
+    /// A refused downgrade must reach the operator, not sit in the
+    /// quiet pile: its own outcome kind, and flagged so `status` lists
+    /// it beside the other rows wanting a look.
+    #[test]
+    fn a_refused_downgrade_is_a_flagged_status_row() {
+        let (kind, detail, flagged) = outcome_fields(&Ok(Outcome::Downgrade {
+            observed: "2.4.9".into(),
+            current: "2.5.20".into(),
+        }));
+        assert_eq!(kind, "downgrade");
+        assert!(flagged);
+        assert!(detail.contains("2.4.9") && detail.contains("2.5.20"), "{detail}");
     }
 
     #[test]
