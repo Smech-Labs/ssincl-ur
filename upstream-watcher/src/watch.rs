@@ -537,6 +537,17 @@ pub fn assess_bump(config: &WatchConfig, old_version: &str, new_version: &str) -
     branch::assess(old_version, new_version, &history)
 }
 
+/// The newest of `versions` by the numeric comparator the index backend
+/// polls with -- NOT lexical order, and NOT the order the backend
+/// happened to list them in. Returns the winner verbatim.
+///
+/// A directory listing arrives in page order, so "the first one" is
+/// meaningless; ranking has to go through the same comparator or a
+/// caller reports the wrong version as current.
+pub fn latest_of<'a>(versions: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    crate::version::Version::latest_of(versions)
+}
+
 /// Every version this config's backend currently reports, newest-first
 /// where the backend orders them. Read-only and state-free: no last-seen
 /// comparison, no track filter, no bump, no handoff.

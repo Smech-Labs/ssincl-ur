@@ -33,7 +33,8 @@ use upstream_watcher::handoff::McpHandoff;
 use upstream_watcher::{
     Outcome, Scheduler, ServiceDefaults, SourceKind, Track, UreqFetcher, WatchConfig, WatchEntry,
     assess_bump, bump, bump_to_version_store, default_state_root, export_curation,
-    import_curation, import_file_state, load_state, observe, poll_once, reconcile, submit_once,
+    import_curation, import_file_state, latest_of, load_state, observe, poll_once, reconcile,
+    submit_once,
     submit_once_store, watch_db, watch_entry,
 };
 
@@ -1214,15 +1215,41 @@ fn check_cmd(args: &[String]) -> Result<(), Failure> {
         println!("  ... {} more", seen.len() - 15);
     }
 
-    if let Some(track) = &entry.track {
-        let kept: Vec<&String> = seen
+    // What the row would actually adopt: the newest version that passes
+    // the track, ranked numerically. A listing arrives in page order, so
+    // neither "the first one" nor lexical max is the answer.
+    let on_track: Vec<&str> = match &entry.track {
+        Some(track) => seen
             .iter()
+            .map(String::as_str)
             .filter(|v| track.matches(v).unwrap_or(false))
-            .collect();
-        println!("\ntrack kept {} of {}", kept.len(), seen.len());
-        if kept.is_empty() {
+            .collect(),
+        None => seen.iter().map(String::as_str).collect(),
+    };
+    if entry.track.is_some() {
+        println!("\ntrack kept {} of {}", on_track.len(), seen.len());
+        if on_track.is_empty() {
             println!("  the predicate rejects every observed version -- it is pinning a");
             println!("  series upstream no longer publishes, or reading the wrong field");
+        }
+    }
+    let Some(newest) = latest_of(on_track.iter().copied()) else {
+        println!("\nno on-track version to bump to");
+        return Ok(());
+    };
+    println!("newest on-track: {newest}");
+
+    // NOTE: the poll path picks the max BEFORE applying the track, so an
+    // off-track version that outranks every on-track one parks the row on
+    // OffTrack instead of proposing the newest on-track release. This line
+    // is what the row SHOULD adopt; check the outcome to see what it does.
+    if let Some(top) = latest_of(seen.iter().map(String::as_str)) {
+        if top != newest {
+            println!(
+                "  (the backend's overall newest is {top}, which the track rejects --\n\
+                 \x20  the poll path ranks before filtering, so this row will report\n\
+                 \x20  off-track rather than proposing {newest})"
+            );
         }
     }
 
@@ -1232,7 +1259,6 @@ fn check_cmd(args: &[String]) -> Result<(), Failure> {
     match std::fs::read_to_string(&recipe) {
         Err(e) => println!("\nrecipe:    unreadable ({e})"),
         Ok(text) => {
-            let newest = seen.first().map(String::as_str).unwrap_or_default();
             match bump::plan(&text, &recipe, newest) {
                 Err(e) => println!("\nbump {newest}: WOULD FAIL: {e}"),
                 Ok(None) => println!("\nbump {newest}: nothing to do (recipe already at or above it)"),
