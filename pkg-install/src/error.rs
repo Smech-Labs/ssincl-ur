@@ -23,6 +23,20 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[error("staging tree at {path}: {source}")]
+    Staging {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("promoting {path} into the rootfs: {source}")]
+    Promote {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("payload extraction failed for {selected}: {source}")]
     Payload {
         selected: Selected,

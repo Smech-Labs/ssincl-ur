@@ -2,8 +2,65 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-08-24"
+last_updated = "2026-08-26"
 notes = """
+2026-08-26: promote no longer assumes the rootfs is one filesystem.
+`pkg upgrade --force` on the generic-cloud guest died with
+
+  error: install: payload store could not open sha256=:
+  invalid cross-device link (os error 18)
+
+which is two bugs in one line. The real one: the promote step renames
+each staged file onto its final rootfs path and the 2026-05-20 note
+below claims that is "guaranteed same-filesystem" because staging
+lives under rootfs. It is not. A composed image mounts things BELOW
+rootfs -- compose-disk bakes an fstab with the FAT ESP on /boot -- so
+any payload file destined there is a cross-device move and rename(2)
+answers EXDEV. Every kernel package that ships /boot (linux-kernel-
+stable/boot, and /data up to 7.1.5-5) was unupgradable on any image
+with a real ESP, and the transaction aborted mid-promote, which is the
+one window where rootfs is left holding a prefix of the new files with
+no metadata commit.
+
+Now promote_dir catches ErrorKind::CrossesDevices and falls back to
+promote_across_devices: copy into the DESTINATION directory under a
+.pkg-install.<name>.tmp name, fsync, then rename within that directory
+-- same-filesystem again, so the per-file atomicity the promote step
+exists to provide survives. Symlinks are recreated rather than copied.
+Mode is carried over by apply_mode, which tolerates a chmod refusal
+only when the filesystem reports a mode no wider than asked: FAT
+synthesizes every mode from its mount options and rejects chmod
+outright, and failing the transaction over that would make /boot
+unwritable to pkg entirely, but a filesystem answering with MORE
+permission than requested still fails.
+
+The second bug was the message. Both non-store uses of Error::Store
+passed sha256: String::new(), so a staging or promote failure rendered
+as a payload-store error for the empty digest and named no path at
+all. New Error::Staging { path, source } and Error::Promote { path,
+source }; the promote walk threads the path through every io call, so
+the same failure now reads
+
+  error: install: promoting /boot/vmlinuz into the rootfs:
+  Invalid cross-device link (os error 18)
+
+Regression test tests/promote_submount.rs, verified to fail against
+the pre-fix engine with exactly the operator's errno 18. Reproducing
+EXDEV needs a real second filesystem, so the test re-executes itself
+under `unshare --user --map-root-user --mount`, mounts a tmpfs on
+<rootfs>/boot, and installs a kernel-shaped manifest (one file on the
+rootfs fs, one file and one symlink on the mount below it). It asserts
+both devices really differ, content/mode/link target landed, the
+rootfs-fs file still took the plain rename, and no .pkg-install.*.tmp
+was left behind. Skips cleanly where unprivileged userns is
+unavailable, per the triggers-runner convention.
+
+NOT addressed, and the likely reason the guest hit ENOSPC just before
+this: staging every extract under rootfs before promoting doubles the
+peak disk a closure needs. On a 20 GiB image whose size IS the
+instance size that is a real ceiling, and nothing in the engine
+estimates or reports it.
+
 2026-08-24 (maintainer-approved, spans pkg-gc + pkg-cli): a loaded
 kernel module no longer blocks an upgrade that overwrites its .ko in
 place. `sudo pkg upgrade` on the live VM refused linux-kernel-stable

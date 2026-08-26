@@ -268,8 +268,8 @@ impl<'r, 's> Engine<'r, 's> {
         // shipped real files onto rootfs; we cannot recover those, but
         // we can at least start clean.
         let _ = std::fs::remove_dir_all(&staging);
-        std::fs::create_dir_all(&staging).map_err(|source| Error::Store {
-            sha256: String::new(),
+        std::fs::create_dir_all(&staging).map_err(|source| Error::Staging {
+            path: staging.clone(),
             source,
         })?;
 
@@ -733,19 +733,6 @@ impl Drop for StagingGuard {
     }
 }
 
-/// Walk `staging` top-down, recreate any missing parent directories
-/// on `rootfs`, and rename every file/symlink from staging onto its
-/// final rootfs path. Directories in staging are mirrored as
-/// `create_dir` + mode-copy on rootfs when missing; an existing
-/// rootfs directory is left untouched so co-owned shared dirs
-/// (`/usr/bin`, `/usr/lib`) don't bounce on every install.
-///
-/// `rename(2)` is POSIX-atomic per file when source and destination
-/// share a filesystem; pkg-install's staging is under rootfs to
-/// guarantee that. Cross-file atomicity is not promised here -- a
-/// crash partway through the walk leaves rootfs with the prefix of
-/// files already renamed; the remaining staging is cleaned up by the
-/// next apply_with (which wipes the staging dir up front).
 /// Join a manifest entry path onto `rootfs`, rejecting any path that
 /// would not stay confined under it. Manifest paths are absolute; after
 /// stripping leading slashes every component must be `Normal` -- a `..`
@@ -765,26 +752,128 @@ fn safe_rootfs_join(rootfs: &Path, manifest_path: &str) -> Option<PathBuf> {
     any.then(|| rootfs.join(rel))
 }
 
+/// Walk `staging` top-down, recreate any missing parent directories
+/// on `rootfs`, and rename every file/symlink from staging onto its
+/// final rootfs path. Directories in staging are mirrored as
+/// `create_dir` + mode-copy on rootfs when missing; an existing
+/// rootfs directory is left untouched so co-owned shared dirs
+/// (`/usr/bin`, `/usr/lib`) don't bounce on every install.
+///
+/// `rename(2)` is POSIX-atomic per file when source and destination
+/// share a filesystem. Staging lives under rootfs, which makes that
+/// true for every path on the rootfs filesystem -- but not for one on
+/// a mount *below* rootfs, and a real image has those: the ESP on
+/// `/boot`. Such a path takes `promote_across_devices`, which keeps
+/// the per-file atomicity by copying into the destination directory
+/// and renaming there. Cross-file atomicity is not promised either
+/// way -- a crash partway through the walk leaves rootfs with the
+/// prefix of files already promoted; the remaining staging is cleaned
+/// up by the next apply_with (which wipes the staging dir up front).
 fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error> {
-    promote_dir(staging, rootfs, staging).map_err(|source| Error::Store {
-        sha256: String::new(),
-        source,
-    })?;
+    promote_dir(staging, rootfs, staging)?;
     // The walk removes every staging directory after draining it; a
     // final remove_dir on the now-empty root catches the top.
     let _ = std::fs::remove_dir(staging);
     return Ok(());
 
-    fn promote_dir(
-        staging_root: &Path,
-        rootfs_root: &Path,
-        current: &Path,
-    ) -> std::io::Result<()> {
+    fn at(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
+        move |source| Error::Promote {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+
+    /// Set `mode` on a just-created rootfs path.
+    ///
+    /// Failure is tolerated only when the destination filesystem cannot
+    /// represent the mode and gave us something no wider: a FAT ESP -- the one
+    /// non-rootfs mount a urlinux image carries -- synthesizes every mode from
+    /// its mount options and rejects `chmod` outright, and failing the
+    /// transaction over that would make `/boot` unwritable to pkg entirely. A
+    /// filesystem that answers with *more* permission than asked for is a
+    /// different matter and still fails.
+    fn apply_mode(path: &Path, mode: u32) -> Result<(), Error> {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = mode & 0o7777;
+        if std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).is_ok() {
+            return Ok(());
+        }
+        let got = std::fs::metadata(path)
+            .map_err(at(path))?
+            .permissions()
+            .mode()
+            & 0o7777;
+        if got & !mode != 0 {
+            return Err(Error::Promote {
+                path: path.to_path_buf(),
+                source: std::io::Error::other(format!(
+                    "filesystem refuses mode {mode:04o} and reports the wider {got:04o}"
+                )),
+            });
+        }
+        Ok(())
+    }
+
+    /// Promote one file or symlink whose destination is on a different
+    /// filesystem than staging.
+    ///
+    /// `rename(2)` cannot cross a mount boundary, and a rootfs is not
+    /// necessarily one filesystem: a cloud image mounts the ESP on `/boot`, so
+    /// a payload file destined there is a cross-device move even though
+    /// staging lives under rootfs. Copy into the destination *directory* under
+    /// a temporary name and rename within that directory -- same-filesystem
+    /// again, so the file still appears at its final path atomically, which is
+    /// the property the promote step exists to provide.
+    fn promote_across_devices(src: &Path, dst: &Path, ft: &std::fs::FileType) -> Result<(), Error> {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, name) = match (dst.parent(), dst.file_name()) {
+            (Some(d), Some(n)) => (d, n),
+            _ => {
+                return Err(Error::Promote {
+                    path: dst.to_path_buf(),
+                    source: std::io::Error::other("no parent directory to promote into"),
+                });
+            }
+        };
+        let tmp = dir.join(format!(".pkg-install.{}.tmp", name.to_string_lossy()));
+        let _ = std::fs::remove_file(&tmp);
+
+        if ft.is_symlink() {
+            let target = std::fs::read_link(src).map_err(at(src))?;
+            std::os::unix::fs::symlink(&target, &tmp).map_err(at(&tmp))?;
+        } else {
+            let mode = std::fs::symlink_metadata(src)
+                .map_err(at(src))?
+                .permissions()
+                .mode();
+            let mut from = std::fs::File::open(src).map_err(at(src))?;
+            let mut to = std::fs::File::create(&tmp).map_err(at(&tmp))?;
+            let copied = std::io::copy(&mut from, &mut to)
+                .and_then(|_| to.sync_all())
+                .map_err(at(&tmp));
+            if let Err(e) = copied.and_then(|()| apply_mode(&tmp, mode)) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+        }
+
+        if let Err(source) = std::fs::rename(&tmp, dst) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(Error::Promote {
+                path: dst.to_path_buf(),
+                source,
+            });
+        }
+        std::fs::remove_file(src).map_err(at(src))
+    }
+
+    fn promote_dir(staging_root: &Path, rootfs_root: &Path, current: &Path) -> Result<(), Error> {
         use std::os::unix::fs::PermissionsExt;
         // Collect entries up front so the directory iterator doesn't
         // race against our own remove_dir at the end.
-        let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(current)?
-            .collect::<std::io::Result<Vec<_>>>()?;
+        let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(current)
+            .and_then(|d| d.collect::<std::io::Result<Vec<_>>>())
+            .map_err(at(current))?;
         // Sort for deterministic promote order: parents-before-
         // children is already enforced by the recursion shape, so we
         // only need a stable order within a single dir.
@@ -792,21 +881,23 @@ fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error>
 
         for entry in entries {
             let staging_path = entry.path();
-            let rel = staging_path.strip_prefix(staging_root).map_err(|_| {
-                std::io::Error::other(
-                    format!("entry escaped staging root: {staging_path:?}"),
-                )
-            })?;
+            let rel = staging_path
+                .strip_prefix(staging_root)
+                .map_err(|_| Error::Promote {
+                    path: staging_path.clone(),
+                    source: std::io::Error::other("entry escaped staging root"),
+                })?;
             let rootfs_path = rootfs_root.join(rel);
-            let ft = entry.file_type()?;
+            let ft = entry.file_type().map_err(at(&staging_path))?;
             if ft.is_dir() {
                 if !rootfs_path.exists() {
-                    std::fs::create_dir(&rootfs_path)?;
-                    let mode = entry.metadata()?.permissions().mode();
-                    std::fs::set_permissions(
-                        &rootfs_path,
-                        std::fs::Permissions::from_mode(mode & 0o7777),
-                    )?;
+                    std::fs::create_dir(&rootfs_path).map_err(at(&rootfs_path))?;
+                    let mode = entry
+                        .metadata()
+                        .map_err(at(&staging_path))?
+                        .permissions()
+                        .mode();
+                    apply_mode(&rootfs_path, mode)?;
                 }
                 promote_dir(staging_root, rootfs_root, &staging_path)?;
                 // Drained: remove the staging dir so the final cleanup
@@ -817,10 +908,21 @@ fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error>
                 // file is already at the dest path (upgrade case).
                 if let Some(parent) = rootfs_path.parent() {
                     if !parent.exists() {
-                        std::fs::create_dir_all(parent)?;
+                        std::fs::create_dir_all(parent).map_err(at(parent))?;
                     }
                 }
-                std::fs::rename(&staging_path, &rootfs_path)?;
+                match std::fs::rename(&staging_path, &rootfs_path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+                        promote_across_devices(&staging_path, &rootfs_path, &ft)?;
+                    }
+                    Err(source) => {
+                        return Err(Error::Promote {
+                            path: rootfs_path,
+                            source,
+                        });
+                    }
+                }
             }
         }
         Ok(())
