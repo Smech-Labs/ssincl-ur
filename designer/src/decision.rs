@@ -853,9 +853,19 @@ pub fn decide_proposal(
             // Common. `revalidate` is what keeps it honest -- see
             // GatePreviewCache.
             cache.revalidate();
-            // No sibling memo: one candidate reads the store once, and a memo
-            // built here would only be a chance to be stale.
-            let inputs = cache.gate_inputs(&resolved.stage_roots, None);
+            // One candidate, but two gates asking the same question of the
+            // same accepted members -- and under staged promotion that set
+            // grows with every approve, so by the end of a review run it is
+            // the closure. `revalidate` above just cleared the memo, and the
+            // journal lock is held for this whole decision, so what is built
+            // here is exactly as fresh as the read it replaces.
+            let siblings = accepted_siblings_key(ctx, id)?;
+            let inputs = cache.gate_inputs(
+                &resolved.stage_roots,
+                siblings
+                    .as_ref()
+                    .map(|(id, store, names)| (id, store.as_path(), names.as_slice())),
+            );
             let gate = resolved.abi_gate_with_siblings(ctx, &inputs);
             let promote =
                 crate::promote::promote_proposal(ctx.journal, &resolved.root, id, actor, note, gate)
