@@ -73,8 +73,8 @@ use std::time::Duration;
 use crate::error::Error;
 use crate::meta_cache::{CachedTarget, MetadataCache};
 use crate::{
-    DEFAULT_MAX_BYTES, DEFAULT_READ_TIMEOUT_SECS, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF,
-    VerifyingReader, get_with_retry,
+    get_with_retry, VerifyingReader, DEFAULT_MAX_BYTES, DEFAULT_READ_TIMEOUT_SECS, DEFAULT_RETRIES,
+    DEFAULT_RETRY_BACKOFF,
 };
 use pkg_tuf::{Root, TargetFile, Targets, Verified};
 
@@ -158,6 +158,9 @@ pub struct TufClient {
     read_timeout_secs: u64,
     retries: u32,
     retry_backoff: Duration,
+    /// Where `snapshot.json` and `targets.json` are kept between runs, when
+    /// the caller wants them kept. See [`TufClient::with_metadata_cache`].
+    role_cache: Option<MetadataCache>,
     /// The verified `timestamp.json`, fetched at most once per client.
     ///
     /// TUF wants one update cycle to work against ONE snapshot. Re-fetching
@@ -240,6 +243,7 @@ impl TufClient {
             read_timeout_secs: DEFAULT_READ_TIMEOUT_SECS,
             retries: DEFAULT_RETRIES,
             retry_backoff: DEFAULT_RETRY_BACKOFF,
+            role_cache: None,
             timestamp: OnceLock::new(),
             view: OnceLock::new(),
         })
@@ -249,6 +253,16 @@ impl TufClient {
         let root = pkg_tuf::verify_root(root_bytes, None)
             .map_err(|e| Error::InvalidRoot(e.to_string()))?;
         Self::new(base_url, root)
+    }
+
+    /// Keep `snapshot.json` and `targets.json` in `cache` between runs, so a
+    /// repo that has not rolled costs one 475-byte timestamp fetch instead of
+    /// re-downloading the whole target list. Opt-in: a caller with nowhere to
+    /// put them, or one that wants every byte off the wire, just does not
+    /// call this.
+    pub fn with_metadata_cache(mut self, cache: MetadataCache) -> Self {
+        self.role_cache = Some(cache);
+        self
     }
 
     pub fn with_metadata_max_bytes(mut self, max_bytes: u64) -> Self {
@@ -293,8 +307,8 @@ impl TufClient {
         if let Some(view) = self.view.get() {
             return Ok(view.clone());
         }
-        let (timestamp_bytes, _) = self.fetch_timestamp()?;
-        let view = self.refresh_from_timestamp(&timestamp_bytes)?;
+        let (timestamp_bytes, timestamp) = self.fetch_timestamp()?;
+        let view = self.refresh_from_timestamp(&timestamp_bytes, &timestamp)?;
         // Only a fully verified view is ever pinned, so a failed refresh is
         // not remembered and a later call retries.
         let _ = self.view.set(view);
@@ -303,17 +317,68 @@ impl TufClient {
 
     /// [`Self::refresh`] with `timestamp.json` already in hand, so a caller
     /// that fetched it to check freshness does not pay for it twice.
-    fn refresh_from_timestamp(&self, timestamp_bytes: &[u8]) -> Result<TufView, Error> {
-        let snapshot_bytes = self.fetch_metadata("snapshot.json")?;
-        let targets_bytes = self.fetch_metadata("targets.json")?;
-        let verified = pkg_tuf::verify_chain(
-            &self.root,
-            timestamp_bytes,
-            &snapshot_bytes,
-            &targets_bytes,
-        )
-        .map_err(|e| Error::TufChain(e.to_string()))?;
+    fn refresh_from_timestamp(
+        &self,
+        timestamp_bytes: &[u8],
+        timestamp: &pkg_tuf::Timestamp,
+    ) -> Result<TufView, Error> {
+        let snapshot_bytes = self.role_bytes("snapshot.json", timestamp)?;
+        let targets_bytes = self.role_bytes("targets.json", timestamp)?;
+        let verified =
+            pkg_tuf::verify_chain(&self.root, timestamp_bytes, &snapshot_bytes, &targets_bytes)
+                .map_err(|e| Error::TufChain(e.to_string()))?;
         Ok(TufView { verified })
+    }
+
+    /// One role document, from the cache when the timestamp pins the same
+    /// snapshot it was stored under.
+    ///
+    /// The whole chain hangs off one 475-byte signed fetch: `timestamp.json`
+    /// names `snapshot.json`'s hash, and that fixes every byte below it. When
+    /// the hash has not moved, neither has `targets.json` -- 4.0 MiB against
+    /// Common and linear in the number of published manifests, re-downloaded
+    /// on every command because nothing here remembered it. A repo that has
+    /// not rolled now costs the timestamp and nothing else.
+    ///
+    /// A saving, not a shortcut. The bytes still go through
+    /// [`pkg_tuf::verify_chain`] exactly as a fetched copy does, and
+    /// [`MetadataCache::load`] re-hashes them before handing them over, so a
+    /// truncated or edited entry is a miss rather than an answer.
+    fn role_bytes(&self, name: &str, timestamp: &pkg_tuf::Timestamp) -> Result<Vec<u8>, Error> {
+        let key = format!("role:{name}");
+        let (Some(cache), Some(snapshot_sha)) =
+            (self.role_cache.as_ref(), snapshot_sha256(timestamp))
+        else {
+            return self.fetch_metadata(name);
+        };
+        if let Some(c) = cache.load(&self.base_url, &key) {
+            // Same rollback resistance the target cache has, and for the same
+            // reason: remembering anything between runs means a server can try
+            // to replay an older chain at us.
+            if timestamp.version < c.timestamp_version {
+                return Err(Error::TufChain(format!(
+                    "timestamp rollback for {}: trusted version {}, server offered {}",
+                    self.base_url, c.timestamp_version, timestamp.version
+                )));
+            }
+            if c.snapshot_sha256 == snapshot_sha {
+                return Ok(c.bytes);
+            }
+        }
+        let bytes = self.fetch_metadata(name)?;
+        // Best-effort: an unwritable cache is a slower client, not a broken
+        // one. The store is deliberately before verification only in the sense
+        // that refresh_from_timestamp verifies the whole chain either way --
+        // bytes that fail it are never returned to a caller, cached or not.
+        let _ = cache.store(&CachedTarget {
+            base_url: self.base_url.clone(),
+            target_key: key,
+            timestamp_version: timestamp.version,
+            snapshot_sha256: snapshot_sha,
+            target_sha256: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes)),
+            bytes: bytes.clone(),
+        });
+        Ok(bytes)
     }
 
     /// Fetch and signature-verify `timestamp.json` alone -- 475 bytes against
@@ -449,8 +514,12 @@ impl TufClient {
             })?
             .clone();
         let url = format!("{}/{}", self.base_url, encode_target_key_for_url(key));
-        let reader =
-            http_get_streaming(&url, self.read_timeout_secs, self.retries, self.retry_backoff)?;
+        let reader = http_get_streaming(
+            &url,
+            self.read_timeout_secs,
+            self.retries,
+            self.retry_backoff,
+        )?;
         let cap = target.length;
         if cap > self.target_max_bytes {
             return Err(Error::BodyTooLarge {
@@ -497,18 +566,22 @@ impl TufClient {
         archive: &ArchiveView,
         key: &str,
     ) -> Result<Box<dyn Read + Send>, Error> {
-        let target = archive.target(key).ok_or_else(|| Error::ArchiveTargetMissing {
-            key: key.to_string(),
-        })?;
+        let target = archive
+            .target(key)
+            .ok_or_else(|| Error::ArchiveTargetMissing {
+                key: key.to_string(),
+            })?;
         self.open_target_verified(key, target)
     }
 
     /// [`Self::open_archived_target`] + `read_to_end`, enforcing the archive
     /// entry's declared `length`.
     pub fn fetch_archived_bytes(&self, archive: &ArchiveView, key: &str) -> Result<Vec<u8>, Error> {
-        let target = archive.target(key).ok_or_else(|| Error::ArchiveTargetMissing {
-            key: key.to_string(),
-        })?;
+        let target = archive
+            .target(key)
+            .ok_or_else(|| Error::ArchiveTargetMissing {
+                key: key.to_string(),
+            })?;
         let expected_len = target.length;
         let mut reader = self.open_target_verified(key, target)?;
         let mut buf = Vec::with_capacity(expected_len as usize);
@@ -553,8 +626,12 @@ impl TufClient {
 
     fn fetch_metadata(&self, name: &str) -> Result<Vec<u8>, Error> {
         let url = format!("{}/metadata/{}", self.base_url, name);
-        let mut reader =
-            http_get_streaming(&url, self.read_timeout_secs, self.retries, self.retry_backoff)?;
+        let mut reader = http_get_streaming(
+            &url,
+            self.read_timeout_secs,
+            self.retries,
+            self.retry_backoff,
+        )?;
         let mut buf = Vec::new();
         let mut total: u64 = 0;
         let mut tmp = [0u8; 64 * 1024];
