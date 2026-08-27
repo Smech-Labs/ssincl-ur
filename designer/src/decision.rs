@@ -438,6 +438,7 @@ impl ApproveContext {
     ) -> crate::promote::AbiGate<'a> {
         crate::promote::AbiGate {
             accepted_siblings: inputs.accepted_siblings,
+            accepted_sibling_sonames: inputs.accepted_sibling_sonames,
             ..self.abi_gate(
                 ctx,
                 Some(inputs.rustlib),
@@ -462,10 +463,11 @@ impl ApproveContext {
             rustlib_overlay,
             soname_overlay,
             resolution_index,
-            // The single-candidate default: the resolution gate reads the
-            // closure store itself. `abi_gate_with_siblings` overrides it for
-            // a caller sweeping a whole closure.
+            // The single-candidate default: the store-reading gates read the
+            // closure store themselves. `abi_gate_with_siblings` overrides
+            // both for a caller sweeping a whole closure.
             accepted_siblings: None,
+            accepted_sibling_sonames: None,
         }
     }
 }
@@ -509,7 +511,17 @@ pub struct GatePreviewCache {
     /// journal lock is what makes it coherent -- a sweep holds it for its
     /// whole run. [`Self::revalidate`] clears it, which is why that is called
     /// once at the head of a sweep rather than per candidate.
-    accepted: std::collections::HashMap<crate::id::ClosureId, crate::abi_index::ResolutionIndex>,
+    accepted: std::collections::HashMap<crate::id::ClosureId, AcceptedSiblings>,
+}
+
+/// What the `Accepted` members of a closure contribute to the gate chain,
+/// read from that closure's store. Two gates ask, so it is read once: the
+/// soname gate asks what interfaces they provide, the resolution gate asks
+/// what capabilities they satisfy.
+#[derive(Default)]
+pub(crate) struct AcceptedSiblings {
+    resolution: crate::abi_index::ResolutionIndex,
+    sonames: std::collections::BTreeMap<String, Option<String>>,
 }
 
 struct CachedStack {
@@ -572,13 +584,18 @@ impl GatePreviewCache {
         closure_id: &crate::id::ClosureId,
         store: &Path,
         names: &[String],
-    ) -> &crate::abi_index::ResolutionIndex {
+    ) -> &AcceptedSiblings {
         self.accepted.entry(closure_id.clone()).or_insert_with(|| {
-            let mut idx = crate::abi_index::ResolutionIndex::default();
+            let mut out = AcceptedSiblings::default();
             for name in names {
-                idx.absorb_recipe(store, name);
+                out.resolution.absorb_recipe(store, name);
+                // First provider wins, matching the per-candidate read this
+                // replaces: `names` is in the closure's own target order.
+                for (soname, abi) in crate::abi_index::latest_soname_provides(store, name) {
+                    out.sonames.entry(soname).or_insert(abi);
+                }
             }
-            idx
+            out
         })
     }
 
@@ -610,12 +627,14 @@ impl GatePreviewCache {
         if let Some((closure_id, store, names)) = siblings {
             self.accepted_siblings(closure_id, store, names);
         }
+        let accepted = siblings.and_then(|(id, _, _)| self.accepted.get(id));
         let idx = &self.stacks[at].indexes;
         GateInputs {
             rustlib: &idx.rustlib,
             soname: &idx.soname,
             resolution: &idx.resolution,
-            accepted_siblings: siblings.and_then(|(id, _, _)| self.accepted.get(id)),
+            accepted_siblings: accepted.map(|a| &a.resolution),
+            accepted_sibling_sonames: accepted.map(|a| &a.sonames),
         }
     }
 
@@ -650,6 +669,8 @@ pub(crate) struct GateInputs<'a> {
     /// `None` when the caller is checking a single candidate: the gate then
     /// reads the closure store itself, which is one pass and needs no memo.
     pub accepted_siblings: Option<&'a crate::abi_index::ResolutionIndex>,
+    /// The same members' soname provides, on the same terms.
+    pub accepted_sibling_sonames: Option<&'a std::collections::BTreeMap<String, Option<String>>>,
 }
 
 /// A stage-repo overlay stack's on-disk identity, cheap enough to take on

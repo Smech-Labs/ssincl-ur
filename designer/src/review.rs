@@ -1092,9 +1092,10 @@ fn approve_proposal(
         rustlib_overlay: Some(rustlib),
         soname_overlay: Some(soname),
         resolution_index: Some(resolution),
-        // One candidate per keypress, so the resolution gate reads the
-        // closure store for itself rather than memoizing a set of one.
+        // One candidate per keypress, so the store-reading gates read the
+        // closure store for themselves rather than memoizing a set of one.
         accepted_siblings: None,
+        accepted_sibling_sonames: None,
     };
     match promote_proposal(journal, &root, proposal_id, DECIDED_BY, note, gate) {
         Ok(outcome) if outcome.staged => {
