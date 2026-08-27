@@ -10,8 +10,8 @@ use triggers_core::default_ruleset;
 #[test]
 fn ruleset_has_expected_count() {
     let r = default_ruleset();
-    // 18 rules per docs/design/triggers.md.
-    assert_eq!(r.len(), 18);
+    // 19 rules per docs/design/triggers.md.
+    assert_eq!(r.len(), 19);
 }
 
 // The two that realize what a package declared, rather than regenerating a
@@ -91,6 +91,7 @@ fn pinned_rules_present() {
         "ca-trust-generate",
         "dconf-update",
         "semodule",
+        "boot-manager-update",
         "systemctl-daemon-reload",
         "systemctl-preset",
         "install-info",
@@ -189,6 +190,43 @@ fn dconf_carries_the_bare_update_prefix_and_watches_the_dir_it_writes() {
     assert_eq!(d.sandbox.read_paths, vec!["/usr/lib/dconf/db".to_string()]);
     assert_eq!(d.sandbox.write_paths, vec!["/usr/lib/dconf/db".to_string()]);
     assert!(!d.matches_path(&PathBuf::from("/etc/dconf/db/site.d/00-defaults")));
+}
+
+// A kernel package ships /usr/lib/kernels/<kver>.erofs -- one level below the
+// watched directory, which is where a `*` pattern would have failed the same
+// way it failed depmod. The rule starts the unit rather than the binary
+// because only a unit can require the ESP and the cache to be mounted first,
+// and it takes no per-match argument: `systemctl start <unit> <path>` would
+// be a second unit name.
+#[test]
+fn boot_manager_update_starts_the_unit_for_a_kernel_image() {
+    use std::path::PathBuf;
+    let r = default_ruleset();
+    let bm = r.iter().find(|x| x.name == "boot-manager-update").unwrap();
+
+    assert!(bm.matches_path(&PathBuf::from("/usr/lib/kernels/7.1.10-stable.erofs")));
+    assert!(bm.matches_path(&PathBuf::from("/usr/lib/kernels/7.1.10-stable.meta")));
+    assert!(!bm.matches_path(&PathBuf::from("/usr/lib/modules/7.1.10-stable/modules.dep")));
+
+    assert_eq!(bm.command.program, "/usr/bin/systemctl");
+    assert_eq!(
+        bm.command.args,
+        vec![
+            "start".to_string(),
+            "boot-manager-update.service".to_string()
+        ],
+    );
+
+    // The spec describes the systemctl client, which only makes a bus call.
+    // The ESP and the cache are written by the unit under PID 1, outside any
+    // sandbox of ours -- and /boot is not in triggers-runner's bound view, so
+    // declaring it would make the rule refuse to build rather than confine
+    // anything.
+    assert!(
+        bm.sandbox.write_paths.is_empty(),
+        "{:?}",
+        bm.sandbox.write_paths
+    );
 }
 
 // A loader module is a dlopened plugin, not a library on the link path.

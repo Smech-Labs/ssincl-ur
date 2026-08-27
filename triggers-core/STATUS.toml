@@ -2,8 +2,38 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/triggers-core.md"
 progress_pct = 100
-last_updated = "2026-08-21"
+last_updated = "2026-08-26"
 notes = """
+2026-08-26 (boot-manager-update, 19th rule): nothing in the ruleset ever ran
+`boot-manager update`, so a kernel package could deliver a signed image to
+/usr/lib/kernels and no boot menu entry appeared for it -- the only reason the
+cloud guest had a 7.1.10 entry at all is that the maintainer ran the binary by
+hand. New rule: /usr/lib/kernels/** -> systemctl start
+boot-manager-update.service. `**` for the same reason depmod needs it -- the
+images sit one level below the watched directory and a single `*` matches the
+directory layer only.
+
+It starts a UNIT rather than the binary, which buys two things a rule cannot
+express. The unit carries RequiresMountsFor=/boot /var/lib/boot-manager: the
+pass writes the keep-set to the ESP and its cache to /var, and a rule fires
+when the transaction commits, mounted or not. And the unit is Type=oneshot,
+which is what disables TimeoutStartSec (systemd.service(5)), so importing a
+~90 MiB image is bounded by the disk rather than by DEFAULT_TIMEOUT here --
+that now bounds only how long pkg waits for the systemctl client, and
+triggers-runner's direct.rs kills the client alone, never the process group,
+so the job finishes under PID 1 regardless.
+
+The sandbox spec therefore describes the CLIENT: reads /usr/lib/kernels,
+writes nothing, same shape as systemctl-daemon-reload. Naming /boot and the
+cache would claim a confinement that does not exist (the unit runs outside any
+sandbox of ours) and /boot is not in triggers-runner's bound view at all, so
+the rule would refuse to build. No entry in resolver::derive: `systemctl
+start` reads its operands as unit names, so a matched path would name a second
+unit, and `update` reconciles the whole directory regardless of which image
+changed. Added to triggers-runner's ONLINE_ONLY, alongside daemon-reload.
+
+Requires boot-manager >= 0.0.4, which is where the unit ships. Table and
+rationale in docs/design/triggers.md; count assertion 18 -> 19.
 2026-08-21 (dconf-update is parameterized on the directory it watches): the
 rule watched /usr/lib/dconf/db/** and carried a bare `dconf update`. That
 command takes the database directory as its one optional argument and defaults

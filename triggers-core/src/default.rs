@@ -40,6 +40,35 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
             &["/usr/lib/modules"],
             &["/usr/lib/modules"],
         ),
+        // A kernel package delivers signed per-kernel images to
+        // /usr/lib/kernels and nothing else; getting one into the boot
+        // menu is boot-manager's job, invoked once per transaction.
+        //
+        // Through the unit, not the binary. `boot-manager update` writes
+        // the keep-set to the ESP and its cache to /var, and a rule
+        // cannot say a mount has to be there first -- it fires when the
+        // transaction commits, mounted or not. The unit says it with
+        // RequiresMountsFor. Its Type=oneshot also has no start timeout
+        // (systemd.service(5)), so importing a ~90 MiB image is bounded
+        // by the disk rather than by DEFAULT_TIMEOUT below; that bounds
+        // only how long pkg waits for the systemctl client, and direct.rs
+        // kills the client alone, never the process group, so the job
+        // finishes under PID 1 either way.
+        //
+        // The sandbox spec describes the client, which only makes a bus
+        // call -- same shape as systemctl-daemon-reload. The ESP and the
+        // cache are written by the unit, under PID 1, where no sandbox of
+        // ours reaches; naming them here would claim a confinement that
+        // does not exist, and /boot is not even in the runner's bound
+        // view. Online-only for the same reason daemon-reload is.
+        rule(
+            "boot-manager-update",
+            &["/usr/lib/kernels/**"],
+            "/usr/bin/systemctl",
+            &["start", "boot-manager-update.service"],
+            &["/usr/lib/kernels"],
+            &[],
+        ),
         // Realize the system accounts a package declared. Not a cache, but the
         // same shape: the package drops a declaration, a system-owned tool
         // realizes it. Without this the only thing that ever ran was

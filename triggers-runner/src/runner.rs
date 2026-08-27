@@ -111,7 +111,10 @@ const SYSROOT_BINDS: &[&str] = &["usr", "etc", "var", "run"];
 /// are not dispatched in `Prebake`. `systemctl daemon-reload` tells a
 /// running manager to re-read its unit files; a tree that has never
 /// booted has no manager, and the manager of the eventual boot reads
-/// them fresh anyway. Running it offline can only fail.
+/// them fresh anyway. Running it offline can only fail. `systemctl start`
+/// needs one just as much, and a composition seeds its own boot menu with
+/// `boot-manager update --offline` before the image is sealed, so there is
+/// nothing for the offline pass to do here either.
 /// Rules that only mean anything against a live service manager or a live
 /// machine, and so are not dispatched in `Prebake`. `systemctl daemon-reload`
 /// tells a running manager to re-read its unit files; a tree that has never
@@ -120,7 +123,11 @@ const SYSROOT_BINDS: &[&str] = &["usr", "etc", "var", "run"];
 /// nodes, which do not mean in a staged tree what they mean on a running
 /// system (see docs/design/triggers.md). `systemd-sysusers` is deliberately
 /// NOT here: prebaking accounts into the image's `/etc/passwd` is the point.
-const ONLINE_ONLY: &[&str] = &["systemctl-daemon-reload", "systemd-tmpfiles"];
+const ONLINE_ONLY: &[&str] = &[
+    "systemctl-daemon-reload",
+    "systemd-tmpfiles",
+    "boot-manager-update",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunMode {

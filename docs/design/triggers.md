@@ -15,6 +15,7 @@ A trigger is `(watch-glob, command)`. After every package transaction (install, 
 ```
 /usr/lib*/lib*.so*                       -> ldconfig
 /usr/lib/modules/*                        -> depmod -a <kver>
+/usr/lib/kernels/**                       -> systemctl start boot-manager-update.service
 /usr/lib/sysusers.d/**                    -> systemd-sysusers <conf>
 /usr/lib/tmpfiles.d/**                    -> systemd-tmpfiles --create <conf>
 /usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/** -> gdk-pixbuf-query-loaders --update-cache
@@ -45,6 +46,23 @@ Two consequences of the narrower scope, both accepted:
 - The trigger presets only what the transaction installed, so a unit that was already on disk keeps whatever enablement state it has. That is the intent: re-presetting an untouched unit would fight an operator who disabled it.
 
 Which names count as units is a **whitelist**, not a blacklist: systemd's eleven unit types minus `.device` and `.scope`, which the kernel and the manager own and which are never installable. The direction matters because `systemctl preset` aborts the whole batch on the first name it cannot process -- and it appends `.service` to an extensionless name, so a stray `README` in the unit directory becomes `README.service` and takes every other unit in the transaction down with it. A whitelist that misses a type leaves one unit unpreset; a blacklist that misses a non-unit file leaves the entire transaction unpreset. Only files directly in the unit directory are named: a `*.wants/` entry is an enablement symlink for a unit the package may not own, and a `*.service.d/` entry is a drop-in, not a unit. Alias symlinks are safe to pass through -- systemd resolves them to their target.
+
+### Kernel images go to boot-manager
+
+A kernel package delivers signed per-kernel images to `/usr/lib/kernels/<kver>.erofs` and nothing else -- never `/boot`, never `/var/lib/boot-manager`, never the bootloader configuration. Turning one of those images into a boot menu entry is `boot-manager update`, one idempotent reconcile pass per transaction. That is the whole of the kernel package's post-transaction step; the alternative, a package that installs its own kernel into `/boot`, is invisible to boot-manager's source discovery and erased on the next upgrade.
+
+**The rule starts a unit, not the binary.** Two things the unit says that a rule cannot:
+
+- `RequiresMountsFor=/boot /var/lib/boot-manager`. The pass writes the keep-set to the ESP and its cache to `/var`. A rule fires when the transaction commits, mounted or not, and has no vocabulary for "wait until this is mounted"; the unit does, in one line.
+- `Type=oneshot`, which is what disables `TimeoutStartSec` (systemd.service(5)). Importing a ~90 MiB image and copying a kernel onto the ESP is bounded by the disk, not by a timeout in this table. The rule's own timeout then bounds only how long `pkg` waits for the `systemctl` client -- and the runner kills the client alone, never the process group, so the job completes under PID 1 even if the rule gives up on it.
+
+It takes no per-match argument. `systemctl start` reads its operands as unit names, so appending a matched path would name a second unit; `update` reconciles against the whole of `/usr/lib/kernels` regardless of which image changed, and removals need it as much as installs.
+
+Watching `**` rather than `*` for the same reason `depmod` does: the images sit one level below the watched directory, and a single `*` matches the directory layer only.
+
+**Online-only**, alongside `systemctl daemon-reload`: `systemctl start` needs a live service manager, and a tree that has never booted has none. Nothing is lost offline, because a composition seeds its own menu with `boot-manager update --offline` before the image is sealed.
+
+The sandbox declaration describes the `systemctl` client, which only makes a bus call -- it reads `/usr/lib/kernels` and writes nothing. The ESP and the cache are written by the unit, under PID 1, where no sandbox of ours reaches. Naming them on the rule would claim a confinement that does not exist, and `/boot` is not one of the bound subtrees a rule may name at all.
 
 ### Realizing declared users and files
 
