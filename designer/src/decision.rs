@@ -469,10 +469,15 @@ impl ApproveContext {
 /// repos have not moved -- see [`Self::revalidate`], which the sweep calls
 /// once before it starts.
 ///
-/// The accept path still walks fresh. It reads the same three indexes and so
-/// builds them from one walk rather than three, but it does not read this: a
-/// promotion is the decision this cache exists to *predict*, and predicting is
-/// the only job a snapshot of the filesystem should have.
+/// The accept path reads it too, on the same terms. A promotion is the
+/// decision this cache exists to *predict*, so predicting it off a stale
+/// snapshot would be the one unsafe use -- but [`stack_stamp`] is what makes
+/// an entry survive at all, and it is the stage repos' own commit point. An
+/// entry that outlives a publish does not exist to be read. Approving writes
+/// the canonical recipe tree and the journal; it does not roll stage-repo TUF
+/// metadata, so consecutive approves share one walk instead of paying ~20s and
+/// a gigabyte of reads each -- the review surface's own `proposal-gates`
+/// request has usually built the entry already.
 #[derive(Default)]
 pub struct GatePreviewCache {
     stacks: Vec<CachedStack>,
@@ -509,9 +514,17 @@ impl GatePreviewCache {
         });
     }
 
+    /// How many stage-repo walks are being held. Tests only, and only to
+    /// tell "amortized" from "walked again" -- no caller has any business
+    /// knowing the shape of the cache.
+    #[cfg(test)]
+    pub(crate) fn cached_stacks(&self) -> usize {
+        self.stacks.len()
+    }
+
     /// Every cached index for `roots`, in one borrow -- the gate needs them
     /// together, and they come out of one walk.
-    fn overlays_for(
+    pub(crate) fn overlays_for(
         &mut self,
         roots: &[PathBuf],
     ) -> (
@@ -653,12 +666,16 @@ pub fn preview_proposal_gates(
     }
 }
 
+/// `cache` amortizes the accept path's stage-repo walk exactly as the preview
+/// does; a caller with nowhere to keep one passes `&mut Default::default()`
+/// and pays for a fresh walk, which is what every caller used to do.
 pub fn decide_proposal(
     ctx: &DecisionCtx<'_>,
     id: &ProposalId,
     verb: ProposalVerb,
     actor: &str,
     note: Option<&str>,
+    cache: &mut GatePreviewCache,
 ) -> Result<ProposalOutcome, DecisionError> {
     match verb {
         ProposalVerb::Approve => {
@@ -668,16 +685,14 @@ pub fn decide_proposal(
             // would drift from the canonical tree. Refuse when no
             // canonical root is configured -- same contract as the TUI.
             let resolved = approve_context(ctx, id)?;
-            // Fresh, but once: the three gates below read three indexes off
-            // the same stage-repo walk, and building them separately read the
-            // tree three times for a single candidate.
-            let overlay = crate::abi_index::overlay_indexes(&resolved.stage_roots);
-            let gate = resolved.abi_gate(
-                ctx,
-                Some(&overlay.rustlib),
-                Some(&overlay.soname),
-                Some(&overlay.resolution),
-            );
+            // One walk, and only when the stage repos have moved since the
+            // last one: the three gates below read three indexes off the same
+            // walk, and that walk is ~20s and a gigabyte of pkg-meta on a real
+            // Common. `revalidate` is what keeps it honest -- see
+            // GatePreviewCache.
+            cache.revalidate();
+            let (rustlib, soname, resolution) = cache.overlays_for(&resolved.stage_roots);
+            let gate = resolved.abi_gate(ctx, Some(rustlib), Some(soname), Some(resolution));
             let promote =
                 crate::promote::promote_proposal(ctx.journal, &resolved.root, id, actor, note, gate)
                     .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
@@ -1442,6 +1457,7 @@ mod tests {
             ProposalVerb::Withdraw,
             "sofar",
             Some("bad source"),
+            &mut Default::default(),
         )
         .unwrap();
 
@@ -1483,7 +1499,8 @@ mod tests {
         propose_for(&j, &gcr);
         j.advance_target_state(&shell, TargetState::Proposed).unwrap();
 
-        let out = decide_proposal(&ctx(&j), &first, ProposalVerb::Withdraw, "sofar", None).unwrap();
+        let out = decide_proposal(&ctx(&j), &first, ProposalVerb::Withdraw, "sofar", None, &mut Default::default())
+            .unwrap();
 
         assert!(out.cascade.is_none(), "nothing was dropped");
         assert_eq!(
@@ -1512,7 +1529,8 @@ mod tests {
         j.advance_target_state(&gcr, TargetState::Proposed).unwrap();
         j.advance_target_state(&shell, TargetState::Proposed).unwrap();
 
-        let out = decide_proposal(&ctx(&j), &p, ProposalVerb::Reject, "sofar", None).unwrap();
+        let out = decide_proposal(&ctx(&j), &p, ProposalVerb::Reject, "sofar", None, &mut Default::default())
+            .unwrap();
 
         assert!(out.cascade.is_none());
         assert_eq!(j.get_target(&gcr).unwrap().unwrap().state, TargetState::Pending);

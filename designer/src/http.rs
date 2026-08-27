@@ -119,8 +119,8 @@ impl ApiState {
     /// back in.
     /// The shared gate-preview cache, recovering from a poisoned lock on the
     /// same terms as [`Self::journal`]. Always taken *after* the journal --
-    /// `proposal_gates` is the only holder of both, and it takes them in that
-    /// order.
+    /// `proposal_gates` and `proposal_decide` are the only holders of both,
+    /// and both take them in that order.
     fn gate_cache(&self) -> std::sync::MutexGuard<'_, crate::decision::GatePreviewCache> {
         self.gate_cache.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -910,12 +910,16 @@ fn proposal_decide(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
     let note = opt_str(body, "note");
     let id = ProposalId::from(id);
     let journal = state.journal();
+    // Journal first, then the gate cache -- the order `proposal_gates` takes
+    // them in, and the only two holders of both.
+    let mut cache = state.gate_cache();
     let out = match decision::decide_proposal(
         &state.decision_ctx(&journal),
         &id,
         verb,
         &claims.sub,
         note.as_deref(),
+        &mut cache,
     ) {
         Ok(o) => o,
         Err(e) => return e.into(),
@@ -2937,6 +2941,34 @@ mod tests {
         assert!(
             actual.contains(&predicted),
             "preview said {predicted:?}, approve said {actual:?}"
+        );
+    }
+
+    /// The accept path pays for the same stage-repo walk the preview does
+    /// -- ~20s and a gigabyte of pkg-meta against a real Common -- and it
+    /// used to pay it per approve, so a run of approvals through the review
+    /// surface re-read every stage repo once per click. It goes through the
+    /// shared cache now: an approve with nothing cached leaves the walk
+    /// behind for the next one.
+    #[test]
+    fn approve_amortizes_its_stage_repo_walk_like_the_preview() {
+        let st = state_with_canonical("dev");
+        let (_tid, pid) = seed_pending_proposal(&st, "foo");
+        assert_eq!(st.gate_cache().cached_stacks(), 0, "nothing walked yet");
+
+        // Refused at the license gate -- which runs after the walk, so the
+        // refusal is beside the point here.
+        let decide = post(
+            &st,
+            &format!("/designer/v1/proposals/{pid}/decide"),
+            Role::Curator,
+            r#"{"decision":"approve"}"#,
+        );
+        assert_ne!(decide.status, 200, "{:?}", decide.body);
+        assert_eq!(
+            st.gate_cache().cached_stacks(),
+            1,
+            "a private walk would leave the shared cache empty and make the next approve pay again"
         );
     }
 

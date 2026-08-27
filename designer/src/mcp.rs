@@ -1838,8 +1838,17 @@ fn tool_proposal_decide(ctx: &Context<'_>, args: &Value) -> Result<Value, String
         );
     }
 
-    let out = crate::decision::decide_proposal(&ctx.decision_ctx(), &id, verb, &decided_by, note.as_deref())
-        .map_err(|e| e.to_string())?;
+    // No cache to share and none needed: the accept path is refused above, and
+    // reject/withdraw never walk a stage repo.
+    let out = crate::decision::decide_proposal(
+        &ctx.decision_ctx(),
+        &id,
+        verb,
+        &decided_by,
+        note.as_deref(),
+        &mut Default::default(),
+    )
+    .map_err(|e| e.to_string())?;
     let after = &out.proposal;
     Ok(json!({
         "id": after.id,

@@ -360,6 +360,13 @@ pub struct AppState {
     /// so the three `load*` signatures (and every test that calls
     /// them) stay as they are.
     malware_journal_dir: Option<PathBuf>,
+    /// The accept path's stage-repo walk, held across keypresses. One
+    /// approve is one walk of every stage root in the overlay stack --
+    /// ~20s and a gigabyte of pkg-meta on a real Common -- and a review
+    /// session is a run of approves against repos that do not move
+    /// between them. Stamped, so an entry dies the moment they do; see
+    /// [`crate::decision::GatePreviewCache`].
+    gate_cache: crate::decision::GatePreviewCache,
 }
 
 impl AppState {
@@ -401,6 +408,7 @@ impl AppState {
             scratch_stage_repo_root,
             rebuild_dispatcher,
             malware_journal_dir: None,
+            gate_cache: crate::decision::GatePreviewCache::default(),
         })
     }
 
@@ -891,7 +899,7 @@ pub fn apply_action(
                             .as_ref()
                             .map(|t| t.name.clone())
                             .unwrap_or_else(|| pv.proposal.id.as_str().to_string());
-                        state.flash = Some(approve_proposal(
+                        let flash = approve_proposal(
                             journal,
                             &state.registry_set,
                             state.dirs.as_ref(),
@@ -901,7 +909,9 @@ pub fn apply_action(
                             &label,
                             note_opt,
                             state.malware_journal_dir.as_deref(),
-                        ));
+                            &mut state.gate_cache,
+                        );
+                        state.flash = Some(flash);
                         state.refresh(journal)?;
                     }
                     None => {}
@@ -1052,6 +1062,7 @@ fn approve_proposal(
     label: &str,
     note: Option<&str>,
     malware_journal_dir: Option<&std::path::Path>,
+    gate_cache: &mut crate::decision::GatePreviewCache,
 ) -> String {
     if registry_set.is_empty() {
         return "approve failed: canonical_recipes_root not configured in \
@@ -1065,8 +1076,10 @@ fn approve_proposal(
     let stage_roots =
         crate::decision::abi_gate_stage_roots(registry_set, &registry_name, stage_root, None);
     // One candidate, but three gates reading three indexes off the same
-    // stage-repo walk -- so one walk, not one per gate.
-    let overlay = crate::abi_index::overlay_indexes(&stage_roots);
+    // stage-repo walk -- so one walk, not one per gate, and none at all
+    // when the last approve's walk still stands.
+    gate_cache.revalidate();
+    let (rustlib, soname, resolution) = gate_cache.overlays_for(&stage_roots);
     let gate = crate::promote::AbiGate {
         data_dirs: dirs,
         stage_roots: &stage_roots,
@@ -1076,9 +1089,9 @@ fn approve_proposal(
         // Approving through dispatch-web (which does resolve it) is the
         // path that honors the flag.
         malware_enabled: true,
-        rustlib_overlay: Some(&overlay.rustlib),
-        soname_overlay: Some(&overlay.soname),
-        resolution_index: Some(&overlay.resolution),
+        rustlib_overlay: Some(rustlib),
+        soname_overlay: Some(soname),
+        resolution_index: Some(resolution),
     };
     match promote_proposal(journal, &root, proposal_id, DECIDED_BY, note, gate) {
         Ok(outcome) if outcome.staged => {
@@ -2801,6 +2814,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
             malware_journal_dir: None,
+            gate_cache: Default::default(),
         };
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('q'))), Action::ExitOverlay);
         assert_eq!(dispatch_key(&state, key(KeyCode::Esc)), Action::ExitOverlay);
@@ -2831,6 +2845,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
             malware_journal_dir: None,
+            gate_cache: Default::default(),
         };
         let j = open();
         apply_action(&mut state, Action::ScrollToStart, &j).unwrap();
@@ -2887,6 +2902,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
             malware_journal_dir: None,
+            gate_cache: Default::default(),
         };
         assert_eq!(dispatch_key(&state, key(KeyCode::Char('q'))), Action::ExitOverlay);
         assert_eq!(dispatch_key(&state, key(KeyCode::Esc)), Action::ExitOverlay);
@@ -2920,6 +2936,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
             malware_journal_dir: None,
+            gate_cache: Default::default(),
         };
         // Sqlite-less journal -- apply_action only touches state.
         let j = open();
@@ -3013,6 +3030,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
             scratch_stage_repo_root: None,
             rebuild_dispatcher: None,
             malware_journal_dir: None,
+            gate_cache: Default::default(),
         };
         let f = footer_text(&state);
         assert!(f.contains("scroll"));
