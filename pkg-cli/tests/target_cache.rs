@@ -78,9 +78,25 @@ fn publish_current(
     repo.publish_layer(new_items, None, Some(signer)).unwrap();
     let current = pinned
         .iter()
-        .map(|i| (i.name.clone(), Nvr { version: i.version.clone(), release: i.release }))
+        .map(|i| {
+            (
+                i.name.clone(),
+                Nvr {
+                    version: i.version.clone(),
+                    release: i.release,
+                },
+            )
+        })
         .collect();
-    repo.publish_layer(&[], Some(&PinSet { current, consumes: None }), Some(signer)).unwrap();
+    repo.publish_layer(
+        &[],
+        Some(&PinSet {
+            current,
+            consumes: None,
+        }),
+        Some(signer),
+    )
+    .unwrap();
 }
 
 /// Static-file server that records every path it served, so a test can say
@@ -124,7 +140,11 @@ impl CountingServer {
                 Err(_) => break,
             }
         });
-        Self { base_url, hits, _shutdown: tx }
+        Self {
+            base_url,
+            hits,
+            _shutdown: tx,
+        }
     }
 
     fn take_hits(&self) -> Vec<String> {
@@ -172,7 +192,14 @@ fn fixture() -> Fixture {
         .collect();
     publish_current(&repo_root, &items, &items, &signer);
     let server = CountingServer::new(repo_root.clone());
-    Fixture { _tmp: tmp, repo_root, state_root, server, signer, items }
+    Fixture {
+        _tmp: tmp,
+        repo_root,
+        state_root,
+        server,
+        signer,
+        items,
+    }
 }
 
 impl Fixture {
@@ -194,7 +221,9 @@ fn cached_entries(cache_home: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![cache_home.join("pkg/targets/data")];
     while let Some(d) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
         for e in entries.flatten() {
             let p = e.path();
             if p.is_dir() {
@@ -218,10 +247,22 @@ fn the_second_index_build_fetches_no_manifests() {
     let first = repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("first index");
     assert_eq!(first.manifests().count(), 3);
     let cold = f.server.take_hits();
-    assert_eq!(pkg_meta_gets(&cold).len(), 3, "cold run fetches every manifest: {cold:?}");
-    assert_eq!(cached_entries(&cache_home).len(), 3, "each verified manifest is cached");
+    assert_eq!(
+        pkg_meta_gets(&cold).len(),
+        3,
+        "cold run fetches every manifest: {cold:?}"
+    );
+    assert_eq!(
+        cached_entries(&cache_home).len(),
+        3,
+        "each verified manifest is cached"
+    );
 
-    let second = repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("second index");
+    // A second invocation: a client is one snapshot for the length of a
+    // command, so the process has to drop it to play another one.
+    pkg_cli::common::forget_tuf_clients();
+    let second =
+        repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("second index");
     assert_eq!(second.manifests().count(), 3);
     let warm = f.server.take_hits();
     assert!(
@@ -252,13 +293,24 @@ fn publishing_one_package_does_not_invalidate_the_others() {
     let delta = build_item("delta", "/usr/bin/delta", b"delta");
     let mut pinned = f.items.clone();
     pinned.push(delta.clone());
-    publish_current(&f.repo_root, std::slice::from_ref(&delta), &pinned, &f.signer);
+    publish_current(
+        &f.repo_root,
+        std::slice::from_ref(&delta),
+        &pinned,
+        &f.signer,
+    );
 
-    let idx = repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("index after publish");
+    pkg_cli::common::forget_tuf_clients();
+    let idx =
+        repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("index after publish");
     assert_eq!(idx.manifests().count(), 4);
     let hits = f.server.take_hits();
     let fetched = pkg_meta_gets(&hits);
-    assert_eq!(fetched.len(), 1, "only the new manifest is fetched: {hits:?}");
+    assert_eq!(
+        fetched.len(),
+        1,
+        "only the new manifest is fetched: {hits:?}"
+    );
     assert!(fetched[0].contains("delta"), "{fetched:?}");
 }
 
@@ -280,15 +332,24 @@ fn a_tampered_cache_entry_is_refused_and_dropped() {
     let forged = manifest_with_one_file("alpha", "9.9.9", "/usr/bin/pwned", b"pwned");
     std::fs::write(&entries[0], pkg_format::canonical_bytes(&forged)).unwrap();
 
-    let idx = repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("index with a tampered entry");
+    let idx = repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full)
+        .expect("index with a tampered entry");
     assert!(
         !idx.manifests().any(|m| m.package.version == "9.9.9"),
         "bytes that do not match the hash targets.json pins must never reach the index"
     );
-    assert_eq!(idx.manifests().count(), 2, "the bad entry is dropped, the rest still load");
-    assert!(!entries[0].exists(), "a mismatching entry is deleted, not left to fail again");
+    assert_eq!(
+        idx.manifests().count(),
+        2,
+        "the bad entry is dropped, the rest still load"
+    );
+    assert!(
+        !entries[0].exists(),
+        "a mismatching entry is deleted, not left to fail again"
+    );
 
     // And the next run repairs itself from the network.
-    let idx = repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("index after repair");
+    let idx =
+        repo_index_for(&f.ctx(), pkg_cli::common::repo::Facet::Full).expect("index after repair");
     assert_eq!(idx.manifests().count(), 3);
 }

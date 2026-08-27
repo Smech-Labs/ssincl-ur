@@ -208,6 +208,13 @@ impl Fixture {
         set_cache_home(&dir);
     }
 
+    /// A new `pkg` invocation. A client is one snapshot for the length of a
+    /// command, so a process playing several commands has to drop it or it
+    /// keeps answering from the first one.
+    fn next_command(&self) {
+        pkg_cli::common::forget_tuf_clients();
+    }
+
     /// Replace the published index and re-pin it, re-signing targets.json so
     /// the client still verifies it. Used to stage the failure modes.
     fn republish_index(&self, bytes: &[u8]) {
@@ -577,6 +584,7 @@ fn a_roll_over_the_manifest_path_reads_only_the_new_manifest() {
 
     f.publish_one_more("zzz");
     f.unpin_index();
+    f.next_command();
     f.server.take_hits();
 
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index after the roll");
@@ -627,6 +635,7 @@ fn an_index_with_a_skipped_manifest_is_not_cached() {
     let cache_home = f.tmp.path().join("cache-gap2");
     let _ = std::fs::remove_dir_all(&cache_home);
     set_cache_home(&cache_home);
+    f.next_command();
 
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index with a gap");
     assert_eq!(
@@ -736,5 +745,69 @@ fn the_manifest_the_engine_fetches_is_cached_for_the_next_run() {
     assert!(
         pkg_meta_gets(&hits).is_empty(),
         "the second apply re-fetched a manifest it already had: {hits:?}"
+    );
+}
+
+/// The last per-command cost that grew with the repo. `targets.json` is 4.0
+/// MiB against Common and was re-downloaded by every command, even though the
+/// timestamp -- 475 bytes, signed, fetched first -- already says whether it
+/// can have moved.
+#[test]
+fn an_unrolled_repo_does_not_re_fetch_the_target_list() {
+    let _g = env_lock();
+    let f = fixture();
+    f.cold_cache("roles");
+
+    f.server.take_hits();
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("cold index");
+    assert_eq!(names_of(&idx), f.names);
+    let cold = f.server.take_hits();
+    assert!(
+        cold.iter().any(|h| h == "metadata/targets.json"),
+        "a cold client has to read the target list: {cold:?}"
+    );
+
+    // A second command, same repo, nothing published in between.
+    f.next_command();
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("warm index");
+    assert_eq!(
+        names_of(&idx),
+        f.names,
+        "the cached chain must build the same index"
+    );
+    let warm = f.server.take_hits();
+    assert!(
+        !warm.iter().any(|h| h == "metadata/targets.json"),
+        "an unrolled repo re-fetched the target list: {warm:?}"
+    );
+    assert!(
+        warm.iter().any(|h| h == "metadata/timestamp.json"),
+        "freshness still has to be checked every command: {warm:?}"
+    );
+}
+
+/// And a roll has to be seen. The timestamp pins a new snapshot, so the
+/// cached chain is stale and must not be served back.
+#[test]
+fn a_roll_is_picked_up_through_the_cached_chain() {
+    let _g = env_lock();
+    let mut f = fixture();
+    f.cold_cache("roles-roll");
+    repo_index_for(&f.ctx(), Facet::Resolve).expect("cold index");
+
+    f.publish_one_more("delta");
+    f.next_command();
+    f.server.take_hits();
+
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index after the roll");
+    assert!(
+        names_of(&idx).contains(&"delta".to_string()),
+        "the roll was invisible behind the cached chain: {:?}",
+        names_of(&idx)
+    );
+    let hits = f.server.take_hits();
+    assert!(
+        hits.iter().any(|h| h == "metadata/targets.json"),
+        "a rolled repo has to read the new target list: {hits:?}"
     );
 }

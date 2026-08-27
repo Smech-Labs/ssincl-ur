@@ -927,15 +927,31 @@ fn tuf_archive(
     Ok(archive)
 }
 
+/// Drop the per-process client registry, so the next read walks the chain
+/// again and sees whatever the repo has published since.
+///
+/// A client is deliberately one snapshot ([`tuf_client`]), which is right for
+/// a command and wrong for a process that outlives one. Nothing in the CLI
+/// needs this -- one invocation is one command -- but a test that plays
+/// several commands against one server does.
+pub fn forget_tuf_clients() {
+    if let Some(m) = CLIENTS.get() {
+        if let Ok(mut map) = m.lock() {
+            map.clear();
+        }
+    }
+}
+
+type Clients = std::collections::BTreeMap<
+    (String, std::path::PathBuf),
+    std::sync::Arc<pkg_fetch_blob::TufClient>,
+>;
+static CLIENTS: std::sync::OnceLock<std::sync::Mutex<Clients>> = std::sync::OnceLock::new();
+
 fn tuf_client(
     url: &str,
     root_path: &std::path::Path,
 ) -> Result<std::sync::Arc<pkg_fetch_blob::TufClient>, Error> {
-    type Clients = std::collections::BTreeMap<
-        (String, std::path::PathBuf),
-        std::sync::Arc<pkg_fetch_blob::TufClient>,
-    >;
-    static CLIENTS: std::sync::OnceLock<std::sync::Mutex<Clients>> = std::sync::OnceLock::new();
     let key = (url.to_string(), root_path.to_path_buf());
     let mut map = CLIENTS
         .get_or_init(Default::default)
@@ -950,7 +966,12 @@ fn tuf_client(
     })?;
     let client = std::sync::Arc::new(
         pkg_fetch_blob::TufClient::with_root_bytes(url.to_string(), &root_bytes)
-            .map_err(|e| Error::InvalidArg(e.to_string()))?,
+            .map_err(|e| Error::InvalidArg(e.to_string()))?
+            // targets.json is the last per-command cost that grows with the
+            // repo: 4.0 MiB against Common, and every command re-downloaded
+            // it. It only changes when the repo rolls, and the timestamp says
+            // whether it has.
+            .with_metadata_cache(pkg_fetch_blob::MetadataCache::new(cache::metadata_dir())),
     );
     map.insert(key, client.clone());
     Ok(client)
@@ -1172,12 +1193,11 @@ fn remote_index_one(
     include_history: bool,
     facet: repo::Facet,
 ) -> Result<pkg_resolve::RepoIndex, Error> {
-    let root_bytes = std::fs::read(root_path).map_err(|source| Error::Io {
-        path: root_path.to_path_buf(),
-        source,
-    })?;
-    let client = pkg_fetch_blob::TufClient::with_root_bytes(url.to_string(), &root_bytes)
-        .map_err(|e| Error::InvalidArg(e.to_string()))?;
+    // Through the shared registry, not a fresh client: that is where the one
+    // snapshot per command lives, and where the metadata cache is attached.
+    // Building one here meant this path walked the whole chain every command
+    // while every other reader was reusing it.
+    let client = tuf_client(url, root_path)?;
     let view = client
         .refresh()
         .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
