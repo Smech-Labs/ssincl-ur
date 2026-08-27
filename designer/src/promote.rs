@@ -451,7 +451,8 @@ pub fn check_promotion_gates(
     // cascade (a different soname key, handled below), a same-major
     // interface gap is invisible to the capability graph until dev catches
     // up. See docs/design/abi-rebuild.md.
-    refuse_on_unsatisfied_soname_abi(journal, &target, gate)?;
+    let candidate = candidate_store(journal, &target, &gate)?;
+    refuse_on_unsatisfied_soname_abi(journal, &target, gate, candidate.as_ref())?;
     // Resolution gate: every capability the candidate requires must have a
     // provider once it lands. The soname gate above asks whether an existing
     // provider is NEW ENOUGH; this asks the blunter question of whether one
@@ -460,13 +461,13 @@ pub fn check_promotion_gates(
     // while demanding a capability nothing in the distro mints -- which is
     // exactly how git and texinfo landed requiring their own private perl
     // modules. See docs/design/autobuilder.md (autodep generators).
-    refuse_on_unsatisfiable_requires(journal, &target, gate)?;
+    refuse_on_unsatisfiable_requires(journal, &target, gate, candidate.as_ref())?;
     // Rustlib stranding gate: the mirror image of the above -- not "does what
     // this needs exist" but "what does promoting this break". A crate library
     // republished at a new metadata hash leaves every consumer compiled
     // against the old hash with no provider at all, and those consumers need
     // not be in this closure for that to happen.
-    refuse_on_stranded_rustlib_consumers(journal, &target, gate, abi_override)?;
+    refuse_on_stranded_rustlib_consumers(journal, &target, gate, abi_override, candidate.as_ref())?;
 
     // ABI-cascade gate: a soname-bumping dependency cannot be accepted
     // while any of its in-closure dependents is still unaccepted. Each
@@ -936,6 +937,45 @@ fn flush_member(
         staged_reason: None,
         also_flushed: Vec::new(),
     })
+}
+
+/// The candidate's own copy in its closure store, read once.
+///
+/// Four gates ask about it -- its soname floors, whether its manifests parse
+/// at all, what capabilities it requires and satisfies, and what rustlib
+/// hashes it provides -- and each used to walk the package dir for itself,
+/// re-parsing the store's pins on every visit. Five reads of the same tree
+/// per candidate is the per-candidate half of what a closure-wide sweep
+/// costs; this is one.
+struct CandidateStore {
+    root: PathBuf,
+    manifests: Vec<pkg_format::Manifest>,
+    /// Pkg-metas exist for this recipe, whether or not any of them parsed.
+    /// With an empty `manifests` that is "present but unreadable", which a
+    /// gate must refuse on rather than read as "nothing required".
+    present: bool,
+}
+
+/// Resolve and read it, or `None` when there is no store to read: an
+/// unconfigured data dir or a target whose closure row is gone. Both are the
+/// no-op the store-reading gates already took.
+fn candidate_store(
+    journal: &Journal,
+    target: &Target,
+    gate: &AbiGate,
+) -> Result<Option<CandidateStore>, Error> {
+    let Some(dirs) = gate.data_dirs else {
+        return Ok(None);
+    };
+    let Some(closure) = journal.get_closure(&target.closure_id)? else {
+        return Ok(None);
+    };
+    let root = dirs.closure_store(&closure.name);
+    Ok(Some(CandidateStore {
+        manifests: crate::abi_index::latest_manifests(&root, &target.name),
+        present: crate::abi_index::manifests_present(&root, &target.name),
+        root,
+    }))
 }
 
 /// Soname interfaces provided by the targets already `Accepted` in this
@@ -1449,18 +1489,16 @@ fn refuse_on_unsatisfied_soname_abi(
     journal: &Journal,
     target: &Target,
     gate: AbiGate,
+    candidate: Option<&CandidateStore>,
 ) -> Result<(), Error> {
-    let Some(dirs) = gate.data_dirs else {
-        return Ok(());
-    };
     if gate.stage_roots.is_empty() {
         return Ok(());
     }
-    let Some(closure) = journal.get_closure(&target.closure_id)? else {
+    let Some(candidate) = candidate else {
         return Ok(());
     };
-    let store = dirs.closure_store(&closure.name);
-    let floors = crate::abi_index::latest_soname_floors(&store, &target.name);
+    let store = &candidate.root;
+    let floors = crate::abi_index::soname_floors_of(&candidate.manifests);
     if floors.is_empty() {
         return Ok(());
     }
@@ -1476,7 +1514,7 @@ fn refuse_on_unsatisfied_soname_abi(
     // ships itself, even when dev still has an older copy. A version-bumped
     // library whose own tools link it (pcre2's bin -> its new libpcre2) would
     // otherwise be refused against dev's previous build of the same library.
-    let own = crate::abi_index::latest_soname_provides(&store, &target.name);
+    let own = crate::abi_index::soname_provides_of(&candidate.manifests);
     // Siblings already accepted in this closure. They are held in the
     // closure store rather than the stage repo -- staged by an operator
     // (stage mode) or by the ABI cascade -- so a floor met by one is
@@ -1490,7 +1528,7 @@ fn refuse_on_unsatisfied_soname_abi(
     let staged = match gate.accepted_sibling_sonames {
         Some(map) => map,
         None => {
-            owned_staged = accepted_sibling_provides(journal, target, &store)?;
+            owned_staged = accepted_sibling_provides(journal, target, store)?;
             &owned_staged
         }
     };
@@ -1552,21 +1590,19 @@ fn refuse_on_unsatisfiable_requires(
     journal: &Journal,
     target: &Target,
     gate: AbiGate,
+    candidate: Option<&CandidateStore>,
 ) -> Result<(), Error> {
-    let Some(dirs) = gate.data_dirs else {
-        return Ok(());
-    };
     if gate.stage_roots.is_empty() {
         return Ok(());
     }
-    let Some(closure) = journal.get_closure(&target.closure_id)? else {
+    let Some(candidate) = candidate else {
         return Ok(());
     };
-    let store = dirs.closure_store(&closure.name);
+    let store = &candidate.root;
     // An unreadable store is not an empty one. Skipping on "no requires
     // found" is correct when the recipe has no build here; it is exactly the
     // wrong answer when the manifests exist and would not parse.
-    if crate::abi_index::manifests_unreadable(&store, &target.name) {
+    if candidate.present && candidate.manifests.is_empty() {
         return Err(Error::ConfigInvalid {
             field: "unsatisfiable-requires",
             reason: format!(
@@ -1578,7 +1614,7 @@ fn refuse_on_unsatisfiable_requires(
             ),
         });
     }
-    let wanted = crate::abi_index::latest_resolvable_requires(&store, &target.name);
+    let wanted = crate::abi_index::resolvable_requires_of(&candidate.manifests);
     if wanted.is_empty() {
         return Ok(());
     }
@@ -1600,7 +1636,9 @@ fn refuse_on_unsatisfiable_requires(
     // The candidate's own store copy: per-candidate by definition, and one
     // package dir.
     let mut local = crate::abi_index::ResolutionIndex::default();
-    local.absorb_recipe(&store, &target.name);
+    for m in &candidate.manifests {
+        local.absorb_manifest(m);
+    }
     // Its accepted siblings: the same set for every candidate in the closure,
     // so a caller checking more than one hands it in prebuilt rather than
     // re-reading the store per candidate.
@@ -1611,7 +1649,7 @@ fn refuse_on_unsatisfiable_requires(
             let mut idx = crate::abi_index::ResolutionIndex::default();
             for sib in journal.all_targets_in_closure(&target.closure_id)? {
                 if sib.name != target.name && matches!(sib.state, TargetState::Accepted) {
-                    idx.absorb_recipe(&store, &sib.name);
+                    idx.absorb_recipe(store, &sib.name);
                 }
             }
             owned_siblings = idx;
@@ -1675,21 +1713,18 @@ fn refuse_on_stranded_rustlib_consumers(
     target: &Target,
     gate: AbiGate,
     abi_override: Option<&str>,
+    candidate: Option<&CandidateStore>,
 ) -> Result<(), Error> {
     if abi_override.is_some() {
         return Ok(());
     }
-    let Some(dirs) = gate.data_dirs else {
-        return Ok(());
-    };
     if gate.stage_roots.is_empty() {
         return Ok(());
     }
-    let Some(closure) = journal.get_closure(&target.closure_id)? else {
+    let Some(candidate) = candidate else {
         return Ok(());
     };
-    let store = dirs.closure_store(&closure.name);
-    let provides = crate::abi_index::latest_rustlib_provides(&store, &target.name);
+    let provides = crate::abi_index::rustlib_provides_of(&candidate.manifests);
     if provides.is_empty() {
         return Ok(());
     }
@@ -3535,7 +3570,41 @@ mod tests {
         assert!(out.target_promoted, "perl ships /usr/bin/perl -> interp:perl resolves");
     }
 
-    /// Build-provenance namespaces are not runtime edges; the resolver skips
+    /// The candidate's own shipped files answer its own absolute-interp
+    /// require. The gate reads them out of the one shared read of its store
+    /// copy now, not a second head-scan of the same package dir, and those
+    /// two readers must agree -- see
+    /// `abi_index::the_head_scan_and_the_full_parse_index_the_same_paths`.
+    #[test]
+    fn a_candidates_own_shipped_file_answers_its_absolute_interp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let cand = write_candidate(tmp.path(), "gnupg");
+        let (pid, _tid, _a, _c) = seed_journal(&j, "gnupg", &cand);
+        let dirs = DataDirs::at(tmp.path().join("data"));
+        let store = dirs.closure_store("stage1");
+        write_cap_meta(
+            &store,
+            "gnupg",
+            "bin",
+            "2.5.20",
+            &[("interp", "/opt/venv/bin/python3")],
+            &[],
+            &["/opt/venv/bin/python3"],
+        );
+        let stage = tmp.path().join("stage");
+        write_cap_meta(&stage, "perl", "data", "5.44.0", &[], &[("perl", "Carp")], &[]);
+        let gate = AbiGate {
+            data_dirs: Some(&dirs),
+            stage_roots: std::slice::from_ref(&stage),
+            ..Default::default()
+        };
+        let out = accept_or_flush(&j, &canon, &pid, "tui", None, None, gate).unwrap();
+        assert!(out.target_promoted, "the candidate ships the interpreter it names");
+    }
+
+    /// Build-provenance namespaces are not runtime edges; the resolver skips    /// Build-provenance namespaces are not runtime edges; the resolver skips
     /// them outside a build closure and so must the gate.
     #[test]
     fn a_build_provenance_require_is_not_gated() {

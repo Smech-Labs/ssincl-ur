@@ -96,10 +96,33 @@ pub fn latest_provides_manifest(stage_root: &Path, recipe: &str) -> Option<Manif
 /// token after `>=`. Empty when the recipe has no floored soname require
 /// (the common case: only libtool-versioned-library consumers carry one).
 pub fn latest_soname_floors(root: &Path, recipe: &str) -> BTreeMap<String, String> {
-    let recipe_dir = root.join("pkgs").join(recipe);
+    soname_floors_of(&latest_manifests(root, recipe))
+}
+
+/// One recipe's winning-N-V-R manifests under `<root>/pkgs`.
+///
+/// The gate chain asks five questions of the same recipe (floors, provides,
+/// rustlib provides, requires, and what it satisfies), and reading the tree
+/// once per question is what the per-candidate half of a sweep costs. Read
+/// here, folded by the `*_of` functions below.
+pub fn latest_manifests(root: &Path, recipe: &str) -> Vec<Manifest> {
     let pins = repo_pins(root);
+    latest_nvr_manifests(&root.join("pkgs").join(recipe), pins.get(recipe))
+}
+
+/// Whether `recipe` has any pkg-meta under `<root>/pkgs` at all, parseable or
+/// not. Paired with an empty [`latest_manifests`] this is "present but
+/// unreadable" -- the one case a gate may not read as "nothing here".
+pub fn manifests_present(root: &Path, recipe: &str) -> bool {
+    let dir = root.join("pkgs").join(recipe);
+    repo_layout::pkg_meta_paths(&dir).filter_map(Result::ok).next().is_some()
+}
+
+/// The soname floors `manifests` carry: `>=<token>` requires in the `soname`
+/// namespace, highest token per soname.
+pub fn soname_floors_of(manifests: &[Manifest]) -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
-    for m in latest_nvr_manifests(&recipe_dir, pins.get(recipe)) {
+    for m in manifests {
         for (cap, constraint) in &m.deps.requires {
             if cap.namespace.as_str() != "soname" {
                 continue;
@@ -330,12 +353,13 @@ fn soname_provide_keys(m: &Manifest) -> BTreeSet<String> {
 /// version-bumped library whose own tools link it must not be refused
 /// against dev's older copy of the same library.
 pub fn latest_soname_provides(root: &Path, recipe: &str) -> BTreeMap<String, Option<String>> {
+    soname_provides_of(&latest_manifests(root, recipe))
+}
+
+/// The soname interfaces `manifests` provide, as soname -> interface token.
+pub fn soname_provides_of(manifests: &[Manifest]) -> BTreeMap<String, Option<String>> {
     let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let pins = repo_pins(root);
-    merge_soname_provides(
-        &mut out,
-        &latest_nvr_manifests(&root.join("pkgs").join(recipe), pins.get(recipe)),
-    );
+    merge_soname_provides(&mut out, manifests);
     out
 }
 
@@ -344,10 +368,14 @@ pub fn latest_soname_provides(root: &Path, recipe: &str) -> BTreeMap<String, Opt
 /// hash is skipped, matching [`classify_provides_caps`] -- a hashless provide
 /// cannot drift-match, so it can neither strand nor be stranded.
 pub fn latest_rustlib_provides(root: &Path, recipe: &str) -> BTreeMap<String, String> {
-    let pins = repo_pins(root);
+    rustlib_provides_of(&latest_manifests(root, recipe))
+}
+
+/// The rustlib capabilities `manifests` provide, as crate -> metadata hash.
+pub fn rustlib_provides_of(manifests: &[Manifest]) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    for m in latest_nvr_manifests(&root.join("pkgs").join(recipe), pins.get(recipe)) {
-        for cap in classify_provides_caps(&m) {
+    for m in manifests {
+        for cap in classify_provides_caps(m) {
             if cap.namespace == "rustlib" {
                 out.insert(cap.base, cap.token);
             }
@@ -1098,21 +1126,21 @@ impl ResolutionIndex {
 /// reason it must not, silence. Callers that refuse on a missing capability
 /// use this to tell the two apart.
 pub fn manifests_unreadable(root: &Path, recipe: &str) -> bool {
-    let dir = root.join("pkgs").join(recipe);
-    let present = repo_layout::pkg_meta_paths(&dir).filter_map(Result::ok).next().is_some();
-    let pins = repo_pins(root);
-    present && latest_nvr_manifests(&dir, pins.get(recipe)).is_empty()
+    manifests_present(root, recipe) && latest_manifests(root, recipe).is_empty()
 }
 
 /// The capability requires of `recipe`'s latest build under `root`, as
 /// `(namespace, name)`, minus the build-provenance namespaces the resolver
 /// itself skips outside a build closure (`rustlib`, `pkgconfig`, `perlapi`).
 pub fn latest_resolvable_requires(root: &Path, recipe: &str) -> BTreeSet<(String, String)> {
-    let pins = repo_pins(root);
-    let dir = root.join("pkgs").join(recipe);
+    resolvable_requires_of(&latest_manifests(root, recipe))
+}
+
+/// The same, folded over manifests already read.
+pub fn resolvable_requires_of(manifests: &[Manifest]) -> BTreeSet<(String, String)> {
     let mut out = BTreeSet::new();
-    for (_, head) in winning_heads(&dir, pins.get(recipe)) {
-        for cap in head.manifest.deps.requires.keys() {
+    for m in manifests {
+        for cap in m.deps.requires.keys() {
             let ns = cap.namespace.as_str();
             if matches!(ns, "rustlib" | "pkgconfig" | "perlapi") {
                 continue;
