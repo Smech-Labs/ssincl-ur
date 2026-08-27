@@ -429,6 +429,24 @@ struct ApproveContext {
 }
 
 impl ApproveContext {
+    /// The gate built from a [`GateInputs`] borrow, for the callers that take
+    /// one: same three overlays as `abi_gate`, plus the accepted-sibling index.
+    fn abi_gate_with_siblings<'a>(
+        &'a self,
+        ctx: &'a DecisionCtx<'a>,
+        inputs: &'a GateInputs<'a>,
+    ) -> crate::promote::AbiGate<'a> {
+        crate::promote::AbiGate {
+            accepted_siblings: inputs.accepted_siblings,
+            ..self.abi_gate(
+                ctx,
+                Some(inputs.rustlib),
+                Some(inputs.soname),
+                Some(inputs.resolution),
+            )
+        }
+    }
+
     fn abi_gate<'a>(
         &'a self,
         ctx: &'a DecisionCtx<'a>,
@@ -444,6 +462,10 @@ impl ApproveContext {
             rustlib_overlay,
             soname_overlay,
             resolution_index,
+            // The single-candidate default: the resolution gate reads the
+            // closure store itself. `abi_gate_with_siblings` overrides it for
+            // a caller sweeping a whole closure.
+            accepted_siblings: None,
         }
     }
 }
@@ -481,6 +503,13 @@ impl ApproveContext {
 #[derive(Default)]
 pub struct GatePreviewCache {
     stacks: Vec<CachedStack>,
+    /// The `Accepted` members' store index, per closure, for the length of one
+    /// sweep. Unlike `stacks` this is NOT kept across requests and has no
+    /// stamp: it is derived from journal rows a decision can change, and the
+    /// journal lock is what makes it coherent -- a sweep holds it for its
+    /// whole run. [`Self::revalidate`] clears it, which is why that is called
+    /// once at the head of a sweep rather than per candidate.
+    accepted: std::collections::HashMap<crate::id::ClosureId, crate::abi_index::ResolutionIndex>,
 }
 
 struct CachedStack {
@@ -507,6 +536,8 @@ impl GatePreviewCache {
     /// more visible to a fresh walk than to a cached one -- the walk itself is
     /// not atomic either.
     pub fn revalidate(&mut self) {
+        // Journal-derived and good for this sweep only; see the field.
+        self.accepted.clear();
         self.stacks.retain(|s| {
             s.stamp
                 .as_ref()
@@ -522,6 +553,35 @@ impl GatePreviewCache {
         self.stacks.len()
     }
 
+    /// The `Accepted` members of one closure, indexed from its store, built
+    /// once per sweep instead of once per candidate.
+    ///
+    /// A staged flush lands the accepted set together with the candidate, so
+    /// those members are providers the resolution gate must count -- and the
+    /// set is the closure's, not the candidate's. Reading it per candidate is
+    /// what made a closure-wide preview quadratic: ~42 accepted members, each
+    /// a package dir the locale subpackages fan out to hundreds of files,
+    /// re-read for every candidate that reaches the gate.
+    ///
+    /// `names` must already exclude the candidate; the caller drops the memo
+    /// entirely for a candidate that is itself `Accepted`, which is the only
+    /// case where the excluded set differs between members. `store` is that
+    /// closure's store root.
+    pub(crate) fn accepted_siblings(
+        &mut self,
+        closure_id: &crate::id::ClosureId,
+        store: &Path,
+        names: &[String],
+    ) -> &crate::abi_index::ResolutionIndex {
+        self.accepted.entry(closure_id.clone()).or_insert_with(|| {
+            let mut idx = crate::abi_index::ResolutionIndex::default();
+            for name in names {
+                idx.absorb_recipe(store, name);
+            }
+            idx
+        })
+    }
+
     /// Every cached index for `roots`, in one borrow -- the gate needs them
     /// together, and they come out of one walk.
     pub(crate) fn overlays_for(
@@ -532,7 +592,36 @@ impl GatePreviewCache {
         &crate::abi_index::SonameOverlay,
         &crate::abi_index::ResolutionIndex,
     ) {
-        let at = match self.stacks.iter().position(|s| s.roots == roots) {
+        let at = self.stack_at(roots);
+        let idx = &self.stacks[at].indexes;
+        (&idx.rustlib, &idx.soname, &idx.resolution)
+    }
+
+    /// Every input the gate chain takes off a cache, in one borrow: the three
+    /// stage-repo overlays plus, when the caller is sweeping a closure, its
+    /// accepted members' store index. One method because they come out of two
+    /// different fields and the gate needs them at once.
+    pub(crate) fn gate_inputs(
+        &mut self,
+        roots: &[PathBuf],
+        siblings: Option<(&crate::id::ClosureId, &Path, &[String])>,
+    ) -> GateInputs<'_> {
+        let at = self.stack_at(roots);
+        if let Some((closure_id, store, names)) = siblings {
+            self.accepted_siblings(closure_id, store, names);
+        }
+        let idx = &self.stacks[at].indexes;
+        GateInputs {
+            rustlib: &idx.rustlib,
+            soname: &idx.soname,
+            resolution: &idx.resolution,
+            accepted_siblings: siblings.and_then(|(id, _, _)| self.accepted.get(id)),
+        }
+    }
+
+    /// The cached stack for `roots`, walking it if this is the first ask.
+    fn stack_at(&mut self, roots: &[PathBuf]) -> usize {
+        match self.stacks.iter().position(|s| s.roots == roots) {
             Some(i) => i,
             None => {
                 // Stamp before and after: a publish that commits while the
@@ -547,10 +636,20 @@ impl GatePreviewCache {
                 self.stacks.push(CachedStack { roots: roots.to_vec(), stamp, indexes });
                 self.stacks.len() - 1
             }
-        };
-        let idx = &self.stacks[at].indexes;
-        (&idx.rustlib, &idx.soname, &idx.resolution)
+        }
     }
+}
+
+/// What one candidate's gate chain reads that does not depend on the
+/// candidate. Borrowed from a [`GatePreviewCache`], so it lives as long as
+/// the sweep holds that cache.
+pub(crate) struct GateInputs<'a> {
+    pub rustlib: &'a crate::abi_index::RustlibScan,
+    pub soname: &'a crate::abi_index::SonameOverlay,
+    pub resolution: &'a crate::abi_index::ResolutionIndex,
+    /// `None` when the caller is checking a single candidate: the gate then
+    /// reads the closure store itself, which is one pass and needs no memo.
+    pub accepted_siblings: Option<&'a crate::abi_index::ResolutionIndex>,
 }
 
 /// A stage-repo overlay stack's on-disk identity, cheap enough to take on
@@ -619,6 +718,44 @@ fn approve_context(
     })
 }
 
+/// What the resolution gate's accepted-sibling index is built from: the
+/// candidate's closure, that closure's store, and the `Accepted` member names
+/// the candidate may lean on.
+///
+/// `None` -- and so no memo, the gate reading the store for itself -- when the
+/// closure or the data dirs are unresolvable, and when the candidate is itself
+/// `Accepted`. That last case is the only one where the set differs per
+/// candidate (each member excludes itself), and it does not arise for a
+/// pending proposal, whose target is still `Proposed`.
+fn accepted_siblings_key(
+    ctx: &DecisionCtx<'_>,
+    id: &ProposalId,
+) -> Result<Option<(crate::id::ClosureId, PathBuf, Vec<String>)>, DecisionError> {
+    let Some(dirs) = ctx.data_dirs else {
+        return Ok(None);
+    };
+    let Some(proposal) = ctx.journal.get_proposal(id)? else {
+        return Ok(None);
+    };
+    let Some(target) = ctx.journal.get_target(&proposal.target_id)? else {
+        return Ok(None);
+    };
+    if target.state == crate::model::TargetState::Accepted {
+        return Ok(None);
+    }
+    let Some(closure) = ctx.journal.get_closure(&target.closure_id)? else {
+        return Ok(None);
+    };
+    let names: Vec<String> = ctx
+        .journal
+        .all_targets_in_closure(&target.closure_id)?
+        .into_iter()
+        .filter(|t| t.name != target.name && t.state == crate::model::TargetState::Accepted)
+        .map(|t| t.name)
+        .collect();
+    Ok(Some((target.closure_id, dirs.closure_store(&closure.name), names)))
+}
+
 /// One gate's refusal, as the review surface reports it.
 ///
 /// `field` is the gate's own label (`malware_scans`, `license_scans`,
@@ -647,8 +784,12 @@ pub fn preview_proposal_gates(
     cache: &mut GatePreviewCache,
 ) -> Result<Option<GateRefusal>, DecisionError> {
     let resolved = approve_context(ctx, id)?;
-    let (rustlib, soname, resolution) = cache.overlays_for(&resolved.stage_roots);
-    let gate = resolved.abi_gate(ctx, Some(rustlib), Some(soname), Some(resolution));
+    let siblings = accepted_siblings_key(ctx, id)?;
+    let inputs = cache.gate_inputs(
+        &resolved.stage_roots,
+        siblings.as_ref().map(|(id, store, names)| (id, store.as_path(), names.as_slice())),
+    );
+    let gate = resolved.abi_gate_with_siblings(ctx, &inputs);
     match crate::promote::check_promotion_gates(ctx.journal, &resolved.root, id, None, gate) {
         Ok(_) => Ok(None),
         // Every gate refusal is a ConfigInvalid carrying its own field
@@ -691,8 +832,10 @@ pub fn decide_proposal(
             // Common. `revalidate` is what keeps it honest -- see
             // GatePreviewCache.
             cache.revalidate();
-            let (rustlib, soname, resolution) = cache.overlays_for(&resolved.stage_roots);
-            let gate = resolved.abi_gate(ctx, Some(rustlib), Some(soname), Some(resolution));
+            // No sibling memo: one candidate reads the store once, and a memo
+            // built here would only be a chance to be stale.
+            let inputs = cache.gate_inputs(&resolved.stage_roots, None);
+            let gate = resolved.abi_gate_with_siblings(ctx, &inputs);
             let promote =
                 crate::promote::promote_proposal(ctx.journal, &resolved.root, id, actor, note, gate)
                     .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
@@ -1365,6 +1508,44 @@ mod tests {
         std::fs::write(floor.join("metadata").join("timestamp.json"), b"{\"version\":2}").unwrap();
         cache.revalidate();
         assert!(cache.stacks.is_empty(), "a floor publish changes what the stack answers");
+    }
+
+    /// The sibling index is journal-derived, so it must not outlive the sweep
+    /// that built it: an accept between two requests changes the set, and
+    /// there is no stamp on the filesystem that would say so.
+    #[test]
+    fn the_accepted_sibling_index_lives_for_one_sweep_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = signed_root(&tmp.path().join("store"));
+        let cid = crate::id::ClosureId::from("01ABCDEFGHJKMNPQRSTVWXYZ00");
+
+        let mut cache = GatePreviewCache::default();
+        cache.accepted_siblings(&cid, &store, &["nothing-here".to_string()]);
+        assert_eq!(cache.accepted.len(), 1);
+
+        cache.revalidate();
+        assert!(
+            cache.accepted.is_empty(),
+            "a new sweep must re-ask the journal which members are accepted"
+        );
+    }
+
+    /// Within one sweep it is built once, which is the whole point: 42
+    /// accepted members re-read per candidate is what made the preview
+    /// quadratic.
+    #[test]
+    fn the_accepted_sibling_index_is_built_once_per_sweep() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = signed_root(&tmp.path().join("store"));
+        let cid = crate::id::ClosureId::from("01ABCDEFGHJKMNPQRSTVWXYZ00");
+
+        let mut cache = GatePreviewCache::default();
+        cache.accepted_siblings(&cid, &store, &["a".to_string()]);
+        // A second ask with a different member list must not rebuild: every
+        // candidate in a closure resolves to the same set, so a differing
+        // list would mean the caller keyed it wrong.
+        cache.accepted_siblings(&cid, &store, &["b".to_string()]);
+        assert_eq!(cache.accepted.len(), 1);
     }
 
     #[test]
