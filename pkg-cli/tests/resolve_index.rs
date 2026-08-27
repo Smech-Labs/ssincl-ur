@@ -697,3 +697,44 @@ fn a_tampered_cached_manifest_is_refused_when_the_engine_asks_for_it() {
         "a cache entry that is not what it claims must be refused"
     );
 }
+
+/// Planning off the index caches no manifests, so the first apply fetches each
+/// one it lays down. The second must not: an install of the same closure
+/// twice was fetching every manifest twice, because the engine's read had its
+/// own copy of the cache lookup and none of the store.
+#[test]
+fn the_manifest_the_engine_fetches_is_cached_for_the_next_run() {
+    use pkg_install::ManifestSource;
+
+    let _g = env_lock();
+    let f = fixture();
+    f.cold_cache("engine-store");
+
+    let ctx = f.ctx();
+    let idx = repo_index_for(&ctx, Facet::Resolve).expect("index");
+    let head = idx
+        .manifests()
+        .find(|m| m.package.name == "alpha")
+        .expect("alpha");
+    let selected = pkg_resolve::Selected::from_manifest(head);
+
+    f.server.take_hits();
+    let source = pkg_cli::common::full_manifests::FullManifests::new(&ctx, &idx).expect("source");
+    let first = source.full(&selected).expect("whole manifest").into_owned();
+    drop(source);
+    let hits = f.server.take_hits();
+    assert_eq!(
+        pkg_meta_gets(&hits).len(),
+        1,
+        "the first apply reads the manifest over the network: {hits:?}"
+    );
+
+    let source = pkg_cli::common::full_manifests::FullManifests::new(&ctx, &idx).expect("source");
+    let second = source.full(&selected).expect("whole manifest").into_owned();
+    let hits = f.server.take_hits();
+    assert_eq!(second, first, "the cached read must be the same manifest");
+    assert!(
+        pkg_meta_gets(&hits).is_empty(),
+        "the second apply re-fetched a manifest it already had: {hits:?}"
+    );
+}

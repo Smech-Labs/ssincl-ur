@@ -7,7 +7,7 @@ use std::path::Path;
 use pkg_format::Manifest;
 use pkg_resolve::{RepoIndex, Selected};
 
-use super::{Ctx, RepoSrc, cache, ordered_repo_srcs_cached, tuf_archive, tuf_client, verbose};
+use super::{Ctx, RepoSrc, ordered_repo_srcs_cached, tuf_archive, tuf_client, verbose};
 use crate::cmd::Error;
 
 /// Re-reads whole manifests from the same repos the index was built from.
@@ -109,12 +109,11 @@ fn read_one(
         })
 }
 
-/// Verified bytes for one remote target, cache-first: the signed view names
-/// the sha256, the cache is addressed by it, and a hit is re-hashed against
-/// that pin before it is used. Hits are the exception now -- only a
-/// `Facet::Full` index build fills the cache, and planning off the published
-/// `metadata/resolve-index` fetches no manifests at all -- so applying
-/// normally reads each manifest it lays down over the network.
+/// Verified bytes for one remote target, cache-first, through the same store
+/// the index build uses. Planning off the published `metadata/resolve-index`
+/// fetches no manifests at all, so the first apply reads each one it lays
+/// down over the network; storing them is what keeps the second from
+/// repeating it.
 fn remote_bytes(url: &str, root: &Path, key: &str) -> Result<Option<Vec<u8>>, Error> {
     let client = tuf_client(url, root)?;
     let view = client
@@ -126,22 +125,11 @@ fn remote_bytes(url: &str, root: &Path, key: &str) -> Result<Option<Vec<u8>>, Er
         // and nowhere else.
         return archived_bytes(&client, url, root, key);
     };
-    if let Some(sha) = target.hashes.get("sha256") {
-        if let Ok(path) = repo_layout::data_path(&cache::targets_dir(), sha) {
-            if let Ok(bytes) = std::fs::read(&path) {
-                if &hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes)) == sha {
-                    return Ok(Some(bytes));
-                }
-                // Same policy as the index build: an entry that is not what
-                // it claims is discarded rather than trusted or reported.
-                let _ = std::fs::remove_file(&path);
-            }
-        }
-    }
-    client
-        .fetch_target_bytes(&view, key)
-        .map(Some)
-        .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))
+    // The same cache-first read the index build uses, which is also what
+    // stores the bytes: an install of the same closure twice fetched every
+    // manifest twice while this had its own copy of the read and none of the
+    // write.
+    super::target_bytes_cached(&client, &view, key, target).map(Some)
 }
 
 /// A superseded manifest, through the signed `archive.json` enumeration. Only
