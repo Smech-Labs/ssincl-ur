@@ -557,7 +557,12 @@ fn cached_indexes(cache_home: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(cache_home.join("pkg/index")) else {
         return Vec::new();
     };
-    let mut out: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        // One entry is two files; the .idx is the entry.
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("idx"))
+        .collect();
     out.sort();
     out
 }
@@ -603,27 +608,27 @@ fn a_roll_over_the_manifest_path_reads_only_the_new_manifest() {
     assert!(fetched[0].contains("zzz"), "{fetched:?}");
 }
 
-/// A manifest the client had to skip means the index describes less than the
-/// repo does. Caching that is how a transient gap becomes permanent: every
-/// later run reads the cache, sees the same set, and never warns again.
+/// A manifest the client cannot read is part of the answer, not a reason to
+/// throw the answer away. The entry records which keys were skipped and a hit
+/// reports them again -- so the operator keeps being told, and a repo with one
+/// permanently broken manifest still gets a warm index.
+///
+/// Refusing to cache instead is what the old rule did, and it meant every
+/// history build against a repo like Common re-parsed everything forever:
+/// archive.json is append-only, so a manifest that does not parse never
+/// parses and never goes away.
 #[test]
-fn an_index_with_a_skipped_manifest_is_not_cached() {
+fn an_index_with_a_skipped_manifest_is_cached_with_the_skip_recorded() {
     let _g = env_lock();
     let f = big_fixture();
     f.unpin_index();
-    let cache_home = f.tmp.path().join("cache-gap");
-    let _ = std::fs::remove_dir_all(&cache_home);
-    set_cache_home(&cache_home);
-
-    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
-    assert_eq!(names_of(&idx), f.names);
-    assert!(
-        !cached_indexes(&cache_home).is_empty(),
-        "a complete index is cached"
-    );
 
     // Pinned to bytes the client will accept and then fail to parse, so it
     // skips exactly one manifest instead of refusing the repo.
+    let cache_home = f.tmp.path().join("cache-gap");
+    let _ = std::fs::remove_dir_all(&cache_home);
+    set_cache_home(&cache_home);
+    repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
     let key = f
         .server
         .take_hits()
@@ -643,9 +648,20 @@ fn an_index_with_a_skipped_manifest_is_not_cached() {
         f.names.len() - 1,
         "one manifest should be skipped"
     );
+    assert_eq!(
+        cached_indexes(&cache_home).len(),
+        1,
+        "an index missing a manifest is still worth keeping"
+    );
+
+    // And the hit is the same index, without re-reading anything.
+    f.next_command();
+    f.server.take_hits();
+    let again = repo_index_for(&f.ctx(), Facet::Resolve).expect("index from the cache");
+    assert_eq!(names_of(&again), names_of(&idx));
     assert!(
-        cached_indexes(&cache_home).is_empty(),
-        "an index missing a manifest must not be cached"
+        pkg_meta_gets(&f.server.take_hits()).is_empty(),
+        "the incomplete index was rebuilt rather than read back"
     );
 }
 
@@ -809,5 +825,84 @@ fn a_roll_is_picked_up_through_the_cached_chain() {
     assert!(
         hits.iter().any(|h| h == "metadata/targets.json"),
         "a rolled repo has to read the new target list: {hits:?}"
+    );
+}
+
+/// History -- what `name=N-V-R` and a rollback resolve against -- used to
+/// fetch every key in `archive.json` on every command, uncached: 38,293 of
+/// them against Common, sequentially, where the current set had a published
+/// index, a target cache and reuse tokens. It goes through the same path now.
+#[test]
+fn a_history_build_reuses_the_target_cache() {
+    let _g = env_lock();
+    let mut f = fixture();
+    f.cold_cache("history");
+
+    // A superseded build, so archive.json says more than targets.json does.
+    f.publish_one_more("alpha2");
+    f.next_command();
+    f.server.take_hits();
+
+    let hist = pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve).expect("history");
+    let cold = pkg_meta_gets(&f.server.take_hits()).len();
+    assert!(cold > 0, "a cold history build has to read manifests");
+    assert!(
+        hist.manifests().count() >= f.names.len(),
+        "history covers at least the current set"
+    );
+
+    f.next_command();
+    let again =
+        pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve).expect("history again");
+    let warm = f.server.take_hits();
+    assert!(
+        pkg_meta_gets(&warm).is_empty(),
+        "a second history build re-fetched manifests it already had: {warm:?}"
+    );
+    assert_eq!(
+        names_of(&again),
+        names_of(&hist),
+        "the cached history build must be the same index"
+    );
+}
+
+/// The current index and the history index describe different sets, so they
+/// must not share a cache slot -- each would keep evicting the other and both
+/// would rebuild on every command. Needs a fixture over MIN_MANIFESTS, or the
+/// index cache never engages and the assertion is vacuous.
+#[test]
+fn history_and_current_get_their_own_cache_slot() {
+    let _g = env_lock();
+    let f = big_fixture();
+    let cache_home = f.tmp.path().join("cache-lineage");
+    let _ = std::fs::remove_dir_all(&cache_home);
+    set_cache_home(&cache_home);
+
+    let current = repo_index_for(&f.ctx(), Facet::Resolve).expect("current");
+    let after_current = cached_indexes(&cache_home).len();
+    assert_eq!(after_current, 1, "the current build stores one entry");
+
+    f.next_command();
+    let history = pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve).expect("hist");
+    assert_eq!(
+        cached_indexes(&cache_home).len(),
+        2,
+        "the history build took the current build's slot"
+    );
+    assert!(
+        history.manifests().count() >= current.manifests().count(),
+        "history is a superset of the current set"
+    );
+
+    // And the current build is still a hit, rather than something the history
+    // build evicted.
+    f.next_command();
+    f.server.take_hits();
+    let current_again = repo_index_for(&f.ctx(), Facet::Resolve).expect("current again");
+    assert_eq!(names_of(&current_again), names_of(&current));
+    let hits = f.server.take_hits();
+    assert!(
+        pkg_meta_gets(&hits).is_empty(),
+        "the current index was rebuilt after a history build: {hits:?}"
     );
 }

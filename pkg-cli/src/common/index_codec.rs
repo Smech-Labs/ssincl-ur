@@ -20,7 +20,7 @@ const MAGIC: &[u8; 8] = b"PKGIDX\0\0";
 /// Bump on any change to *this* header. The manifest encoding carries its own
 /// version, and both are folded into the cache key, so a bump on either side
 /// orphans old entries rather than misreading them.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 
 /// Length of the trailing digest over the body.
 const DIGEST: usize = 32;
@@ -36,6 +36,10 @@ pub struct Entry {
     /// `targets.json` pins the pkg-meta at; the local path uses the source
     /// path with its length and mtime.
     pub tokens: Vec<String>,
+    /// Keys the build could not read, in enumeration order. Kept so a hit can
+    /// report them again: an entry that dropped them would quietly turn a
+    /// broken manifest into a manifest nobody mentions.
+    pub skipped: Vec<String>,
     pub manifests: Vec<Manifest>,
 }
 
@@ -43,9 +47,14 @@ pub struct Entry {
 pub fn encode<M: std::borrow::Borrow<Manifest>>(
     exact: &str,
     tokens: &[String],
+    skipped: &[String],
     manifests: &[M],
 ) -> Vec<u8> {
-    debug_assert_eq!(tokens.len(), manifests.len(), "one reuse token per manifest");
+    debug_assert_eq!(
+        tokens.len(),
+        manifests.len(),
+        "one reuse token per manifest"
+    );
     let mut out = Vec::with_capacity(64 + tokens.len() * 80 + manifests.len() * 400);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
@@ -53,6 +62,10 @@ pub fn encode<M: std::borrow::Borrow<Manifest>>(
     out.extend_from_slice(&(tokens.len() as u32).to_le_bytes());
     for t in tokens {
         put_str(&mut out, t);
+    }
+    out.extend_from_slice(&(skipped.len() as u32).to_le_bytes());
+    for k in skipped {
+        put_str(&mut out, k);
     }
     out.extend_from_slice(&pkg_format::index::encode_uncompressed(manifests));
     let digest = Sha256::digest(&out);
@@ -85,12 +98,25 @@ pub fn decode(bytes: &[u8]) -> Option<Entry> {
         tokens.push(t);
         rest = next;
     }
+    let (n, mut rest) = rest.split_at_checked(4)?;
+    let n = u32::from_le_bytes(n.try_into().ok()?) as usize;
+    let mut skipped = Vec::new();
+    for _ in 0..n {
+        let (k, next) = take_str(rest)?;
+        skipped.push(k);
+        rest = next;
+    }
     let manifests = pkg_format::index::decode(rest)?;
     // Defensive: `encode` will not produce a mismatch (it debug-asserts), and
     // reaching here needs a blob nothing in this crate writes. Cheap to check
     // and the alternative is a token list that silently addresses the wrong
     // manifest after a future header change.
-    (tokens.len() == manifests.len()).then_some(Entry { exact, tokens, manifests })
+    (tokens.len() == manifests.len()).then_some(Entry {
+        exact,
+        tokens,
+        skipped,
+        manifests,
+    })
 }
 
 fn put_str(out: &mut Vec<u8>, s: &str) {

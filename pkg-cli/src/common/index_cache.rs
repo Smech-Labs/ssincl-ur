@@ -141,14 +141,28 @@ pub fn load(lookup: &Lookup, label: &str) -> Option<Hit> {
     let size = super::units::bytes(bytes.len() as u64);
     let took = t.elapsed().as_secs_f64();
     if entry.exact == lookup.exact {
-        verbose::log(2, format!("index cache {label}: hit, {n} manifest(s) from {size} in {took:.3}s"));
+        verbose::log(
+            2,
+            format!("index cache {label}: hit, {n} manifest(s) from {size} in {took:.3}s"),
+        );
+        // The build that wrote this could not read these, and the exact key
+        // says the input has not moved since, so it still cannot. Saying so
+        // again is the whole reason they are in the entry: a cache that
+        // dropped them would turn a broken manifest into one nobody mentions.
+        for key in &entry.skipped {
+            eprintln!(
+                "warning: skipping unreadable manifest {key} (recorded when this index was built)"
+            );
+        }
         return Some(Hit::Whole(entry.manifests));
     }
     verbose::log(
         2,
         format!("index cache {label}: input moved, {n} manifest(s) offered for reuse from {size} in {took:.3}s"),
     );
-    Some(Hit::Reusable(entry.tokens.into_iter().zip(entry.manifests).collect()))
+    Some(Hit::Reusable(
+        entry.tokens.into_iter().zip(entry.manifests).collect(),
+    ))
 }
 
 fn path_for(lineage: &Key) -> PathBuf {
@@ -160,6 +174,7 @@ fn path_for(lineage: &Key) -> PathBuf {
 pub fn store<M: std::borrow::Borrow<Manifest>>(
     lookup: &Lookup,
     tokens: &[String],
+    skipped: &[String],
     manifests: &[M],
     label: &str,
 ) {
@@ -169,7 +184,7 @@ pub fn store<M: std::borrow::Borrow<Manifest>>(
     }
     let path = path_for(&lookup.lineage);
     let t = std::time::Instant::now();
-    let bytes = index_codec::encode(&lookup.exact, tokens, manifests);
+    let bytes = index_codec::encode(&lookup.exact, tokens, skipped, manifests);
     let encoded = t.elapsed();
     let t = std::time::Instant::now();
     if write_atomic(&path, &bytes).is_ok() {

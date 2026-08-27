@@ -208,7 +208,9 @@ fn load_from_pins(repo_dir: &Path, pins_path: &Path, facet: Facet) -> Result<Rep
         let full = load(repo_dir, facet)?;
         let mut idx = RepoIndex::new();
         for id in full.ids() {
-            let Some(pin) = pins.get(&id.name) else { continue };
+            let Some(pin) = pins.get(&id.name) else {
+                continue;
+            };
             for m in full.candidates(id) {
                 if m.package.version == pin.0 && m.package.release == pin.1 {
                     idx.insert(m.clone());
@@ -242,12 +244,16 @@ fn load_from_pins(repo_dir: &Path, pins_path: &Path, facet: Facet) -> Result<Rep
     // and it is the half a hit skips entirely.
     crate::common::verbose::log(
         2,
-        format!("pins {}: {} current manifest(s) selected", repo_dir.display(), wanted.len()),
+        format!(
+            "pins {}: {} current manifest(s) selected",
+            repo_dir.display(),
+            wanted.len()
+        ),
     );
     let (tokens, manifests) = read_or_reuse(&wanted, facet, reusable, "pins")?;
     if manifests.len() >= index_cache::MIN_MANIFESTS {
         if let Some(lookup) = lookup {
-            index_cache::store(&lookup, &tokens, &manifests, "pins");
+            index_cache::store(&lookup, &tokens, &[], &manifests, "pins");
         }
     }
     Ok(index_of(manifests))
@@ -313,7 +319,10 @@ fn pkg_metas_under(dir: &Path) -> Result<Vec<PathBuf>, Error> {
 /// being skipped.
 fn load_pointer(repo_dir: &Path, targets_path: &Path, facet: Facet) -> Result<RepoIndex, Error> {
     let lookup = published_key(repo_dir, targets_path, facet);
-    let reusable = match lookup.as_ref().and_then(|l| index_cache::load(l, "targets")) {
+    let reusable = match lookup
+        .as_ref()
+        .and_then(|l| index_cache::load(l, "targets"))
+    {
         Some(index_cache::Hit::Whole(manifests)) => return Ok(index_of(manifests)),
         Some(index_cache::Hit::Reusable(map)) => Some(map),
         None => None,
@@ -340,7 +349,7 @@ fn load_pointer(repo_dir: &Path, targets_path: &Path, facet: Facet) -> Result<Re
     let (tokens, manifests) = read_or_reuse(&wanted, facet, reusable, "targets")?;
     if manifests.len() >= index_cache::MIN_MANIFESTS {
         if let Some(lookup) = lookup {
-            index_cache::store(&lookup, &tokens, &manifests, "targets");
+            index_cache::store(&lookup, &tokens, &[], &manifests, "targets");
         }
     }
     Ok(index_of(manifests))
@@ -380,7 +389,10 @@ fn load_canonical(pkgs_root: &Path, idx: &mut RepoIndex, facet: Facet) -> Result
         match m {
             Ok(m) => idx.insert(m),
             Err(e) => {
-                eprintln!("warning: skipping unreadable manifest {}: {e}", path.display())
+                eprintln!(
+                    "warning: skipping unreadable manifest {}: {e}",
+                    path.display()
+                )
             }
         }
     }
@@ -405,10 +417,15 @@ fn load_canonical(pkgs_root: &Path, idx: &mut RepoIndex, facet: Facet) -> Result
 /// walk skips a bad manifest with a warning.
 fn read_manifests(paths: &[PathBuf], facet: Facet) -> Vec<Result<Manifest, Error>> {
     let n = paths.len();
-    let workers = std::thread::available_parallelism().map_or(1, |w| w.get()).min(n);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |w| w.get())
+        .min(n);
     // Below these the thread setup costs more than the parse it saves.
     if n < PARALLEL_PARSE_MIN || workers < 2 {
-        return paths.iter().map(|p| read_manifest_facet(p, facet)).collect();
+        return paths
+            .iter()
+            .map(|p| read_manifest_facet(p, facet))
+            .collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     // Work-stealing off one counter rather than fixed chunks: manifests differ
@@ -429,13 +446,18 @@ fn read_manifests(paths: &[PathBuf], facet: Facet) -> Vec<Result<Manifest, Error
                 })
             })
             .collect();
-        handles.into_iter().map(|h| h.join().expect("manifest parse worker panicked")).collect()
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("manifest parse worker panicked"))
+            .collect()
     });
     let mut out: Vec<Option<Result<Manifest, Error>>> = (0..n).map(|_| None).collect();
     for (i, r) in per_worker.into_iter().flatten() {
         out[i] = Some(r);
     }
-    out.into_iter().map(|r| r.expect("every index was assigned exactly once")).collect()
+    out.into_iter()
+        .map(|r| r.expect("every index was assigned exactly once"))
+        .collect()
 }
 
 /// [`read_manifests`], failing on the first unreadable manifest in input
@@ -474,7 +496,10 @@ fn published_key(repo_dir: &Path, pointer: &Path, facet: Facet) -> Option<index_
     exact.push(repo_dir.as_os_str().as_encoded_bytes());
     exact.push(&std::fs::read(pointer).ok()?);
     exact.push(&targets);
-    Some(index_cache::Lookup { lineage, exact: exact.hex() })
+    Some(index_cache::Lookup {
+        lineage,
+        exact: exact.hex(),
+    })
 }
 
 /// A source file's reuse token: its path with the length and mtime the walk
@@ -542,7 +567,6 @@ fn index_of(manifests: Vec<Manifest>) -> RepoIndex {
     }
     idx
 }
-
 
 /// Manifest count below which parsing stays on the calling thread.
 const PARALLEL_PARSE_MIN: usize = 64;
@@ -671,10 +695,9 @@ mod tests {
 
     fn with_interp_require(name: &str, key: &str) -> Manifest {
         let mut m = fixture(name, "1.0.0");
-        m.deps.requires.insert(
-            pkg_format::Capability::interp(key),
-            String::new(),
-        );
+        m.deps
+            .requires
+            .insert(pkg_format::Capability::interp(key), String::new());
         m
     }
 
@@ -694,7 +717,10 @@ mod tests {
         let mut idx = RepoIndex::new();
         idx.insert(with_interp_require("a", "/usr/bin/sh"));
         idx.insert(with_interp_require("d", "/opt/thing/bin/lua"));
-        assert_eq!(interp_beyond_bindirs(&idx), vec!["/opt/thing/bin/lua".to_string()]);
+        assert_eq!(
+            interp_beyond_bindirs(&idx),
+            vec!["/opt/thing/bin/lua".to_string()]
+        );
     }
 
     /// The end-to-end property the facet rests on: resolution reaches the same
@@ -729,9 +755,10 @@ mod tests {
         ];
 
         let mut lib = fixture("libfoo", "1.0.0");
-        lib.deps
-            .provides
-            .insert(pkg_format::Capability::soname("libfoo.so.1"), Default::default());
+        lib.deps.provides.insert(
+            pkg_format::Capability::soname("libfoo.so.1"),
+            Default::default(),
+        );
         lib.files = vec![FileEntry::Regular(RegularFile {
             path: "/usr/lib64/libfoo.so.1.2.3".into(),
             mode: 0o755,
@@ -746,12 +773,14 @@ mod tests {
         app.deps
             .requires
             .insert(pkg_format::Capability::interp("python3"), String::new());
-        app.deps
-            .requires
-            .insert(pkg_format::Capability::interp("/usr/bin/python3"), String::new());
-        app.deps
-            .requires
-            .insert(pkg_format::Capability::soname("libfoo.so.1"), ">=1.2".into());
+        app.deps.requires.insert(
+            pkg_format::Capability::interp("/usr/bin/python3"),
+            String::new(),
+        );
+        app.deps.requires.insert(
+            pkg_format::Capability::soname("libfoo.so.1"),
+            ">=1.2".into(),
+        );
 
         for m in [&interpreter, &lib, &app] {
             write_canonical(tmp.path(), m);
@@ -765,8 +794,11 @@ mod tests {
             pkg_resolve::from_repo(&idx)
                 .resolve(std::slice::from_ref(&goal))
                 .map(|c| {
-                    let mut ids: Vec<String> =
-                        c.install.iter().map(|s| format!("{}-{}", s.id, s.version)).collect();
+                    let mut ids: Vec<String> = c
+                        .install
+                        .iter()
+                        .map(|s| format!("{}-{}", s.id, s.version))
+                        .collect();
                     ids.sort();
                     ids
                 })
@@ -782,7 +814,10 @@ mod tests {
             .manifests()
             .flat_map(|m| m.files.iter().map(FileEntry::path))
             .any(|p| p == "/usr/share/python3/bulk");
-        assert!(!bulk, "resolve facet kept a file entry resolution never reads");
+        assert!(
+            !bulk,
+            "resolve facet kept a file entry resolution never reads"
+        );
     }
 
     /// A soname floor met only by the realname in the file list. Eliding it
@@ -792,9 +827,10 @@ mod tests {
     fn resolve_facet_keeps_an_unmet_soname_floor_unmet() {
         let tmp = tempfile::tempdir().unwrap();
         let mut lib = fixture("libfoo", "1.0.0");
-        lib.deps
-            .provides
-            .insert(pkg_format::Capability::soname("libfoo.so.1"), Default::default());
+        lib.deps.provides.insert(
+            pkg_format::Capability::soname("libfoo.so.1"),
+            Default::default(),
+        );
         lib.files = vec![FileEntry::Regular(RegularFile {
             path: "/usr/lib64/libfoo.so.1.0.0".into(),
             mode: 0o755,
@@ -805,9 +841,10 @@ mod tests {
             build_id: None,
         })];
         let mut app = fixture("app", "2.0.0");
-        app.deps
-            .requires
-            .insert(pkg_format::Capability::soname("libfoo.so.1"), ">=9.9".into());
+        app.deps.requires.insert(
+            pkg_format::Capability::soname("libfoo.so.1"),
+            ">=9.9".into(),
+        );
         for m in [&lib, &app] {
             write_canonical(tmp.path(), m);
         }
@@ -817,7 +854,9 @@ mod tests {
         for facet in [Facet::Full, Facet::Resolve] {
             let idx = load(tmp.path(), facet).unwrap();
             assert!(
-                pkg_resolve::from_repo(&idx).resolve(std::slice::from_ref(&goal)).is_err(),
+                pkg_resolve::from_repo(&idx)
+                    .resolve(std::slice::from_ref(&goal))
+                    .is_err(),
                 "{facet:?}: a 1.0.0 realname must not satisfy a >=9.9 floor"
             );
         }
@@ -831,7 +870,10 @@ mod tests {
 
         let idx = load(tmp.path(), Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
-        assert!(idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"));
+        assert!(idx
+            .candidates(&id)
+            .iter()
+            .any(|m| m.package.version == "1.0.0"));
     }
 
     #[test]
@@ -843,17 +885,22 @@ mod tests {
         let good = fixture("libfoo", "1.2.0");
         write_canonical(tmp.path(), &good);
         // A malformed pkg-meta at a plausible canonical path.
-        let bad_dir = tmp
-            .path()
-            .join("pkgs/libfoo/bin/1.1.0/4/x86_64");
+        let bad_dir = tmp.path().join("pkgs/libfoo/bin/1.1.0/4/x86_64");
         std::fs::create_dir_all(&bad_dir).unwrap();
         std::fs::write(bad_dir.join("pkg-meta"), b"this is not valid toml : : :").unwrap();
 
         let idx = load(tmp.path(), Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
-        let versions: Vec<&str> =
-            idx.candidates(&id).iter().map(|m| m.package.version.as_str()).collect();
-        assert_eq!(versions, ["1.2.0"], "good build indexed, malformed one skipped");
+        let versions: Vec<&str> = idx
+            .candidates(&id)
+            .iter()
+            .map(|m| m.package.version.as_str())
+            .collect();
+        assert_eq!(
+            versions,
+            ["1.2.0"],
+            "good build indexed, malformed one skipped"
+        );
     }
 
     #[test]
@@ -895,7 +942,10 @@ mod tests {
 
         let idx = load(tmp.path(), Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
-        assert!(idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"));
+        assert!(idx
+            .candidates(&id)
+            .iter()
+            .any(|m| m.package.version == "1.0.0"));
     }
 
     #[test]
@@ -916,7 +966,9 @@ mod tests {
         let idx = load(tmp.path(), Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("libmeta", "bin");
         assert!(
-            idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"),
+            idx.candidates(&id)
+                .iter()
+                .any(|m| m.package.version == "1.0.0"),
             "a flat .pkg-meta manifest must be indexed"
         );
     }
@@ -966,7 +1018,10 @@ mod tests {
         write_canonical(tmp.path(), &fixture("libfoo", "1.0.0"));
         write_targets_pointer(
             tmp.path(),
-            &["pkgs/libfoo/bin/1.0.0/1/x86_64/pkg-meta", "metadata/archive.json"],
+            &[
+                "pkgs/libfoo/bin/1.0.0/1/x86_64/pkg-meta",
+                "metadata/archive.json",
+            ],
         );
         let loaded = load_current(tmp.path(), Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
@@ -1054,7 +1109,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_canonical(tmp.path(), &at_rel("openssl", "3.5.6", 14));
         write_canonical(tmp.path(), &at_rel("openssl", "4.0.1", 1));
-        write_pins(tmp.path(), "provisional_pins.json", &[("openssl", "3.5.6", 14)]);
+        write_pins(
+            tmp.path(),
+            "provisional_pins.json",
+            &[("openssl", "3.5.6", 14)],
+        );
 
         let loaded = load_current_tiered(tmp.path(), true, Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("openssl", "bin");
@@ -1073,7 +1132,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_canonical(tmp.path(), &at_rel("audit", "4.1.4", 16));
         write_canonical(tmp.path(), &at_rel("audit", "4.1.4", 17));
-        write_pins(tmp.path(), "provisional_pins.json", &[("audit", "4.1.4", 17)]);
+        write_pins(
+            tmp.path(),
+            "provisional_pins.json",
+            &[("audit", "4.1.4", 17)],
+        );
 
         let loaded = load_current_tiered(tmp.path(), false, Facet::Full).unwrap();
         let id = pkg_resolve::PackageId::new("audit", "bin");
@@ -1090,7 +1153,11 @@ mod tests {
         write_canonical(tmp.path(), &at_rel("curl", "8.20.0", 1));
         write_canonical(tmp.path(), &at_rel("curl", "8.21.0", 5));
         write_pins(tmp.path(), "pins.json", &[("curl", "8.20.0", 1)]);
-        write_pins(tmp.path(), "provisional_pins.json", &[("curl", "8.21.0", 5)]);
+        write_pins(
+            tmp.path(),
+            "provisional_pins.json",
+            &[("curl", "8.21.0", 5)],
+        );
         let id = pkg_resolve::PackageId::new("curl", "bin");
 
         let blessed = load_current_tiered(tmp.path(), false, Facet::Full).unwrap();
@@ -1126,7 +1193,10 @@ mod tests {
         );
         let loaded = load_current_tiered(tmp.path(), true, Facet::Full).unwrap();
         assert_eq!(
-            loaded.index.candidates(&pkg_resolve::PackageId::new("bash", "bin")).len(),
+            loaded
+                .index
+                .candidates(&pkg_resolve::PackageId::new("bash", "bin"))
+                .len(),
             1
         );
         assert!(
@@ -1151,9 +1221,13 @@ mod tests {
         // Drop a stray file right where the walk will encounter it.
         std::fs::write(tmp.path().join("pkgs").join("README"), b"not a manifest").unwrap();
 
-        let idx = load(tmp.path(), Facet::Full).expect("stray non-pkg-meta file must not fail the walk");
+        let idx =
+            load(tmp.path(), Facet::Full).expect("stray non-pkg-meta file must not fail the walk");
         let id = pkg_resolve::PackageId::new("libfoo", "bin");
-        assert!(idx.candidates(&id).iter().any(|m| m.package.version == "1.0.0"));
+        assert!(idx
+            .candidates(&id)
+            .iter()
+            .any(|m| m.package.version == "1.0.0"));
     }
     /// Enough manifests to cross PARALLEL_PARSE_MIN, so the threaded arm is
     /// what these exercise. Below it the function is a plain sequential map

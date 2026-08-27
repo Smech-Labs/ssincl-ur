@@ -25,7 +25,9 @@ fn kitchen_sink() -> Manifest {
     provides.insert(Capability::soname("libfoo.so.1"), ProvideAttrs::default());
     provides.insert(
         Capability::rustlib("serde"),
-        ProvideAttrs { abi: Some("deadbeef".into()) },
+        ProvideAttrs {
+            abi: Some("deadbeef".into()),
+        },
     );
 
     let mut conflicts = BTreeMap::new();
@@ -53,18 +55,33 @@ fn kitchen_sink() -> Manifest {
             sha256: "ab".repeat(32),
             size: u64::MAX,
         },
-        deps: Deps { requires, provides, conflicts },
+        deps: Deps {
+            requires,
+            provides,
+            conflicts,
+        },
         multi_installable: MultiInstallable { enabled: true },
-        drops: Drops { sysusers, tmpfiles, preset },
+        drops: Drops {
+            sysusers,
+            tmpfiles,
+            preset,
+        },
         license: License {
             spdx: "GPL-2.0-or-later AND MIT".into(),
             files: vec![
-                LicenseFileEntry { path: "/usr/share/pkg-licenses/foo/COPYING".into(), spdx: "GPL-2.0-only".into() },
-                LicenseFileEntry { path: "/usr/share/pkg-licenses/foo/MIT".into(), spdx: "MIT".into() },
+                LicenseFileEntry {
+                    path: "/usr/share/pkg-licenses/foo/COPYING".into(),
+                    spdx: "GPL-2.0-only".into(),
+                },
+                LicenseFileEntry {
+                    path: "/usr/share/pkg-licenses/foo/MIT".into(),
+                    spdx: "MIT".into(),
+                },
             ],
         },
         meta: Meta {
-            description: "A package with \"quotes\", a backslash \\, and \u{e9}\u{4e2d}\u{6587}.".into(),
+            description: "A package with \"quotes\", a backslash \\, and \u{e9}\u{4e2d}\u{6587}."
+                .into(),
             homepage: "https://example.invalid/foo".into(),
             summary: "line one\nline two\ttabbed\n".into(),
         },
@@ -117,11 +134,18 @@ fn minimal() -> Manifest {
             release: 0,
             arch: "x86_64".into(),
         },
-        payload: PayloadRef { algorithm: "tar.zst".into(), sha256: "00".repeat(32), size: 0 },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: "00".repeat(32),
+            size: 0,
+        },
         deps: Deps::default(),
         multi_installable: MultiInstallable { enabled: false },
         drops: Drops::default(),
-        license: License { spdx: "MIT".into(), files: Vec::new() },
+        license: License {
+            spdx: "MIT".into(),
+            files: Vec::new(),
+        },
         meta: Meta::default(),
         files: Vec::new(),
         signature: Signature {
@@ -138,7 +162,7 @@ fn tokens(n: usize) -> Vec<String> {
 
 fn round_trip(manifests: Vec<Manifest>) -> index_codec::Entry {
     let ts = tokens(manifests.len());
-    let bytes = index_codec::encode("exact-key", &ts, &manifests);
+    let bytes = index_codec::encode("exact-key", &ts, &[], &manifests);
     let got = index_codec::decode(&bytes).expect("decodes");
     assert_eq!(got.exact, "exact-key");
     assert_eq!(got.tokens, ts);
@@ -164,7 +188,7 @@ fn the_exact_key_and_tokens_survive() {
     let ms = vec![kitchen_sink(), minimal()];
     // A token shaped like the local path token: NUL-separated fields.
     let ts = vec!["sha:aaa".to_string(), "path\u{0}123\u{0}456".to_string()];
-    let got = index_codec::decode(&index_codec::encode("K", &ts, &ms)).expect("decodes");
+    let got = index_codec::decode(&index_codec::encode("K", &ts, &[], &ms)).expect("decodes");
     assert_eq!(got.exact, "K");
     assert_eq!(got.tokens, ts);
 }
@@ -175,8 +199,8 @@ fn encodes_from_references_too() {
     let ts = tokens(1);
     let refs = vec![&m];
     assert_eq!(
-        index_codec::encode("k", &ts, &refs),
-        index_codec::encode("k", &ts, &[m])
+        index_codec::encode("k", &ts, &[], &refs),
+        index_codec::encode("k", &ts, &[], &[m])
     );
 }
 
@@ -184,11 +208,14 @@ fn encodes_from_references_too() {
 /// miss rather than a wrong manifest.
 #[test]
 fn anything_but_the_exact_bytes_decodes_to_nothing() {
-    let good = index_codec::encode("k", &tokens(2), &[kitchen_sink(), minimal()]);
+    let good = index_codec::encode("k", &tokens(2), &[], &[kitchen_sink(), minimal()]);
     assert!(index_codec::decode(&good).is_some());
 
     assert!(index_codec::decode(b"").is_none(), "empty");
-    assert!(index_codec::decode(b"not an index at all").is_none(), "wrong magic");
+    assert!(
+        index_codec::decode(b"not an index at all").is_none(),
+        "wrong magic"
+    );
 
     let mut wrong_version = good.clone();
     wrong_version[8] = wrong_version[8].wrapping_add(1);
@@ -210,7 +237,7 @@ fn anything_but_the_exact_bytes_decodes_to_nothing() {
 #[test]
 fn a_lying_token_count_is_refused_not_allocated() {
     // magic (8) + version (2) + the exact key, which an empty key makes 4.
-    let mut b = index_codec::encode("", &tokens(1), &[minimal()]);
+    let mut b = index_codec::encode("", &tokens(1), &[], &[minimal()]);
     b[14..18].copy_from_slice(&u32::MAX.to_le_bytes());
     let body_len = b.len() - 32;
     let digest = <sha2::Sha256 as sha2::Digest>::digest(&b[..body_len]);
@@ -225,7 +252,7 @@ fn a_lying_token_count_is_refused_not_allocated() {
 #[test]
 fn no_single_byte_flip_decodes_to_a_different_index() {
     let want = vec![minimal()];
-    let good = index_codec::encode("k", &tokens(1), &want);
+    let good = index_codec::encode("k", &tokens(1), &[], &want);
     for i in 0..good.len() {
         for bit in 0..8 {
             let mut bad = good.clone();
@@ -238,4 +265,38 @@ fn no_single_byte_flip_decodes_to_a_different_index() {
             }
         }
     }
+}
+
+/// The skipped keys ride in the entry so a hit can report them again. An
+/// entry that dropped them would turn a manifest the build could not read
+/// into one nobody mentions ever again -- and for an append-only history,
+/// "never again" is literal.
+#[test]
+fn skipped_keys_round_trip() {
+    let ms = vec![minimal()];
+    let skipped = vec![
+        "pkgs/ca-trust/bin/1.1.0/4/x86_64/pkg-meta".to_string(),
+        "pkgs/ca-trust/debug/1.1.0/5/x86_64/pkg-meta".to_string(),
+    ];
+    let got =
+        index_codec::decode(&index_codec::encode("k", &tokens(1), &skipped, &ms)).expect("decodes");
+    assert_eq!(got.skipped, skipped);
+    assert_eq!(got.manifests, ms);
+    assert_eq!(got.tokens, tokens(1));
+}
+
+/// An entry with nothing skipped is the ordinary case and must stay distinct
+/// from one that skipped something, or the two would share a cache slot.
+#[test]
+fn no_skips_is_not_the_same_bytes_as_a_skip() {
+    let ms = vec![minimal()];
+    assert_ne!(
+        index_codec::encode("k", &tokens(1), &[], &ms),
+        index_codec::encode(
+            "k",
+            &tokens(1),
+            &["pkgs/x/bin/1/1/x86_64/pkg-meta".to_string()],
+            &ms
+        )
+    );
 }

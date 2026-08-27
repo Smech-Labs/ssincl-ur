@@ -102,13 +102,19 @@ fn blob_urls(ctx: &Ctx) -> Vec<String> {
     if !ctx.repo_url.is_empty() {
         return ctx.repo_url.clone();
     }
-    ctx.configured.iter().filter_map(|r| r.url.clone()).collect()
+    ctx.configured
+        .iter()
+        .filter_map(|r| r.url.clone())
+        .collect()
 }
 
 /// Every configured local repo path, in chain order. Empty when none are
 /// configured, in which case the single `--payload-dir` applies.
 fn local_payload_dirs(ctx: &Ctx) -> Vec<std::path::PathBuf> {
-    ctx.configured.iter().filter_map(|r| r.path.clone()).collect()
+    ctx.configured
+        .iter()
+        .filter_map(|r| r.path.clone())
+        .collect()
 }
 
 fn local_payload_dir(ctx: &Ctx) -> std::path::PathBuf {
@@ -180,7 +186,7 @@ pub fn current_index(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoI
     }
     let loaded = interp_answerable(
         facet,
-        |f| Ok(repo::load_current_tiered(&ctx.repo_dir, false, f)?),
+        |f| repo::load_current_tiered(&ctx.repo_dir, false, f),
         |l| vec![&l.index],
     )?;
     if !loaded.ambiguous.is_empty() {
@@ -248,11 +254,14 @@ pub fn current_repo(ctx: &Ctx, facet: repo::Facet) -> Result<CurrentRepo, Error>
         let p = verbose::phase(format!("repo local {} (current)", ctx.repo_dir.display()));
         let l = interp_answerable(
             facet,
-            |f| Ok(repo::load_current(&ctx.repo_dir, f)?),
+            |f| repo::load_current(&ctx.repo_dir, f),
             |l| vec![&l.index],
         )?;
         p.done_with(index_detail(&l.index));
-        return Ok(CurrentRepo { index: l.index, ambiguous: l.ambiguous });
+        return Ok(CurrentRepo {
+            index: l.index,
+            ambiguous: l.ambiguous,
+        });
     }
     // Chain-backed: per-repo pins and name-level shadowing. Every command
     // resolves against the same view -- install and search reading a
@@ -290,10 +299,13 @@ pub fn current_repo_for_upgrade(
     if ctx.repo_url.is_empty() && ctx.tuf_root.is_empty() {
         let l = interp_answerable(
             facet,
-            |f| Ok(repo::load_current_tiered(&ctx.repo_dir, provisional, f)?),
+            |f| repo::load_current_tiered(&ctx.repo_dir, provisional, f),
             |l| vec![&l.index],
         )?;
-        Ok(CurrentRepo { index: l.index, ambiguous: l.ambiguous })
+        Ok(CurrentRepo {
+            index: l.index,
+            ambiguous: l.ambiguous,
+        })
     } else {
         Ok(CurrentRepo {
             index: repo_index_inner(ctx, false, facet)?,
@@ -334,7 +346,11 @@ pub fn repo_index_for_history(
 
 /// The `-v` outcome detail for a built index: how much it can answer for.
 fn index_detail(idx: &pkg_resolve::RepoIndex) -> String {
-    format!("{} ids, {} manifest(s)", idx.ids().count(), idx.manifests().count())
+    format!(
+        "{} ids, {} manifest(s)",
+        idx.ids().count(),
+        idx.manifests().count()
+    )
 }
 
 fn repo_index_inner(
@@ -374,7 +390,11 @@ fn repo_index_uncheck(
             // instrumented here rather than in each command because "which
             // index did we build, and what did it cost" is the same question
             // for install, search, query and list alike.
-            let what = if include_history { "full history" } else { "current" };
+            let what = if include_history {
+                "full history"
+            } else {
+                "current"
+            };
             let p = verbose::phase(format!("repo local {} ({what})", ctx.repo_dir.display()));
             let idx = if include_history {
                 repo::load(&ctx.repo_dir, facet)?
@@ -409,7 +429,13 @@ fn repo_index_uncheck(
             }
             let mut per_repo = Vec::with_capacity(ctx.repo_url.len());
             for (url, root_path) in ctx.repo_url.iter().zip(&ctx.tuf_root) {
-                per_repo.push(remote_index_one(url, url, root_path, include_history, facet)?);
+                per_repo.push(remote_index_one(
+                    url,
+                    url,
+                    root_path,
+                    include_history,
+                    facet,
+                )?);
             }
             Ok(union(per_repo))
         }
@@ -516,9 +542,7 @@ fn build_chain_inner(
                     })?;
                     remote_chain_repo(cfg.name.clone(), url, root, facet)?
                 }
-                (None, Some(path)) => {
-                    local_chain_repo(cfg.name.clone(), path, provisional, facet)?
-                }
+                (None, Some(path)) => local_chain_repo(cfg.name.clone(), path, provisional, facet)?,
                 (None, None) => {
                     return Err(Error::InvalidArg(format!(
                         "repo {} has neither url nor path",
@@ -546,11 +570,17 @@ fn build_chain_inner(
             1,
             format!(
                 "chain: {}",
-                ordered.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(" -> ")
+                ordered
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" -> ")
             ),
         );
-        let mut by_name: std::collections::BTreeMap<String, chain::ChainRepo> =
-            built.into_iter().map(|(r, _)| (r.name.clone(), r)).collect();
+        let mut by_name: std::collections::BTreeMap<String, chain::ChainRepo> = built
+            .into_iter()
+            .map(|(r, _)| (r.name.clone(), r))
+            .collect();
         let repos: Vec<chain::ChainRepo> = ordered
             .iter()
             .filter_map(|c| by_name.remove(&c.name))
@@ -590,7 +620,15 @@ fn local_chain_repo(
         .map(|b| chain::parse_consumes(&b))
         .unwrap_or_default();
     let sets = read_sets(&meta.join("sets.json"));
-    Ok((chain::ChainRepo { name, index, pins, sets }, consumes))
+    Ok((
+        chain::ChainRepo {
+            name,
+            index,
+            pins,
+            sets,
+        },
+        consumes,
+    ))
 }
 
 fn read_pins(path: &std::path::Path) -> Option<chain::Pins> {
@@ -619,15 +657,21 @@ fn attested_among_configured(
     attested: &[String],
     configured: &std::collections::BTreeSet<&str>,
 ) -> Option<Vec<String>> {
-    let kept: Vec<String> =
-        attested.iter().filter(|c| configured.contains(c.as_str())).cloned().collect();
+    let kept: Vec<String> = attested
+        .iter()
+        .filter(|c| configured.contains(c.as_str()))
+        .cloned()
+        .collect();
     (!kept.is_empty()).then_some(kept)
 }
 
 /// Where one repo's pins live, without loading its manifests.
 enum RepoSrc {
     Local(std::path::PathBuf),
-    Remote { url: String, root: std::path::PathBuf },
+    Remote {
+        url: String,
+        root: std::path::PathBuf,
+    },
 }
 
 /// `name -> owning repo`, derived from pin files alone (plus a cheap `pkgs/`
@@ -677,7 +721,9 @@ pub fn repo_sets(ctx: &Ctx) -> Result<Vec<(String, pkg_set::SetsJson)>, Error> {
             RepoSrc::Remote { url, root } => {
                 match remote_sets_cached(url, root, Some(&cache), true) {
                     Ok(b) => b
-                        .and_then(|b| pkg_set::SetsJson::from_json(&String::from_utf8_lossy(&b)).ok())
+                        .and_then(|b| {
+                            pkg_set::SetsJson::from_json(&String::from_utf8_lossy(&b)).ok()
+                        })
                         .unwrap_or_default(),
                     Err(e) => {
                         eprintln!("warning: {name}: no set metadata ({e})");
@@ -718,7 +764,13 @@ fn ordered_repo_srcs_cached(
             .iter()
             .zip(&ctx.tuf_root)
             .map(|(url, root)| {
-                (url.clone(), RepoSrc::Remote { url: url.clone(), root: root.clone() })
+                (
+                    url.clone(),
+                    RepoSrc::Remote {
+                        url: url.clone(),
+                        root: root.clone(),
+                    },
+                )
             })
             .collect());
     }
@@ -740,7 +792,10 @@ fn ordered_repo_srcs_cached(
             .collect();
     }
 
-    Ok(vec![("local".to_string(), RepoSrc::Local(ctx.repo_dir.clone()))])
+    Ok(vec![(
+        "local".to_string(),
+        RepoSrc::Local(ctx.repo_dir.clone()),
+    )])
 }
 
 fn src_of_cfg(cfg: &repos::RepoConfig) -> Result<RepoSrc, Error> {
@@ -749,7 +804,10 @@ fn src_of_cfg(cfg: &repos::RepoConfig) -> Result<RepoSrc, Error> {
             let root = cfg.tuf_root.clone().ok_or_else(|| {
                 Error::InvalidArg(format!("repo {} has url but no tuf_root", cfg.name))
             })?;
-            Ok(RepoSrc::Remote { url: url.clone(), root })
+            Ok(RepoSrc::Remote {
+                url: url.clone(),
+                root,
+            })
         }
         (None, Some(path)) => Ok(RepoSrc::Local(path.clone())),
         (None, None) => Err(Error::InvalidArg(format!(
@@ -789,18 +847,16 @@ fn owner_names(
             }
             Ok(list_pkg_names(&dir.join("pkgs")))
         }
-        RepoSrc::Remote { url, root } => Ok(remote_metadata_cached(
-            url,
-            root,
-            cache,
-            repo_server_pins_key(),
-            true,
-        )?
-        .map(|(b, _)| b)
-        .as_deref()
-        .and_then(chain::parse_pins)
-        .map(|p| p.into_keys().collect())
-        .unwrap_or_default()),
+        RepoSrc::Remote { url, root } => {
+            Ok(
+                remote_metadata_cached(url, root, cache, repo_server_pins_key(), true)?
+                    .map(|(b, _)| b)
+                    .as_deref()
+                    .and_then(chain::parse_pins)
+                    .map(|p| p.into_keys().collect())
+                    .unwrap_or_default(),
+            )
+        }
     }
 }
 
@@ -832,22 +888,30 @@ fn remote_chain_repo(
         .as_deref()
         .and_then(chain::parse_pins)
         .unwrap_or_else(|| chain::pins_from_index(&index));
-    let consumes = raw.as_deref().map(chain::parse_consumes).unwrap_or_default();
+    let consumes = raw
+        .as_deref()
+        .map(chain::parse_consumes)
+        .unwrap_or_default();
     let sets = remote_sets_bytes(url, root_path)
         .ok()
         .flatten()
         .and_then(|b| pkg_set::SetsJson::from_json(&String::from_utf8_lossy(&b)).ok())
         .unwrap_or_default();
-    Ok((chain::ChainRepo { name, index, pins, sets }, consumes))
+    Ok((
+        chain::ChainRepo {
+            name,
+            index,
+            pins,
+            sets,
+        },
+        consumes,
+    ))
 }
 
 /// Fetch a repo's `metadata/sets.json` as a hash-pinned TUF target, verified
 /// through the same signature chain as pins and manifests. `None` when the
 /// repo publishes no sets target (it predates sets, or defines none).
-fn remote_sets_bytes(
-    url: &str,
-    root_path: &std::path::Path,
-) -> Result<Option<Vec<u8>>, Error> {
+fn remote_sets_bytes(url: &str, root_path: &std::path::Path) -> Result<Option<Vec<u8>>, Error> {
     remote_sets_cached(url, root_path, None, false)
 }
 
@@ -861,20 +925,21 @@ fn remote_sets_cached(
     cache: Option<&pkg_fetch_blob::MetadataCache>,
     tolerate_unreachable: bool,
 ) -> Result<Option<Vec<u8>>, Error> {
-    Ok(
-        remote_metadata_cached(url, root_path, cache, repo_server_sets_key(), tolerate_unreachable)?
-            .map(|(b, _)| b),
-    )
+    Ok(remote_metadata_cached(
+        url,
+        root_path,
+        cache,
+        repo_server_sets_key(),
+        tolerate_unreachable,
+    )?
+    .map(|(b, _)| b))
 }
 
 fn repo_server_sets_key() -> &'static str {
     "metadata/sets.json"
 }
 
-fn remote_pins_bytes(
-    url: &str,
-    root_path: &std::path::Path,
-) -> Result<Option<Vec<u8>>, Error> {
+fn remote_pins_bytes(url: &str, root_path: &std::path::Path) -> Result<Option<Vec<u8>>, Error> {
     Ok(remote_pins_cached(url, root_path, None)?.map(|(b, _)| b))
 }
 
@@ -986,7 +1051,10 @@ fn tuf_client(
 /// answering, badly, and must never be papered over with older bytes: that is
 /// precisely the attack the cache exists to detect.
 fn unreachable(e: &pkg_fetch_blob::Error) -> bool {
-    matches!(e, pkg_fetch_blob::Error::Http { .. } | pkg_fetch_blob::Error::Io { .. })
+    matches!(
+        e,
+        pkg_fetch_blob::Error::Http { .. } | pkg_fetch_blob::Error::Io { .. }
+    )
 }
 
 /// Previously-verified bytes for a target whose repo is unreachable.
@@ -1008,7 +1076,9 @@ fn stale_fallback(
     // fact the operator needs -- this repo is down, you are reading cache.
     if warn_once(url) {
         match &got {
-            Some(_) => eprintln!("warning: {url} unreachable ({why}); listing from cached metadata"),
+            Some(_) => {
+                eprintln!("warning: {url} unreachable ({why}); listing from cached metadata")
+            }
             None => eprintln!("warning: {url} unreachable ({why}); nothing cached for it"),
         }
     }
@@ -1110,7 +1180,11 @@ pub fn pin_chain(
         1,
         format!(
             "pin chain: {}",
-            repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(" -> ")
+            repos
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" -> ")
         ),
     );
     Ok(pins::PinChain::from_repos(repos))
@@ -1201,50 +1275,17 @@ fn remote_index_one(
     let view = client
         .refresh()
         .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
-    let mut idx = pkg_resolve::RepoIndex::new();
-    let mut tally = verbose::Tally::default();
-    // A single malformed manifest must not brick a whole remote index build
-    // (the ca-trust homepage-typo class): skip it with a loud warning and index
-    // the rest, matching the local `load_canonical` walk.
-    let parse_into = |idx: &mut pkg_resolve::RepoIndex,
-                      tally: &mut verbose::Tally,
-                      key: &str,
-                      bytes: &[u8]| {
-        let t = std::time::Instant::now();
-        match repo::parse_facet(bytes, facet) {
-            Ok(manifest) => {
-                tally.parse += t.elapsed();
-                tally.bytes += bytes.len() as u64;
-                tally.count += 1;
-                idx.insert(manifest);
-            }
-            Err(e) => eprintln!("warning: skipping unreadable manifest {key}: {e}"),
-        }
-    };
+    // archive.json is the full history (a superset of the current set), so
+    // index it alone -- no double-fetch of current keys. It goes through the
+    // same cached path the current set does: 38,293 keys against Common, and
+    // it used to fetch every one of them, every time, uncached.
     if include_history {
-        // archive.json is the full history (a superset of the current
-        // set), so index it alone -- no double-fetch of current keys.
         let archive = client
             .fetch_archive(&view)
             .map_err(|e| Error::Resolve(format!("fetch archive.json: {e}")))?;
-        let keys: Vec<&String> = archive.pkg_meta_keys().collect();
-        // One GET per manifest, and a full history is thousands of them: this
-        // is the longest silence in a remote command, so it gets the counter.
-        let mut steps = progress::steps(format!("metadata {label}"), keys.len());
-        for key in keys {
-            let t = std::time::Instant::now();
-            let bytes = client
-                .fetch_archived_bytes(&archive, key)
-                .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
-            tally.fetch += t.elapsed();
-            parse_into(&mut idx, &mut tally, key, &bytes);
-            steps.tick();
-        }
-    } else {
-        return current_index_cached(&client, &view, label, url, facet);
+        return index_cached(&client, Enumeration::History(&archive), label, url, facet);
     }
-    verbose::log_tally(&tally, &format!("repo {url}"));
-    Ok(idx)
+    index_cached(&client, Enumeration::Current(&view), label, url, facet)
 }
 
 /// Where one manifest's verified bytes are, once [`ensure_cached`] has run.
@@ -1255,6 +1296,52 @@ enum TargetBytes {
     /// writable cache dir, or the target carries no sha256 to address it by).
     /// Held in memory rather than re-fetched.
     Held(Vec<u8>),
+}
+
+/// A signed enumeration of `pkg-meta` targets to build an index from.
+///
+/// `targets.json` names the current set; `archive.json` names everything the
+/// repo has ever published, which is what an explicit `name=N-V-R` or a
+/// rollback resolves against. The two views have the same shape and differ
+/// only in how a target's bytes are fetched, so everything between them --
+/// the reuse tokens, the target cache, the parallel parse, the on-disk index
+/// cache -- is one path rather than two that drift.
+enum Enumeration<'a> {
+    Current(&'a pkg_fetch_blob::TufView),
+    History(&'a pkg_fetch_blob::ArchiveView),
+}
+
+impl Enumeration<'_> {
+    fn pkg_meta_keys(&self) -> Vec<&String> {
+        match self {
+            Self::Current(v) => v.pkg_meta_keys().collect(),
+            Self::History(a) => a.pkg_meta_keys().collect(),
+        }
+    }
+
+    fn target(&self, key: &str) -> Option<&pkg_tuf::TargetFile> {
+        match self {
+            Self::Current(v) => v.target(key),
+            Self::History(a) => a.target(key),
+        }
+    }
+
+    fn fetch(&self, client: &pkg_fetch_blob::TufClient, key: &str) -> Result<Vec<u8>, Error> {
+        match self {
+            Self::Current(v) => client.fetch_target_bytes(v, key),
+            Self::History(a) => client.fetch_archived_bytes(a, key),
+        }
+        .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))
+    }
+
+    /// Separate cache lineages, or a history build would evict the current
+    /// index it shares a repo with and each would keep rebuilding the other.
+    fn lineage(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Current(_) => ("tuf-targets", "tuf-targets-exact"),
+            Self::History(_) => ("tuf-archive", "tuf-archive-exact"),
+        }
+    }
 }
 
 /// Build a remote repo's current-set index, reading each `pkg-meta` from the
@@ -1272,34 +1359,39 @@ enum TargetBytes {
 /// bytes are re-hashed against the freshly-verified view before they are
 /// parsed. Cache or network, a manifest reaches the index only by matching a
 /// hash out of signed metadata.
-fn current_index_cached(
+fn index_cached(
     client: &pkg_fetch_blob::TufClient,
-    view: &pkg_fetch_blob::TufView,
+    enumeration: Enumeration<'_>,
     label: &str,
     url: &str,
     facet: repo::Facet,
 ) -> Result<pkg_resolve::RepoIndex, Error> {
-    let keys: Vec<&String> = view.pkg_meta_keys().collect();
+    let keys: Vec<&String> = enumeration.pkg_meta_keys();
 
-    // A pkg-meta's reuse token is the sha256 `targets.json` pins it at: it is
-    // the target's content identity, straight out of verified metadata.
+    // A pkg-meta's reuse token is the sha256 the signed enumeration pins it
+    // at: the target's content identity, straight out of verified metadata.
     let token = |k: &str| {
-        view.target(k)
+        enumeration
+            .target(k)
             .and_then(|t| t.hashes.get("sha256"))
             .cloned()
             .unwrap_or_default()
     };
     let cacheable = keys.len() >= index_cache::MIN_MANIFESTS;
-    let mut lineage = index_cache::Key::new("tuf-targets", facet);
+    let (lineage_ns, exact_ns) = enumeration.lineage();
+    let mut lineage = index_cache::Key::new(lineage_ns, facet);
     lineage.push(url.as_bytes());
-    let mut exact = index_cache::Key::new("tuf-targets-exact", facet);
+    let mut exact = index_cache::Key::new(exact_ns, facet);
     exact.push(url.as_bytes());
     let tokens: Vec<String> = keys.iter().map(|k| token(k)).collect();
     for (k, t) in keys.iter().zip(&tokens) {
         exact.push(k.as_bytes());
         exact.push(t.as_bytes());
     }
-    let lookup = index_cache::Lookup { lineage, exact: exact.hex() };
+    let lookup = index_cache::Lookup {
+        lineage,
+        exact: exact.hex(),
+    };
 
     let mut reusable = None;
     if cacheable {
@@ -1317,8 +1409,12 @@ fn current_index_cached(
     }
 
     // One target instead of one per manifest, when the repo publishes it.
-    if let Some(idx) = published_resolve_index(client, view, label, facet, &lookup, &tokens)? {
-        return Ok(idx);
+    // Only for the current set: the index describes what targets.json names,
+    // so it can never answer for the superseded builds history is asking about.
+    if let Enumeration::Current(view) = enumeration {
+        if let Some(idx) = published_resolve_index(client, view, label, facet, &lookup, &tokens)? {
+            return Ok(idx);
+        }
     }
 
     // What the cache cannot answer for. On a repo that published one package
@@ -1326,7 +1422,12 @@ fn current_index_cached(
     // shrink to it -- the cached target bytes for the other 19,000 are not
     // even read.
     let wanted: Vec<&String> = match &reusable {
-        Some(map) => keys.iter().zip(&tokens).filter(|(_, t)| !map.contains_key(*t)).map(|(k, _)| *k).collect(),
+        Some(map) => keys
+            .iter()
+            .zip(&tokens)
+            .filter(|(_, t)| !map.contains_key(*t))
+            .map(|(k, _)| *k)
+            .collect(),
         None => keys.clone(),
     };
     if reusable.is_some() {
@@ -1344,7 +1445,7 @@ fn current_index_cached(
     let mut tally = verbose::Tally::default();
 
     let t = std::time::Instant::now();
-    let (sources, fetched) = ensure_cached(client, view, &wanted, &dir, label)?;
+    let (sources, fetched) = ensure_cached(client, &enumeration, &wanted, &dir, label)?;
     tally.fetch = t.elapsed();
     verbose::log(
         2,
@@ -1357,7 +1458,13 @@ fn current_index_cached(
 
     // After the hits are recorded, so this run's entries are not candidates.
     if let Some((n, bytes)) = cache::prune_targets_if_due(&dir) {
-        verbose::log(1, format!("target cache: pruned {n} expired entry(s), {}", units::bytes(bytes)));
+        verbose::log(
+            1,
+            format!(
+                "target cache: pruned {n} expired entry(s), {}",
+                units::bytes(bytes)
+            ),
+        );
     }
 
     let t = std::time::Instant::now();
@@ -1386,19 +1493,24 @@ fn current_index_cached(
     // decode replays it.
     let mut reusable = reusable.unwrap_or_default();
     let mut ordered: Vec<(String, pkg_format::Manifest)> = Vec::with_capacity(keys.len());
-    let mut complete = true;
+    let mut skipped: Vec<String> = Vec::new();
     for (k, t) in keys.iter().zip(&tokens) {
         match fresh.remove(*k).or_else(|| reusable.remove(t)) {
             Some(m) => ordered.push((t.clone(), m)),
-            None => complete = false,
+            None => skipped.push((*k).clone()),
         }
     }
-    // Only a complete set is cached: a skipped manifest means the next run
-    // would silently inherit the gap instead of warning about it again.
-    if cacheable && complete {
+    // An incomplete set is cached, but only with the keys it could not read
+    // recorded alongside, so a hit reports them again rather than inheriting
+    // the gap in silence. Refusing to cache instead meant a repo with one
+    // permanently unreadable manifest never got a warm index at all -- which
+    // is every history build against Common, where four superseded ca-trust
+    // manifests carry a homepage typo and archive.json is append-only, so
+    // they will never parse and never go away.
+    if cacheable {
         let ts: Vec<String> = ordered.iter().map(|(t, _)| t.clone()).collect();
         let ms: Vec<&pkg_format::Manifest> = ordered.iter().map(|(_, m)| m).collect();
-        index_cache::store(&lookup, &ts, &ms, label);
+        index_cache::store(&lookup, &ts, &skipped, &ms, label);
     }
     let mut idx = pkg_resolve::RepoIndex::new();
     for (_, m) in ordered {
@@ -1446,7 +1558,10 @@ fn published_resolve_index(
         // A repo that advertises an index but cannot serve it is a repo
         // problem, not a reason to fail a command the manifests can answer.
         Err(e) => {
-            verbose::log(1, format!("resolve-index {label}: {e}; reading manifests instead"));
+            verbose::log(
+                1,
+                format!("resolve-index {label}: {e}; reading manifests instead"),
+            );
             return Ok(None);
         }
     };
@@ -1481,7 +1596,7 @@ fn published_resolve_index(
         ),
     );
     if tokens.len() >= index_cache::MIN_MANIFESTS {
-        index_cache::store(lookup, tokens, &manifests, label);
+        index_cache::store(lookup, tokens, &[], &manifests, label);
     }
     let mut idx = pkg_resolve::RepoIndex::new();
     for m in manifests {
@@ -1507,7 +1622,10 @@ fn target_bytes_cached(
         if let Ok(path) = repo_layout::data_path(&cache::targets_dir(), sha) {
             if let Ok(bytes) = std::fs::read(&path) {
                 if &hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes)) == sha {
-                    cache::touch_target(&path, path.metadata().ok().and_then(|m| m.modified().ok()));
+                    cache::touch_target(
+                        &path,
+                        path.metadata().ok().and_then(|m| m.modified().ok()),
+                    );
                     return Ok(bytes);
                 }
                 let _ = std::fs::remove_file(&path);
@@ -1537,7 +1655,7 @@ fn target_bytes_cached(
 /// issues none of them is a bad trade for whoever is serving it.
 fn ensure_cached(
     client: &pkg_fetch_blob::TufClient,
-    view: &pkg_fetch_blob::TufView,
+    enumeration: &Enumeration<'_>,
     keys: &[&String],
     dir: &std::path::Path,
     label: &str,
@@ -1546,10 +1664,14 @@ fn ensure_cached(
     let mut fetched = 0usize;
     let mut steps = progress::steps(format!("metadata {label}"), keys.len());
     for key in keys {
-        let sha = view
+        let sha = enumeration
             .target(key)
             .and_then(|t| t.hashes.get("sha256"))
-            .and_then(|sha| repo_layout::data_path(dir, sha).ok().map(|p| (sha.clone(), p)));
+            .and_then(|sha| {
+                repo_layout::data_path(dir, sha)
+                    .ok()
+                    .map(|p| (sha.clone(), p))
+            });
         if let Some((sha, path)) = &sha {
             // metadata() rather than is_file(): the same stat answers both
             // "is it here" and "is it close enough to expiry to touch".
@@ -1562,9 +1684,7 @@ fn ensure_cached(
                 }
             }
         }
-        let bytes = client
-            .fetch_target_bytes(view, key)
-            .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
+        let bytes = enumeration.fetch(client, key)?;
         fetched += 1;
         // A cache that cannot be written is not an error -- a read-only or
         // full HOME still has to run pkg -- so the bytes ride along in memory
@@ -1588,7 +1708,9 @@ fn store_target(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(parent)?;
     let tmp = parent.join(format!(
         ".{}.{}.tmp",
-        path.file_name().and_then(|s| s.to_str()).unwrap_or("target"),
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("target"),
         std::process::id()
     ));
     std::fs::write(&tmp, bytes)?;
@@ -1614,7 +1736,9 @@ fn parse_targets(
     facet: repo::Facet,
 ) -> Vec<Result<(pkg_format::Manifest, u64), String>> {
     let n = sources.len();
-    let workers = std::thread::available_parallelism().map_or(1, |w| w.get()).min(n.max(1));
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |w| w.get())
+        .min(n.max(1));
     if n < 64 || workers < 2 {
         return sources.iter().map(|s| parse_one_target(s, facet)).collect();
     }
@@ -1635,14 +1759,19 @@ fn parse_targets(
                     })
                 })
                 .collect();
-            handles.into_iter().map(|h| h.join().expect("target parse worker panicked")).collect()
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("target parse worker panicked"))
+                .collect()
         });
     let mut out: Vec<Option<Result<(pkg_format::Manifest, u64), String>>> =
         (0..n).map(|_| None).collect();
     for (i, r) in per_worker.into_iter().flatten() {
         out[i] = Some(r);
     }
-    out.into_iter().map(|r| r.expect("every index was assigned exactly once")).collect()
+    out.into_iter()
+        .map(|r| r.expect("every index was assigned exactly once"))
+        .collect()
 }
 
 fn parse_one_target(
@@ -1667,7 +1796,9 @@ fn parse_one_target(
         }
     };
     let len = bytes.len() as u64;
-    repo::parse_facet(&bytes, facet).map(|m| (m, len)).map_err(|e| e.to_string())
+    repo::parse_facet(&bytes, facet)
+        .map(|m| (m, len))
+        .map_err(|e| e.to_string())
 }
 
 /// Fold several per-repo indexes into one. `RepoIndex::insert` appends
@@ -1763,10 +1894,21 @@ mod tests {
     fn refuse_ambiguous_errs_on_recorded_id_and_passes_others() {
         let id = PackageId::new("openssl", "bin");
         let mut ambiguous = std::collections::BTreeMap::new();
-        ambiguous.insert(id.clone(), vec!["3.5.6-1".to_string(), "4.0.1-1".to_string()]);
-        let cr = CurrentRepo { index: pkg_resolve::RepoIndex::new(), ambiguous };
+        ambiguous.insert(
+            id.clone(),
+            vec!["3.5.6-1".to_string(), "4.0.1-1".to_string()],
+        );
+        let cr = CurrentRepo {
+            index: pkg_resolve::RepoIndex::new(),
+            ambiguous,
+        };
         match refuse_ambiguous(&cr, &id) {
-            Err(Error::AmbiguousCurrent { name, subpkg, count, versions }) => {
+            Err(Error::AmbiguousCurrent {
+                name,
+                subpkg,
+                count,
+                versions,
+            }) => {
                 assert_eq!(name, "openssl");
                 assert_eq!(subpkg, "bin");
                 assert_eq!(count, 2);
@@ -1804,7 +1946,10 @@ mod tests {
             deps: Deps::default(),
             multi_installable: MultiInstallable { enabled: false },
             drops: Drops::default(),
-            license: License { spdx: "MIT".into(), files: Vec::new() },
+            license: License {
+                spdx: "MIT".into(),
+                files: Vec::new(),
+            },
             files: Vec::new(),
             signature: Signature {
                 algorithm: "ed25519".into(),
@@ -1832,10 +1977,17 @@ mod tests {
         let merged = union([base, common]);
 
         let id = PackageId::new("zlib", "lib");
-        let goals = [pkg_resolve::Goal::Install(pkg_resolve::PackageSpec::any(id.clone()))];
-        let closure = pkg_resolve::Resolver::from_repo(&merged).resolve(&goals).unwrap();
+        let goals = [pkg_resolve::Goal::Install(pkg_resolve::PackageSpec::any(
+            id.clone(),
+        ))];
+        let closure = pkg_resolve::Resolver::from_repo(&merged)
+            .resolve(&goals)
+            .unwrap();
         assert!(
-            closure.install.iter().any(|s| s.id == id && s.version == "1.3.1"),
+            closure
+                .install
+                .iter()
+                .any(|s| s.id == id && s.version == "1.3.1"),
             "zlib from the second repo must resolve across the union: {:?}",
             closure.install
         );
@@ -1852,9 +2004,17 @@ mod tests {
         let id = PackageId::new("audit", "lib");
         assert_eq!(merged.candidates(&id).len(), 2, "union keeps every N-V-R");
 
-        let goals = [pkg_resolve::Goal::Install(pkg_resolve::PackageSpec::any(id.clone()))];
-        let closure = pkg_resolve::Resolver::from_repo(&merged).resolve(&goals).unwrap();
-        let sel = closure.install.iter().find(|s| s.id == id).expect("audit resolved");
+        let goals = [pkg_resolve::Goal::Install(pkg_resolve::PackageSpec::any(
+            id.clone(),
+        ))];
+        let closure = pkg_resolve::Resolver::from_repo(&merged)
+            .resolve(&goals)
+            .unwrap();
+        let sel = closure
+            .install
+            .iter()
+            .find(|s| s.id == id)
+            .expect("audit resolved");
         assert_eq!(sel.version, "4.1.5", "newest release wins across the union");
     }
 }
