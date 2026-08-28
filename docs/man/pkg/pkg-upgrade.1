@@ -72,6 +72,14 @@ instead of the blessed ones
 This is how a staged promotion is tested before it is blessed. See
 .BR pkg-chain (7).
 .TP
+.B \-\-keep\-staged
+Keep payloads staged by
+.BR pkg-stage-update (1)
+after they have been installed. By default a successful upgrade drops the ones
+it consumed: once a payload is unpacked into the system, its staged copy is the
+same bytes stored twice. Keep them to re-apply the same upgrade offline, or
+when the cache is deliberately shared.
+.TP
 .B \-\-force
 Proceed even when the pre-flight scan flags a removal as unsafe: a running
 process maps an outgoing file, an installed binary still needs a soname, a
@@ -197,6 +205,8 @@ failure.
 .BR pkg-install (1),
 .BR pkg-remove (1),
 .BR pkg-autoremove (1),
+.BR pkg-check-update (1),
+.BR pkg-stage-update (1),
 .BR pkg-repo (1),
 .BR pkg-triggers (1),
 .BR pkg.toml (5),

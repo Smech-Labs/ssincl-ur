@@ -21,6 +21,8 @@ assume.
 | [`pkg-remove.1`](pkg-remove.1) | `remove` / `delete` / `uninstall` / `erase` |
 | [`pkg-autoremove.1`](pkg-autoremove.1) | `autoremove` |
 | [`pkg-upgrade.1`](pkg-upgrade.1) | `upgrade` / `update` |
+| [`pkg-check-update.1`](pkg-check-update.1) | `check-update` / `check-updates` |
+| [`pkg-stage-update.1`](pkg-stage-update.1) | `stage-update` |
 | [`pkg-search.1`](pkg-search.1) | `search` / `find` |
 | [`pkg-list.1`](pkg-list.1) | `list` |
 | [`pkg-list-sets.1`](pkg-list-sets.1) | `list-sets` |

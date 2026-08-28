@@ -1,7 +1,15 @@
-.TH PKG\-COMPOSE 1 "2026-08-02" "urlinux" "urlinux Manual"
+.TH PKG\-COMPOSE 1 "2026-08-28" "urlinux" "urlinux Manual"
 .SH NAME
 pkg-compose \- compose a closure into a deployable artifact
 .SH SYNOPSIS
+.B pkg compose
+.BI \-\-composition " FILE"
+.RB [ \-\-output
+.IR PATH ]
+.RB [ \-\-trust\-key
+.IR HEX ]
+.RB [ \-\-dry\-run ]
+.br
 .B pkg compose root
 .BI \-\-output " DIR"
 .BI \-\-closure " SPEC"
@@ -41,6 +49,32 @@ the local state database is not touched (except that
 writes a fresh one
 .I inside
 its output).
+.SH TWO FORMS
+There are two ways to say what to compose, and they build the same artifacts.
+.TP
+.B A descriptor
+.BI "pkg compose \-\-composition " FILE
+reads a
+.I composition.toml
+that names its own backend, its own repositories, its own trust keys and its
+own selection. No subcommand is needed -- the file is self-describing. This is
+the reproducible form: the descriptor is reviewed and kept in git, so the same
+file produces the same artifact rather than depending on a command line
+somebody has to retype correctly. See
+.B COMPOSITION DESCRIPTORS
+below.
+.TP
+.B A backend subcommand
+.BR "pkg compose root" ", " slice ", " oci ", " image
+take the selection and the keys on argv. This is the form for a one-off, and
+what the descriptor form dispatches to internally.
+.PP
+The two are mutually exclusive. Given neither:
+.PP
+.EX
+error: compose needs either \-\-composition=<file.toml> or a backend
+subcommand (root | slice | oci | image); see `pkg compose \-\-help`
+.EE
 .SH BACKENDS
 .TP
 .B root
@@ -67,22 +101,38 @@ image, named
 .IR <output>.staging .
 .SH OPTIONS
 .TP
+.BI \-\-composition " FILE"
+Compose from a
+.I composition.toml
+descriptor instead of a backend subcommand. Mutually exclusive with one.
+.TP
 .BI \-\-output " PATH"
-Required. Where to write. A directory for
+Where to write. A directory for
 .BR root ,
-a file for the others.
+a file for the others. Required with a backend subcommand; optional under
+.BR \-\-composition ,
+which otherwise writes beside the descriptor.
 .TP
 .BI \-\-closure " SPEC"
-Required, repeatable. The specs forming the closure. Accepts the same grammar
-as
+Repeatable. The specs forming the closure. Accepts the same grammar as
 .BR pkg-install (1),
 including
 .BI + set
-references.
+references. Required with a backend subcommand; under
+.B \-\-composition
+the selection comes from
+.B [packages].needed
+instead.
 .TP
 .BI \-\-trust\-key " HEX"
-Required, repeatable. A hex-encoded Ed25519 public key to trust. Every manifest
-in the closure must verify against one of them.
+Repeatable. A hex-encoded Ed25519 public key to trust. Every manifest in the
+closure must verify against one of them. Required with a backend subcommand;
+under
+.B \-\-composition
+it
+.I adds
+to the keys the descriptor's repositories name, and is needed only when the
+descriptor names none.
 .TP
 .BI \-\-state\-dir " DIR"
 .RB ( root
@@ -103,6 +153,76 @@ Print the resolved closure; write nothing.
 .PP
 All global options apply; see
 .BR pkg (1).
+.SH COMPOSITION DESCRIPTORS
+A
+.I composition.toml
+carries everything the backend subcommands take on argv, plus the chain it
+resolves against. The schema is
+.IR docs/design/images.md ;
+the shape is:
+.PP
+.EX
+[composition]
+name        = "generic\-cloud"
+description = "Headless cloud disk image"
+type        = "disk"
+arch        = "x86_64"
+
+[[repos]]
+name      = "Base"
+path      = "/data/repo/Base"
+trust_key = "9c8084eb...f704"
+
+[[repos]]
+name      = "Common"
+path      = "/data/repo/Common"
+trust_key = "543df494...9bb4"
+
+[packages]
+needed = ["+sys", "openssh/server"]
+.EE
+.PP
+.BR [composition].type " -- " slice ", " disk ", " oci ", " pkgtar " or " fhs
+-- names the backend, which is why no subcommand is given. The backend table
+present in the file must match it: a
+.B "type = \(dqdisk\(dq"
+descriptor carrying only
+.B [oci]
+is refused rather than composed with every disk default and the author's
+.B [oci]
+silently ignored.
+.PP
+.B [[repos]]
+replaces whatever the command line configured, so the composition resolves
+against the chain the file names rather than the invoking shell's
+.BR \-\-repo .
+File order is chain order, lowest precedence first. An empty or absent
+.B [[repos]]
+leaves the command-line configuration alone. Relative
+.B path
+and
+.B trust_key_file
+values resolve against the descriptor's own directory, so a composition and its
+repositories and keys move as a unit.
+.PP
+.B [packages].needed
+takes the same grammar as
+.BR \-\-closure ,
+including
+.BI + set
+references, and takes no version pins: an artifact is composed from the
+repository's current set, so a pin could only restate what is current or name
+something the current set does not carry.
+.B [packages].excluded
+is parsed but not implemented, and a descriptor that lists exclusions is
+refused rather than composed without them.
+.PP
+Without
+.BR \-\-output ,
+the artifact is written beside the descriptor as
+.IR <name>.<ext> ,
+where the extension follows the type:
+.IR .qcow2 ", " .oci ", " .erofs ", " .root " or " .pkgtar .
 .SH HELD MEMBERS ARE FATAL HERE
 An interactive
 .BR pkg-install (1)
@@ -137,6 +257,35 @@ composed target root: /srv/roots/console
 }
 .EE
 .SH EXAMPLES
+.SS From a descriptor
+.PP
+.EX
+pkg compose \-\-composition composition/generic\-cloud/composition.toml
+.EE
+.PP
+Writes
+.I composition/generic-cloud/generic-cloud.qcow2
+and announces what it is building:
+.PP
+.EX
+composition generic\-cloud (disk) \-> .../generic\-cloud.qcow2
+.EE
+.SS Redirecting a descriptor's output
+.PP
+.EX
+pkg compose \-\-composition generic\-cloud/composition.toml \e
+    \-\-output /srv/images/cloud.qcow2
+.EE
+.SS Checking a descriptor before building it
+.PP
+.EX
+pkg compose \-\-composition generic\-cloud/composition.toml \-\-dry\-run
+.EE
+.SS A descriptor whose repositories name no keys
+.PP
+.EX
+pkg compose \-\-composition minimal.toml \-\-trust\-key "$PUBKEY"
+.EE
 .SS A minimal filesystem tree
 .PP
 .EX
@@ -177,7 +326,7 @@ pkg compose root \-\-output /srv/roots/build \e
 .SS Inspecting what came out
 .PP
 .EX
-pkg \-\-state\-root /srv/roots/console/var/lib/pkg list \-\-main
+pkg \-\-state\-root /srv/roots/console/var/lib/pkg list \-\-collapse main
 pkg \-\-state\-root /srv/roots/console/var/lib/pkg \e
     verify coreutils \-\-root /srv/roots/console
 .EE
@@ -249,7 +398,9 @@ read the single
 .B \-\-repo
 directory rather than the configured chain.
 .B "compose root"
-uses the chain.
+uses the chain. A descriptor that declares
+.B [[repos]]
+supplies the chain itself, for every backend.
 .PP
 Triggers are prebaked into composed artifacts rather than run against the live
 system; see

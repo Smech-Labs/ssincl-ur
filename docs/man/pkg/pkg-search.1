@@ -10,9 +10,10 @@ pkg-search \- search the repository chain by name, capability or file
 .RI [ options ]
 .I query
 .SH DESCRIPTION
-Searches the repository chain. By default the query is matched against package
-names; each flag adds another subject to match against, and the results are
-unioned.
+Searches the repository chain, or the installed set alone under
+.BR \-\-installed .
+By default the query is matched against package names; each flag adds another
+subject to match against, and the results are unioned.
 .PP
 Name matching is a substring match. Capability matching is against the
 .IB namespace : name
@@ -45,11 +46,21 @@ capabilities contain the query.
 .TP
 .B \-\-file
 Also match packages that ship a file the query names.
+.TP
+.B \-\-installed
+Answer from the installed set alone, never consulting the repository chain.
+Building the chain index means parsing every current manifest in it -- seconds,
+and effectively the whole cost of the command -- so a question about this
+machine is far cheaper asked this way. Combines with
+.B \-\-file
+to ask which installed package ships a path.
 .PP
 All global options apply; see
 .BR pkg (1).
 .SH FILE MATCHING
-Matching is case-sensitive, and the slash picks the subject:
+The same rules apply whether the subject is the chain or, under
+.BR \-\-installed ,
+this machine. Matching is case-sensitive, and the slash picks the subject:
 .IP \(bu 3
 A query containing
 .B /
@@ -191,6 +202,16 @@ Only the installed half:
 pkg \-\-json search \-\-file /usr/bin/gzip \e
   | jq '.file_hits[] | select(.source == "installed")'
 .EE
+.SS Asking only about this machine
+.PP
+.EX
+pkg search \-\-installed vim
+pkg search \-\-installed \-\-file /usr/bin/gzip
+pkg search \-\-installed \-\-provides soname:libc.so.6
+.EE
+.PP
+Cheaper than the jq filter above, because the chain index is never built at
+all rather than built and then discarded.
 .SS Searching a repository that is not configured
 .PP
 .EX
@@ -204,7 +225,10 @@ pkg \-v search \-\-file '*.so'
 .PP
 The
 .B \-v
-lines show the index build, which is the expensive part on a large chain.
+lines show the index build, which is the expensive part on a large chain. If
+the answer only concerns this machine,
+.B \-\-installed
+skips that phase entirely.
 .SH EXIT STATUS
 0 whether or not anything matched. An empty result is not an error.
 .SH SEE ALSO

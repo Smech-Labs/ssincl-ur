@@ -145,13 +145,20 @@ pkg list\-sets
 .SS What the roots do not explain
 .PP
 .EX
-pkg list \-\-sets \-\-main
+pkg list
 .EE
 .PP
-Collapses every package row an installed root accounts for into one
-.IB + set
-row. What survives is what no set asked for -- installed by hand, or pulled in
-as a dependency. See
+Collapses every package row an installed root reaches into that root's row,
+by declared membership or through its dependency closure. What survives is
+what no root asked for -- installed by hand, and left behind. To credit a set
+only with what it literally names, leaving the libraries it pulled in on their
+own rows:
+.PP
+.EX
+pkg list \-\-collapse=sets
+.EE
+.PP
+See
 .BR pkg-list (1).
 .SS Keeping one member after leaving the set
 .PP

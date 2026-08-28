@@ -1,4 +1,4 @@
-.TH PKG 1 "2026-08-13" "urlinux" "urlinux Manual"
+.TH PKG 1 "2026-08-28" "urlinux" "urlinux Manual"
 .SH NAME
 pkg \- urlinux package and composition CLI
 .SH SYNOPSIS
@@ -219,6 +219,14 @@ Remove installed packages no selection root still reaches.
 .BR pkg-upgrade (1)
 Converge the installed set onto what the repository chain pins.
 .TP
+.BR pkg-check-update (1)
+Report whether updates are available, changing nothing. Cheap enough for a
+timer; exits 100 when there are.
+.TP
+.BR pkg-stage-update (1)
+Pre-download the payloads an upgrade would install, so the upgrade itself is
+fast and needs no network.
+.TP
 .BR pkg-repair (1)
 Restore an installed package's drifted files from its payload.
 .TP
@@ -230,11 +238,11 @@ Run or list the system trigger ruleset (cache and preset regeneration).
 Search the chain by name, capability, or shipped file.
 .TP
 .BR pkg-list (1)
-List installed packages, or every package the chain makes current. Collapses
-runtime subpackages with
-.BR \-\-main ,
-and everything an installed set accounts for with
-.BR \-\-sets .
+List installed packages, or every package the chain makes current. By default
+everything a selection root reaches collapses into that root's row;
+.B \-\-collapse
+walks down from there to
+.BR sets ", " main " and " none .
 .TP
 .BR pkg-query (1)
 Print details of an installed package: files, provides, requires, conflicts.
@@ -367,8 +375,8 @@ scratch directory. Falls back to
 .IR ~/.cache .
 .SH EXIT STATUS
 .B pkg
-exits 0 on success and 1 on any failure. There are no other exit codes; the
-message on stderr is the discriminator.
+exits 0 on success and 1 on any failure. The message on stderr is the
+discriminator.
 .PP
 Some commands treat a non-empty result as failure by design:
 .BR "pkg verify" ,
@@ -377,6 +385,22 @@ which exits non-zero when any file fails verification;
 which exits non-zero when any trigger failed; and
 .BR "pkg provenance rebuild" ,
 which exits non-zero when the rebuild diverged.
+.PP
+One command carries its answer in the exit code rather than a failure.
+.BR pkg-check-update (1)
+exits
+.B 0
+when nothing is available,
+.B 100
+when updates are, and
+.B 1
+when it could not tell -- the
+.B dnf
+convention, so an existing timer or monitoring check works unchanged.
+.B 100
+is the only exit code outside 0 and 1 that
+.B pkg
+produces.
 .SH EXAMPLES
 .SS First contact with a machine
 What is configured, what is installed, and what the chain offers:
@@ -384,15 +408,18 @@ What is configured, what is installed, and what the chain offers:
 .EX
 pkg repo list
 pkg list
-pkg list \-\-all \-\-main
+pkg list \-\-all
 pkg list\-sets \-\-all
 .EE
 .PP
-On a machine rooted on a set, the same listing read through its roots -- one
-row per set, then only what the sets do not explain:
+.B pkg list
+already reads through this machine's selection roots -- one row per root, then
+only what no root explains. To credit a set with what it literally names rather
+than with everything its closure pulled in, or to drop the overlay entirely:
 .PP
 .EX
-pkg list \-\-sets \-\-main
+pkg list \-\-collapse=sets
+pkg list \-\-collapse=main
 .EE
 .SS Adding a repository and installing from it
 .PP
@@ -410,6 +437,14 @@ pkg upgrade \-\-dry\-run
 pkg upgrade
 pkg autoremove \-\-dry\-run
 pkg autoremove
+.EE
+.SS The same loop, split for a metered or slow link
+Ask cheaply, pull on your own schedule, apply in a window:
+.PP
+.EX
+pkg check-update
+pkg stage-update
+pkg upgrade
 .EE
 .SS Finding things
 .PP
@@ -496,6 +531,8 @@ pkg provenance rebuild openssl
 .BR pkg-remove (1),
 .BR pkg-autoremove (1),
 .BR pkg-upgrade (1),
+.BR pkg-check-update (1),
+.BR pkg-stage-update (1),
 .BR pkg-search (1),
 .BR pkg-list (1),
 .BR pkg-list-sets (1),

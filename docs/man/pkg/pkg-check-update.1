@@ -1,0 +1,258 @@
+.TH PKG\-CHECK\-UPDATE 1 "2026-08-28" "urlinux" "urlinux Manual"
+.SH NAME
+pkg-check-update \- report whether updates are available, changing nothing
+.SH SYNOPSIS
+.B pkg check-update
+.RI [ options ]
+.RI [ name ...]
+.br
+.B pkg check-updates
+.RI [ options ]
+.RI [ name ...]
+.SH DESCRIPTION
+Answers one question -- is there anything to upgrade -- and changes nothing.
+No manifest is installed, no payload is fetched, no state is written.
+.PP
+The point of this command is what it does
+.I not
+do.
+.B "pkg upgrade \-\-dry\-run"
+already reports what would change, but it pays a full index build to get there:
+every repository's manifests, one request per manifest, tens of megabytes
+against a chain the size of Base plus Common. That is affordable when an
+operator is about to upgrade, and unaffordable for a question asked on a timer
+whose answer is usually "no".
+.PP
+So the default tier diffs pin maps -- a few kilobytes per repository -- against
+the installed set, and short-circuits entirely when a repository's
+.I timestamp.json
+still names the snapshot the metadata cache last saw. On the common no-change
+path, one small signed request per repository is the entire cost.
+.PP
+It reads state read-only and needs no privilege, which is the whole point of a
+command a desktop applet or an operator's timer can run.
+.PP
+Without
+.IR name s
+every installed package is considered. Naming packages limits the check to
+them; a name that is not installed is an error rather than an empty answer.
+.SH THREE OUTCOMES, NOT A COUNT
+.TP
+.B available
+The chain pins a different N-V-R than the one installed.
+.TP
+.B held
+No repository in the chain pins the name at all. Reported, never dropped and
+never guessed at: a package that merely moved out of the chain must not look
+the same as one that is current.
+.TP
+.B current
+The installed N-V-R equals the pin. Not printed.
+.SH THE DEFAULT TIER IS ADVISORY
+Convergence is payload-digest identity, not an N-V-R comparison; see
+.BR pkg-upgrade (1).
+A pin diff cannot see a same-N-V-R rebuild whose bytes changed, nor a
+subpackage the new build sheds, nor a dependency a package gained.
+.PP
+.B \-\-exact
+resolves the plan
+.BR pkg-upgrade (1)
+would apply and is the authoritative answer. The two tiers differ in kind, not
+in accuracy of the same measurement, which is why the output names the tier
+that produced it.
+.PP
+A repository that published no pin file cannot be answered for cheaply. Rather
+than report its names as held -- which reads as "orphaned" rather than "not
+asked" -- it is named on stderr:
+.PP
+.EX
+warning: Common published no pin file; names only it answers for are
+reported as held. Use \-\-exact for an authoritative answer.
+.EE
+.SH OPTIONS
+.TP
+.B \-\-exact
+Resolve the full plan instead of diffing pins. Authoritative -- it sees
+dependency closures, shed subpackages and payload digests -- but costs a
+complete index build, which is what the default exists to avoid.
+.TP
+.B \-\-provisional
+Compare against the staged provisional pins
+.RI ( metadata/provisional_pins.json )
+instead of the blessed ones
+.RI ( metadata/pins.json ).
+Takes effect under
+.B \-\-exact
+only. See
+.BR pkg-chain (7).
+.TP
+.B \-\-no\-cache
+Ignore the cached metadata and re-fetch every repository's chain. A cache hit
+is already signature-verified, so this is for diagnosing the cache itself, not
+for trusting the answer more.
+.PP
+All global options apply; see
+.BR pkg (1).
+.SH OUTPUT
+One line per available update, oldest state on the left:
+.PP
+.EX
+openssl 3.5.6\-13 \-> 3.5.6\-14 [Common]
+vim 9.1.1848\-2 \-> 9.1.1902\-1 [Common]
+.EE
+.PP
+The repository is named on the pin tier, which knows which repository answered.
+.B \-\-exact
+resolves through the whole chain and does not attribute a single one, so it
+prints the arrow alone:
+.PP
+.EX
+openssl 3.5.6\-13 \-> 3.5.6\-14
+.EE
+.PP
+Held packages follow, after a blank line:
+.PP
+.EX
+2 package(s) held \-\- no repo in the chain pins them:
+  oldpkg 1.2\-3
+  gonepkg 4.5\-6
+.EE
+.PP
+Nothing to do:
+.PP
+.EX
+no updates available
+.EE
+.SH JSON
+.PP
+.EX
+{
+  "ok": true,
+  "tier": "pins",
+  "updates_available": true,
+  "available": [
+    { "name": "openssl", "installed": "3.5.6\-13",
+      "available": "3.5.6\-14", "repo": "Common" }
+  ],
+  "held": [
+    { "name": "oldpkg", "installed": "1.2\-3",
+      "available": null, "repo": null }
+  ]
+}
+.EE
+.PP
+.B tier
+is
+.B pins
+or
+.BR exact .
+.B repo
+is null on the exact tier, and
+.B available
+is null for a held row.
+.SH EXAMPLES
+.SS Is there anything to do
+.PP
+.EX
+pkg check-update
+.EE
+.SS Asking about one package
+.PP
+.EX
+pkg check-update openssl
+pkg check-update openssl kernel vim
+.EE
+.SS The authoritative answer
+.PP
+.EX
+pkg check-update \-\-exact
+.EE
+.SS A timer that only reports when there is something to say
+.PP
+.EX
+pkg check-update >/tmp/updates || cat /tmp/updates
+.EE
+.PP
+The command exits 100 when updates exist, so the shell's
+.B ||
+fires exactly then.
+.SS A monitoring check
+.PP
+.EX
+pkg check-update >/dev/null
+case $? in
+  0)   echo "OK: up to date" ;;
+  100) echo "WARNING: updates available" ;;
+  *)   echo "UNKNOWN: could not tell" ;;
+esac
+.EE
+.SS Scripting
+.PP
+.EX
+pkg \-\-json check-update | jq \-r '.available[].name'
+pkg \-\-json check-update | jq \-e '.updates_available' >/dev/null
+pkg \-\-json check-update | jq \-r '.held[] | "\e(.name) \e(.installed)"'
+.EE
+.SS The everyday loop
+.PP
+.EX
+pkg check-update && exit 0
+pkg stage-update
+pkg upgrade
+.EE
+.SS Testing a staged promotion
+.PP
+.EX
+pkg check-update \-\-exact \-\-provisional
+.EE
+.SS Diagnosing the metadata cache
+.PP
+.EX
+pkg check-update \-\-no\-cache
+pkg \-v check-update \-\-no\-cache
+.EE
+.SS Watching where the time goes
+.PP
+.EX
+pkg \-v check-update
+pkg \-v check-update \-\-exact
+.EE
+.PP
+The
+.B \-v
+line names the tier and the counts:
+.PP
+.EX
+check-update [pins]: 2 available, 0 held
+.EE
+.SH EXIT STATUS
+Unlike every other
+.B pkg
+command, this one uses its exit code to carry the answer, following the
+.B dnf
+convention so an existing timer or monitoring check works unchanged:
+.TP
+.B 0
+No updates available.
+.TP
+.B 100
+Updates are available.
+.TP
+.B 1
+Could not tell: unreadable state, an unreachable repository, a named package
+that is not installed.
+.PP
+Held packages alone do not make it 100. A held package is not an update.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-stage-update (1),
+.BR pkg-upgrade (1),
+.BR pkg-list (1),
+.BR pkg-state (5),
+.BR pkg-chain (7),
+.BR pkg-repository-layout (7)
+.PP
+.IR docs/design/repo.md ,
+.IR docs/design/staged-promotion.md ,
+.IR pkg-cli/JSON.md ,
+.IR pkg-cli/VERBOSITY.md
