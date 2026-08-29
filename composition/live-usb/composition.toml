@@ -117,10 +117,18 @@ needed = [
 [disk]
 # Measured, not guessed: the named packages come to 1.09 GB compressed (855 MB
 # of that linux-firmware, 122 MB the kernel), and every pinned runtime
-# subpackage in Base and Common together is only 4.25 GB compressed. 8 GiB
-# leaves room for the transitive closure at roughly 2.5x expansion and for the
-# stick to be used rather than only booted.
-size_mib        = 8192
+# subpackage in Base and Common together is only 4.25 GB compressed. The
+# closure needs roughly 2.5x expansion, so 8 GiB already boots; the rest is
+# for the stick to be used rather than only booted.
+#
+# 14 GiB is sized to a real medium rather than to a nominal capacity. The
+# target stick reports 30031872 sectors = 14664 MiB, and a nominal "16 GB"
+# part is 16e9 bytes = 15258 MiB before any manufacturer's shortfall. 14336
+# leaves 328 MiB of margin against a smaller batch, which matters because an
+# image larger than the device does not fail loudly: the write is truncated
+# and it is the GPT BACKUP header at the end of the disk that is lost, so the
+# stick still boots off the primary header and the damage surfaces later.
+size_mib        = 14336
 esp_mib         = 512
 seed_mib        = 16
 firmware        = "uefi"

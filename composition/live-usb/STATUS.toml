@@ -1,8 +1,57 @@
 phase = "design"
 api_stable = false
-progress_pct = 75
-last_updated = "2026-08-23"
+progress_pct = 85
+last_updated = "2026-08-29"
 notes = """
+2026-08-29 (recomposed on 7.1.10-2; the kernel blocker is cleared and the
+image is sized to a real 16 GB stick): `linux-kernel-stable` 7.1.10-2 is
+published in Common's targets.json -- all seven subpkgs, including the
+`data`/noarch erofs this composition names -- so the 2026-08-23 blocker is
+gone. The 20260825 index void that briefly left Common with zero kernel
+targets is repaired.
+
+`size_mib` 8192 -> 14336. Sized to the medium, not to a nominal capacity: the
+target stick reports 30031872 sectors = 14664 MiB, leaving 328 MiB of margin.
+That margin is not decoration -- an image larger than the device does not fail
+loudly, because what falls off the end is the GPT BACKUP header, so the stick
+still boots off the primary header and the damage surfaces much later.
+
+Composed via `pkg compose --composition`, 450 packages, exit 0. Verified in
+the artifact rather than the log:
+
+  - 15032385536 bytes = 14336 MiB exactly; three partitions as designed, root
+    now 13.5 GiB. Sparse: 3.5 GiB allocated.
+  - ESP has BOOTX64.EFI at the removable-media fallback path, loader.conf
+    (timeout 5, default @saved), and the BLS entry
+    0ec1a5d4...-7.1.10-stable+3.conf carrying the +3 boot counter.
+  - The entry's options line has rootwait, ends with console=tty0, and its
+    root=PARTUUID matches partition 3's actual unique GUID (checked against
+    sgdisk -i 3, not against the descriptor).
+  - Seed partition labelled cidata with meta-data and user-data.
+  - display-manager.service -> gdm.service; /etc/gdm/custom.conf carries the
+    autologin in one [daemon] section.
+
+Two things this round changed that the 2026-08-23 image did not have:
+
+  - boot-manager 0.0.6 (was 0.0.2), and its units ARE packaged now. All three
+    are installed and boot-manager-modules.service is enabled in
+    sysinit.target.wants. That service is what re-establishes
+    /lib/modules/<kver> from the erofs on every boot, so without it the image
+    has no loadable modules at all.
+  - The wifi and audio that were the whole point of the bump, read out of the
+    erofs with dump.erofs: iwlwifi.ko with dvm/ and mvm/, snd-hda-intel.ko,
+    and the per-ALC realtek codec set. Note 7.1.10 moved the tree from
+    kernel/sound/pci/hda/ to kernel/sound/hda/ -- depmod handles it, anything
+    naming the old path does not.
+
+The 8 GiB 7.1.5-4 image is kept beside it as live-usb-7.1.5-4.superseded.img
+until the new one is proven on hardware.
+
+Still open, unchanged: no Intel CPU microcode exists in the tree, and Secure
+Boot must be off because our systemd-boot is unsigned. Nothing in this
+composition installs to a target disk -- there is no installer
+(PATH-TO-COMPOSITIONS 5B is unstarted), so the stick is a live system only.
+
 2026-08-23 (an 8 GiB stick exists and every part of it was verified): composed
 end to end via `pkg compose --composition`, 450 packages, exit 0. Checked in
 the artifact, not in the log:
@@ -109,7 +158,5 @@ transitive closure with room to use the stick rather than only boot it.
 """
 
 [blockers]
-internal = [
-    "linux-kernel-stable 7.1.5-5 (built and verified in the closure store; Common still points at 7.1.5-4, so a stick composed today has no wireless and no audio)",
-]
+internal = []
 external = []
