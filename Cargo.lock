@@ -2947,6 +2947,7 @@ dependencies = [
  "compose-oci",
  "compose-slice",
  "hex",
+ "libc",
  "pkg-fetch-blob",
  "pkg-format",
  "pkg-gc",
@@ -3022,10 +3023,12 @@ version = "0.0.0"
 dependencies = [
  "repo-layout",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "thiserror 2.0.18",
  "toml",
+ "zstd",
 ]
 
 [[package]]
