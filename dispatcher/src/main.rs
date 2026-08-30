@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use autobuilder_api::Role;
@@ -21,6 +21,7 @@ fn main() -> ExitCode {
 
     let result = match cmd {
         "version" | "-V" | "--version" => print_version(),
+        "init" => init(&args),
         "check-config" => check_config(&args),
         "serve" => serve_stub(),
         "worker" => worker(&args),
@@ -32,13 +33,13 @@ fn main() -> ExitCode {
         "reconcile-pins" => reconcile_pins(&args),
         "" => {
             eprintln!(
-                "{exe}: no subcommand. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|base-sync|federation-gc|gc|reconcile-pins|version>"
+                "{exe}: no subcommand. usage: {exe} <init|serve|worker|check-config|token-mint|stage-repo|base-sync|federation-gc|gc|reconcile-pins|version>"
             );
             return ExitCode::from(2);
         }
         other => {
             eprintln!(
-                "{exe}: unknown subcommand '{other}'. usage: {exe} <serve|worker|check-config|token-mint|stage-repo|base-sync|federation-gc|gc|reconcile-pins|version>"
+                "{exe}: unknown subcommand '{other}'. usage: {exe} <init|serve|worker|check-config|token-mint|stage-repo|base-sync|federation-gc|gc|reconcile-pins|version>"
             );
             return ExitCode::from(2);
         }
@@ -64,6 +65,90 @@ fn print_version() -> Result<(), Error> {
 /// FHS tree; see `deploy-env`. Deployed invocations pass nothing.
 fn layout_of(args: &[String]) -> deploy_env::Layout {
     deploy_env::Layout::from_root_arg(parse_flag(args, "--root").map(PathBuf::from))
+}
+
+/// `dispatch init` -- first-run provisioning, run by dispatcher-init.service.
+///
+/// Signing seeds and the auth verification key are per-machine secrets, so
+/// they cannot ship in a package; `install.md` routes exactly this case to
+/// "systemd / service first-run". This mints them into the gated keys dir
+/// and seeds an empty topology.
+///
+/// Idempotent by construction: every step skips what already exists, so a
+/// re-run never rotates a live key. Rotation is a deliberate `rm` plus a
+/// re-run, which is also how revocation works.
+fn init(args: &[String]) -> Result<(), Error> {
+    let layout = layout_of(args);
+    let keys = layout.keys();
+
+    create_dir(&keys, 0o700)?;
+    create_dir(&layout.state(), 0o750)?;
+
+    // The repo signing seed. `overlay_trust_keys` resolves it by filename,
+    // so the name here is the stage repo's name.
+    let stage = keys.join("stage.seed");
+    mint_seed(&stage, None)?;
+    // The PASETO verification key every *-api binary reads. Its public half
+    // is the only part that leaves this directory.
+    mint_seed(&keys.join("auth.seed"), Some(&keys.join("auth.pub.hex")))?;
+
+    let topology = layout.topology();
+    if !topology.exists() {
+        write_private(&topology, b"# Machine-written. Edited through the layout API, not by hand.\n", 0o600)?;
+        println!("dispatch init: wrote {}", topology.display());
+    }
+
+    println!("dispatch init: ok ({})", keys.display());
+    Ok(())
+}
+
+fn create_dir(path: &Path, mode: u32) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path).map_err(|e| Error::ConfigInvalid {
+        message: format!("create {}: {e}", path.display()),
+    })?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| {
+        Error::ConfigInvalid {
+            message: format!("chmod {} on {}: {e}", mode, path.display()),
+        }
+    })
+}
+
+/// Write `bytes` to `path` at `mode`, creating it 0600-first so the secret
+/// is never briefly world-readable between create and chmod.
+fn write_private(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Error> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)
+        .map_err(|e| Error::ConfigInvalid {
+            message: format!("create {}: {e}", path.display()),
+        })?;
+    f.write_all(bytes).map_err(|e| Error::ConfigInvalid {
+        message: format!("write {}: {e}", path.display()),
+    })
+}
+
+/// Mint an Ed25519 seed at `path` unless it already exists, optionally
+/// writing its hex public key alongside.
+fn mint_seed(path: &Path, pubkey_path: Option<&Path>) -> Result<(), Error> {
+    if path.exists() {
+        println!("dispatch init: {} exists -- left untouched", path.display());
+        return Ok(());
+    }
+    let (pk, sk) = pkg_sign::generate();
+    write_private(path, hex::encode(*sk.to_bytes()).as_bytes(), 0o600)?;
+    println!("dispatch init: minted {}", path.display());
+    if let Some(pubpath) = pubkey_path {
+        // The public half is not a secret, but it lives in the same gated
+        // directory so a single `rm -rf keys/` retires the pair together.
+        write_private(pubpath, pkg_sign::encode_pubkey(&pk).as_bytes(), 0o644)?;
+        println!("dispatch init: wrote {}", pubpath.display());
+    }
+    Ok(())
 }
 
 fn check_config(args: &[String]) -> Result<(), Error> {
