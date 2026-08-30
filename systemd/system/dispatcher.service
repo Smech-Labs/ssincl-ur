@@ -1,0 +1,30 @@
+[Unit]
+Description=urlinux dispatcher (build orchestrator, UDS API)
+Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
+Requires=dispatcher-init.service
+After=dispatcher-init.service
+
+[Service]
+Type=simple
+User=dispatch
+Group=dispatch
+ExecStart=/usr/bin/dispatch serve
+Restart=on-failure
+RestartSec=2
+KillSignal=SIGTERM
+TimeoutStopSec=10
+RuntimeDirectory=dispatcher
+RuntimeDirectoryMode=0750
+StateDirectory=dispatcher
+StateDirectoryMode=0750
+CacheDirectory=dispatcher
+CacheDirectoryMode=0750
+LogsDirectory=dispatcher
+LogsDirectoryMode=0750
+# Deliberately unhardened relative to the API units: the build worker
+# drives pkg-sandbox (user namespaces, seccomp, bind mounts), which
+# ProtectSystem=strict and NoNewPrivileges= break. The blast radius
+# is bounded by User=dispatch instead.
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,34 @@
+[Unit]
+Description=urlinux upstream-watcher (polls upstream release feeds, files bumped recipe candidates to the designer)
+Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
+Requires=dispatcher-init.service
+After=dispatcher-init.service
+# Opt-in: needs a curated watch-config before it does anything useful.
+# `systemctl enable --now upstream-watcher`.
+
+[Service]
+Type=simple
+User=dispatch
+Group=dispatch
+ExecStart=/usr/bin/upstream-watcher watch --designer-mcp '/usr/bin/designer-mcp serve' --reconcile-interval 120
+Restart=on-failure
+RestartSec=30
+KillSignal=SIGTERM
+TimeoutStopSec=10
+RuntimeDirectory=dispatcher
+RuntimeDirectoryMode=0750
+StateDirectory=dispatcher
+StateDirectoryMode=0750
+CacheDirectory=dispatcher
+CacheDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/dispatcher /var/cache/dispatcher
+
+[Install]
+WantedBy=multi-user.target

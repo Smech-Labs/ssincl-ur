@@ -1,0 +1,32 @@
+[Unit]
+Description=urlinux bump-watcher (level-triggered ABI-drift reconciler; seeds release-bumped rebuilds of consumers stranded by a dependency soname bump)
+Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
+Requires=dispatcher-init.service
+After=dispatcher-init.service
+# Opt-in: needs a curated bump-watcher.toml or a live topology.
+# `systemctl enable --now bump-watcher`.
+
+[Service]
+Type=simple
+User=dispatch
+Group=dispatch
+ExecStart=/usr/bin/bump-watcher watch
+Restart=on-failure
+RestartSec=30
+KillSignal=SIGTERM
+TimeoutStopSec=10
+RuntimeDirectory=dispatcher
+RuntimeDirectoryMode=0750
+StateDirectory=dispatcher
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/dispatcher
+
+[Install]
+WantedBy=multi-user.target

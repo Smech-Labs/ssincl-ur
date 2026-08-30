@@ -1,0 +1,25 @@
+[Unit]
+Description=urlinux dispatcher first-run provisioning
+Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
+# Signing seeds and the auth verify key are per-machine secrets: they
+# cannot ship in a package, so they are generated here on first start.
+# install.md routes exactly this case to "systemd / service first-run".
+ConditionPathExists=!/var/lib/dispatcher/keys/stage.seed
+Before=dispatcher.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=dispatch
+Group=dispatch
+ExecStart=/usr/bin/dispatch init
+StateDirectory=dispatcher
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/dispatcher
+
+[Install]
+WantedBy=multi-user.target
