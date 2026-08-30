@@ -21,9 +21,11 @@ sudo make enable            # apply the preset, start the services
 ```
 
 That gets you a running stack: the dispatcher on
-`/run/dispatcher/api.sock` and the web UI on `:8081`. Order matters --
-`init` provisions through `systemd-sysusers` and `systemd-tmpfiles`,
-which read the drops `install` puts in `/usr/lib`.
+`/run/dispatcher/api.sock` and the web UI on `:8081`. Order matters for
+two reasons -- `init` provisions through `systemd-sysusers` and
+`systemd-tmpfiles`, which read the drops `install` puts in `/usr/lib`,
+and it drives the binaries `install` put in `/usr/bin`. Nothing run
+under `sudo` invokes cargo; `make release` is the only build step.
 
 `make install` alone is the packaging step: it produces exactly what the
 `dispatch` package installs, and `DESTDIR=<dir>` stages it without

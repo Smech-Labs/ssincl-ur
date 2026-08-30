@@ -17,8 +17,10 @@
 #
 # `make all` is step one plus a reminder of the rest.
 #
-# install must precede init: init provisions via systemd-sysusers and
-# systemd-tmpfiles, which read the drops install puts in /usr/lib. On a
+# install must precede init twice over: init provisions via
+# systemd-sysusers and systemd-tmpfiles, which read the drops install
+# puts in /usr/lib, and it drives the INSTALLED binaries rather than
+# building any (a sudo target must never invoke cargo). On a
 # packaged system the trigger ruleset fires those instead, and
 # `dispatch init` mints the keys, so init's job there is corpus seeding
 # only.
@@ -98,7 +100,21 @@ BA_LOGS     := $(BA)/.build-logs
 BA_HASHES   := $(BA)/hashes.toml
 BA_KEYS     := $(BA)/keys
 
-DISPATCH_BIN := $(REPO)/target/debug/dispatch
+# Where the seeding targets find the binaries they drive. init and
+# friends run under sudo, and a sudo target must never invoke cargo:
+# that compiles as root and leaves root-owned files in target/ and in
+# the cargo registry. So they use the INSTALLED binaries, which step 2
+# put there, and never build.
+#
+# Override for a staged tree, e.g.
+#   make install DESTDIR=/tmp/s
+#   make init ROOT=/tmp/r BINROOT=/tmp/s/usr/bin
+# or point at a plain cargo build: BINROOT=$(REPO)/target/release
+BINROOT      ?= $(BINDIR)
+DISPATCH_BIN := $(BINROOT)/dispatch
+DESIGNER_BIN := $(BINROOT)/designer
+# Not an installed binary: a cargo example, so it stays a repo path and
+# `make build` produces it. import-stage0 checks rather than builds.
 IMPORT_BIN   := $(REPO)/target/debug/examples/import_to_stage_repo
 
 # --- install (packaging) --------------------------------------------
@@ -159,7 +175,7 @@ export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key designer-init prime-recipes \
         seed-recipes seed-suggest init import-stage0 mcp install install-bin install-aux \
-        enable restart shutdown build release install-manifest provision \
+        enable restart shutdown build release install-manifest provision require-bins \
         web-auth-token designer-token gpg-cache-bootstrap license-corpus \
         license-corpus-custom export pkg-dist clean-work clean
 
@@ -179,9 +195,10 @@ help:
 	@echo "  3. sudo make init FEDERATION_URL=https://<peer>"
 	@echo "                        provision (sysusers + tmpfiles: the dispatch account and the"
 	@echo "                        /var tree it owns -- needs step 2 to have dropped the configs"
-	@echo "                        they read), then seed keys, catalog, trust roots, the dev"
-	@echo "                        registry and the Dev repo. Base and Common are registered as"
-	@echo "                        federated floors. Needs root unless ROOT= is set."
+	@echo "                        they read, and the binaries it drives), then seed keys,"
+	@echo "                        catalog, trust roots, the dev registry and the Dev repo."
+	@echo "                        Base and Common are registered as federated floors."
+	@echo "                        Needs root unless ROOT= is set. Never runs cargo."
 	@echo "  4. install the peer's 1.root.json at each federated trust_root_path, then"
 	@echo "     sudo -u dispatch dispatch base-sync    mirror Base + Common"
 	@echo "  5. sudo make enable   daemon-reload, apply the preset, start the services"
@@ -249,6 +266,20 @@ all: release
 build:
 	cargo build -p dispatcher --bin dispatch
 	cargo build -p pkg-format --example import_to_stage_repo
+
+# Refuse rather than compile. Reached from targets that run under sudo,
+# where invoking cargo would build as root.
+require-bins:
+	missing=
+	for b in "$(DISPATCH_BIN)" "$(DESIGNER_BIN)"; do
+	    [ -x "$$b" ] || missing="$$missing $$b"
+	done
+	if [ -n "$$missing" ]; then
+	    echo "error: missing binaries:$$missing" >&2
+	    echo "  install them first:  make release && sudo make install" >&2
+	    echo "  or point elsewhere:  BINROOT=$(REPO)/target/release" >&2
+	    exit 1
+	fi
 
 release:
 	cargo build --release --workspace
@@ -379,32 +410,18 @@ seed: $(SEED_STAMPS)
 # --- designer-init: bootstrap the designer data dir -----------------
 #
 # designer-run.service crash-loops on a fresh tree because `designer
-# run` opens data/designer/{designer.pid,config.toml} before anything
-# creates them. `designer init` is the supported bootstrap: it runs
-# init_data_dir (the dir + subdirs), creates the journal, and writes
-# config.toml from a template whose defaults are RELATIVE paths
-# (dispatcher_socket=data/state/api.sock, token=data/keys/designer.token,
-# canonical_recipes_root=data/recipes/dev) resolved against the
-# invoking cwd -- correct only for a default install under the
-# unit's WorkingDirectory. The sed below rewrites exactly those
-# pristine template defaults to this tree's absolute paths, so a
-# ROOT override gets a working config. Idempotent twice over:
-# `designer init` writes config.toml only if absent, and the sed
-# anchors match only untouched template lines -- a hand-edited
-# config survives re-runs byte-for-byte.
+# run` opens its config.toml and pid file before anything creates them.
+# `designer init` is the supported bootstrap: it creates the data dir
+# and journal and writes config.toml from a template.
+#
+# That template used to carry RELATIVE defaults (data/state/api.sock and
+# friends) resolved against the invoking cwd, so this target rewrote
+# them with sed. It no longer does: the template is built from the same
+# deploy_env Layout the daemons use, and `designer init --root` reroots
+# it, so what it writes is already correct for this tree.
 
 designer-init:
-	cargo build --quiet -p designer --bin designer
-	"$(REPO)/target/debug/designer" $(ROOT_ARG) init
-	cfg="$(DESIGNER)/config.toml"
-	sed \
-	    -e 's|^dispatcher_socket = "data/state/api.sock"$$|dispatcher_socket = "$(STATE)/api.sock"|' \
-	    -e 's|^canonical_recipes_root = "data/recipes/dev"$$|canonical_recipes_root = "$(RECIPES)"|' \
-	    -e 's|^license_api_socket = "data/state/license-api.sock"$$|license_api_socket = "$(STATE)/license-api.sock"|' \
-	    -e 's|^path = "data/keys/designer.token"$$|path = "$(KEYS)/designer.token"|' \
-	    -e 's|^# scratch_stage_repo_root = "data/repo/Dev"$$|# scratch_stage_repo_root = "$(STAGE_REPO)"|' \
-	    "$$cfg" > "$$cfg.tmp"
-	mv "$$cfg.tmp" "$$cfg"
+	"$(DESIGNER_BIN)" $(ROOT_ARG) init
 
 # --- license-corpus: seed the full SPDX reference texts -------------
 #
@@ -584,7 +601,7 @@ seed-recipes: designer-init
 	upstream = "intree:sysusers"
 	recipe_path = "$(RECIPES)/recipes/sysusers"
 	' "$(CLOSURES)/stage1.toml"
-	out="$$("$(REPO)/target/debug/designer" $(ROOT_ARG) load-closure "$(CLOSURES)/stage1.toml" 2>&1)" || true
+	out="$$("$(BINROOT)/designer" $(ROOT_ARG) load-closure "$(CLOSURES)/stage1.toml" 2>&1)" || true
 	printf '%s\n' "$$out" | sed 's/^/  /'
 	if printf '%s' "$$out" | grep -q "already exists"; then
 	    echo "  closure 'stage1' already loaded -- left as-is"
@@ -624,7 +641,7 @@ seed-suggest: seed-recipes
 	    echo "error: STAGE1_SEEDS is empty -- nothing to seed" >&2
 	    exit 1
 	fi
-	designer="$(REPO)/target/debug/designer"
+	designer="$(BINROOT)/designer"
 	existing=""
 	if command -v sqlite3 >/dev/null 2>&1 && [ -f "$(DESIGNER)/journal.sqlite" ]; then
 	    existing="$$(sqlite3 "$(DESIGNER)/journal.sqlite" \
@@ -652,7 +669,7 @@ seed-suggest: seed-recipes
 # keys from `dispatch init`; what remains here is corpus seeding --
 # catalog, trust roots, the recipe registry, and the stage0 import.
 
-init: build provision designer-init
+init: require-bins provision designer-init
 	mkdir -p \
 	    "$(CATALOG)" "$(TRUST)" "$(RECIPES)/recipes" "$(IMAGES)" \
 	    "$(STAGE_REPO)" "$(STATE)/logs" "$(BOOTSTRAP)" "$(KEYS)" "$(CONFIG)" \
@@ -885,7 +902,14 @@ init: build provision designer-init
 
 # --- import-stage0: re-import bootstrap-assets/out (subset of init) --
 
-import-stage0: build
+import-stage0:
+	# The importer is a cargo example, not an installed binary, so this
+	# checks rather than builds: it runs under sudo, and cargo must not.
+	if [ ! -x "$(IMPORT_BIN)" ]; then
+	    echo "error: missing $(IMPORT_BIN)" >&2
+	    echo "  build it unprivileged first: make build" >&2
+	    exit 1
+	fi
 	if [ ! -d "$(BA_OUT)" ] || ! ls "$(BA_OUT)"/*.manifest >/dev/null 2>&1; then
 	    echo "bootstrap-assets/out/ empty -- run 'make seed' first" >&2; exit 1
 	fi
@@ -902,21 +926,21 @@ import-stage0: build
 # designer presents to the dispatcher; minted only when absent (a fresh
 # mint against the same auth seed verifies identically).
 
-mcp: build
+mcp: require-bins
 	atomic_write() { printf '%s' "$$1" > "$$2.tmp"; mv "$$2.tmp" "$$2"; }
 	args='["serve"$(if $(strip $(ROOT)),$(comma) "--root"$(comma) "$(strip $(ROOT))",)]'
 	atomic_write '{
 	  "mcpServers": {
 	    "designer-mcp": {
-	      "command": "$(REPO)/target/debug/designer-mcp",
+	      "command": "$(BINROOT)/designer-mcp",
 	      "args": '"$$args"'
 	    },
 	    "license-mcp": {
-	      "command": "$(REPO)/target/debug/license-mcp",
+	      "command": "$(BINROOT)/license-mcp",
 	      "args": '"$$args"'
 	    },
 	    "upstream-resolver-mcp": {
-	      "command": "$(REPO)/target/debug/upstream-resolver-mcp",
+	      "command": "$(BINROOT)/upstream-resolver-mcp",
 	      "args": '"$$args"'
 	    }
 	  }
@@ -949,7 +973,7 @@ WEB_AUTH_ROLE ?= admin
 WEB_AUTH_SUB  ?= $(USER)
 WEB_AUTH_EXP  ?= 8640000
 
-web-auth-token: build
+web-auth-token: require-bins
 	@seed=""
 	for s in "$(KEYS)/auth.seed.hex" "$(KEYS)/auth-dev.seed.hex"; do
 	    [ -f "$$s" ] && { seed="$$s"; break; }
@@ -974,7 +998,7 @@ web-auth-token: build
 # blocks, is a one-command fix. Long expiry (TOKEN_EXP_SECS, ~10y) so
 # it does not rot. Restart designer-run afterwards to pick it up.
 
-designer-token: build
+designer-token: require-bins
 	@seed=""
 	for s in "$(KEYS)/auth.seed.hex" "$(KEYS)/auth-dev.seed.hex"; do
 	    [ -f "$$s" ] && { seed="$$s"; break; }
@@ -1276,7 +1300,7 @@ export:
 	fi
 	if [ -f "$(STATE)/upstream-watcher/upstreams.db" ]; then
 	    cargo build --quiet -p upstream-watcher --bin upstream-watcher
-	    if "$(REPO)/target/debug/upstream-watcher" export-curation --state-root "$(STATE)/upstream-watcher" -o "$(CONFIG)/upstream-watch-overrides.toml" >/dev/null 2>&1; then
+	    if "$(BINROOT)/upstream-watcher" export-curation --state-root "$(STATE)/upstream-watcher" -o "$(CONFIG)/upstream-watch-overrides.toml" >/dev/null 2>&1; then
 	        echo "  refreshed $(CONFIG)/upstream-watch-overrides.toml from the watch DB"
 	    else
 	        echo "  export-curation skipped (no curation in the watch DB)"
@@ -1289,12 +1313,12 @@ export:
 	fi
 	if [ -f "$(DESIGNER)/journal.sqlite" ]; then
 	    cargo build --quiet -p designer --bin designer
-	    if "$(REPO)/target/debug/designer" rule-export "$(DESIGNER)" >/dev/null 2>&1; then
+	    if "$(BINROOT)/designer" rule-export "$(DESIGNER)" >/dev/null 2>&1; then
 	        echo "  refreshed $(KNOWLEDGE)/rules.toml from the designer journal"
 	    else
 	        echo "  rule-export skipped (journal has no exportable rules)"
 	    fi
-	    if "$(REPO)/target/debug/designer" license-export "$(DESIGNER)" >/dev/null 2>&1; then
+	    if "$(BINROOT)/designer" license-export "$(DESIGNER)" >/dev/null 2>&1; then
 	        echo "  refreshed $(KNOWLEDGE)/license-scans.toml from the designer journal"
 	    else
 	        echo "  license-export skipped (journal has no exportable license scans)"
