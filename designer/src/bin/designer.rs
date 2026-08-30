@@ -459,7 +459,9 @@ fn init<I: Iterator<Item = String>>(args: I) -> ExitCode {
                 // Round-trip parity with Config::default_for_init
                 // is locked in by config.rs's
                 // init_template_parses_to_default_values test.
-                if let Err(e) = std::fs::write(&dirs.config_path, Config::init_template()) {
+                if let Err(e) =
+                    std::fs::write(&dirs.config_path, Config::init_template_for(layout()))
+                {
                     eprintln!("designer init: write config: {e}");
                     return ExitCode::FAILURE;
                 }

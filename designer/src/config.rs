@@ -522,18 +522,25 @@ impl Config {
     /// Suggested defaults for a fresh `designer init`. Operator
     /// overrides afterwards by editing the TOML.
     pub fn default_for_init() -> Self {
+        Self::default_for_layout(&deploy_env::Layout::system())
+    }
+
+    /// The same defaults against an explicit layout, so a tree created
+    /// under the test harness's `--root` points at that tree's sockets and
+    /// keys rather than the real system's.
+    pub fn default_for_layout(l: &deploy_env::Layout) -> Self {
         Self {
-            dispatcher_socket: "data/state/api.sock".to_string(),
+            dispatcher_socket: l.socket("api").display().to_string(),
             scratch_stage_repo: "Dev".to_string(),
             scratch_stage_repo_root: None,
-            canonical_recipes_root: Some("data/recipes/dev".to_string()),
+            canonical_recipes_root: Some(l.recipes().join("dev").display().to_string()),
             canonical_registry_name: None,
             registries: Vec::new(),
             default_registry: None,
-            license_api_socket: Some("data/state/license-api.sock".to_string()),
+            license_api_socket: Some(l.socket("license-api").display().to_string()),
             malware_journal_dir: None,
             dispatcher_token: TokenSource::File {
-                path: "data/keys/designer.token".to_string(),
+                path: l.key_file("designer.token").display().to_string(),
             },
             max_parallel_targets: 4,
             explore_budget: ExploreBudget::default(),
@@ -572,8 +579,38 @@ impl Config {
     /// with comments that explain the non-obvious knobs to a
     /// first-time operator. Parity with `default_for_init` is
     /// locked in by a unit test.
-    pub fn init_template() -> &'static str {
+    /// The commented starter config `designer init` writes.
+    ///
+    /// Built from the same [`deploy_env::Layout`] as
+    /// [`Config::default_for_init`] rather than carrying its own copy of
+    /// the paths: the two are checked for parity by test, and a second
+    /// hardcoded set would drift the moment the layout moved.
+    pub fn init_template() -> String {
+        Self::init_template_for(&deploy_env::Layout::system())
+    }
+
+    /// The starter config for an explicit layout. Parity with
+    /// [`Config::default_for_layout`] is checked by test.
+    pub fn init_template_for(l: &deploy_env::Layout) -> String {
         Self::DEFAULT_CONFIG_TEMPLATE
+            .replace("@API_SOCKET@", &l.socket("api").display().to_string())
+            .replace(
+                "@LICENSE_API_SOCKET@",
+                &l.socket("license-api").display().to_string(),
+            )
+            .replace(
+                "@RECIPES_DEV@",
+                &l.recipes().join("dev").display().to_string(),
+            )
+            .replace(
+                "@RECIPES_STAGING@",
+                &l.recipes().join("staging").display().to_string(),
+            )
+            .replace("@REPO_DEV@", &l.repo().join("Dev").display().to_string())
+            .replace(
+                "@DESIGNER_TOKEN@",
+                &l.key_file("designer.token").display().to_string(),
+            )
     }
 
     /// Hand-written config template emitted by `designer init`.
@@ -589,15 +626,10 @@ impl Config {
 # --- dispatcher integration ---------------------------------
 #
 # Designer talks to the dispatcher over its Unix socket. The
-# path below is RELATIVE to the current working directory of
-# whoever invokes designer; in practice you almost always want
-# this to point at the dispatcher's `data/state/api.sock`,
-# which lives OUTSIDE this designer data dir. Adjust to taste:
-#
-#   /data/state/api.sock
-#   ../dispatcher/data/state/api.sock
-#
-dispatcher_socket = "data/state/api.sock"
+# default is where the dispatcher actually binds it, which lives
+# OUTSIDE this designer data dir. Override only if you are running
+# a dispatcher somewhere else (a staged tree under `--root`, say).
+dispatcher_socket = "@API_SOCKET@"
 
 # Stage repo name (declared in the dispatcher's dispatch.toml)
 # that designer publishes scratch builds against. The
@@ -610,8 +642,8 @@ scratch_stage_repo = "Dev"
 # files and seeds ClosureExpand suggestions for the deps it
 # finds. Leave commented out to disable manifest-driven
 # suggestion emission. Typical value: same dispatcher tree,
-# e.g. /data/repo/Dev
-# scratch_stage_repo_root = "data/repo/Dev"
+# e.g. @REPO_DEV@
+# scratch_stage_repo_root = "@REPO_DEV@"
 
 # Root of the canonical recipe registry the TUI / MCP approve
 # flow promotes winning candidates into, and the registry the
@@ -625,9 +657,9 @@ scratch_stage_repo = "Dev"
 # approve is all-or-nothing (the previous bare-fallback silently
 # desynced the journal from reality). Reject / withdraw work
 # either way. No `git` calls; staging / committing the canonical
-# tree remains the operator's job. The default below matches the
-# tree the Makefile lays out and primes.
-canonical_recipes_root = "data/recipes/dev"
+# tree remains the operator's job. The default below is the
+# registry root in the deployment layout.
+canonical_recipes_root = "@RECIPES_DEV@"
 
 # Multi-registry (optional). To promote into more than one canonical
 # registry from a single designer instance, DROP `canonical_recipes_root`
@@ -641,10 +673,10 @@ canonical_recipes_root = "data/recipes/dev"
 #
 #   [[registry]]
 #   name = "dev"
-#   root = "data/recipes/dev"
+#   root = "@RECIPES_DEV@"
 #   [[registry]]
 #   name = "staging"
-#   root = "data/recipes/staging"
+#   root = "@RECIPES_STAGING@"
 #   default_registry = "dev"
 
 # license-api's Unix socket (license-mcp's scan-session surface).
@@ -657,7 +689,7 @@ canonical_recipes_root = "data/recipes/dev"
 # out to skip the pre-build scan; the promotion gate still refuses
 # unscanned candidates either way. Authenticates with
 # `dispatcher_token` (the token role must be operator or above).
-license_api_socket = "data/state/license-api.sock"
+license_api_socket = "@LICENSE_API_SOCKET@"
 
 # Maximum number of targets to keep `building` at once.
 # Independent of the dispatcher's worker pool; designer
@@ -673,16 +705,15 @@ max_parallel_targets = 4
 #
 # [dispatcher_token]
 # kind = "file"
-# path = "data/keys/designer.token"
+# path = "@DESIGNER_TOKEN@"
 #
-# `kind = "file"` is the typical choice; the path is again
-# RELATIVE to the invoking cwd and almost always points at the
-# dispatcher's keys/ tree, not this designer data dir. The
+# `kind = "file"` is the typical choice; the path points at the
+# dispatcher's gated keys dir, OUTSIDE this designer data dir. The
 # matching signing key stays offline; designer only needs the
 # verifying token written here.
 [dispatcher_token]
 kind = "file"
-path = "data/keys/designer.token"
+path = "@DESIGNER_TOKEN@"
 
 # --- per-class attempt budgets ------------------------------
 #
@@ -858,7 +889,7 @@ mod tests {
         // back to exactly default_for_init(), otherwise a
         // freshly-init'd config would silently behave
         // differently from the in-code default.
-        let parsed: Config = toml::from_str(Config::init_template()).unwrap();
+        let parsed: Config = toml::from_str(&Config::init_template()).unwrap();
         assert_eq!(parsed, Config::default_for_init());
         parsed.validate().unwrap();
     }
@@ -994,6 +1025,47 @@ mod tests {
         let mut cfg = Config::default_for_init();
         cfg.default_registry = Some("dev".into());
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn init_defaults_point_at_the_deployment_layout_not_a_relative_tree() {
+        // The regression this pins: these are plain strings, not deploy-env
+        // calls, so nothing catches a stale `data/state/api.sock` at compile
+        // time -- and a designer initialised with one silently cannot reach
+        // the dispatcher on an installed system.
+        let l = deploy_env::Layout::system();
+        let cfg = Config::default_for_init();
+        assert_eq!(cfg.dispatcher_socket, l.socket("api").display().to_string());
+        assert_eq!(
+            cfg.license_api_socket.as_deref(),
+            Some(l.socket("license-api").display().to_string().as_str()),
+        );
+        assert_eq!(
+            cfg.canonical_recipes_root.as_deref(),
+            Some(l.recipes().join("dev").display().to_string().as_str()),
+        );
+        match &cfg.dispatcher_token {
+            TokenSource::File { path } => {
+                assert_eq!(path, &l.key_file("designer.token").display().to_string())
+            }
+            other => panic!("expected a file token source, got {other:?}"),
+        }
+
+        let t = Config::init_template();
+        assert!(!t.contains("\"data/"), "template still carries a relative data/ path:\n{t}");
+    }
+
+    #[test]
+    fn a_test_root_reroots_the_generated_config_too() {
+        // A designer initialised under --root must point at that tree's
+        // sockets, not the real system's, or the harness silently talks to
+        // whatever is running on the host.
+        let l = deploy_env::Layout::under("/stage");
+        let cfg = Config::default_for_layout(&l);
+        assert_eq!(cfg.dispatcher_socket, "/stage/run/dispatcher/api.sock");
+
+        let parsed: Config = toml::from_str(&Config::init_template_for(&l)).unwrap();
+        assert_eq!(parsed, cfg);
     }
 
     #[test]
