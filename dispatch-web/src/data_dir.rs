@@ -6,13 +6,13 @@
 //! ```text
 //! <data-dir>/state/api.sock            -- dispatcher UDS
 //! <data-dir>/keys/viewer.token         -- pre-minted Viewer-role token (preferred)
-//! <data-dir>/keys/auth.seed.hex        -- production auth seed (rare; offline elsewhere)
+//! <data-dir>/keys/auth.seed            -- auth seed, written by `dispatch init`
 //! <data-dir>/keys/auth-dev.seed.hex    -- dev auth seed
 //! ```
 //!
 //! Token resolution priority:
 //!   1. `<data-dir>/keys/viewer.token`     -- read as-is, no mint.
-//!   2. `<data-dir>/keys/auth.seed.hex` or
+//!   2. `<data-dir>/keys/auth.seed` or
 //!      `<data-dir>/keys/auth-dev.seed.hex` -- mint a fresh Viewer
 //!      token in-process, exp 1h.
 //!   3. None                               -- start without a token;
@@ -132,7 +132,7 @@ pub enum TokenSource {
 }
 
 /// In-process viewer-token lifetime when dispatch-web mints its
-/// own from `auth.seed.hex` / `auth-dev.seed.hex`. 24h covers an
+/// own from `auth.seed` / `auth-dev.seed.hex`. 24h covers an
 /// operator's working day so a fresh `dispatch-web serve` doesn't
 /// silently start returning 401s a few hours in. A real refresh
 /// loop (mint-on-demand per request, or background rotation) is
@@ -156,7 +156,13 @@ pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, 
     let socket_path = layout.socket("api");
     let keys_dir = layout.keys();
     let token_file = keys_dir.join("viewer.token");
-    let prod_seed = keys_dir.join("auth.seed.hex");
+    // `auth.seed` first: that is the name `dispatch init` writes and the
+    // one dispatch_token::keyfile resolves the signing key from. Looking
+    // only for auth.seed.hex meant this fell through to auth-dev.seed.hex
+    // -- a DIFFERENT keypair on a tree provisioned both ways -- and minted
+    // a viewer token the verifier rejected as a forgery.
+    let prod_seed = keys_dir.join("auth.seed");
+    let legacy_seed = keys_dir.join("auth.seed.hex");
     let dev_seed = keys_dir.join("auth-dev.seed.hex");
 
     let (viewer_token, token_source) = if token_file.is_file() {
@@ -174,7 +180,7 @@ pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, 
             )));
         }
         (Some(trimmed), TokenSource::File(token_file))
-    } else if let Some(seed_path) = first_existing(&[prod_seed, dev_seed]) {
+    } else if let Some(seed_path) = first_existing(&[prod_seed, legacy_seed, dev_seed]) {
         let seed_hex = std::fs::read_to_string(&seed_path).map_err(|e| {
             Error::Server(format!("read auth seed {}: {e}", seed_path.display()))
         })?;

@@ -153,7 +153,7 @@ BINS := dispatch dispatch-cli dispatch-web designer designer-api designer-mcp \
 # 50-dispatcher.preset states as `disable`. Start one with
 # `systemctl enable --now <name>`.
 UNIT_NAMES  := dispatcher designer-run dispatch-web designer-api license-api \
-               malware-api cve-api upstream-resolver-api
+               malware-api cve-api upstream-resolver-api upstream-watcher
 
 # Designer dispatcher token: long-lived (10y) operator-role token,
 # verified by the daemon against the auth pubkey baked into
@@ -985,18 +985,13 @@ WEB_AUTH_SUB  ?= $(USER)
 WEB_AUTH_EXP  ?= 8640000
 
 web-auth-token: require-bins
-	@seed=""
-	for s in "$(KEYS)/auth.seed.hex" "$(KEYS)/auth-dev.seed.hex"; do
-	    [ -f "$$s" ] && { seed="$$s"; break; }
-	done
-	if [ -z "$$seed" ]; then
-	    echo "web-auth-token: no auth seed ($(KEYS)/auth.seed.hex or auth-dev.seed.hex) -- run 'make init' first" >&2
-	    exit 1
-	fi
-	sub="$(WEB_AUTH_SUB)"; [ -n "$$sub" ] || sub="$${USER:-dev}"
-	tok="$$("$(DISPATCH_BIN)" token-mint --auth-key-hex "$$(cat "$$seed")" \
-	    --role $(WEB_AUTH_ROLE) --sub "$$sub" --exp-secs $(WEB_AUTH_EXP))"
-	echo "  minted role=$(WEB_AUTH_ROLE) sub=$$sub exp=$(WEB_AUTH_EXP)s seed=$$(basename "$$seed")" >&2
+	# The binary resolves the seed from the gated keys dir; this target
+	# no longer hunts for it. Its own candidate list had drifted from
+	# dispatch_token::keyfile's and preferred a stale auth-dev seed,
+	# which minted tokens the verifier rejected as forgeries.
+	@sub="$(WEB_AUTH_SUB)"; [ -n "$$sub" ] || sub="$${USER:-dev}"
+	tok="$$("$(DISPATCH_BIN)" token-mint --role $(WEB_AUTH_ROLE) --sub "$$sub" --exp-secs $(WEB_AUTH_EXP))"
+	echo "  minted role=$(WEB_AUTH_ROLE) sub=$$sub exp=$(WEB_AUTH_EXP)s" >&2
 	echo "  paste into the dispatch-web Designer token bar (set token):" >&2
 	printf '%s\n' "$$tok"
 
@@ -1010,20 +1005,11 @@ web-auth-token: require-bins
 # it does not rot. Restart designer-run afterwards to pick it up.
 
 designer-token: require-bins
-	@seed=""
-	for s in "$(KEYS)/auth.seed.hex" "$(KEYS)/auth-dev.seed.hex"; do
-	    [ -f "$$s" ] && { seed="$$s"; break; }
-	done
-	if [ -z "$$seed" ]; then
-	    echo "designer-token: no auth seed ($(KEYS)/auth.seed.hex or auth-dev.seed.hex) -- run 'make init' first" >&2
-	    exit 1
-	fi
-	tok="$$("$(DISPATCH_BIN)" token-mint --auth-key-hex "$$(cat "$$seed")" \
-	    --role operator --sub designer --exp-secs $(TOKEN_EXP_SECS))"
+	@tok="$$("$(DISPATCH_BIN)" token-mint --role operator --sub designer --exp-secs $(TOKEN_EXP_SECS))"
 	printf '%s\n' "$$tok" > "$(KEYS)/designer.token.tmp"
 	mv "$(KEYS)/designer.token.tmp" "$(KEYS)/designer.token"
-	echo "  wrote $(KEYS)/designer.token (role=operator sub=designer exp=$(TOKEN_EXP_SECS)s seed=$$(basename "$$seed"))"
-	echo "  restart the runner to pick it up: systemctl --user restart designer-run.service"
+	echo "  wrote $(KEYS)/designer.token (role=operator sub=designer exp=$(TOKEN_EXP_SECS)s)"
+	echo "  restart the runner to pick it up: systemctl restart designer-run.service"
 
 # --- install: the packaging step -------------------------------------
 #
