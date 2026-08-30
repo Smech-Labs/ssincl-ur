@@ -527,7 +527,12 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
         .map_err(|e: std::num::ParseIntError| Error::ConfigInvalid {
             message: format!("--exp-secs: {e}"),
         })?
-        .unwrap_or(3600);
+        // A day, not an hour. This is the operator's dashboard credential:
+        // the SPA forwards it to license-api, cve-api and malware-api
+        // unchanged (those proxies inject nothing), so when it lapses every
+        // review page 401s with a raw "token expired" and no way to tell
+        // which token or why. An hour made that the normal experience.
+        .unwrap_or(86_400);
 
     let role = match role_str.as_str() {
         "admin" => Role::Admin,
@@ -547,6 +552,12 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
             message: format!("mint: {e}"),
         }
     })?;
+    // The expiry goes to stderr so `token-mint` still pipes cleanly, but an
+    // operator is never surprised by a lifetime they did not choose.
+    eprintln!(
+        "dispatch token-mint: role={role_str} sub={sub} expires in {exp_secs}s \
+         (--exp-secs to change)"
+    );
     println!("{token}");
     Ok(())
 }
