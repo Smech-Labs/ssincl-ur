@@ -743,18 +743,29 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
         cve_journal_path: None,
     };
 
-    // Reproduce the original build's debugsrc toggle. A record that attests a
-    // `debugsrc` output was built with URLINUX_DEBUGSRC on, which ALSO drives
-    // debugedit's source-path rewrite (DW_AT_comp_dir/DW_AT_name: the sandbox
-    // /build prefix -> /usr/src/debug/<name>-<version>). Leaving it off keeps
-    // the raw /build paths in .debug_line_str, so the `debug` subpkg diverges
-    // and `debugsrc` is never emitted. autobuilder_core reads the toggle from
-    // the process env; set it before the build reads it. Safe: this is a
-    // single-threaded CLI command with no other threads racing the environment.
-    if record.output.iter().any(|o| o.subpkg == "debugsrc") {
-        verbose::log(2, "rebuild: enabling debugsrc (the record attests a debugsrc output)");
-        unsafe { std::env::set_var("URLINUX_DEBUGSRC", "1") };
-    }
+    // Reproduce the original build's debugsrc toggle, pinned in BOTH
+    // directions. The toggle drives debugedit's source-path rewrite
+    // (DW_AT_comp_dir/DW_AT_name: the sandbox /build prefix ->
+    // /usr/src/debug/<name>-<version>), so getting it wrong either way
+    // diverges the `debug` subpkg: left off against a debugsrc record the raw
+    // /build paths survive, and left on against a record that has no debugsrc
+    // output the paths get rewritten that the original never rewrote. Since
+    // the fleet default flipped to on, "no debugsrc output" no longer implies
+    // the default reproduces it -- a record from a build with the toggle off,
+    // or from a floor without debugedit, must replay explicitly off.
+    // autobuilder_core reads the toggle from the process env; set it before
+    // the build reads it. Safe: this is a single-threaded CLI command with no
+    // other threads racing the environment.
+    let want_debugsrc = record.output.iter().any(|o| o.subpkg == "debugsrc");
+    verbose::log(
+        2,
+        &format!(
+            "rebuild: debugsrc {} (the record attests {} debugsrc output)",
+            if want_debugsrc { "on" } else { "off" },
+            if want_debugsrc { "a" } else { "no" },
+        ),
+    );
+    unsafe { std::env::set_var("URLINUX_DEBUGSRC", if want_debugsrc { "1" } else { "0" }) };
 
     eprintln!("rebuild: re-running {} build in sandbox", record.recipe.name);
     let built = autobuilder_core::run(&tree, &autobuilder_probes::default_probes(), &config, Some(&sk))

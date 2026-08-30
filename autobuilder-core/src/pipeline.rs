@@ -423,11 +423,11 @@ pub fn run_with_progress(
     // else the dispatch.toml fleet default carried on `config.seccomp`.
     // The build phases and the (later) check run share the same value.
     let seccomp = tree.overrides.build.seccomp.unwrap_or(config.seccomp);
-    // debugsrc generation is opt-in via the URLINUX_DEBUGSRC env toggle and
-    // only meaningful when strip is on (it mines the .debug files strip
-    // separates). Off by default so it never perturbs a build until the
-    // operator enables it (after the -fmacro-prefix-map comp-dir swap is
-    // deployed). See docs/design/debuginfo.md.
+    // debugsrc generation is on by default and only meaningful when strip is
+    // on (it mines the .debug files strip separates). It was opt-in while the
+    // -fmacro-prefix-map comp-dir pivot was undeployed; that ships in
+    // probes.toml now, so the precondition it was waiting on is met.
+    // URLINUX_DEBUGSRC remains the off switch. See docs/design/debuginfo.md.
     let debugsrc_on = parse_debugsrc_toggle(std::env::var("URLINUX_DEBUGSRC").ok().as_deref());
     let debugsrc = debugsrc_request(&identity, config.strip, debugsrc_on);
     let outputs = execute_build_plans(
@@ -2800,8 +2800,14 @@ fn debugsrc_request(
     })
 }
 
+/// Default-on: unset, empty, or unrecognized all mean enabled, and only an
+/// explicit falsy value turns it off. Safe to default on because the request
+/// is best-effort (`required: false` in [`debugsrc_request`]): a floor without
+/// debugedit warns and ships no debug sources rather than failing the build.
+/// Unrecognized reads as on so a typo cannot silently drop debug sources from
+/// every package the fleet builds.
 fn parse_debugsrc_toggle(value: Option<&str>) -> bool {
-    matches!(value.map(str::trim), Some("1" | "true" | "yes" | "on"))
+    !matches!(value.map(str::trim), Some("0" | "false" | "no" | "off"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2996,12 +3002,14 @@ mod cve_scan_tests {
     }
 
     #[test]
-    fn parse_debugsrc_toggle_accepts_truthy_only() {
-        for v in ["1", "true", "yes", "on", " true ", "\ton\n"] {
+    fn parse_debugsrc_toggle_is_on_unless_explicitly_falsy() {
+        // Unset is the fleet default, and it is on.
+        assert!(parse_debugsrc_toggle(None));
+        for v in ["1", "true", "yes", "on", " true ", "\ton\n", "", "nope"] {
             assert!(parse_debugsrc_toggle(Some(v)), "{v:?} should enable");
         }
-        for v in [None, Some(""), Some("0"), Some("false"), Some("off"), Some("nope")] {
-            assert!(!parse_debugsrc_toggle(v), "{v:?} should not enable");
+        for v in ["0", "false", "no", "off", " off ", "\tfalse\n"] {
+            assert!(!parse_debugsrc_toggle(Some(v)), "{v:?} should disable");
         }
     }
 
