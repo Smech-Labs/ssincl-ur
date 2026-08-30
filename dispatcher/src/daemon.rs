@@ -93,6 +93,30 @@ impl Daemon {
                 if crate::config::normalize_scratch_floor(&mut topo.stage_repos, &scratch) {
                     store.save_topology(&topo)?;
                 }
+                // The store is authoritative once seeded: topology.toml only
+                // primes it on first start, and the layout API writes the file
+                // back on every mutation. So a hand-edit of the file is a
+                // silent no-op, and the two then disagree with nothing saying
+                // so -- an operator who edits a federated repo's url sees the
+                // old one in the API and the new one on disk. Say it.
+                let file_repos = crate::config::Topology::from_config(&config);
+                for f in &file_repos.stage_repos {
+                    match topo.stage_repos.iter().find(|s| s.name == f.name) {
+                        Some(s) if s.url != f.url => eprintln!(
+                            "topology: {} url differs -- store {:?}, file {:?}. The store \
+                             wins; edit through the layout API, or clear the store to \
+                             re-seed from the file.",
+                            f.name, s.url, f.url
+                        ),
+                        None => eprintln!(
+                            "topology: {} is in the file but not the store. The store \
+                             wins; the file edit has no effect until the store is \
+                             re-seeded.",
+                            f.name
+                        ),
+                        _ => {}
+                    }
+                }
                 config.registries = topo.registries;
                 config.stage_repos = topo.stage_repos;
             }
