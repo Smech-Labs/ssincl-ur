@@ -1,26 +1,35 @@
 # urlinux -- build, install and seed the producer stack.
 #
 # This Makefile builds the binaries, installs the payload a urlinux
-# machine gets, and seeds the state tree that payload expects. It
-# subsumes what used to live in data/setup.sh and
-# bootstrap-assets/scripts/build-all.sh.
+# machine gets, and seeds the state tree that payload expects.
 #
-# From a clean clone, in this order -- it matters:
+# The default deployment builds its OWN recipes into a Dev repo and
+# consumes the layers beneath it -- Base and Common -- as signed bytes
+# federated from a peer. Nothing is bootstrapped locally.
 #
-#     make -jN seed        stage0 pkgs from Fedora RPMs (heavy, network)
-#     make release         cargo build --release --workspace
-#     sudo make install    payload to /usr, /etc factory copy
-#     sudo make init       account + /var tree, then keys/catalog/stage0
-#     make seed-recipes    the stage1 floor recipes + closure
-#     sudo make enable     preset, then start the services
+#     make release                             build
+#     sudo make install                        payload to /usr, /etc
+#     sudo make init FEDERATION_URL=https://... account, /var tree, keys,
+#                                              catalog, dev registry, Dev repo
+#     # drop the peer's 1.root.json at each federated trust_root_path, then
+#     sudo -u dispatch dispatch base-sync      mirror Base + Common
+#     sudo make enable                         preset, then start
 #
-# `make all` runs the first two, the half that does not need root.
+# `make all` is step one plus a reminder of the rest.
 #
 # install must precede init: init provisions via systemd-sysusers and
 # systemd-tmpfiles, which read the drops install puts in /usr/lib. On a
 # packaged system the trigger ruleset fires those instead, and
 # `dispatch init` mints the keys, so init's job there is corpus seeding
 # only.
+#
+# Bootstrapping locally instead of federating is a separate, optional
+# path taken AFTER init -- it converts Fedora RPMs into a stage0 seed:
+#
+#     make -jN seed          stage0 pkgs from Fedora RPMs (heavy, network)
+#     sudo make import-stage0
+#     # repoint Dev's buildroot_repo to "stage0" in topology.toml, then
+#     make seed-recipes      the stage1 floor recipes + closure
 #
 # ROOT=<dir> re-roots /etc, /var and /run for staging, the same way the
 # binaries' hidden --root does, so the whole flow runs unprivileged
@@ -47,6 +56,12 @@ REPO        := $(CURDIR)
 # ROOT re-roots the whole tree for staging, exactly as the binaries'
 # hidden `--root` does. Empty (the default) means the real system.
 ROOT     ?=
+# Where Base and Common are federated from. A fresh deployment builds its
+# own recipes into Dev and consumes the lower layers as signed bytes from
+# a peer, so this is the one thing most operators need to set. The
+# placeholder is the design docs' example host; point it at a real repo
+# server (repo-server serves :8082) before `dispatch base-sync`.
+FEDERATION_URL ?= https://repo.urlinux.example
 # `,` separates $(if) arguments, so a literal one needs indirection.
 comma    := ,
 ROOT_ARG := $(if $(strip $(ROOT)),--root $(strip $(ROOT)),)
@@ -157,25 +172,28 @@ help:
 	@echo "config:      $(CONFIG)"
 	@echo "(ROOT=<dir> re-roots both, for staging)"
 	@echo
-	@echo "First-time bring-up, in this order (ordering matters):"
-	@echo "  1. make -jN seed      build stage0 pkgs from Fedora RPMs -> bootstrap-assets/out"
-	@echo "                        (heavy, network; parallel + incremental; must precede init"
-	@echo "                         so init can import stage0)"
-	@echo "  2. make release       cargo build --release --workspace"
-	@echo "  3. sudo make install  binaries to $(BINDIR), units + tmpfiles + factory config"
+	@echo "First-time bring-up (ordering matters):"
+	@echo "  1. make release       cargo build --release --workspace"
+	@echo "  2. sudo make install  binaries to $(BINDIR), units + tmpfiles + factory config"
 	@echo "                        (DESTDIR=<dir> stages instead; make install-manifest lists it)"
-	@echo "  4. sudo make init     provision (sysusers + tmpfiles: the dispatch account and the"
-	@echo "                        /var tree it owns -- needs step 3 to have dropped the configs"
-	@echo "                        they read), then seed keys, catalog, trust roots, the recipe"
-	@echo "                        registry, and the stage0 pkgs from step 1. Needs root unless"
-	@echo "                        ROOT= is set."
-	@echo "  5. make seed-recipes  install the stage1 floor recipes (filesystem/os-release/"
-	@echo "                         sysusers) and load the 'stage1' designer closure"
-	@echo "  6. sudo make enable   daemon-reload, apply the preset, start the services"
-	@echo "                        (designer-run then builds the closure from step 5)"
+	@echo "  3. sudo make init FEDERATION_URL=https://<peer>"
+	@echo "                        provision (sysusers + tmpfiles: the dispatch account and the"
+	@echo "                        /var tree it owns -- needs step 2 to have dropped the configs"
+	@echo "                        they read), then seed keys, catalog, trust roots, the dev"
+	@echo "                        registry and the Dev repo. Base and Common are registered as"
+	@echo "                        federated floors. Needs root unless ROOT= is set."
+	@echo "  4. install the peer's 1.root.json at each federated trust_root_path, then"
+	@echo "     sudo -u dispatch dispatch base-sync    mirror Base + Common"
+	@echo "  5. sudo make enable   daemon-reload, apply the preset, start the services"
 	@echo
-	@echo "  make all              steps 1 + 2, the half that does not need root."
-	@echo "                        Follow with 3, 4, 5, 6."
+	@echo "  Your recipes go in the 'dev' registry and build into Dev, the only repo"
+	@echo "  this node signs. Base and Common are consumed as signed bytes, never built."
+	@echo
+	@echo "Optional, AFTER init -- bootstrap locally instead of federating:"
+	@echo "  make -jN seed         stage0 pkgs from Fedora RPMs (heavy, network)"
+	@echo "  sudo make import-stage0"
+	@echo "  repoint Dev's buildroot_repo to \"stage0\" in $(STATEDIR)/topology.toml"
+	@echo "  make seed-recipes     the stage1 floor recipes + the 'stage1' closure"
 	@echo
 	@echo "Packaging:"
 	@echo "  make install          install-bin + install-aux"
@@ -210,18 +228,16 @@ help:
 # phases: seed must populate bootstrap-assets/out before init imports
 # it into the stage0 repo.
 
-# Steps 1 and 2 only: the half that does not need root. `init` is
-# deliberately NOT here -- it depends on `provision`, which reads the
-# sysusers.d and tmpfiles.d drops that `make install` puts in place, so
-# running it before step 3 gets you a warning and no account.
-all:
-	$(MAKE) seed
-	$(MAKE) release
+# The one step that does not need root, plus the sequence that follows.
+# `seed` is deliberately not here: bootstrapping locally is the optional
+# path, and the default deployment federates Base and Common instead.
+all: release
 	echo
-	echo "seed + release done. Next:"
+	echo "release done. Next:"
 	echo "  sudo make install"
-	echo "  sudo make init"
-	echo "  make seed-recipes"
+	echo "  sudo make init FEDERATION_URL=https://<peer>"
+	echo "  # drop the peer's 1.root.json at each federated trust_root_path"
+	echo "  sudo -u dispatch dispatch base-sync"
 	echo "  sudo make enable"
 
 # --- build the binaries init + the units depend on ------------------
@@ -720,35 +736,17 @@ init: build provision designer-init
 	# 5. dev recipes: prime cache + write sources/registry ------------
 	$(MAKE) --no-print-directory prime-recipes
 	#
-	# 5b. stage0 import (delegated; see import-stage0) ----------------
+	# 5b. stage0: registered only if a bootstrap was already imported --
+	# Seeding one is a separate, optional step (`make seed` then
+	# `make import-stage0`), not part of a first init: the default
+	# deployment floors on federated Base/Common rather than on a
+	# locally-converted Fedora seed.
 	have_stage0=0
-	if [ -d "$(BA_OUT)" ] && ls "$(BA_OUT)"/*.manifest >/dev/null 2>&1; then
-	    mkdir -p "$(STAGE0_REPO)"
-	    out="$$($(IMPORT_BIN) "$(BA_OUT)" "$(STAGE0_REPO)" --hardlink 2>&1)"
-	    n_manifests="$$(printf '%s\n' "$$out" | awk '/^manifests found:/ {print $$3}')"
-	    n_errors="$$(printf '%s\n' "$$out" | awk '/^errors:/ {print $$2}')"
-	    if [ "$$n_errors" = "0" ]; then
-	        echo "  stage0:  imported $$n_manifests pkg-meta + payload pairs"
-	        have_stage0=1
-	    else
-	        echo "  stage0:  import had $$n_errors errors -- skipping registration"
-	        printf '%s\n' "$$out" | tail -5 | sed 's/^/    /'
-	    fi
-	else
-	    echo "  stage0:  skip (bootstrap-assets/out/ empty -- run 'make seed' first)"
-	fi
-	# Idempotence: an already-imported stage0 repo keeps its
-	# [[stage_repos]] block even when bootstrap-assets/out is gone or
-	# the re-import failed -- regenerating dispatch.toml must never
-	# disconnect a populated repo the dispatcher is serving from.
-	if [ "$$have_stage0" = "0" ] && [ -n "$$(ls -A "$(STAGE0_REPO)/pkgs" 2>/dev/null)" ]; then
+	if [ -n "$$(ls -A "$(STAGE0_REPO)/pkgs" 2>/dev/null)" ]; then
 	    have_stage0=1
 	    echo "  stage0:  existing repo at $(STAGE0_REPO) kept registered"
-	fi
-	if [ "$$have_stage0" = "1" ]; then
 	    atomic_write '{"_type":"root","spec_version":"1.0.30","version":1,"expires":"2040-05-16T00:00:00Z","consistent_snapshot":true,"keys":{},"roles":{}}' "$(TRUST)/stage0.root.json"
 	fi
-	#
 	# 6. topology.toml -------------------------------------------------
 	# Registries and stage repos, not dispatch.toml: /etc is operator-
 	# owned and seeded from the factory copy by tmpfiles, while the
@@ -771,6 +769,14 @@ init: build provision designer-init
 	    topology_body="# Machine-written: the layout API rewrites this at runtime, so
 	# hand comments do not survive an edit through the API. Seeded by
 	# 'make init' when absent.
+	#
+	# Dev is yours: your recipes build into it and it is the only repo
+	# this node signs. Base and Common are federated -- consumed as
+	# signed bytes from a peer, TUF-verified against the pinned root,
+	# never built here. 'dispatch base-sync' mirrors them into root.
+	#
+	# Set FEDERATION_URL and drop the peer's 1.root.json at each
+	# trust_root_path before the first base-sync.
 
 	[[registries]]
 	name = \"dev\"
@@ -784,10 +790,26 @@ init: build provision designer-init
 	trust_root_path = \"$(TRUST)/Dev.root.json\"
 	realizes = \"dev\"
 	primary = true
-	buildroot_repo = \"stage0\"
+	buildroot_repo = \"Common\"
+
+	[[stage_repos]]
+	name = \"Common\"
+	root = \"$(STATEDIR)/repo/Common\"
+	url = \"$(FEDERATION_URL)/Common/\"
+	trust_root_path = \"$(TRUST)/Common.root.json\"
+	buildroot_repo = \"Base\"
+
+	[[stage_repos]]
+	name = \"Base\"
+	root = \"$(STATEDIR)/repo/Base\"
+	url = \"$(FEDERATION_URL)/Base/\"
+	trust_root_path = \"$(TRUST)/Base.root.json\"
 	"
 	    if [ "$$have_stage0" = "1" ]; then
 	        topology_body="$$topology_body
+	# A locally converted Fedora seed. Registered but nothing floors on
+	# it: repoint Dev's buildroot_repo here to build against it instead
+	# of the federated Common.
 	[[stage_repos]]
 	name = \"stage0\"
 	root = \"$(STAGE0_REPO)\"

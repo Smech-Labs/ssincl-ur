@@ -174,6 +174,63 @@ topology store nor the generated worker-facing config file ends up holding a
 second copy of the key" -- and it is now mandatory rather than optional. Installing
 or revoking a key is a filesystem act, never an API call.
 
+## Bringing one up
+
+The default deployment builds its **own** recipes into a `Dev` repo and
+consumes everything beneath it as signed bytes federated from a peer.
+Nothing is bootstrapped locally.
+
+```
+make release
+sudo make install
+sudo make init FEDERATION_URL=https://<peer>
+# drop the peer's 1.root.json at each federated trust_root_path
+sudo -u dispatch dispatch base-sync
+sudo make enable
+```
+
+`make init` seeds a three-repo topology:
+
+| Repo | Kind | Role |
+|---|---|---|
+| `Dev` | native | Realizes the `dev` registry. Your recipes build here. The only repo this node signs. |
+| `Common` | federated | Mirrored from `<peer>/Common/`. Floors `Dev`. Never built here. |
+| `Base` | federated | Mirrored from `<peer>/Base/`. Floors `Common`. The floorless foundation. |
+
+A federated repo is a `[[stage_repos]]` entry carrying a `url`.
+`normalize_federated_repos` coerces it to its floors-only shape -- read
+only, realizing nothing, never a primary, carrying no signing key -- and
+`dispatch base-sync` mirrors it into `root` after TUF-verifying the
+upstream against the `1.root.json` pinned at `trust_root_path`. The build
+path never distinguishes the two: it reads `root` as a local repo either
+way.
+
+That pinned root is the one thing `init` cannot supply, because it is the
+peer's key and trust does not travel with a URL. Until you install it,
+`base-sync` fails naming the exact file it wanted, which is the intended
+failure: a federated floor you have not chosen to trust must not sync.
+
+The floor requirement is why the topology is three repos and not one: a
+repo that `realizes` a registry must declare a `buildroot_repo`
+(`Config::validate`), so a `Dev`-only topology does not validate. Only a
+foundation repo -- realizing nothing, so nothing is ever built into it --
+may be floorless.
+
+### Bootstrapping locally instead
+
+Converting Fedora RPMs into a `stage0` seed is a separate, optional path
+taken **after** init, not a prerequisite of it:
+
+```
+make -jN seed              # heavy, network
+sudo make import-stage0
+# repoint Dev's buildroot_repo to "stage0" in topology.toml
+make seed-recipes          # the stage1 floor recipes + closure
+```
+
+`init` registers an already-populated `stage0` repo if it finds one, but
+nothing floors on it by default -- repointing is deliberate.
+
 ## Testing and staging
 
 Two consumers need the tree somewhere other than `/`:
