@@ -52,7 +52,7 @@ use crate::trust::{LocalTrust, load_view as load_trust_view};
 
 pub struct Server {
     config: Config,
-    viewer_token: Option<Arc<String>>,
+    viewer_token: Option<Arc<crate::mint::ViewerToken>>,
     /// Unix socket of the designer-api process. When `Some`, the
     /// `/designer/v1/*` approval surface is proxied there. Unlike the
     /// dispatcher proxy, the operator's bearer token is forwarded
@@ -90,7 +90,7 @@ pub struct Server {
 impl Server {
     pub fn from_config(config: Config) -> Result<Self, Error> {
         let viewer_token = match config.viewer_token_path.as_deref() {
-            Some(p) => Some(Arc::new(read_viewer_token(p)?)),
+            Some(p) => Some(Arc::new(crate::mint::ViewerToken::fixed(read_viewer_token(p)?))),
             None => None,
         };
         let designer_api_socket = config.designer_api_socket.clone();
@@ -124,7 +124,7 @@ impl Server {
     /// Constructor for the trivial-startup path: caller has already
     /// resolved the viewer token (in-process mint, pre-minted file,
     /// or `None`). Bypasses `config.viewer_token_path`.
-    pub fn with_token(config: Config, viewer_token: Option<String>) -> Self {
+    pub fn with_token(config: Config, viewer_token: Option<crate::mint::ViewerToken>) -> Self {
         Self {
             config,
             viewer_token: viewer_token.map(Arc::new),

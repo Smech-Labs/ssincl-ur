@@ -30,7 +30,7 @@ use crate::mint::mint_viewer_token;
 #[derive(Debug)]
 pub struct ResolvedDataDir {
     pub config: Config,
-    pub viewer_token: Option<String>,
+    pub viewer_token: Option<crate::mint::ViewerToken>,
     /// Human-readable note for the startup banner -- mode + path
     /// (or in-process mint).
     pub token_source: TokenSource,
@@ -179,12 +179,13 @@ pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, 
                 token_file.display()
             )));
         }
-        (Some(trimmed), TokenSource::File(token_file))
+        (Some(crate::mint::ViewerToken::fixed(trimmed)), TokenSource::File(token_file))
     } else if let Some(seed_path) = first_existing(&[prod_seed, legacy_seed, dev_seed]) {
         let seed_hex = std::fs::read_to_string(&seed_path).map_err(|e| {
             Error::Server(format!("read auth seed {}: {e}", seed_path.display()))
         })?;
-        let token = mint_viewer_token(seed_hex.trim(), VIEWER_TOKEN_EXP_SECS)?;
+        let token =
+            crate::mint::ViewerToken::minted(seed_hex.trim().to_string(), VIEWER_TOKEN_EXP_SECS)?;
         (Some(token), TokenSource::Minted { seed_path })
     } else {
         (None, TokenSource::None)
@@ -364,7 +365,7 @@ mod tests {
         let token_path = layout.key_file("viewer.token");
         fs::write(&token_path, "v4.public.fake-token-bytes\n").unwrap();
         let r = resolve_data_dir(&layout).unwrap();
-        assert_eq!(r.viewer_token.as_deref(), Some("v4.public.fake-token-bytes"));
+        assert_eq!(r.viewer_token.as_ref().map(|t| t.bearer()).as_deref(), Some("v4.public.fake-token-bytes"));
         assert_eq!(r.token_source, TokenSource::File(token_path));
     }
 
@@ -374,7 +375,8 @@ mod tests {
         let seed_path = layout.key_file("auth-dev.seed.hex");
         fs::write(&seed_path, TEST_SEED_HEX).unwrap();
         let r = resolve_data_dir(&layout).unwrap();
-        let token = r.viewer_token.as_deref().expect("token");
+        let bearer = r.viewer_token.as_ref().map(|t| t.bearer());
+        let token = bearer.as_deref().expect("token");
         assert!(token.starts_with("v4.public."), "got {token}");
         assert_eq!(r.token_source, TokenSource::Minted { seed_path });
     }
@@ -385,7 +387,7 @@ mod tests {
         fs::write(layout.key_file("auth-dev.seed.hex"), TEST_SEED_HEX).unwrap();
         fs::write(layout.key_file("viewer.token"), "v4.public.preminted\n").unwrap();
         let r = resolve_data_dir(&layout).unwrap();
-        assert_eq!(r.viewer_token.as_deref(), Some("v4.public.preminted"));
+        assert_eq!(r.viewer_token.as_ref().map(|t| t.bearer()).as_deref(), Some("v4.public.preminted"));
         assert!(matches!(r.token_source, TokenSource::File(_)));
     }
 

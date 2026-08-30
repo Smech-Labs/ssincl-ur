@@ -38,11 +38,11 @@ pub struct ProxyTarget {
     /// inbound request did not already carry an Authorization
     /// header. The browser does not see or hold the token; this is
     /// the v0 trust-bridge.
-    pub viewer_token: Option<Arc<String>>,
+    pub viewer_token: Option<Arc<crate::mint::ViewerToken>>,
 }
 
 pub async fn handler(State(target): State<ProxyTarget>, mut req: Request) -> Response {
-    if let Some(token) = target.viewer_token.as_deref() {
+    if let Some(token) = target.viewer_token.as_deref().map(|t| t.bearer()) {
         if !req.headers().contains_key(header::AUTHORIZATION) {
             match HeaderValue::from_str(&format!("Bearer {token}")) {
                 Ok(v) => {
