@@ -518,7 +518,16 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
         None => dispatch_token::keyfile::resolve_signing_seed(&layout_of(args).keys())
             .map_err(|message| Error::ConfigInvalid { message })?,
     };
-    let role_str = parse_flag(args, "--role").unwrap_or_else(|| "operator".into());
+    // admin, not operator. Operator and Curator are siblings in the role
+    // lattice, not rungs: operator covers the build domain (submit,
+    // rebuild, converge) and curator the designer-approval domain
+    // (proposals, suggestions, blocks). Only admin spans both, so admin is
+    // the WEAKEST role that covers what this credential is for -- a
+    // dashboard where someone does both. Defaulting to operator handed out
+    // a token that looked fine and then 403'd on the first approval with
+    // "role Operator does not satisfy required Curator". Matches the
+    // Makefile's WEB_AUTH_ROLE, which already defaulted to admin.
+    let role_str = parse_flag(args, "--role").unwrap_or_else(|| "admin".into());
     let sub = parse_flag(args, "--sub").unwrap_or_else(|| "dev".into());
     let exp_secs: i64 = parse_flag(args, "--exp-secs")
         .as_deref()
@@ -544,7 +553,9 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
         "signer" => Role::Signer,
         other => {
             return Err(Error::ConfigInvalid {
-                message: format!("--role: unknown role '{other}'"),
+                message: format!(
+                    "--role: unknown role '{other}' (admin|operator|curator|viewer|signer)"
+                ),
             });
         }
     };
@@ -561,6 +572,14 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
          ({} days; --exp-secs to change)",
         exp_secs / 86_400
     );
+    // The lattice is not a ladder, and finding that out from a 403 in the
+    // middle of an approval is a poor way to learn it.
+    if !matches!(role, Role::Admin) {
+        eprintln!(
+            "dispatch token-mint: note -- operator covers builds, curator covers \
+             designer approvals, and neither implies the other; admin spans both"
+        );
+    }
     println!("{token}");
     Ok(())
 }
