@@ -1036,6 +1036,12 @@ designer-token: require-bins
 install: install-bin install-aux
 
 install-bin:
+	if [ -z "$(strip $(DESTDIR))" ] && [ "$$(id -u)" != 0 ]; then
+	    echo "error: installing to / needs root." >&2
+	    echo "  run:            sudo make install" >&2
+	    echo "  or stage it:    make install DESTDIR=/tmp/stage" >&2
+	    exit 1
+	fi
 	install -d "$(DESTDIR)$(BINDIR)"
 	for b in $(BINS); do
 	    if [ ! -f "$(REPO)/target/release/$$b" ]; then
@@ -1056,6 +1062,12 @@ install-bin:
 CONTRIB := $(wildcard $(REPO)/*/contrib)
 
 install-aux:
+	if [ -z "$(strip $(DESTDIR))" ] && [ "$$(id -u)" != 0 ]; then
+	    echo "error: installing to / needs root." >&2
+	    echo "  run:            sudo make install" >&2
+	    echo "  or stage it:    make install DESTDIR=/tmp/stage" >&2
+	    exit 1
+	fi
 	install -d "$(DESTDIR)$(UNITDIR)" "$(DESTDIR)$(PRESETDIR)" \
 	           "$(DESTDIR)$(SYSUSERSDIR)" "$(DESTDIR)$(TMPFILESDIR)" \
 	           "$(DESTDIR)$(FACTORYDIR)/etc/dispatcher" \
@@ -1121,6 +1133,14 @@ provision:
 	    echo "  provision: skipped (ROOT= is a staged tree: no account, no /var)"
 	    exit 0
 	fi
+	if [ "$$(id -u)" != 0 ]; then
+	    echo "error: this needs root -- it creates the 'dispatch' account and the" >&2
+	    echo "       /var tree it owns, via systemd-sysusers and systemd-tmpfiles." >&2
+	    echo "  run:            sudo make init" >&2
+	    echo "  or unprivileged against a throwaway tree:" >&2
+	    echo "                  make init ROOT=/tmp/urlinux" >&2
+	    exit 1
+	fi
 	systemd-sysusers
 	systemd-tmpfiles --create
 	echo "  provision: dispatch account + /var tree created (sysusers, tmpfiles)"
@@ -1131,6 +1151,12 @@ provision:
 # these three are operator convenience over `systemctl`.
 
 enable:
+	if [ "$$(id -u)" != 0 ]; then
+	    echo "error: this needs root -- it applies the preset and starts the" >&2
+	    echo "       system services." >&2
+	    echo "  run: sudo make enable" >&2
+	    exit 1
+	fi
 	systemctl daemon-reload
 	systemctl preset $(addsuffix .service,$(UNIT_NAMES))
 	systemctl start $(UNIT_NAMES)
