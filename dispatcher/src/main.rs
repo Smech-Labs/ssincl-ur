@@ -166,14 +166,15 @@ fn serve_stub() -> Result<(), Error> {
 /// Install the per-distro probe build-flag policy, once per process,
 /// before any build runs.
 ///
-/// An operator override at `/etc/dispatcher/probes.toml` wins; otherwise the
-/// package's own `/usr/share/dispatcher/probes.toml`; otherwise the built-in
-/// reference default, which is the same text the package ships. A
-/// present-but-malformed file is a hard error -- a broken policy must never
-/// silently degrade to the default. See docs/design/probe-config.md.
+/// `/etc/dispatcher/probes.toml` is the policy; tmpfiles seeds it from the
+/// factory copy on install, and the distro owns it thereafter. An absent
+/// file falls back to the compiled-in reference default, which is the same
+/// text the factory ships -- so a tree whose /etc was wiped still builds
+/// identically. A present-but-malformed file is a hard error: a broken
+/// policy must never silently degrade to the default. See
+/// docs/design/probe-config.md.
 fn activate_probe_policy(layout: &deploy_env::Layout) -> Result<(), Error> {
-    let etc = layout.config_file("probes.toml");
-    let probes = if etc.exists() { etc } else { layout.pkgdata("probes.toml") };
+    let probes = layout.config_file("probes.toml");
     let source = if probes.exists() {
         let policy =
             autobuilder_core::ProbePolicy::load(&probes).map_err(|e| Error::ConfigInvalid {

@@ -850,20 +850,23 @@ init: require-bins provision designer-init
 	    atomic_write "$$auth_pub_hex" "$(KEYS)/auth.pub.hex"
 	    echo "  keys:     wrote $(KEYS)/auth.pub.hex"
 	fi
-	# /etc content comes from the factory copy, never written here.
-	if [ ! -f "$(CONFIG)/dispatch.toml" ]; then
-	    install -m 0644 "$(REPO)/dispatcher/contrib/factory/dispatch.toml" \
-	        "$(CONFIG)/dispatch.toml"
-	    echo "  dispatch: seeded $(CONFIG)/dispatch.toml from the factory copy"
-	fi
-	# 6b. probes.toml: per-distro build-flag policy (install-once) -----
-	# The distro owns this file after first install; setup never
-	# clobbers it (same contract as dispatch.toml above). The
-	# default is autobuilder-core's compiled-in reference policy, so a
-	# fresh install matches builtin behaviour byte-for-byte. The
-	# dispatcher loads it (sibling of dispatch.toml) at startup; absent
-	# means builtin. See docs/design/probe-config.md.
-	install_default "$(REPO)/autobuilder-core/contrib/probes.toml" "$(CONFIG)/probes.toml"
+	# /etc content is never authored here: it comes from the factory, and
+	# on a packaged system tmpfiles does this copy. init repeats it for
+	# the staged case (ROOT=, where tmpfiles cannot run) with the same
+	# install-once rule -- an existing file is left alone.
+	for f in $(REPO)/*/contrib/factory/*.toml; do
+	    [ -e "$$f" ] || continue
+	    dest="$(CONFIG)/$$(basename "$$f")"
+	    if [ ! -f "$$dest" ]; then
+	        install -m 0644 "$$f" "$$dest"
+	        echo "  factory:  seeded $$dest"
+	    fi
+	done
+	# 6b. probes.toml ---------------------------------------------------
+	# Nothing to do: it ships in the factory and tmpfiles copies it to
+	# /etc/dispatcher when absent, the same install-once contract
+	# dispatch.toml gets. init used to cp it here, which meant a
+	# packaged install -- where init never runs -- never got one.
 	#
 	# 7. validate the daemon accepts the config -----------------------
 	if "$(DISPATCH_BIN)" check-config $(ROOT_ARG) >/dev/null 2>&1; then
