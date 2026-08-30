@@ -1,27 +1,33 @@
-# urlinux -- deployment entry point.
+# urlinux -- build, install and seed the producer stack.
 #
-# This Makefile is the single starting point for standing up a dev
-# deployment of the urlinux autobuilder stack. It subsumes the logic
-# that used to live in data/setup.sh and bootstrap-assets/scripts/
-# build-all.sh, plus the systemd-unit install/enable/restart dance.
+# This Makefile builds the binaries, installs the payload a urlinux
+# machine gets, and seeds the state tree that payload expects. It
+# subsumes what used to live in data/setup.sh and
+# bootstrap-assets/scripts/build-all.sh.
 #
-# Quick start (full bring-up from a clean clone):
+# From a clean clone, in this order -- it matters:
 #
-#     make all          # seed -> init
+#     make -jN seed        stage0 pkgs from Fedora RPMs (heavy, network)
+#     make release         cargo build --release --workspace
+#     sudo make install    payload to /usr, /etc factory copy
+#     sudo make init       account + /var tree, then keys/catalog/stage0
+#     make seed-recipes    the stage1 floor recipes + closure
+#     sudo make enable     preset, then start the services
 #
-# Or step by step:
+# `make all` runs the first two, the half that does not need root.
 #
-#     make seed         # convert upstream Fedora RPMs -> bootstrap-assets/out
-#     make init         # initialize data/ (keys, catalog, config, stage0 import)
-#     make release; sudo make install; sudo make enable   # system units
+# install must precede init: init provisions via systemd-sysusers and
+# systemd-tmpfiles, which read the drops install puts in /usr/lib. On a
+# packaged system the trigger ruleset fires those instead, and
+# `dispatch init` mints the keys, so init's job there is corpus seeding
+# only.
 #
-# Everything is idempotent: keys are generated once and reused; the
-# catalog, trust roots, and recipe cache are regenerated/re-primed
-# from the current keys and current shape; dispatch.toml, probes.toml,
-# and the designer token are written only when absent (operator-owned
-# thereafter).
+# ROOT=<dir> re-roots /etc, /var and /run for staging, the same way the
+# binaries' hidden --root does, so the whole flow runs unprivileged
+# against a throwaway tree. DESTDIR=<dir> stages an install payload.
 #
-# Layout and intent for the data tree: data/README.md.
+# Layout contract: docs/design/deployment-layout.md.
+# Unit inventory: docs/design/systemd-units.md.
 # Bootstrap-asset lifecycle: docs/design/build-assets.md.
 
 SHELL := /bin/bash
@@ -158,18 +164,18 @@ help:
 	@echo "  2. make release       cargo build --release --workspace"
 	@echo "  3. sudo make install  binaries to $(BINDIR), units + tmpfiles + factory config"
 	@echo "                        (DESTDIR=<dir> stages instead; make install-manifest lists it)"
-	@echo "  4. sudo make init     provision (sysusers + tmpfiles -> the dispatch account and"
-	@echo "                        the /var tree it owns), then seed: keys, catalog, trust roots,"
-	@echo "                        the recipe"
-	@echo "                        registry, and the stage0 pkgs step 1 produced. Needs root"
-	@echo "                        (writes under /var and /etc) unless ROOT= is set."
+	@echo "  4. sudo make init     provision (sysusers + tmpfiles: the dispatch account and the"
+	@echo "                        /var tree it owns -- needs step 3 to have dropped the configs"
+	@echo "                        they read), then seed keys, catalog, trust roots, the recipe"
+	@echo "                        registry, and the stage0 pkgs from step 1. Needs root unless"
+	@echo "                        ROOT= is set."
 	@echo "  5. make seed-recipes  install the stage1 floor recipes (filesystem/os-release/"
 	@echo "                         sysusers) and load the 'stage1' designer closure"
 	@echo "  6. sudo make enable   daemon-reload, apply the preset, start the services"
 	@echo "                        (designer-run then builds the closure from step 5)"
 	@echo
-	@echo "  make all              shortcut for steps 1 + 4 (seed, init)."
-	@echo "                        Run 'make seed-recipes' and 'make enable' after it."
+	@echo "  make all              steps 1 + 2, the half that does not need root."
+	@echo "                        Follow with 3, 4, 5, 6."
 	@echo
 	@echo "Packaging:"
 	@echo "  make install          install-bin + install-aux"
@@ -204,9 +210,19 @@ help:
 # phases: seed must populate bootstrap-assets/out before init imports
 # it into the stage0 repo.
 
+# Steps 1 and 2 only: the half that does not need root. `init` is
+# deliberately NOT here -- it depends on `provision`, which reads the
+# sysusers.d and tmpfiles.d drops that `make install` puts in place, so
+# running it before step 3 gets you a warning and no account.
 all:
 	$(MAKE) seed
-	$(MAKE) init
+	$(MAKE) release
+	echo
+	echo "seed + release done. Next:"
+	echo "  sudo make install"
+	echo "  sudo make init"
+	echo "  make seed-recipes"
+	echo "  sudo make enable"
 
 # --- build the binaries init + the units depend on ------------------
 #
