@@ -58,15 +58,32 @@ Two ways to get one. Neither is required to bring the stack up.
 **Federate** (the cheap path -- consume signed bytes from a peer):
 
 ```
-sudo make init FEDERATION_URL=https://<peer>
-# install the peer's 1.root.json at each federated trust_root_path
+sudo make init FEDERATION_URL=http://<peer>:8082
+
+for r in Base Common; do
+    sudo curl -fsS "http://<peer>:8082/$r/metadata/1.root.json" \
+        -o "/var/lib/dispatcher/catalog/trust/$r.root.json"
+done
+sudo chown dispatch:dispatch /var/lib/dispatcher/catalog/trust/*.root.json
+
 sudo -u dispatch dispatch base-sync
 ```
+
+`FEDERATION_URL` is the peer's **repo file server** -- the one whose index
+lists `Base/` and `Common/`. It is not the peer's web UI: dispatch-web serves
+HTML on `:8081` and has no `Base/` under it, so pointing federation there
+gets you a 404 from every fetch.
 
 `base-sync` TUF-verifies each upstream against its pinned root before
 mirroring. That root is deliberately not supplied for you: it is the
 peer's key, and trust does not travel with a URL. Until you install it,
 `base-sync` fails naming the exact file it wanted.
+
+The fetch above is trust-on-first-use -- it takes the root over the same
+channel it then pins against, which buys nothing against someone who
+controls that channel. For a peer you do not run yourself, get the root's
+fingerprint out of band and check it before the first `base-sync`; every
+later sync is verified against whatever you pinned here.
 
 **Bootstrap locally** (convert Fedora RPMs into a `stage0` seed):
 
