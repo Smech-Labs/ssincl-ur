@@ -555,12 +555,24 @@ prime-recipes:
 	    prime_recipe "$$(dirname "$$recipe_toml")"
 	done
 	shopt -u nullglob
+	# required_in_closure only when the registry actually carries the
+	# named recipe. The gate walks registry-local recipes, so on a
+	# federated node -- where filesystem comes from the Base floor and
+	# never from the dev registry -- it can only ever fail, and the whole
+	# registry then fails to load. Emitting it conditionally is
+	# self-correcting: a bootstrap registry gets the gate as soon as
+	# `make seed-recipes` lands filesystem, a consumer node never does,
+	# and the invariant it protects is satisfied by the floor either way.
+	required_line=""
+	if [ -f "$(RECIPES)/recipes/filesystem/recipe.toml" ]; then
+	    required_line="required_in_closure = \"filesystem\""
+	fi
 	atomic_write "[registry]
 	name = \"urlinux-dev\"
 	description = \"Dev recipe registry\"
 	seed = \"bootstrap-assets@dev-stub\"
 	stage_max = \"stage2\"
-	required_in_closure = \"filesystem\"
+	$$required_line
 	$$registry_recipes" "$(RECIPES)/registry.toml"
 
 # --- seed-recipes: bootstrap-floor recipes + a designer closure -----

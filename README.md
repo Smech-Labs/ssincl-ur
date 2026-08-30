@@ -19,6 +19,8 @@ sudo make install           # binaries to /usr/bin, units, tmpfiles, factory con
 sudo make init              # account, /var tree, daemon-reload + preset, then keys,
                             #   catalog, dev registry, Dev repo
 sudo make enable            # start the services
+
+sudo -u dispatch dispatch token-mint --sub "$USER"   # your operator token
 ```
 
 That gets you a running stack: the dispatcher on
@@ -27,6 +29,18 @@ two reasons -- `init` provisions through `systemd-sysusers` and
 `systemd-tmpfiles`, which read the drops `install` puts in `/usr/lib`,
 and it drives the binaries `install` put in `/usr/bin`. Nothing run
 under `sudo` invokes cargo; `make release` is the only build step.
+
+Paste that token into the box in the web UI header. It is the first
+thing you need after provisioning: the UI reads freely without one, but
+every action -- approving a proposal, dispatching a build, deciding a
+CVE group -- is role-gated and 403s until a token is set.
+
+It has to be minted as the service account, because the signing seed
+lives in `/var/lib/dispatcher/keys` at 0700 and nothing widens that.
+The defaults are what a dashboard needs: role `admin`, 100 days.
+`admin` is not laxness -- `operator` covers builds and `curator` covers
+designer approvals, the two are siblings rather than rungs, and only
+`admin` spans both. `--role` and `--exp-secs` narrow it.
 
 `make install` alone is the packaging step: it produces exactly what the
 `dispatch` package installs, and `DESTDIR=<dir>` stages it without
