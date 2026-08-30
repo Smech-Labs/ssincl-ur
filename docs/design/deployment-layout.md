@@ -1,0 +1,204 @@
+# Deployment layout -- where the producer stack installs
+
+The producer-side stack (the `dispatch` daemon, the designer, dispatch-web, the
+license/CVE/malware services, the upstream/CVE/bump watchers) ships as one
+package and installs at fixed FHS paths. There is no configurable data root, no
+environment variable that relocates the tree, and no positional `<data-dir>`
+argument on any binary. Every path below is a compiled-in constant.
+
+This doc is the contract. `make install` implements it, the `dispatch` recipe
+packages what `make install` produces, and the two are the same bytes by
+construction.
+
+## Why fixed paths
+
+The stack grew up running out of a git checkout as the invoking human, with
+every path derived from a single `URLINUX_DATA_ROOT` variable read from
+`~/.config/urlinux/deploy.env`. That worked for one developer and failed at
+everything else: the units carried an absolute checkout path that broke the
+moment the clone was named differently, unit files diverged from the repo copy
+after hand-edits, `ExecStart=cargo run` recompiled the workspace on every service
+start, and nothing ran as a service account.
+
+A distribution cannot ship that. A distribution ships binaries in `/usr/bin`,
+config in `/etc`, state in `/var`, units in `/usr/lib/systemd/system`, and runs
+its daemons as a dedicated non-root user. The relocatable data root was the
+single obstacle to all of it, so it is gone.
+
+## The layout
+
+```
+/usr/bin/                        dispatch, dispatch-cli, dispatch-web, designer,
+                                 designer-api, designer-mcp, license-api, license-mcp,
+                                 cve-api, cve-mcp, malware-api, malware-mcp,
+                                 upstream-resolver-api, upstream-resolver-mcp,
+                                 cve-watcher, bump-watcher, upstream-watcher, repo-search
+/usr/lib/systemd/system/         one unit per daemon, plus dispatcher-init.service
+/usr/lib/systemd/system-preset/  50-dispatcher.preset
+/usr/lib/sysusers.d/             dispatcher.conf
+/usr/lib/tmpfiles.d/             dispatcher.conf
+/usr/share/factory/etc/dispatcher/dispatch.toml
+/usr/share/dispatcher/           probes.toml, recipe-schema.json
+
+/etc/dispatcher/
+  dispatch.toml                  root:dispatch 0640   operator-owned, daemon reads only
+
+/var/lib/dispatcher/             dispatch:dispatch 0750
+  topology.toml                  0600   machine-written
+  keys/                          0700   signing seeds, verify keys, tokens
+  catalog/ recipes/ repo/ state/
+  designer/ cve/ license/ malware/
+  bootstrap/ images/
+
+/var/cache/dispatcher/           dispatch:dispatch 0750   regenerable
+  work/<job-id>/                 per-job build trees
+  sources/                       content-addressed fetch cache
+  upstream/                      federated base blob cache
+
+/var/log/dispatcher/jobs/        dispatch:dispatch 0750   per-job build logs
+
+/run/dispatcher/                 dispatch:dispatch 0750   api.sock and friends
+```
+
+## The four boundaries
+
+Everything above follows from four splits. Each exists for a reason that shows
+up as a concrete failure when it is ignored.
+
+### /etc vs /var/lib -- who may write
+
+`/etc/dispatcher/dispatch.toml` is operator-owned. The `dispatch` user reads it
+and never writes it. It carries the machine's *policy*: worker mode, GC tuning,
+parallelism, where the license reference corpus lives.
+
+The topology -- `[[registries]]` and `[[stage_repos]]` -- is not policy. It is
+live state the daemon rewrites whenever the layout API mutates it, and
+[`topology-store.md`](topology-store.md) already specifies it as a hot-applied,
+GUI-editable store. So it lives at `/var/lib/dispatcher/topology.toml`, which the
+daemon owns outright, and it is the only file the daemon persists.
+
+Without this split the daemon would have to hold a write handle on `/etc`, and
+every topology mutation would rewrite an operator's hand-edited file -- comments
+and all -- as machine-generated TOML.
+
+### /var/lib vs /var/cache -- what survives a wipe
+
+`var-regenerable` in
+[`distribution-principles.md`](distribution-principles.md) treats `/var` as
+rebuildable. The dispatcher's GC already draws the real line, so the layout
+matches it: per-job work trees (250 MB to 1 GB each) and the content-addressed
+source cache are regenerable and live in `/var/cache`; the repo, catalog,
+recipes, keys, and SQLite journals are not, and live in `/var/lib`.
+
+The practical test: `rm -rf /var/cache/dispatcher` must cost only rebuild time.
+`rm -rf /var/lib/dispatcher` loses published artifacts and signing material.
+Anything that fails that test is in the wrong directory. Per `var-regenerable`,
+the durable half is called out explicitly rather than assumed.
+
+### /run vs /var -- what dies at reboot
+
+Sockets are ephemeral. `run-ephemeral` says so, and `RuntimeDirectory=dispatcher`
+in each unit creates and tears down `/run/dispatcher` with correct ownership on
+every start. Sockets previously sat under the state dir, where a stale socket
+file outlived the process that bound it.
+
+`/run/dispatcher` therefore does *not* appear in the tmpfiles drop. systemd owns
+it.
+
+### /usr/share/factory vs /etc -- how defaults arrive
+
+`etc-overlay-from-factory` is blunt: never install directly to `/etc`. The
+default config ships at `/usr/share/factory/etc/dispatcher/dispatch.toml`, and a
+`C` line in the tmpfiles drop copies it into place only when absent. A fresh
+deploy needs no seed step, `rm -rf /etc/dispatcher` is recoverable, and an
+operator's edits are never clobbered by a package upgrade.
+
+## The service account
+
+One system user and group, `dispatch`, created by `/usr/lib/sysusers.d/dispatcher.conf`.
+Every daemon runs as it. Every directory under `/var` that the stack writes is
+owned by it.
+
+Ownership comes from the tmpfiles drop, never from the package payload. This is
+not a style preference: `pkg-sandbox` stages every file in a built package as
+`0:0` (see [`format.md`](format.md)), so a package physically cannot ship a
+`dispatch`-owned file. Declaring the directories in `tmpfiles.d` is the only
+mechanism available, and it is also the correct one -- it works identically for
+an online install and an offline composition.
+
+Per-daemon accounts (a `designer` user, a watcher user) are a deliberate future
+step, not a rejected one. The layout is shaped so that adding them is additive:
+each unit names its identity in exactly two lines (`User=`, `Group=`) and its
+writable set in one (`ReadWritePaths=`), so the change is new `u` lines plus
+`m <user> dispatch` memberships in `sysusers.d`, a flipped identity per unit, and
+group-writable shared directories. No path moves and no code changes.
+
+## Install-time effects
+
+All of them are dropped files. No scriptlets, per [`install.md`](install.md).
+
+| Effect | Mechanism |
+|---|---|
+| create the `dispatch` user and group | `/usr/lib/sysusers.d/dispatcher.conf` |
+| create `/etc/dispatcher` and the `/var` tree with correct ownership | `/usr/lib/tmpfiles.d/dispatcher.conf` |
+| seed `/etc/dispatcher/dispatch.toml` when absent | tmpfiles `C` line from `/usr/share/factory/` |
+| decide which units are on by default | `/usr/lib/systemd/system-preset/50-dispatcher.preset` |
+| reload systemd, run sysusers and tmpfiles, apply the preset | the OS trigger ruleset, unchanged |
+
+The trigger ruleset in `triggers-core` already watches every one of these paths.
+This package needs no new trigger.
+
+The three watchers (`upstream-watcher`, `cve-watcher`, `bump-watcher`) are
+`disable`d in the preset. Each needs curated configuration before it does
+anything useful, and a `cve-watcher` refresh downloads hundreds of megabytes of
+OSV dumps. An operator turns them on deliberately.
+
+## First-run provisioning
+
+Signing seeds, the auth verification key, and the initial topology cannot ship in
+a package: they are per-machine secrets. [`install.md`](install.md) routes this
+case to "systemd / service first-run", and that is what happens.
+
+`dispatcher-init.service` is a `Type=oneshot` unit, ordered before
+`dispatcher.service` and guarded by `ConditionPathExists=!`, that runs
+`dispatch init` as the `dispatch` user. It generates Ed25519 keys into
+`/var/lib/dispatcher/keys/` at 0700, writes a starting `topology.toml`, and mints
+the operator token. Re-running it is a no-op; the condition sees the key and
+skips.
+
+**No secret ever appears in a TOML file.** `dispatch.toml` and `topology.toml`
+reference key material by path only. The `trust_key_dir` mechanism already
+implements this -- it resolves each repo's signing seed from
+`<dir>/<repo>.seed` and strips it back out before any write, "so neither the
+topology store nor the generated worker-facing config file ends up holding a
+second copy of the key" -- and it is now mandatory rather than optional. Installing
+or revoking a key is a filesystem act, never an API call.
+
+## Testing and staging
+
+Two consumers need the tree somewhere other than `/`:
+
+- **`make install DESTDIR=...`** stages the payload for packaging. This is pure
+  file placement at install time and needs no runtime support.
+- **The integration test suites** spawn real binaries and must not touch the
+  host's `/etc` or `/var`.
+
+Both are served by one mechanism: `deploy-env`'s `Layout` takes an optional
+prefix. `Layout::system()` is the installed system and is what every daemon uses.
+`Layout::under(p)` re-roots every path under `p`.
+
+Each binary carries a single `--root` argument, `hide = true`, that constructs
+the second form. It exists for the test harness. It does not appear in `--help`,
+in any unit file, or in any documentation aimed at operators, and nothing in a
+deployed system passes it.
+
+## What this replaces
+
+- `URLINUX_DATA_ROOT` -- deleted.
+- `~/.config/urlinux/deploy.env` and its `EnvironmentFile` parser -- deleted.
+- The positional `<data-dir>` on every daemon, and `dispatch --config` -- deleted.
+- The eleven systemd *user* units running `cargo run --release` out of a
+  hardcoded checkout path -- replaced by system units running `/usr/bin/*`.
+- `make init`'s `openssl` key generation and `dispatch.toml` synthesis -- moved
+  into `dispatch init`.
+- `make install-units` -- deleted.
