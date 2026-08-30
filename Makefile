@@ -110,9 +110,11 @@ BA_KEYS     := $(BA)/keys
 #   make install DESTDIR=/tmp/s
 #   make init ROOT=/tmp/r BINROOT=/tmp/s/usr/bin
 # or point at a plain cargo build: BINROOT=$(REPO)/target/release
+# Deferred (`=`, not `:=`) on purpose: BINDIR is defined further down,
+# and immediate expansion here silently yielded /dispatch.
 BINROOT      ?= $(BINDIR)
-DISPATCH_BIN := $(BINROOT)/dispatch
-DESIGNER_BIN := $(BINROOT)/designer
+DISPATCH_BIN  = $(BINROOT)/dispatch
+DESIGNER_BIN  = $(BINROOT)/designer
 # Not an installed binary: a cargo example, so it stays a repo path and
 # `make build` produces it. import-stage0 checks rather than builds.
 IMPORT_BIN   := $(REPO)/target/debug/examples/import_to_stage_repo
