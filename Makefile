@@ -970,12 +970,24 @@ mcp: require-bins
 	}
 	' "$(REPO)/.mcp.json"
 	echo "  wrote $(REPO)/.mcp.json (3 servers, args: $$args)"
+	# Mint against the DISPATCHER's auth seed, the same key the dispatcher
+	# verifies with -- never auth-dev.seed.hex, which is designer-init's own
+	# keypair. Minting from the wrong half of that split is what made a
+	# fresh provision hand designer a token the dispatcher answers 401 to,
+	# which silently degrades the soname-abi gate to a floorless stage stack
+	# and refuses correct recipes. Let token-mint resolve the seed from the
+	# keys dir rather than passing one; that is one source of truth.
 	if [ ! -f "$(KEYS)/designer.token" ]; then
-	    if [ -f "$(KEYS)/auth-dev.seed.hex" ]; then
-	        seed="$$(cat "$(KEYS)/auth-dev.seed.hex")"
-	        tok="$$("$(DISPATCH_BIN)" token-mint --auth-key-hex "$$seed" \
+	    if [ -f "$(KEYS)/auth.seed" ]; then
+	        tok="$$("$(DISPATCH_BIN)" token-mint \
 	            --role operator --sub designer --exp-secs $(TOKEN_EXP_SECS))"
 	        atomic_write "$$tok"$$'\n' "$(KEYS)/designer.token"
+	        # Owned by the account that reads it and re-mints it. `make init`
+	        # chowns the tree before this runs, so without these the token is
+	        # left root-owned and a later `sudo -u dispatch` re-mint cannot
+	        # replace it.
+	        chmod 0600 "$(KEYS)/designer.token"
+	        chown dispatch:dispatch "$(KEYS)/designer.token" 2>/dev/null || :
 	        echo "  minted $(KEYS)/designer.token"
 	    else
 	        echo "  designer.token: skip (no auth seed -- run 'make init' first)"
@@ -1020,6 +1032,8 @@ designer-token: require-bins
 	@tok="$$("$(DISPATCH_BIN)" token-mint --role operator --sub designer --exp-secs $(TOKEN_EXP_SECS))"
 	printf '%s\n' "$$tok" > "$(KEYS)/designer.token.tmp"
 	mv "$(KEYS)/designer.token.tmp" "$(KEYS)/designer.token"
+	chmod 0600 "$(KEYS)/designer.token"
+	chown dispatch:dispatch "$(KEYS)/designer.token" 2>/dev/null || :
 	echo "  wrote $(KEYS)/designer.token (role=operator sub=designer exp=$(TOKEN_EXP_SECS)s)"
 	echo "  restart the runner to pick it up: systemctl restart designer-run.service"
 
