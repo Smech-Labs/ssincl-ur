@@ -1083,6 +1083,10 @@ fn approve_proposal(
     let gate = crate::promote::AbiGate {
         data_dirs: dirs,
         stage_roots: &stage_roots,
+        // The TUI passes no topology above, so the stack is the target's own
+        // stage root with no floor chain -- structurally, not by a failed
+        // fetch, but with the same consequence for an unmet require.
+        topology_unavailable: true,
         malware_journal_dir,
         // The TUI holds no layout snapshot, so it cannot resolve the
         // per-repo opt-out and does not guess: the criterion stays on.

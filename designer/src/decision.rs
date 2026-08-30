@@ -425,6 +425,10 @@ pub(crate) fn closure_stage_roots(
 struct ApproveContext {
     root: PathBuf,
     stage_roots: Vec<PathBuf>,
+    /// The topology fetch failed, so `stage_roots` lost its floor chain.
+    /// Carried to the gate so an unmet require blames the dispatcher, not
+    /// the candidate. See [`crate::promote::AbiGate::topology_unavailable`].
+    topology_unavailable: bool,
     malware_enabled: bool,
 }
 
@@ -458,6 +462,7 @@ impl ApproveContext {
         crate::promote::AbiGate {
             data_dirs: ctx.data_dirs,
             stage_roots: &self.stage_roots,
+            topology_unavailable: self.topology_unavailable,
             malware_journal_dir: ctx.malware_journal_dir.as_deref(),
             malware_enabled: self.malware_enabled,
             rustlib_overlay,
@@ -736,6 +741,7 @@ fn approve_context(
     Ok(ApproveContext {
         root,
         stage_roots,
+        topology_unavailable: ctx.topology.is_none(),
         malware_enabled: malware_enabled_for_registry(ctx.topology.as_ref(), &registry_name),
     })
 }
