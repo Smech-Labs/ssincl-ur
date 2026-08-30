@@ -120,18 +120,22 @@ the workspace `object` pin.
 
 ### deploy-env (new 2026-06-06, Tier 0)
 
-Data-root resolution for CLI binaries -- the same one-variable
-contract the systemd units already follow. Owns the
-`URLINUX_DATA_ROOT` precedence chain (explicit argument > process
-environment > `~/.config/urlinux/deploy.env`) and the
-EnvironmentFile-subset parser. Zero external dependencies, std
-only. No layout knowledge: what lives *under* the resolved root is
-repo-layout's and each consumer's business (rule 2).
+The compiled-in FHS layout of the producer stack: `/etc/dispatcher`,
+`/var/lib/dispatcher`, `/var/cache/dispatcher`, `/var/log/dispatcher`,
+`/run/dispatcher`. Owns the constants and the `Layout` that joins
+them, so every binary and every systemd unit agrees by construction.
+Zero external dependencies, std only, pure path arithmetic.
 
-Consumers: designer (3 binaries, suffix `designer`), license-mcp
-(2 binaries, suffix `license`), upstream-resolver (2 binaries,
-root), dispatch-web (root), dispatcher (`<root>/config/
-dispatch.toml` default for `--config`).
+It resolved a `URLINUX_DATA_ROOT` from the environment until
+2026-08-29. That relocatable root was the one obstacle to shipping
+the stack as a package; the variable, `~/.config/urlinux/deploy.env`,
+its EnvironmentFile parser, and every positional `<data-root>` are
+gone. See [`deployment-layout.md`](deployment-layout.md).
+
+Consumers: dispatcher, designer (3 binaries), dispatch-web,
+license-mcp, cve-mcp, malware-mcp, upstream-resolver (2 binaries),
+upstream-watcher, cve-watcher, bump-watcher, autobuilder-core,
+uds-http.
 
 ### version-stamp (new 2026-07-30, Tier 0)
 

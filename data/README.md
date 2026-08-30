@@ -1,9 +1,15 @@
-# urlinux/data -- dev-side mirror of `/var/urlinux/`
+# urlinux/data -- the dev corpus
 
-Per-developer working tree for running the `dispatch` daemon end-to-end
-against real (not test-fixture) inputs. Mirrors the production layout
-one-for-one so what you learn poking at this directory maps directly
-onto a real deployment.
+Per-developer working tree of build *inputs*: recipes, the catalog, seed
+sysroots, and a stage repo to publish into. `make seed` and `make init`
+populate it.
+
+It is no longer a mirror of a deployment. An installed system's paths
+are compiled in -- `/etc/dispatcher`, `/var/lib/dispatcher`,
+`/var/cache/dispatcher`, `/run/dispatcher` -- and are not relocatable;
+see [`../docs/design/deployment-layout.md`](../docs/design/deployment-layout.md).
+This tree is a corpus you point a dev deployment's topology at, not a
+second copy of the layout.
 
 ## Layout
 
@@ -12,7 +18,7 @@ data/
 +-- catalog/                       # the catalog repo (production: a git repo)
 |   +-- catalog.toml               # the signed manifest (gitignored, generated)
 |   +-- catalog.toml.sig           # detached Ed25519 sig over catalog.toml
-|   +-- trust-roots/
+|   +-- trust/
 |       +-- stage-dev.root.json    # TUF Root for the dev stage repo
 +-- recipes/                       # one subdir per recipe registry
 |   +-- dev/                       # the dev recipe registry
@@ -37,7 +43,7 @@ data/
 |       +-- timestamp.json
 |       +-- 1.root.json
 +-- state/                         # daemon runtime
-|   +-- dispatch.db                # sqlite state store
+|   +-- orchestrator.db            # sqlite state store
 |   +-- api.sock                   # the daemon's Unix-domain socket
 |   +-- logs/                      # per-job log files
 +-- bootstrap/                     # seed sysroot tarballs (step 4 of bring-up)
@@ -68,8 +74,7 @@ This data tree is initialized by the top-level Makefile (see the repo
 root); `make init` is the data-tree phase. Idempotent: keys are
 generated only if absent; the catalog and trust roots are rewritten
 each run (cheap; the inputs determine the bytes). Re-running after
-pulling new code is safe. `make all` runs the full bring-up (seed ->
-init -> install-units).
+pulling new code is safe. `make all` runs seed + init.
 
 ## Tracked vs generated
 
@@ -77,7 +82,7 @@ init -> install-units).
 | ---------------------------------------- | ------------------------------------------ |
 | `README.md`, `.gitignore`                | `keys/*.pem`, `keys/*.pub.hex`             |
 | `.keep` markers in empty dirs            | `catalog/catalog.toml{,.sig}`              |
-| Per-recipe `source/`, `overrides.toml`   | `catalog/trust-roots/*.json`               |
+| Per-recipe `source/`, `overrides.toml`   | `catalog/trust/*.json`                     |
 |                                          | `recipes/<reg>/registry.toml`              |
 |                                          | `recipes/<reg>/recipes/<r>/sources.toml`   |
 |                                          | `repo/stage-dev/**`, `state/**`            |
@@ -88,17 +93,24 @@ shape is identical; the bytes are personal.
 
 ## Production correspondence
 
-| Dev path                | Production path             | Notes                          |
-| ----------------------- | --------------------------- | ------------------------------ |
-| `data/catalog/`         | `/var/urlinux/catalog/`     | Same structure; signed.        |
-| `data/recipes/`         | `/var/urlinux/recipes/`     | One subdir per registry.       |
-| `data/images/`          | `/var/urlinux/images/`      | One subdir per image registry. |
-| `data/repo/`            | `/var/urlinux/repo/`        | Daemon-written; same shape.    |
-| `data/state/`           | `/var/urlinux/state/`       | SQLite + UDS + logs.           |
-| `data/bootstrap/`       | `/var/urlinux/bootstrap/`   | Seed sysroots.                 |
-| `data/keys/`            | HSM / airgap (NOT on disk)  | Dev only; private keys on disk |
-|                         |                             | are unacceptable in prod.      |
-| `data/config/`          | `/etc/urlinux/`             | Splits to `/etc` in prod.      |
+There isn't one any more, and that is the point. An installed system's
+paths are fixed:
+
+| What | Installed path |
+| ---- | -------------- |
+| operator config | `/etc/dispatcher/dispatch.toml` (seeded from `/usr/share/factory`) |
+| topology | `/var/lib/dispatcher/topology.toml` (machine-written) |
+| trust material | `/var/lib/dispatcher/keys/` (0700, written by `dispatch init`) |
+| repo, catalog, recipes, journals | `/var/lib/dispatcher/` |
+| build trees, source cache | `/var/cache/dispatcher/` (regenerable) |
+| per-job build logs | `/var/log/dispatcher/jobs/` |
+| sockets | `/run/dispatcher/` |
+
+A dev deployment consumes this tree by pointing its topology's
+`local_path` / `root` entries at paths under `data/`. The private keys
+here stay dev-only: on a real deployment `dispatch init` mints them into
+the gated keys dir, and production trust material belongs in an
+HSM/airgap, never on disk.
 
 ## Once it's running
 
@@ -107,10 +119,22 @@ reports the result in its summary. It builds the dispatcher binary
 first (the `build` prerequisite), so you always get an immediate
 ok/FAILED on the daemon side.
 
-To bring the daemon up against this tree:
+To bring the daemon up:
 
 ```
-cargo run -p dispatcher --bin dispatch -- serve --config data/config/dispatch.toml
+make release
+sudo make install
+sudo systemctl start dispatcher
+```
+
+`dispatch` takes no config path: it reads `/etc/dispatcher/dispatch.toml`.
+To run against a staged tree without touching the host, install with
+`DESTDIR=` and pass the hidden `--root` (test harness only):
+
+```
+make install DESTDIR=/tmp/stage
+/tmp/stage/usr/bin/dispatch init      --root /tmp/run
+/tmp/stage/usr/bin/dispatch check-config --root /tmp/run
 ```
 
 The `hello` recipe is wired in: `make init` builds a deterministic

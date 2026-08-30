@@ -339,9 +339,11 @@ therefore misses exactly the per-build toggles that vary. Adding them makes
 replay contract-driven and lets the inference be deleted rather than
 extended. The toggle set needs triage first: of the current `URLINUX_*`
 variables, `URLINUX_DEBUGSRC` is known output-affecting, while
-`URLINUX_DATA_ROOT`, `URLINUX_FETCH_MAX_BYTES`, `URLINUX_FLOOR_CP`,
-`URLINUX_FLOOR_RETENTION_S`, and `URLINUX_SYSUSERS_BIN` are host or policy
-configuration that must be confirmed inert before being left out.
+`URLINUX_FETCH_MAX_BYTES`, `URLINUX_FLOOR_CP`, `URLINUX_FLOOR_RETENTION_S`,
+and `URLINUX_SYSUSERS_BIN` are host or policy configuration that must be
+confirmed inert before being left out. (`URLINUX_DATA_ROOT` was on this
+list until the paths became compiled-in constants; see
+[`deployment-layout.md`](deployment-layout.md).)
 
 ### Replay uses the input list, not the policy
 

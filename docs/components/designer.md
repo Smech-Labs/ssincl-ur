@@ -174,8 +174,9 @@ upstream = "..."
 
 A seed may carry an optional `recipe_path` (an operator-provided
 starting recipe dir), and `candidate_submit` takes one too. **That
-path must resolve OUTSIDE `URLINUX_DATA_ROOT`; a path inside it is a
-hard error** (`reject_recipe_path_in_data_root`). A seed's `recipe_path`
+path must resolve OUTSIDE the designer's data dir
+(`/var/lib/dispatcher/designer`); a path inside it is a hard error**
+(`reject_recipe_path_in_data_root`). A seed's `recipe_path`
 is used verbatim as the target's recipe path -- it is not copied -- so a
 path inside the data root would make the "candidate" *be*, or alias, a
 recipe in the canonical tree (`data/recipes/.../recipes/<name>`).
