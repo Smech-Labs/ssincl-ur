@@ -1,0 +1,83 @@
+# Build-floor composition policy (read by the dispatcher worker).
+#
+# Two dependency kinds, two subpackage semantics:
+#   needed-host  -- a tool the build EXECUTES (gcc, cmake, gzip):
+#                   bin + data + lib. NEVER dev.
+#   needed-build -- a library the recipe COMPILES AGAINST (zlib, openssl):
+#                   lib + dev. A stated [build_deps] dependency, not here.
+# The buildroot floor is 100% needed-host.
+
+# [floor].base -- curate the floor down to build essentials. Each entry is
+# a bare package name (expanded to its host subpkgs bin/data/lib) or an
+# explicit name/subpkg taken verbatim -- the escape hatch for the
+# compile-time bits the toolchain itself needs in the floor. Empty (the
+# default) keeps the wholesale floor: every package in the buildroot.
+#
+# [floor]
+# base = [
+#   "glibc", "glibc/dev",   # libc runtime + headers/crt for compiling
+#   "gcc",   "gcc/dev",      # cc/g++ drivers + gcc internal libs/headers
+#   "binutils", "make", "bash", "coreutils", "grep", "sed", "gawk",
+#   "gzip", "tar", "xz", "m4", "patch", "diffutils", "findutils",
+# ]
+
+# Curated build-essential floor (2026-06-25). Replaces the wholesale
+# floor that pulled the ENTIRE buildroot into every build's sysroot --
+# including end-products with no business in a build floor (llvm ~52GB of
+# unstripped tools, the linux-kernel-stable source tree, rust, systemd,
+# ...). A native round's wholesale floor hit 27GB and thrashed the box.
+#
+# This list is the runtime closure of the toolchain + probe build-systems
+# (gcc -> gmp/mpfr/mpc/isl; cmake -> libuv/rhash/expat; meson -> python/
+# gdbm; bash -> ncurses/readline), computed by BFS over [deps.requires].
+# Bare names expand to host subpkgs (bin/data/lib, plus `main` for the
+# Fedora Seed); explicit name/dev opts the compile-time headers/crt in.
+# Per-recipe [build_deps] are still overlaid on top (pass 2), so a recipe
+# that genuinely needs llvm/kernel/etc. still gets it -- declared, not
+# ambient. Curation surfaces under-declared recipes (a build that relied
+# on an ambient floor package without stating it); add the missing
+# build_dep to the recipe, not a blanket entry here. Do not forget to
+# include elfutils (for eu-strip).
+[floor]
+base = [
+  "filesystem",                              # FHS skeleton + /etc passwd/group
+  "sysusers",                                # base sysusers.d -> materialize_sysusers makes /etc/group (tty, ...)
+  "os-release",                              # build scripts may probe this
+  "glibc", "glibc/dev", "glibc/staticdev",  # libc runtime + headers/crt + libc_nonshared.a (every link)
+  "gcc", "gcc/dev",            # cc/g++ drivers + gcc internal libs/headers (crt/libgcc in gcc/lib)
+  "kernel-headers/dev",                    # /usr/include/linux,asm
+  "elfutils",                              # /usr/bin/eu-strip
+  "debugedit/bin",                         # debugsrc subpackage generation
+  "glibc/gconv-extras",                    # charsets
+  "binutils", "gmp", "mpfr", "mpc", "isl", "zlib", "zstd",
+  "bash", "ncurses", "readline",
+  "coreutils", "grep", "sed", "gawk", "findutils", "diffutils",
+  "make", "m4", "patch", "which", "file", "gettext",
+  "tar", "gzip", "xz", "bzip2",
+  "perl", "pkgconf", "libxcrypt", "openssl",
+  "autoconf", "automake", "libtool",         # autotools probe
+  "cmake", "libuv", "rhash", "expat",        # cmake probe + its libs
+  "meson", "ninja", "python", "gdbm",        # meson probe + python runtime
+  "bison", "flex",                           # parser/lexer generators
+  "texinfo",                                 # makeinfo
+]
+
+# probe_tools -- when a recipe's winning probe is the key, provision the
+# listed build-system tool packages into the sysroot (host semantics:
+# bin/data/lib, never dev). Package names must exist in the floor chain
+# (Seed / a native base). Remove this file to disable detection entirely.
+[probe_tools]
+cmake = ["cmake"]
+meson = ["meson", "ninja"]
+autotools = ["autoconf", "automake", "libtool", "pkgconf", "m4"]
+rustcrate = ["rust"]
+# pip provisions /usr/bin/pip3 for the pep517 probe (post-split python is
+# --without-ensurepip, so pip3 no longer rides in with python).
+# NOT added to `make`: pip ITSELF wins the make probe, and pip in pip's own
+# floor makes its `python3 -m pip install --force-reinstall` try to uninstall
+# the read-only floor pip -> Errno 13. setuptools (also make probe, runs `pip3
+# wheel`) needs pip via a recipe-level build_dep instead -- a blanket make
+# entry would re-break pip.
+make = []
+setuptools = ["setuptools", "pip"]
+pep517 = ["setuptools", "pip"]
