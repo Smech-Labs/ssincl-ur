@@ -1,0 +1,33 @@
+# /etc/dispatcher/dispatch.toml -- operator-owned dispatcher policy.
+#
+# tmpfiles copies this here from /usr/share/factory when the file is
+# absent, and never again: your edits survive every upgrade. To start
+# over, delete the file and re-run `systemd-tmpfiles --create`.
+#
+# What is NOT here, deliberately:
+#
+#   - The topology (registries, stage repos). The layout API rewrites it
+#     at runtime, so it lives at /var/lib/dispatcher/topology.toml, which
+#     the daemon owns. See docs/design/topology-store.md.
+#   - Any key material. Signing seeds and the auth verify key are files
+#     under /var/lib/dispatcher/keys/, written by `dispatch init`.
+#     Installing or revoking a key is a filesystem act, never an edit
+#     here and never an API call.
+#   - Paths. They are fixed by the deployment layout; see
+#     docs/design/deployment-layout.md.
+
+# Run each build in a supervised worker subprocess.
+worker_mode = "subprocess"
+worker_run_pipeline = true
+
+# max_parallel_builds is deliberately unset: the dispatcher defaults to
+# available_parallelism/2, which scales per machine. Pin it only if you
+# want to cap build load below that.
+
+[gc]
+enabled = true
+# Per-job build trees are 250 MB - 1 GB each and live in /var/cache.
+work_retention_days = 7
+max_kept_failures = 20
+log_retention_days = 5
+sweep_interval_secs = 3600

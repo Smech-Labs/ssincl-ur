@@ -7,13 +7,13 @@
 #
 # Quick start (full bring-up from a clean clone):
 #
-#     make all          # seed -> init -> install-units
+#     make all          # seed -> init
 #
 # Or step by step:
 #
 #     make seed         # convert upstream Fedora RPMs -> bootstrap-assets/out
 #     make init         # initialize data/ (keys, catalog, config, stage0 import)
-#     make install-units; make enable   # systemd user units
+#     make release; sudo make install; sudo make enable   # system units
 #
 # Everything is idempotent: keys are generated once and reused; the
 # catalog, trust roots, and recipe cache are regenerated/re-primed
@@ -33,32 +33,22 @@ SHELL := /bin/bash
 
 REPO        := $(CURDIR)
 
-# The deployed-root contract shared with the systemd units and every
-# CLI binary (deploy-env crate): ~/.config/urlinux/deploy.env carries
-# URLINUX_DATA_ROOT. install-units writes it from DATA_ROOT; the
-# Makefile reads it back here so every helper target operates on the
-# deployed tree by default. Precedence mirrors the CLIs:
-#   make DATA_ROOT=... > URLINUX_DATA_ROOT (environment) >
-#   deploy.env > in-repo data/.
-DEPLOY_ENV  := $(HOME)/.config/urlinux/deploy.env
-DEPLOY_ENV_ROOT := $(shell sed -n 's/^URLINUX_DATA_ROOT=//p' '$(DEPLOY_ENV)' 2>/dev/null | tail -n1 | sed 's/^"\(.*\)"$$/\1/')
-
+# DATA_ROOT is the DEV CORPUS tree that `seed` and `init` populate --
+# recipes, catalog, stage repos, bootstrap tarballs. It is no longer a
+# deployment contract: an installed system's paths are compiled in
+# (deploy-env), not resolved from an environment variable. See
+# docs/design/deployment-layout.md.
+#   make DATA_ROOT=... > URLINUX_DATA_ROOT (environment) > in-repo data/.
 ifeq ($(origin DATA_ROOT),command line)
 DATA_ROOT_SOURCE := command line
 else ifneq ($(URLINUX_DATA_ROOT),)
 DATA_ROOT := $(URLINUX_DATA_ROOT)
 DATA_ROOT_SOURCE := URLINUX_DATA_ROOT (environment)
-else ifneq ($(DEPLOY_ENV_ROOT),)
-DATA_ROOT := $(DEPLOY_ENV_ROOT)
-DATA_ROOT_SOURCE := $(DEPLOY_ENV)
 else
 DATA_ROOT := $(REPO)/data
 DATA_ROOT_SOURCE := in-repo default
 endif
-# A `make init DATA_ROOT=...` override propagates into every derived
-# path below AND into the configs init generates (catalog git_url,
-# dispatch socket/state, designer config.toml). Absolutize so a
-# relative override can't embed cwd-dependent paths.
+# Absolutize so a relative override can't embed cwd-dependent paths.
 override DATA_ROOT := $(abspath $(DATA_ROOT))
 CATALOG     := $(DATA_ROOT)/catalog
 # catalog crate validation requires tuf_root_path to live under trust/.
@@ -87,16 +77,37 @@ BA_KEYS     := $(BA)/keys
 DISPATCH_BIN := $(REPO)/target/debug/dispatch
 IMPORT_BIN   := $(REPO)/target/debug/examples/import_to_stage_repo
 
+# --- install (packaging) --------------------------------------------
+#
+# `make install` produces exactly what the `dispatch` recipe installs on a
+# urlinux system. DESTDIR stages it for packaging; the recipe calls
+# install-aux from post_install, so that target must never depend on a
+# build. Layout contract: docs/design/deployment-layout.md.
+PREFIX        ?= /usr
+BINDIR        ?= $(PREFIX)/bin
+DATADIR       ?= $(PREFIX)/share
+SYSCONFDIR    ?= /etc
+LOCALSTATEDIR ?= /var
+UNITDIR       ?= $(PREFIX)/lib/systemd/system
+PRESETDIR     ?= $(PREFIX)/lib/systemd/system-preset
+SYSUSERSDIR   ?= $(PREFIX)/lib/sysusers.d
+TMPFILESDIR   ?= $(PREFIX)/lib/tmpfiles.d
+FACTORYDIR    ?= $(DATADIR)/factory
+DOCDIR        ?= $(DATADIR)/doc/dispatcher
+
+BINS := dispatch dispatch-cli dispatch-web designer designer-api designer-mcp \
+        license-api license-mcp cve-api cve-mcp malware-api malware-mcp \
+        upstream-resolver-api upstream-resolver-mcp cve-watcher bump-watcher \
+        upstream-watcher repo-search
+
 UNIT_SRC    := $(REPO)/systemd
-UNIT_DST    := $(HOME)/.config/systemd/user
-UNITS       := dispatcher.service designer-run.service dispatch-web.service designer-api.service license-api.service malware-api.service cve-api.service upstream-resolver-api.service upstream-watcher.service cve-watcher.service bump-watcher.service
-# upstream-watcher and cve-watcher are installed but intentionally absent
-# from UNIT_NAMES: both are opt-in. upstream-watcher needs a curated
-# watch-config and files candidates continuously; cve-watcher needs a
-# curated cve-watcher.toml and a full refresh downloads the OSV dumps
-# (hundreds of MB). Start them with `systemctl --user enable --now
-# upstream-watcher` / `... cve-watcher`.
-UNIT_NAMES  := dispatcher designer-run dispatch-web designer-api license-api malware-api cve-api upstream-resolver-api upstream-watcher cve-watcher bump-watcher
+# The units the preset enables. The three watchers are installed but
+# deliberately excluded: each is opt-in (a curated config, and for
+# cve-watcher a refresh that pulls hundreds of MB of OSV dumps), which
+# 50-dispatcher.preset states as `disable`. Start one with
+# `systemctl enable --now <name>`.
+UNIT_NAMES  := dispatcher designer-run dispatch-web designer-api license-api \
+               malware-api cve-api upstream-resolver-api
 
 # Designer dispatcher token: long-lived (10y) operator-role token,
 # verified by the daemon against the auth pubkey baked into
@@ -124,7 +135,8 @@ SEED_DEPS := $(BA_SCRIPTS)/build.sh $(BA_SCRIPTS)/convert-rpm.sh \
 export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key designer-init prime-recipes \
-        seed-recipes seed-suggest init import-stage0 mcp install-units enable restart shutdown build \
+        seed-recipes seed-suggest init import-stage0 mcp install install-bin install-aux \
+        enable restart shutdown build release \
         web-auth-token designer-token gpg-cache-bootstrap license-corpus \
         license-corpus-custom export pkg-dist clean-work clean
 
@@ -143,12 +155,12 @@ help:
 	@echo "                         and import the stage0 pkgs that step 1 produced)"
 	@echo "  3. make seed-recipes  install the stage1 floor recipes (filesystem/os-release/"
 	@echo "                         sysusers) and load the 'stage1' designer closure"
-	@echo "  4. make install-units install the systemd user units"
+	@echo "  4. make release; sudo make install   install to / (see DESTDIR for staging)"
 	@echo "  5. make enable        enable + start all user units (dispatcher, designer-run,"
 	@echo "                        dispatch-web, designer-api, license-api, upstream-resolver-api)"
 	@echo "                        (designer-run then builds the closure from step 3)"
 	@echo
-	@echo "  make all              shortcut for steps 1 + 2 + 4 (seed, init, install-units)."
+	@echo "  make all              shortcut for steps 1 + 2 (seed, init)."
 	@echo "                        Run 'make seed-recipes' and 'make enable' after it."
 	@echo
 	@echo "Day-to-day:"
@@ -180,17 +192,19 @@ help:
 all:
 	$(MAKE) seed
 	$(MAKE) init
-	$(MAKE) install-units
 
 # --- build the binaries init + the units depend on ------------------
 #
-# The units run via `cargo run`, but init needs the dispatch binary
-# (token-mint, check-config) and the pkg-format importer example up
-# front. Built on demand; not a full-workspace build.
+# `build` is the dev/seed build: the dispatch binary (token-mint,
+# check-config) and the pkg-format importer example. `release` is what
+# install-bin copies from.
 
 build:
 	cargo build -p dispatcher --bin dispatch
 	cargo build -p pkg-format --example import_to_stage_repo
+
+release:
+	cargo build --release --workspace
 
 # --- stage0-key: ed25519 keypair that signs converted stage0 pkgs --
 #
@@ -766,11 +780,14 @@ init: build designer-init
 	install_default "$(REPO)/autobuilder-core/src/default_probes.toml" "$(CONFIG)/probes.toml"
 	#
 	# 7. validate the daemon accepts the config -----------------------
-	if "$(DISPATCH_BIN)" check-config "$(CONFIG)/dispatch.toml" >/dev/null 2>&1; then
-	    config_check="ok"
-	else
-	    config_check="FAILED -- rerun: $(DISPATCH_BIN) check-config $(CONFIG)/dispatch.toml"
-	fi
+	# STALE: `dispatch` no longer takes a config path -- it reads
+	# /etc/dispatcher/dispatch.toml, or a re-rooted copy under `--root`.
+	# Making this work needs the dev-loop decision: whether the dev tree
+	# becomes a `--root`-shaped prefix ($(DATA_ROOT)/etc/dispatcher/... plus
+	# $(DATA_ROOT)/var/lib/dispatcher/...) or dev work happens against a
+	# real install. See docs/design/deployment-layout.md, "Testing and
+	# staging". Until then this check is skipped rather than misreporting.
+	config_check="skipped (see the dev-loop note above)"
 	#
 	# 8. .mcp.json + designer token (see mcp) -------------------------
 	$(MAKE) --no-print-directory mcp
@@ -902,37 +919,72 @@ designer-token: build
 	echo "  wrote $(KEYS)/designer.token (role=operator sub=designer exp=$(TOKEN_EXP_SECS)s seed=$$(basename "$$seed"))"
 	echo "  restart the runner to pick it up: systemctl --user restart designer-run.service"
 
-# --- systemd user units ---------------------------------------------
+# --- install: the packaging step -------------------------------------
 #
-# Every unit defaults URLINUX_DATA_ROOT to the in-repo data/ and reads
-# $(DEPLOY_ENV) as an override (EnvironmentFile beats Environment=).
-# install-units refreshes only the URLINUX_DATA_ROOT line in that file
-# and preserves any other keys (operator secrets like GITHUB_TOKEN), so
-# `make init install-units enable DATA_ROOT=/srv/foo` deploys against
-# a custom tree end to end -- units, configs, and helper targets all
-# agree on one root. ($(DEPLOY_ENV) is defined at the top of this
-# file, where DATA_ROOT reads it back as its default.)
+# `make install DESTDIR=/tmp/stage` produces, byte for byte, what the
+# `dispatch` recipe installs. Two halves on purpose:
+#
+#   install-bin  the binaries, from target/release
+#   install-aux  everything else -- units, sysusers, tmpfiles, preset,
+#                factory config, package data, docs
+#
+# install-aux must have NO build prerequisite: the rustcrate probe stages
+# the binaries itself and calls `make install-aux DESTDIR=...` from the
+# recipe's post_install, inside a sandbox with no cargo. That split is the
+# same one flagger and boot-manager use.
 
-install-units:
-	mkdir -p "$(UNIT_DST)" "$(dir $(DEPLOY_ENV))"
-	{ grep -v '^URLINUX_DATA_ROOT=' "$(DEPLOY_ENV)" 2>/dev/null || true; \
-	  printf 'URLINUX_DATA_ROOT=%s\n' "$(DATA_ROOT)"; } > "$(DEPLOY_ENV).tmp"
-	mv "$(DEPLOY_ENV).tmp" "$(DEPLOY_ENV)"
-	echo "  wrote $(DEPLOY_ENV) (URLINUX_DATA_ROOT=$(DATA_ROOT), other keys preserved)"
-	for u in $(UNITS); do
-	    install -m 0644 "$(UNIT_SRC)/$$u" "$(UNIT_DST)/$$u"
-	    echo "  installed $(UNIT_DST)/$$u"
+install: install-bin install-aux
+
+install-bin:
+	install -d "$(DESTDIR)$(BINDIR)"
+	for b in $(BINS); do
+	    if [ ! -f "$(REPO)/target/release/$$b" ]; then
+	        echo "install-bin: missing target/release/$$b -- run 'make release' first" >&2
+	        exit 1
+	    fi
+	    install -m 0755 "$(REPO)/target/release/$$b" "$(DESTDIR)$(BINDIR)/$$b"
 	done
-	systemctl --user daemon-reload
+	echo "  installed $(words $(BINS)) binaries in $(DESTDIR)$(BINDIR)"
 
-enable: install-units
-	systemctl --user enable --now $(UNIT_NAMES)
+install-aux:
+	install -d "$(DESTDIR)$(UNITDIR)" "$(DESTDIR)$(PRESETDIR)" \
+	           "$(DESTDIR)$(SYSUSERSDIR)" "$(DESTDIR)$(TMPFILESDIR)" \
+	           "$(DESTDIR)$(FACTORYDIR)/etc/dispatcher" \
+	           "$(DESTDIR)$(DATADIR)/dispatcher" "$(DESTDIR)$(DOCDIR)"
+	install -m 0644 $(UNIT_SRC)/system/*.service "$(DESTDIR)$(UNITDIR)/"
+	install -m 0644 $(UNIT_SRC)/system-preset/*.preset "$(DESTDIR)$(PRESETDIR)/"
+	install -m 0644 $(UNIT_SRC)/sysusers.d/dispatcher.conf "$(DESTDIR)$(SYSUSERSDIR)/"
+	install -m 0644 $(UNIT_SRC)/tmpfiles.d/dispatcher.conf "$(DESTDIR)$(TMPFILESDIR)/"
+	# Default /etc content ships in factory, never in /etc: tmpfiles copies
+	# it across only when absent, so an upgrade never clobbers operator
+	# edits (`etc-overlay-from-factory`).
+	install -m 0644 "$(REPO)/dispatcher/factory/dispatch.toml" \
+	    "$(DESTDIR)$(FACTORYDIR)/etc/dispatcher/dispatch.toml"
+	# Read-only package data. The web UI's assets are include_bytes!-baked
+	# into the binary, so only the probe policy and the recipe schema
+	# land here.
+	install -m 0644 "$(REPO)/autobuilder-core/src/default_probes.toml" \
+	    "$(DESTDIR)$(DATADIR)/dispatcher/probes.toml"
+	install -m 0644 "$(REPO)/dispatch-web/static/recipe-schema.json" \
+	    "$(DESTDIR)$(DATADIR)/dispatcher/recipe-schema.json"
+	install -m 0644 "$(REPO)/docs/design/deployment-layout.md" "$(DESTDIR)$(DOCDIR)/"
+	echo "  installed units, sysusers, tmpfiles, preset, factory config and data"
+
+# --- systemd (system units) ------------------------------------------
+#
+# These act on an installed tree. `make install` puts the units in place;
+# these three are operator convenience over `systemctl`.
+
+enable:
+	systemctl daemon-reload
+	systemctl preset $(addsuffix .service,$(UNIT_NAMES))
+	systemctl start $(UNIT_NAMES)
 
 restart:
-	systemctl --user restart $(UNIT_NAMES)
+	systemctl restart $(UNIT_NAMES)
 
 shutdown:
-	systemctl --user stop $(UNIT_NAMES)
+	systemctl stop $(UNIT_NAMES)
 
 # --- gpg-cache-bootstrap: prime the upstream-resolver's pubkey cache --
 #
@@ -1165,7 +1217,9 @@ export:
 # --- hygiene ---------------------------------------------------------
 
 clean-work:
-	"$(DISPATCH_BIN)" gc --config "$(CONFIG)/dispatch.toml" $(GC_FLAGS)
+	# STALE, same reason as init's check-config: `gc` reads
+	# /etc/dispatcher/dispatch.toml and takes `--root`, not `--config`.
+	"$(DISPATCH_BIN)" gc $(GC_FLAGS)
 
 clean:
 	cargo clean
