@@ -203,7 +203,7 @@ help:
 	@echo "                        Needs root unless ROOT= is set. Never runs cargo."
 	@echo "  4. install the peer's 1.root.json at each federated trust_root_path, then"
 	@echo "     sudo -u dispatch dispatch base-sync    mirror Base + Common"
-	@echo "  5. sudo make enable   daemon-reload, apply the preset, start the services"
+	@echo "  5. sudo make enable   start the services (init already reloaded and preset them)"
 	@echo
 	@echo "  Your recipes go in the 'dev' registry and build into Dev, the only repo"
 	@echo "  this node signs. Base and Common are consumed as signed bytes, never built."
@@ -1124,9 +1124,11 @@ install-manifest:
 # /var tree owned by it.
 #
 # `make install` is not a package transaction, so no trigger runs and
-# neither happens. This target stands in for them. Without it,
-# `sudo make init` mkdir's a root-owned tree that the daemon -- running
-# as `dispatch` -- cannot write.
+# none of that happens. This target stands in for the whole ruleset:
+# systemd-sysusers, systemd-tmpfiles --create, systemctl daemon-reload,
+# systemctl preset. Without it, `sudo make init` mkdir's a root-owned
+# tree that the daemon -- running as `dispatch` -- cannot write, and
+# systemd has never heard of the units.
 
 provision:
 	if [ -n "$(strip $(ROOT))" ]; then
@@ -1143,7 +1145,12 @@ provision:
 	fi
 	systemd-sysusers
 	systemd-tmpfiles --create
-	echo "  provision: dispatch account + /var tree created (sysusers, tmpfiles)"
+	systemctl daemon-reload
+	# enable-only, matching the trigger: a transaction may turn on what
+	# the preset asks for, but must not turn off what an admin enabled
+	# by hand.
+	systemctl preset --preset-mode=enable-only $(addsuffix .service,$(UNIT_NAMES))
+	echo "  provision: account, /var tree, daemon-reload, preset"
 
 # --- systemd (system units) ------------------------------------------
 #
@@ -1152,13 +1159,12 @@ provision:
 
 enable:
 	if [ "$$(id -u)" != 0 ]; then
-	    echo "error: this needs root -- it applies the preset and starts the" >&2
-	    echo "       system services." >&2
+	    echo "error: this needs root -- it starts the system services." >&2
 	    echo "  run: sudo make enable" >&2
 	    exit 1
 	fi
-	systemctl daemon-reload
-	systemctl preset $(addsuffix .service,$(UNIT_NAMES))
+	# daemon-reload and preset already ran, in provision, where the
+	# trigger ruleset would have done them. This just turns them on.
 	systemctl start $(UNIT_NAMES)
 
 restart:

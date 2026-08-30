@@ -16,8 +16,9 @@ GPL-3.0-or-later. Single-maintainer project, early phase.
 ```
 make release                # cargo build --release --workspace
 sudo make install           # binaries to /usr/bin, units, tmpfiles, factory config
-sudo make init              # the dispatch account, /var tree, keys, catalog, dev registry
-sudo make enable            # apply the preset, start the services
+sudo make init              # account, /var tree, daemon-reload + preset, then keys,
+                            #   catalog, dev registry, Dev repo
+sudo make enable            # start the services
 ```
 
 That gets you a running stack: the dispatcher on
