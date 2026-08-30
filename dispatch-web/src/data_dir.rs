@@ -141,18 +141,17 @@ pub enum TokenSource {
 /// workstation; the seed itself is dev-only).
 const VIEWER_TOKEN_EXP_SECS: i64 = 24 * 3600;
 
-pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
-    if !data_dir.is_dir() {
-        return Err(Error::ConfigInvalid(format!(
-            "data-dir {} is not a directory",
-            data_dir.display()
-        )));
-    }
-
+pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, Error> {
     // Every deployment path the web layer touches comes from the shared
     // deploy-env Layout, so the sockets it proxies to track the same
     // single source of truth the api binaries default from.
-    let layout = deploy_env::Layout::new(data_dir);
+    let data_dir = layout.statedir();
+    if !data_dir.is_dir() {
+        return Err(Error::ConfigInvalid(format!(
+            "state dir {} is not a directory -- run `dispatch init`",
+            data_dir.display()
+        )));
+    }
 
     let socket_path = layout.socket("api");
     let keys_dir = layout.keys();
@@ -265,7 +264,7 @@ pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error> {
     // absent until the first generation is blessed, and blessed.rs treats
     // that as "nothing blessed yet" rather than an error.
     let blessed_bases_path = layout.config_file("blessed-bases.list");
-    let dispatch_config_candidate = layout.config().join("dispatch.toml");
+    let dispatch_config_candidate = layout.config_file("dispatch.toml");
     let dispatch_config_path = if dispatch_config_candidate.is_file() {
         Some(dispatch_config_candidate)
     } else {
@@ -332,36 +331,40 @@ mod tests {
     const TEST_SEED_HEX: &str =
         "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933\n";
 
-    fn make_tree() -> tempfile::TempDir {
+    /// A re-rooted deployment tree with the dirs a live one would have.
+    fn make_tree() -> (tempfile::TempDir, deploy_env::Layout) {
         let d = tempfile::tempdir().unwrap();
-        fs::create_dir_all(d.path().join("state")).unwrap();
-        fs::create_dir_all(d.path().join("keys")).unwrap();
-        d
+        let layout = deploy_env::Layout::under(d.path());
+        fs::create_dir_all(layout.state()).unwrap();
+        fs::create_dir_all(layout.keys()).unwrap();
+        (d, layout)
     }
 
     #[test]
-    fn derives_socket_path_from_data_dir() {
-        let d = make_tree();
-        let r = resolve_data_dir(d.path()).unwrap();
-        assert_eq!(r.config.socket_path, d.path().join("state").join("api.sock"));
+    fn derives_socket_path_from_the_layout() {
+        let (_d, layout) = make_tree();
+        let r = resolve_data_dir(&layout).unwrap();
+        // Sockets live in /run, not under the state dir.
+        assert_eq!(r.config.socket_path, layout.socket("api"));
+        assert!(!r.config.socket_path.starts_with(layout.statedir()));
     }
 
     #[test]
     fn uses_pre_minted_token_file_when_present() {
-        let d = make_tree();
-        let token_path = d.path().join("keys").join("viewer.token");
+        let (_d, layout) = make_tree();
+        let token_path = layout.key_file("viewer.token");
         fs::write(&token_path, "v4.public.fake-token-bytes\n").unwrap();
-        let r = resolve_data_dir(d.path()).unwrap();
+        let r = resolve_data_dir(&layout).unwrap();
         assert_eq!(r.viewer_token.as_deref(), Some("v4.public.fake-token-bytes"));
         assert_eq!(r.token_source, TokenSource::File(token_path));
     }
 
     #[test]
     fn mints_when_dev_seed_present_and_no_token_file() {
-        let d = make_tree();
-        let seed_path = d.path().join("keys").join("auth-dev.seed.hex");
+        let (_d, layout) = make_tree();
+        let seed_path = layout.key_file("auth-dev.seed.hex");
         fs::write(&seed_path, TEST_SEED_HEX).unwrap();
-        let r = resolve_data_dir(d.path()).unwrap();
+        let r = resolve_data_dir(&layout).unwrap();
         let token = r.viewer_token.as_deref().expect("token");
         assert!(token.starts_with("v4.public."), "got {token}");
         assert_eq!(r.token_source, TokenSource::Minted { seed_path });
@@ -369,20 +372,20 @@ mod tests {
 
     #[test]
     fn prefers_token_file_over_seed() {
-        let d = make_tree();
-        fs::write(d.path().join("keys").join("auth-dev.seed.hex"), TEST_SEED_HEX).unwrap();
-        fs::write(d.path().join("keys").join("viewer.token"), "v4.public.preminted\n").unwrap();
-        let r = resolve_data_dir(d.path()).unwrap();
+        let (_d, layout) = make_tree();
+        fs::write(layout.key_file("auth-dev.seed.hex"), TEST_SEED_HEX).unwrap();
+        fs::write(layout.key_file("viewer.token"), "v4.public.preminted\n").unwrap();
+        let r = resolve_data_dir(&layout).unwrap();
         assert_eq!(r.viewer_token.as_deref(), Some("v4.public.preminted"));
         assert!(matches!(r.token_source, TokenSource::File(_)));
     }
 
     #[test]
     fn prefers_prod_seed_over_dev_seed() {
-        let d = make_tree();
-        fs::write(d.path().join("keys").join("auth.seed.hex"), TEST_SEED_HEX).unwrap();
-        fs::write(d.path().join("keys").join("auth-dev.seed.hex"), TEST_SEED_HEX).unwrap();
-        let r = resolve_data_dir(d.path()).unwrap();
+        let (_d, layout) = make_tree();
+        fs::write(layout.key_file("auth.seed.hex"), TEST_SEED_HEX).unwrap();
+        fs::write(layout.key_file("auth-dev.seed.hex"), TEST_SEED_HEX).unwrap();
+        let r = resolve_data_dir(&layout).unwrap();
         match r.token_source {
             TokenSource::Minted { seed_path } => {
                 assert!(seed_path.ends_with("auth.seed.hex"));
@@ -393,23 +396,23 @@ mod tests {
 
     #[test]
     fn no_token_when_neither_file_nor_seed() {
-        let d = make_tree();
-        let r = resolve_data_dir(d.path()).unwrap();
+        let (_d, layout) = make_tree();
+        let r = resolve_data_dir(&layout).unwrap();
         assert!(r.viewer_token.is_none());
         assert_eq!(r.token_source, TokenSource::None);
     }
 
     #[test]
-    fn rejects_nonexistent_data_dir() {
-        let err = resolve_data_dir(Path::new("/nonexistent/dispatch-data-dir")).unwrap_err();
+    fn rejects_a_tree_with_no_state_dir() {
+        let err = resolve_data_dir(&deploy_env::Layout::under("/nonexistent/dispatch-data-dir")).unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid(_)), "got {err:?}");
     }
 
     #[test]
     fn rejects_empty_token_file() {
-        let d = make_tree();
-        fs::write(d.path().join("keys").join("viewer.token"), "   \n").unwrap();
-        let err = resolve_data_dir(d.path()).unwrap_err();
+        let (_d, layout) = make_tree();
+        fs::write(layout.key_file("viewer.token"), "   \n").unwrap();
+        let err = resolve_data_dir(&layout).unwrap_err();
         assert!(matches!(err, Error::Server(_)), "got {err:?}");
     }
 

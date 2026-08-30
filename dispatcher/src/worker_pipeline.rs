@@ -64,23 +64,23 @@ use crate::state_sqlite::SqliteStateStore;
 #[derive(Debug, Clone)]
 pub struct DemoWorkerArgs {
     pub job_id: String,
-    pub config_path: PathBuf,
+    /// The deployment layout the worker re-reads its config from. A worker
+    /// is a subprocess of the daemon, so it must resolve exactly what the
+    /// daemon did -- passing the layout, not a path, is what guarantees it.
+    pub layout: deploy_env::Layout,
 }
 
-/// Resolve `<data-root>/cve/journal.sqlite` -- the OSV index cve-watcher
-/// populates -- via the same `deploy_env` path cve-watcher and cve-mcp use,
-/// so the build worker reads exactly what cve-watcher writes. Returns
-/// `None` when the data root is unresolved or the journal does not exist
-/// yet: the post-build CVE scan stays dormant until the CVE infra is
-/// deployed, then activates automatically once cve-watcher creates the
-/// journal. `explicit_cve_dir` overrides the resolution (the directory is
-/// used as-is, matching `deploy_env::resolve_data_dir`'s explicit arm) --
-/// used by tests.
+/// Resolve the CVE journal -- the OSV index cve-watcher populates -- from
+/// the same deployment layout cve-watcher and cve-mcp use, so the build
+/// worker reads exactly what cve-watcher writes. Returns `None` when the
+/// journal does not exist yet: the post-build CVE scan stays dormant until
+/// the CVE infra is deployed, then activates automatically once
+/// cve-watcher creates it. `explicit_cve_dir` overrides the resolution
+/// (used as-is) -- used by tests.
 fn resolve_cve_journal(explicit_cve_dir: Option<PathBuf>) -> Option<PathBuf> {
-    deploy_env::resolve_data_dir(explicit_cve_dir, "cve")
-        .ok()
-        .map(|r| r.path.join("journal.sqlite"))
-        .filter(|p| p.exists())
+    let dir = explicit_cve_dir.unwrap_or_else(|| deploy_env::Layout::system().component("cve"));
+    let journal = dir.join("journal.sqlite");
+    journal.exists().then_some(journal)
 }
 
 /// Run the v0 demo build pipeline for one job. Returns Ok on
@@ -88,13 +88,12 @@ fn resolve_cve_journal(explicit_cve_dir: Option<PathBuf>) -> Option<PathBuf> {
 /// missing, recipe missing, publish refusal) surfaces as an
 /// [`Error`].
 ///
-/// The function takes a path-shaped input so tests can exercise it
-/// without spawning a subprocess.
+/// The function takes a layout so tests can exercise it against a
+/// re-rooted tree without spawning a subprocess.
 pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
-    let cfg = load_config(&args.config_path)?;
-    let buildroot_cfg = crate::buildroot_config::BuildrootConfig::load(
-        args.config_path.parent().unwrap_or_else(|| Path::new(".")),
-    )?;
+    let cfg = load_config(&args.layout)?;
+    let buildroot_cfg =
+        crate::buildroot_config::BuildrootConfig::load(&args.layout.sysconf())?;
     let store = SqliteStateStore::open(&cfg.state_dir)?;
 
     let job_id = JobId::from(args.job_id.as_str());

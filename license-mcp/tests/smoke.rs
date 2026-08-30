@@ -72,42 +72,39 @@ fn binary_unknown_subcommand_exits_two() {
 }
 
 #[test]
-fn binary_serve_without_data_dir_and_no_resolution_exits_two() {
-    // Scrub both fallback sources (env var, $HOME deploy.env) so
-    // the run is hermetic regardless of the host's deployment.
+fn binary_serve_refuses_a_bare_positional() {
+    // There is no data-root argument any more. An old invocation must fail
+    // loudly rather than be silently reinterpreted.
     let tmp = tempfile::tempdir().unwrap();
     let bin = env!("CARGO_BIN_EXE_license-mcp");
     let output = Command::new(bin)
-        .arg("serve")
-        .env_remove("URLINUX_DATA_ROOT")
-        .env("HOME", tmp.path())
+        .args(["serve", tmp.path().to_str().unwrap()])
         .output()
         .expect("spawn license-mcp");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(2), "stderr = {stderr}");
     assert!(
-        stderr.contains("data-root") && stderr.contains("URLINUX_DATA_ROOT"),
-        "stderr should name the positional and the fallbacks: {stderr}"
+        stderr.contains("unexpected argument"),
+        "stderr should refuse the positional: {stderr}"
     );
 }
 
 #[test]
-fn binary_serve_resolves_data_dir_from_env_var_suffixed_license() {
-    // EOF on stdin: the server resolves <root>/license, inits the
-    // journal there, sees EOF, exits 0.
+fn binary_serve_puts_the_journal_at_the_deployment_path() {
+    // EOF on stdin: the server inits the journal under the (re-rooted)
+    // deployment path, sees EOF, exits 0.
     let tmp = tempfile::tempdir().unwrap();
     let bin = env!("CARGO_BIN_EXE_license-mcp");
     let output = Command::new(bin)
-        .arg("serve")
-        .env("URLINUX_DATA_ROOT", tmp.path())
+        .args(["serve", "--root", tmp.path().to_str().unwrap()])
         .stdin(Stdio::null())
         .output()
         .expect("spawn license-mcp");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(output.status.code(), Some(0), "stderr = {stderr}");
     assert!(
-        tmp.path().join("license").join("journal.sqlite").is_file(),
-        "journal should land under <root>/license: {stderr}"
+        tmp.path().join("var/lib/dispatcher/license/journal.sqlite").is_file(),
+        "journal should land at the re-rooted deployment path: {stderr}"
     );
 }
 
@@ -117,11 +114,10 @@ fn binary_serve_with_empty_stdin_exits_zero_after_journal_init() {
     // serve loop should open / migrate the journal, see EOF, and
     // exit cleanly. Also confirms journal.sqlite landed on disk.
     let tmp = tempfile::tempdir().unwrap();
-    let data_dir = tmp.path().join("license-data");
     let bin = env!("CARGO_BIN_EXE_license-mcp");
 
     let child = Command::new(bin)
-        .args(["serve", data_dir.to_str().unwrap()])
+        .args(["serve", "--root", tmp.path().to_str().unwrap()])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -134,10 +130,9 @@ fn binary_serve_with_empty_stdin_exits_zero_after_journal_init() {
         output.status.code(),
         String::from_utf8_lossy(&output.stderr)
     );
-    // The argument is the data root; the journal lands under <root>/license.
     assert!(
-        data_dir.join("license").join("journal.sqlite").is_file(),
-        "serve must create journal.sqlite under <root>/license"
+        tmp.path().join("var/lib/dispatcher/license/journal.sqlite").is_file(),
+        "serve must create journal.sqlite at the deployment path"
     );
 }
 
@@ -150,11 +145,10 @@ fn binary_serve_handles_initialize_and_tools_list_roundtrip() {
     // handle_line -> stdout. The cheapest "real server actually
     // works" gate.
     let tmp = tempfile::tempdir().unwrap();
-    let data_dir = tmp.path().join("license-data");
     let bin = env!("CARGO_BIN_EXE_license-mcp");
 
     let mut child = Command::new(bin)
-        .args(["serve", data_dir.to_str().unwrap()])
+        .args(["serve", "--root", tmp.path().to_str().unwrap()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -7,7 +7,6 @@
 //! verified token `sub`. The MCP server (`license-mcp serve`) is the
 //! agent-facing surface over the same journal; this is the human one.
 
-use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -26,46 +25,20 @@ fn main() -> ExitCode {
 }
 
 fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    let uds_http::cli::ServeFlags {
-        data_dir,
-        socket: socket_override,
-        verify_key_hex,
-        verify_key_file,
-    } = match uds_http::cli::parse_serve_flags("license-api", USAGE, args) {
+    let flags = match uds_http::cli::parse_serve_flags("license-api", USAGE, args) {
         Ok(f) => f,
         Err(code) => return code,
     };
-    // The argument is the data ROOT; /license is appended (the
-    // already-suffixed /data/license form is a hard error).
-    let data_dir = match deploy_env::resolve_component(
-        data_dir.filter(|d| !d.is_empty()).map(PathBuf::from),
-        "license",
-    ) {
-        Ok(r) => {
-            eprintln!(
-                "license-api serve: data dir {} (from {})",
-                r.path.display(),
-                r.source
-            );
-            r.path.display().to_string()
-        }
-        Err(e) => {
-            eprintln!("license-api serve: {e}\n\n{USAGE}");
-            return ExitCode::from(2);
-        }
-    };
+    let layout = flags.layout();
+    let data_dir = layout.component("license");
+    if let Err(e) = std::fs::create_dir_all(&data_dir) {
+        eprintln!("license-api serve: create {}: {e}", data_dir.display());
+        return ExitCode::FAILURE;
+    }
 
-    // Verification key: explicit hex, else an explicit key file, else
-    // the conventional keys under <data-dir>/keys (prod before dev).
-    // The license journal lives in data/license but the auth keys
-    // usually live in the dispatcher tree (data/keys), so deployments
-    // pass --auth-verify-key-file. No key => no authenticated writes,
-    // so refuse to start.
-    let verify_key_hex = match dispatch_token::keyfile::resolve_verify_key(
-        Path::new(&data_dir),
-        verify_key_hex,
-        verify_key_file.as_deref(),
-    ) {
+    // Trust material is a file under the deployment's keys dir; there is
+    // no flag to point elsewhere. No key => no authenticated writes; refuse.
+    let verify_key_hex = match dispatch_token::keyfile::resolve_verify_key(&layout.keys()) {
         Ok(k) => k,
         Err(msg) => {
             eprintln!("license-api serve: {msg}");
@@ -80,7 +53,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
 
-    let journal_path = Path::new(&data_dir).join("journal.sqlite");
+    let journal_path = data_dir.join("journal.sqlite");
     let journal = match Journal::open_or_init(&journal_path) {
         Ok(j) => j,
         Err(e) => {
@@ -89,16 +62,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
 
-    // Socket: explicit override, else the canonical
-    // <root>/state/license-api.sock from the resolved data root
-    // (URLINUX_DATA_ROOT / deploy.env), so it lands where dispatch-web
-    // connects regardless of whether <data-dir> was passed as an explicit
-    // component path. Only with no data root at all does it fall back beside
-    // the data dir.
-    let socket = socket_override
-        .map(PathBuf::from)
-        .or_else(|| deploy_env::data_root().ok().flatten().map(|r| r.layout().socket("license-api")))
-        .unwrap_or_else(|| Path::new(&data_dir).join("license-api.sock"));
+    let socket = layout.socket("license-api");
     if let Some(parent) = socket.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -109,7 +73,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // verbatim license body (bzip2-1.0.6, GFDL-1.3, FSFAP, ...) matches
     // at scan time instead of landing in the review queue.
     let mut store = license_mcp::builtin_store();
-    let reference_dir = Path::new(&data_dir).join("reference");
+    let reference_dir = data_dir.join("reference");
     let loaded = store.extend_from_reference_dir(&reference_dir);
     if loaded > 0 {
         eprintln!("license-api serve: loaded {loaded} SPDX reference texts from {}", reference_dir.display());
@@ -143,19 +107,12 @@ const USAGE: &str = "\
 license-api -- HTTP review surface over the license corpus
 
 usage:
-    license-api serve [<data-root>] [--socket PATH]
-                                    [--auth-verify-key-hex HEX | --auth-verify-key-file PATH]
-        Serve /license/v1/* on a Unix socket (default
-        <root>/state/license-api.sock from the resolved data root;
-        <root>/license/license-api.sock only when no data root is set). The
-        <data-root> is the data ROOT; the journal is read from
-        <root>/license/journal.sqlite. Omit it to resolve from
-        $URLINUX_DATA_ROOT or ~/.config/urlinux/deploy.env (passing the
-        /license subdir itself is a hard error). The verification key is resolved as:
-        --auth-verify-key-hex, else --auth-verify-key-file, else
-        <data-dir>/keys/auth.pub.hex, else auth-dev.pub.hex. The auth
-        keys usually live in the dispatcher tree -- pass
-        --auth-verify-key-file when they differ.
+    license-api serve
+        Serve /license/v1/* on /run/dispatcher/license-api.sock.
+        The journal is /var/lib/dispatcher/license/journal.sqlite and the
+        PASETO verification key is /var/lib/dispatcher/keys/auth.pub.hex.
+        Paths are fixed by the deployment layout; see
+        docs/design/deployment-layout.md.
     license-api version
 
 Endpoints (RBAC-gated; actor = token sub):

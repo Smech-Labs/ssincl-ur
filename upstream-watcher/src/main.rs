@@ -256,12 +256,7 @@ impl WatchOpts {
         let designer_mcp = designer_mcp
             .filter(|d| !d.is_empty())
             .ok_or_else(|| Failure::Usage("watch requires --designer-mcp 'CMD'".into()))?;
-        let state_root = state_root.or_else(default_state_root).ok_or_else(|| {
-            Failure::Usage(
-                "--state-root DIR is required (no URLINUX_DATA_ROOT, deploy.env, XDG_STATE_HOME, or HOME)"
-                    .into(),
-            )
-        })?;
+        let state_root = state_root.unwrap_or_else(default_state_root);
         Ok(Self {
             recipe_roots,
             closure,
@@ -336,12 +331,7 @@ impl PollOpts {
             }
         };
         let tree = tree.ok_or_else(|| Failure::Usage("--tree DIR is required".into()))?;
-        let state_root = state_root.or_else(default_state_root).ok_or_else(|| {
-            Failure::Usage(
-                "--state-root DIR is required (no URLINUX_DATA_ROOT, deploy.env, XDG_STATE_HOME, or HOME)"
-                    .into(),
-            )
-        })?;
+        let state_root = state_root.unwrap_or_else(default_state_root);
         let designer_mcp = match designer_mcp {
             Some(cmd) => {
                 let parts: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();
@@ -680,12 +670,7 @@ impl BumpOpts {
         if designer_mcp.is_empty() {
             return Err(Failure::Usage("--designer-mcp command is empty".into()));
         }
-        let state_root = state_root.or_else(default_state_root).ok_or_else(|| {
-            Failure::Usage(
-                "--state-root DIR is required (no URLINUX_DATA_ROOT, deploy.env, XDG_STATE_HOME, or HOME)"
-                    .into(),
-            )
-        })?;
+        let state_root = state_root.unwrap_or_else(default_state_root);
         Ok(Self {
             recipe_root,
             recipe,
@@ -916,12 +901,7 @@ fn state_root_flag(args: &[String]) -> Result<(PathBuf, Vec<String>), Failure> {
             }
         }
     }
-    let state_root = state_root.or_else(default_state_root).ok_or_else(|| {
-        Failure::Usage(
-            "--state-root DIR is required (no URLINUX_DATA_ROOT, deploy.env, XDG_STATE_HOME, or HOME)"
-                .into(),
-        )
-    })?;
+    let state_root = state_root.unwrap_or_else(default_state_root);
     Ok((state_root, rest))
 }
 
@@ -1047,9 +1027,7 @@ fn import_curation_cmd(args: &[String]) -> Result<(), Failure> {
     }
     let path =
         path.ok_or_else(|| Failure::Usage("import-curation requires a catalog FILE".into()))?;
-    let state_root = state_root.or_else(default_state_root).ok_or_else(|| {
-        Failure::Usage("--state-root DIR is required (no XDG_STATE_HOME or HOME set)".into())
-    })?;
+    let state_root = state_root.unwrap_or_else(default_state_root);
     let text = std::fs::read_to_string(&path)
         .map_err(|e| Failure::Runtime(format!("read {path}: {e}")))?;
     let db = open_db(&state_root)?;

@@ -5,7 +5,7 @@
 //! Verification + authorization come from the shared dispatch-token
 //! crate; the actor on every decision is the verified token `sub`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
@@ -24,40 +24,19 @@ fn main() -> ExitCode {
 }
 
 fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    let uds_http::cli::ServeFlags {
-        data_dir,
-        socket: socket_override,
-        verify_key_hex,
-        verify_key_file,
-    } = match uds_http::cli::parse_serve_flags("designer-api", USAGE, args) {
+    let flags = match uds_http::cli::parse_serve_flags("designer-api", USAGE, args) {
         Ok(f) => f,
         Err(code) => return code,
     };
-    // The positional is the data ROOT; /designer is appended.
-    let data_dir = match designer::cli::resolve_data_dir(data_dir) {
-        Ok((dir, source)) => {
-            eprintln!("designer-api serve: data dir {dir} (from {source})");
-            dir
-        }
-        Err(e) => {
-            eprintln!("designer-api serve: {e}");
-            return ExitCode::from(2);
-        }
-    };
+    let layout = flags.layout();
+    let data_dir = designer::cli::data_dir(&layout);
     let dirs = DataDirs::at(&data_dir);
 
-    // The verification key (public counterpart of the auth seed
-    // dispatch-web mints tokens from). Precedence: explicit hex, then
-    // an explicit key file, then the conventional keys under
-    // <data-dir>/keys (prod before dev). Note the keys often live in
-    // the dispatcher tree (data/keys), not the designer subtree, so
-    // deployments pass --auth-verify-key-file. No key means no
-    // authenticated writes are possible, so refuse to start.
-    let verify_key_hex = match dispatch_token::keyfile::resolve_verify_key(
-        Path::new(&data_dir),
-        verify_key_hex,
-        verify_key_file.as_deref(),
-    ) {
+    // The verification key (public counterpart of the auth seed dispatch-web
+    // mints tokens from) is a file in the deployment's keys dir -- shared with
+    // every other api binary, not private to the designer subtree. No key
+    // means no authenticated writes are possible, so refuse to start.
+    let verify_key_hex = match dispatch_token::keyfile::resolve_verify_key(&layout.keys()) {
         Ok(k) => k,
         Err(msg) => {
             eprintln!("designer-api serve: {msg}");
@@ -147,15 +126,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     }
 
     // Socket: explicit override, else the canonical
-    // <root>/state/designer-api.sock from the resolved data root
-    // (URLINUX_DATA_ROOT / deploy.env), so it lands where dispatch-web
-    // connects regardless of whether <data-dir> was passed as the explicit
-    // designer subtree. Only with no data root at all does it fall back under
-    // the designer dir.
-    let socket = socket_override
-        .map(PathBuf::from)
-        .or_else(|| deploy_env::data_root().ok().flatten().map(|r| r.layout().socket("designer-api")))
-        .unwrap_or_else(|| dirs.root.join("state/designer-api.sock"));
+    let socket = layout.socket("designer-api");
     if let Some(parent) = socket.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

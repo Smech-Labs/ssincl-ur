@@ -111,8 +111,8 @@ fn default_true() -> bool {
     true
 }
 
-/// Resolve a path that may be absolute or data-root-relative (dispatcher
-/// config carries either) against the layout root.
+/// Resolve a path that may be absolute or state-root-relative (the
+/// topology carries either) against the layout's state root.
 fn anchor(root: &Path, p: &Path) -> PathBuf {
     if p.is_absolute() { p.to_path_buf() } else { root.join(p) }
 }
@@ -121,25 +121,29 @@ fn anchor(root: &Path, p: &Path) -> PathBuf {
 /// Every release-mode registry becomes a layer; bootstrap registries
 /// (Fedora-seed floors) are skipped. A registry with no primary realizing
 /// stage repo is skipped with a note rather than erroring the whole sweep.
+///
+/// The source is the machine-written topology, not `/etc` -- registries and
+/// stage repos live there because the layout API rewrites them at runtime.
 fn discover_layers(
     layout: &Layout,
     explicit_dispatch: Option<&Path>,
 ) -> Result<Vec<Layer>, String> {
     let path = explicit_dispatch
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| layout.config_file("dispatch.toml"));
+        .unwrap_or_else(|| layout.topology());
     let text = std::fs::read_to_string(&path).map_err(|e| {
         format!(
             "read dispatcher config {}: {e}\n  \
-             (no [[layer]] configured, so the watched repos come from dispatch.toml; \
-             point `dispatch_config` at it or add explicit [[layer]] entries)",
+             (no [[layer]] configured, so the watched repos come from the \
+             topology; run `dispatch init` or add explicit [[layer]] entries)",
             path.display()
         )
     })?;
     let dispatch: DispatchConfig =
         toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))?;
 
-    let root = layout.root();
+    let root = layout.statedir();
+    let root = root.as_path();
     let mut layers = Vec::new();
     for reg in &dispatch.registries {
         if reg.default_mode != "release" {
@@ -183,7 +187,7 @@ fn discover_layers(
 }
 
 /// Resolve `watch` config. `explicit_config` overrides the default location
-/// (`<root>/config/bump-watcher.toml`); a missing file uses built-in
+/// (`/etc/dispatcher/bump-watcher.toml`); a missing file uses built-in
 /// defaults. `designer_mcp_bin` is the fallback designer-mcp binary (the
 /// sibling of the running executable) used when the config does not name one.
 pub fn resolve(
@@ -219,11 +223,8 @@ pub fn resolve(
 
     let floor = file.floor.map(|name| layout.repo().join(name));
     let designer_bin = file.designer_mcp.as_deref().unwrap_or(designer_mcp_bin);
-    let designer_command = vec![
-        designer_bin.to_string(),
-        "serve".to_string(),
-        layout.root().display().to_string(),
-    ];
+    // designer-mcp takes no path: its tree is the deployment layout.
+    let designer_command = vec![designer_bin.to_string(), "serve".to_string()];
 
     Ok(Resolved {
         reconciler: Reconciler { layers, floor },
@@ -237,28 +238,34 @@ pub fn resolve(
 mod tests {
     use super::*;
 
-    /// Write a minimal dispatch.toml under <root>/config with the given
-    /// (registry-name, stage-repo-name, mode) rows; every stage repo roots
-    /// at <root>/repo/<Titlecased-name-or-explicit>.
+    /// The topology path under a test root.
+    fn topology_at(root: &Path) -> PathBuf {
+        Layout::under(root).topology()
+    }
+
+    /// Write a minimal topology.toml with the given (registry-name,
+    /// stage-repo-name, mode) rows; every stage repo roots at
+    /// <state>/repo/<Titlecased-name-or-explicit>.
     fn write_dispatch(root: &Path, regs: &[(&str, &str, &str, &str)]) {
-        std::fs::create_dir_all(root.join("config")).unwrap();
+        let topology = topology_at(root);
+        std::fs::create_dir_all(topology.parent().unwrap()).unwrap();
         let mut s = String::new();
+        // State-root-relative paths on purpose: the topology carries either
+        // form, and `anchor` resolving them is part of what this exercises.
         for (name, mode, _sr, _repo) in regs {
             s.push_str(&format!(
                 "[[registries]]\nname = \"{name}\"\ngit_url = \"x\"\n\
-                 local_path = \"{}/recipes/{name}\"\n\
-                 default_mode = \"{mode}\"\n\n",
-                root.display()
+                 local_path = \"recipes/{name}\"\n\
+                 default_mode = \"{mode}\"\n\n"
             ));
         }
         for (name, _mode, sr, repo) in regs {
             s.push_str(&format!(
-                "[[stage_repos]]\nname = \"{sr}\"\nroot = \"{}/repo/{repo}\"\n\
-                 trust_root_path = \"x\"\nrealizes = \"{name}\"\nprimary = true\n\n",
-                root.display()
+                "[[stage_repos]]\nname = \"{sr}\"\nroot = \"repo/{repo}\"\n\
+                 trust_root_path = \"x\"\nrealizes = \"{name}\"\nprimary = true\n\n"
             ));
         }
-        std::fs::write(root.join("config/dispatch.toml"), s).unwrap();
+        std::fs::write(&topology, s).unwrap();
     }
 
     #[test]
@@ -272,29 +279,29 @@ mod tests {
                 ("bootstrap", "bootstrap", "stage0", "stage0"),
             ],
         );
-        let layout = Layout::new(root.path());
+        let layout = Layout::under(root.path());
         let r = resolve(&layout, None, "designer-mcp").unwrap();
         // Bootstrap registry skipped; release ones discovered in order.
         let names: Vec<_> = r.reconciler.layers.iter().map(|l| l.registry_name.clone()).collect();
         assert_eq!(names, vec!["base", "common"]);
-        assert_eq!(r.reconciler.layers[0].registry_root, root.path().join("recipes/base"));
-        assert_eq!(r.reconciler.layers[0].repo, root.path().join("repo/Base"));
+        assert_eq!(r.reconciler.layers[0].registry_root, Layout::under(root.path()).statedir().join("recipes/base"));
+        assert_eq!(r.reconciler.layers[0].repo, Layout::under(root.path()).statedir().join("repo/Base"));
         assert_eq!(r.reconciler.layers[0].closure, "base-bumps");
-        assert_eq!(r.reconciler.layers[1].repo, root.path().join("repo/Common"));
-        assert_eq!(r.db_path, root.path().join("state/bump-watcher/state.db"));
-        assert_eq!(r.designer_command, vec!["designer-mcp", "serve", &root.path().display().to_string()]);
+        assert_eq!(r.reconciler.layers[1].repo, Layout::under(root.path()).statedir().join("repo/Common"));
+        assert_eq!(r.db_path, Layout::under(root.path()).state().join("bump-watcher/state.db"));
+        assert_eq!(r.designer_command, vec!["designer-mcp", "serve"]);
         assert_eq!(r.interval, Duration::from_secs(900));
     }
 
     #[test]
     fn no_layers_and_no_dispatch_config_errors_loud() {
         let root = tempfile::tempdir().unwrap();
-        let layout = Layout::new(root.path());
+        let layout = Layout::under(root.path());
         let e = match resolve(&layout, None, "designer-mcp") {
             Ok(_) => panic!("expected error with no dispatch.toml"),
             Err(e) => e,
         };
-        assert!(e.contains("dispatch.toml"), "{e}");
+        assert!(e.contains("topology.toml"), "{e}");
     }
 
     #[test]
@@ -308,14 +315,14 @@ mod tests {
             ],
         );
         // Drop the orphan's stage repo so it has no primary realizer.
-        let cfg = root.path().join("config/dispatch.toml");
+        let cfg = topology_at(root.path());
         let text = std::fs::read_to_string(&cfg).unwrap();
         let text = text.replace(
-            &format!("[[stage_repos]]\nname = \"missing-stage\"\nroot = \"{}/repo/Orphan\"\ntrust_root_path = \"x\"\nrealizes = \"orphan\"\nprimary = true\n\n", root.path().display()),
+            "[[stage_repos]]\nname = \"missing-stage\"\nroot = \"repo/Orphan\"\ntrust_root_path = \"x\"\nrealizes = \"orphan\"\nprimary = true\n\n",
             "",
         );
         std::fs::write(&cfg, text).unwrap();
-        let layout = Layout::new(root.path());
+        let layout = Layout::under(root.path());
         let r = resolve(&layout, None, "designer-mcp").unwrap();
         let names: Vec<_> = r.reconciler.layers.iter().map(|l| l.registry_name.clone()).collect();
         assert_eq!(names, vec!["base"]);
@@ -324,24 +331,23 @@ mod tests {
     #[test]
     fn discovery_skips_registry_whose_primary_repo_disables_watch_bump() {
         let root = tempfile::tempdir().unwrap();
-        let cfg_dir = root.path().join("config");
-        std::fs::create_dir_all(&cfg_dir).unwrap();
+        let topology = topology_at(root.path());
+        std::fs::create_dir_all(topology.parent().unwrap()).unwrap();
         std::fs::write(
-            cfg_dir.join("dispatch.toml"),
+            &topology,
             format!(
                 "[[registries]]\nname = \"base\"\ngit_url = \"x\"\n\
-                 local_path = \"{r}/recipes/base\"\ndefault_mode = \"release\"\n\n\
+                 local_path = \"recipes/base\"\ndefault_mode = \"release\"\n\n\
                  [[registries]]\nname = \"muted\"\ngit_url = \"x\"\n\
-                 local_path = \"{r}/recipes/muted\"\ndefault_mode = \"release\"\n\n\
-                 [[stage_repos]]\nname = \"bs\"\nroot = \"{r}/repo/Base\"\n\
+                 local_path = \"recipes/muted\"\ndefault_mode = \"release\"\n\n\
+                 [[stage_repos]]\nname = \"bs\"\nroot = \"repo/Base\"\n\
                  trust_root_path = \"x\"\nrealizes = \"base\"\nprimary = true\n\n\
-                 [[stage_repos]]\nname = \"ms\"\nroot = \"{r}/repo/Muted\"\n\
+                 [[stage_repos]]\nname = \"ms\"\nroot = \"repo/Muted\"\n\
                  trust_root_path = \"x\"\nrealizes = \"muted\"\nprimary = true\nwatch_bump = false\n",
-                r = root.path().display()
             ),
         )
         .unwrap();
-        let layout = Layout::new(root.path());
+        let layout = Layout::under(root.path());
         let r = resolve(&layout, None, "designer-mcp").unwrap();
         let names: Vec<_> = r.reconciler.layers.iter().map(|l| l.registry_name.clone()).collect();
         assert_eq!(names, vec!["base"], "watch_bump=false registry must be skipped");
@@ -366,7 +372,7 @@ mod tests {
         .unwrap();
         let bw = root.path().join("bw.toml");
         std::fs::write(&bw, format!("dispatch_config = \"{}\"\n", alt.display())).unwrap();
-        let layout = Layout::new(root.path());
+        let layout = Layout::under(root.path());
         let r = resolve(&layout, Some(&bw), "designer-mcp").unwrap();
         let names: Vec<_> = r.reconciler.layers.iter().map(|l| l.registry_name.clone()).collect();
         assert_eq!(names, vec!["common"]);
@@ -384,10 +390,10 @@ mod tests {
              [[layer]]\nregistry = \"common\"\nrepo = \"Common\"\nclosure = \"custom\"\n",
         )
         .unwrap();
-        let layout = Layout::new(root.path());
+        let layout = Layout::under(root.path());
         let r = resolve(&layout, Some(&cfg), "fallback").unwrap();
         assert_eq!(r.interval, Duration::from_secs(120));
-        assert_eq!(r.reconciler.floor, Some(root.path().join("repo/Buildroot-1.5")));
+        assert_eq!(r.reconciler.floor, Some(Layout::under(root.path()).repo().join("Buildroot-1.5")));
         assert_eq!(r.designer_command[0], "/opt/designer-mcp");
         assert_eq!(r.reconciler.layers[0].closure, "base-bumps"); // default <name>-bumps
         assert_eq!(r.reconciler.layers[1].closure, "custom"); // explicit override

@@ -29,6 +29,49 @@ use tower::ServiceExt;
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SEED: [u8; 32] = [7u8; 32];
 
+/// The operator half of a test deployment. Carries no paths, no topology
+/// and no key material -- exactly what /etc/dispatcher/dispatch.toml is
+/// allowed to hold.
+const BASE_DISPATCH_TOML: &str = "worker_mode = \"noop\"\n";
+
+/// Materialize a deployment tree under `root`: the operator config in
+/// /etc, the topology in /var/lib, and the auth key in the gated keys dir.
+/// `repo_extra` is appended to the single stage-repo entry.
+fn write_layout_tree(root: &Path, repo_extra: &str) -> deploy_env::Layout {
+    let layout = deploy_env::Layout::under(root);
+    fs::create_dir_all(layout.sysconf()).unwrap();
+    fs::create_dir_all(layout.keys()).unwrap();
+    fs::create_dir_all(layout.state()).unwrap();
+
+    fs::write(layout.config_file("dispatch.toml"), BASE_DISPATCH_TOML).unwrap();
+    fs::write(layout.key_file("auth.pub.hex"), "00".repeat(32)).unwrap();
+    fs::write(
+        layout.topology(),
+        format!(
+            r#"[[registries]]
+name = "base"
+git_url = "file:///r/base"
+local_path = "{base}"
+default_mode = "release"
+
+[[stage_repos]]
+name = "Base"
+root = "{repo}"
+trust_root_path = "{trust}"
+kind = "native"
+realizes = "base"
+primary = true
+buildroot_repo = "Buildroot-1.5"
+{repo_extra}"#,
+            base = root.join("r/base").display(),
+            repo = root.join("repo/Base").display(),
+            trust = root.join("t/Base.root.json").display(),
+        ),
+    )
+    .unwrap();
+    layout
+}
+
 fn keypair() -> ([u8; 64], [u8; 32]) {
     let s = SigningKey::from_bytes(&SEED);
     let p = s.verifying_key().to_bytes();
@@ -1061,38 +1104,9 @@ async fn patch_repo_persists_to_the_worker_facing_config_file() {
     use dispatcher::{LayoutControl, LayoutWriter, Topology, load_config};
 
     let tmp = tempfile::tempdir().unwrap();
-    let state_dir = tmp.path().join("state");
-    fs::create_dir_all(&state_dir).unwrap();
-    let cfg_path = tmp.path().join("dispatch.toml");
-    let toml = format!(
-        r#"socket_path = "{sock}"
-state_dir = "{state}"
-auth_verify_key_hex = "{key}"
-
-[[registries]]
-name = "base"
-git_url = "file:///r/base"
-local_path = "{base}"
-default_mode = "release"
-
-[[stage_repos]]
-name = "Base"
-root = "{repo}"
-trust_root_path = "{trust}"
-kind = "native"
-realizes = "base"
-primary = true
-buildroot_repo = "Buildroot-1.5"
-"#,
-        sock = tmp.path().join("api.sock").display(),
-        state = state_dir.display(),
-        key = "00".repeat(32),
-        base = tmp.path().join("r/base").display(),
-        repo = tmp.path().join("repo/Base").display(),
-        trust = tmp.path().join("t/Base.root.json").display(),
-    );
-    fs::write(&cfg_path, &toml).unwrap();
-    let base = load_config(&cfg_path).expect("load base config");
+    let layout = write_layout_tree(tmp.path(), "");
+    let state_dir = layout.state();
+    let base = load_config(&layout).expect("load base config");
 
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
     let scheduler = Arc::new(LocalScheduler::new(
@@ -1116,7 +1130,7 @@ buildroot_repo = "Buildroot-1.5"
         executor,
         events: bus,
         topology: Arc::new(RwLock::new(Topology::from_config(&base))),
-        layout: Arc::new(LayoutControl::new(Some(LayoutWriter::new(cfg_path.clone(), base)))),
+        layout: Arc::new(LayoutControl::new(Some(LayoutWriter::new(layout.topology())))),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
@@ -1138,10 +1152,15 @@ buildroot_repo = "Buildroot-1.5"
 
     // The worker-facing file was rewritten and still re-loads, carrying the
     // change -- this is what a freshly-spawned worker would read.
-    let reloaded = load_config(&cfg_path).expect("reload rewritten config");
+    let reloaded = load_config(&layout).expect("reload rewritten config");
     assert_eq!(
         reloaded.stage_repos[0].buildroot_repo.as_deref(),
         Some("Buildroot-2.1")
+    );
+    // /etc is operator-owned: the daemon rewrote only the topology.
+    assert_eq!(
+        fs::read_to_string(layout.config_file("dispatch.toml")).unwrap(),
+        BASE_DISPATCH_TOML,
     );
 }
 
@@ -1152,40 +1171,10 @@ async fn reload_trust_installs_and_revokes_a_key_without_ever_persisting_it() {
     let tmp = tempfile::tempdir().unwrap();
     let state_dir = tmp.path().join("state");
     let key_dir = tmp.path().join("keys");
-    fs::create_dir_all(&state_dir).unwrap();
-    fs::create_dir_all(&key_dir).unwrap();
-    let cfg_path = tmp.path().join("dispatch.toml");
-    let toml = format!(
-        r#"socket_path = "{sock}"
-state_dir = "{state}"
-auth_verify_key_hex = "{key}"
-trust_key_dir = "{keys}"
-
-[[registries]]
-name = "base"
-git_url = "file:///r/base"
-local_path = "{base}"
-default_mode = "release"
-
-[[stage_repos]]
-name = "Base"
-root = "{repo}"
-trust_root_path = "{trust}"
-kind = "native"
-realizes = "base"
-primary = true
-buildroot_repo = "Buildroot-1.5"
-"#,
-        sock = tmp.path().join("api.sock").display(),
-        state = state_dir.display(),
-        key = "00".repeat(32),
-        keys = key_dir.display(),
-        base = tmp.path().join("r/base").display(),
-        repo = tmp.path().join("repo/Base").display(),
-        trust = tmp.path().join("t/Base.root.json").display(),
-    );
-    fs::write(&cfg_path, &toml).unwrap();
-    let base = load_config(&cfg_path).expect("load base config");
+    let layout = write_layout_tree(tmp.path(), "");
+    let state_dir = layout.state();
+    let key_dir = layout.keys();
+    let base = load_config(&layout).expect("load base config");
     assert_eq!(base.stage_repos[0].signing_key_seed_hex, None, "no key file yet");
 
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
@@ -1211,8 +1200,7 @@ buildroot_repo = "Buildroot-1.5"
         events: bus,
         topology: Arc::new(RwLock::new(Topology::from_config(&base))),
         layout: Arc::new(LayoutControl::new(Some(LayoutWriter::new(
-            cfg_path.clone(),
-            base,
+            layout.topology(),
         )))),
         converge: Default::default(),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
@@ -1267,8 +1255,8 @@ buildroot_repo = "Buildroot-1.5"
     // re-resolves it from `trust_key_dir` when it re-reads the file.
     let persisted = store.load_topology().unwrap().expect("topology persisted");
     assert_eq!(persisted.stage_repos[0].signing_key_seed_hex, None);
-    assert!(!fs::read_to_string(&cfg_path).unwrap().contains(&seed));
-    let reloaded = load_config(&cfg_path).expect("reload rewritten config");
+    assert!(!fs::read_to_string(layout.topology()).unwrap().contains(&seed));
+    let reloaded = load_config(&layout).expect("reload rewritten config");
     assert_eq!(
         reloaded.stage_repos[0].signing_key_seed_hex.as_deref(),
         Some(seed.as_str()),
@@ -1284,7 +1272,7 @@ buildroot_repo = "Buildroot-1.5"
         None
     );
     assert_eq!(
-        load_config(&cfg_path).unwrap().stage_repos[0].signing_key_seed_hex,
+        load_config(&layout).unwrap().stage_repos[0].signing_key_seed_hex,
         None
     );
 }

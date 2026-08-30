@@ -31,26 +31,13 @@ fn main() -> ExitCode {
     }
 }
 
-fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
-    let data_dir = match args.next() {
-        Some(d) => d,
-        None => match deploy_env::resolve_data_dir(None, "") {
-            Ok(r) => {
-                eprintln!(
-                    "upstream-resolver-mcp serve: data dir {} (from {})",
-                    r.path.display(),
-                    r.source
-                );
-                r.path.display().to_string()
-            }
-            Err(e) => {
-                eprintln!("upstream-resolver-mcp serve: {e}");
-                return ExitCode::from(2);
-            }
-        },
+fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let flags = match uds_http::cli::parse_serve_flags("upstream-resolver-mcp", USAGE, args) {
+        Ok(f) => f,
+        Err(code) => return code,
     };
-    let dirs = DataDirs::at(&data_dir);
-    let cfg = match Config::read_or_default(&dirs.root.join("upstream-resolver.toml")) {
+    let dirs = DataDirs::new(flags.layout());
+    let cfg = match Config::read_or_default(&dirs.config_file()) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("upstream-resolver-mcp serve: config: {e}");

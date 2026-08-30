@@ -1,25 +1,37 @@
 //! Shared CLI-shim helpers for the three binaries.
 
-/// The subtree the designer binaries own under the data root.
+use std::path::PathBuf;
+
+/// The subtree the designer binaries own under the state root.
 pub const DATA_SUFFIX: &str = "designer";
 
-/// Resolve the designer data dir from a `<data-root>` argument.
+/// The designer's data dir for a given deployment layout.
 ///
-/// The argument is the data ROOT (`/data`), never the component
-/// subdir: `/designer` is appended here, the same way an omitted
-/// argument resolves via `$URLINUX_DATA_ROOT` / deploy.env and gets
-/// the suffix. So `Some("/data")` and `None` (with the env set) both
-/// yield `/data/designer` -- the operator never types `/designer`.
-/// Passing the already-suffixed `/data/designer` is a hard error
-/// (deploy_env::resolve_component). Returns `(dir, source)` for
-/// logging, or the error text to print.
-pub fn resolve_data_dir(explicit_root: Option<String>) -> Result<(String, String), String> {
-    match deploy_env::resolve_component(explicit_root.map(std::path::PathBuf::from), DATA_SUFFIX) {
-        Ok(r) => Ok((r.path.display().to_string(), r.source.to_string())),
-        Err(e) => Err(e.to_string()),
-    }
+/// There is no `<data-root>` argument any more: the tree is
+/// `/var/lib/dispatcher/designer`, fixed by the deployment layout. The
+/// hidden `--root` the test harness passes re-roots the whole tree, not
+/// this one subdir, so a spawned binary stays internally consistent.
+pub fn data_dir(layout: &deploy_env::Layout) -> PathBuf {
+    layout.component(DATA_SUFFIX)
 }
 
-pub fn implied_data_dir() -> Result<(String, String), String> {
-    resolve_data_dir(None)
+/// The installed system's designer data dir.
+pub fn implied_data_dir() -> PathBuf {
+    data_dir(&deploy_env::Layout::system())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_designer_owns_one_subtree_of_the_state_root() {
+        assert_eq!(implied_data_dir(), PathBuf::from("/var/lib/dispatcher/designer"));
+    }
+
+    #[test]
+    fn a_test_root_reroots_the_designer_tree_too() {
+        let l = deploy_env::Layout::under("/stage");
+        assert_eq!(data_dir(&l), PathBuf::from("/stage/var/lib/dispatcher/designer"));
+    }
 }

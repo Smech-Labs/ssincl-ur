@@ -21,14 +21,13 @@ use deploy_env::Layout;
 
 const SCAN_USAGE: &str = "usage: bump-watcher scan --repo <repo> [--repo <repo>...] \
                           --pins <pins.toml> [--floor <buildroot>] [--json]";
-const WATCH_USAGE: &str = "usage: bump-watcher watch [--config <file>] [--data-root <dir>] \
-                           [--once] [--dry-run]\n  \
+const WATCH_USAGE: &str = "usage: bump-watcher watch [--once] [--dry-run]\n  \
                            The watched repos are the dispatcher's ACTIVE release registries, \
-                           discovered from <data-root>/config/dispatch.toml -- not a hardcoded \
-                           list. Closures, interval, floor, the designer-mcp command and an \
-                           optional explicit [[layer]] override are read from \
-                           <data-root>/config/bump-watcher.toml (or --config); every path is \
-                           derived from the data root (--data-root, else URLINUX_DATA_ROOT).";
+                           discovered from /var/lib/dispatcher/topology.toml -- not a \
+                           hardcoded list. Closures, interval, floor, the designer-mcp \
+                           command and an optional explicit [[layer]] override are read from \
+                           /etc/dispatcher/bump-watcher.toml. Paths are fixed by the \
+                           deployment layout; see docs/design/deployment-layout.md.";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -119,14 +118,13 @@ fn cmd_scan(mut args: impl Iterator<Item = String>) -> ExitCode {
 }
 
 fn cmd_watch(mut args: impl Iterator<Item = String>) -> ExitCode {
-    let mut data_root: Option<PathBuf> = None;
-    let mut config_path: Option<PathBuf> = None;
+    let mut root: Option<PathBuf> = None;
     let mut once = false;
     let mut dry_run = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--data-root" => data_root = args.next().map(PathBuf::from),
-            "--config" => config_path = args.next().map(PathBuf::from),
+            // Hidden test-harness escape hatch; see deploy-env's `Layout`.
+            "--root" => root = args.next().map(PathBuf::from),
             "--once" => once = true,
             "--dry-run" => dry_run = true,
             other => {
@@ -136,17 +134,8 @@ fn cmd_watch(mut args: impl Iterator<Item = String>) -> ExitCode {
         }
     }
 
-    let layout = match data_root {
-        Some(root) => Layout::new(root),
-        None => match deploy_env::resolve_layout(None) {
-            Ok((layout, _)) => layout,
-            Err(e) => {
-                eprintln!("bump-watcher watch: resolve data root: {e}\n{WATCH_USAGE}");
-                return ExitCode::from(2);
-            }
-        },
-    };
-    let resolved = match config::resolve(&layout, config_path.as_deref(), &default_designer_mcp_bin()) {
+    let layout = Layout::from_root_arg(root);
+    let resolved = match config::resolve(&layout, None, &default_designer_mcp_bin()) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("bump-watcher watch: {e}");

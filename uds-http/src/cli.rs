@@ -22,21 +22,28 @@ where
     }
 }
 
-/// The flags every `*-api serve` accepts. The positional argument (the
-/// data dir / root) is `data_dir`; resolving it into a concrete path is
-/// per-binary.
+/// The flags every `*-api serve` accepts.
+///
+/// There is exactly one, and it is not for operators: `--root` re-roots
+/// the whole FHS tree so the integration suites can spawn a real binary
+/// against a tempdir. It is absent from every usage string, from every
+/// unit file, and from the docs. Deployed daemons pass nothing -- their
+/// paths are the compiled-in constants in `deploy-env`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ServeFlags {
-    pub data_dir: Option<String>,
-    pub socket: Option<String>,
-    pub verify_key_hex: Option<String>,
-    pub verify_key_file: Option<String>,
+    pub root: Option<String>,
 }
 
-/// Parse the common serve preamble. On an unknown `--flag` prints a
-/// `{bin} serve: unknown flag ...` message plus `usage` and returns
-/// `Err(ExitCode::from(2))`. A later positional overrides an earlier one,
-/// matching the previous per-binary loops.
+impl ServeFlags {
+    /// The deployment layout these flags select.
+    pub fn layout(&self) -> deploy_env::Layout {
+        deploy_env::Layout::from_root_arg(self.root.as_ref().map(std::path::PathBuf::from))
+    }
+}
+
+/// Parse the common serve preamble. On an unknown flag or a stray
+/// positional, prints a `{bin} serve: ...` message plus `usage` and
+/// returns `Err(ExitCode::from(2))`.
 pub fn parse_serve_flags<I: Iterator<Item = String>>(
     bin: &str,
     usage: &str,
@@ -45,14 +52,24 @@ pub fn parse_serve_flags<I: Iterator<Item = String>>(
     let mut flags = ServeFlags::default();
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--socket" => flags.socket = args.next(),
-            "--auth-verify-key-hex" => flags.verify_key_hex = args.next(),
-            "--auth-verify-key-file" => flags.verify_key_file = args.next(),
+            "--root" => match args.next() {
+                Some(v) => flags.root = Some(v),
+                None => {
+                    eprintln!("{bin} serve: --root needs a path\n\n{usage}");
+                    return Err(ExitCode::from(2));
+                }
+            },
             other if other.starts_with("--") => {
                 eprintln!("{bin} serve: unknown flag {other:?}\n\n{usage}");
                 return Err(ExitCode::from(2));
             }
-            other => flags.data_dir = Some(other.to_string()),
+            other => {
+                eprintln!(
+                    "{bin} serve: unexpected argument {other:?} -- paths are not \
+                     configurable; see /etc/dispatcher\n\n{usage}"
+                );
+                return Err(ExitCode::from(2));
+            }
         }
     }
     Ok(flags)
@@ -70,13 +87,13 @@ mod tests {
     #[test]
     fn api_main_runs_serve_with_remaining_args() {
         let seen: Cell<Option<Vec<String>>> = Cell::new(None);
-        api_main("b", "1", "u", argv(&["serve", "/data", "--socket", "s"]), |rest| {
+        api_main("b", "1", "u", argv(&["serve", "--root", "/stage"]), |rest| {
             seen.set(Some(rest.collect()));
             ExitCode::SUCCESS
         });
         assert_eq!(
             seen.take(),
-            Some(vec!["/data".to_string(), "--socket".to_string(), "s".to_string()])
+            Some(vec!["--root".to_string(), "/stage".to_string()])
         );
     }
 
@@ -93,30 +110,27 @@ mod tests {
     }
 
     #[test]
-    fn parse_serve_flags_collects_all_fields() {
-        let f = parse_serve_flags(
-            "b",
-            "u",
-            argv(&[
-                "/root",
-                "--socket",
-                "/s.sock",
-                "--auth-verify-key-hex",
-                "deadbeef",
-                "--auth-verify-key-file",
-                "/k.hex",
-            ]),
-        )
-        .unwrap();
-        assert_eq!(
-            f,
-            ServeFlags {
-                data_dir: Some("/root".into()),
-                socket: Some("/s.sock".into()),
-                verify_key_hex: Some("deadbeef".into()),
-                verify_key_file: Some("/k.hex".into()),
-            }
-        );
+    fn parse_serve_flags_takes_the_hidden_root() {
+        let f = parse_serve_flags("b", "u", argv(&["--root", "/stage"])).unwrap();
+        assert_eq!(f, ServeFlags { root: Some("/stage".into()) });
+        assert_eq!(f.layout(), deploy_env::Layout::under("/stage"));
+    }
+
+    #[test]
+    fn no_flags_is_the_system_layout() {
+        let f = parse_serve_flags("b", "u", argv(&[])).unwrap();
+        assert_eq!(f, ServeFlags::default());
+        assert_eq!(f.layout(), deploy_env::Layout::system());
+    }
+
+    #[test]
+    fn a_bare_positional_is_refused_not_silently_taken_as_a_root() {
+        assert!(parse_serve_flags("b", "u", argv(&["/data"])).is_err());
+    }
+
+    #[test]
+    fn root_without_a_value_is_refused() {
+        assert!(parse_serve_flags("b", "u", argv(&["--root"])).is_err());
     }
 
     #[test]
@@ -125,8 +139,8 @@ mod tests {
     }
 
     #[test]
-    fn parse_serve_flags_last_positional_wins() {
-        let f = parse_serve_flags("b", "u", argv(&["a", "b"])).unwrap();
-        assert_eq!(f.data_dir, Some("b".into()));
+    fn last_root_wins() {
+        let f = parse_serve_flags("b", "u", argv(&["--root", "/a", "--root", "/b"])).unwrap();
+        assert_eq!(f.root, Some("/b".into()));
     }
 }

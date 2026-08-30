@@ -46,10 +46,14 @@ impl Default for WorkerMode {
 /// a documented config migration.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Config {
-    /// Unix domain socket path the HTTP API binds to.
+    /// Unix domain socket path the HTTP API binds to. Derived from the
+    /// deployment layout (`/run/dispatcher/api.sock`), never read from
+    /// the file: paths are not configurable.
+    #[serde(skip)]
     pub socket_path: PathBuf,
-    /// Per-daemon state directory. Holds the SQLite store, log files,
-    /// per-job event files, and the audit log.
+    /// Per-daemon state directory. Holds the SQLite store, per-job event
+    /// files, and the audit log. Derived from the deployment layout.
+    #[serde(skip)]
     pub state_dir: PathBuf,
     /// Maximum number of concurrent worker subprocesses across all
     /// in-flight layers.
@@ -57,6 +61,10 @@ pub struct Config {
     pub max_parallel_builds: usize,
     /// Hex-encoded PASETO v4 public verification key. The matching
     /// secret stays offline; the daemon only verifies tokens.
+    ///
+    /// Read from `/var/lib/dispatcher/keys/auth.pub.hex`, never from this
+    /// file: no key material is ever written into a TOML.
+    #[serde(skip)]
     pub auth_verify_key_hex: String,
     /// Which [`WorkerHarness`] the daemon constructs. See
     /// [`WorkerMode`] for the trade-offs.
@@ -79,11 +87,16 @@ pub struct Config {
     #[serde(default = "default_worker_run_pipeline")]
     pub worker_run_pipeline: bool,
     /// One entry per recipe registry the daemon knows about.
-    #[serde(default)]
+    ///
+    /// Loaded from `/var/lib/dispatcher/topology.toml`, not from this
+    /// file. The layout API rewrites the topology at runtime, so it lives
+    /// where the daemon may write; see `docs/design/topology-store.md`.
+    #[serde(skip)]
     pub registries: Vec<RegistryConfig>,
     /// One entry per stage repo. A repo's `realizes` names the registry
     /// it converges; exactly one realizer per registry is `primary`.
-    #[serde(default)]
+    /// Loaded from the topology, same as [`Config::registries`].
+    #[serde(skip)]
     pub stage_repos: Vec<StageRepoConfig>,
     /// Buildroot stage repo for a scratch / closure-designer build, which
     /// names no target repo of its own. Registry builds no longer fall
@@ -664,9 +677,11 @@ fn parallel_builds_for(cpus: usize) -> usize {
 /// API can hot-swap it without a restart. Registries and stage repos are
 /// swapped as one unit so a reader never sees a torn (registries,
 /// stage_repos) pair -- e.g. a new realizer without its registry.
-#[derive(Debug, Clone, Default, Eq, PartialEq)]
+#[derive(Debug, Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Topology {
+    #[serde(default)]
     pub registries: Vec<RegistryConfig>,
+    #[serde(default)]
     pub stage_repos: Vec<StageRepoConfig>,
 }
 
@@ -1019,13 +1034,45 @@ fn default_scratch_buildroot_repo() -> String {
     "stage0".to_string()
 }
 
-/// Read and parse a runner TOML config from disk.
+/// Read the daemon's configuration for a deployment layout.
 ///
-/// Scaffold: reads, parses, returns the deserialised [`Config`]. No
-/// cross-field validation yet (e.g., that every registry's
-/// `default_stage_repo` resolves to a configured stage repo); that
-/// lands in the implementing phase.
-pub fn load_config(path: &Path) -> Result<Config, Error> {
+/// Three sources, each owning what it should:
+///
+///   - `/etc/dispatcher/dispatch.toml` -- operator policy. Read-only to
+///     the daemon; carries no paths, no topology and no key material.
+///   - `/var/lib/dispatcher/topology.toml` -- registries and stage repos.
+///     Machine-written; absent means an empty topology, which is what a
+///     freshly installed system has until `dispatch init` seeds one.
+///   - `/var/lib/dispatcher/keys/` -- trust material, as files.
+///
+/// Every path in the returned [`Config`] comes from `layout`.
+pub fn load_config(layout: &deploy_env::Layout) -> Result<Config, Error> {
+    let path = layout.config_file("dispatch.toml");
+    let mut cfg = parse_config_file(&path)?;
+
+    cfg.socket_path = layout.socket("api");
+    cfg.state_dir = layout.state();
+    cfg.trust_key_dir = Some(layout.keys());
+
+    let topology_path = layout.topology();
+    let topology = load_topology(&topology_path)?;
+    cfg.registries = topology.registries;
+    cfg.stage_repos = topology.stage_repos;
+
+    cfg.auth_verify_key_hex = dispatch_token::keyfile::resolve_verify_key(&layout.keys())
+        .map_err(|message| Error::ConfigInvalid { message })?;
+
+    // Both the daemon and every subprocess worker come through here, so the
+    // gated trust directory wins over whatever the topology carried.
+    overlay_trust_keys(&mut cfg.stage_repos, cfg.trust_key_dir.as_deref())?;
+    normalize_federated_repos(&mut cfg.stage_repos);
+    let scratch = cfg.scratch_buildroot_repo.clone();
+    normalize_scratch_floor(&mut cfg.stage_repos, &scratch);
+    cfg.validate()?;
+    Ok(cfg)
+}
+
+fn parse_config_file(path: &Path) -> Result<Config, Error> {
     let bytes = std::fs::read(path).map_err(|source| Error::ConfigRead {
         path: path.display().to_string(),
         source,
@@ -1033,18 +1080,30 @@ pub fn load_config(path: &Path) -> Result<Config, Error> {
     let text = std::str::from_utf8(&bytes).map_err(|_| Error::ConfigInvalid {
         message: format!("config {} is not valid UTF-8", path.display()),
     })?;
-    let mut cfg: Config = toml::from_str(text).map_err(|source| Error::ConfigParse {
+    toml::from_str(text).map_err(|source| Error::ConfigParse {
         path: path.display().to_string(),
         source,
-    })?;
-    // Both the daemon and every subprocess worker come through here, so the
-    // gated trust directory wins over the file for all of them.
-    overlay_trust_keys(&mut cfg.stage_repos, cfg.trust_key_dir.as_deref())?;
-    normalize_federated_repos(&mut cfg.stage_repos);
-    let scratch = cfg.scratch_buildroot_repo.clone();
-    normalize_scratch_floor(&mut cfg.stage_repos, &scratch);
-    cfg.validate()?;
-    Ok(cfg)
+    })
+}
+
+/// Read the machine-written topology. An absent file is an empty
+/// topology, not an error: that is a freshly installed system before
+/// `dispatch init` has seeded one.
+pub fn load_topology(path: &Path) -> Result<Topology, Error> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Topology::default()),
+        Err(source) => {
+            return Err(Error::ConfigRead {
+                path: path.display().to_string(),
+                source,
+            });
+        }
+    };
+    toml::from_str(&text).map_err(|source| Error::ConfigParse {
+        path: path.display().to_string(),
+        source,
+    })
 }
 
 /// Coerce every remote federated mirror (a repo carrying a `url`) to its

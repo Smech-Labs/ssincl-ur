@@ -110,32 +110,25 @@ fn serve(args: &[String]) -> Result<(), UsageError> {
     // mode; anything else is the explicit-config mode.
     if let Some(first) = args.first() {
         if !first.starts_with("--") {
-            return serve_data_dir(Path::new(first), &args[1..]);
+            return Err(UsageError::Other(format!(
+                "unexpected argument {first:?} -- paths are fixed by the deployment layout"
+            )));
         }
     }
-    // No positional. Explicit-config mode is selected by its
-    // mode-specific flags; otherwise a resolvable data root
-    // ($URLINUX_DATA_ROOT / ~/.config/urlinux/deploy.env) implies
-    // the trivial-startup mode, same root the systemd unit passes.
-    let explicit_mode = has_explicit_mode_flag(args);
-    if !explicit_mode {
-        match deploy_env::data_root() {
-            Ok(Some(r)) => {
-                eprintln!(
-                    "dispatch-web: data dir {} (from {})",
-                    r.path.display(),
-                    r.source
-                );
-                return serve_data_dir(&r.path, args);
-            }
-            Ok(None) => {}
-            Err(e) => return Err(UsageError::Other(e.to_string())),
-        }
+    // Explicit-config mode is selected by its mode-specific flags; otherwise
+    // the deployment layout implies the trivial-startup mode.
+    if !has_explicit_mode_flag(args) {
+        let layout = deploy_env::Layout::from_root_arg(
+            parse_flag(args, "--root").map(PathBuf::from),
+        );
+        return serve_layout(&layout, args);
     }
     serve_explicit(args)
 }
 
-fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
+fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), UsageError> {
+    let data_dir = layout.statedir();
+    let data_dir = data_dir.as_path();
     let mut listen_override: Option<String> = None;
     let mut designer_dir_override: Option<PathBuf> = None;
     let mut stage_repo_override: Option<PathBuf> = None;
@@ -171,15 +164,19 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
                     UsageError::Missing("--scratch-root requires a value".into())
                 })?));
             }
+            // Already consumed when the layout was built; skip its value.
+            "--root" => {
+                it.next();
+            }
             other => {
                 return Err(UsageError::Unknown(format!(
-                    "unknown serve flag '{other}' (data-dir mode accepts --listen, --designer-dir, --stage-repo, --scratch-root, --auth-verify-key-file)"
+                    "unknown serve flag '{other}' (accepts --listen, --designer-dir, --stage-repo, --scratch-root, --auth-verify-key-file)"
                 )));
             }
         }
     }
 
-    let resolved = resolve_data_dir(data_dir)?;
+    let resolved = resolve_data_dir(layout)?;
     let mut config = resolved.config;
     if let Some(addr) = listen_override {
         config.listen = addr
@@ -365,7 +362,7 @@ fn serve_data_dir(data_dir: &Path, rest: &[String]) -> Result<(), UsageError> {
     // Package sets: /local/sets reads <data-dir>/recipes/<registry>/sets/*.toml
     // directly (only registries that declare a sets/ dir are loaded).
     let local_sets = LocalSets {
-        recipes_root: Some(Arc::new(deploy_env::Layout::new(data_dir).recipes())),
+        recipes_root: Some(Arc::new(layout.recipes())),
     };
 
     let local_tests = LocalTests {
@@ -499,6 +496,20 @@ fn serve_explicit(args: &[String]) -> Result<(), UsageError> {
 /// trivial-startup mode.
 fn has_explicit_mode_flag(args: &[String]) -> bool {
     args.iter().any(|a| a == "--config" || a == "--socket")
+}
+
+/// Value of `--flag VALUE` or `--flag=VALUE`.
+fn parse_flag(args: &[String], flag: &str) -> Option<String> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == flag {
+            return it.next().cloned();
+        }
+        if let Some(rest) = a.strip_prefix(&format!("{flag}=")) {
+            return Some(rest.to_string());
+        }
+    }
+    None
 }
 
 #[cfg(test)]

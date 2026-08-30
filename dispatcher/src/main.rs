@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use autobuilder_api::Role;
@@ -58,37 +58,19 @@ fn print_version() -> Result<(), Error> {
     Ok(())
 }
 
-/// `--config` fallback: `<data-root>/config/dispatch.toml`, the root
-/// resolving like the systemd units do ($URLINUX_DATA_ROOT, then
-/// ~/.config/urlinux/deploy.env). One stderr line names the source.
-fn implied_config_path(ctx: &str) -> Result<PathBuf, Error> {
-    match deploy_env::data_root() {
-        Ok(Some(r)) => {
-            let path = r.path.join("config/dispatch.toml");
-            eprintln!("dispatch {ctx}: config {} (from {})", path.display(), r.source);
-            Ok(path)
-        }
-        Ok(None) => Err(Error::ConfigInvalid {
-            message: format!(
-                "{ctx} needs --config <path>, or a data root via URLINUX_DATA_ROOT / \
-                 ~/.config/urlinux/deploy.env (config then defaults to \
-                 <root>/config/dispatch.toml)"
-            ),
-        }),
-        Err(e) => Err(Error::ConfigInvalid {
-            message: e.to_string(),
-        }),
-    }
+/// The deployment layout for this invocation.
+///
+/// `--root` is the hidden test-harness escape hatch that re-roots the whole
+/// FHS tree; see `deploy-env`. Deployed invocations pass nothing.
+fn layout_of(args: &[String]) -> deploy_env::Layout {
+    deploy_env::Layout::from_root_arg(parse_flag(args, "--root").map(PathBuf::from))
 }
 
 fn check_config(args: &[String]) -> Result<(), Error> {
-    let path = match args.get(2).map(PathBuf::from) {
-        Some(p) => p,
-        None => implied_config_path("check-config")?,
-    };
-    let cfg = load_config(&path)?;
-    let _daemon = Daemon::from_config(cfg, Some(path.clone()))?;
-    println!("ok: {}", path.display());
+    let layout = layout_of(args);
+    let cfg = load_config(&layout)?;
+    let _daemon = Daemon::from_config(cfg, Some(layout.topology()))?;
+    println!("ok: {}", layout.config_file("dispatch.toml").display());
     Ok(())
 }
 
@@ -96,18 +78,17 @@ fn serve_stub() -> Result<(), Error> {
     serve(&std::env::args().collect::<Vec<_>>())
 }
 
-/// Install the per-distro probe build-flag policy from
-/// `<config-dir>/probes.toml`, once per process, before any build
-/// runs. An absent file leaves the built-in reference default in place
-/// (the same text `make init` installs), so a clone that has not yet
-/// installed one still builds. A present-but-malformed file is a hard
-/// error -- a broken policy must never silently degrade to the default.
-/// See docs/design/probe-config.md.
-fn activate_probe_policy(config_path: &Path) -> Result<(), Error> {
-    let probes = config_path
-        .parent()
-        .map(|d| d.join("probes.toml"))
-        .unwrap_or_else(|| PathBuf::from("probes.toml"));
+/// Install the per-distro probe build-flag policy, once per process,
+/// before any build runs.
+///
+/// An operator override at `/etc/dispatcher/probes.toml` wins; otherwise the
+/// package's own `/usr/share/dispatcher/probes.toml`; otherwise the built-in
+/// reference default, which is the same text the package ships. A
+/// present-but-malformed file is a hard error -- a broken policy must never
+/// silently degrade to the default. See docs/design/probe-config.md.
+fn activate_probe_policy(layout: &deploy_env::Layout) -> Result<(), Error> {
+    let etc = layout.config_file("probes.toml");
+    let probes = if etc.exists() { etc } else { layout.pkgdata("probes.toml") };
     let source = if probes.exists() {
         let policy =
             autobuilder_core::ProbePolicy::load(&probes).map_err(|e| Error::ConfigInvalid {
@@ -131,24 +112,12 @@ fn activate_probe_policy(config_path: &Path) -> Result<(), Error> {
 }
 
 fn serve(args: &[String]) -> Result<(), Error> {
-    let path = args
-        .iter()
-        .skip(2)
-        .position(|a| a == "--config")
-        .and_then(|i| args.get(i + 3))
-        .map(PathBuf::from)
-        .or_else(|| {
-            args.iter()
-                .skip(2)
-                .find_map(|a| a.strip_prefix("--config=").map(PathBuf::from))
-        });
-    let path = match path {
-        Some(p) => p,
-        None => implied_config_path("serve")?,
-    };
-    let cfg = load_config(&path)?;
-    activate_probe_policy(&path)?;
-    let daemon = Daemon::from_config(cfg, Some(path.clone()))?;
+    let layout = layout_of(args);
+    let cfg = load_config(&layout)?;
+    activate_probe_policy(&layout)?;
+    // The daemon persists topology mutations, so hand it the topology
+    // path -- /etc stays read-only to the dispatch user.
+    let daemon = Daemon::from_config(cfg, Some(layout.topology()))?;
     daemon.run()
 }
 
@@ -162,17 +131,14 @@ fn worker(args: &[String]) -> Result<(), Error> {
     let job_id = parse_flag(args, "--job").ok_or_else(|| Error::ConfigInvalid {
         message: "worker requires --job <id>".into(),
     })?;
-    let config_path = match parse_flag(args, "--config").map(PathBuf::from) {
-        Some(p) => p,
-        None => implied_config_path("worker")?,
-    };
+    let layout = layout_of(args);
 
-    println!("dispatch worker: job_id={job_id} config={}", config_path.display());
-    activate_probe_policy(&config_path)?;
-    run_demo_worker(DemoWorkerArgs {
-        job_id,
-        config_path,
-    })
+    println!(
+        "dispatch worker: job_id={job_id} config={}",
+        layout.config_file("dispatch.toml").display()
+    );
+    activate_probe_policy(&layout)?;
+    run_demo_worker(DemoWorkerArgs { job_id, layout })
 }
 
 /// `base-sync` subcommand body. Mirror every `[[stage_repos]]` entry
@@ -187,12 +153,9 @@ fn worker(args: &[String]) -> Result<(), Error> {
 /// dispatch base-sync [--config <path>]
 /// ```
 fn base_sync(args: &[String]) -> Result<(), Error> {
-    let config_path = match parse_flag(args, "--config").map(PathBuf::from) {
-        Some(p) => p,
-        None => implied_config_path("base-sync")?,
-    };
+    let layout = layout_of(args);
     let force = args.iter().any(|a| a == "--force");
-    let cfg = load_config(&config_path)?;
+    let cfg = load_config(&layout)?;
     let report = sync_all(&cfg, force)?;
     for r in &report.repos {
         if r.up_to_date {
@@ -250,11 +213,8 @@ fn base_sync(args: &[String]) -> Result<(), Error> {
 /// dispatch federation-gc [--config <path>]
 /// ```
 fn federation_gc(args: &[String]) -> Result<(), Error> {
-    let config_path = match parse_flag(args, "--config").map(PathBuf::from) {
-        Some(p) => p,
-        None => implied_config_path("federation-gc")?,
-    };
-    let cfg = load_config(&config_path)?;
+    let layout = layout_of(args);
+    let cfg = load_config(&layout)?;
     let cache_root = cache_root_for(&cfg.state_dir);
     let now = OffsetDateTime::now_utc().unix_timestamp();
     let report = sweep_cache(&cache_root, &cfg.federation, now)?;
@@ -278,12 +238,9 @@ fn federation_gc(args: &[String]) -> Result<(), Error> {
 /// dispatch gc --config <path> [--dry-run]
 /// ```
 fn gc(args: &[String]) -> Result<(), Error> {
-    let config_path = match parse_flag(args, "--config").map(PathBuf::from) {
-        Some(p) => p,
-        None => implied_config_path("gc")?,
-    };
+    let layout = layout_of(args);
     let dry_run = args.iter().any(|a| a == "--dry-run");
-    let cfg = load_config(&config_path)?;
+    let cfg = load_config(&layout)?;
     let store = SqliteStateStore::open(&cfg.state_dir)?;
     let now = OffsetDateTime::now_utc();
 
@@ -332,12 +289,9 @@ fn gc(args: &[String]) -> Result<(), Error> {
 /// dispatch reconcile-pins --config <path> [--check]
 /// ```
 fn reconcile_pins(args: &[String]) -> Result<(), Error> {
-    let config_path = match parse_flag(args, "--config").map(PathBuf::from) {
-        Some(p) => p,
-        None => implied_config_path("reconcile-pins")?,
-    };
+    let layout = layout_of(args);
     let check = args.iter().any(|a| a == "--check" || a == "--dry-run");
-    let cfg = load_config(&config_path)?;
+    let cfg = load_config(&layout)?;
 
     if check {
         let report = check_all(&cfg);
@@ -504,10 +458,7 @@ fn stage_repo(args: &[String]) -> Result<(), Error> {
 ///   --dry-run            print the matching target keys + on-disk
 ///                        files, then exit without writing
 fn stage_repo_retract(args: &[String]) -> Result<(), Error> {
-    let config_path = match parse_flag(args, "--config").map(PathBuf::from) {
-        Some(p) => p,
-        None => implied_config_path("stage-repo retract")?,
-    };
+    let layout = layout_of(args);
     let stage_repo_name = parse_flag(args, "--stage-repo").ok_or_else(|| Error::ConfigInvalid {
         message: "stage-repo retract requires --stage-repo <name>".into(),
     })?;
@@ -530,7 +481,7 @@ fn stage_repo_retract(args: &[String]) -> Result<(), Error> {
     })?;
     let dry_run = args.iter().any(|a| a == "--dry-run");
 
-    let cfg = load_config(&config_path)?;
+    let cfg = load_config(&layout)?;
     let stage_cfg = cfg
         .stage_repos
         .iter()

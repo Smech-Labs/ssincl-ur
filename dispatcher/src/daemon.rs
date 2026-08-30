@@ -191,7 +191,7 @@ impl Daemon {
             layout: Arc::new(crate::layout::LayoutControl::new(
                 config_path
                     .clone()
-                    .map(|p| crate::layout::LayoutWriter::new(p, config.clone())),
+                    .map(|p| crate::layout::LayoutWriter::new(p)),
             )),
             converge: config.converge.clone(),
             events: bus,

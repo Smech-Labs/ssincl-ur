@@ -186,7 +186,7 @@ fn log_path_for_uses_state_dir_subpath() {
 }
 
 #[test]
-fn worker_subcommand_rejects_missing_config_arg() {
+fn worker_subcommand_reports_a_missing_config_by_path() {
     // End-to-end style: invoke the runner's own binary in worker
     // mode WITHOUT --config. The v0 worker body requires --config,
     // so the subprocess must exit non-zero. We verify the
@@ -207,16 +207,16 @@ fn worker_subcommand_rejects_missing_config_arg() {
         return;
     }
 
-    // Scrub the deploy-env fallbacks (env var, $HOME deploy.env) so
-    // the missing --config cannot resolve from the host's deployment.
-    let (_home_tmp, scrub_home) = state_dir();
+    // Point the worker at an empty re-rooted tree: the config path is fixed
+    // by the deployment layout, so the failure mode is a missing file at a
+    // named path, not an unresolved argument.
+    let (_root_tmp, empty_root) = state_dir();
     let (_tmp, sd) = state_dir();
     let h = SubprocessWorkerHarness::with_command_builder(
         move |job_id| {
             let mut cmd = Command::new(&runner_bin);
             cmd.arg("worker").arg("--job").arg(job_id.as_str());
-            cmd.env_remove("URLINUX_DATA_ROOT");
-            cmd.env("HOME", &scrub_home);
+            cmd.arg("--root").arg(&empty_root);
             cmd
         },
         sd.clone(),
@@ -231,7 +231,7 @@ fn worker_subcommand_rejects_missing_config_arg() {
 
     let log = std::fs::read_to_string(h.log_path_for(&job_id)).unwrap();
     assert!(
-        log.contains("--config"),
-        "expected error mentioning --config; got: {log}"
+        log.contains("etc/dispatcher/dispatch.toml"),
+        "expected the error to name the config path; got: {log}"
     );
 }

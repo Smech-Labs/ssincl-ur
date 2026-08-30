@@ -192,12 +192,10 @@ fn serve_data_dir_form_starts_and_serves_index() {
     // Trivial-startup mode: positional <data-dir> derives socket
     // path. No keys here -> token-less start (one stderr warning),
     // server still up.
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
 
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_get(&listen, "/", Duration::from_secs(5));
@@ -209,9 +207,9 @@ fn serve_data_dir_form_starts_and_serves_index() {
 }
 
 #[test]
-fn serve_data_dir_rejects_nonexistent_path() {
+fn serve_rejects_a_tree_with_no_state_dir() {
     let out = Command::new(bin())
-        .args(["serve", "/nonexistent/dispatch-data-dir"])
+        .args(["serve", "--root", "/nonexistent/dispatch-data-dir"])
         .output()
         .expect("run");
     assert!(!out.status.success());
@@ -220,14 +218,24 @@ fn serve_data_dir_rejects_nonexistent_path() {
 }
 
 #[test]
+fn serve_refuses_a_bare_positional() {
+    // There is no <data-dir> positional any more.
+    let out = Command::new(bin())
+        .args(["serve", "/some/path"])
+        .output()
+        .expect("run");
+    assert!(!out.status.success());
+    let s = String::from_utf8_lossy(&out.stderr);
+    assert!(s.contains("unexpected argument"), "stderr = {s:?}");
+}
+
+#[test]
 fn serve_data_dir_local_catalog_404_when_absent() {
     // Data dir with no catalog/ subdirectory -> /local/catalog
     // declines cleanly with 404.
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(&listen, "/local/catalog", Duration::from_secs(5));
@@ -238,11 +246,9 @@ fn serve_data_dir_local_catalog_404_when_absent() {
 
 #[test]
 fn serve_data_dir_local_designer_404_when_absent() {
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(&listen, "/local/designer", Duration::from_secs(5));
@@ -253,11 +259,9 @@ fn serve_data_dir_local_designer_404_when_absent() {
 
 #[test]
 fn serve_data_dir_local_search_404_when_index_absent() {
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     // No <data-dir>/state/search.sqlite -> the endpoint is not configured.
@@ -274,11 +278,9 @@ fn serve_data_dir_local_designer_target_route_is_registered_and_404s_when_absent
     // (not 405 / 404 fallback / 502 proxy hit) when no designer
     // journal exists. Asserts the route exists structurally; the
     // unit tests in designer.rs cover the projection itself.
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(
@@ -302,11 +304,9 @@ fn serve_data_dir_local_designer_run_index_route_is_registered_and_404s_when_abs
     // route is wired and short-circuits to 404 (not 405 / proxy hit)
     // when no designer journal exists; the projection is covered by
     // the designer.rs unit tests.
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(
@@ -325,11 +325,9 @@ fn serve_data_dir_local_designer_run_index_route_is_registered_and_404s_when_abs
 
 #[test]
 fn serve_data_dir_local_packages_404_when_absent() {
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(&listen, "/local/packages", Duration::from_secs(5));
@@ -347,18 +345,15 @@ fn serve_data_dir_local_package_contents_renders_pkg_meta() {
     // repos::load_view, which skips repos whose targets.json won't
     // deserialize. It exists so the stage repo counts as "populated"
     // and LocalPackages gets wired.
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
-    let metadata = tmp.path().join("repo").join("stage-dev").join("metadata");
+    let tmp = make_tree();
+    let metadata = statedir(tmp.path()).join("repo").join("stage-dev").join("metadata");
     std::fs::create_dir_all(&metadata).unwrap();
     std::fs::write(
         metadata.join("targets.json"),
         r#"{"signed":{"_type":"targets","version":1,"expires":"2099-01-01T00:00:00Z","targets":{}},"signatures":[]}"#,
     )
     .unwrap();
-    let pkg_dir = tmp
-        .path()
+    let pkg_dir = statedir(tmp.path())
         .join("repo")
         .join("stage-dev")
         .join("pkgs")
@@ -371,7 +366,7 @@ fn serve_data_dir_local_package_contents_renders_pkg_meta() {
     std::fs::write(pkg_dir.join("pkg-meta"), MINIMAL_PKG_META).unwrap();
 
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
@@ -391,12 +386,9 @@ fn serve_data_dir_local_scratch_job_filter_scopes_to_one_attempt() {
     // Two scratch attempts on disk; ?job= must return only the named
     // one, a swept job-id an empty attempts list, and a malformed
     // job-id a 400.
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     for job in ["01KSJOBA", "01KSJOBB"] {
-        let pkg_dir = tmp
-            .path()
+        let pkg_dir = statedir(tmp.path())
             .join("repo")
             .join("scratch")
             .join(job)
@@ -411,7 +403,7 @@ fn serve_data_dir_local_scratch_job_filter_scopes_to_one_attempt() {
     }
 
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
@@ -440,11 +432,9 @@ fn serve_data_dir_local_package_contents_404_when_stage_repo_absent() {
     // No stage-repo metadata wired -> LocalPackages is unset and
     // the /contents route declines cleanly (rather than 500ing on
     // a missing parent or returning a misleading empty body).
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(
@@ -504,11 +494,9 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
 
 #[test]
 fn serve_data_dir_local_repos_404_when_repo_root_absent() {
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
     let result = wait_for_status(&listen, "/local/repos", Duration::from_secs(5));
     let _ = child.kill();
@@ -518,12 +506,9 @@ fn serve_data_dir_local_repos_404_when_repo_root_absent() {
 
 #[test]
 fn serve_data_dir_local_repos_enumerates_stage_repos() {
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     for repo in ["stage-dev", "stage-baseos"] {
-        let meta = tmp
-            .path()
+        let meta = statedir(tmp.path())
             .join("repo")
             .join(repo)
             .join("metadata");
@@ -536,7 +521,7 @@ fn serve_data_dir_local_repos_enumerates_stage_repos() {
     }
 
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
@@ -553,11 +538,9 @@ fn serve_data_dir_local_repos_enumerates_stage_repos() {
 fn serve_data_dir_local_stages_404_when_no_roots() {
     // Bare data dir: no catalog/ and no repo/ -> nothing to derive a
     // stage chain from -> clean 404 (not 502 / fallback).
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
     let result = wait_for_status(&listen, "/local/stages", Duration::from_secs(5));
     let _ = child.kill();
@@ -567,14 +550,12 @@ fn serve_data_dir_local_stages_404_when_no_roots() {
 
 #[test]
 fn serve_data_dir_local_stages_derives_chain_from_repo_root() {
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     // Native-base chain naming (Seed -> Buildroot-N.M -> Base -> Common),
     // per the seed/buildroot/base rework. Seed floors on the upstream RPMs
     // (no repo buildroot); Buildroot-1.1 floors on Seed.
     for repo in ["Seed", "Buildroot-1.1"] {
-        let meta = tmp.path().join("repo").join(repo).join("metadata");
+        let meta = statedir(tmp.path()).join("repo").join(repo).join("metadata");
         std::fs::create_dir_all(&meta).unwrap();
         std::fs::write(
             meta.join("targets.json"),
@@ -584,7 +565,7 @@ fn serve_data_dir_local_stages_derives_chain_from_repo_root() {
     }
 
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
@@ -602,11 +583,9 @@ fn serve_data_dir_local_stages_derives_chain_from_repo_root() {
 
 #[test]
 fn serve_data_dir_local_trust_404_when_absent() {
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let result = wait_for_status(&listen, "/local/trust", Duration::from_secs(5));
@@ -617,11 +596,9 @@ fn serve_data_dir_local_trust_404_when_absent() {
 
 #[test]
 fn serve_data_dir_local_diskfree_reports_space() {
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
@@ -641,11 +618,9 @@ fn serve_data_dir_designer_route_is_mounted_and_proxied() {
     // designer-api running, the proxy fails to connect and returns
     // 502 -- proving the route is wired (a 404 would mean it never
     // reached the proxy).
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
@@ -664,11 +639,9 @@ fn serve_data_dir_review_diff_routes_are_mounted_and_proxied() {
     // They must still reach the proxy (502 with designer-api down),
     // proving the more-specific routes coexist with the wildcard and
     // did not shadow into a 404.
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let _ = wait_for_status(&listen, "/", Duration::from_secs(5));
@@ -704,9 +677,7 @@ fn serve_data_dir_local_recipe_nvr_reads_recipe_toml() {
     // into a sibling temp dir, and hit /local/recipe-nvr with
     // its absolute path. The handler doesn't care about the
     // data-dir; the path comes from the query string.
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let recipe_dir = tmp.path().join("scratch-recipe");
     std::fs::create_dir_all(&recipe_dir).unwrap();
     std::fs::write(
@@ -716,7 +687,7 @@ fn serve_data_dir_local_recipe_nvr_reads_recipe_toml() {
     .unwrap();
 
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let q = format!(
@@ -755,16 +726,14 @@ fn serve_data_dir_local_recipe_toml_returns_raw_text() {
     // Companion to the recipe-nvr smoke test: /local/recipe-toml
     // returns recipe.toml verbatim so the build-detail inspector
     // can show a scratch recipe in full.
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let recipe_dir = tmp.path().join("scratch-recipe");
     std::fs::create_dir_all(&recipe_dir).unwrap();
     let recipe_body = "[recipe]\nname    = \"tar\"\nversion = \"1.35\"\nrelease = 2\n";
     std::fs::write(recipe_dir.join("recipe.toml"), recipe_body).unwrap();
 
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let q = format!(
@@ -797,9 +766,7 @@ fn serve_data_dir_local_recipe_files_lists_candidate_dir() {
     // /local/recipe-files reads the whole candidate dir so the
     // designer target page can show a proposal's recipe.toml +
     // patches + sources in full.
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     let recipe_dir = tmp.path().join("candidate");
     std::fs::create_dir_all(recipe_dir.join("patches")).unwrap();
     std::fs::write(
@@ -814,7 +781,7 @@ fn serve_data_dir_local_recipe_files_lists_candidate_dir() {
     .unwrap();
 
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, _stderr) = spawn_web(&mut cmd);
 
     let q = format!(
@@ -883,17 +850,15 @@ fn serve_data_dir_mints_token_from_dev_seed() {
     // The token itself can't be tested over the wire without a
     // stub dispatcher (tests/proxy.rs covers that surface), but we
     // can assert the startup banner reports the mint.
-    let tmp = tempfile::tempdir().expect("tmp");
-    std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    std::fs::create_dir_all(tmp.path().join("keys")).unwrap();
+    let tmp = make_tree();
     std::fs::write(
-        tmp.path().join("keys").join("auth-dev.seed.hex"),
+        statedir(tmp.path()).join("keys").join("auth-dev.seed.hex"),
         "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933\n",
     )
     .unwrap();
 
     let mut cmd = Command::new(bin());
-    cmd.arg("serve").arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
     let (mut child, listen, stderr_buf) = spawn_web(&mut cmd);
 
     let result = wait_for_get(&listen, "/", Duration::from_secs(5));
@@ -937,6 +902,20 @@ fn serve_api_proxy_path_returns_502_when_uds_missing() {
 // and learning the port avoids the TOCTOU where pre-binding a port
 // here, dropping the listener, and re-binding it in the child loses a
 // race to a parallel test binary for the freed port.
+/// The durable state root inside a re-rooted tree.
+fn statedir(tmp: &std::path::Path) -> std::path::PathBuf {
+    tmp.join("var/lib/dispatcher")
+}
+
+/// A re-rooted deployment tree: `--root <tmp>` puts /etc, /var and /run
+/// underneath it, so a spawned dispatch-web never touches the host's.
+fn make_tree() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().expect("tmp");
+    std::fs::create_dir_all(statedir(tmp.path()).join("state")).unwrap();
+    std::fs::create_dir_all(statedir(tmp.path()).join("keys")).unwrap();
+    tmp
+}
+
 fn spawn_web(cmd: &mut Command) -> (std::process::Child, String, Arc<Mutex<String>>) {
     let mut child = cmd
         .stdout(std::process::Stdio::null())

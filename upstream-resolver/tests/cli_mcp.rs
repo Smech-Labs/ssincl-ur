@@ -10,6 +10,7 @@ fn mcp_binary_serves_initialize_then_suggest() {
     let tmp = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_upstream-resolver-mcp"))
         .arg("serve")
+        .arg("--root")
         .arg(tmp.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

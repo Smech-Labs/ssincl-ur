@@ -173,14 +173,7 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
     if raw.upstream.is_empty() {
         return Err(bad("no [[upstream]] entries".into()));
     }
-    let state_root = match raw.state_root.or_else(default_state_root) {
-        Some(r) => r,
-        None => {
-            return Err(bad(
-                "state_root is required (no XDG_STATE_HOME or HOME set)".into(),
-            ));
-        }
-    };
+    let state_root = raw.state_root.unwrap_or_else(default_state_root);
     for (key, p) in [
         ("state_root", Some(&state_root)),
         ("recipe_root", raw.recipe_root.as_ref()),

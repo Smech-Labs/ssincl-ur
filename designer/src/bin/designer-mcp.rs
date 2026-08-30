@@ -29,19 +29,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn serve<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
-    // The argument is the data ROOT; /designer is appended.
-    let data_dir = match designer::cli::resolve_data_dir(args.next()) {
-        Ok((dir, source)) => {
-            eprintln!("designer-mcp serve: data dir {dir} (from {source})");
-            dir
-        }
-        Err(e) => {
-            eprintln!("designer-mcp serve: {e}");
-            return ExitCode::from(2);
-        }
+fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
+    let flags = match uds_http::cli::parse_serve_flags("designer-mcp", USAGE, args) {
+        Ok(f) => f,
+        Err(code) => return code,
     };
-    let dirs = DataDirs::at(&data_dir);
+    let dirs = DataDirs::at(designer::cli::data_dir(&flags.layout()));
     let journal = match Journal::open_or_init(&dirs.journal_path) {
         Ok(j) => j,
         Err(e) => {

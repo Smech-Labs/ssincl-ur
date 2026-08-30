@@ -4,7 +4,6 @@
 //! for non-LLM callers. Verification + authorization come from the
 //! shared dispatch-token crate, same as designer-api.
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -26,40 +25,14 @@ fn main() -> ExitCode {
 }
 
 fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    let uds_http::cli::ServeFlags {
-        data_dir,
-        socket: socket_override,
-        verify_key_hex,
-        verify_key_file,
-    } = match uds_http::cli::parse_serve_flags("upstream-resolver-api", USAGE, args) {
+    let flags = match uds_http::cli::parse_serve_flags("upstream-resolver-api", USAGE, args) {
         Ok(f) => f,
         Err(code) => return code,
     };
-    let data_dir = match data_dir {
-        Some(d) => d,
-        None => match deploy_env::resolve_data_dir(None, "") {
-            Ok(r) => {
-                eprintln!(
-                    "upstream-resolver-api serve: data dir {} (from {})",
-                    r.path.display(),
-                    r.source
-                );
-                r.path.display().to_string()
-            }
-            Err(e) => {
-                eprintln!("upstream-resolver-api serve: {e}");
-                return ExitCode::from(2);
-            }
-        },
-    };
-    let dirs = DataDirs::at(&data_dir);
+    let dirs = DataDirs::new(flags.layout());
 
     // No key means no authenticated calls are possible -- refuse.
-    let verify_key_hex = match resolve_verify_key(
-        dirs.root.as_path(),
-        verify_key_hex,
-        verify_key_file.as_deref(),
-    ) {
+    let verify_key_hex = match resolve_verify_key(&dirs.layout.keys()) {
         Ok(k) => k,
         Err(msg) => {
             eprintln!("upstream-resolver-api serve: {msg}");
@@ -74,7 +47,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
 
-    let cfg = match Config::read_or_default(&dirs.root.join("upstream-resolver.toml")) {
+    let cfg = match Config::read_or_default(&dirs.config_file()) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("upstream-resolver-api serve: config: {e}");
@@ -82,9 +55,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
 
-    let socket = socket_override
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs.default_socket());
+    let socket = dirs.default_socket();
     if let Some(parent) = socket.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -112,12 +83,12 @@ const USAGE: &str = "\
 upstream-resolver-api -- HTTP/UDS surface over the resolver tools
 
 usage:
-    upstream-resolver-api serve [<data-dir>] [--socket PATH]
-                                  [--auth-verify-key-hex HEX | --auth-verify-key-file PATH]
-        Serve /upstream/v1/* on a Unix socket (default
-        <data-dir>/state/upstream-resolver-api.sock). An omitted
-        <data-dir> resolves from $URLINUX_DATA_ROOT or
-        ~/.config/urlinux/deploy.env (the file the systemd units read).
+    upstream-resolver-api serve
+        Serve /upstream/v1/* on /run/dispatcher/upstream-resolver-api.sock.
+        Config is /etc/dispatcher/upstream-resolver.toml and the PASETO
+        verification key is /var/lib/dispatcher/keys/auth.pub.hex. Paths
+        are fixed by the deployment layout; see
+        docs/design/deployment-layout.md.
     upstream-resolver-api version
 
 Endpoints (POST unless noted; actor verified, not stamped):

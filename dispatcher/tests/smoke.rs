@@ -41,11 +41,35 @@ fn daemon_from_config_rejects_invalid_auth_key() {
 }
 
 #[test]
-fn config_round_trips_via_toml() {
+fn the_operator_half_of_config_round_trips_via_toml() {
+    // Only operator policy round-trips. Paths, key material and the
+    // topology are `serde(skip)`: they come from the deployment layout,
+    // the gated keys dir, and topology.toml respectively, so they must
+    // NOT survive a trip through /etc. See docs/design/deployment-layout.md.
     let cfg = sample_config();
     let s = toml::to_string(&cfg).expect("serialize");
     let back: Config = toml::from_str(&s).expect("deserialize");
-    assert_eq!(cfg, back);
+
+    assert_eq!(cfg.worker_mode, back.worker_mode);
+    assert_eq!(cfg.max_parallel_builds, back.max_parallel_builds);
+    assert_eq!(cfg.gc, back.gc);
+    assert_eq!(cfg.converge, back.converge);
+    assert_eq!(cfg.federation, back.federation);
+    assert_eq!(cfg.scratch_buildroot_repo, back.scratch_buildroot_repo);
+}
+
+#[test]
+fn config_toml_never_carries_paths_keys_or_topology() {
+    let s = toml::to_string(&sample_config()).expect("serialize");
+    for banned in [
+        "socket_path",
+        "state_dir",
+        "auth_verify_key_hex",
+        "[[registries]]",
+        "[[stage_repos]]",
+    ] {
+        assert!(!s.contains(banned), "{banned} must not reach /etc:\n{s}");
+    }
 }
 
 #[test]

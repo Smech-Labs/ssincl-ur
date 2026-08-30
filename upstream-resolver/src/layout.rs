@@ -1,48 +1,49 @@
-//! Workspace `data/` directory layout the resolver reads/writes.
+//! State directory layout the resolver reads/writes.
 //!
 //! The resolver is stateless with respect to the design journal; the
-//! only files it touches are the per-clone GPG key cache and the
-//! append-only bootstrap fingerprint list, both anchored at the
-//! workspace `data/` root (NOT under `data/designer/`).
+//! only files it touches are the GPG key cache and the append-only
+//! bootstrap fingerprint list, both anchored at the deployment state
+//! root (NOT under the designer's subtree).
 
 use std::path::PathBuf;
 
-/// Paths the resolver reads/writes, anchored at the workspace `data/`
-/// directory.
+use deploy_env::Layout;
+
+/// Paths the resolver reads/writes, derived from the deployment layout.
 #[derive(Debug, Clone)]
 pub struct DataDirs {
-    /// `data/`
-    pub root: PathBuf,
-    /// `data/upstream-keys-cache/` -- per-clone armored-key cache,
-    /// keyed by uppercase fingerprint (`<FPR>.asc`).
+    /// The deployment layout these paths came from.
+    pub layout: Layout,
+    /// `<state>/upstream-keys-cache/` -- armored-key cache, keyed by
+    /// uppercase fingerprint (`<FPR>.asc`).
     pub keys_cache: PathBuf,
-    /// `data/upstream-keys-bootstrap.list` -- append-only list of
-    /// `<FPR>  # <package>: <maintainer>` lines primed across clones.
+    /// `<state>/upstream-keys-bootstrap.list` -- append-only list of
+    /// `<FPR>  # <package>: <maintainer>` lines.
     pub bootstrap_list: PathBuf,
-    /// `data/state/` -- where the API socket lives by default.
+    /// Daemon state dir.
     pub state: PathBuf,
 }
 
 impl DataDirs {
-    pub fn at(root: impl Into<PathBuf>) -> Self {
-        let root = root.into();
-        let layout = deploy_env::Layout::new(&root);
+    pub fn new(layout: Layout) -> Self {
         Self {
             // Resolver-specific files, not part of the shared deployment
-            // layout -- they sit at the root by this crate's own choice.
-            keys_cache: root.join("upstream-keys-cache"),
-            bootstrap_list: root.join("upstream-keys-bootstrap.list"),
-            // Shared deployment dirs come from deploy-env, so the socket
-            // location stays in lockstep with every other api binary.
+            // layout -- they sit at the state root by this crate's choice.
+            keys_cache: layout.statedir().join("upstream-keys-cache"),
+            bootstrap_list: layout.statedir().join("upstream-keys-bootstrap.list"),
             state: layout.state(),
-            root,
+            layout,
         }
     }
 
-    /// Default Unix socket path for the HTTP API
-    /// (`<root>/state/upstream-resolver-api.sock`, via deploy-env Layout).
+    /// This crate's own config file, alongside the operator's other config.
+    pub fn config_file(&self) -> PathBuf {
+        self.layout.config_file("upstream-resolver.toml")
+    }
+
+    /// Default Unix socket path for the HTTP API.
     pub fn default_socket(&self) -> PathBuf {
-        deploy_env::Layout::new(&self.root).socket("upstream-resolver-api")
+        self.layout.socket("upstream-resolver-api")
     }
 }
 
@@ -67,36 +68,52 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn paths_anchor_at_root() {
-        let dirs = DataDirs::at("/tmp/data-x");
-        assert_eq!(dirs.root, Path::new("/tmp/data-x"));
+    fn paths_anchor_at_the_state_root() {
+        let dirs = DataDirs::new(Layout::system());
         assert_eq!(
             dirs.keys_cache,
-            Path::new("/tmp/data-x/upstream-keys-cache")
+            Path::new("/var/lib/dispatcher/upstream-keys-cache")
         );
         assert_eq!(
             dirs.bootstrap_list,
-            Path::new("/tmp/data-x/upstream-keys-bootstrap.list")
+            Path::new("/var/lib/dispatcher/upstream-keys-bootstrap.list")
+        );
+        assert_eq!(
+            dirs.config_file(),
+            Path::new("/etc/dispatcher/upstream-resolver.toml")
         );
         assert_eq!(
             dirs.default_socket(),
-            Path::new("/tmp/data-x/state/upstream-resolver-api.sock")
+            Path::new("/run/dispatcher/upstream-resolver-api.sock")
+        );
+    }
+
+    #[test]
+    fn a_test_prefix_reroots_every_resolver_path() {
+        let dirs = DataDirs::new(Layout::under("/stage"));
+        assert_eq!(
+            dirs.keys_cache,
+            Path::new("/stage/var/lib/dispatcher/upstream-keys-cache")
+        );
+        assert_eq!(
+            dirs.default_socket(),
+            Path::new("/stage/run/dispatcher/upstream-resolver-api.sock")
         );
     }
 
     #[test]
     fn cache_path_uses_fingerprint() {
-        let dirs = DataDirs::at("/tmp/data-x");
+        let dirs = DataDirs::new(Layout::system());
         assert_eq!(
             cache_path_for(&dirs, "ABCD"),
-            Path::new("/tmp/data-x/upstream-keys-cache/ABCD.asc")
+            Path::new("/var/lib/dispatcher/upstream-keys-cache/ABCD.asc")
         );
     }
 
     #[test]
     fn ensure_keys_cache_is_idempotent() {
         let tmp = tempfile::tempdir().unwrap();
-        let dirs = DataDirs::at(tmp.path().join("data"));
+        let dirs = DataDirs::new(Layout::under(tmp.path()));
         ensure_keys_cache(&dirs).unwrap();
         ensure_keys_cache(&dirs).unwrap();
         assert!(dirs.keys_cache.is_dir());

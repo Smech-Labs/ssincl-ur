@@ -63,9 +63,47 @@ min = "stage0"
 
 struct Fixture {
     _tmp: tempfile::TempDir,
-    config_path: PathBuf,
+    layout: deploy_env::Layout,
     stage_repo_root: PathBuf,
     state: Arc<SqliteStateStore>,
+}
+
+/// Write a whole deployment tree under `root` from an in-memory `Config`:
+/// the operator half to /etc/dispatcher/dispatch.toml, the topology to
+/// /var/lib/dispatcher/topology.toml, and every key to the gated keys
+/// dir. The three sources exist precisely so none of them can carry
+/// another's content, so a fixture has to build all three.
+fn write_deployment(root: &std::path::Path, cfg: &Config) -> deploy_env::Layout {
+    let layout = deploy_env::Layout::under(root);
+    fs::create_dir_all(layout.sysconf()).unwrap();
+    fs::create_dir_all(layout.keys()).unwrap();
+    fs::create_dir_all(layout.state()).unwrap();
+
+    fs::write(
+        layout.config_file("dispatch.toml"),
+        toml::to_string(cfg).unwrap(),
+    )
+    .unwrap();
+
+    let topology = dispatcher::Topology {
+        registries: cfg.registries.clone(),
+        stage_repos: cfg.stage_repos.clone(),
+    };
+    fs::write(layout.topology(), toml::to_string(&topology).unwrap()).unwrap();
+
+    fs::write(layout.key_file("auth.pub.hex"), &cfg.auth_verify_key_hex).unwrap();
+    // trust_key_dir is always the keys dir now, so a repo's seed must be a
+    // file there -- an inline signing_key_seed_hex is overlaid away. The
+    // daemon refuses a group/world-readable seed, so write 0600.
+    for r in &cfg.stage_repos {
+        if let Some(seed) = &r.signing_key_seed_hex {
+            let path = layout.keys().join(format!("{}.seed", r.name));
+            fs::write(&path, seed).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+    layout
 }
 
 fn build_fixture() -> Fixture {
@@ -74,7 +112,9 @@ fn build_fixture() -> Fixture {
     fs::create_dir_all(&registry_path).unwrap();
     write_registry(&registry_path);
 
-    let state_dir = tmp.path().join("state");
+    // The store must live where the layout puts it: the worker resolves
+    // its own state dir from the layout, and the two have to agree.
+    let state_dir = deploy_env::Layout::under(tmp.path()).state();
     fs::create_dir_all(&state_dir).unwrap();
     let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
 
@@ -118,12 +158,11 @@ fn build_fixture() -> Fixture {
         federation: Default::default(),
         trust_key_dir: None,
     };
-    let config_path = tmp.path().join("runner.toml");
-    fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
+    let layout = write_deployment(tmp.path(), &cfg);
 
     Fixture {
         _tmp: tmp,
-        config_path,
+        layout,
         stage_repo_root,
         state,
     }
@@ -178,7 +217,7 @@ fn demo_worker_publishes_pkg_format_manifest() {
 
     run_demo_worker(DemoWorkerArgs {
         job_id: "J1".into(),
-        config_path: fx.config_path.clone(),
+        layout: fx.layout.clone(),
     })
     .expect("worker");
 
@@ -239,7 +278,9 @@ fn demo_worker_rejects_missing_signing_key() {
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
     write_registry(&registry_path);
-    let state_dir = tmp.path().join("state");
+    // The store must live where the layout puts it: the worker resolves
+    // its own state dir from the layout, and the two have to agree.
+    let state_dir = deploy_env::Layout::under(tmp.path()).state();
     fs::create_dir_all(&state_dir).unwrap();
     let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
     let stage_repo_root = tmp.path().join("stage/test");
@@ -281,13 +322,12 @@ fn demo_worker_rejects_missing_signing_key() {
         federation: Default::default(),
         trust_key_dir: None,
     };
-    let config_path = tmp.path().join("runner.toml");
-    fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
+    let layout = write_deployment(tmp.path(), &cfg);
     seed_run_and_job(&state, "R1", "J1", "m4");
 
     let err = run_demo_worker(DemoWorkerArgs {
         job_id: "J1".into(),
-        config_path,
+        layout,
     })
     .expect_err("missing signing key");
     assert!(matches!(&err, Error::ConfigInvalid { message } if message.contains("signing_key_seed_hex")), "{err:?}");
@@ -298,7 +338,7 @@ fn demo_worker_unknown_job_errors() {
     let fx = build_fixture();
     let err = run_demo_worker(DemoWorkerArgs {
         job_id: "nope".into(),
-        config_path: fx.config_path.clone(),
+        layout: fx.layout.clone(),
     })
     .expect_err("not found");
     assert!(matches!(&err, Error::JobNotFound(s) if s == "nope"), "{err:?}");
@@ -311,7 +351,7 @@ fn demo_worker_unknown_recipe_in_registry_errors() {
     seed_run_and_job(&fx.state, "R1", "J1", "ghost-recipe");
     let err = run_demo_worker(DemoWorkerArgs {
         job_id: "J1".into(),
-        config_path: fx.config_path.clone(),
+        layout: fx.layout.clone(),
     })
     .expect_err("recipe missing");
     assert!(
@@ -364,7 +404,7 @@ fn demo_worker_unknown_stage_repo_errors() {
 
     let err = run_demo_worker(DemoWorkerArgs {
         job_id: "J1".into(),
-        config_path: fx.config_path.clone(),
+        layout: fx.layout.clone(),
     })
     .expect_err("unknown stage repo");
     assert!(
@@ -380,7 +420,7 @@ fn demo_worker_idempotent_on_repeated_run() {
 
     let args = DemoWorkerArgs {
         job_id: "J1".into(),
-        config_path: fx.config_path.clone(),
+        layout: fx.layout.clone(),
     };
     run_demo_worker(args.clone()).expect("first run");
     // Second run with same inputs is idempotent: synthesised bytes
@@ -396,7 +436,9 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
     fs::create_dir_all(&registry_path).unwrap();
     write_registry(&registry_path);
 
-    let state_dir = tmp.path().join("state");
+    // The store must live where the layout puts it: the worker resolves
+    // its own state dir from the layout, and the two have to agree.
+    let state_dir = deploy_env::Layout::under(tmp.path()).state();
     fs::create_dir_all(&state_dir).unwrap();
     let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
     let stage_repo_root = tmp.path().join("stage/test");
@@ -436,14 +478,13 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
         federation: Default::default(),
         trust_key_dir: None,
     };
-    let config_path = tmp.path().join("runner.toml");
-    fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
+    let layout = write_deployment(tmp.path(), &cfg);
 
     seed_run_and_job(&state, "R1", "J1", "m4");
 
     run_demo_worker(DemoWorkerArgs {
         job_id: "J1".into(),
-        config_path: config_path.clone(),
+        layout: layout.clone(),
     })
     .expect("worker");
 
@@ -480,7 +521,9 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
     write_registry(&registry_path);
-    let state_dir = tmp.path().join("state");
+    // The store must live where the layout puts it: the worker resolves
+    // its own state dir from the layout, and the two have to agree.
+    let state_dir = deploy_env::Layout::under(tmp.path()).state();
     fs::create_dir_all(&state_dir).unwrap();
     let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
     let stage_repo_root = tmp.path().join("stage/test");
@@ -520,13 +563,12 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
         federation: Default::default(),
         trust_key_dir: None,
     };
-    let config_path = tmp.path().join("runner.toml");
-    fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
+    let layout = write_deployment(tmp.path(), &cfg);
     seed_run_and_job(&state, "R1", "J1", "m4");
 
     let err = run_demo_worker(DemoWorkerArgs {
         job_id: "J1".into(),
-        config_path,
+        layout,
     })
     .expect_err("pipeline fetch fails on example.invalid");
     assert!(matches!(err, Error::Core(_)), "got: {err:?}");
@@ -540,7 +582,9 @@ fn demo_worker_real_pipeline_requires_signing_key() {
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
     write_registry(&registry_path);
-    let state_dir = tmp.path().join("state");
+    // The store must live where the layout puts it: the worker resolves
+    // its own state dir from the layout, and the two have to agree.
+    let state_dir = deploy_env::Layout::under(tmp.path()).state();
     fs::create_dir_all(&state_dir).unwrap();
     let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
     let stage_repo_root = tmp.path().join("stage/test");
@@ -580,13 +624,12 @@ fn demo_worker_real_pipeline_requires_signing_key() {
         federation: Default::default(),
         trust_key_dir: None,
     };
-    let config_path = tmp.path().join("runner.toml");
-    fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
+    let layout = write_deployment(tmp.path(), &cfg);
     seed_run_and_job(&state, "R1", "J1", "m4");
 
     let err = run_demo_worker(DemoWorkerArgs {
         job_id: "J1".into(),
-        config_path,
+        layout,
     })
     .expect_err("no signing key");
     assert!(
@@ -715,7 +758,9 @@ needed = []
         ),
     );
 
-    let state_dir = tmp.path().join("state");
+    // The store must live where the layout puts it: the worker resolves
+    // its own state dir from the layout, and the two have to agree.
+    let state_dir = deploy_env::Layout::under(tmp.path()).state();
     fs::create_dir_all(&state_dir).unwrap();
     let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
 
@@ -761,13 +806,12 @@ needed = []
         federation: Default::default(),
         trust_key_dir: None,
     };
-    let config_path = tmp.path().join("runner.toml");
-    fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
+    let layout = write_deployment(tmp.path(), &cfg);
     seed_run_and_job(&state, "R1", "J1", "nothing");
 
     let err = run_demo_worker(DemoWorkerArgs {
         job_id: "J1".into(),
-        config_path,
+        layout,
     })
     .expect_err("no probe applies -- worker must hard-error");
     let msg = err.to_string();
@@ -831,7 +875,7 @@ fn demo_worker_unknown_registry_errors() {
 
     let err = run_demo_worker(DemoWorkerArgs {
         job_id: "J1".into(),
-        config_path: fx.config_path.clone(),
+        layout: fx.layout.clone(),
     })
     .expect_err("unknown registry");
     assert!(
@@ -998,7 +1042,9 @@ needed = []
         ),
     );
 
-    let state_dir = tmp.path().join("state");
+    // The store must live where the layout puts it: the worker resolves
+    // its own state dir from the layout, and the two have to agree.
+    let state_dir = deploy_env::Layout::under(tmp.path()).state();
     fs::create_dir_all(&state_dir).unwrap();
     let state = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
 
@@ -1044,13 +1090,12 @@ needed = []
         federation: Default::default(),
         trust_key_dir: None,
     };
-    let config_path = tmp.path().join("runner.toml");
-    fs::write(&config_path, toml::to_string(&cfg).unwrap()).unwrap();
+    let layout = write_deployment(tmp.path(), &cfg);
     seed_run_and_job(&state, "R1", "J1", "hello");
 
     run_demo_worker(DemoWorkerArgs {
         job_id: "J1".into(),
-        config_path,
+        layout,
     })
     .expect("real autotools pipeline run must succeed end-to-end");
 
@@ -1174,7 +1219,7 @@ fn scratch_dispatch_publishes_per_attempt_and_skips_canonical_stage_repo() {
 
     run_demo_worker(DemoWorkerArgs {
         job_id: "JS".into(),
-        config_path: fx.config_path.clone(),
+        layout: fx.layout.clone(),
     })
     .expect("scratch worker");
 
@@ -1194,13 +1239,9 @@ fn scratch_dispatch_publishes_per_attempt_and_skips_canonical_stage_repo() {
         "scratch publish must not write TUF metadata to canonical stage repo",
     );
 
-    // Scratch root: <state_dir>/../repo/scratch/<job-id>/.
-    let scratch_root = fx
-        ._tmp
-        .path()
-        .join("repo")
-        .join("scratch")
-        .join("JS");
+    // Scratch root: <state_dir>/../repo/scratch/<job-id>/, which under the
+    // deployment layout is /var/lib/dispatcher/repo/scratch/<job-id>/.
+    let scratch_root = fx.layout.repo().join("scratch").join("JS");
     assert!(
         scratch_root.exists(),
         "scratch publish target missing at {scratch_root:?}",

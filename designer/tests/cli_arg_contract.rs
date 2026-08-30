@@ -12,8 +12,18 @@ use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_designer");
 
+/// Run against an explicit re-rooted tree.
+fn run_in(root: &str, args: &[&str]) -> std::process::Output {
+    let mut a: Vec<&str> = vec!["--root", root];
+    a.extend_from_slice(args);
+    Command::new(BIN).args(&a).output().unwrap()
+}
+
+/// Usage-error paths exit before touching disk, but pin a throwaway root
+/// anyway so a regression can never reach the real /var/lib/dispatcher.
 fn run(args: &[&str]) -> std::process::Output {
-    Command::new(BIN).args(args).output().unwrap()
+    let t = tempfile::tempdir().unwrap();
+    run_in(t.path().to_str().unwrap(), args)
 }
 
 fn stderr(out: &std::process::Output) -> String {
@@ -34,7 +44,7 @@ fn import_registry_rejects_unknown_flag() {
     // Drives the flag loop (kills the `while i < args.len()` bound and
     // the `args.len() < 3` -> `>` mutants, which both reroute away from
     // the "unknown flag" diagnostic).
-    let out = run(&["import-registry", "d", "closure", "tree", "--bogus"]);
+    let out = run(&["import-registry", "closure", "tree", "--bogus"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("unknown flag"), "{}", stderr(&out));
 }
@@ -44,7 +54,7 @@ fn import_registry_note_without_value_exits_2() {
     // Exercises the `--note` branch index bump (`i += 1`): under `-=`
     // the loop spins forever (caught as a timeout); under `*=` it falls
     // through and never reports the missing value.
-    let out = run(&["import-registry", "d", "closure", "tree", "--note"]);
+    let out = run(&["import-registry", "closure", "tree", "--note"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
         stderr(&out).contains("--note needs a value"),
@@ -54,39 +64,14 @@ fn import_registry_note_without_value_exits_2() {
 }
 
 #[test]
-fn import_registry_three_explicit_args_skip_the_implied_form() {
-    // A 3-positional invocation must NOT take the implied-data-dir
-    // branch (`leading_count(..) == 2`) and must NOT trip the too-few
-    // guard (`args.len() < 3`). A path-like first positional would be
-    // rejected by reject_pathlike if the implied branch ran, and the
-    // too-few guard would print "needs" -- neither must appear. Pins
-    // the `== 2` -> `!= 2` and the `< 3` -> `== 3` / `<= 3` mutants.
-    let t = tempfile::tempdir().unwrap();
-    let out = run(&[
-        "import-registry",
-        t.path().to_str().unwrap(),
-        "closure",
-        "tree",
-    ]);
-    let err = stderr(&out);
-    assert!(!err.contains("looks like a path"), "{err}");
-    assert!(!err.contains("needs"), "{err}");
-    // The empty flag loop must not run an extra iteration: `< 3` -> `<=`
-    // would index args[len] and panic instead of skipping the loop.
-    assert!(!err.contains("panicked"), "{err}");
-}
-
-#[test]
 fn import_registry_paused_flag_completes_the_loop() {
     // A recognised no-value flag must advance the loop index (`i += 1`
     // at the loop tail). Under `-=`, the index walks back onto the
     // `tree` positional and reports it as an unknown flag; under `*=`
     // the loop spins (timeout). Either way the real path never emits
     // "unknown flag" here.
-    let t = tempfile::tempdir().unwrap();
     let out = run(&[
         "import-registry",
-        t.path().to_str().unwrap(),
         "closure",
         "tree",
         "--paused",
@@ -103,7 +88,7 @@ fn add_seed_with_no_args_exits_2() {
 
 #[test]
 fn add_seed_rejects_unknown_flag() {
-    let out = run(&["add-seed", "d", "closure", "name", "--bogus"]);
+    let out = run(&["add-seed", "closure", "name", "--bogus"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("unknown flag"), "{}", stderr(&out));
 }
@@ -115,7 +100,6 @@ fn add_seed_rejects_relative_recipe_path() {
     let t = tempfile::tempdir().unwrap();
     let out = run(&[
         "add-seed",
-        t.path().to_str().unwrap(),
         "closure",
         "name",
         "--recipe-path",
@@ -137,7 +121,6 @@ fn redo_rejects_relative_recipe_path() {
     // Pins redo's `!src.is_absolute()` guard (the `delete !` mutant).
     let out = run(&[
         "redo",
-        "d",
         "closure",
         "name",
         "--recipe-path",
@@ -159,7 +142,7 @@ fn create_with_no_args_exits_2() {
 #[test]
 fn create_rejects_unknown_flag() {
     let t = tempfile::tempdir().unwrap();
-    let out = run(&["create", t.path().to_str().unwrap(), "c", "--bogus"]);
+    let out = run(&["create", "c", "--bogus"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("unknown flag"), "{}", stderr(&out));
 }
@@ -169,7 +152,7 @@ fn create_registry_without_value_exits_2() {
     // Exercises the `--registry` branch index bump: a wrong `i += 1`
     // mutation either spins (timeout) or skips the missing-value report.
     let t = tempfile::tempdir().unwrap();
-    let out = run(&["create", t.path().to_str().unwrap(), "c", "--registry"]);
+    let out = run(&["create", "c", "--registry"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
         stderr(&out).contains("--registry needs a value"),
@@ -188,7 +171,7 @@ fn pause_with_no_args_exits_2() {
 #[test]
 fn resume_rejects_unexpected_argument() {
     let t = tempfile::tempdir().unwrap();
-    let out = run(&["resume", t.path().to_str().unwrap(), "c", "--bogus"]);
+    let out = run(&["resume", "c", "--bogus"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
         stderr(&out).contains("unexpected argument"),
@@ -202,7 +185,7 @@ fn abandon_requires_reason() {
     // Pins the required-`--reason` guard: without it the closure would
     // go terminal carrying no operator note.
     let t = tempfile::tempdir().unwrap();
-    let out = run(&["abandon", t.path().to_str().unwrap(), "c"]);
+    let out = run(&["abandon", "c"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
         stderr(&out).contains("--reason TEXT is required"),
@@ -214,7 +197,7 @@ fn abandon_requires_reason() {
 #[test]
 fn abandon_reason_without_value_exits_2() {
     let t = tempfile::tempdir().unwrap();
-    let out = run(&["abandon", t.path().to_str().unwrap(), "c", "--reason"]);
+    let out = run(&["abandon", "c", "--reason"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
         stderr(&out).contains("--reason needs a value"),
@@ -228,7 +211,7 @@ fn abandon_accepts_force_as_a_bare_flag() {
     // --force is the documented escape from the staged-member guard, so
     // it must parse rather than land in the unexpected-argument arm.
     let t = tempfile::tempdir().unwrap();
-    let out = run(&["abandon", t.path().to_str().unwrap(), "c", "--force"]);
+    let out = run(&["abandon", "c", "--force"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
         stderr(&out).contains("--reason TEXT is required"),
@@ -245,9 +228,9 @@ fn closure_lifecycle_create_resume_pause_abandon_reap() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().to_str().unwrap();
 
-    assert!(run(&["init", root]).status.success());
+    assert!(run_in(root, &["init"]).status.success());
 
-    let created = run(&["create", root, "life", "--note", "n"]);
+    let created = run_in(root, &["create", "life", "--note", "n"]);
     assert!(created.status.success(), "{}", stderr(&created));
     assert!(
         String::from_utf8_lossy(&created.stdout).contains("state:        paused"),
@@ -256,18 +239,18 @@ fn closure_lifecycle_create_resume_pause_abandon_reap() {
     );
 
     // Duplicate create fails (exit 1), not a silent success.
-    assert_eq!(run(&["create", root, "life"]).status.code(), Some(1));
+    assert_eq!(run_in(root, &["create", "life"]).status.code(), Some(1));
 
-    assert!(run(&["resume", root, "life"]).status.success());
+    assert!(run_in(root, &["resume", "life"]).status.success());
     // Resuming an already-active closure is illegal (not in [paused]).
-    assert_eq!(run(&["resume", root, "life"]).status.code(), Some(1));
+    assert_eq!(run_in(root, &["resume", "life"]).status.code(), Some(1));
 
-    assert!(run(&["pause", root, "life"]).status.success());
+    assert!(run_in(root, &["pause", "life"]).status.success());
 
-    let abandoned = run(&["abandon", root, "life", "--reason", "done"]);
+    let abandoned = run_in(root, &["abandon", "life", "--reason", "done"]);
     assert!(abandoned.status.success(), "{}", stderr(&abandoned));
 
     // Terminal closure is now reapable; a non-terminal one is refused
     // above by construction (never abandoned).
-    assert!(run(&["reap", root, "life", "--dry-run"]).status.success());
+    assert!(run_in(root, &["reap", "life", "--dry-run"]).status.success());
 }

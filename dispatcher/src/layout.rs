@@ -1,57 +1,54 @@
-//! Runtime layout mutation: persist a hot-swapped [`Topology`] back to the
-//! worker-facing config file, and serialize concurrent mutations.
+//! Runtime layout mutation: persist a hot-swapped [`Topology`] to
+//! `/var/lib/dispatcher/topology.toml`, and serialize concurrent mutations.
 //!
 //! The layout API validates a candidate topology, persists it here (so the
-//! next spawned worker, which re-reads the config file, sees it), then
-//! swaps the in-memory [`crate::config::SharedTopology`]. Once the daemon
-//! writes the file it is machine-generated: hand comments do not survive a
-//! rewrite -- topology narrative lives in the design docs, not the file.
-//! See docs/design/topology-layout-api.md.
+//! next spawned worker, which re-reads it, sees the change), then swaps the
+//! in-memory [`crate::config::SharedTopology`]. The file is
+//! machine-generated: hand comments do not survive a rewrite -- topology
+//! narrative lives in the design docs, not the file.
+//!
+//! Only the topology is written. `/etc/dispatcher/dispatch.toml` is
+//! operator-owned and read-only to the daemon, and trust material never
+//! reaches a TOML at all (`config::strip_trust_keys`). See
+//! docs/design/topology-layout-api.md and docs/design/deployment-layout.md.
 
 use std::path::PathBuf;
 
 use crate::Error;
-use crate::config::{Config, Topology};
+use crate::config::Topology;
 
-/// Rewrites the on-disk config with a new topology spliced into the
-/// startup `base` (every non-topology field kept verbatim).
+/// Rewrites the machine-owned topology file.
 pub struct LayoutWriter {
-    config_path: PathBuf,
-    base: Config,
+    topology_path: PathBuf,
 }
 
 impl LayoutWriter {
-    pub fn new(config_path: PathBuf, base: Config) -> Self {
-        Self { config_path, base }
+    pub fn new(topology_path: PathBuf) -> Self {
+        Self { topology_path }
     }
 
-    /// Atomically replace the config file with `base` carrying `topology`.
-    /// Writes a sibling temp file and renames it over the target, so a
-    /// concurrent worker reads either the whole old file or the whole new
-    /// one -- never a partial write.
+    /// Atomically replace the topology file. Writes a sibling temp file and
+    /// renames it over the target, so a concurrent worker reads either the
+    /// whole old file or the whole new one -- never a partial write.
     pub fn persist(&self, topology: &Topology) -> Result<(), Error> {
-        let mut cfg = self.base.clone();
-        cfg.registries = topology.registries.clone();
-        cfg.stage_repos = topology.stage_repos.clone();
-
-        let body = toml::to_string_pretty(&cfg).map_err(|e| Error::ConfigInvalid {
-            message: format!("serialize layout: {e}"),
+        let body = toml::to_string_pretty(topology).map_err(|e| Error::ConfigInvalid {
+            message: format!("serialize topology: {e}"),
         })?;
 
         let file_name = self
-            .config_path
+            .topology_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "dispatch.toml".to_string());
+            .unwrap_or_else(|| "topology.toml".to_string());
         let tmp = self
-            .config_path
+            .topology_path
             .with_file_name(format!(".{file_name}.tmp"));
 
         std::fs::write(&tmp, body).map_err(|e| Error::State {
             message: format!("write {}: {e}", tmp.display()),
         })?;
-        std::fs::rename(&tmp, &self.config_path).map_err(|e| Error::State {
-            message: format!("rename onto {}: {e}", self.config_path.display()),
+        std::fs::rename(&tmp, &self.topology_path).map_err(|e| Error::State {
+            message: format!("rename onto {}: {e}", self.topology_path.display()),
         })?;
         Ok(())
     }
@@ -83,29 +80,6 @@ mod tests {
     use autobuilder_api::BuildMode;
     use std::path::PathBuf;
 
-    fn base_config(dir: &std::path::Path) -> Config {
-        Config {
-            socket_path: dir.join("api.sock"),
-            state_dir: dir.join("state"),
-            max_parallel_builds: 1,
-            worker_mode: crate::config::WorkerMode::Noop,
-            auth_verify_key_hex: "00".repeat(32),
-            worker_run_pipeline: false,
-            registries: vec![],
-            stage_repos: vec![],
-            scratch_buildroot_repo: "Buildroot-1.5".into(),
-            attestation_key_seed_hex: None,
-            scratch_repo_root: None,
-            license_reference_dir: None,
-            seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
-            gc: Default::default(),
-            interrupt_retry_cap: 3,
-            converge: Default::default(),
-            federation: Default::default(),
-            trust_key_dir: None,
-        }
-    }
-
     fn topo() -> Topology {
         Topology {
             registries: vec![RegistryConfig {
@@ -133,38 +107,70 @@ mod tests {
     }
 
     #[test]
-    fn persist_writes_atomically_and_round_trips_through_load_config() {
+    fn persist_writes_atomically_and_round_trips() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("dispatch.toml");
-        let writer = LayoutWriter::new(path.clone(), base_config(dir.path()));
+        let path = dir.path().join("topology.toml");
+        let writer = LayoutWriter::new(path.clone());
         let t = topo();
 
         writer.persist(&t).expect("persist");
 
         // No temp turd left behind after a clean rename.
-        assert!(!dir.path().join(".dispatch.toml.tmp").exists());
+        assert!(!dir.path().join(".topology.toml.tmp").exists());
 
-        // The generated file must re-load and carry the spliced topology.
-        let reloaded = crate::config::load_config(&path).expect("reload generated config");
-        assert_eq!(reloaded.registries, t.registries);
-        assert_eq!(reloaded.stage_repos, t.stage_repos);
+        let reloaded = crate::config::load_topology(&path).expect("reload topology");
+        assert_eq!(reloaded, t);
     }
 
     #[test]
     fn persist_overwrites_a_previous_generation() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("dispatch.toml");
-        let writer = LayoutWriter::new(path.clone(), base_config(dir.path()));
+        let path = dir.path().join("topology.toml");
+        let writer = LayoutWriter::new(path.clone());
 
         writer.persist(&topo()).unwrap();
         let mut t2 = topo();
         t2.stage_repos[0].buildroot_repo = Some("Buildroot-2.1".into());
         writer.persist(&t2).unwrap();
 
-        let reloaded = crate::config::load_config(&path).unwrap();
+        let reloaded = crate::config::load_topology(&path).unwrap();
         assert_eq!(
             reloaded.stage_repos[0].buildroot_repo.as_deref(),
             Some("Buildroot-2.1")
         );
+    }
+
+    #[test]
+    fn persist_never_touches_the_operator_config() {
+        // /etc is read-only to the dispatch user; only the topology moves.
+        let dir = tempfile::tempdir().unwrap();
+        let etc = dir.path().join("dispatch.toml");
+        std::fs::write(&etc, "worker_mode = \"noop\"\n").unwrap();
+        let before = std::fs::read(&etc).unwrap();
+
+        LayoutWriter::new(dir.path().join("topology.toml"))
+            .persist(&topo())
+            .unwrap();
+
+        assert_eq!(std::fs::read(&etc).unwrap(), before);
+    }
+
+    #[test]
+    fn a_stripped_topology_persists_no_key_material() {
+        // The write path (api.rs) calls strip_trust_keys before persisting,
+        // so the gated keys dir stays the only place a seed lives and
+        // revoking one is a single `rm`. This pins the pair.
+        let dir = tempfile::tempdir().unwrap();
+        let keys = dir.path().join("keys");
+        let path = dir.path().join("topology.toml");
+
+        let mut t = topo();
+        t.stage_repos[0].signing_key_seed_hex = Some("ab".repeat(32));
+        crate::config::strip_trust_keys(&mut t.stage_repos, Some(keys.as_path()));
+        LayoutWriter::new(path.clone()).persist(&t).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("signing_key_seed_hex"), "topology.toml = {text}");
+        assert!(!text.contains(&"ab".repeat(32)), "topology.toml = {text}");
     }
 }

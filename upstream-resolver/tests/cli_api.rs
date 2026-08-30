@@ -44,16 +44,17 @@ impl Drop for Server {
 }
 
 fn start_server(dir: &std::path::Path) -> Server {
-    let keys = dir.join("keys");
-    std::fs::create_dir_all(&keys).unwrap();
-    std::fs::write(keys.join("auth-dev.pub.hex"), verify_key_hex()).unwrap();
-    let socket = dir.join("api.sock");
+    // `--root` re-roots the whole FHS tree under `dir`, so the key and the
+    // socket land at their deployment paths underneath it.
+    let layout = deploy_env::Layout::under(dir);
+    std::fs::create_dir_all(layout.keys()).unwrap();
+    std::fs::write(layout.key_file("auth-dev.pub.hex"), verify_key_hex()).unwrap();
+    let socket = layout.socket("upstream-resolver-api");
 
     let child = Command::new(env!("CARGO_BIN_EXE_upstream-resolver-api"))
         .arg("serve")
+        .arg("--root")
         .arg(dir)
-        .arg("--socket")
-        .arg(&socket)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
