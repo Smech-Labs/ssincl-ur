@@ -720,7 +720,8 @@ fn approve_context(
             |e| match e {
                 Error::ConfigInvalid { .. } => DecisionError::BadRequest(format!(
                     "approve refused: {e}; either configure it in \
-                     data/designer/config.toml and restart, or use decision='reject' / \
+                     /var/lib/dispatcher/designer/config.toml and restart, or use \
+                     decision='reject' / \
                      'withdraw' which don't write to the canonical tree"
                 )),
                 other => DecisionError::Internal(format!("promote: {other}")),

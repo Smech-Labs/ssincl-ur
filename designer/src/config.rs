@@ -1,4 +1,4 @@
-//! `data/designer/config.toml` -- per-deployment tunables.
+//! `/var/lib/dispatcher/designer/config.toml` -- per-deployment tunables.
 //!
 //! Kept TOML-only (no env-var overrides) so reproducibility is
 //! always traceable to a file on disk.
@@ -13,7 +13,7 @@ use crate::error::Error;
 pub struct Config {
     /// HTTP/UDS URL of the dispatcher API. Designer dispatches scratch
     /// builds through this endpoint; the URL is per-clone because
-    /// dispatcher's socket lives in `data/state/`.
+    /// dispatcher's socket lives in `/run/dispatcher/`.
     pub dispatcher_socket: String,
 
     /// Default stage repo to publish scratch builds against.
@@ -83,7 +83,7 @@ pub struct Config {
     ///
     /// When unset, defaults to the basename of
     /// `canonical_recipes_root` -- so the typical layout
-    /// `data/recipes/dev` resolves to the dispatcher's `dev`
+    /// `/var/lib/dispatcher/recipes/dev` resolves to the dispatcher's `dev`
     /// registry without an explicit config bump.
     /// When `canonical_recipes_root` is also unset, the field
     /// stays None and the landing dispatch is skipped.
@@ -462,7 +462,7 @@ impl Config {
     /// The registry name post-promotion landing dispatches target.
     /// Returns the explicit `canonical_registry_name` when set;
     /// otherwise falls back to the basename of
-    /// `canonical_recipes_root` (e.g. `data/recipes/dev` -> `dev`).
+    /// `canonical_recipes_root` (e.g. `/var/lib/dispatcher/recipes/dev` -> `dev`).
     /// Returns `None` when neither is available, in which case
     /// the landing dispatch is skipped at the call site.
     pub fn effective_canonical_registry_name(&self) -> Option<String> {

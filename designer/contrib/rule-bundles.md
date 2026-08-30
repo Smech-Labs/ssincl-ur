@@ -1,17 +1,20 @@
-# data/knowledge -- rule-bundle exchange folder
+# Rule bundles -- the designer's exchange folder
 
-This directory is where designer rule bundles live. It sits beside
-`data/designer/` rather than inside it: per-machine designer state
-(journal, candidates, logs) does not transfer between hosts, but rule
-bundles are meant to be committed and shared, so they are kept here.
+Designer rule bundles live in `/var/lib/dispatcher/knowledge`. That is a
+sibling of `/var/lib/dispatcher/designer` rather than a child of it:
+per-machine designer state (journal, candidates, logs) does not transfer
+between hosts, but rule bundles are meant to be committed and shared.
 
-`designer rule-export` and `designer rule-import` default to this
-folder:
+The path is `rule_bundle::default_bundle_dir` -- a `knowledge/` sibling
+of whatever designer data dir is in play, so a tree staged under the
+harness's `--root` gets its own.
 
-- `designer rule-export <data-dir>` (no `--out`) writes `rules.toml`
-  here -- a snapshot of every active rule in the journal.
-- `designer rule-import <data-dir>` (no path) ingests every `*.toml`
-  file here. Drop community bundles in, run one import, done.
+`designer rule-export` and `designer rule-import` default to it:
+
+- `designer rule-export` (no `--out`) writes `rules.toml` there -- a
+  snapshot of every active rule in the journal.
+- `designer rule-import` (no path) ingests every `*.toml` file there.
+  Drop community bundles in, run one import, done.
 
 An explicit path to either command overrides the default: a single
 bundle file, or another directory of bundles.

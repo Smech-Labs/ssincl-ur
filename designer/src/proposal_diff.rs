@@ -45,7 +45,7 @@ pub struct DiffRoots<'a> {
     /// `<scratch_root>/<attempt.job_id>/pkgs/...`; only after promotion
     /// does the landing dispatch copy it into `stage_root`.
     pub scratch_root: Option<&'a Path>,
-    /// `data/designer/closures/`. A closure member's build publishes
+    /// `/var/lib/dispatcher/designer/closures/`. A closure member's build publishes
     /// into `<closures_dir>/<closure_name>/store/` keyed by N-V-R, so
     /// the review-diff "new" side reads it there (ahead of the per-job
     /// scratch dir and the baseline stage repo). `None` falls back to

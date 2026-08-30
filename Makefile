@@ -33,38 +33,41 @@ SHELL := /bin/bash
 
 REPO        := $(CURDIR)
 
-# DATA_ROOT is the DEV CORPUS tree that `seed` and `init` populate --
-# recipes, catalog, stage repos, bootstrap tarballs. It is no longer a
-# deployment contract: an installed system's paths are compiled in
-# (deploy-env), not resolved from an environment variable. See
-# docs/design/deployment-layout.md.
-#   make DATA_ROOT=... > URLINUX_DATA_ROOT (environment) > in-repo data/.
-ifeq ($(origin DATA_ROOT),command line)
-DATA_ROOT_SOURCE := command line
-else ifneq ($(URLINUX_DATA_ROOT),)
-DATA_ROOT := $(URLINUX_DATA_ROOT)
-DATA_ROOT_SOURCE := URLINUX_DATA_ROOT (environment)
-else
-DATA_ROOT := $(REPO)/data
-DATA_ROOT_SOURCE := in-repo default
-endif
-# Absolutize so a relative override can't embed cwd-dependent paths.
-override DATA_ROOT := $(abspath $(DATA_ROOT))
-CATALOG     := $(DATA_ROOT)/catalog
+# Every path below is the deployment layout, the same one deploy-env
+# compiles into the binaries: docs/design/deployment-layout.md. There is
+# no data root -- recipes, catalog, repo and bootstrap tarballs are all
+# state, and state lives under /var/lib/dispatcher.
+#
+# ROOT re-roots the whole tree for staging, exactly as the binaries'
+# hidden `--root` does. Empty (the default) means the real system.
+ROOT     ?=
+# `,` separates $(if) arguments, so a literal one needs indirection.
+comma    := ,
+ROOT_ARG := $(if $(strip $(ROOT)),--root $(strip $(ROOT)),)
+
+STATEDIR   := $(ROOT)/var/lib/dispatcher
+CACHEDIR   := $(ROOT)/var/cache/dispatcher
+CONFIG     := $(ROOT)/etc/dispatcher
+
+CATALOG     := $(STATEDIR)/catalog
 # catalog crate validation requires tuf_root_path to live under trust/.
 TRUST       := $(CATALOG)/trust
-RECIPES     := $(DATA_ROOT)/recipes/dev
-IMAGES      := $(DATA_ROOT)/images
-STAGE_REPO  := $(DATA_ROOT)/repo/Dev
-STATE       := $(DATA_ROOT)/state
-BOOTSTRAP   := $(DATA_ROOT)/bootstrap
-KEYS        := $(DATA_ROOT)/keys
-CONFIG      := $(DATA_ROOT)/config
-CACHE_ROOT  := $(STATE)/cache
-STAGE0_REPO := $(DATA_ROOT)/repo/stage0
-DESIGNER    := $(DATA_ROOT)/designer
-GPG_CACHE          := $(DATA_ROOT)/upstream-keys-cache
-GPG_BOOTSTRAP_LIST := $(DATA_ROOT)/upstream-keys-bootstrap.list
+RECIPES     := $(STATEDIR)/recipes/dev
+IMAGES      := $(STATEDIR)/images
+STAGE_REPO  := $(STATEDIR)/repo/Dev
+STATE       := $(STATEDIR)/state
+BOOTSTRAP   := $(STATEDIR)/bootstrap
+KEYS        := $(STATEDIR)/keys
+STAGE0_REPO := $(STATEDIR)/repo/stage0
+DESIGNER    := $(STATEDIR)/designer
+CLOSURES    := $(STATEDIR)/closures
+# designer rule-export/-import default here: a sibling of the designer
+# dir, because bundles are meant to be shared where journals are not.
+KNOWLEDGE   := $(STATEDIR)/knowledge
+LICENSE_REF := $(STATEDIR)/license/reference
+CACHE_ROOT  := $(CACHEDIR)/sources
+GPG_CACHE          := $(STATEDIR)/upstream-keys-cache
+GPG_BOOTSTRAP_LIST := $(STATEDIR)/upstream-keys-bootstrap.list
 
 BA          := $(REPO)/bootstrap-assets
 BA_SCRIPTS  := $(BA)/scripts
@@ -145,7 +148,7 @@ export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 help:
 	@echo "urlinux -- deployment Makefile."
 	@echo
-	@echo "data root: $(DATA_ROOT)  (from: $(DATA_ROOT_SOURCE))"
+	@echo "state root: $(STATEDIR)"
 	@echo
 	@echo "First-time bring-up, in this order (ordering matters):"
 	@echo "  1. make -jN seed      build stage0 pkgs from Fedora RPMs -> bootstrap-assets/out"
@@ -338,17 +341,17 @@ seed: $(SEED_STAMPS)
 # config.toml from a template whose defaults are RELATIVE paths
 # (dispatcher_socket=data/state/api.sock, token=data/keys/designer.token,
 # canonical_recipes_root=data/recipes/dev) resolved against the
-# invoking cwd -- correct only for the default DATA_ROOT under the
+# invoking cwd -- correct only for a default install under the
 # unit's WorkingDirectory. The sed below rewrites exactly those
 # pristine template defaults to this tree's absolute paths, so a
-# DATA_ROOT override gets a working config. Idempotent twice over:
+# ROOT override gets a working config. Idempotent twice over:
 # `designer init` writes config.toml only if absent, and the sed
 # anchors match only untouched template lines -- a hand-edited
 # config survives re-runs byte-for-byte.
 
 designer-init:
 	cargo build --quiet -p designer --bin designer
-	"$(REPO)/target/debug/designer" init "$(DATA_ROOT)"
+	"$(REPO)/target/debug/designer" $(ROOT_ARG) init
 	cfg="$(DESIGNER)/config.toml"
 	sed \
 	    -e 's|^dispatcher_socket = "data/state/api.sock"$$|dispatcher_socket = "$(STATE)/api.sock"|' \
@@ -362,7 +365,7 @@ designer-init:
 # --- license-corpus: seed the full SPDX reference texts -------------
 #
 # Downloads the official SPDX license-list-data plain texts into
-# $(DATA_ROOT)/license/reference/ (uncommitted assets, ~700 files).
+# $(LICENSE_REF)/ (uncommitted assets, ~700 files).
 # license-api loads them at startup: every text joins the tier-2
 # scanning store (so a verbatim bzip2-1.0.6 / GFDL / FSFAP body
 # matches at scan time instead of landing in review) and the
@@ -381,25 +384,25 @@ LICENSE_LIST_TARBALL := https://github.com/spdx/license-list-data/archive/refs/h
 LICENSE_CUSTOM_DIR   := autobuilder-license/licenses-custom
 
 license-corpus:
-	mkdir -p "$(DATA_ROOT)/license/reference"
+	mkdir -p "$(LICENSE_REF)"
 	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	echo "fetching SPDX license-list-data..."; \
 	curl -fsSL "$(LICENSE_LIST_TARBALL)" -o "$$tmp/spdx.tar.gz"; \
 	tar -C "$$tmp" -xzf "$$tmp/spdx.tar.gz" --wildcards '*/text/*.txt'; \
 	count=$$(find "$$tmp" -path '*/text/*.txt' | wc -l); \
 	if [ "$$count" -eq 0 ]; then echo "license-corpus: no texts extracted" >&2; exit 1; fi; \
-	find "$$tmp" -path '*/text/*.txt' -exec cp -t "$(DATA_ROOT)/license/reference/" {} +; \
-	echo "license-corpus: $$count reference texts in $(DATA_ROOT)/license/reference/"; \
+	find "$$tmp" -path '*/text/*.txt' -exec cp -t "$(LICENSE_REF)/" {} +; \
+	echo "license-corpus: $$count reference texts in $(LICENSE_REF)/"; \
 	$(MAKE) --no-print-directory license-corpus-custom
 	echo "restart license-api to load them: systemctl --user restart license-api.service"
 
 # Split out so custom texts can be re-seeded without the network fetch.
 license-corpus-custom:
-	mkdir -p "$(DATA_ROOT)/license/reference"
+	mkdir -p "$(LICENSE_REF)"
 	custom=$$(find "$(LICENSE_CUSTOM_DIR)" -name 'LicenseRef-*.txt' | wc -l); \
 	if [ "$$custom" -eq 0 ]; then echo "license-corpus: no custom LicenseRef texts" >&2; exit 1; fi; \
 	find "$(LICENSE_CUSTOM_DIR)" -name 'LicenseRef-*.txt' \
-	    -exec cp -t "$(DATA_ROOT)/license/reference/" {} +; \
+	    -exec cp -t "$(LICENSE_REF)/" {} +; \
 	echo "license-corpus: $$custom custom LicenseRef text(s) from $(LICENSE_CUSTOM_DIR)/"
 
 # --- prime-recipes: (re)register data/recipes/dev into the cache ----
@@ -518,7 +521,7 @@ seed-recipes: designer-init
 	printf '%s' '$(SEED_RECIPE_BLOB)' | base64 -d | tar x --skip-old-files -C "$(RECIPES)/recipes"
 	echo "  seeded filesystem + os-release + sysusers into $(RECIPES)/recipes (existing recipes kept)"
 	$(MAKE) --no-print-directory prime-recipes
-	mkdir -p "$(DATA_ROOT)/closures"
+	mkdir -p "$(CLOSURES)"
 	atomic_write() { printf '%s' "$$1" > "$$2.tmp"; mv "$$2.tmp" "$$2"; }
 	atomic_write '[closure]
 	name = "stage1"
@@ -536,8 +539,8 @@ seed-recipes: designer-init
 	name = "sysusers"
 	upstream = "intree:sysusers"
 	recipe_path = "$(RECIPES)/recipes/sysusers"
-	' "$(DATA_ROOT)/closures/stage1.toml"
-	out="$$("$(REPO)/target/debug/designer" load-closure "$(DESIGNER)" "$(DATA_ROOT)/closures/stage1.toml" 2>&1)" || true
+	' "$(CLOSURES)/stage1.toml"
+	out="$$("$(REPO)/target/debug/designer" $(ROOT_ARG) load-closure "$(CLOSURES)/stage1.toml" 2>&1)" || true
 	printf '%s\n' "$$out" | sed 's/^/  /'
 	if printf '%s' "$$out" | grep -q "already exists"; then
 	    echo "  closure 'stage1' already loaded -- left as-is"
@@ -597,13 +600,19 @@ seed-suggest: seed-recipes
 	echo
 	echo "summary: added=$$added skipped=$$skipped (already present) closure=stage1"
 
-# --- init: data/ tree (was data/setup.sh) ---------------------------
+# --- init: seed the state tree --------------------------------------
+#
+# Writes under /var/lib/dispatcher and /etc/dispatcher, so it needs root
+# (or a staging prefix: `make init ROOT=/tmp/stage`). On a packaged
+# system the directories and their ownership come from tmpfiles and the
+# keys from `dispatch init`; what remains here is corpus seeding --
+# catalog, trust roots, the recipe registry, and the stage0 import.
 
 init: build designer-init
 	mkdir -p \
 	    "$(CATALOG)" "$(TRUST)" "$(RECIPES)/recipes" "$(IMAGES)" \
 	    "$(STAGE_REPO)" "$(STATE)/logs" "$(BOOTSTRAP)" "$(KEYS)" "$(CONFIG)" \
-	    "$(CACHE_ROOT)" "$(DATA_ROOT)/license"
+	    "$(CACHE_ROOT)" "$(STATEDIR)/license"
 	#
 	# helpers ---------------------------------------------------------
 	generate_key() {
@@ -738,7 +747,7 @@ init: build designer-init
 	state_dir   = \"$(STATE)\"
 	worker_mode = \"subprocess\"
 	worker_run_pipeline = true
-	license_reference_dir = \"$(DATA_ROOT)/license/reference\"
+	license_reference_dir = \"$(LICENSE_REF)\"
 	auth_verify_key_hex = \"$$auth_pub_hex\"
 
 	[[registries]]
@@ -780,21 +789,18 @@ init: build designer-init
 	install_default "$(REPO)/autobuilder-core/src/default_probes.toml" "$(CONFIG)/probes.toml"
 	#
 	# 7. validate the daemon accepts the config -----------------------
-	# STALE: `dispatch` no longer takes a config path -- it reads
-	# /etc/dispatcher/dispatch.toml, or a re-rooted copy under `--root`.
-	# Making this work needs the dev-loop decision: whether the dev tree
-	# becomes a `--root`-shaped prefix ($(DATA_ROOT)/etc/dispatcher/... plus
-	# $(DATA_ROOT)/var/lib/dispatcher/...) or dev work happens against a
-	# real install. See docs/design/deployment-layout.md, "Testing and
-	# staging". Until then this check is skipped rather than misreporting.
-	config_check="skipped (see the dev-loop note above)"
+	if "$(DISPATCH_BIN)" $(ROOT_ARG) check-config >/dev/null 2>&1; then
+	    config_check="ok"
+	else
+	    config_check="FAILED -- rerun: $(DISPATCH_BIN) $(ROOT_ARG) check-config"
+	fi
 	#
 	# 8. .mcp.json + designer token (see mcp) -------------------------
 	$(MAKE) --no-print-directory mcp
 	#
 	cat <<-EOF
 
-	data tree initialized at: $(DATA_ROOT)
+	state tree initialized at: $(STATEDIR)
 	  owner fingerprint:      ed25519:$$owner_pub_hex
 	  stage signing pubkey:   ed25519:$$stage_pub_hex
 	  auth verify pubkey:     ed25519:$$auth_pub_hex
@@ -814,39 +820,29 @@ import-stage0: build
 # --- mcp: .mcp.json + designer dispatcher token ---------------------
 #
 # .mcp.json wires Claude to the local MCP server binaries:
-# designer-mcp, license-mcp, upstream-resolver-mcp. When DATA_ROOT is
-# the deployed root (deploy.env agrees), the entries carry no data-dir
-# argument -- the binaries resolve it from deploy.env themselves, so
-# the file is identical across machines. A custom DATA_ROOT that
-# deploy.env does not name gets explicit per-server paths instead.
-# designer.token is the operator-role PASETO token designer presents
-# to the dispatcher; minted only when absent (a fresh mint against
-# the same auth seed verifies identically).
+# designer-mcp, license-mcp, upstream-resolver-mcp. They take no
+# data-dir argument -- their paths are the deployment layout -- so the
+# file is identical across machines apart from ROOT, which only a
+# staged tree sets. designer.token is the operator-role PASETO token
+# designer presents to the dispatcher; minted only when absent (a fresh
+# mint against the same auth seed verifies identically).
 
 mcp: build
 	atomic_write() { printf '%s' "$$1" > "$$2.tmp"; mv "$$2.tmp" "$$2"; }
-	if [ -n "$(DEPLOY_ENV_ROOT)" ] && [ "$(DATA_ROOT)" = "$(abspath $(DEPLOY_ENV_ROOT))" ]; then
-	    d_args='["serve"]'
-	    l_args='["serve"]'
-	    u_args='["serve"]'
-	else
-	    d_args='["serve", "$(DESIGNER)"]'
-	    l_args='["serve", "$(DATA_ROOT)/license"]'
-	    u_args='["serve", "$(DATA_ROOT)"]'
-	fi
+	args='["serve"$(if $(strip $(ROOT)),$(comma) "--root"$(comma) "$(strip $(ROOT))",)]'
 	atomic_write '{
 	  "mcpServers": {
 	    "designer-mcp": {
 	      "command": "$(REPO)/target/debug/designer-mcp",
-	      "args": '"$$d_args"'
+	      "args": '"$$args"'
 	    },
 	    "license-mcp": {
 	      "command": "$(REPO)/target/debug/license-mcp",
-	      "args": '"$$l_args"'
+	      "args": '"$$args"'
 	    },
 	    "upstream-resolver-mcp": {
 	      "command": "$(REPO)/target/debug/upstream-resolver-mcp",
-	      "args": '"$$u_args"'
+	      "args": '"$$args"'
 	    }
 	  }
 	}
@@ -1126,9 +1122,9 @@ export:
 	staging="$$(mktemp -d)"
 	trap 'rm -rf "$$staging"' EXIT
 	captured=()
-	if [ -d "$(DATA_ROOT)/recipes" ]; then
+	if [ -d "$(STATEDIR)/recipes" ]; then
 	    mkdir -p "$$staging/recipes"
-	    cp -a "$(DATA_ROOT)/recipes/." "$$staging/recipes/"
+	    cp -a "$(STATEDIR)/recipes/." "$$staging/recipes/"
 	    n_recipes="$$(find "$$staging/recipes" -name recipe.toml | wc -l)"
 	    captured+=("recipes: $$n_recipes recipe(s)")
 	fi
@@ -1137,9 +1133,9 @@ export:
 	    cp "$(CATALOG)/catalog.toml" "$$staging/catalog/"
 	    captured+=("catalog: catalog.toml")
 	fi
-	if [ -d "$(DATA_ROOT)/closures" ] && [ -n "$$(ls -A "$(DATA_ROOT)/closures" 2>/dev/null)" ]; then
+	if [ -d "$(CLOSURES)" ] && [ -n "$$(ls -A "$(CLOSURES)" 2>/dev/null)" ]; then
 	    mkdir -p "$$staging/closures"
-	    cp -a "$(DATA_ROOT)/closures/." "$$staging/closures/"
+	    cp -a "$(CLOSURES)/." "$$staging/closures/"
 	    n_closures="$$(find "$$staging/closures" -name '*.toml' | wc -l)"
 	    captured+=("closures: $$n_closures spec(s)")
 	fi
@@ -1148,9 +1144,9 @@ export:
 	    cp "$(CONFIG)/probes.toml" "$$staging/config/"
 	    captured+=("config: probes.toml (probe policy; dispatch.toml excluded -- embeds keys)")
 	fi
-	if [ -f "$(DATA_ROOT)/state/upstream-watcher/upstreams.db" ]; then
+	if [ -f "$(STATE)/upstream-watcher/upstreams.db" ]; then
 	    cargo build --quiet -p upstream-watcher --bin upstream-watcher
-	    if "$(REPO)/target/debug/upstream-watcher" export-curation --state-root "$(DATA_ROOT)/state/upstream-watcher" -o "$(CONFIG)/upstream-watch-overrides.toml" >/dev/null 2>&1; then
+	    if "$(REPO)/target/debug/upstream-watcher" export-curation --state-root "$(STATE)/upstream-watcher" -o "$(CONFIG)/upstream-watch-overrides.toml" >/dev/null 2>&1; then
 	        echo "  refreshed $(CONFIG)/upstream-watch-overrides.toml from the watch DB"
 	    else
 	        echo "  export-curation skipped (no curation in the watch DB)"
@@ -1164,38 +1160,38 @@ export:
 	if [ -f "$(DESIGNER)/journal.sqlite" ]; then
 	    cargo build --quiet -p designer --bin designer
 	    if "$(REPO)/target/debug/designer" rule-export "$(DESIGNER)" >/dev/null 2>&1; then
-	        echo "  refreshed $(DATA_ROOT)/knowledge/rules.toml from the designer journal"
+	        echo "  refreshed $(KNOWLEDGE)/rules.toml from the designer journal"
 	    else
 	        echo "  rule-export skipped (journal has no exportable rules)"
 	    fi
 	    if "$(REPO)/target/debug/designer" license-export "$(DESIGNER)" >/dev/null 2>&1; then
-	        echo "  refreshed $(DATA_ROOT)/knowledge/license-scans.toml from the designer journal"
+	        echo "  refreshed $(KNOWLEDGE)/license-scans.toml from the designer journal"
 	    else
 	        echo "  license-export skipped (journal has no exportable license scans)"
 	    fi
 	fi
-	if [ -d "$(DATA_ROOT)/knowledge" ] && [ -n "$$(ls -A "$(DATA_ROOT)/knowledge" 2>/dev/null)" ]; then
+	if [ -d "$(KNOWLEDGE)" ] && [ -n "$$(ls -A "$(KNOWLEDGE)" 2>/dev/null)" ]; then
 	    mkdir -p "$$staging/knowledge"
-	    cp -a "$(DATA_ROOT)/knowledge/." "$$staging/knowledge/"
+	    cp -a "$(KNOWLEDGE)/." "$$staging/knowledge/"
 	    n_bundles="$$(find "$$staging/knowledge" -name '*.toml' | wc -l)"
 	    captured+=("knowledge: $$n_bundles bundle(s)")
 	fi
-	if [ -f "$(DATA_ROOT)/license/journal.sqlite" ]; then
+	if [ -f "$(STATEDIR)/license/journal.sqlite" ]; then
 	    mkdir -p "$$staging/license"
 	    # .backup snapshots a consistent copy even with a live server
 	    # mid-WAL; plain cp would tear.
-	    sqlite3 "$(DATA_ROOT)/license/journal.sqlite" ".backup '$$staging/license/journal.sqlite'"
+	    sqlite3 "$(STATEDIR)/license/journal.sqlite" ".backup '$$staging/license/journal.sqlite'"
 	    n_patterns="$$(sqlite3 "$$staging/license/journal.sqlite" 'SELECT COUNT(*) FROM patterns;' 2>/dev/null || echo '?')"
 	    captured+=("license: corpus journal ($$n_patterns pattern(s))")
 	fi
-	if [ -d "$(DATA_ROOT)/license/reference" ] && [ -n "$$(ls -A "$(DATA_ROOT)/license/reference" 2>/dev/null)" ]; then
+	if [ -d "$(LICENSE_REF)" ] && [ -n "$$(ls -A "$(LICENSE_REF)" 2>/dev/null)" ]; then
 	    mkdir -p "$$staging/license/reference"
-	    cp -a "$(DATA_ROOT)/license/reference/." "$$staging/license/reference/"
+	    cp -a "$(LICENSE_REF)/." "$$staging/license/reference/"
 	    n_texts="$$(find "$$staging/license/reference" -name '*.txt' | wc -l)"
 	    captured+=("license: $$n_texts reference text(s)")
 	fi
 	if [ "$${#captured[@]}" -eq 0 ]; then
-	    echo "error: nothing to export under $(DATA_ROOT) (no recipes/, catalog.toml," >&2
+	    echo "error: nothing to export under $(STATEDIR) (no recipes/, catalog.toml," >&2
 	    echo "       knowledge/, or license journal) -- wrong data root?" >&2
 	    exit 1
 	fi
@@ -1217,9 +1213,7 @@ export:
 # --- hygiene ---------------------------------------------------------
 
 clean-work:
-	# STALE, same reason as init's check-config: `gc` reads
-	# /etc/dispatcher/dispatch.toml and takes `--root`, not `--config`.
-	"$(DISPATCH_BIN)" gc $(GC_FLAGS)
+	"$(DISPATCH_BIN)" $(ROOT_ARG) gc $(GC_FLAGS)
 
 clean:
 	cargo clean
