@@ -852,11 +852,12 @@ init: require-bins provision designer-init
 	    chmod 600 "$(KEYS)/Dev.seed"
 	    echo "  keys:     wrote $(KEYS)/Dev.seed (Dev's signing seed)"
 	fi
-	# The PASETO verify key every *-api binary resolves by filename.
-	if [ ! -f "$(KEYS)/auth.pub.hex" ]; then
-	    atomic_write "$$auth_pub_hex" "$(KEYS)/auth.pub.hex"
-	    echo "  keys:     wrote $(KEYS)/auth.pub.hex"
-	fi
+	# auth.seed / auth.pub.hex are NOT written here. `dispatch init` owns
+	# that pair and derives the public half from the seed on every run.
+	# Two writers with skip-if-exists on different filenames used to leave
+	# the dir holding halves of two different keypairs, and every minted
+	# token then verified as a forgery.
+	"$(DISPATCH_BIN)" init $(ROOT_ARG)
 	# /etc content is never authored here: it comes from the factory, and
 	# on a packaged system tmpfiles does this copy. init repeats it for
 	# the staged case (ROOT=, where tmpfiles cannot run) with the same

@@ -10,6 +10,44 @@
 
 use std::path::{Path, PathBuf};
 
+/// Seed filenames tried inside the keys dir, in order. `auth.seed` is what
+/// `dispatch init` writes; `auth-dev.seed.hex` is the older `make init`
+/// name, accepted so a tree provisioned that way still mints.
+const SEED_CANDIDATES: [&str; 2] = ["auth.seed", "auth-dev.seed.hex"];
+
+/// Resolve the PASETO *signing* seed from `keys_dir`.
+///
+/// The counterpart to [`resolve_verify_key`], for the one host that holds
+/// the secret. It exists so minting never needs the seed on a command
+/// line, where it would land in shell history and in `ps`.
+pub fn resolve_signing_seed(keys_dir: &Path) -> Result<String, String> {
+    let mut denied = false;
+    for name in SEED_CANDIDATES {
+        match std::fs::read_to_string(keys_dir.join(name)) {
+            Ok(s) => {
+                let t = s.trim().to_string();
+                if !t.is_empty() {
+                    return Ok(t);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => denied = true,
+            Err(_) => {}
+        }
+    }
+    Err(if denied {
+        format!(
+            "cannot read the auth seed in {} -- it is owner-only by design; \
+             run this as the service account: sudo -u dispatch <cmd>",
+            keys_dir.display()
+        )
+    } else {
+        format!(
+            "no auth seed at {}/auth.seed -- run `dispatch init`",
+            keys_dir.display()
+        )
+    })
+}
+
 /// Filenames tried inside the keys dir, in order. `auth.pub.hex` is what
 /// `dispatch init` writes; the two `-dev`/`-verify` names are accepted so
 /// a tree provisioned by the old `make init` still starts.

@@ -90,7 +90,16 @@ fn init(args: &[String]) -> Result<(), Error> {
     mint_seed(&stage, None)?;
     // The PASETO verification key every *-api binary reads. Its public half
     // is the only part that leaves this directory.
-    mint_seed(&keys.join("auth.seed"), Some(&keys.join("auth.pub.hex")))?;
+    //
+    // Derived from the seed on EVERY run, not just when minting. The two
+    // used to be written independently -- `make init` produced one from an
+    // openssl keypair, this produced the other -- so a keys dir could hold
+    // halves of two different pairs under names that imply they match.
+    // Every token then verified as a forgery. Public data, so rewriting it
+    // is safe; the seed is what must never be regenerated.
+    let auth = keys.join("auth.seed");
+    mint_seed(&auth, None)?;
+    write_derived_pubkey(&auth, &keys.join("auth.pub.hex"))?;
 
     let topology = layout.topology();
     if !topology.exists() {
@@ -130,6 +139,30 @@ fn write_private(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Error> {
     f.write_all(bytes).map_err(|e| Error::ConfigInvalid {
         message: format!("write {}: {e}", path.display()),
     })
+}
+
+/// Write the hex public key derived from the seed at `seed_path`, replacing
+/// whatever is there. Keeps the pair consistent by construction.
+fn write_derived_pubkey(seed_path: &Path, pub_path: &Path) -> Result<(), Error> {
+    let seed = std::fs::read_to_string(seed_path)
+        .map_err(|e| Error::ConfigInvalid {
+            message: format!("read {}: {e}", seed_path.display()),
+        })?
+        .trim()
+        .to_string();
+    let sk = pkg_sign::PrivateKey::from_seed_hex(&seed).map_err(|e| Error::ConfigInvalid {
+        message: format!("{}: {e}", seed_path.display()),
+    })?;
+    let hex = pkg_sign::encode_pubkey(&sk.public_key());
+    let tmp = pub_path.with_extension("hex.tmp");
+    std::fs::write(&tmp, hex.as_bytes()).map_err(|e| Error::ConfigInvalid {
+        message: format!("write {}: {e}", tmp.display()),
+    })?;
+    std::fs::rename(&tmp, pub_path).map_err(|e| Error::ConfigInvalid {
+        message: format!("rename onto {}: {e}", pub_path.display()),
+    })?;
+    println!("dispatch init: {} derived from {}", pub_path.display(), seed_path.display());
+    Ok(())
 }
 
 /// Mint an Ed25519 seed at `path` unless it already exists, optionally
@@ -476,9 +509,15 @@ fn fmt_nvr(v: &Option<(String, u32)>) -> String {
 ///                     [--exp-secs <N>]
 /// ```
 fn token_mint(args: &[String]) -> Result<(), Error> {
-    let seed_hex = parse_flag(args, "--auth-key-hex").ok_or_else(|| Error::ConfigInvalid {
-        message: "token-mint requires --auth-key-hex <32-byte-seed-hex>".into(),
-    })?;
+    // The seed comes from the gated keys dir by default. Passing it on the
+    // command line leaks it into shell history and into `ps`, so
+    // --auth-key-hex stays only for minting against a key that is not this
+    // deployment's.
+    let seed_hex = match parse_flag(args, "--auth-key-hex") {
+        Some(s) => s,
+        None => dispatch_token::keyfile::resolve_signing_seed(&layout_of(args).keys())
+            .map_err(|message| Error::ConfigInvalid { message })?,
+    };
     let role_str = parse_flag(args, "--role").unwrap_or_else(|| "operator".into());
     let sub = parse_flag(args, "--sub").unwrap_or_else(|| "dev".into());
     let exp_secs: i64 = parse_flag(args, "--exp-secs")
