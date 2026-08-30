@@ -184,10 +184,8 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
 
     // The buildroot repo for this build's sysroot floor: the target stage
     // repo's own `buildroot_repo` (a bootstrap round's stage1 leg names
-    // `stage0`, its stage2 leg names `bootstrap-stage1`). Scratch/closure
-    // designer attempts always floor on the seed.
+    // `stage0`, its stage2 leg names `bootstrap-stage1`).
     let buildroot_repo_name = resolve_buildroot(
-        scratch,
         stage_cfg.buildroot_repo.as_deref(),
         cfg.scratch_floor_repo(),
     );
@@ -1159,14 +1157,15 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// registry, so a registry build always finds one and the fallback here is
 /// unreachable in practice -- it is kept only so a target that realizes
 /// nothing cannot panic.
-fn resolve_buildroot(
-    scratch: bool,
-    target_repo_buildroot: Option<&str>,
-    default_buildroot: &str,
-) -> String {
-    if scratch {
-        return default_buildroot.to_string();
-    }
+///
+/// Scratch and closure-designer attempts are NOT a special case. They used
+/// to ignore the target repo and floor on the scratch scalar, which
+/// defaulted to `stage0` -- a name a federated consumer node never has. The
+/// lookup then missed and the sysroot was silently skipped, so every
+/// designer build ran against the host toolchain instead of signed floor
+/// bytes. A scratch build targets a real stage repo like any other build,
+/// so it floors on whatever that repo floors on.
+fn resolve_buildroot(target_repo_buildroot: Option<&str>, default_buildroot: &str) -> String {
     target_repo_buildroot
         .map(str::to_string)
         .unwrap_or_else(|| default_buildroot.to_string())
@@ -1343,9 +1342,21 @@ fn assemble_sysroot_if_needed(
     // default they hold exactly stage0 and stage-dev, but they bind to
     // whatever `buildroot_name`/`overlay_name` resolve to.
     //
-    // Skip the assembly only when the buildroot repo is not configured.
+    // Fail CLOSED. A build whose floor cannot be assembled must not run:
+    // without a sysroot the sandbox falls through to the host's /usr and
+    // the build silently links against whatever the machine happens to
+    // have, defeating hermeticity, reproducibility and the whole point of
+    // building from signed floor bytes. This used to `return Ok(None)`.
     let Some(stage0) = stage_repos.iter().find(|s| s.name == buildroot_name) else {
-        return Ok(None);
+        let known: Vec<&str> = stage_repos.iter().map(|s| s.name.as_str()).collect();
+        return Err(Error::ConfigInvalid {
+            message: format!(
+                "buildroot repo {buildroot_name:?} is not configured (stage repos: {}); \
+                 refusing to build without a floor -- the sysroot would fall through to \
+                 the host toolchain",
+                if known.is_empty() { "none".to_string() } else { known.join(", ") }
+            ),
+        });
     };
     let stage_dev = stage_repos.iter().find(|s| s.name == overlay_name);
 
@@ -3545,14 +3556,19 @@ mod tests {
     const DEF_BUILDROOT: &str = "the-default";
 
     #[test]
-    fn scratch_build_always_floors_on_the_default() {
-        // A scratch attempt floors on the configured default even when the
-        // target repo names its own buildroot.
-        assert_eq!(resolve_buildroot(true, None, DEF_BUILDROOT), DEF_BUILDROOT);
+    fn a_scratch_build_floors_on_its_target_repo_like_any_other() {
+        // Scratch used to ignore the target and take DEF_BUILDROOT, which
+        // defaulted to "stage0" -- absent on every federated node, so the
+        // sysroot was skipped and the build ran against the host.
         assert_eq!(
-            resolve_buildroot(true, Some("Buildroot-1.5"), DEF_BUILDROOT),
-            DEF_BUILDROOT
+            resolve_buildroot(Some("Buildroot-1.5"), DEF_BUILDROOT),
+            "Buildroot-1.5"
         );
+    }
+
+    #[test]
+    fn only_a_target_with_no_floor_of_its_own_falls_back() {
+        assert_eq!(resolve_buildroot(None, DEF_BUILDROOT), DEF_BUILDROOT);
     }
 
     #[test]
@@ -3561,11 +3577,11 @@ mod tests {
         // Buildroot-2.1 (floor 1.5) and Buildroot-2.2 (floor 2.1) realize
         // the one `buildroot` registry yet floor differently.
         assert_eq!(
-            resolve_buildroot(false, Some("Buildroot-1.5"), DEF_BUILDROOT),
+            resolve_buildroot(Some("Buildroot-1.5"), DEF_BUILDROOT),
             "Buildroot-1.5"
         );
         assert_eq!(
-            resolve_buildroot(false, Some("Buildroot-2.1"), DEF_BUILDROOT),
+            resolve_buildroot(Some("Buildroot-2.1"), DEF_BUILDROOT),
             "Buildroot-2.1"
         );
     }
@@ -3574,7 +3590,7 @@ mod tests {
     fn a_floorless_target_falls_back_to_the_default() {
         // Defensive only: validation requires a floor of any repo that
         // realizes a registry, so a registry build never reaches this.
-        assert_eq!(resolve_buildroot(false, None, DEF_BUILDROOT), DEF_BUILDROOT);
+        assert_eq!(resolve_buildroot(None, DEF_BUILDROOT), DEF_BUILDROOT);
     }
 
     fn write_registry(root: &Path, name: &str, recipes: &[(&str, &str, &str, u32)]) {

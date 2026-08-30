@@ -1030,8 +1030,12 @@ fn default_retention_days() -> u32 {
     30
 }
 
+/// No default. It used to be `"stage0"`, which pointed every deployment
+/// without a bootstrap seed -- every federated consumer node -- at a repo
+/// that does not exist. An unset fallback now surfaces as a hard error
+/// naming the missing repo rather than a silently floorless build.
 fn default_scratch_buildroot_repo() -> String {
-    "stage0".to_string()
+    String::new()
 }
 
 /// Read the daemon's configuration for a deployment layout.
