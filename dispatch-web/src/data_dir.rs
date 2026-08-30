@@ -121,7 +121,7 @@ pub struct ResolvedDataDir {
     /// lightly) by `/local/federation` to derive which registry floors on
     /// each federated base and which stage repo it produces -- the
     /// consume/floor relations the topology shows. `None` if absent.
-    pub dispatch_config_path: Option<PathBuf>,
+    pub topology_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,9 +264,12 @@ pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, 
     // absent until the first generation is blessed, and blessed.rs treats
     // that as "nothing blessed yet" rather than an error.
     let blessed_bases_path = layout.config_file("blessed-bases.list");
-    let dispatch_config_candidate = layout.config_file("dispatch.toml");
-    let dispatch_config_path = if dispatch_config_candidate.is_file() {
-        Some(dispatch_config_candidate)
+    // The topology, not dispatch.toml: registries and stage repos moved to
+    // the machine-written file when /etc became operator-owned, and the
+    // federation view is built entirely from [[stage_repos]].
+    let topology_candidate = layout.topology();
+    let topology_path = if topology_candidate.is_file() {
+        Some(topology_candidate)
     } else {
         None
     };
@@ -290,7 +293,7 @@ pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, 
         orchestrator_db_path,
         upstream_root,
         upstream_cache_root,
-        dispatch_config_path,
+        topology_path,
         blessed_bases_path,
     })
 }

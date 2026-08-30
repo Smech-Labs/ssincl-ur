@@ -1444,7 +1444,7 @@ async fn serve_local_federation(State(lf): State<LocalFederation>) -> Response {
     let view = load_federation_view(
         lf.upstream_root.as_deref().map(|p| p.as_path()),
         lf.upstream_cache_root.as_deref().map(|p| p.as_path()),
-        lf.dispatch_config.as_deref().map(|p| p.as_path()),
+        lf.topology.as_deref().map(|p| p.as_path()),
     );
     json_ok(&view)
 }
@@ -1455,7 +1455,7 @@ async fn serve_local_federation(State(lf): State<LocalFederation>) -> Response {
 /// source of truth read from `dispatch.toml`; empty when none are consumed.
 async fn serve_local_federated_repos(State(lf): State<LocalFederation>) -> Response {
     let names = crate::federation::federated_repo_names(
-        lf.dispatch_config.as_deref().map(|p| p.as_path()),
+        lf.topology.as_deref().map(|p| p.as_path()),
     );
     json_ok(&serde_json::json!({ "names": names }))
 }

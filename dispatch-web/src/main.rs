@@ -341,7 +341,7 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
     let local_federation = LocalFederation {
         upstream_root: resolved.upstream_root.clone().map(Arc::new),
         upstream_cache_root: resolved.upstream_cache_root.clone().map(Arc::new),
-        dispatch_config: resolved.dispatch_config_path.clone().map(Arc::new),
+        topology: resolved.topology_path.clone().map(Arc::new),
     };
 
     // repo-search index: the dispatcher writes <data-dir>/state/search.sqlite.

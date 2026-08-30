@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 pub struct LocalFederation {
     pub upstream_root: Option<Arc<PathBuf>>,
     pub upstream_cache_root: Option<Arc<PathBuf>>,
-    pub dispatch_config: Option<Arc<PathBuf>>,
+    pub topology: Option<Arc<PathBuf>>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -80,7 +80,7 @@ pub struct Consumer {
 /// Lightweight `dispatch.toml` shape -- only the fields needed to derive the
 /// floor relations. Unknown fields (registries, etc.) are ignored.
 #[derive(Debug, Default, Deserialize)]
-struct DispatchTomlLite {
+struct TopologyLite {
     #[serde(default, alias = "default_buildroot_repo")]
     scratch_buildroot_repo: String,
     #[serde(default)]
@@ -108,10 +108,10 @@ struct StageRepoLite {
 /// `dispatch.toml`, sorted. Best-effort: an unreadable or unparseable config
 /// yields an empty list. Shared by every view that colors a repo name by
 /// whether it is a synced remote base rather than a local one.
-pub fn federated_repo_names(dispatch_config: Option<&Path>) -> Vec<String> {
-    let cfg = dispatch_config
+pub fn federated_repo_names(topology: Option<&Path>) -> Vec<String> {
+    let cfg = topology
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| toml::from_str::<DispatchTomlLite>(&t).ok())
+        .and_then(|t| toml::from_str::<TopologyLite>(&t).ok())
         .unwrap_or_default();
     let mut names: Vec<String> = cfg
         .stage_repos
@@ -146,16 +146,16 @@ struct FederationMeta {
 }
 
 /// Project the federated-base views + cache stats. Pure local reads.
-/// `dispatch_config` (the daemon's `dispatch.toml`, best-effort) drives the
+/// `topology` (the daemon's machine-written `topology.toml`) drives the
 /// consume/floor relations shown per base.
 pub fn load_view(
     upstream_root: Option<&Path>,
     upstream_cache_root: Option<&Path>,
-    dispatch_config: Option<&Path>,
+    topology: Option<&Path>,
 ) -> FederationView {
-    let cfg = dispatch_config
+    let cfg = topology
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| toml::from_str::<DispatchTomlLite>(&t).ok())
+        .and_then(|t| toml::from_str::<TopologyLite>(&t).ok())
         .unwrap_or_default();
     let mut bases = Vec::new();
     if let Some(root) = upstream_root {
@@ -185,7 +185,7 @@ pub fn load_view(
 
 /// Project a federated base that `dispatch.toml` declares but which has no
 /// view on disk, with the most specific reason we can name locally.
-fn unsynced_base(s: &StageRepoLite, cfg: &DispatchTomlLite) -> FederationBaseView {
+fn unsynced_base(s: &StageRepoLite, cfg: &TopologyLite) -> FederationBaseView {
     let anchor = Path::new(&s.trust_root_path);
     let blocked = if s.trust_root_path.is_empty() {
         "no trust_root_path configured".to_string()
@@ -221,7 +221,7 @@ fn unsynced_base(s: &StageRepoLite, cfg: &DispatchTomlLite) -> FederationBaseVie
 /// registry-level `buildroot_repo`; a floors-only federated base realizes
 /// nothing and registries carry no floor, so both are gone -- floor edges are
 /// repo->repo now.)
-fn derive_consumers(base_name: &str, cfg: &DispatchTomlLite) -> Vec<Consumer> {
+fn derive_consumers(base_name: &str, cfg: &TopologyLite) -> Vec<Consumer> {
     cfg.stage_repos
         .iter()
         .filter(|s| s.buildroot_repo.as_deref() == Some(base_name))
@@ -232,7 +232,7 @@ fn derive_consumers(base_name: &str, cfg: &DispatchTomlLite) -> Vec<Consumer> {
         .collect()
 }
 
-fn load_base(dir: &Path, cfg: &DispatchTomlLite) -> FederationBaseView {
+fn load_base(dir: &Path, cfg: &TopologyLite) -> FederationBaseView {
     let name = dir
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -467,7 +467,7 @@ mod tests {
 
     #[test]
     fn derive_consumers_lists_repos_that_floor_on_the_base() {
-        let cfg: DispatchTomlLite = toml::from_str(
+        let cfg: TopologyLite = toml::from_str(
             r#"
             [[stage_repos]]
             name = "Base"
