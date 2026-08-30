@@ -64,6 +64,11 @@ ROOT     ?=
 # placeholder is the design docs' example host; point it at a real repo
 # server (repo-server serves :8082) before `dispatch base-sync`.
 FEDERATION_URL ?= https://repo.urlinux.example
+
+# The service account, and the size of the subordinate id range the build
+# sandbox's user namespace needs.
+DISPATCH_USER ?= dispatch
+SUBID_COUNT   ?= 65536
 # `,` separates $(if) arguments, so a literal one needs indirection.
 comma    := ,
 ROOT_ARG := $(if $(strip $(ROOT)),--root $(strip $(ROOT)),)
@@ -1150,7 +1155,27 @@ provision:
 	# the preset asks for, but must not turn off what an admin enabled
 	# by hand.
 	systemctl preset --preset-mode=enable-only $(addsuffix .service,$(UNIT_NAMES))
-	echo "  provision: account, /var tree, daemon-reload, preset"
+	# Subordinate id ranges for the build sandbox. pkg-build's install
+	# phase maps a multi-range user namespace, which needs the dispatch
+	# account to own a subuid/subgid range; without one every install
+	# phase dies on "could not read /etc/subuid". sysusers.d cannot do
+	# this -- subordinate ids are shadow-utils' file, not systemd's --
+	# so a package can declare the account but never its ranges.
+	#
+	# Idempotent: an existing dispatch line is left exactly as it is,
+	# and the range is chosen above any that are already claimed rather
+	# than assuming the file is empty.
+	for f in /etc/subuid /etc/subgid; do
+	    [ -e "$$f" ] || : > "$$f"
+	    if grep -q "^$(DISPATCH_USER):" "$$f"; then
+	        echo "  provision: $$f already grants $(DISPATCH_USER) a range"
+	    else
+	        next=$$(awk -F: 'NF>=3 {e=$$2+$$3; if (e>m) m=e} END {print (m<100000 ? 100000 : m)}' "$$f")
+	        printf '%s:%s:%s\n' "$(DISPATCH_USER)" "$$next" "$(SUBID_COUNT)" >> "$$f"
+	        echo "  provision: $$f grants $(DISPATCH_USER) $$next+$(SUBID_COUNT)"
+	    fi
+	done
+	echo "  provision: account, subids, /var tree, daemon-reload, preset"
 
 # --- systemd (system units) ------------------------------------------
 #
