@@ -138,43 +138,56 @@ export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key designer-init prime-recipes \
         seed-recipes seed-suggest init import-stage0 mcp install install-bin install-aux \
-        enable restart shutdown build release install-manifest \
+        enable restart shutdown build release install-manifest provision \
         web-auth-token designer-token gpg-cache-bootstrap license-corpus \
         license-corpus-custom export pkg-dist clean-work clean
 
 # --- help (default) --------------------------------------------------
 
 help:
-	@echo "urlinux -- deployment Makefile."
+	@echo "urlinux -- build, install and seed the producer stack."
 	@echo
-	@echo "state root: $(STATEDIR)"
+	@echo "state root:  $(STATEDIR)"
+	@echo "config:      $(CONFIG)"
+	@echo "(ROOT=<dir> re-roots both, for staging)"
 	@echo
 	@echo "First-time bring-up, in this order (ordering matters):"
 	@echo "  1. make -jN seed      build stage0 pkgs from Fedora RPMs -> bootstrap-assets/out"
 	@echo "                        (heavy, network; parallel + incremental; must precede init"
 	@echo "                         so init can import stage0)"
-	@echo "  2. make init          initialize data/ (keys, catalog, config, token, designer,"
-	@echo "                         and import the stage0 pkgs that step 1 produced)"
-	@echo "  3. make seed-recipes  install the stage1 floor recipes (filesystem/os-release/"
+	@echo "  2. make release       cargo build --release --workspace"
+	@echo "  3. sudo make install  binaries to $(BINDIR), units + tmpfiles + factory config"
+	@echo "                        (DESTDIR=<dir> stages instead; make install-manifest lists it)"
+	@echo "  4. sudo make init     provision (sysusers + tmpfiles -> the dispatch account and"
+	@echo "                        the /var tree it owns), then seed: keys, catalog, trust roots,"
+	@echo "                        the recipe"
+	@echo "                        registry, and the stage0 pkgs step 1 produced. Needs root"
+	@echo "                        (writes under /var and /etc) unless ROOT= is set."
+	@echo "  5. make seed-recipes  install the stage1 floor recipes (filesystem/os-release/"
 	@echo "                         sysusers) and load the 'stage1' designer closure"
-	@echo "  4. make release; sudo make install   install to / (see DESTDIR for staging)"
-	@echo "  5. make enable        enable + start all user units (dispatcher, designer-run,"
-	@echo "                        dispatch-web, designer-api, license-api, upstream-resolver-api)"
-	@echo "                        (designer-run then builds the closure from step 3)"
+	@echo "  6. sudo make enable   daemon-reload, apply the preset, start the services"
+	@echo "                        (designer-run then builds the closure from step 5)"
 	@echo
-	@echo "  make all              shortcut for steps 1 + 2 (seed, init)."
+	@echo "  make all              shortcut for steps 1 + 4 (seed, init)."
 	@echo "                        Run 'make seed-recipes' and 'make enable' after it."
 	@echo
+	@echo "Packaging:"
+	@echo "  make install          install-bin + install-aux"
+	@echo "  make install-bin      the $(words $(BINS)) binaries, from target/release"
+	@echo "  make install-aux      everything else, globbed from */contrib/. No build"
+	@echo "                        prerequisite: the recipe calls this from post_install."
+	@echo "  make install-manifest print what install-aux would place, without staging it"
+	@echo
 	@echo "Day-to-day:"
-	@echo "  make restart          restart all user units"
-	@echo "  make shutdown         stop all user units"
+	@echo "  make restart          restart the services"
+	@echo "  make shutdown         stop the services"
 	@echo "  make seed-suggest     queue the rest of stage1 (toolchain + core userland) as NAME-ONLY"
 	@echo "                        seeds in the 'stage1' closure; the upstream-resolver fills in"
 	@echo "                        URL/version/sig per name. Idempotent (skips already-present names)."
-	@echo "  make prime-recipes    (re)register data/recipes/dev into the cache + registry.toml"
-	@echo "  make import-stage0    (re)import bootstrap-assets/out into data/repo/stage0"
-	@echo "  make mcp              write .mcp.json + mint data/keys/designer.token"
-	@echo "  make gpg-cache-bootstrap  prime data/upstream-keys-cache/ from upstream-keys-bootstrap.list"
+	@echo "  make prime-recipes    (re)register $(RECIPES) into the cache + registry.toml"
+	@echo "  make import-stage0    (re)import bootstrap-assets/out into $(STAGE0_REPO)"
+	@echo "  make mcp              write .mcp.json + mint $(KEYS)/designer.token"
+	@echo "  make gpg-cache-bootstrap  prime $(GPG_CACHE)/ from upstream-keys-bootstrap.list"
 	@echo "                        (per-dev fetch cache for the upstream-resolver; not a trust store)"
 	@echo "  make export           tar the curated knowledge (recipes/registries, catalog.toml,"
 	@echo "                        rule bundles, license corpus -- never key material) into"
@@ -607,7 +620,7 @@ seed-suggest: seed-recipes
 # keys from `dispatch init`; what remains here is corpus seeding --
 # catalog, trust roots, the recipe registry, and the stage0 import.
 
-init: build designer-init
+init: build provision designer-init
 	mkdir -p \
 	    "$(CATALOG)" "$(TRUST)" "$(RECIPES)/recipes" "$(IMAGES)" \
 	    "$(STAGE_REPO)" "$(STATE)/logs" "$(BOOTSTRAP)" "$(KEYS)" "$(CONFIG)" \
@@ -720,34 +733,28 @@ init: build designer-init
 	    atomic_write '{"_type":"root","spec_version":"1.0.30","version":1,"expires":"2040-05-16T00:00:00Z","consistent_snapshot":true,"keys":{},"roles":{}}' "$(TRUST)/stage0.root.json"
 	fi
 	#
-	# 6. dispatch.toml ------------------------------------------------
-	# Written only when absent: the operator owns the live file (hand
-	# edits like max_parallel_builds or extra registries must survive
-	# re-runs), same install-once contract as probes.toml. To
-	# regenerate from the template: rm the file and re-run init. Step 7
-	# still validates whichever config is in place. A kept config that
-	# lacks a stage0 block while the repo exists on disk gets a
-	# warning (regeneration used to add the block automatically).
-	if [ -f "$(CONFIG)/dispatch.toml" ]; then
-	    echo "  dispatch: $(CONFIG)/dispatch.toml exists -- left untouched"
-	    echo "            (operator-owned after first init; rm + re-run init to regenerate)"
-	    if [ "$$have_stage0" = "1" ] && ! grep -q '^name = "stage0"$$' "$(CONFIG)/dispatch.toml"; then
+	# 6. topology.toml -------------------------------------------------
+	# Registries and stage repos, not dispatch.toml: /etc is operator-
+	# owned and seeded from the factory copy by tmpfiles, while the
+	# topology is machine-written and the layout API rewrites it at
+	# runtime. Written only when absent -- the daemon owns the live file.
+	#
+	# No signing seed here. trust_key_dir is the gated keys dir, so a
+	# repo's key is $(KEYS)/<repo>.seed and installing or revoking one is
+	# a filesystem act. `dispatch init` mints stage.seed; this links it
+	# to the repo name.
+	if [ -f "$(STATEDIR)/topology.toml" ]; then
+	    echo "  topology: $(STATEDIR)/topology.toml exists -- left untouched"
+	    echo "            (daemon-owned; rm + re-run init to regenerate)"
+	    if [ "$$have_stage0" = "1" ] && ! grep -q '^name = "stage0"$$' "$(STATEDIR)/topology.toml"; then
 	        echo "  warning: stage0 repo at $(STAGE0_REPO) is not registered in the kept"
-	        echo "           dispatch.toml -- add a [[stage_repos]] stage0 block, or rm the"
+	        echo "           topology.toml -- add a [[stage_repos]] stage0 block, or rm the"
 	        echo "           file and re-run init"
 	    fi
 	else
-	    dispatch_body="# Dev dispatcher config. Written by 'make init' when absent;
-	# operator-owned thereafter (init never overwrites it; rm + re-run
-	# init to regenerate from the template). max_parallel_builds is
-	# deliberately not pinned: the dispatcher defaults to
-	# available_parallelism/2, which scales per machine.
-	socket_path = \"$(STATE)/api.sock\"
-	state_dir   = \"$(STATE)\"
-	worker_mode = \"subprocess\"
-	worker_run_pipeline = true
-	license_reference_dir = \"$(LICENSE_REF)\"
-	auth_verify_key_hex = \"$$auth_pub_hex\"
+	    topology_body="# Machine-written: the layout API rewrites this at runtime, so
+	# hand comments do not survive an edit through the API. Seeded by
+	# 'make init' when absent.
 
 	[[registries]]
 	name = \"dev\"
@@ -759,13 +766,12 @@ init: build designer-init
 	name = \"Dev\"
 	root = \"$(STAGE_REPO)\"
 	trust_root_path = \"$(TRUST)/Dev.root.json\"
-	signing_key_seed_hex = \"$$stage_seed_hex\"
 	realizes = \"dev\"
 	primary = true
 	buildroot_repo = \"stage0\"
 	"
 	    if [ "$$have_stage0" = "1" ]; then
-	        dispatch_body="$$dispatch_body
+	        topology_body="$$topology_body
 	[[stage_repos]]
 	name = \"stage0\"
 	root = \"$(STAGE0_REPO)\"
@@ -773,11 +779,28 @@ init: build designer-init
 	kind = \"seed\"
 	"
 	    fi
-	    atomic_write "$$dispatch_body" "$(CONFIG)/dispatch.toml"
-	    chmod 600 "$(CONFIG)/dispatch.toml"
-	    echo "  dispatch: wrote $(CONFIG)/dispatch.toml"
+	    atomic_write "$$topology_body" "$(STATEDIR)/topology.toml"
+	    chmod 600 "$(STATEDIR)/topology.toml"
+	    echo "  topology: wrote $(STATEDIR)/topology.toml"
 	fi
 	#
+	# 6a. Dev's signing seed, where trust_key_dir looks for it ---------
+	if [ ! -f "$(KEYS)/Dev.seed" ]; then
+	    atomic_write "$$stage_seed_hex" "$(KEYS)/Dev.seed"
+	    chmod 600 "$(KEYS)/Dev.seed"
+	    echo "  keys:     wrote $(KEYS)/Dev.seed (Dev's signing seed)"
+	fi
+	# The PASETO verify key every *-api binary resolves by filename.
+	if [ ! -f "$(KEYS)/auth.pub.hex" ]; then
+	    atomic_write "$$auth_pub_hex" "$(KEYS)/auth.pub.hex"
+	    echo "  keys:     wrote $(KEYS)/auth.pub.hex"
+	fi
+	# /etc content comes from the factory copy, never written here.
+	if [ ! -f "$(CONFIG)/dispatch.toml" ]; then
+	    install -m 0644 "$(REPO)/dispatcher/contrib/factory/dispatch.toml" \
+	        "$(CONFIG)/dispatch.toml"
+	    echo "  dispatch: seeded $(CONFIG)/dispatch.toml from the factory copy"
+	fi
 	# 6b. probes.toml: per-distro build-flag policy (install-once) -----
 	# The distro owns this file after first install; setup never
 	# clobbers it (same contract as dispatch.toml above). The
@@ -785,13 +808,28 @@ init: build designer-init
 	# fresh install matches builtin behaviour byte-for-byte. The
 	# dispatcher loads it (sibling of dispatch.toml) at startup; absent
 	# means builtin. See docs/design/probe-config.md.
-	install_default "$(REPO)/autobuilder-core/src/default_probes.toml" "$(CONFIG)/probes.toml"
+	install_default "$(REPO)/autobuilder-core/contrib/probes.toml" "$(CONFIG)/probes.toml"
 	#
 	# 7. validate the daemon accepts the config -----------------------
-	if "$(DISPATCH_BIN)" $(ROOT_ARG) check-config >/dev/null 2>&1; then
+	if "$(DISPATCH_BIN)" check-config $(ROOT_ARG) >/dev/null 2>&1; then
 	    config_check="ok"
 	else
-	    config_check="FAILED -- rerun: $(DISPATCH_BIN) $(ROOT_ARG) check-config"
+	    config_check="FAILED -- rerun: $(DISPATCH_BIN) check-config $(ROOT_ARG)"
+	fi
+	#
+	# 7b. ownership ---------------------------------------------------
+	# init runs as root (it writes under /var and /etc) but everything it
+	# creates is daemon-owned state, so hand it over. On a staged tree
+	# there is no account to hand it to; the mode still matters.
+	chmod 0700 "$(KEYS)"
+	if [ -z "$(strip $(ROOT))" ] && [ "$$(id -u)" = 0 ]; then
+	    if id dispatch >/dev/null 2>&1; then
+	        chown -R dispatch:dispatch "$(STATEDIR)" "$(CACHEDIR)"
+	        echo "  ownership: $(STATEDIR) and $(CACHEDIR) -> dispatch:dispatch"
+	    else
+	        echo "  warning: no 'dispatch' account -- run 'sudo make provision' first," >&2
+	        echo "           or the daemon will not be able to write $(STATEDIR)" >&2
+	    fi
 	fi
 	#
 	# 8. .mcp.json + designer token (see mcp) -------------------------
@@ -846,7 +884,7 @@ mcp: build
 	  }
 	}
 	' "$(REPO)/.mcp.json"
-	echo "  wrote $(REPO)/.mcp.json (3 servers, args: $$d_args)"
+	echo "  wrote $(REPO)/.mcp.json (3 servers, args: $$args)"
 	if [ ! -f "$(KEYS)/designer.token" ]; then
 	    if [ -f "$(KEYS)/auth-dev.seed.hex" ]; then
 	        seed="$$(cat "$(KEYS)/auth-dev.seed.hex")"
@@ -997,6 +1035,28 @@ install-manifest:
 	        [ -e "$$f" ] && echo "$${f#$(REPO)/}" || true
 	    done
 	done | sort
+
+# --- provision: what a package transaction would have done ----------
+#
+# `make install` is payload only, deliberately: it must produce exactly
+# what the recipe installs, nothing more. On a real system the trigger
+# ruleset then fires systemd-sysusers and systemd-tmpfiles over the
+# dropped files, which is what creates the `dispatch` account and the
+# /var tree owned by it.
+#
+# `make install` is not a package transaction, so no trigger runs and
+# neither happens. This target stands in for them. Without it,
+# `sudo make init` mkdir's a root-owned tree that the daemon -- running
+# as `dispatch` -- cannot write.
+
+provision:
+	if [ -n "$(strip $(ROOT))" ]; then
+	    echo "  provision: skipped (ROOT= is a staged tree: no account, no /var)"
+	    exit 0
+	fi
+	systemd-sysusers
+	systemd-tmpfiles --create
+	echo "  provision: dispatch account + /var tree created (sysusers, tmpfiles)"
 
 # --- systemd (system units) ------------------------------------------
 #
@@ -1245,7 +1305,7 @@ export:
 # --- hygiene ---------------------------------------------------------
 
 clean-work:
-	"$(DISPATCH_BIN)" $(ROOT_ARG) gc $(GC_FLAGS)
+	"$(DISPATCH_BIN)" gc $(ROOT_ARG) $(GC_FLAGS)
 
 clean:
 	cargo clean
