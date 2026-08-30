@@ -457,7 +457,18 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
         );
     }
 
-    if let Some(required_str) = manifest.registry.required_in_closure.as_deref() {
+    // An empty registry has nothing to validate: required_in_closure
+    // constrains the closures of the recipes present, and with none
+    // present there are no closures and no offenders. Demanding the named
+    // recipe exist before any recipe exists is a chicken-and-egg that
+    // makes a freshly initialised registry fail to load -- the convergence
+    // page reported it as a broken registry rather than an empty one.
+    if let Some(required_str) = manifest
+        .registry
+        .required_in_closure
+        .as_deref()
+        .filter(|_| !recipes.is_empty())
+    {
         let required = RecipeName::from(required_str);
         if !recipes.contains_key(&required) {
             return Err(Error::RequiredInClosureNotInRegistry {

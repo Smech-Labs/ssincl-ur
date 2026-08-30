@@ -1052,3 +1052,25 @@ needed = ["filesystem"]
         other => panic!("expected RequiredInClosureNotInRegistry, got {other:?}"),
     }
 }
+
+#[test]
+fn required_in_closure_is_not_checked_against_an_empty_registry() {
+    // A freshly initialised registry declares its policy before it has any
+    // recipes to apply it to. Failing the load there made every fresh
+    // deployment's convergence page report a broken registry instead of an
+    // empty one, and there is nothing to validate: the constraint is over
+    // the closures of the recipes present, and there are none.
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "dev"
+seed = "stub"
+required_in_closure = "filesystem"
+"#,
+    );
+    let reg = load(root).expect("an empty registry loads");
+    assert!(reg.recipes.is_empty());
+}
