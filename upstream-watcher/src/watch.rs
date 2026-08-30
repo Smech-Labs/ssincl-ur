@@ -663,6 +663,12 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
+    /// A scheduler with nothing to poll. Distinct from `new(vec![])`,
+    /// which refuses: the caller that idles must say so explicitly.
+    pub fn empty() -> Self {
+        Self { slots: Vec::new() }
+    }
+
     /// All entries start due at `start` (first pass polls everything).
     pub fn new(entries: Vec<WatchEntry>, start: Instant) -> Result<Self, Error> {
         if entries.is_empty() {
@@ -732,12 +738,12 @@ impl Scheduler {
     }
 
     /// The earliest instant any upstream wants polling again.
-    pub fn next_due(&self) -> Instant {
-        self.slots
-            .iter()
-            .map(|s| s.due)
-            .min()
-            .expect("non-empty by construction")
+    /// The earliest due time, or `None` when there is nothing to poll --
+    /// which an idling watcher on an empty registry legitimately is. It
+    /// used to `expect` non-emptiness, which held only while the empty
+    /// case was refused outright.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.slots.iter().map(|s| s.due).min()
     }
 
     /// Run a submit iteration for every due upstream. Real network.
@@ -1097,9 +1103,10 @@ pub fn watch(
     loop {
         scheduler.run_due(Instant::now(), &store, handoff, emit);
         let now = Instant::now();
-        let due = scheduler.next_due();
-        if due > now {
-            std::thread::sleep(due - now);
+        if let Some(due) = scheduler.next_due() {
+            if due > now {
+                std::thread::sleep(due - now);
+            }
         }
     }
 }
@@ -1108,7 +1115,14 @@ pub fn watch(
 /// into the watch DB, poll every watched row through [`DbStore`], and
 /// re-reconcile every `reconcile_every` so newly promoted recipes come
 /// under watch without restarting. Per-upstream failures are isolated
-/// and backed off; only an empty initial registry errors (`NoWatches`).
+/// and backed off.
+///
+/// An empty registry is a normal starting state, not an error. It used to
+/// return `NoWatches`, which was right while this was hand-run against a
+/// curated set and wrong once it became a service enabled by default: a
+/// fresh install has no recipes yet, so the unit exited 1 and crash-looped
+/// until someone promoted one. The loop now idles and keeps reconciling,
+/// which is exactly what it does when every watched row is merely not due.
 pub fn watch_db(
     db: &Db,
     recipe_roots: &[std::path::PathBuf],
@@ -1128,7 +1142,14 @@ pub fn watch_db(
     ));
     let (entries, rejected) = watched_entries(db, defaults)?;
     record_rejected(&store, &rejected, emit);
-    let mut scheduler = Scheduler::new(entries, Instant::now())?;
+    let mut scheduler = match Scheduler::new(entries, Instant::now()) {
+        Ok(s) => s,
+        Err(Error::NoWatches) => {
+            emit("no upstreams to watch yet; reconciling until one appears");
+            Scheduler::empty()
+        }
+        Err(e) => return Err(e),
+    };
     let mut next_reconcile = Instant::now() + reconcile_every;
     loop {
         scheduler.run_due(Instant::now(), &store, handoff, emit);
@@ -1157,7 +1178,9 @@ pub fn watch_db(
             next_reconcile = Instant::now() + reconcile_every;
         }
         let now = Instant::now();
-        let due = scheduler.next_due().min(next_reconcile);
+        let due = scheduler
+            .next_due()
+            .map_or(next_reconcile, |d| d.min(next_reconcile));
         if due > now {
             std::thread::sleep(due - now);
         }
@@ -2809,7 +2832,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         assert_eq!(rep, SyncReport { added: 1, updated: 1, removed: 0 });
         assert!(s.has("repo") && s.has("bash"));
         // The changed slot is due now (t1) so it re-polls with the new backend.
-        assert_eq!(s.next_due(), t1);
+        assert_eq!(s.next_due(), Some(t1));
 
         // Re-syncing the identical set changes nothing (no spurious re-poll).
         let mut repo_same = entry(dir.path());
@@ -2844,7 +2867,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let interval = e.config.poll_interval;
         let t0 = Instant::now();
         let mut s = Scheduler::new(vec![e], t0).unwrap();
-        assert_eq!(s.next_due(), t0);
+        assert_eq!(s.next_due(), Some(t0));
 
         let fetcher = SeqFetcher::new(&[(200, &release("v1.2.2")), (200, &release("v1.2.2"))]);
         let h = MockHandoff::new();
@@ -2853,7 +2876,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         let r = s.run_due_with(t0, &store, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
         assert_eq!(r.len(), 1);
         assert!(matches!(r[0].result, Ok(Outcome::AlreadyCurrent { .. })));
-        assert_eq!(s.next_due(), t0 + interval);
+        assert_eq!(s.next_due(), Some(t0 + interval));
 
         // Same instant again: nothing due, fetcher not consumed.
         let r = s.run_due_with(t0, &store, &fetcher, &StaticBytes(b""), &h, &mut |_| {});
@@ -2893,13 +2916,13 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             let r = s.run_due_with(t, &store, &fetcher, &StaticBytes(b""), &h, &mut emit);
             assert_eq!(r.len(), 1);
             assert!(r[0].result.is_err());
-            assert_eq!(s.next_due(), t + Duration::from_secs(expected_wait));
+            assert_eq!(s.next_due(), Some(t + Duration::from_secs(expected_wait)));
             t += Duration::from_secs(expected_wait);
         }
         // Success resets the backoff to the plain interval.
         let r = s.run_due_with(t, &store, &fetcher, &StaticBytes(b""), &h, &mut emit);
         assert!(r[0].result.is_ok());
-        assert_eq!(s.next_due(), t + Duration::from_secs(10));
+        assert_eq!(s.next_due(), Some(t + Duration::from_secs(10)));
 
         assert!(
             emit_lines

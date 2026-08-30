@@ -211,6 +211,14 @@ impl WatchOpts {
                 other => return Err(Failure::Usage(format!("unknown flag {other:?}"))),
             }
         }
+        // Paths are compiled in, so the topology needs no flag: default to
+        // it whenever no explicit recipe-root was given. The unit used to
+        // pass --dispatch-config and lost it in the move to system units,
+        // which left `watch` dying on a usage error at every start.
+        if dispatch_config.is_none() && recipe_roots.is_empty() {
+            dispatch_config = Some(deploy_env::Layout::system().topology());
+        }
+
         // Topology-driven targeting: with a --dispatch-config and no explicit
         // --recipe-root, derive the watched registries from the topology -- a
         // repo's `watch_upstream` flag selects the registry it realizes, whose

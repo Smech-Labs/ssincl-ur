@@ -1,3 +1,4 @@
-# Opt-in: needs a curated watch-config before it does anything useful.
-# systemctl enable --now upstream-watcher
-disable upstream-watcher.service
+# Watches the local registry for upstream releases. Which registries it
+# watches follows from the topology's watch_upstream flags, and federated
+# repos have that forced off, so enabling it never polls a mirror.
+enable upstream-watcher.service
