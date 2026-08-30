@@ -244,6 +244,11 @@ Both are served by one mechanism: `deploy-env`'s `Layout` takes an optional
 prefix. `Layout::system()` is the installed system and is what every daemon uses.
 `Layout::under(p)` re-roots every path under `p`.
 
+Keep a test prefix short. The daemon's socket lands at
+`<prefix>/run/dispatcher/api.sock`, and a Unix socket path is capped around
+108 bytes -- a deep prefix fails at bind with `path must be shorter than
+SUN_LEN`.
+
 Each binary carries a single `--root` argument, `hide = true`, that constructs
 the second form. It exists for the test harness. It does not appear in `--help`,
 in any unit file, or in any documentation aimed at operators, and nothing in a

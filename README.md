@@ -1,0 +1,97 @@
+# Ur Linux
+
+A Linux distribution from first principles: RPM-shaped artifacts,
+FHS-respecting layout, Rust-native tooling, and an autobuilder that
+consumes upstream tarballs and emits signed manifests directly. Humans
+write nudges, not specs.
+
+This repository is the **producer** side -- the build and composition
+stack that makes a distribution. The `pkg` client that installs one is
+here too, but everything below is about standing up a build node.
+
+GPL-3.0-or-later. Single-maintainer project, early phase.
+
+## Quick start
+
+```
+make release                # cargo build --release --workspace
+sudo make install           # binaries to /usr/bin, units, tmpfiles, factory config
+sudo make init              # the dispatch account, /var tree, keys, catalog, dev registry
+sudo make enable            # apply the preset, start the services
+```
+
+That gets you a running stack: the dispatcher on
+`/run/dispatcher/api.sock` and the web UI on `:8081`. Order matters --
+`init` provisions through `systemd-sysusers` and `systemd-tmpfiles`,
+which read the drops `install` puts in `/usr/lib`.
+
+`make install` alone is the packaging step: it produces exactly what the
+`dispatch` package installs, and `DESTDIR=<dir>` stages it without
+touching the system. `make install-manifest` lists what it would place.
+
+## Give it a floor
+
+Your recipes live in the `dev` registry and build into the `Dev` repo --
+the only repo this node signs. But a build needs a *floor* to resolve
+its dependencies against, so `Dev` stands on `Common`, which stands on
+`Base`. Until one of those has content, the stack runs but cannot build.
+
+Two ways to get one. Neither is required to bring the stack up.
+
+**Federate** (the cheap path -- consume signed bytes from a peer):
+
+```
+sudo make init FEDERATION_URL=https://<peer>
+# install the peer's 1.root.json at each federated trust_root_path
+sudo -u dispatch dispatch base-sync
+```
+
+`base-sync` TUF-verifies each upstream against its pinned root before
+mirroring. That root is deliberately not supplied for you: it is the
+peer's key, and trust does not travel with a URL. Until you install it,
+`base-sync` fails naming the exact file it wanted.
+
+**Bootstrap locally** (convert Fedora RPMs into a `stage0` seed):
+
+```
+make -jN seed               # heavy, network
+sudo make import-stage0
+# repoint Dev's buildroot_repo to "stage0" in /var/lib/dispatcher/topology.toml
+make seed-recipes           # the stage1 floor recipes + closure
+```
+
+## Where things live
+
+Paths are compiled into the binaries, not configurable. No daemon takes
+a data-directory argument.
+
+| Path | Holds |
+|---|---|
+| `/etc/dispatcher/` | operator config, seeded from `/usr/share/factory` |
+| `/var/lib/dispatcher/` | durable state: repo, catalog, recipes, keys, journals |
+| `/var/cache/dispatcher/` | regenerable: build trees, source cache |
+| `/var/log/dispatcher/jobs/` | per-job build logs |
+| `/run/dispatcher/` | sockets |
+
+Every daemon runs as the non-root `dispatch` user. The full contract,
+including why `/etc` and the topology are separate files, is
+[`docs/design/deployment-layout.md`](docs/design/deployment-layout.md).
+
+To try any of this against a throwaway tree instead of your system,
+`ROOT=<dir>` re-roots all of it and the whole flow runs unprivileged.
+
+## Documentation
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) -- architectural summary; start here.
+- [`docs/design/`](docs/design/) -- established design choices, in topical chunks.
+- [`docs/components/`](docs/components/) -- per-component specs.
+- [`docs/glossary.md`](docs/glossary.md) -- terminology.
+
+## Building and testing
+
+```
+cargo build --workspace
+cargo test  --workspace
+```
+
+`make help` lists every target.

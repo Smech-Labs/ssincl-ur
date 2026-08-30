@@ -8,6 +8,7 @@ Single-person BDFL project, early design phase. The architecture and design choi
 
 ## Documentation map
 
+- [`../README.md`](../README.md) -- what this is and how to stand one up.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) -- architectural summary; start here.
 - [`design/orchestration.md`](design/orchestration.md) -- how recipes, images, the catalog, and the orchestrator daemon fit together end-to-end. Read after ARCHITECTURE.md if you want one tie-in narrative before diving into individual design docs.
 - [`design/`](design/) -- established design choices, in topical chunks.
@@ -16,7 +17,7 @@ Single-person BDFL project, early design phase. The architecture and design choi
 
 ## Status
 
-Design phase. No code yet. The Cargo workspace exists; component crates will be scaffolded as work begins on them.
+Building. The workspace carries the producer stack (dispatcher, designer, the watchers and review surfaces) and the `pkg` client; `make install` produces what a urlinux machine gets. Bring-up steps are in the [root README](../README.md); the layout contract is [`design/deployment-layout.md`](design/deployment-layout.md).
 
 ## License
 
