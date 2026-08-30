@@ -23,7 +23,7 @@ pub const STYLE_CSS_CONTENT_TYPE: &str = "text/css; charset=utf-8";
 // autobuilder-core's parser structs by `make schema`. Served unauthenticated
 // so the editor glossary loads even when the designer proxy has no viewer
 // token. The schema drift test keeps this in lockstep with the source.
-pub const RECIPE_SCHEMA_JSON: &[u8] = include_bytes!("../static/recipe-schema.json");
+pub const RECIPE_SCHEMA_JSON: &[u8] = include_bytes!("../contrib/recipe-schema.json");
 pub const RECIPE_SCHEMA_JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
 
 #[cfg(test)]

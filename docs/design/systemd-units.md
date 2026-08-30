@@ -1,18 +1,33 @@
-# SYSTEMD.md -- the producer stack's system units
+# systemd units -- the producer stack's package payload
 
-Everything in this directory is package payload. `make install-aux`
-copies it into an installed system, and the `dispatch` recipe calls that
-same target from `post_install`, so what you read here is what a urlinux
-machine gets. The layout contract is
-[`../docs/design/deployment-layout.md`](../docs/design/deployment-layout.md).
+Each crate ships its own payload in a `contrib/` directory. `make
+install-aux` globs them, and the `dispatch` recipe calls that same target
+from `post_install`, so what you read here is what a urlinux machine
+gets. The layout contract is
+[`deployment-layout.md`](deployment-layout.md); `make install-manifest`
+prints the payload without staging it.
 
 ```
-systemd/
-+-- system/            /usr/lib/systemd/system/*.service
-+-- system-preset/     /usr/lib/systemd/system-preset/50-dispatcher.preset
-+-- sysusers.d/        /usr/lib/sysusers.d/dispatcher.conf
-+-- tmpfiles.d/        /usr/lib/tmpfiles.d/dispatcher.conf
+<crate>/contrib/
++-- systemd/system/         /usr/lib/systemd/system/*.service
++-- systemd/system-preset/  /usr/lib/systemd/system-preset/*.preset
++-- sysusers.d/             /usr/lib/sysusers.d/*.conf
++-- tmpfiles.d/             /usr/lib/tmpfiles.d/*.conf
++-- factory/                /usr/share/factory/etc/dispatcher/*.toml
++-- *.toml *.json           /usr/share/dispatcher/
++-- *.md                    /usr/share/doc/dispatcher/
 ```
+
+A crate owns its own unit and its own preset fragment: adding a service
+touches one crate, never a shared tree. systemd reads every file in
+`sysusers.d/`, `tmpfiles.d/` and `system-preset/`, which is what makes
+that split possible. Only the `dispatch` account and the `/var` tree are
+genuinely shared, and those live in `dispatcher/contrib/` because the
+namespace is named for it.
+
+Anything a crate both compiles in and ships -- `probes.toml`,
+`recipe-schema.json` -- lives in `contrib/` once and is `include_str!`'d
+from there, rather than kept in two places that drift.
 
 These are **system** units running as the non-root `dispatch` user. They
 were user units invoking `cargo run --release` out of a hardcoded
@@ -61,11 +76,12 @@ per-route error, not a crash). An enforced barrier needs `Type=notify` +
 
 ## What is enabled
 
-`50-dispatcher.preset` decides, not the package: installing a unit and
-turning it on are different acts (`enable-via-preset`). The three
-watchers are `disable`d because each needs curated configuration first,
-and a `cve-watcher` refresh pulls hundreds of megabytes of OSV dumps.
-Turn one on deliberately:
+The preset fragments decide, not the package: installing a unit and
+turning it on are different acts (`enable-via-preset`). Each crate's
+fragment states its own policy, so the three watchers `disable`
+themselves and say why at the drop -- each needs curated configuration
+first, and a `cve-watcher` refresh pulls hundreds of megabytes of OSV
+dumps. Turn one on deliberately:
 
 ```
 systemctl enable --now cve-watcher
@@ -113,7 +129,7 @@ To inspect the payload without touching the host:
 
 ```
 make install DESTDIR=/tmp/stage
-systemd-analyze verify systemd/system/*.service
+systemd-analyze verify */contrib/systemd/system/*.service
 systemd-tmpfiles --dry-run --create --root=/tmp/stage
 ```
 

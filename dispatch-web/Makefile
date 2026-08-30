@@ -5,7 +5,7 @@
 # esbuild). The built static/editor.js is committed so a plain `cargo build`
 # stays toolchain-free; rerun `make editor` after touching editor/src.
 #
-# recipe-schema.json is the editor glossary's source: the recipe.toml JSON
+# contrib/recipe-schema.json is the editor glossary's source: the recipe.toml JSON
 # Schema derived from autobuilder-core's parser structs. Committed like
 # editor.js; rerun `make schema` after touching the recipe.toml shape (a
 # stale asset fails the schema drift test).

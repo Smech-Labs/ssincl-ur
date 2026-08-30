@@ -78,7 +78,7 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = { workspace = true }
-# Dev-only: the `gen_schema` example regenerates static/recipe-schema.json
+# Dev-only: the `gen_schema` example regenerates contrib/recipe-schema.json
 # from autobuilder-core's parser structs, and the schema drift test asserts
 # the checked-in asset still matches. Kept out of the release graph (the
 # served file is a baked static asset, like editor.js) -- mirrors designer

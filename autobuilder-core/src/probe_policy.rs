@@ -26,7 +26,7 @@ use crate::recipe::{EnvOps, EnvValue};
 
 /// The reference policy, embedded so probes (and their tests) render
 /// without filesystem access. Also the text `make init` installs.
-const DEFAULT_PROBES_TOML: &str = include_str!("default_probes.toml");
+const DEFAULT_PROBES_TOML: &str = include_str!("../contrib/probes.toml");
 
 /// The per-distro policy a caller installs, once per process. Unset
 /// means "use the built-in default".

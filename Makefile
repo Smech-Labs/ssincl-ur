@@ -103,7 +103,6 @@ BINS := dispatch dispatch-cli dispatch-web designer designer-api designer-mcp \
         upstream-resolver-api upstream-resolver-mcp cve-watcher bump-watcher \
         upstream-watcher repo-search
 
-UNIT_SRC    := $(REPO)/systemd
 # The units the preset enables. The three watchers are installed but
 # deliberately excluded: each is opt-in (a curated config, and for
 # cve-watcher a refresh that pulls hundreds of MB of OSV dumps), which
@@ -139,7 +138,7 @@ export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key designer-init prime-recipes \
         seed-recipes seed-suggest init import-stage0 mcp install install-bin install-aux \
-        enable restart shutdown build release \
+        enable restart shutdown build release install-manifest \
         web-auth-token designer-token gpg-cache-bootstrap license-corpus \
         license-corpus-custom export pkg-dist clean-work clean
 
@@ -942,29 +941,62 @@ install-bin:
 	done
 	echo "  installed $(words $(BINS)) binaries in $(DESTDIR)$(BINDIR)"
 
+# Every crate that ships payload has a contrib/ directory, and this
+# globs them. That is the point: adding a service touches one crate, not
+# a shared workspace-root tree that every agent contends over. systemd
+# reads all of sysusers.d/, tmpfiles.d/ and system-preset/, so even the
+# enable-policy is per-crate rather than one file listing everyone's
+# units. The tradeoff to know about: no single file enumerates the
+# payload any more, so `make install-manifest` prints what would land.
+CONTRIB := $(wildcard $(REPO)/*/contrib)
+
 install-aux:
 	install -d "$(DESTDIR)$(UNITDIR)" "$(DESTDIR)$(PRESETDIR)" \
 	           "$(DESTDIR)$(SYSUSERSDIR)" "$(DESTDIR)$(TMPFILESDIR)" \
 	           "$(DESTDIR)$(FACTORYDIR)/etc/dispatcher" \
 	           "$(DESTDIR)$(DATADIR)/dispatcher" "$(DESTDIR)$(DOCDIR)"
-	install -m 0644 $(UNIT_SRC)/system/*.service "$(DESTDIR)$(UNITDIR)/"
-	install -m 0644 $(UNIT_SRC)/system-preset/*.preset "$(DESTDIR)$(PRESETDIR)/"
-	install -m 0644 $(UNIT_SRC)/sysusers.d/dispatcher.conf "$(DESTDIR)$(SYSUSERSDIR)/"
-	install -m 0644 $(UNIT_SRC)/tmpfiles.d/dispatcher.conf "$(DESTDIR)$(TMPFILESDIR)/"
-	# Default /etc content ships in factory, never in /etc: tmpfiles copies
-	# it across only when absent, so an upgrade never clobbers operator
-	# edits (`etc-overlay-from-factory`).
-	install -m 0644 "$(REPO)/dispatcher/factory/dispatch.toml" \
-	    "$(DESTDIR)$(FACTORYDIR)/etc/dispatcher/dispatch.toml"
-	# Read-only package data. The web UI's assets are include_bytes!-baked
-	# into the binary, so only the probe policy and the recipe schema
-	# land here.
-	install -m 0644 "$(REPO)/autobuilder-core/src/default_probes.toml" \
-	    "$(DESTDIR)$(DATADIR)/dispatcher/probes.toml"
-	install -m 0644 "$(REPO)/dispatch-web/static/recipe-schema.json" \
-	    "$(DESTDIR)$(DATADIR)/dispatcher/recipe-schema.json"
+	for c in $(CONTRIB); do
+	    for f in "$$c"/systemd/system/*.service; do
+	        [ -e "$$f" ] && install -m 0644 "$$f" "$(DESTDIR)$(UNITDIR)/"
+	    done
+	    for f in "$$c"/systemd/system-preset/*.preset; do
+	        [ -e "$$f" ] && install -m 0644 "$$f" "$(DESTDIR)$(PRESETDIR)/"
+	    done
+	    for f in "$$c"/sysusers.d/*.conf; do
+	        [ -e "$$f" ] && install -m 0644 "$$f" "$(DESTDIR)$(SYSUSERSDIR)/"
+	    done
+	    for f in "$$c"/tmpfiles.d/*.conf; do
+	        [ -e "$$f" ] && install -m 0644 "$$f" "$(DESTDIR)$(TMPFILESDIR)/"
+	    done
+	    # Default /etc content ships in factory, never in /etc: tmpfiles
+	    # copies it across only when absent, so an upgrade never clobbers
+	    # operator edits (`etc-overlay-from-factory`).
+	    for f in "$$c"/factory/*.toml; do
+	        [ -e "$$f" ] && install -m 0644 "$$f" "$(DESTDIR)$(FACTORYDIR)/etc/dispatcher/"
+	    done
+	    # Read-only package data. Anything a crate both compiles in and
+	    # ships (probes.toml, recipe-schema.json) lives here once and is
+	    # include_str!'d from contrib/ rather than duplicated.
+	    for f in "$$c"/*.toml "$$c"/*.json; do
+	        [ -e "$$f" ] && install -m 0644 "$$f" "$(DESTDIR)$(DATADIR)/dispatcher/"
+	    done
+	    for f in "$$c"/*.md; do
+	        [ -e "$$f" ] && install -m 0644 "$$f" "$(DESTDIR)$(DOCDIR)/"
+	    done
+	done
 	install -m 0644 "$(REPO)/docs/design/deployment-layout.md" "$(DESTDIR)$(DOCDIR)/"
-	echo "  installed units, sysusers, tmpfiles, preset, factory config and data"
+	echo "  installed payload from $(words $(CONTRIB)) contrib dirs"
+
+# Print what install-aux would place, without staging it. The answer to
+# "no single file lists the payload".
+install-manifest:
+	for c in $(CONTRIB); do
+	    for f in "$$c"/systemd/system/*.service "$$c"/systemd/system-preset/*.preset \
+	             "$$c"/sysusers.d/*.conf "$$c"/tmpfiles.d/*.conf \
+	             "$$c"/factory/*.toml "$$c"/*.toml "$$c"/*.json "$$c"/*.md; do
+	        [ -e "$$f" ] && echo "$${f#$(REPO)/}" || true
+	    done
+	done | sort
 
 # --- systemd (system units) ------------------------------------------
 #

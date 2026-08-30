@@ -1,0 +1,3 @@
+# Opt-in: needs a curated bump-watcher.toml or a live topology.
+# systemctl enable --now bump-watcher
+disable bump-watcher.service

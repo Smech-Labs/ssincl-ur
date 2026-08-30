@@ -1,0 +1,2 @@
+# Read-only web UI over the dispatcher and designer journals.
+enable dispatch-web.service
