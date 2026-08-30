@@ -55,7 +55,7 @@ CATALOG     := $(DATA_ROOT)/catalog
 TRUST       := $(CATALOG)/trust
 RECIPES     := $(DATA_ROOT)/recipes/dev
 IMAGES      := $(DATA_ROOT)/images
-STAGE_REPO  := $(DATA_ROOT)/repo/stage-dev
+STAGE_REPO  := $(DATA_ROOT)/repo/Dev
 STATE       := $(DATA_ROOT)/state
 BOOTSTRAP   := $(DATA_ROOT)/bootstrap
 KEYS        := $(DATA_ROOT)/keys
@@ -355,7 +355,7 @@ designer-init:
 	    -e 's|^canonical_recipes_root = "data/recipes/dev"$$|canonical_recipes_root = "$(RECIPES)"|' \
 	    -e 's|^license_api_socket = "data/state/license-api.sock"$$|license_api_socket = "$(STATE)/license-api.sock"|' \
 	    -e 's|^path = "data/keys/designer.token"$$|path = "$(KEYS)/designer.token"|' \
-	    -e 's|^# scratch_stage_repo_root = "data/repo/stage-dev"$$|# scratch_stage_repo_root = "$(STAGE_REPO)"|' \
+	    -e 's|^# scratch_stage_repo_root = "data/repo/Dev"$$|# scratch_stage_repo_root = "$(STAGE_REPO)"|' \
 	    "$$cfg" > "$$cfg.tmp"
 	mv "$$cfg.tmp" "$$cfg"
 
@@ -627,23 +627,23 @@ init: build designer-init
 	#
 	# 1. dev keys -----------------------------------------------------
 	generate_key "$(KEYS)/owner-dev.pem"
-	generate_key "$(KEYS)/stage-dev.pem"
+	generate_key "$(KEYS)/Dev.pem"
 	generate_key "$(KEYS)/auth-dev.pem"
 	owner_pub_hex="$$(pubkey_hex "$(KEYS)/owner-dev.pem")"
-	stage_pub_hex="$$(pubkey_hex "$(KEYS)/stage-dev.pem")"
-	stage_seed_hex="$$(seed_hex "$(KEYS)/stage-dev.pem")"
+	stage_pub_hex="$$(pubkey_hex "$(KEYS)/Dev.pem")"
+	stage_seed_hex="$$(seed_hex "$(KEYS)/Dev.pem")"
 	auth_pub_hex="$$(pubkey_hex "$(KEYS)/auth-dev.pem")"
 	auth_seed_hex="$$(seed_hex "$(KEYS)/auth-dev.pem")"
 	atomic_write "$$owner_pub_hex"$$'\n' "$(KEYS)/owner-dev.pub.hex"
-	atomic_write "$$stage_pub_hex"$$'\n' "$(KEYS)/stage-dev.pub.hex"
+	atomic_write "$$stage_pub_hex"$$'\n' "$(KEYS)/Dev.pub.hex"
 	atomic_write "$$auth_pub_hex"$$'\n'  "$(KEYS)/auth-dev.pub.hex"
-	atomic_write "$$stage_seed_hex"$$'\n' "$(KEYS)/stage-dev.seed.hex"
+	atomic_write "$$stage_seed_hex"$$'\n' "$(KEYS)/Dev.seed.hex"
 	atomic_write "$$auth_seed_hex"$$'\n'  "$(KEYS)/auth-dev.seed.hex"
-	chmod 600 "$(KEYS)/stage-dev.seed.hex" "$(KEYS)/auth-dev.seed.hex"
+	chmod 600 "$(KEYS)/Dev.seed.hex" "$(KEYS)/auth-dev.seed.hex"
 	#
-	# 2. stage-dev TUF trust root (parse-only valid) ------------------
-	atomic_write '{"_type":"root","spec_version":"1.0.30","version":1,"expires":"2040-05-16T00:00:00Z","consistent_snapshot":true,"keys":{},"roles":{}}' "$(TRUST)/stage-dev.root.json"
-	trust_sha="$$(sha256sum "$(TRUST)/stage-dev.root.json" | cut -d' ' -f1)"
+	# 2. Dev TUF trust root (parse-only valid) ----------------------
+	atomic_write '{"_type":"root","spec_version":"1.0.30","version":1,"expires":"2040-05-16T00:00:00Z","consistent_snapshot":true,"keys":{},"roles":{}}' "$(TRUST)/Dev.root.json"
+	trust_sha="$$(sha256sum "$(TRUST)/Dev.root.json" | cut -d' ' -f1)"
 	#
 	# 3. catalog.toml -------------------------------------------------
 	generated_at="$$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -658,8 +658,8 @@ init: build designer-init
 	owner_key_fingerprint = \"ed25519:$$owner_pub_hex\"
 
 	[[stage_repo]]
-	name = \"stage-dev\"
-	tuf_root_path = \"trust/stage-dev.root.json\"
+	name = \"Dev\"
+	tuf_root_path = \"trust/Dev.root.json\"
 	tuf_root_sha256 = \"$$trust_sha\"
 
 	[[recipe_registry]]
@@ -667,7 +667,7 @@ init: build designer-init
 	git_url = \"file://$(RECIPES)\"
 	ref = \"refs/heads/main\"
 	shape = \"local\"
-	publishes_to = \"stage-dev\"
+	publishes_to = \"Dev\"
 	stage_max = \"stage2\"
 
 	[signing]
@@ -748,9 +748,9 @@ init: build designer-init
 	default_mode = \"release\"
 
 	[[stage_repos]]
-	name = \"stage-dev\"
+	name = \"Dev\"
 	root = \"$(STAGE_REPO)\"
-	trust_root_path = \"$(TRUST)/stage-dev.root.json\"
+	trust_root_path = \"$(TRUST)/Dev.root.json\"
 	signing_key_seed_hex = \"$$stage_seed_hex\"
 	realizes = \"dev\"
 	primary = true
@@ -798,7 +798,7 @@ init: build designer-init
 	  owner fingerprint:      ed25519:$$owner_pub_hex
 	  stage signing pubkey:   ed25519:$$stage_pub_hex
 	  auth verify pubkey:     ed25519:$$auth_pub_hex
-	  stage-dev trust root:   sha256:$$trust_sha
+	  Dev trust root:         sha256:$$trust_sha
 	  dispatch check-config:  $$config_check
 	EOF
 

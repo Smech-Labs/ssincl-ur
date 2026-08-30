@@ -4,10 +4,10 @@
 //! the registry cannot satisfy from its own outputs.
 //!
 //!   cargo run -p dispatcher --example closed_report -- \
-//!       data/recipes/dev  data/repo/stage-dev
+//!       data/recipes/dev  data/repo/Dev
 //!
 //! First arg: registry dir (holds registry.toml). Second arg: the native
-//! output repo root (stage-dev, or bootstrap-stage1 once the round runs).
+//! output repo root (Dev, or bootstrap-stage1 once the round runs).
 
 use std::path::PathBuf;
 
@@ -16,7 +16,7 @@ fn main() {
     if args.len() != 2 {
         eprintln!(
             "usage: closed_report <registry-dir> <native-repo-root>\n\
-             example: closed_report data/recipes/dev data/repo/stage-dev"
+             example: closed_report data/recipes/dev data/repo/Dev"
         );
         std::process::exit(2);
     }

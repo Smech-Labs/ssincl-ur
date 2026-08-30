@@ -524,7 +524,7 @@ impl Config {
     pub fn default_for_init() -> Self {
         Self {
             dispatcher_socket: "data/state/api.sock".to_string(),
-            scratch_stage_repo: "stage-dev".to_string(),
+            scratch_stage_repo: "Dev".to_string(),
             scratch_stage_repo_root: None,
             canonical_recipes_root: Some("data/recipes/dev".to_string()),
             canonical_registry_name: None,
@@ -603,15 +603,15 @@ dispatcher_socket = "data/state/api.sock"
 # that designer publishes scratch builds against. The
 # operator-driven promotion path later copies winning artifacts
 # from this stage repo into the registry.
-scratch_stage_repo = "stage-dev"
+scratch_stage_repo = "Dev"
 
 # Optional on-disk root of `scratch_stage_repo`. When set, the
 # runner scans each successful build's published `pkg-meta`
 # files and seeds ClosureExpand suggestions for the deps it
 # finds. Leave commented out to disable manifest-driven
 # suggestion emission. Typical value: same dispatcher tree,
-# e.g. /data/repo/stage-dev
-# scratch_stage_repo_root = "data/repo/stage-dev"
+# e.g. /data/repo/Dev
+# scratch_stage_repo_root = "data/repo/Dev"
 
 # Root of the canonical recipe registry the TUI / MCP approve
 # flow promotes winning candidates into, and the registry the

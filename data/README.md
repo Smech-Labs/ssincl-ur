@@ -19,7 +19,7 @@ data/
 |   +-- catalog.toml               # the signed manifest (gitignored, generated)
 |   +-- catalog.toml.sig           # detached Ed25519 sig over catalog.toml
 |   +-- trust/
-|       +-- stage-dev.root.json    # TUF Root for the dev stage repo
+|       +-- Dev.root.json          # TUF Root for the dev stage repo
 +-- recipes/                       # one subdir per recipe registry
 |   +-- dev/                       # the dev recipe registry
 |       +-- registry.toml          # manifest (generated; recipe entries
@@ -35,7 +35,7 @@ data/
 |                   +-- hello.c    # prints "hello, urlinux"
 +-- images/                        # one subdir per image registry (post-MVP)
 +-- repo/                          # stage + release repo output trees
-|   +-- stage-dev/                 # what the dispatcher writes
+|   +-- Dev/                       # what the dispatcher writes
 |       +-- data/                  # content-addressed payload blobs
 |       +-- pkgs/                  # name-addressed pkg-meta
 |       +-- targets.json           # TUF metadata
@@ -50,9 +50,9 @@ data/
 +-- keys/                          # dev-only signing material (gitignored)
 |   +-- owner-dev.pem              # Ed25519 private key, signs catalog.toml
 |   +-- owner-dev.pub.hex          # corresponding hex-encoded raw 32-byte pubkey
-|   +-- stage-dev.pem              # Ed25519 private key, signs published packages
-|   +-- stage-dev.pub.hex          # ^ pubkey
-|   +-- stage-dev.seed.hex         # 32-byte private-key seed (hex) for
+|   +-- Dev.pem                    # Ed25519 private key, signs published packages
+|   +-- Dev.pub.hex                # ^ pubkey
+|   +-- Dev.seed.hex               # 32-byte private-key seed (hex) for
 |                                  # the dispatcher TOML's
 |                                  # `signing_key_seed_hex` field
 |   +-- auth-dev.pem               # PASETO v4 verification key (Ed25519)
@@ -85,7 +85,7 @@ pulling new code is safe. `make all` runs seed + init.
 | Per-recipe `source/`, `overrides.toml`   | `catalog/trust/*.json`                     |
 |                                          | `recipes/<reg>/registry.toml`              |
 |                                          | `recipes/<reg>/recipes/<r>/sources.toml`   |
-|                                          | `repo/stage-dev/**`, `state/**`            |
+|                                          | `repo/Dev/**`, `state/**`                  |
 |                                          | `bootstrap/*.tar*`, `config/dispatch.toml` |
 
 Each developer's clone materializes its own keys and signatures. The

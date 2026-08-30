@@ -26,11 +26,11 @@ recipes/*/recipes/*/sources.toml
 recipes/*/recipes/
 
 # Runtime output: stage repo writes, daemon state, bootstrap tarballs.
-repo/stage-dev/data/
-repo/stage-dev/pkgs/
-repo/stage-dev/*.json
-repo/stage-dev/metadata/
-repo/stage-dev/runs/
+repo/Dev/data/
+repo/Dev/pkgs/
+repo/Dev/*.json
+repo/Dev/metadata/
+repo/Dev/runs/
 repo/stage0/
 # Scratch publishes from designer/scratch dispatches; one
 # directory per attempt (<job-id>/pkgs/<...>/pkg-meta), unsigned.
