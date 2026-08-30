@@ -140,6 +140,12 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // way (it retries per decide and falls back to the consume graph until it
     // succeeds). No fetcher only when the token can't be resolved at all.
     let topology_fetch: Option<designer::http::TopologyFetch> = config.as_ref().and_then(|c| {
+        // Probe only -- the closure below re-resolves per fetch rather than
+        // capturing this string. A token file is re-minted out of band (key
+        // rotation, an expiry), and a daemon holding the startup copy 401s
+        // until someone restarts it, which is exactly how a correct recipe
+        // came to be refused for missing libc. Re-reading costs one small
+        // file read against a UDS round-trip that already dominates.
         let token = match designer::dispatcher::resolve_token(&c.dispatcher_token) {
             Ok(t) => t,
             Err(e) => {
@@ -151,6 +157,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
             }
         };
         let socket = c.dispatcher_socket.clone();
+        let source = c.dispatcher_token.clone();
         match designer::dispatcher::DispatcherClient::new(&socket, &token).layout() {
             Ok(view) => eprintln!(
                 "designer-api: topology reachable: {} repo(s) for the soname-abi floor chain",
@@ -162,6 +169,16 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
             ),
         }
         Some(Arc::new(move || {
+            let token = match designer::dispatcher::resolve_token(&source) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!(
+                        "designer-api: dispatcher token unavailable ({e}); soname-abi gate \
+                         falls back to the consume-graph overlay stack for this decision"
+                    );
+                    return None;
+                }
+            };
             match designer::dispatcher::DispatcherClient::new(&socket, &token).layout() {
                 Ok(view) => Some(view),
                 Err(e) => {
