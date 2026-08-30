@@ -15,6 +15,11 @@ KillSignal=SIGTERM
 TimeoutStopSec=10
 RuntimeDirectory=dispatcher
 RuntimeDirectoryMode=0750
+# Every service in the stack shares /run/dispatcher so its sockets sit
+# together. systemd removes a unit's RuntimeDirectory when it stops, so
+# without this one restart takes every peer's socket with it -- they stay
+# "active" holding a deleted inode and nothing can reach them.
+RuntimeDirectoryPreserve=yes
 StateDirectory=dispatcher
 StateDirectoryMode=0750
 CacheDirectory=dispatcher
