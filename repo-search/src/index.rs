@@ -2,6 +2,7 @@
 //! hosted in production, but the logic lives here so a standalone indexer can
 //! re-host the writer role without a rewrite.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -157,16 +158,15 @@ fn replace_source(
     docs: &[Document],
     hash: &str,
 ) -> Result<(), Error> {
-    db.execute(
-        "DELETE FROM documents WHERE source_key = ?1",
-        params![source_key],
-    )?;
+    delete_source_docs(db, source_key)?;
     {
         let mut stmt = db.prepare_cached(
             "INSERT INTO documents \
              (kind, repo, package, subpkg, version, release, arch, namespace, text, source_key) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?;
+        let mut map = db
+            .prepare_cached("INSERT INTO doc_rowids (doc_rowid, source_key) VALUES (?1, ?2)")?;
         for d in docs {
             stmt.execute(params![
                 d.kind.as_str(),
@@ -180,6 +180,8 @@ fn replace_source(
                 d.text,
                 d.source_key,
             ])?;
+            let rowid = db.last_insert_rowid();
+            map.execute(params![rowid, source_key])?;
         }
     }
     db.execute(
@@ -188,6 +190,25 @@ fn replace_source(
          ON CONFLICT(source_key) DO UPDATE SET \
          content_hash = excluded.content_hash, indexed_at = excluded.indexed_at",
         params![source_key, hash],
+    )?;
+    Ok(())
+}
+
+/// Drop every document owned by `source_key`, via the `doc_rowids` side index.
+///
+/// `documents` is FTS5, whose UNINDEXED columns carry no b-tree, so matching
+/// `source_key` directly is a full scan of the entire index -- O(table) per
+/// source, which is hours of CPU once the index is millions of rows. Deleting
+/// by rowid is a point lookup FTS5 does support. See migration 0002.
+fn delete_source_docs(db: &Connection, source_key: &str) -> Result<(), Error> {
+    db.execute(
+        "DELETE FROM documents WHERE rowid IN \
+         (SELECT doc_rowid FROM doc_rowids WHERE source_key = ?1)",
+        params![source_key],
+    )?;
+    db.execute(
+        "DELETE FROM doc_rowids WHERE source_key = ?1",
+        params![source_key],
     )?;
     Ok(())
 }
@@ -204,10 +225,14 @@ fn prune_missing(
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect::<Result<_, _>>()?
     };
+    // Set membership, not a linear scan: `known` and `seen` are both the size
+    // of the substrate (>100k on a real host), so `seen.iter().any(..)` here is
+    // quadratic and dominates the pass even when nothing needs pruning.
+    let seen: HashSet<&str> = seen.iter().map(String::as_str).collect();
     let mut pruned = 0;
     for key in known {
-        if belongs(&key) && !seen.iter().any(|s| s == &key) {
-            db.execute("DELETE FROM documents WHERE source_key = ?1", params![key])?;
+        if belongs(&key) && !seen.contains(key.as_str()) {
+            delete_source_docs(db, &key)?;
             db.execute(
                 "DELETE FROM indexed_sources WHERE source_key = ?1",
                 params![key],

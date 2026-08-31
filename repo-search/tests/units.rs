@@ -290,3 +290,121 @@ fn sweep_prunes_removed_recipe() {
     q.kinds = vec![Kind::SourceUrl];
     assert!(search(&db, &q).unwrap().is_empty());
 }
+
+/// The `doc_rowids` side index is what makes a re-index cheap (migration
+/// 0002), but only if it stays in lockstep with `documents`: a stale mapping
+/// row would leave a document undeletable, and a missing one would leak
+/// documents on the next replace. Assert the two agree exactly across an
+/// index, a re-index with changed content, and a prune.
+#[test]
+fn doc_rowids_tracks_documents_through_reindex_and_prune() {
+    let dir = tempfile::tempdir().unwrap();
+    let recipes_root = dir.path().join("recipes");
+    let body = |url: &str| {
+        format!(
+            "[recipe]\nname = \"r\"\nversion = \"1\"\nrelease = 1\n\n\
+             [[source]]\nurl = \"{url}\"\n"
+        )
+    };
+    write_recipe(&recipes_root, "r", &body("https://a.example.com/r-1.tar.gz"), &[]);
+    let db = open_in_memory().unwrap();
+    assert_eq!(sweep_recipes(&db, &recipes_root).unwrap().indexed, 1);
+    assert_rowid_map_consistent(&db);
+    let after_first = doc_count(&db);
+    assert!(after_first > 0);
+
+    // Re-index with changed content: the old docs must go, not accumulate.
+    write_recipe(&recipes_root, "r", &body("https://b.example.com/r-1.tar.gz"), &[]);
+    assert_eq!(sweep_recipes(&db, &recipes_root).unwrap().indexed, 1);
+    assert_rowid_map_consistent(&db);
+    assert_eq!(doc_count(&db), after_first);
+    let mut q = Query::new("a.example.com");
+    q.kinds = vec![Kind::SourceUrl];
+    assert!(search(&db, &q).unwrap().is_empty(), "stale doc survived re-index");
+
+    // Prune: both tables must end empty.
+    fs::remove_dir_all(recipes_root.join("local/recipes/r")).unwrap();
+    assert_eq!(sweep_recipes(&db, &recipes_root).unwrap().pruned, 1);
+    assert_rowid_map_consistent(&db);
+    assert_eq!(doc_count(&db), 0);
+    assert_eq!(rowid_map_count(&db), 0);
+}
+
+/// An index created at schema v1 (no `doc_rowids`) must gain the side index
+/// with a row per existing document when a v2 binary opens it -- otherwise the
+/// first post-upgrade replace silently leaves the old documents behind.
+#[test]
+fn migration_backfills_doc_rowids_for_a_v1_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("search.sqlite");
+    {
+        // Build a v1 index by hand: migration 0001 only, stamped as version 1.
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(include_str!("../migrations/0001_initial.sql")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_version (
+                 version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+             INSERT INTO schema_version (version, applied_at) VALUES (1, 0);",
+        )
+        .unwrap();
+        for i in 0..3 {
+            db.execute(
+                "INSERT INTO documents (kind, repo, package, subpkg, version, release, arch, \
+                 namespace, text, source_key) \
+                 VALUES ('source_url','stage0','r','main','1','1','x86_64','', ?1, ?2)",
+                rusqlite::params![format!("https://example.com/{i}"), "/repo/r/recipe.toml"],
+            )
+            .unwrap();
+        }
+    }
+
+    let db = open_or_init(&path).unwrap();
+    let v: i64 = db
+        .query_row("SELECT max(version) FROM schema_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, repo_search::SCHEMA_VERSION);
+    assert_eq!(rowid_map_count(&db), 3, "v1 rows were not backfilled");
+    assert_rowid_map_consistent(&db);
+}
+
+fn doc_count(db: &rusqlite::Connection) -> i64 {
+    db.query_row("SELECT count(*) FROM documents", [], |r| r.get(0)).unwrap()
+}
+
+fn rowid_map_count(db: &rusqlite::Connection) -> i64 {
+    db.query_row("SELECT count(*) FROM doc_rowids", [], |r| r.get(0)).unwrap()
+}
+
+/// Every document has exactly one mapping row carrying its own source_key, and
+/// no mapping row points at a document that is gone.
+fn assert_rowid_map_consistent(db: &rusqlite::Connection) {
+    let orphan_docs: i64 = db
+        .query_row(
+            "SELECT count(*) FROM documents d \
+             LEFT JOIN doc_rowids m ON m.doc_rowid = d.rowid WHERE m.doc_rowid IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphan_docs, 0, "documents with no doc_rowids row");
+
+    let orphan_map: i64 = db
+        .query_row(
+            "SELECT count(*) FROM doc_rowids m \
+             LEFT JOIN documents d ON m.doc_rowid = d.rowid WHERE d.rowid IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphan_map, 0, "doc_rowids rows pointing at deleted documents");
+
+    let mismatched: i64 = db
+        .query_row(
+            "SELECT count(*) FROM documents d \
+             JOIN doc_rowids m ON m.doc_rowid = d.rowid WHERE m.source_key <> d.source_key",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(mismatched, 0, "doc_rowids source_key disagrees with the document");
+}

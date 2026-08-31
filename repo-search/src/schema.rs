@@ -10,9 +10,12 @@ use crate::error::Error;
 /// Highest schema version this binary applies. Bump in lockstep with each new
 /// migration. The tokenizer config baked into the `documents` table is part
 /// of this contract; altering it is a version bump and a full rebuild.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_initial.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_initial.sql")),
+    (2, include_str!("../migrations/0002_doc_rowids.sql")),
+];
 
 /// Open the index at `path` for writing, creating + migrating it if absent.
 /// Sets WAL so readers never block this writer.
