@@ -1,9 +1,23 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-disk.md"
 progress_pct = 75
-last_updated = "2026-08-23"
+last_updated = "2026-08-31"
 notes = """
+2026-08-31 (phase correction only; no code change). phase "scaffolded" ->
+"implementing".
+
+The field contradicted this file's own notes. "scaffolded" means the crate
+builds as a stub; this one is ~4.7k lines across 16 source files with a
+GptLayout that has grown a seed partition, ImageFormat/to_raw, and
+[guest] graphical_autologin, and its output boots GNOME from a USB stick on
+real Intel hardware via composition/live-usb. The progress_pct has been
+tracking reality (45 -> 55 -> 70 -> 75 in the entries below); only the
+phase enum was left behind.
+
+Blocker unchanged: compose-slice (api_stable = false) is still the /usr
+source.
+
 2026-08-23 (an image can provision itself where nothing can attach a config
 drive): three additions, all driven by composition/live-usb -- a GNOME desktop
 on a USB stick booted on real Intel hardware.
