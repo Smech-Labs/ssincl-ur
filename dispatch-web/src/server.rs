@@ -1047,13 +1047,20 @@ fn enumerate_repo_metadata_dirs(
             }
             Ok(out)
         }
-        // Aggregate: drop pending repos (metadata dir exists but no
-        // targets.json). Including one would make load_view fail hard on
-        // its missing targets.json and sink the whole multi-repo catalog.
+        // Aggregate: keep only repos this view can actually read, i.e. ones
+        // with a targets.json. Including any other makes load_view fail hard
+        // and sinks the whole multi-repo catalog.
+        //
+        // Test that condition directly rather than trusting `pending`: a
+        // federated mirror is not pending (it holds thousands of verified
+        // packages) yet has no targets.json of its own, since base-sync
+        // filters what it mirrors and must not borrow upstream's signatures.
+        // Reading `pending` as a proxy for "has metadata" 422ed this endpoint
+        // the moment mirrors started reporting their real state.
         None => Ok(summary
             .repos
             .into_iter()
-            .filter(|r| !r.pending)
+            .filter(|r| Path::new(&r.metadata_dir).join("targets.json").is_file())
             .map(|r| (r.name, PathBuf::from(r.metadata_dir)))
             .collect()),
     }
