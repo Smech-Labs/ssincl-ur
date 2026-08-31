@@ -22,7 +22,6 @@ use std::path::{Path, PathBuf};
 
 use crate::config::Config;
 use crate::error::Error;
-use crate::mint::mint_viewer_token;
 
 /// Resolved view of what `dispatch-web serve <data-dir>` should
 /// run with. Carries the token inline (not via a file path) so the
