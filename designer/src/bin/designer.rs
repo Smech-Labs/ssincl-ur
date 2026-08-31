@@ -165,7 +165,9 @@ usage:
                                                       re-run designer over an existing
                                                       curated recipe. PATH is the canonical
                                                       recipe directory (e.g.
-                                                      data/recipes/<reg>/recipes/<pkg>/);
+                                                      data/recipes/<reg>/recipes/<pkg>/), or
+                                                      that directory's recipe.toml -- either
+                                                      spelling resolves to the same recipe;
                                                       the recipe is cloned into a fresh
                                                       candidate dir under
                                                       data/designer/candidates/<name>/ with
@@ -1265,10 +1267,17 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     }
 
-    if let Some(p) = recipe_path.as_deref() {
-        if !Path::new(p).is_absolute() {
-            eprintln!("designer add-seed: --recipe-path must be absolute; got {p:?}");
-            return ExitCode::from(2);
+    // Normalize to the recipe directory, which is what the dispatcher's
+    // scratch dispatch takes. Checking only absoluteness here let a path to
+    // recipe.toml through, and the seed then failed at its first build with
+    // an HTTP 400 from the daemon rather than at the command that took it.
+    if let Some(p) = recipe_path.clone() {
+        match designer::cli::recipe_dir(Path::new(&p)) {
+            Ok(dir) => recipe_path = Some(dir.display().to_string()),
+            Err(e) => {
+                eprintln!("designer add-seed: {e}");
+                return ExitCode::from(2);
+            }
         }
     }
 
@@ -1414,17 +1423,13 @@ fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if !src.is_absolute() {
-        eprintln!("designer redo: --recipe-path must be absolute; got {:?}", src);
-        return ExitCode::from(2);
-    }
-    if !src.join("recipe.toml").is_file() {
-        eprintln!(
-            "designer redo: {}/recipe.toml: file not found",
-            src.display()
-        );
-        return ExitCode::from(2);
-    }
+    let src = match designer::cli::recipe_dir(&src) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("designer redo: {e}");
+            return ExitCode::from(2);
+        }
+    };
 
     let summary = match summary_file.as_deref() {
         None => None,
