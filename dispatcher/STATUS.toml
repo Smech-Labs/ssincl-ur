@@ -2,8 +2,30 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-07-25"
+last_updated = "2026-08-31"
 notes = """
+2026-08-31 (search-index refresh coalescing, cross-lane with repo-search,
+maintainer-sanctioned): converge_loop fired the search-index refresh as a
+detached `tokio::spawn` on EVERY pass and never awaited it -- deliberately, so
+a slow refresh could not wedge convergence, with the reasoning that
+"concurrent refreshes serialize on the Mutex harmlessly". They do not: refresh
+holds SearchIndex's Mutex<Connection> for the whole reconcile, so one detached
+task per pass (the loop wakes on every build completion, not just the timer)
+piles up unbounded blocking threads all contending for that one lock. Once a
+single pass ran long -- see the repo-search 2026-08-31 note, passes were
+taking hours after the host migration -- the backlog never drained. The live
+daemon was sitting on 294 threads and 1.2GB RSS behind a permanently pegged
+core. SearchIndex now owns the policy: `request_refresh()` (cheap, non-
+blocking, pokes a tokio Notify) and `serve_refreshes()` (a single long-lived
+task, at most one refresh at a time). Notify holds one permit, so a burst
+during a pass coalesces into exactly one follow-up -- lossless, because
+refresh is level-triggered and reconciles every substrate from disk. Both
+callers converted: the startup backfill and converge_loop. +2 tests (the
+server keeps serving across separate requests -- the Notify misuse that would
+silently freeze the index after the startup backfill; and requests arriving
+mid-pass are coalesced, not dropped). 388 lib tests green, clippy clean on
+changed files. Pre-existing warnings at daemon.rs:1618 and
+worker_pipeline.rs:3541 left alone (not this lane's work).
 2026-07-25 (package sets publishing, cross-lane, maintainer-sanctioned):
 added the sets reconciler -- the sibling of pin_reconcile for
 metadata/sets.json (docs/design/package-sets.md). New src/sets_reconcile.rs:

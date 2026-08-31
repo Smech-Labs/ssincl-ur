@@ -11,9 +11,10 @@
 //! `docs/components/repo-search.md`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
+use tokio::sync::Notify;
 
 use crate::config::{RegistryConfig, StageRepoConfig};
 
@@ -23,6 +24,8 @@ pub struct SearchIndex {
     repos: Vec<(String, PathBuf)>,
     /// Each registry's recipe tree (`<local_path>/recipes`).
     recipe_roots: Vec<PathBuf>,
+    /// Refresh requests, coalesced. See [`SearchIndex::serve_refreshes`].
+    wake: Notify,
 }
 
 impl SearchIndex {
@@ -46,7 +49,35 @@ impl SearchIndex {
             db: Mutex::new(db),
             repos,
             recipe_roots,
+            wake: Notify::new(),
         })
+    }
+
+    /// Ask for a refresh. Non-blocking and cheap: it wakes
+    /// [`serve_refreshes`](Self::serve_refreshes), which does the work.
+    ///
+    /// Callers must NOT spawn `refresh` themselves. `refresh` holds the
+    /// index's `Mutex<Connection>` for the whole pass, so one detached task
+    /// per converge pass piles up unbounded blocking threads all contending
+    /// for that one lock; a single slow pass and the backlog never drains.
+    pub fn request_refresh(&self) {
+        self.wake.notify_one();
+    }
+
+    /// Run requested refreshes, at most one at a time, until the daemon exits.
+    ///
+    /// `Notify` holds a single permit, so any number of requests arriving
+    /// during a pass coalesce into exactly one follow-up pass. That loses
+    /// nothing: a refresh is level-triggered -- it reconciles every substrate
+    /// from disk -- so one pass after the last request sees all of it.
+    pub async fn serve_refreshes(self: Arc<Self>) {
+        loop {
+            self.wake.notified().await;
+            let me = self.clone();
+            if let Err(e) = tokio::task::spawn_blocking(move || me.refresh()).await {
+                eprintln!("search-index: refresh task join error: {e}");
+            }
+        }
     }
 
     /// Reconcile every published repo and sweep every recipe tree. Blocking,
@@ -177,6 +208,92 @@ mod tests {
         let mut q = Query::new("zlib.net");
         q.kinds = vec![Kind::SourceUrl];
         assert_eq!(repo_search::search(&db, &q).unwrap().len(), 1);
+    }
+
+    /// The refresh server must keep serving after its first pass. A `Notify`
+    /// misuse here (awaiting a `notified()` future built before the wait, or
+    /// consuming the permit without looping) shows up as an index that
+    /// backfills once at startup and then never updates again -- silent
+    /// staleness, not a crash.
+    #[tokio::test]
+    async fn serve_refreshes_keeps_serving_across_requests() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let registry = tmp.path().join("recipes/local");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        write_recipe(&registry, "zlib", "1.3");
+
+        let si = Arc::new(
+            SearchIndex::open(&state_dir, &[], &[reg_cfg(registry.clone())]).unwrap(),
+        );
+        tokio::spawn(si.clone().serve_refreshes());
+
+        si.request_refresh();
+        await_indexed(&state_dir, "zlib", 1).await;
+
+        // A SECOND request, after the first pass has completed, must also be
+        // served -- this is the regression the loop exists to prevent.
+        write_recipe(&registry, "bzip2", "1.0.8");
+        si.request_refresh();
+        await_indexed(&state_dir, "bzip2", 1).await;
+    }
+
+    /// Requests that arrive while a pass is running are coalesced, never
+    /// dropped: the last one must still be reflected in the index.
+    #[tokio::test]
+    async fn requests_during_a_pass_are_not_lost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let registry = tmp.path().join("recipes/local");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        write_recipe(&registry, "zlib", "1.3");
+
+        let si = Arc::new(
+            SearchIndex::open(&state_dir, &[], &[reg_cfg(registry.clone())]).unwrap(),
+        );
+        tokio::spawn(si.clone().serve_refreshes());
+
+        // Burst: a pile of requests, with a new recipe landing mid-burst.
+        for _ in 0..8 {
+            si.request_refresh();
+        }
+        write_recipe(&registry, "xz", "5.4");
+        for _ in 0..8 {
+            si.request_refresh();
+        }
+        await_indexed(&state_dir, "xz", 1).await;
+    }
+
+    fn write_recipe(registry: &Path, name: &str, version: &str) {
+        let dir = registry.join("recipes").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            format!(
+                "[recipe]\nname = \"{name}\"\nversion = \"{version}\"\nrelease = 1\n\n\
+                 [[source]]\nurl = \"https://{name}.example.com/{name}-{version}.tar.gz\"\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    /// Poll the index until `name` has at least `want` source_url hits, or
+    /// fail. Polling (not a fixed sleep) so the test is neither flaky nor
+    /// slower than the work it waits on.
+    async fn await_indexed(state_dir: &Path, name: &str, want: usize) {
+        let path = state_dir.join("search.sqlite");
+        for _ in 0..200 {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            let Ok(db) = repo_search::open_read_only(&path) else {
+                continue;
+            };
+            let mut q = Query::new(format!("{name}.example.com"));
+            q.kinds = vec![Kind::SourceUrl];
+            if repo_search::search(&db, &q).map(|h| h.len()).unwrap_or(0) >= want {
+                return;
+            }
+        }
+        panic!("{name} never reached the index");
     }
 
     #[test]

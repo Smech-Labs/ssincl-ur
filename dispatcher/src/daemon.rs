@@ -350,14 +350,15 @@ impl Daemon {
         // convergence. See event_republish_loop.
         tokio::spawn(event_republish_loop(self.app_state.clone()));
 
-        // One-shot search-index backfill at startup (the reconcile +
-        // sweep_recipes of docs/components/repo-search.md). Runs in the
-        // background so it never delays accepting requests; a derived cache,
-        // so a slow or failing pass is harmless.
+        // The search-index refresh server: every refresh in the process goes
+        // through it, one at a time. Its first request is the startup
+        // backfill (the reconcile + sweep_recipes of
+        // docs/components/repo-search.md), which runs in the background so it
+        // never delays accepting requests; a derived cache, so a slow or
+        // failing pass is harmless.
         if let Some(si) = self.app_state.search_index.clone() {
-            tokio::spawn(async move {
-                let _ = tokio::task::spawn_blocking(move || si.refresh()).await;
-            });
+            tokio::spawn(si.clone().serve_refreshes());
+            si.request_refresh();
         }
 
         // Authoritative restart recovery: reconcile jobs the previous
@@ -740,18 +741,15 @@ async fn converge_loop(app: AppState) {
         }
 
         // This pass woke on the timer or a build completion -- either way a
-        // publish may have landed. Kick off a search-index refresh
-        // (hash-gated, so a no-op pass is cheap), but DO NOT await it.
-        // refresh() holds a Mutex<Connection> across a full reconcile;
-        // awaiting it here would couple convergence to that lock, so a
-        // slow or contended refresh (e.g. racing the startup backfill, or
-        // a large reconcile) silently wedges the whole loop -- observed in
-        // the field. Fire-and-forget on a detached task; concurrent
-        // refreshes serialize on the Mutex harmlessly.
-        if let Some(si) = app.search_index.clone() {
-            tokio::spawn(async move {
-                let _ = tokio::task::spawn_blocking(move || si.refresh()).await;
-            });
+        // publish may have landed, so ask for a search-index refresh. Just a
+        // request: refresh() holds a Mutex<Connection> across a full
+        // reconcile, so awaiting it here would couple convergence to that
+        // lock and a slow pass would wedge the whole loop -- observed in the
+        // field. It is not a detached task either; those pile up one per
+        // pass, all blocked on that same lock. serve_refreshes runs them one
+        // at a time and coalesces the backlog.
+        if let Some(si) = &app.search_index {
+            si.request_refresh();
         }
     }
 }
