@@ -30,6 +30,14 @@ use crate::error::Error;
 pub struct DispatcherClient {
     socket: PathBuf,
     token: String,
+    /// Where `token` came from, when it came from a [`TokenSource`]. Present
+    /// -> every request re-reads it, so a token re-minted out of band (a key
+    /// rotation, an expiry) reaches a long-lived daemon without a restart.
+    /// A daemon that captured the startup copy 401s until someone notices,
+    /// and the failure surfaces far from its cause: designer's soname-abi
+    /// gate degrades to a floorless stage stack and refuses correct recipes.
+    /// `None` for [`Self::new`], whose caller already holds the string.
+    source: Option<TokenSource>,
     /// Per-request read timeout. Applies to the socket; not a total
     /// wall-clock budget for the operation. `None` disables.
     pub request_timeout: Option<Duration>,
@@ -43,7 +51,18 @@ impl DispatcherClient {
         Self {
             socket: socket.into(),
             token: token.into(),
+            source: None,
             request_timeout: Some(Duration::from_secs(30)),
+        }
+    }
+
+    /// The bearer to present. Re-reads the token source when there is one,
+    /// falling back to the last good value if the re-read fails so a
+    /// momentarily unreadable file cannot take a working client down.
+    fn bearer(&self) -> String {
+        match &self.source {
+            Some(src) => resolve_token(src).unwrap_or_else(|_| self.token.clone()),
+            None => self.token.clone(),
         }
     }
 
@@ -55,7 +74,9 @@ impl DispatcherClient {
         socket: impl Into<PathBuf>,
         source: &TokenSource,
     ) -> Result<Self, Error> {
-        Ok(Self::new(socket, resolve_token(source)?))
+        let mut c = Self::new(socket, resolve_token(source)?);
+        c.source = Some(source.clone());
+        Ok(c)
     }
 
     /// Submit a scratch build for a recipe directory. The recipe
@@ -255,7 +276,7 @@ impl DispatcherClient {
     }
 
     fn get(&self, path: &str) -> Result<(u16, Vec<u8>), Error> {
-        let auth = format!("Bearer {}", self.token);
+        let auth = format!("Bearer {}", self.bearer());
         let headers = [
             ("authorization", auth.as_str()),
             ("accept", "application/json"),
@@ -268,7 +289,7 @@ impl DispatcherClient {
     }
 
     fn post(&self, path: &str, body: &[u8]) -> Result<(u16, Vec<u8>), Error> {
-        let auth = format!("Bearer {}", self.token);
+        let auth = format!("Bearer {}", self.bearer());
         let headers = [
             ("authorization", auth.as_str()),
             ("accept", "application/json"),
@@ -317,6 +338,43 @@ pub fn resolve_token(source: &TokenSource) -> Result<String, Error> {
         });
     }
     Ok(token)
+}
+
+#[cfg(test)]
+mod token_refresh_tests {
+    use super::*;
+
+    /// A client built from a file source must present what the file says
+    /// NOW, not what it said at construction. Regression: designer-run and
+    /// designer-api both captured the startup copy, so a re-minted
+    /// designer.token could not reach them and every dispatcher call 401ed
+    /// until the daemon was restarted.
+    #[test]
+    fn a_file_backed_client_sees_a_re_minted_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("designer.token");
+        std::fs::write(&path, "first\n").unwrap();
+        let src = TokenSource::File {
+            path: path.display().to_string(),
+        };
+        let c = DispatcherClient::from_token_source(dir.path().join("api.sock"), &src).unwrap();
+        assert_eq!(c.bearer(), "first");
+
+        std::fs::write(&path, "second\n").unwrap();
+        assert_eq!(c.bearer(), "second", "a re-mint must reach a live client");
+
+        // An unreadable source keeps the last good value rather than
+        // breaking a client that was working a moment ago.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(c.bearer(), "first");
+    }
+
+    /// An inline token has no source to re-read and must stay put.
+    #[test]
+    fn an_inline_client_keeps_its_token() {
+        let c = DispatcherClient::new("/tmp/x.sock", "tok");
+        assert_eq!(c.bearer(), "tok");
+    }
 }
 
 fn map_transport(e: uds_http::Error) -> Error {
