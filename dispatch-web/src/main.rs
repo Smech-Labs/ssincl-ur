@@ -253,14 +253,16 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
     // default (Base, else the first populated repo under
     // `<data-dir>/repo/`). The override points at a repo root; we
     // always append `metadata/`.
-    let stage_metadata_dir = match stage_repo_override {
-        Some(root) => Some(root.join("metadata")),
+    let stage_repo_pin = stage_repo_override.map(|root| root.join("metadata"));
+    let stage_metadata_dir = match stage_repo_pin.clone() {
+        Some(pin) => Some(pin),
         None => resolved.stage_repo_metadata_dir,
     };
     let metadata_arc = stage_metadata_dir.map(Arc::new);
     let repo_root_arc = resolved.repo_root.clone().map(Arc::new);
     let local_trust = LocalTrust {
-        metadata_dir: metadata_arc.clone(),
+        metadata_dir: stage_repo_pin.map(Arc::new),
+        repo_root: repo_root_arc.clone(),
     };
 
     // Scratch root: --scratch-root <path> wins over the conventional

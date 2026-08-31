@@ -1562,14 +1562,14 @@ async fn serve_local_runs(State(lr): State<LocalRepos>) -> Response {
 }
 
 async fn serve_local_trust(State(lt): State<LocalTrust>) -> Response {
-    let Some(metadata_dir) = lt.metadata_dir.as_deref() else {
+    let Some(metadata_dir) = lt.resolve() else {
         return json_error_static(
             StatusCode::NOT_FOUND,
             "local trust not configured",
-            "dispatch-web was launched without a data-dir and no --stage-repo override, or no stage repo under <data-dir>/repo/ has published TUF metadata yet (has any stage repo been populated?)",
+            "no stage repo under /var/lib/dispatcher/repo/ has published TUF metadata yet, and no --stage-repo override was given (has anything been built and promoted?)",
         );
     };
-    match load_trust_view(metadata_dir) {
+    match load_trust_view(&metadata_dir) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "trust", &reason),
     }

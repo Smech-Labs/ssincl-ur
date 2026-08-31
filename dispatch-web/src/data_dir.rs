@@ -315,7 +315,12 @@ fn first_existing(paths: &[PathBuf]) -> Option<PathBuf> {
 /// carrying published TUF metadata under `<repo_root>`. The
 /// `--stage-repo` flag overrides this. `None` when no repo has a
 /// `metadata/targets.json` yet.
-fn default_stage_metadata_dir(repo_root: &Path) -> Option<PathBuf> {
+/// Base if it has published TUF metadata, else the first name-sorted repo
+/// under `repo_root` that has. Re-run per request rather than pinned at
+/// startup: a node provisioned before its first publish has no populated
+/// repo at all, and pinning `None` there left the trust view 404 until
+/// someone restarted the server.
+pub fn default_stage_metadata_dir(repo_root: &Path) -> Option<PathBuf> {
     let populated = |name: &str| -> Option<PathBuf> {
         let meta = repo_root.join(name).join("metadata");
         meta.join("targets.json").is_file().then_some(meta)

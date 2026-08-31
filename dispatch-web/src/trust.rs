@@ -24,7 +24,22 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default)]
 pub struct LocalTrust {
+    /// An explicit `--stage-repo` pin. Set -> used verbatim, no scan.
     pub metadata_dir: Option<Arc<PathBuf>>,
+    /// `<data-dir>/repo/`, scanned per request when there is no pin, so a
+    /// repo that publishes its first package after startup becomes visible
+    /// without a restart.
+    pub repo_root: Option<Arc<PathBuf>>,
+}
+
+impl LocalTrust {
+    /// The metadata dir to serve, resolved now rather than at startup.
+    pub fn resolve(&self) -> Option<PathBuf> {
+        if let Some(pin) = self.metadata_dir.as_deref() {
+            return Some(pin.clone());
+        }
+        crate::data_dir::default_stage_metadata_dir(self.repo_root.as_deref()?)
+    }
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
