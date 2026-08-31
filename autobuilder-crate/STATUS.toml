@@ -1,9 +1,51 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
-progress_pct = 72
-last_updated = "2026-07-12"
+progress_pct = 85
+last_updated = "2026-08-31"
 notes = """
+2026-08-31 (status catch-up, reconstructed from git history; the file had
+been frozen at 2026-07-12 through eight substantive commits). progress_pct
+72 -> 85.
+
+The staged-dep ambiguity saga is closed, in three steps because the first
+two were each only half the signal. Base's rust package stages rustc's own
+std-build rlibs into the same /usr/lib/rustlib/<triple>/lib that Common's
+crate packages use, so two differently-hashed liblibc-*.rlib sit side by
+side and scan_staged_deps picked whichever readdir listed first -- a coin
+flip per job that read as a flake ("only metadata stub found for rlib
+dependency libc", librsvg failing five times and passing in between).
+Preferring an archive carrying .o members over one that does not fixed the
+pure-rmeta stubs; it did not fix rustc's private object/memchr/libc copies,
+which each carry one .rcgu.o, so both candidates read as linkable and the
+tie fell to sorted filename order -- a deterministic LOSS for object.
+Size-checking the sibling .rmeta breaks that one (rustc builds its sysroot
+-Zembed-metadata=no, so its .rlib is the smaller file while ours embeds and
+is larger; verified across all four idents both sides ship). Then the
+member scan turned out to have been reading nothing at all: every member
+name rustc emits runs past ar's 16-byte name field and lands in the //
+string table as /<offset>, so matching .o against the header field missed
+the object in EVERY real rlib. The earlier tests passed only because their
+fixtures used short names. Both signals are anded and neither alone covers
+the field. A stub that is an ident's sole artifact is still reported
+unchanged, so this can only break a tie, never drop a dependency.
+
+-C opt-level=2 (2026-07-19). Nothing passed -C opt-level and rustc defaults
+to 0, so every Rust binary the distro shipped was unoptimized -- roughly a
+tenth of their speed, which is why pkg upgrade took ~20s on the VM against
+~2s from an optimized build on the same CPU. Applied to library,
+proc-macro, binary and test-harness compiles; build scripts stay at 0, as
+cargo's build-override does. The level is folded into the ABI token because
+it is a codegen input: leaving it out would let a rebuilt crate keep its
+token and reuse the same lib<ident>-<token>.rlib filename with different
+content. This was a flag day -- convergence is existence-only on N-V-R, so
+the Rust closure needs forced rebuilds to pick it up.
+
+Also: lib+bin and extern-name crate builds fixed, pkgconfig autodep added
+(2026-07-14), and [[bin]] name/path honored for the executable target
+(2026-07-13). One deterministic-scan attempt was landed and reverted the
+same day (2026-07-18).
+
 2026-07-12: workspace field inheritance in parse_manifest. A workspace-member
 Cargo.toml is not self-contained -- `version.workspace = true` / `edition.workspace
 = true` inherit from the root `[workspace.package]`. parse_manifest's RawPackage
