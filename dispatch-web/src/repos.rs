@@ -174,6 +174,15 @@ pub fn load_view(repo_root: &Path) -> Result<ReposView, String> {
         }
         let metadata_dir = path.join("metadata");
         let targets_path = metadata_dir.join("targets.json");
+        // A federated mirror has no signed metadata of its own and must not
+        // borrow upstream's: base-sync deliberately skips the debug/doc/lang
+        // classes, so those signatures cover targets this mirror does not
+        // have. Count what it actually holds instead -- otherwise a mirror of
+        // 1165 packages reads as "pending, 0 packages".
+        if !targets_path.is_file() && path.join(FEDERATION_META).is_file() {
+            repos.push(summarise_mirror(&name, &path));
+            continue;
+        }
         if !targets_path.is_file() {
             // A repo skeleton (wired/created but nothing published yet)
             // still carries a metadata/ or pkgs/ subtree -- surface it as
@@ -390,6 +399,55 @@ fn summarise_repo(
     })
 }
 
+/// Marker base-sync writes into a federated view once a sync completes.
+const FEDERATION_META: &str = ".federation-meta";
+
+#[derive(serde::Deserialize)]
+struct MirrorMeta {
+    #[serde(default)]
+    timestamp_version: u64,
+    #[serde(default)]
+    synced_at: String,
+}
+
+/// Summarise a federated mirror from the pkg-meta files on disk.
+///
+/// Their repo-relative paths are exactly the keys a `targets.json` would
+/// carry, so the same [`tally`] applies. `tuf_version` reports the upstream
+/// timestamp version this mirror is at, which is the only version number a
+/// mirror can honestly claim, and `tuf_expires` carries the last sync time.
+fn summarise_mirror(name: &str, root: &Path) -> RepoSummaryView {
+    let mut keys: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    let mut stack = vec![root.join("pkgs")];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(rel) = p.strip_prefix(root) {
+                keys.insert(rel.to_string_lossy().into_owned(), serde_json::Value::Null);
+            }
+        }
+    }
+    let (packages, subpackages, versions) = tally(&keys);
+    let meta = std::fs::read(root.join(FEDERATION_META))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<MirrorMeta>(&b).ok());
+    RepoSummaryView {
+        name: name.to_string(),
+        metadata_dir: root.join("metadata").display().to_string(),
+        tuf_version: meta.as_ref().map(|m| m.timestamp_version).unwrap_or(0),
+        tuf_expires: meta.map(|m| m.synced_at).unwrap_or_default(),
+        packages,
+        subpackages,
+        versions,
+        pending: false,
+    }
+}
+
 fn tally(targets: &BTreeMap<String, serde_json::Value>) -> (u64, u64, u64) {
     use std::collections::BTreeSet;
     let mut names = BTreeSet::new();
@@ -512,6 +570,41 @@ mod tests {
     }
 
     #[test]
+    /// A federated mirror carries no signed metadata of its own -- base-sync
+    /// filters the debug/doc/lang classes, so upstream's targets.json covers
+    /// targets it deliberately lacks. It must still report what it holds.
+    /// Regression: a fully synced Common with 1165 packages read as
+    /// "pending, 0 packages" because the scan only understood targets.json.
+    #[test]
+    fn a_federated_mirror_is_counted_from_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Common");
+        for k in [
+            "pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta",
+            "pkgs/m4/man/1.4.19/1/x86_64/pkg-meta",
+            "pkgs/bc/bin/1.08.2/1/x86_64/pkg-meta",
+        ] {
+            let p = root.join(k);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, b"x").unwrap();
+        }
+        fs::write(
+            root.join(".federation-meta"),
+            br#"{"url":"http://peer/Common/","trust_root_sha256":"ab","timestamp_version":6599,"synced_at":"2026-08-30T23:26:49Z"}"#,
+        )
+        .unwrap();
+
+        let v = load_view(tmp.path()).unwrap();
+        assert_eq!(v.skipped, Vec::<String>::new(), "a mirror is not skipped");
+        let c = v.repos.iter().find(|r| r.name == "Common").expect("Common listed");
+        assert!(!c.pending, "a synced mirror is not pending");
+        assert_eq!(c.packages, 2, "m4 + bc");
+        assert_eq!(c.subpackages, 3);
+        assert_eq!(c.versions, 3);
+        assert_eq!(c.tuf_version, 6599, "the upstream version it mirrors");
+        assert_eq!(c.tuf_expires, "2026-08-30T23:26:49Z");
+    }
+
     fn lists_skipped_when_no_targets_json() {
         let d = tempfile::tempdir().unwrap();
         fs::create_dir_all(d.path().join("stage0")).unwrap();

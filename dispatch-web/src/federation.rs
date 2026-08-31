@@ -174,7 +174,18 @@ pub fn load_view(
         if bases.iter().any(|b| b.name == s.name) {
             continue;
         }
-        bases.push(unsynced_base(s, &cfg));
+        // A federated view is repo-shaped and lives at the repo's own
+        // topology `root` -- that is where base-sync writes
+        // `.federation-meta`. The `upstream_root` walk above predates that
+        // layout and finds nothing on a current deployment, so a fully
+        // synced base read as "configured, never synced" while 10 GB of
+        // verified mirror sat on disk. Read the view where it actually is.
+        let dir = Path::new(&s.root);
+        if !s.root.is_empty() && dir.join(".federation-meta").is_file() {
+            bases.push(load_base(dir, &cfg));
+        } else {
+            bases.push(unsynced_base(s, &cfg));
+        }
     }
     bases.sort_by(|a, b| a.name.cmp(&b.name));
     FederationView {
