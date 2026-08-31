@@ -20,7 +20,7 @@ sudo make init              # account, /var tree, daemon-reload + preset, then k
                             #   catalog, dev registry, Dev repo
 sudo make enable            # start the services
 
-sudo -u dispatch dispatch token-mint --sub "$USER"   # your operator token
+sudo -u dispatch dispatch token-mint --role admin --sub "$USER"
 ```
 
 That gets you a running stack: the dispatcher on
@@ -35,12 +35,25 @@ thing you need after provisioning: the UI reads freely without one, but
 every action -- approving a proposal, dispatching a build, deciding a
 CVE group -- is role-gated and 403s until a token is set.
 
+| `--role` | Also satisfies | Gates |
+|---|---|---|
+| `admin` | curator, operator, viewer | everything below; what one dashboard needs |
+| `curator` | viewer | designer: proposals, CVE and license decisions |
+| `operator` | viewer | dispatcher: builds, jobs, retries |
+| `viewer` | -- | read-only |
+| `signer` | *nothing, and nothing satisfies it* | detached signing; no surface requires it |
+
+`admin` is the one to mint first, and it is not laxness. `curator` and
+`operator` are siblings rather than rungs: a curator cannot dispatch a
+build and an operator cannot approve a proposal, so anyone driving both
+the designer and the build farm from one browser tab needs `admin`.
+Mint narrower tokens per person or per script once you know which half
+they touch. `signer` sits outside the lattice entirely -- even `admin`
+does not satisfy it.
+
+The default is `admin` for 100 days; `--exp-secs` changes the lifetime.
 It has to be minted as the service account, because the signing seed
 lives in `/var/lib/dispatcher/keys` at 0700 and nothing widens that.
-The defaults are what a dashboard needs: role `admin`, 100 days.
-`admin` is not laxness -- `operator` covers builds and `curator` covers
-designer approvals, the two are siblings rather than rungs, and only
-`admin` spans both. `--role` and `--exp-secs` narrow it.
 
 `make install` alone is the packaging step: it produces exactly what the
 `dispatch` package installs, and `DESTDIR=<dir>` stages it without
