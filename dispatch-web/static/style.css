@@ -501,6 +501,10 @@ nav a:hover { text-decoration: underline; }
 .topo-badge.kind-seed { color: var(--warn); }
 .topo-badge.signed { color: var(--ok); }
 .topo-badge.unsigned { color: var(--fail); }
+/* Federated repos carry no local signing key by design -- consumed from a
+   peer, verified against a pinned root. Neutral, not the red `unsigned`
+   uses for a native repo that is genuinely missing its key. */
+.topo-badge.federated { color: var(--fg); opacity: 0.75; }
 .topo-badge.mode-bootstrap { color: var(--blocked); }
 /* Corner of the node, out of the badge row's way: a blessed tip carries four
    badges and the flags used to wrap out of the fixed-height box. */

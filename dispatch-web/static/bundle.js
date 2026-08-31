@@ -3635,9 +3635,13 @@
     try {
       // Hide registries with no recipes (0 recipes) -- e.g. federated
       // remote bases wired as consumable overlays have no recipes to show.
-      const regs = (await api("/api/v1/registries")).filter(
-        (r) => (r.recipes_total || 0) > 0,
-      );
+      // But only when something else has recipes to show instead: on a
+      // fresh node the one configured registry is legitimately empty, and
+      // filtering it out rendered "no registries configured", which says
+      // the node is misconfigured when it is merely new.
+      const allRegs = await api("/api/v1/registries");
+      const withRecipes = (allRegs || []).filter((r) => (r.recipes_total || 0) > 0);
+      const regs = withRecipes.length ? withRecipes : allRegs || [];
       const names = (regs || []).map((r) => r.name);
       const want = (query && query.get("reg")) || "";
       const active = names.includes(want) ? want : "";
@@ -15230,10 +15234,16 @@
         h(
           "span",
           {
-            class: `topo-badge ${r.trust.has_signing_key ? "signed" : "unsigned"}`,
-            title: r.trust.has_signing_key ? "has a signing key" : "no signing key (draft)",
+            class: `topo-badge ${
+              r.trust.has_signing_key ? "signed" : r.url ? "federated" : "unsigned"
+            }`,
+            title: r.trust.has_signing_key
+              ? "has a signing key"
+              : r.url
+                ? "federated: consumed from a peer and verified against a pinned trust root, never signed here"
+                : "no signing key (draft)",
           },
-          r.trust.has_signing_key ? "key" : "no-key",
+          r.trust.has_signing_key ? "key" : r.url ? "federated" : "no-key",
         ),
       ),
     );
