@@ -693,6 +693,13 @@ init: require-bins provision designer-init
 	    "$(CATALOG)" "$(TRUST)" "$(RECIPES)/recipes" "$(IMAGES)" \
 	    "$(STAGE_REPO)" "$(STATE)/logs" "$(BOOTSTRAP)" "$(KEYS)" "$(CONFIG)" \
 	    "$(CACHE_ROOT)" "$(STATEDIR)/license"
+	# Give Dev a repo skeleton, not just a bare directory. Consumers tell a
+	# repo from an unrelated directory under repo/ by the presence of
+	# metadata/ or pkgs/, so a configured-but-never-published Dev read as
+	# "not a repo" and vanished from the repos view entirely -- reported as
+	# missing rather than empty, which is a different and more alarming
+	# thing. Empty is a state a fresh node is supposed to be in.
+	mkdir -p "$(STAGE_REPO)/metadata" "$(STAGE_REPO)/pkgs"
 	#
 	# helpers ---------------------------------------------------------
 	generate_key() {
