@@ -96,8 +96,13 @@ needs decoupling from dispatcher liveness -- without a rewrite.
 - Excluded from reproducibility gates and from `make export` -- it is
   scaffolding, not curated product, the same class as the
   packages-view size cache.
-- Per-machine; does not transfer between hosts (an instance indexes
-  whatever packages and recipes exist on that host).
+- Per-machine, and NOT transferable between hosts. `source_key` is an
+  absolute filesystem path, so an index carried to a host whose roots
+  differ is doubly broken: every watermark misses (the keys re-key, so
+  the whole substrate looks new and is re-indexed from scratch), and
+  the old host's rows are stranded forever -- prune is prefix-scoped to
+  the current roots, so keys under the old prefix match no `belongs`
+  predicate and can never be reclaimed. Delete it and let it rebuild.
 
 ## Schema
 
@@ -121,7 +126,20 @@ CREATE TABLE indexed_sources(
   content_hash TEXT NOT NULL,     -- sha256 of the source file
   indexed_at   INTEGER NOT NULL
 );
+
+-- Which document rowids each source owns. Schema v2; see "Incremental
+-- refresh" for why deletes cannot go through documents.source_key.
+CREATE TABLE doc_rowids(
+  doc_rowid  INTEGER PRIMARY KEY,
+  source_key TEXT NOT NULL
+);
+CREATE INDEX doc_rowids_source_key ON doc_rowids(source_key);
 ```
+
+Schema version is `SCHEMA_VERSION` in `schema.rs`, applied from
+`migrations/NNNN_*.sql` and recorded in `schema_version`. Current: **2**
+(v1 initial; v2 adds `doc_rowids`, backfilling it with one full scan of
+`documents` when an existing index is opened).
 
 `package` and `text` are the searchable columns; `kind`, `repo`, and
 `namespace` are stored filters applied as ordinary SQL predicates
@@ -136,14 +154,31 @@ changing it after launch invalidates the index.
 `indexed_sources.content_hash` is the watermark. Per source file:
 
 - hash unchanged -> skip.
-- hash changed or absent -> delete every `documents` row with that
-  `source_key`, re-insert from the freshly parsed source, upsert the
-  watermark.
+- hash changed or absent -> delete every `documents` row the source
+  owns, re-insert from the freshly parsed source, upsert the watermark.
 - source file gone (`reconcile()` only) -> delete its rows and
   watermark.
 
-Cold backfill is "parse ~7k pkg-meta + the recipe tree" -- a few
-seconds, one-time. Steady state is publish-hook deltas plus a
+**Deletes go through `doc_rowids`, never through
+`documents.source_key`.** `documents` is FTS5, whose UNINDEXED columns
+carry no b-tree, so `DELETE FROM documents WHERE source_key = ?` is a
+full scan of the entire index -- making a pass that touches N sources
+O(N * table). That is fine at a few hundred rows and fatal at millions:
+on a 8.2M-row / 2.3GB index one such delete measured ~1.1s warm and
+~14s cold, and a pass re-indexing 30k sources could not finish before
+the next one began. Deleting by rowid is a point lookup FTS5 does
+support; the same delete measured 2ms. The writer therefore records
+each inserted rowid in `doc_rowids` and deletes through it. The
+invariant is exact: every `documents` row has exactly one `doc_rowids`
+row carrying its own `source_key`, and no `doc_rowids` row outlives the
+document it names.
+
+Cold backfill is one parse of every pkg-meta plus the recipe tree.
+Order of magnitude on a real build host: ~73k pkg-meta sources, ~25
+sources/sec against a disk-backed WAL, so roughly 50 minutes one-time.
+The rate is flat -- per-source cost no longer depends on how big the
+index has already grown -- which is the property the `doc_rowids`
+design exists to buy. Steady state is publish-hook deltas plus a
 hash-gated recipe sweep.
 
 ## Public API surface
@@ -288,6 +323,10 @@ visible.
 - **Two substrates, one index.** File/capability/package documents
   come from published artifacts; url/flag/patch documents come from
   the recipe tree. A query spans both transparently via `kind`.
+- **Deletes are rowid lookups.** No write path may match
+  `documents` on an UNINDEXED column; `doc_rowids` is the only
+  supported way to find a source's rows. Any new writer keeps that
+  map in lockstep or the index silently accumulates orphans.
 - **Tokenizer is contract.** The path tokenizer config is fixed at
   launch; altering it requires a full rebuild and is a schema-version
   bump.
