@@ -1,9 +1,61 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
-progress_pct = 84
-last_updated = "2026-08-24"
+progress_pct = 88
+last_updated = "2026-08-31"
 notes = """
+2026-08-31 (status catch-up and a phase correction). phase "scaffolded" ->
+"implementing"; progress_pct 84 -> 88.
+
+The phase field was simply wrong and had been for a long time: this crate
+is 77 source files and roughly 30k lines with its own docs/, an e2e
+fixture suite and a mutation sweep that finds real install-path bugs.
+"scaffolded" means the crate builds as a stub. Corrected rather than
+promoted -- nothing about the code changed to justify it.
+
+Work since 2026-08-24, all of it on the metadata/resolve-index path
+(2026-08-26):
+
+The metadata cache is attached, taking a command's metadata chain against
+Common from 4.12 MB to 475 bytes when the repo has not rolled -- and, more
+to the point, it stops growing with the repo, since at 100k manifests
+targets.json would be around 20 MB and the unrolled cost is still just the
+timestamp. Wiring it exposed that remote_index_one built its own TufClient
+instead of taking the registry's, so it walked the whole chain every
+command AND resolved against a different snapshot than the pins and sets
+reads in the same command -- exactly the incoherence "one snapshot per
+client" exists to prevent. Tests that model a second invocation now call
+forget_tuf_clients at the point they do it, because a client is one
+snapshot for the length of a command.
+
+remote_bytes had its own copy of the cache-first read and none of the
+store, so installing the same closure twice fetched every manifest twice.
+That was invisible while a Facet::Full index build filled the cache for the
+same run; planning off a resolve-index fetches no manifests at all, so the
+read that lays files down is now the only one that ever sees them. It calls
+target_bytes_cached -- same lookup plus the write and the LRU touch. Two
+near-identical readers where one silently lacked the write is the drift the
+workspace anti-pattern warns about, and two of that day's bugs had that
+exact shape.
+
+The history index got the cached path the current set already had. pkg
+install name=N-V-R and rollback resolve against archive.json, 38,293 keys
+against Common, and that path fetched every one of them sequentially and
+uncached on every command: a pinned-version dry-run took 17.5s every time
+and is now 18.5s cold, 2.8s after. TufView and ArchiveView differed only in
+how bytes are fetched, so this is one Enumeration over both rather than a
+third near-copy. The published resolve-index stays current-only -- it
+describes what targets.json names, so it can never answer for a superseded
+build -- and the two keep separate cache lineages or each would evict the
+other. That surfaced why history was uncacheable in principle: only a
+complete set was stored, and Common's history holds four superseded
+ca-trust manifests with a homepage typo that, archive.json being
+append-only, never parse and never go away. An incomplete set is now stored
+with the keys it could not read, and a hit reports them again.
+
+Rode along: autobuilder-core's debugsrc generation now defaults on
+(2026-08-30), which touched this crate's fixtures.
+
 2026-08-24 (mutation sweep over the facet + resolve-index work): the run
 found a real bug, and not in a mutant -- in writing the test for one.
 interp_beyond_bindirs had unit tests; the WIRING did not. Only
