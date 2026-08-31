@@ -1,9 +1,39 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
-progress_pct = 92
-last_updated = "2026-07-18"
+progress_pct = 95
+last_updated = "2026-08-31"
 notes = """
+2026-08-31 (status catch-up, reconstructed from git history; frozen at
+2026-07-18 through five commits). progress_pct 92 -> 95.
+
+cdylib support, which is what a Rust crate whose #[no_mangle] exports are
+the actual deployable library needs (librsvg-c -> librsvg-2.so).
+RustCrateType::Cdylib reuses the lib plan -- it already carries the
+--extern rustlib deps and the -sys native link flags -- and retargets it:
+--crate-type cdylib, --emit link, output to /usr/lib classified by the
+soname rule instead of into the rustlib tree, with no rustlib provide.
+
+Versioned soname on top of that, because a raw rustc --crate-type cdylib
+emits an unversioned lib<crate>.so with no DT_SONAME, which is not a
+deployable system library. [rust.cdylib] { name, soversion } makes the
+probe write lib<name>.so.<crate-version> via -o, set DT_SONAME at link time
+(-C link-arg=-Wl,-soname), and lay the
+lib<name>.so -> lib<name>.so.<soversion> -> lib<name>.so.<version> symlink
+chain in a post-build phase -- the cargo-c/meson scheme. Absent, a cdylib
+keeps the bare lib<crate>.so. CdylibNaming is plumbed recipe ->
+BuildEnv.rust_cdylib -> probe, and the soname autodep stamps
+soname:lib<name>.so.<soversion>.
+
+The retarget then had to fail closed: the rewrite scanned for --crate-type
+lib / --emit metadata,link but no-opped silently on a miss while the
+-o <name>.so.<version> output name applied regardless, so a proc-macro
+crate would have emitted an rlib under a .so name and shipped it as a
+shared library. It now requires exactly one rewrite of each, accepts both
+arg spellings, and routes a miss to failing_plan.
+
+Also a pure rustfmt pass (64 diff sites), kept as its own commit.
+
 2026-07-18 (source content now folds into the metadata token): the probe passed
 None for compute_token's source_checksum, so the token covered only
 rustc/name/version/features/dep_tokens. The self-hosted crates build from one
