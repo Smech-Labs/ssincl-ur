@@ -1,8 +1,25 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 progress_pct = 85
-last_updated = "2026-08-29"
+last_updated = "2026-08-31"
 notes = """
+2026-08-31 (phase correction only; no composition change). phase "design"
+-> "implementing".
+
+The field contradicted this file's own notes. A composition still labelled
+"design" had, as of the 2026-08-29 entry below, been composed via `pkg
+compose --composition` at 450 packages exit 0, sized to a real 16 GB stick
+at 14336 MiB, verified in the artifact rather than in the log, and booted
+to a GNOME desktop on real Intel hardware. "design" means no artifact
+exists yet.
+
+Left at implementing rather than mvp: there is no spec file to check
+acceptance criteria against, and the 2026-08-29 entry still records open
+items -- linux-firmware carries no intel-ucode, so early Intel microcode
+needs a recipe before it needs an initrd, and write_files remains
+recognised-but-inert in the seed, which is why gdm autologin is baked from
+[guest] instead of seeded.
+
 2026-08-29 (recomposed on 7.1.10-2; the kernel blocker is cleared and the
 image is sized to a real 16 GB stick): `linux-kernel-stable` 7.1.10-2 is
 published in Common's targets.json -- all seven subpkgs, including the
