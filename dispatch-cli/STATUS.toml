@@ -1,10 +1,46 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-cli.md"
-progress_pct = 78
+progress_pct = 88
 last_invocation_works = true
-last_updated = "2026-06-27"
+last_updated = "2026-08-31"
 notes = """
+2026-08-31 (status catch-up, reconstructed from git history; frozen at
+2026-06-27 through ten substantive commits). progress_pct 78 -> 88.
+
+The layout mutation API is feature-complete on this side, landed as slices
+2a through 2b-6 over 2026-07-17..19 and paired one-for-one with dispatcher
+endpoints: read-only topology layout (2a), live layout mutation via PATCH
+repo routing (2b-2), live registry mutation via PATCH consumes/mode/floor
+(2b-3), gated create plus atomic promote (2b-4), DELETE for both node kinds
+plus `layout audit` over GET /layout/audit (2b-5), and standalone registry
+create (2b-6). The delete guards are the load-bearing part -- a repo
+anything still floors on, or a registry still realized or consumed, is
+refused 409, since validate_topology does not check floor existence.
+Verbs added: layout add-registry/add-repo, set-repo, set-registry, rm-repo,
+rm-registry, set-primary, audit.
+
+Watch flags became node properties (2026-07-19): `layout set-repo
+--watch-upstream|--watch-cve|--watch-bump on|off`, each defaulting true so
+an all-true topology reproduces prior behavior byte-for-byte.
+
+--floor is gone from add-registry and set-registry (2026-07-20). A
+registry's buildroot_repo was only ever a default for its realizers, and
+the topology never produced the many-realizers-sharing-one-floor case that
+would have paid for the inheritance; a floor now lives on the repo and
+nowhere else. This could not change any resolved floor -- the data moved
+first, in layout audit revs 39-41.
+
+Also: round and converge route through call_timeout, fixing the EAGAIN a
+long scan produced (2026-06-29); pin-time source signatures are carried
+from the journal into the signed manifest (2026-07-11); and the version
+reported is version_stamp::VERSION, not the 0.0.0 placeholder.
+
+Unchanged from the 2026-06-27 entry, still the gap to mvp: per-subcommand
+--help is a one-line usage string, property tests over argv parsing are
+absent, and the live-wire test against the real dispatcher (as opposed to
+the fake-daemon harness) has not been written.
+
 2026-06-27: All subcommands are fully implemented in src/main.rs (submit, rebuild, rebuild-world, converge, round, closed-check, cancel, runs, jobs, job, log, events, registries, version), SSE streaming with --follow works via uds_http::Client, SIGPIPE handling and token/socket resolution (--token-file / $DISPATCH_TOKEN) are complete and tested. The test suite includes 40+ unit tests and 9 smoke tests, plus a fake daemon integration harness over uds_http::serve_unix that drives every subcommand through a real UDS; the 2026-06-14 cargo-mutants pass shows 100% kill rate. Remaining gaps to implementing->mvp: --help per subcommand (currently just a one-line usage string) and property tests over argv parsing; the formal live-wire test against the real dispatcher (not the fake harness) is also listed as a phase-exit criterion. The scaffolded label and 55% figure predate the fake-daemon harness landing.
 
 2026-06-24: new `closed-check` verb over GET /api/v1/closed-check (300s
