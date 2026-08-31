@@ -3,8 +3,62 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-07-29"
+last_updated = "2026-08-31"
 notes = """
+2026-08-31 (status catch-up, reconstructed from git history; the file had
+been frozen at 2026-07-29 through twenty-five substantive commits, the
+most drift of any component in the workspace). progress_pct stays 98.
+
+The fourth ingest criterion got its review surface. A malware_api_socket
+knob, the /malware/v1/* proxy and two SPA screens under supply-chain mount
+malware review beside license and cve (2026-08-01), with a per-repo
+watch_malware flag as the fourth node checkbox (schema v17) honored by the
+promotion gate, and the topology graph's watch flags pinned to the node's
+top-right so a blessed tip's four badges stop pushing them out of the box.
+The review view then needed four bugs fixed at one root cause -- every
+count and every gate was reading the journal as an accumulating log rather
+than as present state, which is how the rules table came to report 18,646
+waivers for blob.executable-in-source against a waivers table holding zero
+rows. Waivers now apply at read time, so waiving a finding visibly changes
+the row instead of reloading a byte-identical one. Rule disposition reads
+before severity, since whether a rule gates is the first thing to know
+about it. The designer target review always shows the Malware line: a
+target never scanned had looked identical to one scanned clean, which is
+exactly backwards for a criterion whose point is that absence of evidence
+is not evidence.
+
+Operator affordances: a "last ok" column on the upstreams table, where 30
+days without a success is a hard error -- ranking on the last poll's
+outcome alone meant a row erroring every 20 minutes since June looked as
+urgent as one that failed this morning. A revert control on staged members
+(POSTs to designer's /targets/<id>/revert-accept, with a confirm that says
+plainly nothing is being unwritten). The approve button is greyed when the
+gate would refuse it, across the closure view, the designer page's pending
+table and the per-target review row -- on a rust closure that is most of
+the buttons. The scan picker ranks against every reference text via
+POST /license/v1/reference/rank rather than the bundled 14.
+
+Then the 2026-08-29..31 deployment migration and its fallout, which is
+most of the recent commits. The compiled-in deploy-env layout and the
+dispatch.toml/topology.toml split moved several things this crate reads,
+and each move broke a view that had to be chased down: the federation view
+parsed [[stage_repos]] out of /etc/dispatcher/dispatch.toml and found
+nothing once they moved to the machine-written topology.toml; federated
+mirrors were enumerated at the old <data-dir>/state/upstream/ rather than
+in each repo's own topology, so a fully synced base reported as absent; the
+trust view picked its metadata dir once at startup, so a node that had not
+published yet pinned None and served 404 from /local/trust forever, even
+after its first package landed. The viewer token was minted once at startup
+and frozen into a String, so a dispatch-web outliving the token's lifetime
+handed every proxied request an expired credential -- it renews now, via
+ViewerToken::minted. Seed resolution was inconsistent across minters
+(dispatch-web looked for auth.seed.hex, which nothing writes; `dispatch
+init` writes auth.seed), which surfaced as "paseto verify: An unspecified
+cipher error" on the SPA. Two fresh-install states rendered as faults: the
+registries page filtered out zero-recipe registries and then reported "no
+registries", and the packages catalog gated on `pending` as a proxy for
+"has metadata" -- it gates on metadata directly now.
+
 2026-07-29 (later): set members may narrow to one subpkg (package-sets.md).
 built_in stays keyed by package name -- which subpkgs exist is a repo fact this
 registry-side view does not have -- and the member column splits at the first
