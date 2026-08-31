@@ -2,8 +2,63 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-08-23"
+last_updated = "2026-08-31"
 notes = """
+2026-08-31 (status catch-up, reconstructed from git history; frozen at
+2026-08-23 through thirteen substantive commits). progress_pct stays 99 --
+this is a week of gate-performance and deployment work, not new surface.
+
+The proposal-gates sweep got roughly two orders of magnitude cheaper, in
+four steps, each one exposing the next. Approving one proposal through the
+review surface cost about 20s and a gigabyte of reads, per click: 105
+pending proposals in common-bumps meant 105 full walks of Common (38,297
+pkg-meta / 473 MB), Base (20,316 / 382 MB) and Buildroot-4.5 (1,689 / 21
+MB). First the accept path was made to read the gate cache it already
+fills. Then the accepted-sibling index moved to once per sweep instead of
+once per candidate -- refuse_on_unsatisfiable_requires was reading every
+Accepted member of the closure out of the closure store for every
+candidate. The soname gate turned out to have an identical second loop
+(~12,100 store opens per candidate as a floor, ~24,300 for candidates
+reaching both), so it was memoized too. With those gone, what remained per
+candidate was 1,841 store opens: the candidate's own package directory
+walked six times over by latest_soname_floors, latest_soname_provides,
+manifests_unreadable, latest_resolvable_requires, absorb_recipe and
+latest_rustlib_provides. Read once now. Finally the accept path's own
+accepted-set read was memoized -- it had been left alone on the argument
+that one candidate reads it once, which is wrong under staged promotion:
+nothing flushes until the operator says so, so the Accepted set grows with
+every approve (42 members at the start of one run, 96 an hour later).
+
+Correctness, not speed: an interpreter outside a bindir now gets an answer
+instead of a shrug (2026-08-24). The resolution gate indexed only /usr/bin
+and /usr/sbin, so an absolute interp: require naming anything else came
+back Unknown, and Unknown never refuses -- a venv shebang or a private
+/usr/libexec helper sailed through unprovided.
+
+Two token bugs with the same shape, found after a key rotation on ur-build.
+A client built from a TokenSource captured the resolved string once, so
+designer-run (which builds its client at startup) kept presenting a token
+that had since been re-minted and 401ed every dispatcher call until someone
+restarted it; designer-api had the same defect in its topology-fetch
+closure. Both re-resolve per request now. The second-order damage is worth
+recording: when the topology fetch fails, the soname-abi gate's stage stack
+silently degraded to the target's own stage root, which cannot see the
+floor, so every require naming a base runtime provider read as unmet -- the
+gate blamed the recipe for an unreadable topology. It now says which it is.
+
+Deployment: `designer init` writes the deployment's real paths rather than
+a relative data/ tree (it had been writing dispatcher_socket =
+"data/state/api.sock" and a token under data/keys/, while the dispatcher
+binds /run/dispatcher/api.sock and dispatch init writes to
+/var/lib/dispatcher/keys). The in-repo data/ tree is gone entirely; state
+lives under /var/lib/dispatcher. The default stage repo is Dev, not
+stage-dev. --recipe-path now accepts either the directory or its
+recipe.toml, in both add-seed and the commands that consume it -- the same
+flag meant different things in two commands and add-seed's version
+validated only that the path was absolute, so a path to recipe.toml was
+accepted, stored, and then failed at the target's first build with
+"recipe_path ... is not a directory".
+
 2026-08-23 (the preview stopped re-walking, and accept stopped walking thrice):
 Follow-on to the head-read work below. Two things still re-walked the stage
 repos for no new information.
