@@ -59,13 +59,6 @@ Two ways to get one. Neither is required to bring the stack up.
 
 ```
 sudo make init FEDERATION_URL=http://<peer>:8082
-
-for r in Base Common; do
-    sudo curl -fsS "http://<peer>:8082/$r/metadata/1.root.json" \
-        -o "/var/lib/dispatcher/catalog/trust/$r.root.json"
-done
-sudo chown dispatch:dispatch /var/lib/dispatcher/catalog/trust/*.root.json
-
 sudo -u dispatch dispatch base-sync
 ```
 
@@ -75,15 +68,17 @@ HTML on `:8081` and has no `Base/` under it, so pointing federation there
 gets you a 404 from every fetch.
 
 `base-sync` TUF-verifies each upstream against its pinned root before
-mirroring. That root is deliberately not supplied for you: it is the
-peer's key, and trust does not travel with a URL. Until you install it,
-`base-sync` fails naming the exact file it wanted.
+mirroring, and `init` pins those roots for you -- it copies each federated
+repo's anchor out of `/etc/pkg/<name>.root.json`, where the `pkg` client
+already keeps it. That is the right source precisely because it is not the
+peer: fetching a root from the server it authenticates pins trust over the
+channel the pin exists to protect. `/etc/pkg` got its copy the same way the
+OS got onto the disk.
 
-The fetch above is trust-on-first-use -- it takes the root over the same
-channel it then pins against, which buys nothing against someone who
-controls that channel. For a peer you do not run yourself, get the root's
-fingerprint out of band and check it before the first `base-sync`; every
-later sync is verified against whatever you pinned here.
+An anchor already in place is never overwritten -- replacing one is the move
+an attacker wants, and an operator who pinned something else meant it. A
+federated repo with no matching file under `/etc/pkg` is named at init and
+left unpinned; `base-sync` then fails on it rather than syncing unverified.
 
 **Bootstrap locally** (convert Fedora RPMs into a `stage0` seed):
 

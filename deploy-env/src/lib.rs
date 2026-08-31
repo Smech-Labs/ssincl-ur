@@ -27,6 +27,12 @@ pub const LOGDIR: &str = "/var/log/dispatcher";
 pub const RUNTIMEDIR: &str = "/run/dispatcher";
 /// Default config, copied into [`SYSCONFDIR`] by tmpfiles when absent.
 pub const FACTORYDIR: &str = "/usr/share/factory/etc/dispatcher";
+/// The `pkg` client's trust anchors, installed by the base system. A
+/// federated repo's pinned root is already here as `<name>.root.json`
+/// (lowercased), which is where provisioning should take it from -- fetching
+/// it from the peer would pin a root over the very channel it exists to
+/// authenticate.
+pub const PKG_TRUSTDIR: &str = "/etc/pkg";
 /// Read-only package data: the default probe policy, the recipe schema.
 pub const PKGDATADIR: &str = "/usr/share/dispatcher";
 
@@ -115,6 +121,13 @@ impl Layout {
     }
 
     /// The factory copy of a config file, which tmpfiles seeds `/etc` from.
+    /// The base system's trust anchor for `repo`, by the `pkg` client's
+    /// lowercased naming (`Base` -> `/etc/pkg/base.root.json`).
+    pub fn pkg_trust_root(&self, repo: &str) -> PathBuf {
+        self.at(PKG_TRUSTDIR)
+            .join(format!("{}.root.json", repo.to_lowercase()))
+    }
+
     pub fn factory_file(&self, file: &str) -> PathBuf {
         self.at(FACTORYDIR).join(file)
     }

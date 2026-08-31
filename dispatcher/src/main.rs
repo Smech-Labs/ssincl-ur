@@ -8,6 +8,7 @@ use dispatcher::{
     reconcile_sets_all, retract_package_nvra, run_demo_worker, run_sweep, signer_from_seed_hex,
     sweep_cache, sync_all,
 };
+use dispatcher::Topology;
 use time::OffsetDateTime;
 
 fn main() -> ExitCode {
@@ -107,7 +108,58 @@ fn init(args: &[String]) -> Result<(), Error> {
         println!("dispatch init: wrote {}", topology.display());
     }
 
+    seed_trust_roots(&layout)?;
+
     println!("dispatch init: ok ({})", keys.display());
+    Ok(())
+}
+
+/// Install each federated repo's pinned trust root from the base system's
+/// `/etc/pkg/`, where the `pkg` client already keeps it.
+///
+/// The alternative is fetching the root from the peer, which pins a root
+/// over the very channel the pin exists to authenticate -- trust-on-first-use
+/// dressed up as provisioning. `/etc/pkg` got its copy through the same path
+/// that put the OS on the disk, so it is the anchor to inherit.
+///
+/// Only fills gaps: an existing pin is never overwritten, because replacing a
+/// trust anchor is exactly the move an attacker wants and an operator who
+/// pinned something else meant it. A repo with no matching file is skipped and
+/// named -- `base-sync` will fail loudly on it later rather than sync unverified.
+fn seed_trust_roots(layout: &deploy_env::Layout) -> Result<(), Error> {
+    let topology = layout.topology();
+    let Ok(text) = std::fs::read_to_string(&topology) else {
+        return Ok(());
+    };
+    let Ok(parsed) = toml::from_str::<Topology>(&text) else {
+        return Ok(());
+    };
+    for repo in parsed.stage_repos.iter().filter(|r| r.url.is_some()) {
+        let dest = repo.trust_root_path.as_path();
+        if dest.as_os_str().is_empty() || dest.exists() {
+            continue;
+        }
+        let src = layout.pkg_trust_root(&repo.name);
+        if !src.is_file() {
+            println!(
+                "dispatch init: {} has no trust root at {} -- install the peer's                  root there before base-sync",
+                repo.name,
+                src.display(),
+            );
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            create_dir(parent, 0o755)?;
+        }
+        std::fs::copy(&src, dest).map_err(|e| Error::ConfigInvalid {
+            message: format!("copy {} -> {}: {e}", src.display(), dest.display()),
+        })?;
+        println!(
+            "dispatch init: pinned {} trust root from {}",
+            repo.name,
+            src.display(),
+        );
+    }
     Ok(())
 }
 
