@@ -10,7 +10,8 @@ use tar::EntryType;
 use crate::Error;
 use crate::outer::OuterHasher;
 use crate::path::{
-    build_dest_path, create_dir_all_beneath, manifest_to_relative, normalize_tar_path, tmp_sibling,
+    backup_sibling, build_dest_path, create_dir_all_beneath, manifest_to_relative,
+    normalize_tar_path, tmp_sibling,
 };
 
 /// Whether to `fsync` each extracted regular file. Durability is only
@@ -133,40 +134,163 @@ struct StagedRename {
     on_dir_conflict: SymlinkDirConflict,
 }
 
+/// A staged rename `commit_all` has already put into place, and what
+/// it takes to undo it. `backup` is `Some` when a pre-existing
+/// destination was moved aside to make room for this entry.
+struct CommittedRename {
+    final_path: PathBuf,
+    backup: Option<PathBuf>,
+}
+
 #[derive(Default)]
 struct CleanupGuard {
     staged: Vec<StagedRename>,
     armed: bool,
+    dest: PathBuf,
 }
 
 impl CleanupGuard {
-    fn arm() -> Self { Self { staged: Vec::new(), armed: true } }
+    fn arm(dest: Option<&Path>) -> Self {
+        Self {
+            staged: Vec::new(),
+            armed: true,
+            // Only ever empty in verify_only mode, which stages nothing
+            // and so can never reach a commit error that reports it.
+            dest: dest.map(Path::to_path_buf).unwrap_or_default(),
+        }
+    }
     fn stage(&mut self, tmp: PathBuf, final_path: PathBuf) {
         self.stage_with(tmp, final_path, SymlinkDirConflict::Fail);
     }
     fn stage_with(&mut self, tmp: PathBuf, final_path: PathBuf, on_dir_conflict: SymlinkDirConflict) {
         self.staged.push(StagedRename { tmp, final_path, on_dir_conflict });
     }
+
+    /// Commit every staged rename, or leave `dest` as it was.
+    ///
+    /// Staging has already written, hashed and verified every byte, so
+    /// this phase is pure metadata; what is left to fail is the
+    /// destination turning out to be a directory, a parent vanishing,
+    /// or the filesystem going read-only underneath us. Any of those
+    /// used to strand the renames that had already landed: the caller
+    /// has no state transaction open yet at this point, so those files
+    /// are invisible to pkg-state and survive as untracked residue.
+    /// Each commit therefore records its undo, and a failure unwinds
+    /// them in reverse before the error surfaces.
     fn commit_all(mut self) -> Result<(), Error> {
-        for s in self.staged.drain(..) {
-            match std::fs::rename(&s.tmp, &s.final_path) {
-                Ok(()) => {}
-                // A symlink staged with KeepDir whose path is already a
-                // real directory (non-merged floor's /usr/lib64): the
-                // directory already makes the files reachable, so drop
-                // the redundant compat symlink rather than fail EISDIR.
-                Err(e)
-                    if s.on_dir_conflict == SymlinkDirConflict::KeepDir
-                        && e.kind() == std::io::ErrorKind::IsADirectory =>
-                {
-                    let _ = std::fs::remove_file(&s.tmp);
-                }
-                Err(e) => return Err(Error::Io(e)),
+        let mut done: Vec<CommittedRename> = Vec::with_capacity(self.staged.len());
+        for i in 0..self.staged.len() {
+            if let Err(e) = commit_one(&self.staged[i], &mut done) {
+                let path = self.staged[i].final_path.clone();
+                let dest = std::mem::take(&mut self.dest);
+                // Entries before `i` are spent: committed, or skipped
+                // with their tmp already gone. Entry `i`'s rename
+                // failed, so its tmp is still live -- leave it and
+                // everything after it for `Drop` to sweep.
+                self.staged.drain(..i);
+                let unrestored = unwind(done);
+                return Err(if unrestored == 0 {
+                    Error::CommitRolledBack { path, dest, source: e }
+                } else {
+                    Error::CommitRollbackIncomplete { path, dest, source: e, unrestored }
+                });
+            }
+        }
+        self.staged.clear();
+        // Every destination is in place, so the moved-aside originals
+        // are garbage. A failed unlink here leaves a `.bak` sibling
+        // behind but does not make the extraction wrong.
+        for c in done {
+            if let Some(b) = c.backup {
+                let _ = std::fs::remove_file(b);
             }
         }
         self.armed = false;
         Ok(())
     }
+}
+
+/// Put one staged tmp onto its destination, moving any pre-existing
+/// file aside first so the commit can be undone.
+fn commit_one(s: &StagedRename, done: &mut Vec<CommittedRename>) -> Result<(), std::io::Error> {
+    // A destination that is a live directory is never moved aside:
+    // replacing a directory with a file is not a call an extraction
+    // gets to make. Leaving it also means the rename below still
+    // produces the kernel's own IsADirectory, which is what the
+    // KeepDir carve-out keys on.
+    let backup = match std::fs::symlink_metadata(&s.final_path) {
+        Ok(md) if !md.is_dir() => {
+            let b = backup_sibling(&s.tmp);
+            // Nothing is recorded yet, so a failure here leaves the
+            // destination untouched and needs no undo.
+            std::fs::rename(&s.final_path, &b)?;
+            Some(b)
+        }
+        _ => None,
+    };
+
+    match backup {
+        // An original was displaced, so record the undo *before* the
+        // rename that needs undoing: if it fails, the destination is
+        // empty and the original is parked at its sibling name, which
+        // is exactly the state `unwind` restores from.
+        Some(b) => {
+            done.push(CommittedRename { final_path: s.final_path.clone(), backup: Some(b) });
+            std::fs::rename(&s.tmp, &s.final_path)
+        }
+        // Nothing was displaced. A failed rename here has therefore
+        // changed nothing at the destination and must not be recorded
+        // -- recording it would make `unwind` try to unlink whatever
+        // was already there and count the refusal as damage.
+        None => match std::fs::rename(&s.tmp, &s.final_path) {
+            Ok(()) => {
+                done.push(CommittedRename { final_path: s.final_path.clone(), backup: None });
+                Ok(())
+            }
+            // A symlink staged with KeepDir whose path is already a
+            // real directory (non-merged floor's /usr/lib64): the
+            // directory already makes the files reachable, so drop the
+            // redundant compat symlink rather than fail EISDIR. Only
+            // reachable here -- a directory destination is never
+            // displaced, so it never takes the `Some` arm.
+            Err(e)
+                if s.on_dir_conflict == SymlinkDirConflict::KeepDir
+                    && e.kind() == std::io::ErrorKind::IsADirectory =>
+            {
+                let _ = std::fs::remove_file(&s.tmp);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
+    }
+}
+
+/// Undo committed renames in reverse, returning how many destinations
+/// could not be put back. Best-effort by construction: whatever broke
+/// the commit will usually break the undo too, and the only honest
+/// thing to do with that is count it and say so in the error.
+fn unwind(done: Vec<CommittedRename>) -> usize {
+    let mut unrestored = 0usize;
+    for c in done.into_iter().rev() {
+        // The file sitting there is this extraction's, and this
+        // extraction is being abandoned -- drop it. Already-absent is
+        // success: that is the entry whose own rename just failed.
+        let vacated = match std::fs::remove_file(&c.final_path) {
+            Ok(()) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        };
+        match (c.backup, vacated) {
+            (Some(b), true) => {
+                if std::fs::rename(&b, &c.final_path).is_err() {
+                    unrestored += 1;
+                }
+            }
+            (Some(_), false) => unrestored += 1,
+            (None, true) => {}
+            (None, false) => unrestored += 1,
+        }
+    }
+    unrestored
 }
 
 impl Drop for CleanupGuard {
@@ -221,7 +345,7 @@ fn process<R: Read>(
     // points to one of them. Keyed by manifest path (with leading
     // `/`). Empty in verify_only mode.
     let mut regular_tmps: HashMap<String, PathBuf> = HashMap::new();
-    let mut guard = CleanupGuard::arm();
+    let mut guard = CleanupGuard::arm(dest);
     let mut counter: u64 = 0;
     // Per-payload staging-tmp discriminator (see path::tmp_sibling).
     // Decoding the declared payload sha up front also fail-fasts a

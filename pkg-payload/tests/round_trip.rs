@@ -477,5 +477,12 @@ fn fail_policy_errors_when_symlink_would_clobber_existing_dir() {
             pkg_payload::SymlinkDirConflict::Fail,
         )
         .unwrap_err();
-    assert!(matches!(err, pkg_payload::Error::Io(_)), "got {err:?}");
+    // The commit phase is transactional now, so the refusal arrives as
+    // a rollback report rather than a bare io error. Nothing preceded
+    // this entry, so the unwind is trivially clean.
+    assert!(
+        matches!(&err, pkg_payload::Error::CommitRolledBack { source, .. }
+            if source.kind() == std::io::ErrorKind::IsADirectory),
+        "got {err:?}"
+    );
 }

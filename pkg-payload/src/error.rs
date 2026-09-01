@@ -87,6 +87,26 @@ pub enum Error {
     #[error("stale payload tmp file at {path:?} from a crashed prior extract; unlink and retry")]
     StalePayloadTmp { path: PathBuf },
 
+    /// A rename in the final commit phase failed and the extraction was
+    /// wound back: every file this call had already committed was
+    /// removed, every moved-aside original restored, and every staged
+    /// tmp unlinked. `dest` is as it was before the call.
+    #[error("commit failed at {path:?}: {source}; extraction rolled back, {dest:?} is unchanged")]
+    CommitRolledBack { path: PathBuf, dest: PathBuf, source: io::Error },
+
+    /// As [`Error::CommitRolledBack`], except the unwind could not
+    /// finish. Whatever broke the commit -- a filesystem gone
+    /// read-only, a failing disk -- usually breaks the undo too.
+    /// `unrestored` destinations are left needing operator repair;
+    /// their previous contents are parked at sibling
+    /// `*.pkg-payload-tmp.<tag>.<n>.bak` names.
+    #[error(
+        "commit failed at {path:?}: {source}; rollback incomplete -- {unrestored} destination(s) \
+         under {dest:?} could not be restored and need manual repair (look for sibling \
+         *.pkg-payload-tmp.*.bak files)"
+    )]
+    CommitRollbackIncomplete { path: PathBuf, dest: PathBuf, source: io::Error, unrestored: usize },
+
     /// A path component beneath `dest` already exists as a symlink (or a
     /// non-directory) when extraction needs it to be a real directory.
     /// In shared-dest extraction a symlink committed by an earlier

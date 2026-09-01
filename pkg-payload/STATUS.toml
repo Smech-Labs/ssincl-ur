@@ -2,8 +2,63 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-payload.md"
 progress_pct = 92
-last_updated = "2026-06-24"
+last_updated = "2026-08-31"
 notes = """
+2026-08-31: the commit phase is transactional. `commit_all` renamed
+staged tmps onto their destinations one at a time and returned on the
+first failure, which stranded two things: the renames that had already
+landed stayed committed, and `drain(..)` had emptied the staged vec so
+`Drop` swept nothing and every remaining tmp leaked. pkg-install
+extracts BEFORE it opens its pkg-state transaction, so both halves land
+as untracked residue on a live rootfs -- and on an upgrade the
+already-committed half is the new package's files over the old
+package's, with the state still naming the old one.
+
+Staging writes and verifies every byte before any rename, so the commit
+loop is pure metadata and ENOSPC is not its failure mode (that hits
+`f.write_all` during staging, where the guard is intact and Drop
+already cleans up correctly). What is left to fail there is a
+destination that turns out to be a directory, a vanished parent, or a
+filesystem gone read-only. Space-claiming (fallocate) was considered
+and rejected for exactly that reason: it would guard the phase that
+already works.
+
+Now each commit records its undo -- a pre-existing destination is moved
+aside to a `<tmp>.bak` sibling first -- and a failure unwinds in
+reverse: remove what landed, restore what was displaced, leave the
+un-committed remainder for Drop. Two new error variants:
+CommitRolledBack (dest is as it was) and CommitRollbackIncomplete
+(carrying how many destinations could not be put back -- whatever broke
+the commit usually breaks the undo, and the parked originals are named
+in the message). API note: the dir-conflict-under-Fail case now
+surfaces as CommitRolledBack rather than Error::Io; api_stable is
+false and no consumer matches on the variant (pkg-install, pkg-sysroot
+and compose-core all wrap it as a source), workspace build green.
+
+A directory destination is never moved aside -- replacing a live
+directory with a file is not a call an extraction gets to make -- so
+the KeepDir carve-out still keys on the kernel's own IsADirectory.
+
+New tests/commit_rollback.rs (4), driving the failure with the one
+trigger that needs no fault injection: a destination that is already a
+directory. Both rollback tests verified to fail pre-fix on the
+substantive assertions, not just the error type -- a file committed
+before the failure was left on the rootfs, and an overwritten
+`/etc/conf` read "new contents" where "original contents" was expected.
+
+Cost, measured on tmpfs (median of 5, so metadata-dominated and a
+worst case -- fsync is nearly free there, unlike a real rootfs):
+                       fresh            overwrite
+  3000 x 230B, skip    20.4 -> 22.1ms   20.3 -> 27.0ms  (+8% / +33%)
+  3000 x 32K,  skip    72.6 -> 74.3ms   74.7 -> 83.6ms  (+2% / +12%)
+  1000 x 32K,  fsync   24.0 -> 24.8ms   24.9 -> 27.2ms  (+3% / +10%)
+Per file that is ~0.55us fresh (one lstat) and ~2.2us on an overwrite
+(lstat + rename + unlink). The fresh path is what pkg-sysroot assembly
+pays; the overwrite path is the upgrade path the fix protects.
+renameat2(RENAME_NOREPLACE) would make the fresh path free but needs
+unsafe, and this crate's #![forbid(unsafe_code)] is not worth trading
+for metadata ops.
+
 2026-06-24: two extraction changes. Per-file fsync is now optional via
 an extract option and skipped for build-sysroot extractions -- the
 sysroot is transient and the fsync-per-file cost dominated stage0

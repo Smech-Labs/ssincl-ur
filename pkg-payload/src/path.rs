@@ -162,6 +162,18 @@ pub fn tmp_sibling(final_path: &Path, tag: &str, counter: u64) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Where the commit phase parks a destination it is about to
+/// overwrite, so a failed commit can put it back. Derived from the
+/// entry's staging tmp, which is already unique per (payload, entry),
+/// so two payloads racing on one destination cannot collide here
+/// either. A sibling of the destination by construction, so the
+/// move-aside is a same-directory rename.
+pub fn backup_sibling(tmp: &Path) -> PathBuf {
+    let mut s = std::ffi::OsString::from(tmp.as_os_str());
+    s.push(".bak");
+    PathBuf::from(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
