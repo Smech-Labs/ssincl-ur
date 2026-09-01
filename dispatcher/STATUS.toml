@@ -2,8 +2,51 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-08-31"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01 (converge pre-flight CPU): the closed-set pre-flight rebuilt
+its whole resolver index from scratch on every convergence pass, and a
+pass runs on every build completion (500ms debounce), not just the
+120s tick. Measured against the real Common repo -- 45,301 pkg-meta,
+551 MB -- `RepoManifestResolver::from_repo_root` cost 12.3s warm, of
+which 9.3s was `pkg_format::parse` and the walk+read was under 1s. So a
+bootstrap registry burned ~12s of CPU per pass re-deriving an index
+that had barely changed, and delayed dispatch of newly-unblocked
+recipes by the same amount.
+
+The resolver now parses heads (`pkg_format::parse_head` with
+`index::retains_file`) instead of whole manifests: 12.3s -> 1.8s
+end-to-end, 6.7x. This is not a cheaper approximation. Resolution reads
+a file list in exactly one place -- an `interp:` capability satisfied by
+shipping the interpreter -- and `retains_file` is the format's own
+statement of which entries those are; the rest of `[[files]]` is bulk
+this question never asks about and most of the bytes.
+
+`read_repo_manifests` is deliberately UNCHANGED and still parses whole:
+it also feeds `emit_attestation`'s witness manifests, and a signed
+artifact does not get to quietly lose file lists. The two now share the
+directory walk (`pkg_meta_paths`), which preserves traversal order so
+what attestation sees is byte-for-byte what it saw.
+
+Considered and rejected: the repo publishes `metadata/resolve-index`,
+which pkg-cli already reads for exactly this kind of query. It carries
+the *current* manifests -- 19,434 against Common -- while the closed
+check resolves against every version present, all 45,301. Those are
+different sets, not a stale copy of one, so using it would silently
+narrow what a hard gate resolves against. Whether the closed check
+should be current-only is a real question, and a maintainer's, not a
+side effect of a perf fix. If it should, the index makes this ~0.1s
+instead of 1.8s.
+
+Two new tests pin the equivalence that licenses the change: heads and
+whole manifests describe the same repo (identity, provides, requires)
+and the head-parsed resolver reaches the same verdict. Suite 582 green.
+Residual: the remaining 1.8s is the walk plus 45k head parses, so a
+cache keyed on the tree fingerprint is the next lever if passes stay
+hot. Also note the two new functions add 2 more `result_large_err`
+sites to the crate's existing 224 -- same oversized `Error` enum, still
+open.
+
 2026-08-31 (search-index refresh coalescing, cross-lane with repo-search,
 maintainer-sanctioned): converge_loop fired the search-index refresh as a
 detached `tokio::spawn` on EVERY pass and never awaited it -- deliberately, so

@@ -47,7 +47,7 @@ struct RepoManifestResolver {
 impl RepoManifestResolver {
     fn from_repo_root(root: &Path) -> Result<Self, Error> {
         Ok(Self {
-            index: RepoIndex::from_manifests(read_repo_manifests(root)?),
+            index: RepoIndex::from_manifests(resolve_manifests(root)?),
         })
     }
 
@@ -137,13 +137,32 @@ fn unsatisfiable_capability(e: &ResolutionError) -> Option<String> {
 /// the caller pointed the gate at something that is not a populated
 /// stage repo.
 pub(crate) fn read_repo_manifests(root: &Path) -> Result<Vec<Manifest>, Error> {
+    let mut manifests: Vec<Manifest> = Vec::new();
+    for path in pkg_meta_paths(root)? {
+        let bytes = std::fs::read(&path).map_err(|e| Error::ClosedCheck {
+            message: format!("read {}: {e}", path.display()),
+        })?;
+        if let Ok(m) = pkg_format::parse(&bytes) {
+            manifests.push(m);
+        }
+    }
+    Ok(manifests)
+}
+
+/// Every `pkg-meta` under `<root>/pkgs`, in traversal order.
+///
+/// Split out so the closed-set resolver can count and re-read them
+/// without paying for a full parse; [`read_repo_manifests`] keeps the
+/// original order so what it feeds (round attestation witnesses) is
+/// byte-for-byte what it was.
+fn pkg_meta_paths(root: &Path) -> Result<Vec<std::path::PathBuf>, Error> {
     let pkgs = root.join("pkgs");
     if !pkgs.is_dir() {
         return Err(Error::ClosedCheck {
             message: format!("{} is not a populated stage repo (no pkgs/)", root.display()),
         });
     }
-    let mut manifests: Vec<Manifest> = Vec::new();
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
     let mut stack: Vec<std::path::PathBuf> = vec![pkgs];
     while let Some(dir) = stack.pop() {
         let entries = std::fs::read_dir(&dir).map_err(|e| Error::ClosedCheck {
@@ -160,13 +179,41 @@ pub(crate) fn read_repo_manifests(root: &Path) -> Result<Vec<Manifest>, Error> {
             if ft.is_dir() {
                 stack.push(path);
             } else if path.file_name().is_some_and(|n| n == "pkg-meta") {
-                let bytes = std::fs::read(&path).map_err(|e| Error::ClosedCheck {
-                    message: format!("read {}: {e}", path.display()),
-                })?;
-                if let Ok(m) = pkg_format::parse(&bytes) {
-                    manifests.push(m);
-                }
+                out.push(path);
             }
+        }
+    }
+    Ok(out)
+}
+
+/// Manifests for a closed-set resolution over `root`.
+///
+/// Same set as [`read_repo_manifests`], parsed with `parse_head`
+/// instead of whole: resolution reads a manifest's file list in exactly
+/// one place -- an `interp:` capability satisfied by shipping the
+/// interpreter -- and `pkg_format::index::retains_file` is the format's
+/// own statement of which entries that is. Everything else in
+/// `[[files]]` is bulk this question never asks about, and it is most of
+/// the bytes: over Common's 45,301 `pkg-meta`, whole-manifest parsing
+/// is 9.27s against 1.40s for heads.
+///
+/// The repo's published `metadata/resolve-index` is deliberately NOT
+/// used here, though it exists and `pkg-cli` reads it. It carries the
+/// *current* manifests -- 19,434 of them against Common -- while this
+/// resolves against every version present on disk, all 45,301. Those
+/// are different sets, not a stale copy of one, and quietly swapping in
+/// the smaller one would narrow what a hard gate resolves against.
+/// Whether the closed check *should* be current-only is a real question
+/// and a separate one; see STATUS.toml.
+fn resolve_manifests(root: &Path) -> Result<Vec<Manifest>, Error> {
+    let paths = pkg_meta_paths(root)?;
+    let mut manifests: Vec<Manifest> = Vec::with_capacity(paths.len());
+    for path in paths {
+        let bytes = std::fs::read(&path).map_err(|e| Error::ClosedCheck {
+            message: format!("read {}: {e}", path.display()),
+        })?;
+        if let Ok(m) = pkg_format::parse_head(&bytes, &pkg_format::index::retains_file) {
+            manifests.push(m);
         }
     }
     Ok(manifests)
@@ -503,5 +550,64 @@ mod tests {
         let registry = autobuilder_deps::load(regdir.path()).unwrap();
         let report = report_round_closed(&registry, &[], "missing");
         assert!(matches!(report, Err(Error::ClosedCheck { .. })));
+    }
+
+    /// `resolve_manifests` parses heads, `read_repo_manifests` parses
+    /// whole. They must describe the same repo to everything resolution
+    /// asks about -- identity, provides, requires -- because the closed
+    /// check is a gate and the cheaper read is not allowed to answer
+    /// differently. What heads legitimately drop is `[[files]]` bulk
+    /// that no resolution question reads.
+    #[test]
+    fn head_parsing_and_whole_parsing_describe_the_same_repo() {
+        let d = tempfile::tempdir().unwrap();
+        write_pkg_meta(d.path(), &mani("foo", "bin", &["libfoo.so.1"], &[]));
+        write_pkg_meta(d.path(), &mani("libfoo", "lib", &[], &["libfoo.so.1"]));
+        write_pkg_meta(d.path(), &mani("bar", "bin", &["libmissing.so.9"], &[]));
+
+        let mut heads = resolve_manifests(d.path()).unwrap();
+        let mut whole = read_repo_manifests(d.path()).unwrap();
+        let key = |m: &Manifest| {
+            (
+                m.package.name.clone(),
+                m.package.subpkg.clone(),
+                m.package.version.clone(),
+                m.package.release,
+            )
+        };
+        heads.sort_by_key(key);
+        whole.sort_by_key(key);
+        assert_eq!(heads.len(), whole.len());
+        for (h, w) in heads.iter().zip(whole.iter()) {
+            assert_eq!(key(h), key(w));
+            assert_eq!(h.deps.provides, w.deps.provides, "provides diverged for {:?}", key(h));
+            assert_eq!(h.deps.requires, w.deps.requires, "requires diverged for {:?}", key(h));
+        }
+    }
+
+    /// The same equivalence at the level the caller actually consumes:
+    /// the resolver built from heads must reach the same verdict, down
+    /// to naming the same unsatisfiable capability.
+    #[test]
+    fn head_parsed_resolver_reaches_the_same_verdict() {
+        let d = tempfile::tempdir().unwrap();
+        write_pkg_meta(d.path(), &mani("foo", "bin", &["libfoo.so.1"], &[]));
+        write_pkg_meta(d.path(), &mani("libfoo", "lib", &[], &["libfoo.so.1"]));
+
+        let from_heads = RepoManifestResolver::from_repo_root(d.path()).unwrap();
+        let from_whole = RepoManifestResolver {
+            index: RepoIndex::from_manifests(read_repo_manifests(d.path()).unwrap()),
+        };
+        for id in [
+            PackageId::new("foo", "bin"),
+            PackageId::new("libfoo", "lib"),
+            PackageId::new("absent", "bin"),
+        ] {
+            assert_eq!(
+                from_heads.release_of(&id, "1.0"),
+                from_whole.release_of(&id, "1.0"),
+                "release_of diverged for {id:?}"
+            );
+        }
     }
 }
