@@ -68,7 +68,33 @@ fn load_verified_record(root: &Path, meta_path: &Path) -> Result<VerifiedRecord,
     let record = pkg_format::provenance::parse_record(&String::from_utf8_lossy(&blob))
         .map_err(|e| prov(format!("parse record {}: {e}", blob_path.display())))?;
 
-    // 3. Signature over the canonical (signature-free) body.
+    // 3. The parsed record must BE the stored artifact.
+    //
+    //    The signature below is checked over `canonical_bytes()`, which is
+    //    a re-serialization of what parsing produced -- and the provenance
+    //    types accept unknown keys (deliberately: that tolerance is how
+    //    schema 1..5 records still parse). So anything this build does not
+    //    model is dropped on the way in and never reaches the bytes the
+    //    signature covers: a record can carry content the signature does
+    //    not attest to. The blob sha above binds stub -> blob, but an
+    //    attacker holding both writes a stub for the tampered blob.
+    //
+    //    Re-serializing and comparing closes it. If these agree byte for
+    //    byte, then verifying the re-serialization IS verifying the stored
+    //    artifact. If they disagree the record contains something this
+    //    build cannot see, and a verifier that cannot model a record has no
+    //    business attesting that it checked it -- so this fails closed,
+    //    including for a future schema whose new fields we do not know.
+    if record.signed_bytes() != blob {
+        return Err(prov(format!(
+            "record {} does not round-trip: it carries content this build \
+             does not model (unknown keys, or a non-canonical body), which \
+             the signature would not cover. Refusing to verify.",
+            blob_path.display()
+        )));
+    }
+
+    // 4. Signature over the canonical (signature-free) body.
     let sig = record
         .signature
         .as_ref()
@@ -80,7 +106,7 @@ fn load_verified_record(root: &Path, meta_path: &Path) -> Result<VerifiedRecord,
     pkg_sign::verify_bytes(&pubkey, &record.canonical_bytes(), &signature)
         .map_err(|e| prov(format!("record signature INVALID: {e}")))?;
 
-    // 4. Output binding: the target pkg-meta must appear in the SIGNED
+    // 5. Output binding: the target pkg-meta must appear in the SIGNED
     // [[output]], by coordinate AND payload hash.
     let bound = record.output.iter().any(|o| {
         o.name == p.name
@@ -119,7 +145,7 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
     } = load_verified_record(root, meta_path)?;
     let p = &manifest.package;
 
-    // 5. Every pinned input present + hash-intact, resolved against its repo.
+    // 6. Every pinned input present + hash-intact, resolved against its repo.
     let total = record.input.len();
     verbose::log(2, format!("provenance: record signed, checking {total} pinned input(s)"));
     let mut problems: Vec<String> = Vec::new();
@@ -1569,8 +1595,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn verifies_signed_record_then_flags_a_tampered_input() {
+    /// Repo + input payload + output pkg-meta + an unsigned `Record`
+    /// binding them. Shared so a test can sign it and then decide what to
+    /// do to the stored blob.
+    fn record_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, Record) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("Base");
         std::fs::create_dir_all(&root).unwrap();
@@ -1631,6 +1659,12 @@ mod tests {
             license_ref: Vec::new(),
             signature: None,
         };
+        (tmp, root, out_meta, dp, record)
+    }
+
+    #[test]
+    fn verifies_signed_record_then_flags_a_tampered_input() {
+        let (_tmp, root, out_meta, dp, mut record) = record_fixture();
         let (pk, sk) = pkg_sign::generate();
         let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
         record.signature = Some(Signature {
@@ -1658,6 +1692,52 @@ mod tests {
         let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string() }).unwrap_err();
         assert!(
             matches!(&err, Error::Provenance(m) if m.contains("INCOMPLETE") && m.contains("corrupt")),
+            "{err:?}"
+        );
+    }
+
+    /// A signed record with unknown keys welded in still verifies against
+    /// its own signature, because the parse drops them before
+    /// `canonical_bytes` is computed. The blob sha binds stub -> blob, so
+    /// the attack needs both -- which is exactly what an attacker with
+    /// write access to the provenance store has. Re-hashing the tampered
+    /// blob into a matching stub is what makes this a real path and not a
+    /// checksum failure.
+    #[test]
+    fn a_record_carrying_unmodelled_content_is_refused() {
+        let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
+        let (pk, sk) = pkg_sign::generate();
+        let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
+        record.signature = Some(Signature {
+            algorithm: "ed25519".into(),
+            public_key: pkg_sign::encode_pubkey(&pk),
+            value: sig.to_hex(),
+        });
+
+        // The signature is over canonical_bytes, which the injected keys
+        // do not affect -- so it stays valid across the tamper.
+        let clean = record.signed_bytes();
+        let tampered = String::from_utf8(clean.clone())
+            .unwrap()
+            .replace("[recipe]", "smuggled = \"unsigned payload\"\n\n[recipe]")
+            .into_bytes();
+        assert_ne!(clean, tampered, "fixture must actually differ");
+
+        let record_sha = sha256_hex(&tampered);
+        let bp = repo_layout::provenance_path(&root, &record_sha).unwrap();
+        std::fs::create_dir_all(bp.parent().unwrap()).unwrap();
+        std::fs::write(&bp, &tampered).unwrap();
+        std::fs::write(
+            out_meta.with_file_name("provenance.toml"),
+            stub_bytes("job-x", &format!("sha256:{record_sha}")),
+        )
+        .unwrap();
+
+        let ctx = ctx_for(&root);
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string() })
+            .expect_err("a record carrying unsigned content must not verify");
+        assert!(
+            matches!(&err, Error::Provenance(m) if m.contains("does not round-trip")),
             "{err:?}"
         );
     }

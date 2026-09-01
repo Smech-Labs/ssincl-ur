@@ -2,8 +2,47 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 88
-last_updated = "2026-08-31"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01 (provenance verify: the signature must cover the artifact):
+`verify` checked the record signature over `record.canonical_bytes()` -- a
+re-serialization of what parsing produced. pkg-format's provenance types
+accept unknown TOML keys on purpose (that tolerance is how schema 1..5
+records still parse), so anything this build does not model was dropped on
+the way in and never reached the bytes the signature covers. A record could
+carry content its signature did not attest to.
+
+The blob sha binds stub -> blob, so this needs an attacker holding both --
+which is what write access to the provenance store is. Demonstrated before
+fixing: inject `smuggled = "..."` into a signed record, re-hash it into a
+matching stub, and it verified clean, because canonical_bytes is identical
+across the tamper.
+
+Now `verify` requires `record.signed_bytes() == blob` before it will check
+the signature: re-serialize the parsed record and demand it reproduces the
+stored artifact byte for byte. If it does, verifying the re-serialization IS
+verifying the artifact. If it does not, the record holds something this
+build cannot see, and a verifier that cannot model a record has no business
+attesting it checked it -- so it fails closed. That deliberately includes a
+future schema whose fields we do not know: such a record now fails
+verification here instead of silently passing, which makes a schema bump a
+coordinated rollout. Chosen over deny_unknown_fields in pkg-format, which
+would have made the same record fail to PARSE everywhere, not just fail to
+verify.
+
+Production blobs come from `Record::signed_bytes()`
+(dispatcher/src/worker_pipeline.rs:1016), so existing records are already
+byte-canonical and keep verifying. Regression test injects keys, re-hashes
+the stub, and asserts the refusal; verified to pass pre-fix (i.e. to let the
+tampered record through) before the check went in. 294 unit tests green.
+
+NOT MINE, FOUND IN PASSING: pkg-cli/tests/canonical_layout.rs has three
+tests failing on main, identical before and after this change --
+dry_run_install_with_only_repo_flag_uses_canonical_root_for_blobs,
+search_finds_manifest_in_canonical_layout_via_binary,
+bundle_create_reads_blobs_from_canonical_layout. Not investigated. This
+crate has 74 commits since the last sweep and has never been reviewed.
+
 2026-08-31 (status catch-up and a phase correction). phase "scaffolded" ->
 "implementing"; progress_pct 84 -> 88.
 
