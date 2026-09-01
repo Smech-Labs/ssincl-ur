@@ -2,8 +2,35 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-license.md"
 progress_pct = 100
-last_updated = "2026-08-06"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01: filename detection missed the whole `<PREFIX>-LICENSE`
+family. is_license_candidate keyed on the *leading* `.`/`-`-separated
+piece of the filename, so it saw LICENSE and LICENSE-MIT but silently
+dropped MIT-LICENSE.txt (standard across the JS and Ruby ecosystems),
+BSD-LICENSE, APACHE-LICENSE-2.0, Boost's LICENSE_1_0.txt, UNLICENSE
+(common in the Rust and Go crates this distro packages heavily), and
+COPYING3 -- how GNU ships the GPLv3 text beside a GPLv2 COPYING, so
+gcc, binutils, gdb, gawk and make all carry one.
+
+Now any `.`/`-`/`_`-separated piece may be the license word, with a
+digit-trim for the welded form (COPYING3 -> copying). The trim requires
+a non-empty remainder and an actual trim, so a bare `3` out of `GPL-3`
+matches nothing; there is a test pinning that.
+
+Deliberate precision-for-recall trade: `license_check.rs` is a
+candidate now and was not before. That costs one content analysis that
+matches nothing and leaves at worst a low_confidence entry a human
+dismisses. The miss it replaces is a package shipping with a license
+file nobody recorded, which nothing surfaces at all -- wrong
+compliance metadata that looks fine is the expensive direction.
+
+Blast radius not measured against the live corpus: the recipe registry
+is not in this repo, so this fixes a demonstrated logic gap on a strong
+prior about real filenames, not a counted set of affected packages.
+Worth a sweep when the registry is to hand. 88 tests green, clippy
+clean; the new positives verified to fail against the old predicate.
+
 2026-08-06: ranking store + rank_prepared, for license-mcp's review
 picker (which could only see the 14 bundled ids plus name-guesses).
 rank_prepared is analyze with the argmax replaced by a top-N cut: same
@@ -293,9 +320,14 @@ is removed in a separate commit immediately before the single
 isolated commit that adds the crate's directory to the root
 workspace members array.
 
-api_stable remains false. autobuilder-core has not yet consumed
-this surface; flip after first integration with autobuilder-core
-exercises detect() and LicenseReport.
+api_stable remains false, but its stated reason no longer holds and
+the flag is now a judgement call rather than a blocked one.
+autobuilder-core HAS consumed this surface: pipeline.rs:14 imports
+LicenseReport, builtin_store, detect_with_store_filtered and
+is_bundled, and license_install.rs builds on LicenseReport. The
+"flip after first integration exercises detect() and LicenseReport"
+precondition is met; flipping is the maintainer's call, since it is a
+promise to those consumers, not a fact about them.
 """
 
 [blockers]

@@ -311,16 +311,55 @@ const BINARY_EXTS: &[&str] = &[
     "yaml", "yml", "toml",
 ];
 
-/// Conservative filename-based recognition of license-candidate files.
+/// Words that name a license file. `unlicense` is the Unlicense's own
+/// filename, not a negation of `license`.
+const LICENSE_WORDS: &[&str] = &[
+    "license",
+    "licence",
+    "licenses",
+    "licences",
+    "copying",
+    "copyright",
+    "notice",
+    "unlicense",
+];
+
+/// One `.`/`-`/`_`-separated piece of a filename, named as a license.
+///
+/// The digit trim catches a version welded onto the word rather than
+/// separated from it -- `COPYING3`, which is how GNU ships the GPLv3
+/// text alongside a GPLv2 `COPYING`. It requires a non-empty remainder
+/// and an actual trim, so a bare `3` from `GPL-3` matches nothing.
+fn is_license_word(token: &str) -> bool {
+    if LICENSE_WORDS.contains(&token) {
+        return true;
+    }
+    let base = token.trim_end_matches(|c: char| c.is_ascii_digit());
+    base.len() != token.len() && LICENSE_WORDS.contains(&base)
+}
+
+/// Filename-based recognition of license-candidate files.
 ///
 /// A path qualifies as a candidate if either:
 ///
 /// - any path component (case-insensitively) is `licenses` -- the REUSE-style
 ///   `LICENSES/<spdx-id>.txt` layout -- and the file is not a known binary
 ///   extension; or
-/// - the file's stem root (the prefix before the first `.` or `-`,
-///   lowercased) is in the allowlist `license`, `licence`, `copying`,
-///   `copyright`, `notice`, and no extension is in `BINARY_EXTS`.
+/// - any `.`/`-`/`_`-separated piece of the filename is a license word (see
+///   [`LICENSE_WORDS`], [`is_license_word`]), and no extension is in
+///   `BINARY_EXTS`.
+///
+/// Matching *any* piece rather than only the first is what admits
+/// `MIT-LICENSE.txt` (standard across the JS and Ruby ecosystems),
+/// `BSD-LICENSE` and `APACHE-LICENSE-2.0`; splitting on `_` as well admits
+/// Boost's `LICENSE_1_0.txt`. Keying on the leading piece alone silently
+/// dropped every one of them.
+///
+/// This deliberately trades a little precision for recall. `license_check.rs`
+/// is now a candidate and was not before. That costs one content analysis
+/// which matches nothing, leaving at worst a `low_confidence` entry a human
+/// can dismiss -- whereas the miss it replaces is a package shipping with a
+/// license file nobody recorded, which nothing surfaces at all.
 fn is_license_candidate(path: &Path) -> bool {
     let name = match path.file_name().and_then(|s| s.to_str()) {
         Some(n) => n.to_lowercase(),
@@ -338,11 +377,7 @@ fn is_license_candidate(path: &Path) -> bool {
         return true;
     }
 
-    let stem_root = name.split(['.', '-']).next().unwrap_or(&name);
-    matches!(
-        stem_root,
-        "license" | "licence" | "copying" | "copyright" | "notice"
-    )
+    name.split(['.', '-', '_']).any(is_license_word)
 }
 
 fn has_binary_extension(lowercase_name: &str) -> bool {
@@ -476,6 +511,27 @@ maintainer before shipping alpha versions.\n\n\
         assert!(is_license_candidate(p("LICENSES/MIT.txt")));
         assert!(is_license_candidate(p("licenses/Apache-2.0.txt")));
         assert!(is_license_candidate(p("project/LICENSES/GPL-3.0-only.txt")));
+    }
+
+    /// The `<PREFIX>-LICENSE` family and the welded-digit form, every one
+    /// of which the leading-piece rule dropped silently.
+    #[test]
+    fn candidates_with_the_license_word_not_leading() {
+        assert!(is_license_candidate(p("MIT-LICENSE.txt")));
+        assert!(is_license_candidate(p("BSD-LICENSE")));
+        assert!(is_license_candidate(p("APACHE-LICENSE-2.0")));
+        assert!(is_license_candidate(p("LICENSE_1_0.txt")));
+        assert!(is_license_candidate(p("UNLICENSE")));
+        assert!(is_license_candidate(p("COPYING3")));
+        assert!(is_license_candidate(p("LICENSES.txt")));
+    }
+
+    #[test]
+    fn digit_trim_does_not_admit_bare_version_pieces() {
+        // `3` trims to nothing and `gpl` is not a license word, so this
+        // is only a candidate via a real license word -- it has none.
+        assert!(!is_license_candidate(p("GPL-3")));
+        assert!(!is_license_candidate(p("v2.0")));
     }
 
     #[test]
