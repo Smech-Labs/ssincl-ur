@@ -2,8 +2,56 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/uds-http.md"
 progress_pct = 85
-last_updated = "2026-06-27"
-notes = "2026-06-24: new cli module (api_main + parse_serve_flags) -- the identical *-api main() subcommand dispatch (serve/version/help/unknown) and serve flag-parse preamble (--socket, --auth-verify-key-hex/-file, positional data dir) lifted out of cve-api, license-api, designer-api, and upstream-resolver-api into this crate as the foundations owner of the serve harness; all four repointed, behaviour and operator messages unchanged. Workspace thiserror pin adopted. Scaffold: full spec API implemented (Client new/timeout/max_body/request/sse, Response, sse::Parser, serve_unix N-worker harness with per-request panic isolation, ServerHandle join/shutdown) plus loopback tests over a real UDS. Body allocation bounded by max_body (default 64 MiB), chunk extensions handled, socket read timeouts on by default (30s). Not yet in workspace members; consumer migrations (designer, dispatch-cli, designer-api, license-api, upstream-resolver) pending. Mutation sweep 2026-06-14 (cargo-mutants): 82 mutants, 65 caught / 3 missed / 6 unviable / 8 timeouts. Added loopback coverage for the cap boundaries (> vs >=, + vs *), chunked-vs-content-length detection, the graceful-EOF guards in request vs SSE mode (truncated content-length / chunk body / chunk CRLF, plus read-timeout paths via a holding server), is_graceful classification (non-UTF-8 size line), and ServerHandle shutdown/join lifecycle. The 3 residual misses are equivalent: FRAME_READ size (frames are concatenated so the value is API-invisible) and the terminal-chunk trailer-drain guard (the loop terminates either way with the body already complete)."
+last_updated = "2026-08-31"
+notes = """
+2026-08-31: bounded the response framing. `max_body` bounded the body
+and nothing else -- the status line, each header line, the number of
+header lines, the chunk size line, the trailer drain, and the SSE
+parser's line and event buffers were all unbounded. Each was either a
+`read_line` growing a String for as long as a peer sent bytes without a
+newline, or a loop spinning for as long as it sent lines; the trailer
+drain was both, and swallowed every error, so it could not even be
+interrupted. There was also no write timeout: a peer that accepted the
+connection and never read parked `write_all` forever.
+
+New `read_line_capped` wraps the reader in `take(cap)` so the
+allocation is bounded before it happens rather than checked after, and
+a short read stopping exactly at the cap without a terminator is the
+over-long case. Structural caps are fixed, not tunable (status line
+8K, header line 16K, 128 header lines, chunk size line 1K, trailer
+line 8K, 64 trailer lines) -- generous against what our own daemons
+emit, where a PASETO bearer token is the largest real header, and a
+peer needing more is malfunctioning rather than underprovisioned. The
+SSE caps instead track `max_body`, since that is already the caller's
+declared tolerance for how much this client will buffer.
+
+Two behaviour changes worth naming. The trailer drain now fails closed
+on a cap breach even though the body is already complete, matching
+every other cap here; a torn drain stays tolerated. And `sse::Parser`'s
+`feed`/`flush` return `Result` -- the parser has no way to report a
+refusal otherwise. `Parser` is public but has no consumer outside this
+crate (`Client::sse` is the only caller), api_stable is false, and the
+workspace plus all six consumers build and test green.
+
+New tests/framing_caps.rs (8). Each points the client at a server that
+never stops talking and never closes, and asserts it gives up promptly
+-- the property, not the error wording. All 8 verified against the
+pre-fix code, where they do not fail so much as never return: seven
+report "the read is unbounded" and the eighth "there is no write
+timeout", each after the full 10s patience window with memory growing
+throughout. Suite 59 green, clippy clean.
+
+Correcting this file's own stale claim: the crate IS in workspace
+members and the consumer migrations named below as pending have all
+landed (cve-mcp, dispatch-cli, malware-mcp, upstream-resolver,
+license-mcp, designer all depend on it today). Still open, and needing
+the maintainer for the docs/ half: the component doc omits cve-mcp from
+its Consumers list and the `cli` module from its API surface, and there
+is still no fuzz target for any of the three parsers (test-fuzz's lane;
+the caps above make a harness cheap to bound but do not replace it).
+
+2026-06-24: new cli module (api_main + parse_serve_flags) -- the identical *-api main() subcommand dispatch (serve/version/help/unknown) and serve flag-parse preamble (--socket, --auth-verify-key-hex/-file, positional data dir) lifted out of cve-api, license-api, designer-api, and upstream-resolver-api into this crate as the foundations owner of the serve harness; all four repointed, behaviour and operator messages unchanged. Workspace thiserror pin adopted. Scaffold: full spec API implemented (Client new/timeout/max_body/request/sse, Response, sse::Parser, serve_unix N-worker harness with per-request panic isolation, ServerHandle join/shutdown) plus loopback tests over a real UDS. Body allocation bounded by max_body (default 64 MiB), chunk extensions handled, socket read timeouts on by default (30s). Not yet in workspace members; consumer migrations (designer, dispatch-cli, designer-api, license-api, upstream-resolver) pending. Mutation sweep 2026-06-14 (cargo-mutants): 82 mutants, 65 caught / 3 missed / 6 unviable / 8 timeouts. Added loopback coverage for the cap boundaries (> vs >=, + vs *), chunked-vs-content-length detection, the graceful-EOF guards in request vs SSE mode (truncated content-length / chunk body / chunk CRLF, plus read-timeout paths via a holding server), is_graceful classification (non-UTF-8 size line), and ServerHandle shutdown/join lifecycle. The 3 residual misses are equivalent: FRAME_READ size (frames are concatenated so the value is API-invisible) and the terminal-chunk trailer-drain guard (the loop terminates either way with the body already complete).
+"""
 
 [blockers]
 internal = []

@@ -1,35 +1,73 @@
-#[derive(Default)]
+use crate::error::Error;
+
+/// Default bound on one unterminated line, and on one event's
+/// accumulated `data:` payload, for a [`Parser`] built with
+/// [`Parser::new`]. [`Client::sse`](crate::Client::sse) overrides both
+/// with its own `max_body`.
+pub const DEFAULT_MAX_LINE: usize = 1024 * 1024;
+pub const DEFAULT_MAX_EVENT: usize = 8 * 1024 * 1024;
+
 pub struct Parser {
     line_buf: Vec<u8>,
     event_buf: Option<String>,
+    max_line: usize,
+    max_event: usize,
+}
+
+impl Default for Parser {
+    fn default() -> Parser {
+        Parser::new()
+    }
 }
 
 impl Parser {
     pub fn new() -> Parser {
-        Parser::default()
+        Parser::with_limits(DEFAULT_MAX_LINE, DEFAULT_MAX_EVENT)
+    }
+
+    /// A parser that refuses a line longer than `max_line` bytes, or an
+    /// event whose joined `data:` payload exceeds `max_event`.
+    ///
+    /// Both are needed. An SSE stream is framed only by newlines and
+    /// blank lines, so a peer that sends neither -- one endless line,
+    /// or endless `data:` lines with no blank line after them -- would
+    /// otherwise grow a buffer here for as long as it keeps talking.
+    pub fn with_limits(max_line: usize, max_event: usize) -> Parser {
+        Parser {
+            line_buf: Vec::new(),
+            event_buf: None,
+            max_line,
+            max_event,
+        }
     }
 
     /// Feed more bytes; return any events that completed (terminated
     /// by a blank line). Events without a `data:` field are dropped.
-    pub fn feed(&mut self, bytes: &[u8]) -> Vec<String> {
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<Vec<String>, Error> {
         let mut out = Vec::new();
         for &b in bytes {
             if b == b'\n' {
-                self.consume_line(&mut out);
+                self.consume_line(&mut out)?;
                 self.line_buf.clear();
             } else {
+                if self.line_buf.len() >= self.max_line {
+                    return Err(Error::Protocol(format!(
+                        "sse line exceeds {} bytes",
+                        self.max_line
+                    )));
+                }
                 self.line_buf.push(b);
             }
         }
-        out
+        Ok(out)
     }
 
     /// Flush a partial event after the connection closed without a
     /// terminating blank line.
-    pub fn flush(&mut self) -> Vec<String> {
+    pub fn flush(&mut self) -> Result<Vec<String>, Error> {
         let mut out = Vec::new();
         if !self.line_buf.is_empty() {
-            self.consume_line(&mut out);
+            self.consume_line(&mut out)?;
             self.line_buf.clear();
         }
         if let Some(payload) = self.event_buf.take() {
@@ -37,10 +75,10 @@ impl Parser {
                 out.push(payload);
             }
         }
-        out
+        Ok(out)
     }
 
-    fn consume_line(&mut self, out: &mut Vec<String>) {
+    fn consume_line(&mut self, out: &mut Vec<String>) -> Result<(), Error> {
         let line_bytes = match self.line_buf.last() {
             Some(b'\r') => &self.line_buf[..self.line_buf.len() - 1],
             _ => &self.line_buf[..],
@@ -52,22 +90,31 @@ impl Parser {
                     out.push(payload);
                 }
             }
-            return;
+            return Ok(());
         }
         if line.starts_with(':') {
-            return;
+            return Ok(());
         }
         let (field, value) = match line.split_once(':') {
             Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
             None => (line, ""),
         };
         if field == "data" {
+            let max_event = self.max_event;
             let buf = self.event_buf.get_or_insert_with(String::new);
-            if !buf.is_empty() {
+            // The joining newline counts against the cap too, so the
+            // bound holds for a stream of many short data lines, not
+            // just one long one.
+            let joiner = usize::from(!buf.is_empty());
+            if buf.len() + joiner + value.len() > max_event {
+                return Err(Error::Protocol(format!("sse event exceeds {max_event} bytes")));
+            }
+            if joiner == 1 {
                 buf.push('\n');
             }
             buf.push_str(value);
         }
+        Ok(())
     }
 }
 
@@ -77,8 +124,8 @@ mod tests {
 
     fn parse(bytes: &[u8]) -> Vec<String> {
         let mut p = Parser::new();
-        let mut out = p.feed(bytes);
-        out.extend(p.flush());
+        let mut out = p.feed(bytes).unwrap();
+        out.extend(p.flush().unwrap());
         out
     }
 
@@ -131,11 +178,11 @@ mod tests {
     #[test]
     fn incremental_feed_emits_events_as_they_complete() {
         let mut p = Parser::new();
-        assert!(p.feed(b"data: one\n").is_empty());
-        assert_eq!(p.feed(b"\n"), vec!["one"]);
-        assert!(p.feed(b"data: tw").is_empty());
-        assert!(p.feed(b"o\n").is_empty());
-        assert_eq!(p.feed(b"\n"), vec!["two"]);
+        assert!(p.feed(b"data: one\n").unwrap().is_empty());
+        assert_eq!(p.feed(b"\n").unwrap(), vec!["one"]);
+        assert!(p.feed(b"data: tw").unwrap().is_empty());
+        assert!(p.feed(b"o\n").unwrap().is_empty());
+        assert_eq!(p.feed(b"\n").unwrap(), vec!["two"]);
     }
 
     #[test]
@@ -143,9 +190,9 @@ mod tests {
         let mut p = Parser::new();
         let mut events = Vec::new();
         for b in b"data: hi\n\n" {
-            events.extend(p.feed(std::slice::from_ref(b)));
+            events.extend(p.feed(std::slice::from_ref(b)).unwrap());
         }
-        events.extend(p.flush());
+        events.extend(p.flush().unwrap());
         assert_eq!(events, vec!["hi"]);
     }
 }
