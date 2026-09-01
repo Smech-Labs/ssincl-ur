@@ -2,8 +2,45 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-08-24"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01 (first review of this crate, findings acted on): the crate was
+excluded from the 2026-07 sweep as a big-logic candidate and that pass never
+happened, so the format every other crate decodes through had never been
+examined. Report at review-reports/pkg-format.md. Phase 1 came back the
+cleanest of any crate this cycle -- 0 clippy, 0 allow(), 0 debt markers, 0
+non-ASCII, forbid(unsafe_code) -- and parse.rs applies deny_unknown_fields to
+12 of its 13 raw types. No code change was needed here. What moved:
+
+docs/components/pkg-format.md was frozen at "Not started" against this crate
+at 95% and api_stable = true, and worse, its API block declared
+`multi_installable: bool` where the type is a `MultiInstallable` struct --
+an implementer coding to the contract wrote a field shape that does not
+compile. Corrected, along with "Depends on: nothing (foundation crate)"
+(repo-layout is a path dep, used by contents.rs and index.rs), the missing
+parse_head/index/provenance/contents/spdx surface, and the acceptance boxes:
+three now ticked with evidence, fuzz and coverage left unticked with the
+reason written in. Coverage was last measured 2026-05-10, before head,
+index and provenance landed -- about 1,500 lines unmeasured -- and
+cargo-llvm-cov is not installed on this host, so that box stays honest
+rather than assumed.
+
+The round-trip caveat this file recorded in passing on 2026-08-24 is now in
+the component doc too, so it lives where a downstream implementer reads.
+
+One MAJOR was a real trust-surface gap, closed in pkg-cli rather than here:
+the provenance types accept unknown TOML keys (deliberate -- that tolerance
+is how schema 1..5 records still parse), while the record signature is
+verified over a re-serialization, so unknown content rode along uncovered.
+Verified empirically before acting: a record with keys injected at top level
+and inside [recipe] parses clean and its canonical_bytes and signed_bytes
+are byte-identical to the untampered record. Maintainer chose the
+verifier-side round-trip check over deny_unknown_fields, which would have
+broken the forward tolerance by design. See pkg-cli/STATUS.toml.
+
+Also new: fuzz harnesses for index::decode and provenance::parse_record,
+which had none. See test-fuzz/STATUS.toml.
+
 2026-08-24 (pkg_format::index -- the resolution-index wire format,
 maintainer-approved cross-lane): the format a repo publishes so a client can
 fetch one artifact instead of every current pkg-meta. Producer (repo-server)
