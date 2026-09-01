@@ -2,8 +2,12 @@ phase = "mvp"
 api_stable = false
 spec = "docs/design/package-sets.md"
 progress_pct = 60
-last_updated = "2026-07-29"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01 (first mutation run -- this crate had never been mutated):
+45 mutants: 42 caught, 0 missed, 3 unviable. 100% kill rate. Clean on
+the first pass; nothing to act on.
+
 2026-07-29: a member may narrow to one subpkg. A bare name expands to a
 package's whole runtime content, which for vim means enhanced as well as
 minimal -- the opposite of what a console set wants, and no way for a +lamp

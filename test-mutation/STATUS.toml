@@ -2,8 +2,69 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/test-mutation.md"
 progress_pct = 95
-last_updated = "2026-06-24"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01 (backlog sweep: nine never-mutated crates, and the tooling
+that made it possible): cargo-mutants was not installed on this host at
+all, so no mutation run had been possible here regardless of schedule.
+Installed 27.1.0 and ran every crate that had real code and had never
+been mutated.
+
+  crate                        caught missed unviable timeout   kill
+  recipe-bundle                    30      0        0       0  100.0
+  pkg-set                          42      0        3       0  100.0
+  version-line                     90     10       11       4   90.0
+  autobuilder-probe-rustcrate      60      9        6       4   87.0
+  autobuilder-malware             402     98       60      11   80.4
+  repo-search                     136     34        9       4   80.0
+  autobuilder-crate                94     26       27      16   78.3
+  cve-watcher                     246     81       27       2   75.2
+  bump-watcher                     71     35       18       0   67.0
+
+Three below the >=80% gate (autobuilder-crate, cve-watcher,
+bump-watcher), two sitting on it within a mutant or two
+(autobuilder-malware, repo-search). Per-crate survivor analysis is in
+each crate's own STATUS.toml; two findings are cross-crate and belong
+here.
+
+ONE: a shared fail-open idiom is untested everywhere it appears. The
+match guard `e.kind() == std::io::ErrorKind::NotFound` survives
+mutation at four sites in three crates --
+
+  cve-watcher/src/feed.rs:147     -> true
+  bump-watcher/src/config.rs:204  -> true
+  repo-search/src/index.rs:274    -> true AND false, plus == -> !=
+  repo-search/src/recipe.rs:121   -> true
+
+Surviving BOTH constants (index.rs:274) means that guard is not weakly
+tested, it is unobserved. Every site treats "any I/O error" as "the
+thing is absent". One shared test pattern -- a non-NotFound error is
+not absence -- closes all four. Not chased further here; recorded so it
+is fixed as one idiom rather than four coincidences.
+
+TWO: the schedule is not the gate anyone thinks it is. ci/schedule.toml
+lists 5 crates of 77 workspace members (pkg-format, pkg-payload,
+pkg-sign, pkg-tar, pkg-tuf -- the format tier). Seven of the nine
+crates swept above are outside it, including all three gate failures,
+so nothing would have flagged them. Note also there is no CI wiring in
+the tree at all: no .github/, and no caller of the gate's verify_all
+outside its own tests. The gate is a library waiting for a runner.
+
+Tooling note for whoever picks this up: cargo-llvm-cov 0.9.0 was
+installed alongside and does NOT work on this host. It needs
+llvm-tools-preview, and this box has no rustup (rustc 1.97.1 built from
+a source tarball) and no system LLVM -- no llvm-profdata, no llvm-cov,
+empty rustlib bin. That is why every coverage number in the tree
+predates the toolchain switch and why none can currently be
+re-verified. Fixing it means system LLVM 21 tools with LLVM_COV /
+LLVM_PROFDATA set, a rustup toolchain alongside, or a ptrace-based
+tool such as cargo-tarpaulin (which would need the >=90% gate
+re-baselined).
+
+Runs are cheap: the whole nine-crate backlog was about 40 minutes of
+wall clock, the largest crate (autobuilder-malware, 571 mutants) 11
+minutes.
+
 2026-06-24: net since 05-17. Gate behavior tightened: a missing
 per-crate outcomes.json in verify-all is now a FAIL verdict, not an
 abort (9a68ebef) -- a crate whose mutation run did not produce output

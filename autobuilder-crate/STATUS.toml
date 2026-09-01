@@ -2,8 +2,26 @@ phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
 progress_pct = 85
-last_updated = "2026-08-31"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01 (first mutation run -- this crate had never been mutated):
+163 mutants: 94 caught, 26 missed, 27 unviable, 16 timeouts. 78.3%
+kill rate -- BELOW the >=80% gate.
+
+17 of 26 survivors are in sysroot.rs, which decides which staged .rlib
+is linkable: `rlib_carries_objects` survives returning `true` (a
+predicate indistinguishable from a constant), both linkability guards in
+`scan_staged_deps` survive `false`, and `rustlib_lib_dir` /
+`insandbox_rustlib_lib_dir` survive returning an empty path. The
+sysroot dependency scan is tested for shape, not for its verdicts.
+
+Separately, 16 timeouts (10% of mutants). graph.rs::topo_order hanging
+under a mutated termination condition is expected. target_cfg.rs
+::tokenize hanging when a match arm is DELETED is not: it means the
+lexer's loop does not guarantee it consumes a character on every path.
+Terminates today because the arms cover the input; one careless edit
+from an infinite loop on a cfg() expression.
+
 2026-08-31 (status catch-up, reconstructed from git history; the file had
 been frozen at 2026-07-12 through eight substantive commits). progress_pct
 72 -> 85.

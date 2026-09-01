@@ -2,8 +2,24 @@ phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
 progress_pct = 95
-last_updated = "2026-08-31"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01 (first mutation run -- this crate had never been mutated):
+79 mutants: 60 caught, 9 missed, 6 unviable, 4 timeouts. 87.0% kill
+rate, passes. Two survivors worth more than the number, both on
+`applies()` precision: `has_package_block` and `has_lib_target` (lib.rs
+:43,48) each survive returning `true`, and lib.rs:575's `&&` survives
+becoming `||`. That is the exact function family the 2026-07 sweep
+found four real BLOCKERs in (npm, gradle, make, cargo all claimed trees
+they could not build). rustcrate is the one whose applies() was never
+found broken; these survivors say it is also the one nothing tests hard
+enough to find out.
+
+Also lib.rs:563: `Probe::name` survives returning "" or "xyzzy" --
+nothing asserts the probe's name, and the name is the key precedence
+ordering uses. Connects to the standing finding that rustcrate is
+absent from probes.toml's `order` list.
+
 2026-08-31 (status catch-up, reconstructed from git history; frozen at
 2026-07-18 through five commits). progress_pct 92 -> 95.
 

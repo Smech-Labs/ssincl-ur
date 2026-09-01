@@ -2,8 +2,12 @@ phase = "mvp"
 api_stable = true
 spec = "docs/design/buildroot-attestation.md"
 progress_pct = 92
-last_updated = "2026-07-28"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01 (first mutation run -- this crate had never been mutated):
+30 mutants: 30 caught, 0 missed. 100% kill rate. Clean on the first
+pass; nothing to act on.
+
 2026-07-28 (review sweep, BLOCKER): the bundle now includes in-tree source
 directories. create() walked four fixed top-level filenames plus patches/ and
 never looked at [[source]] at all, so any directory an in-tree `path =`

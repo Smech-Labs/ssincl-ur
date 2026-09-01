@@ -2,8 +2,26 @@ phase = "mvp"
 api_stable = false
 spec = "docs/design/version-line.md"
 progress_pct = 70
-last_updated = "2026-07-11"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01 (first mutation run -- this crate had never been mutated):
+115 mutants: 90 caught, 10 missed, 11 unviable, 4 timeouts. 90.0% kill
+rate, above the >=80% gate -- but the percentage is the least
+interesting thing here. FIVE of the ten survivors are in one function,
+`lua::lua_string`, the escaper that builds the Lua string literal for
+`v.raw`: all four escape arms ('"', '\\', '\n', '\r') survive deletion,
+and the whole function survives being replaced with a constant.
+
+That escaping is correct today. It is also completely untested, on a
+path where the input is an upstream version string (upstream-watcher
+feeds release tags through `eval_transform`) and the output is Lua that
+is then EXECUTED. A regression there is Lua injection from a crafted
+upstream tag, and no test would fail. Worth escaping-specific tests
+before anything else in this crate.
+
+Rest: compare.rs:31 epoch-digit guard, compare.rs:104 `in_range` zero
+/empty guard and its `||`, track.rs Display impl.
+
 2026-07-11: Initial scaffold. Shared version primitive factored out of the
 two crates that each had their own notion of a "release line":
 autobuilder-cve (CVE range match + branch tiering) and upstream-watcher

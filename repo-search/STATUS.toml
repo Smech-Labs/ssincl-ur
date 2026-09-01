@@ -2,8 +2,24 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-search.md"
 progress_pct = 75
-last_updated = "2026-08-31"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01 (first mutation run -- this crate had never been mutated):
+183 mutants: 136 caught, 34 missed, 9 unviable, 4 timeouts. 80.0% kill
+rate -- exactly the gate, by one mutant. The raw number undersells it:
+23 of 34 survivors are in main.rs (CLI wiring), so the library alone is
+around 92%.
+
+The two library survivors that matter sit on the same mechanism.
+index.rs:348: `sha256_hex` survives returning String::new() or
+"xyzzy". That hash IS the watermark -- `replace_source` stores it and
+`watermark(db,key) == Some(hash)` decides skip-vs-reindex -- so a
+constant hash means every file compares equal after the first pass and
+the index silently stops updating. index.rs:79,147: the `&&` in
+sweep_recipes_inner and reconcile_inner survives becoming `||`, which
+is the skip condition around that same watermark. The one decision this
+crate exists to make correctly is the untested one.
+
 2026-08-31 (perf, cross-lane, maintainer-sanctioned): the "would need a side
 index if it ever became hot" caveat in the 2026-06-28 note came due -- the
 live index on ur-build pegged one core for 8.5h straight. `documents` is FTS5,

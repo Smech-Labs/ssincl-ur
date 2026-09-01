@@ -2,8 +2,25 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/bump-watcher.md"
 progress_pct = 90
-last_updated = "2026-08-14"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01 (first mutation run -- this crate had never been mutated):
+124 mutants: 71 caught, 35 missed, 18 unviable. 67.0% kill rate --
+BELOW the >=80% gate, and the lowest of the nine-crate backlog.
+
+The survivors cluster on wiring, not logic. lib.rs:248,338:
+`read_pinned_metas` and `latest_nvr_manifests` both survive returning
+vec![] -- the watcher's two data-gathering functions can return nothing
+and the suite stays green. seed.rs:43,65: `Designer::call` and
+`ensure_closure` survive becoming success no-ops, so the designer-MCP
+interaction is not pinned at all. main.rs:33,45,121: `main`, `cmd_scan`
+and `cmd_watch` all survive returning ExitCode::default() (success) --
+nothing asserts that a failing scan exits non-zero, which for something
+run from automation is the property that matters most.
+
+config.rs:204 carries the same fail-open NotFound guard found in
+cve-watcher and repo-search; see test-mutation/STATUS.toml.
+
 2026-08-14 (perlapi drift SEEDS, unlike rustlib -- cross-lane,
 maintainer-approved): seeds_rebuild now admits the `perlapi:` namespace
 alongside `soname:`. A perl bump strands every module still installed under
