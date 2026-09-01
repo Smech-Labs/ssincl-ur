@@ -2,8 +2,56 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-sysroot.md"
 progress_pct = 65
-last_updated = "2026-07-19"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01: the assembled summary no longer carries the thread pool's
+completion order. Workers push into `results` as they finish, and that
+order was returned as-is in `AssembleSummary.installed` and in the
+deferred-chmod list beside it. Both escape: `dispatcher::floor_cache`
+serialises `installed` into a floor's `meta.json` verbatim, and
+`worker_pipeline::collect_closure_manifests` turns it into the build's
+`closure_manifests`, which two consumers read POSITIONALLY --
+`abi_floor_for` returns the first closure manifest providing a soname,
+and `rust_toolchain_version` takes the first manifest named `rust`.
+So a scheduling flip could change the recorded ABI floor or toolchain
+version for identical inputs, which is precisely what the workspace
+reproducibility rule forbids.
+
+Fix is one sort: `results` is put into canonical package order (name,
+subpkg, version, release, arch) before the summary is folded. The
+chmod list needs no sort of its own -- it is concatenated in that loop,
+so it inherits the order, and within one package
+`collect_directory_modes` is already a deterministic function of the
+manifest. I wrote a `pending_chmods.sort()` first and removed it once
+the test showed it could not fail: redundant, and a line whose test
+cannot fail is worse than no line.
+
+Two tests, both verified to fail without the sort with genuinely
+scrambled orders (`echo, charlie, foxtrot, delta, bravo, alpha` and
+`bravo, alpha, delta, charlie`). The chmod test needed a new fixture:
+the existing one-file helper declares no directory, so a pending list
+built from it is empty and pins nothing -- `seed_dir_repo` declares one.
+
+What this does NOT fix, and should not be read as fixing: if two
+packages in one install set genuinely ship the same leaf path with
+different content, which survives is still decided by whichever worker
+commits last. That is a real race, not a policy. `assemble.rs` assumes
+leaf files are disjoint across an install set and nothing verifies it;
+lib.rs previously documented the opposite ("the second write wins"),
+which is why the two read as contradicting each other. lib.rs now says
+what is actually true, including that the assumption is unverified.
+Detecting a real collision is cheap (the manifests are already loaded)
+and is the obvious follow-up; it is left out here because turning a
+silent race into a hard error is a policy change for the maintainer,
+not a side effect of an ordering fix.
+
+Also refreshed lib.rs's stale version-selection bullet: pins bind a
+name to one N-V-R today, so "constraint-driven selection lands when
+pkg-resolve plugs in" no longer describes the crate.
+
+26 tests green, clippy unchanged at 13 pre-existing warnings,
+dispatcher's 703 green.
+
 2026-07-19: resolve_manifest shadows on the name, not on (name, subpkg).
 
 The per-subpkg chain walk could assemble one package from two repos at two

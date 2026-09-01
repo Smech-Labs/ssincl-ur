@@ -195,12 +195,42 @@ pub fn assemble_deferred_dir_chmod(
 
     let mut summary = AssembleSummary::default();
     let mut pending_chmods: Vec<(PathBuf, u32)> = Vec::new();
-    for (pkg, size, pending) in results.into_inner().unwrap() {
+    let mut results = results.into_inner().unwrap();
+    // Workers push as they finish, so this arrives in scheduling order.
+    // Nothing derived from it may inherit that. `installed` reaches
+    // `dispatcher::floor_cache`, which serialises it into a floor's
+    // `meta.json`, and `worker_pipeline::collect_closure_manifests`,
+    // which turns it into the build's `closure_manifests` -- read by
+    // `abi_floor_for` (first provider of a soname sets the ABI floor)
+    // and `rust_toolchain_version` (first manifest named `rust` wins).
+    // Both are first-match, so a scheduling flip there is a different
+    // recorded build, which is exactly what reproducibility forbids.
+    results.sort_by(|a, b| installed_order(&a.0).cmp(&installed_order(&b.0)));
+    for (pkg, size, pending) in results {
         summary.bytes_extracted += size;
         summary.installed.push(pkg);
         pending_chmods.extend(pending);
     }
+    // `pending_chmods` needs no sort of its own: it is concatenated in
+    // the loop above, so it inherits that canonical package order, and
+    // within one package `collect_directory_modes` is already a
+    // deterministic function of the manifest. That matters beyond the
+    // record -- among directories of equal depth the last chmod of a
+    // co-owned directory is the one that sticks.
     Ok((summary, pending_chmods))
+}
+
+/// Canonical order for an assembled package: the identity tuple, which
+/// is unique within one install set (the chain resolves a name to a
+/// single N-V-R before extraction).
+fn installed_order(p: &InstalledPackage) -> (&str, &str, &str, u32, &str) {
+    (
+        &p.name,
+        &p.subpkg,
+        &p.version,
+        p.release,
+        &p.arch,
+    )
 }
 
 fn extract_one(
@@ -900,6 +930,83 @@ mod tests {
         payload.len() as u64
     }
 
+    /// As [`seed_one_file_repo`], plus a declared directory carrying a
+    /// mode -- which is what puts an entry in the deferred-chmod list.
+    /// The one-file fixture declares no directory at all, so a pending
+    /// list built from it is empty and pins nothing.
+    fn seed_dir_repo(root: &Path, name: &str, mode: u32) {
+        let dir_path = format!("/usr/share/{name}");
+        let file_path = format!("{dir_path}/data");
+        let content = name.as_bytes();
+        let mut manifest = Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: "bin".into(),
+                version: "1.0.0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "00".repeat(32),
+                size: 0,
+            },
+            deps: Deps {
+                requires: Default::default(),
+                provides: Default::default(),
+                conflicts: Default::default(),
+            },
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Default::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: vec![
+                FileEntry::Directory(pkg_format::DirectoryEntry {
+                    path: dir_path.clone(),
+                    mode,
+                    uid: 0,
+                    gid: 0,
+                }),
+                FileEntry::Regular(RegularFile {
+                    path: file_path.clone(),
+                    mode: 0o644,
+                    sha256: sha_hex(content),
+                    size: content.len() as u64,
+                    uid: 0,
+                    gid: 0,
+                    build_id: None,
+                }),
+            ],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        };
+
+        let staging = root.join("staging");
+        let p = staging.join(file_path.trim_start_matches('/'));
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, content).unwrap();
+
+        let mut payload = Vec::new();
+        pkg_payload::write_payload(&staging, &manifest, &mut payload).unwrap();
+        manifest.payload.size = payload.len() as u64;
+        manifest.payload.sha256 = sha_hex(&payload);
+
+        let blob = repo_layout::data_path(root, &manifest.payload.sha256).unwrap();
+        fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        fs::write(&blob, &payload).unwrap();
+
+        let meta_dir = root
+            .join("pkgs")
+            .join(name)
+            .join(repo_layout::encode_subpkg_path("bin"))
+            .join("1.0.0/1/x86_64");
+        fs::create_dir_all(&meta_dir).unwrap();
+        fs::write(meta_dir.join("pkg-meta"), pkg_format::write(&manifest)).unwrap();
+    }
+
     #[test]
     fn assemble_extracts_a_real_payload_into_the_sysroot() {
         let tmp = tempfile::tempdir().unwrap();
@@ -957,6 +1064,70 @@ mod tests {
         apply_dir_chmod_pass(&[(dir.clone(), 0o755)], tmp.path()).unwrap();
         let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o755, "pending chmod must reach the directory");
+    }
+
+    /// The summary must not carry the thread pool's completion order.
+    /// Fed in reverse, workers finish roughly in the order they were
+    /// dispatched, so a pre-sort summary comes back reversed -- and that
+    /// order reaches `abi_floor_for` and `rust_toolchain_version`, both
+    /// of which take the first match.
+    #[test]
+    fn installed_order_is_canonical_not_scheduling_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let sysroot = tmp.path().join("sysroot");
+        let names = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"];
+        for n in names {
+            seed_one_file_repo(&repo, n, &format!("/usr/bin/{n}"), n.as_bytes());
+        }
+        // Reverse of the canonical order.
+        let install: Vec<String> = names.iter().rev().map(|n| n.to_string()).collect();
+        let repo_ref: &Path = &repo;
+        let pins = std::collections::BTreeMap::new();
+        let summary = assemble(&AssembleRequest {
+            stage_repos: &[repo_ref],
+            install: &install,
+            sysroot: &sysroot,
+            pins: &pins,
+            soft_pins: false,
+        })
+        .unwrap();
+
+        let got: Vec<&str> = summary.installed.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(got, names, "installed must be in canonical order");
+    }
+
+    #[test]
+    fn pending_chmods_are_ordered_independently_of_scheduling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let sysroot = tmp.path().join("sysroot");
+        let names = ["alpha", "bravo", "charlie", "delta"];
+        for n in names {
+            seed_dir_repo(&repo, n, 0o755);
+        }
+        let install: Vec<String> = names.iter().rev().map(|n| n.to_string()).collect();
+        let repo_ref: &Path = &repo;
+        let pins = std::collections::BTreeMap::new();
+        let (_summary, pending) = assemble_deferred_dir_chmod(&AssembleRequest {
+            stage_repos: &[repo_ref],
+            install: &install,
+            sysroot: &sysroot,
+            pins: &pins,
+            soft_pins: false,
+        })
+        .unwrap();
+
+        assert_eq!(pending.len(), names.len(), "fixture must produce one chmod per package");
+        // Not "sorted by path" -- the guarantee is that the list tracks
+        // the canonical package order it was concatenated in, which is
+        // what makes the recorded list, and the last-writer-wins outcome
+        // for a co-owned directory, the same on every run.
+        let got: Vec<String> = pending
+            .iter()
+            .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(got, names, "pending chmods must follow canonical package order");
     }
 
     #[test]
