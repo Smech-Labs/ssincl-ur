@@ -2,8 +2,31 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/test-fuzz.md"
 progress_pct = 75
-last_updated = "2026-06-24"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01: two harnesses added, closing a gap the pkg-format review
+found -- the crate gained two parsers on the trust surface since the
+existing pkg-format-parse harness was written, and neither was fuzzed.
+
+  harnesses/pkg-format-index-decode/
+    tests/decode_index.rs            (pkg_format::index::decode)
+  harnesses/pkg-format-parse-provenance/
+    tests/parse_provenance.rs        (provenance::parse_record, parse_stub)
+
+index::decode is the one that most wanted this: it reads a zstd-framed,
+sha256-tailed artifact fetched from a repo, so it runs attacker-reachable
+bytes through a decompressor. pkg-format's own exhaustive single-bit-flip
+test covers corruption of a VALID index; it says nothing about input that
+was never valid -- a truncated frame, a declared length disagreeing with
+the body, a bomb. provenance parses records that decide whether a build is
+trusted. Both entry points return Option/Result, so the failure modes being
+hunted are panic, unbounded allocation and hang, not a wrong value.
+
+Seven harnesses now. Both pass bolero's bounded random check with no
+findings; that is a smoke test, not a campaign -- the 24h AFL run is still
+the open MVP gap and still blocked on CI runners. Provenance takes &str, so
+the harness filters non-UTF-8 rather than pretending TOML is byte-oriented.
+
 2026-06-24: no substantive change since 05-11. Only mechanical churn --
 the five harness Cargo.toml license fields were swept Apache-2.0 ->
 GPL-3.0-or-later in the project-wide relicense (940d560c). Harness set,
