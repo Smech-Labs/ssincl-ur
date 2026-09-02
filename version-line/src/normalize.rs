@@ -14,7 +14,9 @@ pub struct TagTemplate {
 
 impl TagTemplate {
     /// Split `raw` into (template, dotted version). `None` when the tag
-    /// does not end in a digit (no version part to find).
+    /// does not end in a digit (no version part to find), or when that
+    /// digit run is an `rc`/revision ordinal hanging off a version that
+    /// is already there -- `1.11.0-rc1` must not read as version "1".
     pub fn parse(raw: &str) -> Option<(Self, String)> {
         let b = raw.as_bytes();
         if !b.last()?.is_ascii_digit() {
@@ -37,8 +39,12 @@ impl TagTemplate {
                 break;
             }
         }
+        let prefix = &raw[..i];
+        if cuts_into_a_version(prefix) {
+            return None;
+        }
         let template = Self {
-            prefix: raw[..i].to_string(),
+            prefix: prefix.to_string(),
             separator: sep.unwrap_or(b'.') as char,
         };
         Some((template, raw[i..].replace('_', ".")))
@@ -67,6 +73,17 @@ pub fn normalize(raw: &str) -> String {
         Some((_, dotted)) => dotted,
         None => raw.to_string(),
     }
+}
+
+/// A tag prefix is a literal name plus a boundary (`v`, `openssl-`, `R_`,
+/// `pcre2-`). A digit before a `.` or `_` means the backward walk cut into
+/// a version instead, leaving its `rc`/`beta`/revision suffix in the prefix
+/// -- so what it extracted is an ordinal, not the version.
+fn cuts_into_a_version(prefix: &str) -> bool {
+    prefix
+        .as_bytes()
+        .windows(2)
+        .any(|w| w[0].is_ascii_digit() && matches!(w[1], b'.' | b'_'))
 }
 
 /// OpenSSH-style portable suffix: a `p<digits>` tail glued onto a dotted
@@ -107,6 +124,34 @@ mod tests {
         assert_eq!(normalize("R_2_8_1"), "2.8.1");
         assert_eq!(normalize("libnl3_12_0"), "3.12.0");
         assert_eq!(normalize("20260529"), "20260529");
+    }
+
+    #[test]
+    fn normalize_refuses_to_read_a_suffix_ordinal_as_the_version() {
+        // Every one of these used to normalize to its trailing digit run
+        // alone, so a recipe bumped to "1" (or "3") and the downgrade
+        // guard waved it through -- Version::parse reads the raw tag as
+        // unorderable and judges nothing.
+        for tag in [
+            "0.28rc1",
+            "1.11.0-rc1",
+            "v0.9-1",
+            "2.4.0beta2",
+            "1.2.3-1",
+            "SDL2-2.30.0-rc1",
+            "release-1.4.5-alpha3",
+        ] {
+            assert_eq!(normalize(tag), tag, "{tag} was truncated");
+            assert!(TagTemplate::parse(tag).is_none(), "{tag} parsed");
+        }
+    }
+
+    #[test]
+    fn normalize_still_reads_a_version_after_a_digit_bearing_name() {
+        assert_eq!(normalize("pcre2-10.47"), "10.47");
+        assert_eq!(normalize("icu4c-77_1"), "77.1");
+        assert_eq!(normalize("SDL2-2.30.0"), "2.30.0");
+        assert_eq!(normalize("libxml2-2.12.0"), "2.12.0");
     }
 
     #[test]

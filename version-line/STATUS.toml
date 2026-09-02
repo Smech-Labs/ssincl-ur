@@ -2,8 +2,28 @@ phase = "mvp"
 api_stable = false
 spec = "docs/design/version-line.md"
 progress_pct = 70
-last_updated = "2026-09-01"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (normalize read a pre-release suffix as the version):
+`TagTemplate::parse` walked back over trailing digits and stopped at the
+first character that was not `.` or `_`, so anything after a suffix
+became "the version": `v1.0.0-beta1` -> "1", `1.2.3-1` -> "1",
+`2.0.16+zstd.1.5.7` -> "1.5.7". `Version::parse` documented this exact
+hazard as its reason not to reuse `normalize`, and the sibling kept it.
+Nothing downstream caught it -- upstream-watcher's downgrade guard runs
+`Version::parse` on the RAW tag, which reads a suffixed tag as
+unorderable and so judges nothing. Live cost: libfyaml and libxkbcommon
+both derived a `...-1.tar.gz` url off a `-beta1` tag and sat on a 404.
+
+Fix: parse refuses when the prefix it would keep still contains a digit
+followed by `.` or `_` -- that means the walk cut into a version and
+what it extracted is an rc/revision ordinal. Refusal returns the tag
+untouched, which is the documented contract for a tag with no version
+part. Verified against all 736 `last_seen` tags in the live watcher db:
+zero change. A tag whose NAME embeds a dotted version (`python2.7-2.7.18`)
+is now refused rather than parsed -- conservative on purpose, since the
+failure is loud instead of a silently wrong version.
+
 2026-09-01 (first mutation run -- this crate had never been mutated):
 115 mutants: 90 caught, 10 missed, 11 unviable, 4 timeouts. 90.0% kill
 rate, above the >=80% gate -- but the percentage is the least
