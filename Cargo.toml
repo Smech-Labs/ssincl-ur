@@ -43,6 +43,7 @@ members = [
     "elf-read",
     "license-mcp",
     "malware-mcp",
+    "mcp-api-client",
     "mcp-stdio",
     "pkg-build",
     "pkg-cli",
