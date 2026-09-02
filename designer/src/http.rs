@@ -158,6 +158,27 @@ impl ApiState {
         }
         ctx
     }
+
+    fn write_ctx<'a>(&'a self, journal: &'a Journal) -> crate::mcp::Context<'a> {
+        let mut ctx = self.read_ctx(journal);
+        ctx.pid_path = self.pid_path.clone();
+        ctx.data_dirs = self.data_dirs.clone();
+        ctx
+    }
+}
+
+/// Run one mutating mcp tool body. The actor is always the verified
+/// token sub, never a caller-supplied field.
+fn write_tool(
+    state: &ApiState,
+    f: impl FnOnce(&crate::mcp::Context<'_>) -> Result<Value, String>,
+) -> HttpResponse {
+    let journal = state.journal();
+    let ctx = state.write_ctx(&journal);
+    match f(&ctx) {
+        Ok(v) => HttpResponse::ok(v),
+        Err(e) => HttpResponse::err(400, e),
+    }
 }
 
 /// Run one read-only mcp tool body and shape it into a response.
@@ -515,6 +536,24 @@ pub fn handle_request(
         ("POST", ["targets", id, "retry"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
                 target_retry(st, claims, id)
+            })
+        }
+        ("POST", ["targets", id, "abandon"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                let mut args = body_json.clone();
+                args["id"] = json!(id);
+                write_tool(st, |ctx| {
+                    crate::mcp::target_abandon_as(ctx, &args, &claims.sub)
+                })
+            })
+        }
+        ("POST", ["targets", id, "attach-upstream"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                let mut args = body_json.clone();
+                args["target_id"] = json!(id);
+                write_tool(st, |ctx| {
+                    crate::mcp::seed_attach_upstream_as(ctx, &args, &claims.sub)
+                })
             })
         }
         _ => HttpResponse::err(404, format!("no such route: {method} {path}")),
@@ -4095,5 +4134,125 @@ mod tests {
             &json!({ "sql": "SELECT 1" }).to_string(),
         );
         assert_eq!(r.status, 401, "{:?}", r.body);
+    }
+
+    fn post_as(st: &ApiState, path: &str, role: Role, sub: &str, body: &Value) -> HttpResponse {
+        let tok = token(role, sub, Scope::unrestricted());
+        handle_request(st, "POST", path, Some(&format!("Bearer {tok}")), &body.to_string())
+    }
+
+    #[test]
+    fn target_abandon_is_curator_gated() {
+        let st = state_with(Some("dev"));
+        let path = "/designer/v1/targets/nope/abandon";
+        let body = json!({ "reason": "upstream is dead" });
+        assert_eq!(
+            handle_request(&st, "POST", path, None, &body.to_string()).status,
+            401
+        );
+        assert_eq!(post_as(&st, path, Role::Viewer, "v", &body).status, 403);
+        // Curator passes authz and reaches the tool, which reports the
+        // missing target rather than the router reporting a bad path.
+        let r = post_as(&st, path, Role::Curator, "c", &body);
+        assert_ne!(r.status, 404, "{:?}", r.body);
+        assert_ne!(r.status, 403, "{:?}", r.body);
+    }
+
+    // A target whose promotion proposal is still pending, so abandoning
+    // it withdraws that proposal and records who did it.
+    fn seed_proposed_member(st: &ApiState, closure: &str, name: &str) -> TargetId {
+        use crate::rows::{NewAttempt, NewClosure, NewProposal, NewTarget};
+        let j = st.journal();
+        let c = j
+            .insert_closure(&NewClosure { name: closure.into(), spec_path: "/x".into() })
+            .unwrap();
+        let t = j
+            .insert_target(&NewTarget {
+                closure_id: c,
+                name: name.into(),
+                upstream: String::new(),
+                topo_rank: 0,
+                recipe_path: None,
+            })
+            .unwrap();
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: "p".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.propose_promotion(&NewProposal {
+            target_id: t.clone(),
+            winning_attempt_id: a,
+            rationale: "x".into(),
+        })
+        .unwrap();
+        j.advance_target_state(&t, crate::model::TargetState::Proposed).unwrap();
+        t
+    }
+
+    #[test]
+    fn target_abandon_records_the_token_sub_not_the_body() {
+        let st = state_with(Some("dev"));
+        let tid = seed_proposed_member(&st, "c1", "zlib");
+        let r = post_as(
+            &st,
+            &format!("/designer/v1/targets/{}/abandon", tid.as_str()),
+            Role::Curator,
+            "real-curator",
+            &json!({ "reason": "dead", "resolved_by": "attacker" }),
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+
+        let j = st.journal();
+        let who: String = j
+            .conn()
+            .query_row(
+                "SELECT decided_by FROM proposals WHERE state = 'withdrawn'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(who, "real-curator");
+    }
+
+    #[test]
+    fn attach_upstream_is_curator_gated() {
+        let st = state_with(Some("dev"));
+        let path = "/designer/v1/targets/nope/attach-upstream";
+        let body = json!({
+            "upstream_url": "https://example.invalid/zlib-1.3.tar.gz",
+            "license_hint": "Zlib",
+        });
+        assert_eq!(
+            handle_request(&st, "POST", path, None, &body.to_string()).status,
+            401
+        );
+        assert_eq!(post_as(&st, path, Role::Viewer, "v", &body).status, 403);
+        let r = post_as(&st, path, Role::Curator, "c", &body);
+        assert_ne!(r.status, 404, "{:?}", r.body);
+        assert_ne!(r.status, 403, "{:?}", r.body);
+    }
+
+    #[test]
+    fn attach_upstream_still_requires_a_license_hint() {
+        let st = state_with(Some("dev"));
+        let r = post_as(
+            &st,
+            "/designer/v1/targets/nope/attach-upstream",
+            Role::Curator,
+            "c",
+            &json!({ "upstream_url": "https://example.invalid/x.tar.gz", "license_hint": "  " }),
+        );
+        assert_eq!(r.status, 400, "{:?}", r.body);
+        assert!(
+            r.body["error"].as_str().unwrap().contains("license_hint"),
+            "{:?}",
+            r.body
+        );
     }
 }

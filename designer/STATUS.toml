@@ -4,6 +4,24 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-09-01"
 notes = """
+2026-09-01 (second pass): target_abandon and seed_attach_upstream got
+Curator-gated endpoints -- POST targets/{id}/abandon and
+targets/{id}/attach-upstream. Both take the actor from the verified
+token sub, never from the body: the two tool bodies split into
+`target_abandon_as` / `seed_attach_upstream_as` taking the actor as a
+parameter, so MCP keeps passing its argument and the API passes
+claims.sub with no second copy of the cascade or scaffolder logic.
+A test pins this -- a body carrying resolved_by="attacker" records
+the token sub instead. `ApiState::write_ctx` mirrors `read_ctx` for
+the mutating side.
+
+attempt_replay is deliberately NOT exposed. ApiState carries a
+topology fetcher but no DispatcherClient, so an endpoint would mean
+giving designer-api the ability to queue builds -- widening what the
+trusted service can reach in order to buy back one verb, which runs
+against the point of the exercise. Left unimplemented pending a
+decision on whether replay belongs on the MCP surface at all.
+
 2026-09-01: designer-api grew the Viewer-gated read surface that
 rbac.md specifies (`*_list` / `*_inspect` / `journal_query`), so an
 MCP session no longer needs a handle on the journal file to read.

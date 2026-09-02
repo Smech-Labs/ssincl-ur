@@ -2090,14 +2090,25 @@ fn tool_closure_reap(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     }))
 }
 
-fn tool_target_abandon(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_target_abandon(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let resolved_by = arg_string(args, "resolved_by")?;
+    target_abandon_as(ctx, args, &resolved_by)
+}
+
+// The actor is the caller's identity: an argument over MCP, the
+// verified token sub over designer-api. Split so the cascade below
+// has one implementation rather than one per surface.
+pub(crate) fn target_abandon_as(
+    ctx: &Context<'_>,
+    args: &Value,
+    resolved_by: &str,
+) -> Result<Value, String> {
     let id_str = arg_string(args, "id")?;
     let reason = arg_string(args, "reason")?;
-    let resolved_by = arg_string(args, "resolved_by")?;
     let id = TargetId::from(id_str.as_str());
     let after = ctx
         .journal
-        .abandon_target(&id, &resolved_by, &reason)
+        .abandon_target(&id, resolved_by, &reason)
         .map_err(|e| format!("{e}"))?;
 
     // Evict the withdrawn member's build from the closure store first,
@@ -2775,10 +2786,21 @@ fn tool_curation_rule_retire(ctx: &Context<'_>, args: &Value) -> Result<Value, S
 /// stub recipe, point `targets.recipe_path` at it, and resolve
 /// the open block (which the journal's resolve_block transitions
 /// the target back to Building).
-fn tool_seed_attach_upstream(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_seed_attach_upstream(
+    ctx: &Context<'_>,
+    args: &Value,
+) -> Result<Value, String> {
+    let decided_by = arg_string(args, "decided_by")?;
+    seed_attach_upstream_as(ctx, args, &decided_by)
+}
+
+pub(crate) fn seed_attach_upstream_as(
+    ctx: &Context<'_>,
+    args: &Value,
+    decided_by: &str,
+) -> Result<Value, String> {
     let target_id_str = arg_string(args, "target_id")?;
     let upstream_url = arg_string(args, "upstream_url")?;
-    let decided_by = arg_string(args, "decided_by")?;
     let license_hint = arg_string(args, "license_hint")?;
     if license_hint.trim().is_empty() {
         return Err(
@@ -2893,7 +2915,7 @@ fn tool_seed_attach_upstream(ctx: &Context<'_>, args: &Value) -> Result<Value, S
                 ctx.journal
                     .resolve_block(
                         bid,
-                        &decided_by,
+                        decided_by,
                         "upstream URL attached via seed_attach_upstream",
                     )
                     .map_err(|e| format!("resolve_block: {e}"))?;
