@@ -37,3 +37,20 @@ timeout_multiplier = 5.0
 # under a second, which is unsafe on a noisy shared runner. 30s gives
 # the test harness room to absorb load spikes without false timeouts.
 minimum_test_timeout = 30
+
+# Copy the VCS directory into the scratch tree cargo-mutants builds in.
+#
+# Without it the copy has no `.git`, and a crate whose build reads VCS
+# metadata builds differently there than it does anywhere else.
+# `version-stamp` is the concrete case: its build.rs bakes `git describe`
+# into `VERSION`, so in a `.git`-less copy it correctly falls through to
+# the Cargo placeholder `0.0.0` -- and its own test, which asserts the
+# baked version is NOT the placeholder, fails the unmutated baseline.
+# cargo-mutants then refuses to test the crate at all.
+#
+# The alternative was to make that test tolerate a missing `.git`, which
+# would have weakened a real assertion to accommodate the test harness.
+# Copying 17 MiB of `.git` per run is the cheaper trade, and it makes the
+# mutation environment match the environment the crate is actually built
+# in, which is what a mutation run is supposed to be measuring.
+copy_vcs = true
