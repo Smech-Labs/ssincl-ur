@@ -2,8 +2,27 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-08-26"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (the unit never passed a GitHub token): fetcher.rs has read
+GITHUB_TOKEN/GH_TOKEN since it was written, but the shipped unit set
+neither, so every deployment polled api.github.com unauthenticated at
+60 requests/hr against ~134 github-backed rows. Roughly the first 60
+succeeded each sweep and the remainder returned 403 -- 70 rows on this
+instance, which read as per-package config rot in the upstreams table
+and is not. Added EnvironmentFile=-/etc/dispatcher/upstream-watcher.env
+(optional, so a tokenless install still works). systemd reads it as root
+before dropping to `dispatch`, so the token file stays 0600 root:root
+and is never exposed in `systemctl show` the way an inline Environment=
+would be.
+
+Unrelated to config, found in the same sweep: Rust-root rows (librsvg,
+librsvg-pixbuf-loader) cannot hand off at all when designer-mcp talks to
+designer-api, because rust_plan is in the client's UNROUTABLE list -- it
+stages a recipe tree on the caller's filesystem. Needs a maintainer
+decision (expose it for same-host callers, or give the watcher another
+path for Rust roots); not a watch-config problem.
+
 2026-08-26 (downgrade guard on the poll path): the poll pipeline had
 NO version-ordering check at all. bump::plan only compares for
 EQUALITY, so an observed version below the recipe's was planned,
