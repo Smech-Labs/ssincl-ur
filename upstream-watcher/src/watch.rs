@@ -2632,18 +2632,19 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         assert!(matches!(outcome, Outcome::AlreadyCurrent { .. }), "{outcome:?}");
     }
 
-    /// An unorderable observed version judges nothing -- the guard must
-    /// not turn an rc/date tag into a refusal. 1.2.3rc1 flows on to the
-    /// normal pipeline (and is submitted, as it was before).
+    /// An unorderable observed version judges nothing -- the downgrade
+    /// guard must not be what refuses an rc tag. `bump::plan` is: this
+    /// used to submit, having normalized `v1.2.3rc1` to version "1".
     #[test]
     fn an_unorderable_observed_version_is_not_read_as_a_downgrade() {
         let dir = tempdir().unwrap();
         let e = entry(dir.path());
         let fetcher = SeqFetcher::new(&[(200, &release("v1.2.3rc1")), (200, "[]")]);
         let h = MockHandoff::new();
-        let outcome =
-            submit_once_with(&e, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap();
-        assert!(matches!(outcome, Outcome::Submitted { .. }), "{outcome:?}");
+        let err = submit_once_with(&e, &fetcher, &StaticBytes(b"t"), &h, &mut |_| {}).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("no version to bump to"), "{msg}");
+        assert!(!msg.contains("downgrade"), "{msg}");
     }
 
     /// A refused downgrade must reach the operator, not sit in the

@@ -205,6 +205,17 @@ fn plan_inner(
             format!("observed tag {observed_raw:?} contains unexpected characters"),
         ));
     }
+    // normalize() hands back the tag untouched when it cannot find a
+    // version it trusts (`xkbcommon-1.12.0-rc1`), rather than reading the
+    // trailing ordinal as the version the way it used to. Catch that here
+    // so the row says so, instead of stamping a tag prefix into
+    // `version =` and failing later on a 404 from the derived url.
+    if !new_version.starts_with(|c: char| c.is_ascii_digit()) {
+        return Err(bump_err(
+            path,
+            format!("observed tag {observed_raw:?} has no version to bump to"),
+        ));
+    }
     if doc.recipe.version == new_version {
         return Ok(None);
     }
@@ -840,6 +851,39 @@ needed = [
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn plan_refuses_a_tag_whose_trailing_ordinal_is_not_the_version() {
+        // These normalized to their last digit run, and the downgrade guard
+        // let them through -- Version::parse reads a suffixed tag as
+        // unorderable and judges nothing -- so the recipe bumped to version
+        // "1". The first two are live 2026-09-02 rows: libfyaml derived
+        // libfyaml-1.tar.gz off v1.0.0-beta1, libxkbcommon xkbcommon-1.tar.gz
+        // off xkbcommon-1.14.0-beta1, and both sat on a 404.
+        for tag in [
+            "v1.0.0-beta1",
+            "xkbcommon-1.14.0-beta1",
+            "v1.4.7-rc1",
+            "RHash-1.4.7-alpha3",
+            "v0.9-1",
+        ] {
+            let msg = match plan(RHASH, Path::new("r"), tag) {
+                Err(Error::Bump { message, .. }) => message,
+                other => panic!("{tag}: {other:?}"),
+            };
+            assert!(msg.contains("no version to bump to"), "{tag}: {msg}");
+        }
+    }
+
+    #[test]
+    fn plan_carries_a_bare_prerelease_tag_through_verbatim() {
+        // Nothing to strip, so the tag is the version: filed as-is rather
+        // than truncated to "1". Whether the watcher should file
+        // pre-releases at all is policy, not normalization -- the registry
+        // does carry versions like `1.0pre4` and `1.52.1-0`.
+        let p = plan(RHASH, Path::new("r"), "1.4.7-rc1").unwrap().unwrap();
+        assert_eq!(p.new_version, "1.4.7-rc1");
     }
 
     // Corpus regressions: each of the following reproduces a failure

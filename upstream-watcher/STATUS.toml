@@ -4,6 +4,39 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-09-02"
 notes = """
+2026-09-02 (a pre-release tag bumped the recipe to version "1"):
+version-line's `normalize` used to read the trailing digit run of a
+suffixed tag as the version, and bump::plan wrote it straight into
+`version =`. libfyaml (recipe 0.9, tag v1.0.0-beta1) and libxkbcommon
+(tag xkbcommon-1.14.0-beta1) both bumped to "1" and derived a url that
+404s; the row then read as a broken watch config, which it was not. The
+downgrade guard cannot catch this: it runs Version::parse on the raw
+tag, a suffixed tag is unorderable, and an unorderable pair judges
+nothing -- so "1" over 0.9 sailed through.
+
+normalize now returns such a tag untouched. plan_inner gained the
+matching guard: a normalized version that does not start with a digit is
+refused ("no version to bump to") rather than stamping a tag prefix into
+the recipe and failing later on a 404 from the derived url. The row now
+says what is actually wrong.
+
+`watch::an_unorderable_observed_version_is_not_read_as_a_downgrade`
+asserted the old behaviour -- that v1.2.3rc1 was Submitted -- while
+never checking WHICH version was submitted (it was "1"). Rewritten to
+pin the refusal and to keep its real point: the downgrade guard is still
+not what refuses an rc tag.
+
+Open, and deliberately not decided here: a bare pre-release tag with no
+prefix to strip (`1.4.7-rc1`) is still filed verbatim, since the
+registry does carry versions like `1.0pre4` and `1.52.1-0`. Whether the
+watcher should file pre-releases at all is policy, not normalization.
+
+Separately, both confirmed NOT this bug while checking: SDL2 tracks
+libsdl-org/SDL, whose latest release is SDL3 (derives SDL2-3.4.16), and
+icu spells its version `-`-separated in the release dir but `_` in the
+filename, so derive_url rewrites only the filename. Both are genuine
+per-row curation work.
+
 2026-09-02 (the unit never passed a GitHub token): fetcher.rs has read
 GITHUB_TOKEN/GH_TOKEN since it was written, but the shipped unit set
 neither, so every deployment polled api.github.com unauthenticated at
