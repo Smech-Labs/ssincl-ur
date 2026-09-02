@@ -4255,4 +4255,67 @@ mod tests {
             r.body
         );
     }
+
+    /// Every tool the client advertises, routed and then actually sent
+    /// to the endpoint that answers it. Catches the case where a tool's
+    /// argument names are not the body the handler reads -- routing to
+    /// the right path is not the same as sending the right fields, and
+    /// recipe_lint (`text`/`path` vs `toml`) shipped broken because
+    /// only the path was checked.
+    #[test]
+    fn every_routed_tool_sends_a_body_its_endpoint_accepts() {
+        fn dummy_args(tool: &Value) -> Value {
+            let mut args = serde_json::Map::new();
+            if let Some(props) = tool
+                .get("inputSchema")
+                .and_then(|s| s.get("properties"))
+                .and_then(Value::as_object)
+            {
+                for (k, spec) in props {
+                    if spec.get("type").and_then(Value::as_str) == Some("string") {
+                        args.insert(k.clone(), json!("x"));
+                    }
+                }
+            }
+            Value::Object(args)
+        }
+
+        let st = state_with(Some("dev"));
+        let tok = token(Role::Admin, "a", Scope::unrestricted());
+        let listed = mcp_api_client::tools_list(&crate::mcp_client::surface());
+        let tools = listed["tools"].as_array().unwrap();
+        assert!(!tools.is_empty());
+        for t in tools {
+            let name = t["name"].as_str().unwrap();
+            let call = match crate::mcp_client::route(name, &dummy_args(t)) {
+                Ok(c) => c,
+                Err(e) => panic!("{name} did not route: {e:?}"),
+            };
+            let body = call.body.as_ref().map(|b| b.to_string()).unwrap_or_default();
+            let r = handle_request(
+                &st,
+                call.method,
+                &call.path,
+                Some(&format!("Bearer {tok}")),
+                &body,
+            );
+            assert_ne!(r.status, 401, "{name}: {:?}", r.body);
+            assert_ne!(r.status, 403, "{name}: {:?}", r.body);
+            // A 404 for a row that does not exist is correct; a 404
+            // from the router means the path is wrong.
+            let err = r.body["error"].as_str().unwrap_or("");
+            assert!(
+                !err.contains("no such route"),
+                "{name} -> {} {}: {err}",
+                call.method,
+                call.path
+            );
+            assert!(
+                !err.contains("missing required"),
+                "{name} -> {} {}: {err}",
+                call.method,
+                call.path
+            );
+        }
+    }
 }

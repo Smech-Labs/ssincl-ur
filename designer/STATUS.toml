@@ -4,6 +4,23 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-09-01"
 notes = """
+2026-09-01 (sixth pass): recipe_lint was routed to the right endpoint
+with the wrong body. The tool takes `text` or `path`; the endpoint
+takes `toml` plus the recipe directory's sidecars as `files`, and the
+route passed the tool's arguments through unchanged, so both
+documented inputs came back 400 missing required string field "toml".
+With `path` the sidecars are on the caller's disk, which the server
+cannot reach, so the client reads them now and sends them along.
+
+The gap that let it ship: the route table's test asserted every tool
+reached a path, which is not the same as sending fields the handler
+reads. There is now a cross-check that routes every advertised tool
+and puts the resulting call through handle_request, failing on the
+router's own "no such route" or on "missing required". Confirmed to
+have teeth -- reverting the fix reproduces the reported error through
+it. A 404 for a row that does not exist stays acceptable; only a
+routing miss fails.
+
 2026-09-01 (fifth pass, fixing the fourth): designer-api.service shipped
 ExecStart with `--socket PATH`, which is not a flag. uds_http::cli's
 ServeFlags carries exactly one option, --root, and rejects everything

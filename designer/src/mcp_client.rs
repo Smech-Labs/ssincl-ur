@@ -5,7 +5,7 @@
 //! endpoint answers which tool.
 
 use mcp_api_client::{Call, RouteError, Surface, enc, get, post, query, req};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Tools with no designer-api endpoint, so unreachable in client mode.
 /// `attempt_replay` needs a dispatcher handle designer-api does not
@@ -25,9 +25,74 @@ pub fn surface() -> Surface {
     }
 }
 
+/// `recipe_lint` is the one tool whose arguments are not the endpoint's
+/// body. The tool takes `text` or `path`; the endpoint takes `toml`
+/// plus the recipe directory's sidecars as `files`. With `path` those
+/// sidecars are on the caller's disk, which the server cannot reach, so
+/// they are read here and sent along.
+fn recipe_lint_body(a: &Value) -> Result<Value, RouteError> {
+    if let Some(text) = a.get("text").and_then(Value::as_str) {
+        return Ok(json!({ "toml": text }));
+    }
+    let path = req(a, "path")?;
+    let pb = std::path::Path::new(&path);
+    let (recipe, dir) = if pb.is_dir() {
+        (pb.join("recipe.toml"), pb.to_path_buf())
+    } else {
+        let dir = pb
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        (pb.to_path_buf(), dir)
+    };
+    let toml = std::fs::read_to_string(&recipe)
+        .map_err(|e| RouteError::Arg(format!("read {}: {e}", recipe.display())))?;
+    Ok(json!({ "toml": toml, "files": sidecars(&dir) }))
+}
+
+/// Every readable UTF-8 file beside the recipe, one level into
+/// subdirectories, named relative to the recipe directory. Anything
+/// unreadable or not UTF-8 is skipped rather than failing the lint --
+/// the endpoint only looks at the ones it knows.
+fn sidecars(dir: &std::path::Path) -> Vec<Value> {
+    const MAX: u64 = 1 << 20;
+    let mut out = Vec::new();
+    let mut push = |name: String, p: &std::path::Path| {
+        if p.metadata().map(|m| m.len() > MAX).unwrap_or(true) {
+            return;
+        }
+        if let Ok(text) = std::fs::read_to_string(p) {
+            out.push(json!({ "name": name, "text": text }));
+        }
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let path = e.path();
+        if path.is_dir() {
+            if let Ok(sub) = std::fs::read_dir(&path) {
+                for s in sub.flatten() {
+                    let p = s.path();
+                    if p.is_file() {
+                        push(
+                            format!("{name}/{}", s.file_name().to_string_lossy()),
+                            &p,
+                        );
+                    }
+                }
+            }
+        } else if name != "recipe.toml" {
+            push(name, &path);
+        }
+    }
+    out
+}
+
 /// Map one tool call onto the endpoint that answers it. This table is
 /// the whole of what a client-mode session can reach.
-fn route(name: &str, a: &Value) -> Result<Call, RouteError> {
+pub(crate) fn route(name: &str, a: &Value) -> Result<Call, RouteError> {
     const V1: &str = "/designer/v1";
     match name {
         // -- reads ------------------------------------------------
@@ -99,7 +164,7 @@ fn route(name: &str, a: &Value) -> Result<Call, RouteError> {
 
         // -- recipe surface ---------------------------------------
         "redo" => post(format!("{V1}/recipes/redo"), a),
-        "recipe_lint" => post(format!("{V1}/recipes/lint"), a),
+        "recipe_lint" => post(format!("{V1}/recipes/lint"), &recipe_lint_body(a)?),
         "candidate_submit" => post(
             format!(
                 "{V1}/candidates/{}/{}/save",
@@ -230,6 +295,55 @@ mod tests {
             let c = route(name, &json!({})).unwrap();
             assert_eq!(c.method, "GET", "{name}");
             assert!(c.body.is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn recipe_lint_by_path_sends_the_toml_and_its_sidecars() {
+        let dir = std::env::temp_dir().join(format!("rl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("patches")).unwrap();
+        std::fs::write(dir.join("recipe.toml"), "name = \"zlib\"\n").unwrap();
+        std::fs::write(dir.join("patches/fix.patch"), "--- a\n").unwrap();
+        std::fs::write(dir.join("upstream-key.asc"), "KEY\n").unwrap();
+
+        let c = route("recipe_lint", &json!({ "path": dir.display().to_string() })).unwrap();
+        let body = c.body.unwrap();
+        assert_eq!(body["toml"], "name = \"zlib\"\n");
+        let names: Vec<&str> = body["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"patches/fix.patch"), "{names:?}");
+        assert!(names.contains(&"upstream-key.asc"), "{names:?}");
+        // The recipe itself travels as `toml`, not a second time as a file.
+        assert!(!names.contains(&"recipe.toml"), "{names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recipe_lint_by_text_needs_no_filesystem() {
+        let c = route("recipe_lint", &json!({ "text": "name = \"x\"" })).unwrap();
+        let body = c.body.unwrap();
+        assert_eq!(body["toml"], "name = \"x\"");
+        assert!(body.get("files").is_none());
+    }
+
+    #[test]
+    fn recipe_lint_with_neither_input_names_the_missing_one() {
+        match route("recipe_lint", &json!({})) {
+            Err(RouteError::Arg(m)) => assert!(m.contains("\"path\""), "{m}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn recipe_lint_by_path_reports_an_unreadable_recipe() {
+        match route("recipe_lint", &json!({ "path": "/nonexistent/recipe.toml" })) {
+            Err(RouteError::Arg(m)) => assert!(m.contains("read "), "{m}"),
+            other => panic!("{other:?}"),
         }
     }
 }
