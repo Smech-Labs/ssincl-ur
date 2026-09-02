@@ -2,8 +2,16 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-sign.md"
 progress_pct = 90
-last_updated = "2026-06-24"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (mutation run, cargo-mutants 27.1.0):
+39 mutants: 26 caught, 0 missed, 13 unviable. 100% kill rate.
+Same caveat as pkg-strip, and sharper here: the open MAJOR about
+`verify_bytes` using non-strict Ed25519 is untouched by this result.
+cargo-mutants perturbs operators, constants and return values; it does
+not swap `verify` for `verify_strict`, and there is no small-order-key
+vector for it to break. 100% here says nothing about that gap.
+
 2026-06-24: no net code change since 2026-06-14. The two pkg-sign
 commits in this window (kill the PrivateKey::as_bytes fabricated-array
 mutants + the STATUS record of the 100% kill rate) are the same work

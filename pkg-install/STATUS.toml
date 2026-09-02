@@ -2,8 +2,30 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-08-26"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (mutation run, cargo-mutants 27.1.0):
+80 mutants: 44 caught, 13 missed, 23 unviable. 77.2% kill rate --
+BELOW the >=80% gate, on the crate that writes to a live rootfs, whose
+previous mutation data was 2026-05-11 against source that moved
+2026-08-26.
+
+Twelve of thirteen survivors are in engine.rs, and seven are in
+`promote_staging_to_rootfs::apply_mode` -- INCLUDING the whole function
+replaced with `Ok(())`. File permission bits can stop being applied to
+everything promoted into the rootfs and the suite stays green; the mode
+arithmetic survives in every direction (`&` -> `|`/`^`, `!=` -> `==`,
+`delete !`). Nothing here says the modes are wrong today. It says
+nothing would tell us if they became wrong, setuid/setgid included.
+
+Accepted as equivalent, not a gap: `StagingGuard::disarm with ()`
+survives, but engine.rs:297-299 states the staging dir is already gone
+when disarm runs, so the mutant is unobservable by construction.
+
+Also: `promote_dir`'s `ErrorKind::CrossesDevices` guard survives `true`
+(the EXDEV fallback treats any error as cross-device), and both `&&` in
+`state_id_for` survive `||`.
+
 2026-08-26: promote no longer assumes the rootfs is one filesystem.
 `pkg upgrade --force` on the generic-cloud guest died with
 

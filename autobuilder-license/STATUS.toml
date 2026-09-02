@@ -2,8 +2,16 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-license.md"
 progress_pct = 100
-last_updated = "2026-09-01"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (mutation run, cargo-mutants 27.1.0):
+175 mutants: 143 caught, 17 missed, 14 unviable, 1 timeout. 89.4%
+kill rate, and ZERO survivors in the 2026-09-01 filename-detection
+change: `is_license_word` dies forced to both `true` and `false`, as do
+the digit-trim `&&` and the `base.len() != token.len()` guard. The
+negative test (`GPL-3` and `v2.0` must not match) is what kills the
+`-> true` mutant; without it an accept-everything predicate would pass.
+
 2026-09-01: filename detection missed the whole `<PREFIX>-LICENSE`
 family. is_license_candidate keyed on the *leading* `.`/`-`-separated
 piece of the filename, so it saw LICENSE and LICENSE-MIT but silently

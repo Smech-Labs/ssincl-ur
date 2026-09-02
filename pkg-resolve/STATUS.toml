@@ -2,8 +2,15 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
-last_updated = "2026-08-14"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (mutation run, cargo-mutants 27.1.0):
+267 mutants: 212 caught, 8 missed, 36 unviable, 11 timeouts. 96.4%
+kill rate. Two survivors worth a note: BOTH `^` match arms in
+`version.rs::vercmp` (157, 158) delete cleanly, so the caret ordering
+marker is untested -- the same under-tested corner version-line showed.
+Also `chosen_contains` and `id_fully_removed` survive returning false.
+
 2026-08-14 (perlapi is build-provenance and honored by NO mode, cross-lane,
 maintainer-approved): is_build_provenance_ns gains "perlapi", and
 honors_build_provenance returns false for it in every mode -- named

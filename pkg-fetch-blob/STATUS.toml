@@ -2,8 +2,15 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
-last_updated = "2026-08-15"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (mutation run, cargo-mutants 27.1.0):
+162 mutants: 100 caught, 16 missed, 43 unviable, 3 timeouts. 86.2%
+kill rate. `TufClient::role_bytes` size comparisons (358, 364) survive
+every operator swap -- the bound on a TUF role document exists but its
+boundary is unpinned. `ArchiveView::pkg_meta_keys` and `keys` both
+survive returning `iter::empty()`.
+
 2026-08-15 (one snapshot per client, maintainer-approved cross-component):
 TufClient memoizes the verified timestamp AND the view it pins, so a client
 walks the chain at most once. Driven by pkg-cli: a listing reads four metadata

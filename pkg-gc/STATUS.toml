@@ -2,8 +2,13 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-gc.md"
 progress_pct = 90
-last_updated = "2026-08-24"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (mutation run, cargo-mutants 27.1.0):
+68 mutants: 58 caught, 0 missed, 10 unviable. 100% kill rate. The
+fail-open ELF liveness scan repaired on 2026-07-27 (the sweep's most
+severe finding) is fully pinned; nothing in the repaired path survives.
+
 2026-08-24 (maintainer-approved, spans pkg-install): RemoveBlocker::
 KernelModuleHolds now carries `path` -- the .ko the loaded module came
 from -- alongside the module name. pkg-gc's own verdict is unchanged: a

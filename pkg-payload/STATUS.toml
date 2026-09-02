@@ -2,8 +2,27 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-payload.md"
 progress_pct = 92
-last_updated = "2026-08-31"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (mutation run, cargo-mutants 27.1.0):
+146 mutants: 126 caught, 13 missed, 6 unviable, 1 timeout. 90.6% kill
+rate. The 2026-09-01 transactional-commit work is well pinned:
+`commit_all`, `commit_one`, `backup_sibling`, the `!md.is_dir()` guard
+both ways and the whole `KeepDir && IsADirectory` carve-out all die.
+
+BUT seven of the thirteen survivors are in `unwind`, and they name a
+real gap in that same change: `unrestored += 1` survives `-=` and `*=`
+at all three sites, and the `e.kind() == NotFound` vacated-check
+survives `!=`. I added `Error::CommitRollbackIncomplete` carrying a
+count of destinations that could not be restored, and then wrote no
+test that produces a non-zero count -- both tests only exercise the
+clean-rollback path. The counter is computed and never observed, which
+is the exact defect class this sweep found in cve-watcher. Fix: a test
+that makes a restore fail (read-only parent during unwind).
+
+Three more survivors are the `NotFound`/`AlreadyExists` fail-open
+guards in path.rs:120,136 -- see test-mutation/STATUS.toml.
+
 2026-08-31: the commit phase is transactional. `commit_all` renamed
 staged tmps onto their destinations one at a time and returned on the
 first failure, which stranded two things: the renames that had already

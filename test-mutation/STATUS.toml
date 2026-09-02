@@ -2,8 +2,83 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/test-mutation.md"
 progress_pct = 95
-last_updated = "2026-09-01"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (second sweep: today's changed crates + the stale install
+path). Eighteen crates now measured across both sweeps.
+
+  crate                        caught missed   kill   note
+  pkg-sysroot                      83      0  100.0
+  pkg-state                        96      0  100.0
+  pkg-gc                           58      0  100.0
+  pkg-strip                        68      0  100.0
+  pkg-sign                         26      0  100.0
+  version-stamp                     5      0  100.0
+  pkg-tuf                         216      3   98.6
+  pkg-resolve                     212      8   96.4
+  pkg-payload                     126     13   90.6
+  pkg-fetch                        74      8   90.2
+  autobuilder-license             143     17   89.4
+  pkg-fetch-blob                  100     16   86.2
+  uds-http                        102     19   84.3
+  pkg-install                      44     13   77.2  BELOW GATE
+  pkg-cli                        1062    367   74.3  BELOW GATE
+  dispatcher                     1052    423   71.3  BELOW GATE
+  pkg-build                         -      -      -  baseline blocked
+  pkg-sandbox                       -      -      -  baseline blocked
+
+THE STRONGEST SIGNAL IS NOT ANY SINGLE CRATE. Every crate repaired in
+the 2026-07 sweep now scores at or near the top -- pkg-tuf 98.6,
+pkg-gc/pkg-state/pkg-sysroot 100, pkg-fetch 90.2 -- and every crate
+below the gate is one nobody has had reason to write tests against
+recently. The gate reads as a map of ATTENTION, not of inherent code
+quality. Worth remembering when someone proposes it as a merge gate.
+
+Two caveats on reading 100%, both hit today. pkg-strip and pkg-sign
+both score 100% while carrying open MAJORs (the unverified build-id
+join key; non-strict Ed25519). Mutation testing measures whether the
+tests notice changes to the code that EXISTS; it says nothing about
+code that was never written, and cargo-mutants will not swap `verify`
+for `verify_strict`.
+
+THREE CROSS-CRATE IDIOMS, each worth one shared fix rather than N
+local ones:
+
+1. Fail-open on error kind. `e.kind() == ErrorKind::NotFound` (and
+   AlreadyExists, CrossesDevices) as a match guard survives mutation at
+   NINE sites across SIX crates: cve-watcher/feed.rs:147,
+   bump-watcher/config.rs:204, repo-search/index.rs:274 (surviving BOTH
+   true and false, i.e. wholly unobserved) and recipe.rs:121,
+   pkg-payload/path.rs:120,136, pkg-install/engine.rs:916. Every site
+   treats "any I/O error" as "the thing is absent". One test pattern --
+   a non-NotFound error is not absence -- closes all nine.
+
+2. Limits pinned as "a limit exists", not "the limit is N". uds-http's
+   framing caps, pkg-fetch-blob's role_bytes bound, pkg-install's
+   describe_blockers comparison. The idiom that closes it: exactly-N
+   passes, N+1 fails. Without it the constant is free to drift and only
+   production notices.
+
+3. Values computed and never observed. cve-watcher's rescan_groups
+   guard (both constants survive), repo-search's SweepStats.malformed,
+   pkg-payload's `unrestored` counter -- the last one written by this
+   session, hours after flagging the first two.
+
+HARNESS FINDINGS, all three costing a crate a run before being
+understood:
+  - cargo-mutants builds in a COPY. Without copy_vcs (added 2026-09-01)
+    a crate whose build reads git metadata fails its own baseline.
+  - The copy's scratch tree reached 23 GiB for pkg-cli. /tmp here is
+    tmpfs, i.e. RAM; two concurrent runs exhausted it. Scratch belongs
+    on disk -- but see the next point.
+  - TMPDIR set for the run is INHERITED BY THE TESTS. Redirecting it to
+    /var/tmp broke pkg-sandbox's mount-ordering tests, which assume
+    tempdirs live under /tmp. The copy's location and the tests' TMPDIR
+    need separating; setting one to fix disk pressure silently changed
+    the other.
+Anyone wiring ci/schedule.toml to a real runner needs all three, and
+the schedule still lists 5 crates of 77.
+
 2026-09-01 (backlog sweep: nine never-mutated crates, and the tooling
 that made it possible): cargo-mutants was not installed on this host at
 all, so no mutation run had been possible here regardless of schedule.

@@ -2,8 +2,14 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-sysroot.md"
 progress_pct = 65
-last_updated = "2026-09-01"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (mutation run, cargo-mutants 27.1.0):
+93 mutants: 83 caught, 0 missed, 10 unviable. 100% kill rate. All 32
+`installed_order` variants and the `assemble_deferred_dir_chmod`
+accumulator die, so the 2026-09-01 canonical-ordering fix is fully
+pinned by its two determinism tests.
+
 2026-09-01: the assembled summary no longer carries the thread pool's
 completion order. Workers push into `results` as they finish, and that
 order was returned as-is in `AssembleSummary.installed` and in the

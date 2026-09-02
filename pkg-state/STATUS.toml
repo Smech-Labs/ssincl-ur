@@ -2,8 +2,14 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-state.md"
 progress_pct = 95
-last_updated = "2026-08-08"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (mutation run, cargo-mutants 27.1.0):
+122 mutants: 96 caught, 0 missed, 26 unviable. 100% kill rate. Slowest
+run of the sweep at 2h20m for 122 mutants -- the flock and two-process
+transaction tests pay real process-spawn and fsync costs per mutant.
+Worth knowing before anyone schedules this crate on a shared runner.
+
 2026-08-08 (revert/downgrade design, maintainer-sanctioned): documented an
 UNIMPLEMENTED transaction ledger in the crate module doc. This crate records
 what IS installed, never what WAS -- the journal module is crash recovery only

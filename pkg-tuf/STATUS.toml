@@ -2,8 +2,16 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tuf.md"
 progress_pct = 95
-last_updated = "2026-07-27"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (mutation run, cargo-mutants 27.1.0):
+244 mutants: 216 caught, 3 missed, 25 unviable. 98.6% kill rate --
+the strongest result of the sweep, on the crate anchoring the trust
+chain. All three survivors are inert serde Visitor boilerplate
+(`expecting`, `visit_none`, `visit_unit` in de.rs); every threshold,
+keyid-binding, expiry and rollback path is pinned. The keyid-aliasing
+BLOCKER fixed on 2026-07-27 does not reappear.
+
 2026-07-27 (review sweep, BLOCKER): verify_role now enforces the TUF
 spec 5.7 keyid binding -- for every keyid a role declares, re-derive
 keyid_for(root.keys[kid]) and reject the role if it does not equal the

@@ -2,8 +2,25 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/uds-http.md"
 progress_pct = 85
-last_updated = "2026-09-01"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (mutation run, cargo-mutants 27.1.0):
+129 mutants: 102 caught, 19 missed, 7 unviable, 1 timeout. 84.3% kill
+rate. `read_line_capped` itself is pinned -- the function, the
+`n == cap && !out.ends_with('\n')` condition and every operand die.
+
+What is NOT pinned is the cap VALUES. Every constant survives `*` ->
+`+` (client.rs 13/23/24/27, sse.rs 7/8), so MAX_STATUS_LINE can become
+1032 instead of 8192 undetected. The 2026-08-31 tests use a server that
+never stops talking, and any finite cap trips that -- they prove a cap
+exists, not where it sits. That matters concretely: MAX_HEADER_LINE is
+16K specifically so a PASETO bearer token fits, and shrinking it would
+break real requests with the suite green. Also the boundary checks
+themselves (client.rs 228, 377) survive `>` -> `>=`, and the event-cap
+arithmetic at sse.rs:109 survives `+` -> `*`.
+
+Fix is one idiom: exactly-N-bytes passes, N+1 fails.
+
 2026-09-01: systemd socket activation. serve_unix now prefers the
 descriptor systemd passes (LISTEN_PID / LISTEN_FDS, fd 3) and binds
 the path itself only when no socket was passed -- so every *-api gets

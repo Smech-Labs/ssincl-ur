@@ -2,8 +2,29 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-09-01"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (mutation run, cargo-mutants 27.1.0):
+1816 mutants: 1052 caught, 423 missed, 338 unviable, 3 timeouts.
+71.3% kill rate -- BELOW the >=80% gate and the lowest of the large
+crates. 3h11m.
+
+Survivors cluster in the daemon surface rather than the algorithms:
+daemon.rs 78, worker_pipeline.rs 71, main.rs 49, api.rs 40,
+pin_reconcile 24, config 24, base_sync 23, federation_gc 20,
+floor_cache 17, search_index 14. round.rs and fixed_point.rs, the
+parts with real invariants, carry 8 each.
+
+The 2026-09-01 closed-check change is fully pinned: all five mutants on
+`pkg_meta_paths` / `resolve_manifests` die, including both
+`Ok(vec![])` replacements, so the head-parsing equivalence tests do
+real work.
+
+Not analysed further here -- 423 survivors on a stable, api_stable
+crate is its own piece of work, and the file distribution is the useful
+output: this is a wiring-and-orchestration crate whose tests exercise
+the algorithms well and the daemon plumbing barely.
+
 2026-09-01 (later): sysusers.d also grows `license-client`, same shape
 as designer-client -- connect(2) on license-api's socket and nothing
 else. Per-service rather than one shared MCP group, so an account can

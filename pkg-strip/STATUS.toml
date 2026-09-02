@@ -2,8 +2,15 @@ phase = "implementing"
 api_stable = false
 spec = "docs/design/debuginfo.md"
 progress_pct = 90
-last_updated = "2026-08-21"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (mutation run, cargo-mutants 27.1.0):
+69 mutants: 68 caught, 0 missed, 1 unviable. 100% kill rate.
+Note this does NOT close the open MAJOR about the build-id join key
+never being re-verified against the stripped output: mutation testing
+measures whether the tests notice changes to the code that exists, not
+whether the right code was written. That finding stands.
+
 2026-08-21: new pure predicate is_strip_exempt(install_path) in layout.rs,
 re-exported from the crate root, owning the list of install-path prefixes whose
 ELF must never reach eu-strip. It absorbs the /usr/lib/rustlib/ filter that
