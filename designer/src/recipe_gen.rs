@@ -1982,4 +1982,45 @@ sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
             .unwrap();
         assert!(!recipe_contents_equal(&a, &b).unwrap(), "exec-bit-only diff");
     }
+
+    /// F6 says comments are preserved, and recipe_fmt honours that. The
+    /// mutation path does not reach it with comments intact: it parses
+    /// into `toml::Value`, a pure data model that drops every comment at
+    /// parse time, so by the time the canonicalizer runs there is
+    /// nothing left to preserve.
+    #[test]
+    #[ignore = "known bug: the mutation path parses into toml::Value, which \
+                drops comments at parse time; needs the port to toml_edit"]
+    fn redo_from_recipe_keeps_the_authors_comments() {
+        const COMMENTED: &str = r#"# why this package is pinned here
+[recipe]
+name = "m4"
+version = "1.4.19"
+release = 1
+description = "GNU m4"
+license_hint = "GPL-3.0-or-later"
+
+[[source]]
+name = "main"
+# TOFU 2026-01-02, key rotated upstream
+url = "https://example.invalid/m4.tar.gz"
+sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
+"#;
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, COMMENTED);
+
+        let (out, _) = redo_from_recipe(&dirs, "m4", &src, true).unwrap();
+        let got = std::fs::read_to_string(out.join("recipe.toml")).unwrap();
+
+        assert!(
+            got.contains("why this package is pinned here"),
+            "header comment lost:\n{got}"
+        );
+        assert!(
+            got.contains("TOFU 2026-01-02"),
+            "provenance comment lost:\n{got}"
+        );
+    }
 }
