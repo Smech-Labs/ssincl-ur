@@ -239,12 +239,27 @@ usage:
         systemd/designer-api.service).
     designer-api version
 
-Endpoints (all POST, RBAC-gated; actor = token sub):
-    curator  proposals/{id}/decide, blocks/{id}/resolve,
+Endpoints (RBAC-gated; actor = token sub):
+    viewer   GET closures, closures/{name}, proposals, proposals/{id},
+             blocks, blocks/{id}, targets/{id}, attempts/{id},
+             attempts/{id}/log, suggestions, rules, rules/{id},
+             curation-rules, curation-rules/{id}, source-diff,
+             closure-test-diff, proposal-gates, license-scans,
+             attempts/{id}/diff, proposals/{id}/diff,
+             closures/{name}/reclaimable,
+             candidates/{closure}/{name}/files
+             POST journal/query (read-only SQL), recipes/lint,
+             recipes/format, recipes/complete
+    curator  POST proposals/{id}/decide, blocks/{id}/resolve,
+             test-verdicts/{id}/decide,
              suggestions/{id}/accept, suggestions/{id}/reject,
+             closures/{name}/{create,pause,resume,abandon,reap,
+             stage-mode,flush}, targets/{id}/{retry,revert-accept},
+             candidates/{closure}/{name}/save, recipes/redo,
+             recipes/seed-from-url, license-scans/{id}/resolve,
              rules (propose), curation-rules (add),
              curation-rules/{id}/retire
-    admin    rules/{id}/promote, rules/{id}/graduate,
+    admin    POST rules/{id}/promote, rules/{id}/graduate,
              rules/{id}/retire
     public   GET healthz
 

@@ -2,8 +2,34 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-08-31"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01: designer-api grew the Viewer-gated read surface that
+rbac.md specifies (`*_list` / `*_inspect` / `journal_query`), so an
+MCP session no longer needs a handle on the journal file to read.
+Sixteen GET routes plus POST journal/query, each answering out of
+the same `crate::mcp::tool_*` body designer-mcp calls -- the read
+tools went `pub(crate)` and `ApiState::read_ctx` mirrors
+`decision_ctx` to build them an `mcp::Context`. No second projection
+of a row to drift.
+
+The motivating problem: designer-mcp opens
+/var/lib/dispatcher/designer/journal.sqlite directly, in WAL mode,
+so any UID running an MCP session needs rw on the journal and its
+directory -- which is total authority over it (DROP TABLE included)
+and makes `decided_by` unverifiable, exactly the defect rbac.md
+names. A `design` unix group cannot express "may submit a proposal,
+may not promote a rule"; only the token path can. This commit is
+step one of moving designer-mcp onto designer-api.
+
+Still open before the boundary is real: seed_attach_upstream,
+target_abandon and attempt_replay have no endpoint; designer-mcp
+has no client code at all (it takes a data root, not an endpoint)
+and its `Journal::open` path must be deleted rather than left as a
+fallback; and the socket still defaults to
+<root>/state/designer-api.sock inside 0750 dispatch:dispatch, so it
+wants socket activation with its own SocketGroup.
+
 2026-08-31 (status catch-up, reconstructed from git history; frozen at
 2026-08-23 through thirteen substantive commits). progress_pct stays 99 --
 this is a week of gate-performance and deployment work, not new surface.

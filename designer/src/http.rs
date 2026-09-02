@@ -140,6 +140,37 @@ impl ApiState {
             malware_journal_dir: self.malware_journal_dir.clone(),
         }
     }
+
+    // Reads answer out of the same mcp tool bodies designer-mcp calls,
+    // so the two surfaces cannot drift into two projections of a row.
+    fn read_ctx<'a>(&'a self, journal: &'a Journal) -> crate::mcp::Context<'a> {
+        let mut ctx = crate::mcp::Context::read_only(journal)
+            .with_registry_set(self.registry_set.clone())
+            .with_stage_repo_roots(self.stage_repo_roots.clone());
+        if let Some(r) = &self.canonical_recipes_root {
+            ctx = ctx.with_canonical_root(r.clone());
+        }
+        if let Some(r) = &self.scratch_stage_repo_root {
+            ctx = ctx.with_stage_root(r.clone());
+        }
+        if let Some(r) = &self.scratch_root {
+            ctx = ctx.with_scratch_root(r.clone());
+        }
+        ctx
+    }
+}
+
+/// Run one read-only mcp tool body and shape it into a response.
+fn read_tool(
+    state: &ApiState,
+    f: impl FnOnce(&crate::mcp::Context<'_>) -> Result<Value, String>,
+) -> HttpResponse {
+    let journal = state.journal();
+    let ctx = state.read_ctx(&journal);
+    match f(&ctx) {
+        Ok(v) => HttpResponse::ok(v),
+        Err(e) => HttpResponse::err(400, e),
+    }
 }
 
 /// A fully-formed HTTP response: a status code and a JSON body.
@@ -234,6 +265,96 @@ pub fn handle_request(
             return guarded(state, auth_header, Role::Viewer, |_c, st| {
                 license_scans_list(st, status_filter.as_deref())
             });
+        }
+
+        let q = |key: &str| query_param(path, key);
+        let viewer = |args: Value, f: fn(&crate::mcp::Context<'_>, &Value) -> Result<Value, String>| {
+            guarded(state, auth_header, Role::Viewer, move |_c, st| {
+                read_tool(st, |ctx| f(ctx, &args))
+            })
+        };
+        match segs.as_slice() {
+            ["designer", "v1", "closures"] => {
+                return viewer(json!({}), |ctx, _a| crate::mcp::tool_closure_list(ctx));
+            }
+            ["designer", "v1", "closures", name] => {
+                return viewer(json!({ "name": name }), |ctx, a| {
+                    crate::mcp::tool_closure_status(ctx.journal, a)
+                });
+            }
+            ["designer", "v1", "proposals"] => {
+                return viewer(json!({ "state": q("state") }), |ctx, a| {
+                    crate::mcp::tool_proposal_list(ctx.journal, a)
+                });
+            }
+            ["designer", "v1", "proposals", id] => {
+                return viewer(json!({ "id": id }), crate::mcp::tool_proposal_inspect);
+            }
+            ["designer", "v1", "blocks"] => {
+                return viewer(json!({ "state": q("state") }), |ctx, a| {
+                    crate::mcp::tool_block_list(ctx.journal, a)
+                });
+            }
+            ["designer", "v1", "blocks", id] => {
+                return viewer(json!({ "id": id }), |ctx, a| {
+                    crate::mcp::tool_block_inspect(ctx.journal, a)
+                });
+            }
+            ["designer", "v1", "targets", id] => {
+                return viewer(json!({ "id": id }), |ctx, a| {
+                    crate::mcp::tool_target_inspect(ctx.journal, a)
+                });
+            }
+            ["designer", "v1", "attempts", id] => {
+                return viewer(json!({ "id": id }), crate::mcp::tool_attempt_inspect);
+            }
+            ["designer", "v1", "attempts", id, "log"] => {
+                return viewer(json!({ "id": id, "bytes": q("bytes") }), |ctx, a| {
+                    crate::mcp::tool_attempt_log_tail(ctx.journal, a)
+                });
+            }
+            ["designer", "v1", "suggestions"] => {
+                return viewer(json!({ "state": q("state") }), |ctx, a| {
+                    crate::mcp::tool_suggestion_list(ctx.journal, a)
+                });
+            }
+            ["designer", "v1", "rules"] => {
+                return viewer(json!({ "state": q("state") }), |ctx, a| {
+                    crate::mcp::tool_rule_list(ctx.journal, a)
+                });
+            }
+            ["designer", "v1", "rules", id] => {
+                return viewer(json!({ "id": id }), |ctx, a| {
+                    crate::mcp::tool_rule_inspect(ctx.journal, a)
+                });
+            }
+            ["designer", "v1", "curation-rules"] => {
+                return viewer(json!({ "state": q("state") }), |ctx, a| {
+                    crate::mcp::tool_curation_rule_list(ctx.journal, a)
+                });
+            }
+            ["designer", "v1", "curation-rules", id] => {
+                return viewer(json!({ "id": id }), |ctx, a| {
+                    crate::mcp::tool_curation_rule_inspect(ctx.journal, a)
+                });
+            }
+            ["designer", "v1", "closure-test-diff"] => {
+                return viewer(
+                    json!({ "baseline": q("baseline"), "current": q("current") }),
+                    |ctx, a| crate::mcp::tool_closure_test_diff(ctx.journal, a),
+                );
+            }
+            ["designer", "v1", "source-diff"] => {
+                return viewer(
+                    json!({
+                        "proposal_id": q("proposal_id"),
+                        "target_id": q("target_id"),
+                        "path": q("path"),
+                    }),
+                    crate::mcp::tool_source_diff,
+                );
+            }
+            _ => {}
         }
     }
 
@@ -351,6 +472,13 @@ pub fn handle_request(
         // Recipe language-server analysis. Read-only (Viewer): the
         // editor SPA posts the in-progress recipe text and gets back
         // diagnostics / canonical form. No journal writes, no state.
+        ("POST", ["journal", "query"]) => {
+            guarded(state, auth_header, Role::Viewer, |_claims, st| {
+                read_tool(st, |ctx| {
+                    crate::mcp::tool_journal_query(ctx.journal, &body_json)
+                })
+            })
+        }
         ("POST", ["recipes", "lint"]) => {
             guarded(state, auth_header, Role::Viewer, |_claims, st| {
                 recipes_lint(st, &body_json)
@@ -414,6 +542,13 @@ fn guarded(
         AuthorizationDecision::Granted => f(&claims, state),
         AuthorizationDecision::Denied { reason } => HttpResponse::err(403, reason),
     }
+}
+
+fn query_param(path: &str, key: &str) -> Option<String> {
+    let q = path.split_once('?')?.1;
+    q.split('&')
+        .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
+        .map(|v| v.replace('+', " "))
 }
 
 fn req_str(body: &Value, key: &str) -> Result<String, HttpResponse> {
@@ -3853,5 +3988,112 @@ mod tests {
             &json!({ "toml": recipe, "files": [{ "name": "patches/fix.patch", "text": "x" }] }).to_string(),
         );
         assert!(!codes(&with_blob.body).contains(&"patch-missing".to_string()), "{:?}", with_blob.body);
+    }
+
+    #[test]
+    fn query_param_reads_keys_and_decodes_plus() {
+        assert_eq!(query_param("/x?a=1&b=2", "b").as_deref(), Some("2"));
+        assert_eq!(query_param("/x?state=needs+review", "state").as_deref(), Some("needs review"));
+        assert_eq!(query_param("/x", "a"), None);
+        assert_eq!(query_param("/x?a=1", "b"), None);
+    }
+
+    const READ_COLLECTIONS: &[&str] = &[
+        "/designer/v1/closures",
+        "/designer/v1/proposals",
+        "/designer/v1/blocks",
+        "/designer/v1/suggestions",
+        "/designer/v1/rules",
+        "/designer/v1/curation-rules",
+    ];
+
+    #[test]
+    fn read_collections_require_a_token() {
+        let st = state_with(Some("dev"));
+        for path in READ_COLLECTIONS {
+            let r = handle_request(&st, "GET", path, None, "");
+            assert_eq!(r.status, 401, "{path} unauthenticated: {:?}", r.body);
+        }
+    }
+
+    #[test]
+    fn read_collections_answer_a_viewer_token() {
+        let st = state_with(Some("dev"));
+        for path in READ_COLLECTIONS {
+            let r = get(&st, path, Role::Viewer);
+            assert_eq!(r.status, 200, "{path}: {:?}", r.body);
+        }
+    }
+
+    #[test]
+    fn read_items_require_a_token_and_route_to_the_tool() {
+        let st = state_with(Some("dev"));
+        let items = [
+            "/designer/v1/closures/nope",
+            "/designer/v1/proposals/nope",
+            "/designer/v1/blocks/nope",
+            "/designer/v1/targets/nope",
+            "/designer/v1/attempts/nope",
+            "/designer/v1/attempts/nope/log",
+            "/designer/v1/rules/nope",
+            "/designer/v1/curation-rules/nope",
+        ];
+        for path in items {
+            assert_eq!(
+                handle_request(&st, "GET", path, None, "").status,
+                401,
+                "{path} unauthenticated"
+            );
+            // Routed and executed: the tool reports a missing row rather
+            // than the router reporting an unknown path.
+            let r = get(&st, path, Role::Viewer);
+            assert_ne!(r.status, 404, "{path} did not route: {:?}", r.body);
+        }
+    }
+
+    #[test]
+    fn journal_query_refuses_a_writing_statement() {
+        let st = state_with(Some("dev"));
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let r = handle_request(
+            &st,
+            "POST",
+            "/designer/v1/journal/query",
+            Some(&format!("Bearer {tok}")),
+            &json!({ "sql": "DELETE FROM closures" }).to_string(),
+        );
+        assert_eq!(r.status, 400, "{:?}", r.body);
+        assert!(
+            r.body["error"].as_str().unwrap().contains("read-only"),
+            "{:?}",
+            r.body
+        );
+    }
+
+    #[test]
+    fn journal_query_runs_a_select_for_a_viewer() {
+        let st = state_with(Some("dev"));
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let r = handle_request(
+            &st,
+            "POST",
+            "/designer/v1/journal/query",
+            Some(&format!("Bearer {tok}")),
+            &json!({ "sql": "SELECT name FROM closures" }).to_string(),
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+    }
+
+    #[test]
+    fn journal_query_requires_a_token() {
+        let st = state_with(Some("dev"));
+        let r = handle_request(
+            &st,
+            "POST",
+            "/designer/v1/journal/query",
+            None,
+            &json!({ "sql": "SELECT 1" }).to_string(),
+        );
+        assert_eq!(r.status, 401, "{:?}", r.body);
     }
 }

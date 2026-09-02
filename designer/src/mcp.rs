@@ -889,7 +889,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
     })
 }
 
-fn tool_closure_list(ctx: &Context<'_>) -> Result<Value, String> {
+pub(crate) fn tool_closure_list(ctx: &Context<'_>) -> Result<Value, String> {
     let journal = ctx.journal;
     let conn = journal.conn();
     let mut stmt = conn
@@ -960,7 +960,7 @@ fn target_counts_by_state(
     Ok(Value::Object(counts))
 }
 
-fn tool_target_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_target_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
     let id_str = args
         .get("id")
         .and_then(|v| v.as_str())
@@ -1017,7 +1017,7 @@ fn tool_target_inspect(journal: &Journal, args: &Value) -> Result<Value, String>
     }))
 }
 
-fn tool_block_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_block_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
     let id_str = args
         .get("id")
         .and_then(|v| v.as_str())
@@ -1161,7 +1161,7 @@ fn tool_recipe_lint(args: &Value) -> Result<Value, String> {
     Ok(result)
 }
 
-fn tool_closure_status(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_closure_status(journal: &Journal, args: &Value) -> Result<Value, String> {
     let name = arg_string(args, "name")?;
     let closure = journal
         .closure_by_name(&name)
@@ -1252,7 +1252,7 @@ fn plan_progress(targets: &[crate::rows::Target]) -> Vec<Value> {
         .collect()
 }
 
-fn tool_closure_test_diff(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_closure_test_diff(journal: &Journal, args: &Value) -> Result<Value, String> {
     use std::collections::BTreeMap;
     let baseline_name = arg_string(args, "baseline")?;
     let current_name = arg_string(args, "current")?;
@@ -1405,7 +1405,7 @@ fn closure_registry_for_target(journal: &Journal, target_id: &TargetId) -> Optio
     closure.registry
 }
 
-fn tool_attempt_inspect(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_attempt_inspect(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let journal = ctx.journal;
     let id_str = arg_string(args, "id")?;
     let id = AttemptId::from(id_str.as_str());
@@ -1438,7 +1438,7 @@ fn tool_attempt_inspect(ctx: &Context<'_>, args: &Value) -> Result<Value, String
     }))
 }
 
-fn tool_attempt_log_tail(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_attempt_log_tail(journal: &Journal, args: &Value) -> Result<Value, String> {
     use std::io::{Read, Seek, SeekFrom};
     const DEFAULT_BYTES: u64 = 4096;
     const MAX_BYTES: u64 = 262_144;
@@ -1507,7 +1507,7 @@ where
     }
 }
 
-fn tool_proposal_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_proposal_list(journal: &Journal, args: &Value) -> Result<Value, String> {
     let filter = resolve_state_filter::<ProposalState>(args, ProposalState::Pending)?;
     let rows = match filter {
         Some(s) => journal
@@ -1550,7 +1550,7 @@ fn tool_proposal_list(journal: &Journal, args: &Value) -> Result<Value, String> 
     Ok(json!({ "proposals": proposals }))
 }
 
-fn tool_proposal_inspect(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_proposal_inspect(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let journal = ctx.journal;
     let id_str = arg_string(args, "id")?;
     let id = ProposalId::from(id_str.as_str());
@@ -1597,7 +1597,7 @@ fn tool_proposal_inspect(ctx: &Context<'_>, args: &Value) -> Result<Value, Strin
     }))
 }
 
-fn tool_source_diff(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_source_diff(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let journal = ctx.journal;
     let proposal_id = args.get("proposal_id").and_then(|v| v.as_str());
     let target_id = args.get("target_id").and_then(|v| v.as_str());
@@ -1730,7 +1730,7 @@ fn tool_source_diff(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     }))
 }
 
-fn tool_block_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_block_list(journal: &Journal, args: &Value) -> Result<Value, String> {
     let filter = resolve_state_filter::<BlockState>(args, BlockState::Open)?;
     let rows = match filter {
         Some(s) => journal
@@ -1767,7 +1767,7 @@ fn tool_block_list(journal: &Journal, args: &Value) -> Result<Value, String> {
     Ok(json!({ "blocks": blocks }))
 }
 
-fn tool_suggestion_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_suggestion_list(journal: &Journal, args: &Value) -> Result<Value, String> {
     let filter = resolve_state_filter::<SuggestionState>(args, SuggestionState::Pending)?;
     let rows = match filter {
         Some(s) => journal
@@ -2497,7 +2497,7 @@ fn rule_json(r: &crate::rows::KnowledgeRule) -> Value {
     })
 }
 
-fn tool_rule_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_rule_list(journal: &Journal, args: &Value) -> Result<Value, String> {
     let filter = resolve_state_filter::<RuleState>(args, RuleState::Candidate)?;
     let rows = match filter {
         Some(s) => journal
@@ -2520,7 +2520,7 @@ fn tool_rule_list(journal: &Journal, args: &Value) -> Result<Value, String> {
     Ok(json!({ "rules": rules }))
 }
 
-fn tool_rule_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_rule_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
     let id_str = arg_string(args, "id")?;
     let id = crate::id::RuleId::from(id_str.as_str());
     let rule = journal
@@ -2732,7 +2732,7 @@ fn tool_curation_rule_add(ctx: &Context<'_>, args: &Value) -> Result<Value, Stri
     }))
 }
 
-fn tool_curation_rule_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_curation_rule_list(journal: &Journal, args: &Value) -> Result<Value, String> {
     let filter = resolve_state_filter::<crate::model::CurationRuleState>(
         args,
         crate::model::CurationRuleState::Active,
@@ -2744,7 +2744,7 @@ fn tool_curation_rule_list(journal: &Journal, args: &Value) -> Result<Value, Str
     Ok(json!({ "rules": rules }))
 }
 
-fn tool_curation_rule_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_curation_rule_inspect(journal: &Journal, args: &Value) -> Result<Value, String> {
     let id_str = arg_string(args, "id")?;
     let id = crate::id::CurationRuleId::from(id_str.as_str());
     let rule = journal
@@ -3080,7 +3080,7 @@ fn tool_suggestion_accept(ctx: &Context<'_>, args: &Value) -> Result<Value, Stri
     }))
 }
 
-fn tool_journal_query(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_journal_query(journal: &Journal, args: &Value) -> Result<Value, String> {
     const DEFAULT_LIMIT: usize = 100;
     const MAX_LIMIT: usize = 1000;
 
