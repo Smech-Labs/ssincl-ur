@@ -38,6 +38,7 @@ pub mod license_scan;
 pub mod malware_scan;
 pub mod manifest_scan;
 pub mod mcp;
+pub mod mcp_client;
 pub mod model;
 pub mod promote;
 pub mod proposal_diff;

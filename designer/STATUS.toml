@@ -4,6 +4,36 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-09-01"
 notes = """
+2026-09-01 (third pass): designer-mcp is a client. It takes --socket
+and --token-file, talks to designer-api over its unix socket, and no
+longer opens the journal or resolves a data root at all -- the
+positional <data-root> argument is gone. New module mcp_client
+carries the tool -> endpoint table and reuses mcp::tools_list_result,
+filtered: attempt_replay and rust_plan have no endpoint (the first
+needs a dispatcher handle designer-api lacks, the second stages a
+recipe tree on the *caller's* filesystem, which does not survive
+being run server-side), so a client never advertises a tool it
+cannot route. A test walks every advertised tool through route() and
+fails if any is unreachable.
+
+Fails closed at startup, by request: an unreachable socket, a missing
+or empty token file, or a token the server rejects all exit non-zero
+before serving. A session that cannot authenticate has nothing to
+offer, and dying at startup makes the misconfiguration obvious
+instead of surfacing as every tool call failing later.
+
+Path segments are percent-encoded, so an id carrying ../ cannot
+invent a route segment (pinned by a test).
+
+NOT yet done, and required before this is usable: designer-api still
+binds <root>/state/designer-api.sock inside 0750 dispatch:dispatch,
+so a non-dispatch UID gets EACCES on connect -- verified by hand.
+That is the socket-activation work (ListenStream in /run/dispatcher,
+SocketMode=0660, SocketGroup=). And nothing mints curator tokens for
+MCP UIDs yet. .mcp.json is deliberately untouched: pointing it at the
+new flags before those two land would break every agent's
+designer-mcp.
+
 2026-09-01 (second pass): target_abandon and seed_attach_upstream got
 Curator-gated endpoints -- POST targets/{id}/abandon and
 targets/{id}/attach-upstream. Both take the actor from the verified

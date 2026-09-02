@@ -223,7 +223,7 @@ pub fn handle_request(ctx: &Context<'_>, req: Request) -> Option<String> {
     })
 }
 
-fn initialize_result() -> Value {
+pub(crate) fn initialize_result() -> Value {
     json!({
         "protocolVersion": PROTOCOL_VERSION,
         "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION },
@@ -231,7 +231,7 @@ fn initialize_result() -> Value {
     })
 }
 
-fn tools_list_result() -> Value {
+pub(crate) fn tools_list_result() -> Value {
     json!({
         "tools": [
             {
