@@ -82,6 +82,7 @@ make seed-recipes           # the stage1 floor recipes + closure
 | `/var/cache/dispatcher/` | regenerable: build trees, source cache |
 | `/var/log/dispatcher/jobs/` | per-job build logs |
 | `/run/dispatcher/` | sockets |
+| `/run/designer-api/` | designer-api's socket, group-readable by `designer-client` |
 
 Every daemon runs as the non-root `dispatch` user. The full contract,
 including why `/etc` and the topology are separate files, is
@@ -89,6 +90,25 @@ including why `/etc` and the topology are separate files, is
 
 To try any of this against a throwaway tree instead of your system,
 `ROOT=<dir>` re-roots all of it and the whole flow runs unprivileged.
+
+## MCP sessions
+
+`designer-mcp` talks to `designer-api` over a socket and never opens the
+journal, so a session needs no access to `/var/lib/dispatcher`. It needs
+the `designer-client` group and a token:
+
+```
+sudo systemctl enable --now designer-api.socket
+sudo usermod -aG designer-client "$NAME"      # log out and back in
+mkdir -p ~/.config/urlinux
+sudo -u dispatch dispatch token-mint --role curator --sub "$NAME" \
+  > ~/.config/urlinux/designer-token
+```
+
+The group buys `connect(2)` on that one socket and nothing else. What
+the session may do is its token's role from the table above, checked
+server-side. A missing or rejected token fails at startup, not at the
+first tool call.
 
 ## Documentation
 
