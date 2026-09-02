@@ -35,6 +35,7 @@ dispatch-token = { path = "../dispatch-token" }
 libc = { workspace = true }
 # Shared JSON-RPC 2.0 line-delimited stdio transport (the MCP wire
 # layer); extracted from this crate's mcp.rs.
+mcp-api-client = { path = "../mcp-api-client" }
 mcp-stdio = { path = "../mcp-stdio" }
 # Synchronous HTTP/1.1 over a Unix socket, both directions (client
 # for the dispatcher API, serve harness for designer-api). Sync by

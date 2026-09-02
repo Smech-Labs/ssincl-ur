@@ -1405,6 +1405,7 @@ dependencies = [
  "hex",
  "libc",
  "lzma-rs",
+ "mcp-api-client",
  "mcp-stdio",
  "pgp",
  "pkg-fetch",
