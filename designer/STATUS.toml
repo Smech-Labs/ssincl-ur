@@ -4,6 +4,32 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-09-01"
 notes = """
+2026-09-02 (recipe comments): recipe_gen ported from toml::Value to
+toml_edit::DocumentMut, so an author's inline comments survive an
+update. They were being dropped at parse time -- toml::Value is a pure
+data model -- which meant recipe_fmt, which does preserve comments and
+has six tests for it, was handed a document with none left. F6 was
+unsatisfiable no matter how the canonicalizer behaved.
+
+All six writers were affected: set_overrides_build_serial,
+set_overrides_build_hardening, stamp_probe_args, add_build_dep,
+redo_from_recipe (the `redo` MCP tool) and clone_recipe_with_release
+(the version-bump clone). All six are now covered by a test that holds
+them to F6, plus a second that asserts the edits still land -- keeping
+comments is worth nothing if the mutation stopped working.
+
+write_stub keeps toml::Value through the new write_recipe_value: it
+builds a document from scratch, so there is nothing to preserve and no
+reason to carry the heavier API. Replacing a value uses
+set_value_keeping_decor rather than a plain insert, because a
+same-line trailing comment lives in the value's decor suffix and
+recipe_fmt reads it back from there -- `release = 1 # bumped by hand`
+keeps its note across a bump.
+
+Not addressed, and worth a decision: nothing knows when a comment has
+gone stale. A TOFU date or a CVE note now rides along onto a bumped
+version where it may no longer be true.
+
 2026-09-02: recipe_lint reached the endpoint but got a thinner answer
 than the tool advertises. The tool documents {source, clean, diff,
 canonical} plus {diagnostics, lint_clean}; POST recipes/lint returned

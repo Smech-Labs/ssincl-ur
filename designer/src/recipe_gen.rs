@@ -14,9 +14,15 @@
 //! probe-specific args or patches fail their first attempt and the
 //! operator iterates from a real candidate dir.
 //!
-//! Every writer routes through [`write_recipe_doc`], which serializes
-//! the mutated `toml::Value` and hands it to the single canonicalizer
-//! ([`crate::recipe_fmt`]). That guarantees the recipes.md F1-F6 form
+//! Edits route through [`write_recipe_doc`], which round-trips a
+//! `toml_edit::DocumentMut` -- comments and all -- into the single
+//! canonicalizer ([`crate::recipe_fmt`]). Recipes built from scratch go
+//! through [`write_recipe_value`] instead, where there is nothing to
+//! preserve. The distinction is the whole point: `toml::Value` drops
+//! comments at parse time, so an edit that went through it handed the
+//! canonicalizer a document with none left to keep, and F6 was
+//! unsatisfiable no matter how carefully `recipe_fmt` behaved.
+//! Both writers guarantee the recipes.md F1-F6 form
 //! (R1 section order, N-V-R / source / patch key order, single-space
 //! `=`, one-per-line `[*_deps]`) on every stub and mutation, identical
 //! to what `designer lint` enforces. Recipe mutation helpers
@@ -28,6 +34,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use toml_edit::{DocumentMut, Item, Table};
 use ulid::Ulid;
 
 use crate::error::Error;
@@ -363,7 +370,7 @@ pub fn write_stub(dirs: &DataDirs, recipe: &StubRecipe<'_>) -> Result<PathBuf, E
     build_deps.insert("host_only".to_string(), toml::Value::Array(Vec::new()));
     doc.insert("build_deps".to_string(), toml::Value::Table(build_deps));
 
-    write_recipe_doc(&candidate_dir, &toml::Value::Table(doc))?;
+    write_recipe_value(&candidate_dir, &toml::Value::Table(doc))?;
     let _ = recipe.size;
     Ok(candidate_dir)
 }
@@ -418,9 +425,7 @@ pub fn set_overrides_build_serial(
 ) -> Result<PathBuf, Error> {
     let (candidate_dir, mut doc) = clone_and_load_recipe(dirs, src_recipe_dir, name)?;
     let root = recipe_root_table(&mut doc, &candidate_dir)?;
-    let build = root
-        .entry("build".to_string())
-        .or_insert_with(|| toml::Value::Table(toml::value::Table::new()));
+    let build = root.entry("build").or_insert_with(toml_edit::table);
     let build_tbl = build.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
         field: "recipe.toml [build]",
         reason: format!(
@@ -428,7 +433,7 @@ pub fn set_overrides_build_serial(
             candidate_dir.join("recipe.toml").display()
         ),
     })?;
-    build_tbl.insert("serial".to_string(), toml::Value::Boolean(serial));
+    set_value_keeping_decor(build_tbl.entry("serial").or_insert(Item::None), serial);
     write_recipe_doc(&candidate_dir, &doc)?;
     Ok(candidate_dir)
 }
@@ -447,9 +452,7 @@ pub fn set_overrides_build_hardening(
 ) -> Result<PathBuf, Error> {
     let (candidate_dir, mut doc) = clone_and_load_recipe(dirs, src_recipe_dir, name)?;
     let root = recipe_root_table(&mut doc, &candidate_dir)?;
-    let build = root
-        .entry("build".to_string())
-        .or_insert_with(|| toml::Value::Table(toml::value::Table::new()));
+    let build = root.entry("build").or_insert_with(toml_edit::table);
     let build_tbl = build.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
         field: "recipe.toml [build]",
         reason: format!(
@@ -457,7 +460,7 @@ pub fn set_overrides_build_hardening(
             candidate_dir.join("recipe.toml").display()
         ),
     })?;
-    build_tbl.insert("hardening".to_string(), toml::Value::Boolean(hardening));
+    set_value_keeping_decor(build_tbl.entry("hardening").or_insert(Item::None), hardening);
     write_recipe_doc(&candidate_dir, &doc)?;
     Ok(candidate_dir)
 }
@@ -471,9 +474,7 @@ pub fn stamp_probe_args(
 ) -> Result<PathBuf, Error> {
     let (candidate_dir, mut doc) = clone_and_load_recipe(dirs, src_recipe_dir, name)?;
     let root = recipe_root_table(&mut doc, &candidate_dir)?;
-    let pa = root
-        .entry("probe_args".to_string())
-        .or_insert_with(|| toml::Value::Table(toml::value::Table::new()));
+    let pa = root.entry("probe_args").or_insert_with(toml_edit::table);
     let pa_tbl = pa.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
         field: "recipe.toml [probe_args]",
         reason: format!(
@@ -485,8 +486,8 @@ pub fn stamp_probe_args(
         let mut merged: Vec<String> = if replace {
             Vec::new()
         } else {
-            match pa_tbl.get(probe) {
-                Some(toml::Value::Array(existing)) => existing
+            match pa_tbl.get(probe).map(|i| i.as_array()) {
+                Some(Some(existing)) => existing
                     .iter()
                     .map(|v| {
                         v.as_str().map(str::to_string).ok_or(Error::ConfigInvalid {
@@ -495,7 +496,7 @@ pub fn stamp_probe_args(
                         })
                     })
                     .collect::<Result<_, _>>()?,
-                Some(_) => {
+                Some(None) => {
                     return Err(Error::ConfigInvalid {
                         field: "recipe.toml [probe_args]",
                         reason: format!("[probe_args].{probe} is not an array of strings"),
@@ -509,10 +510,8 @@ pub fn stamp_probe_args(
                 merged.push(a.clone());
             }
         }
-        pa_tbl.insert(
-            probe.clone(),
-            toml::Value::Array(merged.into_iter().map(toml::Value::String).collect()),
-        );
+        let arr: toml_edit::Array = merged.into_iter().collect();
+        set_value_keeping_decor(pa_tbl.entry(probe).or_insert(Item::None), arr);
     }
     write_recipe_doc(&candidate_dir, &doc)?;
     Ok(candidate_dir)
@@ -525,7 +524,7 @@ fn clone_and_load_recipe(
     dirs: &DataDirs,
     src_recipe_dir: &Path,
     name: &str,
-) -> Result<(PathBuf, toml::Value), Error> {
+) -> Result<(PathBuf, DocumentMut), Error> {
     if !src_recipe_dir.join("recipe.toml").is_file() {
         return Err(Error::ConfigInvalid {
             field: "recipe.toml",
@@ -545,7 +544,7 @@ fn clone_and_load_recipe(
         field: "recipe.toml",
         reason: format!("{} is not UTF-8", recipe_path.display()),
     })?;
-    let doc: toml::Value = toml::from_str(text).map_err(|e| Error::ConfigInvalid {
+    let doc: DocumentMut = text.parse().map_err(|e| Error::ConfigInvalid {
         field: "recipe.toml",
         reason: format!("parse {}: {e}", recipe_path.display()),
     })?;
@@ -553,22 +552,40 @@ fn clone_and_load_recipe(
 }
 
 fn recipe_root_table<'a>(
-    doc: &'a mut toml::Value,
-    candidate_dir: &Path,
-) -> Result<&'a mut toml::value::Table, Error> {
-    doc.as_table_mut().ok_or_else(|| Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: format!(
-            "{} root is not a table",
-            candidate_dir.join("recipe.toml").display()
-        ),
-    })
+    doc: &'a mut DocumentMut,
+    _candidate_dir: &Path,
+) -> Result<&'a mut Table, Error> {
+    Ok(doc.as_table_mut())
+}
+
+/// Replace a value while keeping its decor -- the whitespace and any
+/// same-line trailing comment belong to the line, not to the value
+/// being swapped in, and `recipe_fmt` reads them back out of the
+/// suffix when it re-emits.
+fn set_value_keeping_decor(item: &mut Item, new: impl Into<toml_edit::Value>) {
+    let new = new.into();
+    match item.as_value_mut() {
+        Some(old) => {
+            let decor = old.decor().clone();
+            *old = new;
+            *old.decor_mut() = decor;
+        }
+        None => *item = Item::Value(new),
+    }
 }
 
 /// Write `recipe.toml` in canonical F1-F6 form via the single
 /// canonicalizer ([`crate::recipe_fmt`]), so designer-written stubs and
 /// the `designer lint` gate agree byte-for-byte.
-fn write_recipe_doc(candidate_dir: &Path, doc: &toml::Value) -> Result<(), Error> {
+fn write_recipe_doc(candidate_dir: &Path, doc: &DocumentMut) -> Result<(), Error> {
+    let text = crate::recipe_fmt::format_recipe(&doc.to_string())?;
+    write_atomic(&candidate_dir.join("recipe.toml"), text.as_bytes())
+}
+
+/// Write a recipe built from scratch, where there are no comments to
+/// carry. The edit paths use [`write_recipe_doc`], which round-trips
+/// through `toml_edit` so an author's comments survive.
+fn write_recipe_value(candidate_dir: &Path, doc: &toml::Value) -> Result<(), Error> {
     let text = render_recipe_doc(doc)?;
     write_atomic(&candidate_dir.join("recipe.toml"), text.as_bytes())
 }
@@ -600,7 +617,7 @@ pub fn add_build_dep(
         field: "recipe.toml",
         reason: format!("{} is not UTF-8", src_recipe_path.display()),
     })?;
-    let mut doc: toml::Value = toml::from_str(text).map_err(|e| Error::ConfigInvalid {
+    let mut doc: DocumentMut = text.parse().map_err(|e| Error::ConfigInvalid {
         field: "recipe.toml",
         reason: format!("parse {}: {e}", src_recipe_path.display()),
     })?;
@@ -633,7 +650,7 @@ pub fn redo_from_recipe(
         field: "recipe.toml",
         reason: format!("{} is not UTF-8", src_recipe_path.display()),
     })?;
-    let mut doc: toml::Value = toml::from_str(text).map_err(|e| Error::ConfigInvalid {
+    let mut doc: DocumentMut = text.parse().map_err(|e| Error::ConfigInvalid {
         field: "recipe.toml",
         reason: format!("parse {}: {e}", src_recipe_path.display()),
     })?;
@@ -670,7 +687,7 @@ pub fn clone_recipe_with_release(
         field: "recipe.toml",
         reason: format!("{} is not UTF-8", src_recipe_path.display()),
     })?;
-    let mut doc: toml::Value = toml::from_str(text).map_err(|e| Error::ConfigInvalid {
+    let mut doc: DocumentMut = text.parse().map_err(|e| Error::ConfigInvalid {
         field: "recipe.toml",
         reason: format!("parse {}: {e}", src_recipe_path.display()),
     })?;
@@ -688,14 +705,14 @@ pub fn clone_recipe_with_release(
 /// strictness) so a malformed recipe is rejected loudly rather than
 /// silently gaining a release key.
 fn set_recipe_release(
-    doc: &mut toml::Value,
+    doc: &mut DocumentMut,
     candidate_dir: &Path,
     release: u32,
 ) -> Result<(), Error> {
     let root = recipe_root_table(doc, candidate_dir)?;
     let recipe = root
         .get_mut("recipe")
-        .and_then(|v| v.as_table_mut())
+        .and_then(Item::as_table_mut)
         .ok_or_else(|| Error::ConfigInvalid {
             field: "recipe.toml [recipe]",
             reason: format!(
@@ -703,9 +720,9 @@ fn set_recipe_release(
                 candidate_dir.join("recipe.toml").display()
             ),
         })?;
-    recipe
-        .get("release")
-        .and_then(toml::Value::as_integer)
+    let item = recipe
+        .get_mut("release")
+        .filter(|i| i.as_integer().is_some())
         .ok_or_else(|| Error::ConfigInvalid {
             field: "recipe.toml [recipe].release",
             reason: format!(
@@ -713,7 +730,7 @@ fn set_recipe_release(
                 candidate_dir.join("recipe.toml").display()
             ),
         })?;
-    recipe.insert("release".to_string(), toml::Value::Integer(release as i64));
+    set_value_keeping_decor(item, release as i64);
     Ok(())
 }
 
@@ -742,11 +759,11 @@ pub fn set_candidate_meta(
 
 /// Increment `[recipe].release` by one in `doc`, returning the new
 /// value.
-fn bump_recipe_release(doc: &mut toml::Value, candidate_dir: &Path) -> Result<u32, Error> {
+fn bump_recipe_release(doc: &mut DocumentMut, candidate_dir: &Path) -> Result<u32, Error> {
     let root = recipe_root_table(doc, candidate_dir)?;
     let recipe = root
         .get_mut("recipe")
-        .and_then(|v| v.as_table_mut())
+        .and_then(Item::as_table_mut)
         .ok_or_else(|| Error::ConfigInvalid {
             field: "recipe.toml [recipe]",
             reason: format!(
@@ -754,9 +771,9 @@ fn bump_recipe_release(doc: &mut toml::Value, candidate_dir: &Path) -> Result<u3
                 candidate_dir.join("recipe.toml").display()
             ),
         })?;
-    let current = recipe
-        .get("release")
-        .and_then(toml::Value::as_integer)
+    let item = recipe
+        .get_mut("release")
+        .filter(|i| i.as_integer().is_some())
         .ok_or_else(|| Error::ConfigInvalid {
             field: "recipe.toml [recipe].release",
             reason: format!(
@@ -764,8 +781,8 @@ fn bump_recipe_release(doc: &mut toml::Value, candidate_dir: &Path) -> Result<u3
                 candidate_dir.join("recipe.toml").display()
             ),
         })?;
-    let next = current + 1;
-    recipe.insert("release".to_string(), toml::Value::Integer(next));
+    let next = item.as_integer().unwrap_or(0) + 1;
+    set_value_keeping_decor(item, next);
     Ok(next as u32)
 }
 
@@ -824,27 +841,22 @@ fn collect_recipe_files(
     Ok(())
 }
 
-fn mutate_build_deps(doc: &mut toml::Value, dep: &str) -> Result<(), Error> {
-    let root = doc.as_table_mut().ok_or(Error::ConfigInvalid {
-        field: "recipe.toml",
-        reason: "top-level must be a table".into(),
-    })?;
-    let bd = root
-        .entry("build_deps".to_string())
-        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
+fn mutate_build_deps(doc: &mut DocumentMut, dep: &str) -> Result<(), Error> {
+    let root = doc.as_table_mut();
+    let bd = root.entry("build_deps").or_insert_with(toml_edit::table);
     let bd_table = bd.as_table_mut().ok_or(Error::ConfigInvalid {
         field: "recipe.toml[build_deps]",
         reason: "must be a table".into(),
     })?;
     let needed = bd_table
-        .entry("needed".to_string())
-        .or_insert_with(|| toml::Value::Array(Vec::new()));
-    let arr = needed.as_array_mut().ok_or(Error::ConfigInvalid {
+        .entry("needed")
+        .or_insert_with(|| Item::Value(toml_edit::Array::new().into()));
+    let existing = needed.as_array().ok_or(Error::ConfigInvalid {
         field: "recipe.toml[build_deps].needed",
         reason: "must be an array of strings".into(),
     })?;
-    let mut names: Vec<String> = Vec::with_capacity(arr.len() + 1);
-    for v in arr.iter() {
+    let mut names: Vec<String> = Vec::with_capacity(existing.len() + 1);
+    for v in existing.iter() {
         let s = v.as_str().ok_or(Error::ConfigInvalid {
             field: "recipe.toml[build_deps].needed",
             reason: "every entry must be a string".into(),
@@ -854,7 +866,8 @@ fn mutate_build_deps(doc: &mut toml::Value, dep: &str) -> Result<(), Error> {
     names.push(dep.to_string());
     names.sort();
     names.dedup();
-    *arr = names.into_iter().map(toml::Value::String).collect();
+    let arr: toml_edit::Array = names.into_iter().collect();
+    set_value_keeping_decor(needed, arr);
     Ok(())
 }
 
@@ -1989,8 +2002,6 @@ sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
     /// parse time, so by the time the canonicalizer runs there is
     /// nothing left to preserve.
     #[test]
-    #[ignore = "known bug: the mutation path parses into toml::Value, which \
-                drops comments at parse time; needs the port to toml_edit"]
     fn redo_from_recipe_keeps_the_authors_comments() {
         const COMMENTED: &str = r#"# why this package is pinned here
 [recipe]
@@ -2022,5 +2033,99 @@ sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
             got.contains("TOFU 2026-01-02"),
             "provenance comment lost:\n{got}"
         );
+    }
+
+    const COMMENTED_RECIPE: &str = r#"# why this package is pinned here
+[recipe]
+name = "m4"
+version = "1.4.19"
+release = 1 # bumped by hand after the CVE
+description = "GNU m4"
+license_hint = "GPL-3.0-or-later"
+
+[[source]]
+name = "main"
+# TOFU 2026-01-02, key rotated upstream
+url = "https://example.invalid/m4.tar.gz"
+sha256 = "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96"
+
+[build_deps]
+needed = ["gcc"]
+"#;
+
+    fn assert_comments_survived(out: &Path, op: &str) {
+        let got = std::fs::read_to_string(out.join("recipe.toml")).unwrap();
+        for c in [
+            "why this package is pinned here",
+            "TOFU 2026-01-02",
+            "bumped by hand after the CVE",
+        ] {
+            assert!(got.contains(c), "{op} lost {c:?}:\n{got}");
+        }
+    }
+
+    /// Every writer routes through write_recipe_doc, so every one of
+    /// them used to drop the author's comments. F6 says they are
+    /// preserved; this is the whole set held to it.
+    #[test]
+    fn every_mutating_op_keeps_the_authors_comments() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, COMMENTED_RECIPE);
+
+        let out = set_overrides_build_serial(&dirs, &src, "m4", true).unwrap();
+        assert_comments_survived(&out, "set_overrides_build_serial");
+
+        let out = set_overrides_build_hardening(&dirs, &src, "m4", false).unwrap();
+        assert_comments_survived(&out, "set_overrides_build_hardening");
+
+        let mut probes = BTreeMap::new();
+        probes.insert("configure".to_string(), vec!["--disable-nls".to_string()]);
+        let out = stamp_probe_args(&dirs, &src, "m4", &probes, false).unwrap();
+        assert_comments_survived(&out, "stamp_probe_args");
+
+        let out = add_build_dep(&dirs, &src, "m4", "make").unwrap();
+        assert_comments_survived(&out, "add_build_dep");
+
+        let out = clone_recipe_with_release(&dirs, "m4", &src, 7).unwrap();
+        assert_comments_survived(&out, "clone_recipe_with_release");
+
+        let (out, _) = redo_from_recipe(&dirs, "m4", &src, true).unwrap();
+        assert_comments_survived(&out, "redo_from_recipe");
+    }
+
+    /// The mutations still have to land. Preserving comments is worth
+    /// nothing if the edit itself stopped working.
+    #[test]
+    fn mutations_still_apply_through_the_toml_edit_path() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_recipe_dir(&tmp, COMMENTED_RECIPE);
+        let read = |d: &Path| std::fs::read_to_string(d.join("recipe.toml")).unwrap();
+
+        let out = set_overrides_build_serial(&dirs, &src, "m4", true).unwrap();
+        assert!(read(&out).contains("serial = true"), "{}", read(&out));
+
+        let out = set_overrides_build_hardening(&dirs, &src, "m4", false).unwrap();
+        assert!(read(&out).contains("hardening = false"), "{}", read(&out));
+
+        let mut probes = BTreeMap::new();
+        probes.insert("configure".to_string(), vec!["--disable-nls".to_string()]);
+        let out = stamp_probe_args(&dirs, &src, "m4", &probes, false).unwrap();
+        assert!(read(&out).contains("--disable-nls"), "{}", read(&out));
+
+        let out = add_build_dep(&dirs, &src, "m4", "make").unwrap();
+        let got = read(&out);
+        assert!(got.contains("\"gcc\""), "{got}");
+        assert!(got.contains("\"make\""), "{got}");
+
+        // An absolute stamp, and an increment off the source's own value.
+        let out = clone_recipe_with_release(&dirs, "m4", &src, 7).unwrap();
+        assert!(read(&out).contains("release = 7"), "{}", read(&out));
+        let (out, bumped) = redo_from_recipe(&dirs, "m4", &src, true).unwrap();
+        assert_eq!(bumped, Some(2));
+        assert!(read(&out).contains("release = 2"), "{}", read(&out));
     }
 }
