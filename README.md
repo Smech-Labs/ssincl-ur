@@ -105,6 +105,7 @@ sudo usermod -aG designer-client "$NAME"      # log out and back in
 mkdir -p ~/.config/urlinux
 sudo -u dispatch dispatch token-mint --role curator --sub "$NAME" \
   > ~/.config/urlinux/designer-token
+chmod 600 ~/.config/urlinux/designer-token    # it is a bearer credential
 ```
 
 The group buys `connect(2)` on that one socket and nothing else. What
