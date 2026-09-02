@@ -4,6 +4,24 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-09-01"
 notes = """
+2026-09-01 (fourth pass): designer-api is socket-activated. New
+designer-api.socket binds /run/designer-api/designer-api.sock at
+0660 dispatch:designer-client, and the service Requires= it.
+
+The socket gets its own runtime directory rather than living in the
+shared /run/dispatcher. A client UID needs +x on the directory holding
+the socket, and /run/dispatcher is 0750 dispatch:dispatch; widening it
+would mean keeping RuntimeDirectoryMode in step across four units in
+three crates, where the last service to start wins the chmod -- one
+restart of a peer would silently take the boundary away. NOTE this is
+a divergence from docs/design/deployment-layout.md, which says
+/run/dispatcher holds "api.sock and friends"; the doc is the
+maintainer's to update or overrule.
+
+designer-mcp's default socket follows. designer-api's usage text also
+corrected: it still advertised a positional <data-root> that the
+shared uds_http::cli parser rejects outright.
+
 2026-09-01 (third pass): designer-mcp is a client. It takes --socket
 and --token-file, talks to designer-api over its unix socket, and no
 longer opens the journal or resolves a data root at all -- the

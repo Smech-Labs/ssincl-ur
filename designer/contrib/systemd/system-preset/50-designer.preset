@@ -1,3 +1,8 @@
 # The recipe-crafting loop and its approval surface.
 enable designer-run.service
 enable designer-api.service
+# systemd binds this and hands designer-api the descriptor, which is
+# the only way the socket carries SocketGroup=designer-client. The
+# service Requires= it, so leaving it disabled would keep the service
+# from starting at all.
+enable designer-api.socket

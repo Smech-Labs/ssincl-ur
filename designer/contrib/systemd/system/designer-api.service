@@ -5,12 +5,17 @@ Requires=dispatcher-init.service
 After=dispatcher-init.service
 Wants=designer-run.service
 After=designer-run.service
+# systemd binds the socket and passes it in, which is the only way it
+# carries SocketGroup=designer-client. Without the socket unit the
+# service binds for itself and the socket is dispatch-only.
+Requires=designer-api.socket
+After=designer-api.socket
 
 [Service]
 Type=simple
 User=dispatch
 Group=dispatch
-ExecStart=/usr/bin/designer-api serve
+ExecStart=/usr/bin/designer-api serve --socket /run/designer-api/designer-api.sock
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM

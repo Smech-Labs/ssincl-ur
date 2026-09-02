@@ -225,17 +225,23 @@ const USAGE: &str = "\
 designer-api -- HTTP approval surface over the design journal
 
 usage:
-    designer-api serve [<data-root>] [--socket PATH]
-                                  [--auth-verify-key-hex HEX | --auth-verify-key-file PATH]
-        Serve /designer/v1/* on a Unix socket (default
-        <root>/state/designer-api.sock from the resolved data root;
-        <data-dir>/state/designer-api.sock only when no data root is set).
-        The verification key is
-        resolved as: --auth-verify-key-hex, else --auth-verify-key-file,
-        else <data-dir>/keys/auth.pub.hex, else auth-dev.pub.hex. Note
-        the journal + config come from <data-dir>, but the socket and
-        keys often belong to the dispatcher tree -- pass --socket and
-        --auth-verify-key-file when they differ (see
+    designer-api serve [--socket PATH]
+                       [--auth-verify-key-hex HEX | --auth-verify-key-file PATH]
+        Serve /designer/v1/* on a Unix socket. Paths are compiled in and
+        not configurable (docs/design/deployment-layout.md); a positional
+        data root is rejected.
+
+        Under designer-api.socket systemd binds the socket and passes the
+        descriptor, which is how it carries SocketGroup=designer-client --
+        --socket is then only the path named in errors. Started without
+        the socket unit the service binds --socket itself, and the result
+        is reachable by the dispatch user alone.
+
+        The verification key is resolved as: --auth-verify-key-hex, else
+        --auth-verify-key-file, else <data-dir>/keys/auth.pub.hex, else
+        auth-dev.pub.hex. The journal and config come from the state
+        tree while the socket and keys belong to the dispatcher tree, so
+        pass --socket and --auth-verify-key-file when they differ (see
         systemd/designer-api.service).
     designer-api version
 

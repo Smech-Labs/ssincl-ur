@@ -1,0 +1,28 @@
+[Unit]
+Description=urlinux designer-api socket (RBAC-gated design journal API)
+Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
+PartOf=designer-api.service
+
+[Socket]
+# Its own runtime directory rather than the shared /run/dispatcher.
+# A client UID needs +x on the directory holding the socket, and
+# /run/dispatcher is 0750 dispatch:dispatch. Widening it would mean
+# keeping RuntimeDirectoryMode in step across four units in three
+# crates, where the last service to start wins the chmod -- one restart
+# of a peer would silently take the boundary away. This directory has
+# one owner.
+RuntimeDirectory=designer-api
+RuntimeDirectoryMode=0755
+ListenStream=/run/designer-api/designer-api.sock
+SocketUser=dispatch
+SocketGroup=designer-client
+# The point of activation: systemd binds the socket, so it carries a
+# group the service's own umask could never set. Membership in
+# designer-client is permission to *speak* to designer-api -- not
+# permission to read anything. What a caller may do is its token's
+# role, checked server-side against docs/design/rbac.md.
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

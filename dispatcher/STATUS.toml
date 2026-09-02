@@ -4,6 +4,14 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-01"
 notes = """
+2026-09-01: sysusers.d grows a `designer-client` group. Membership is
+permission to connect(2) on designer-api's socket and nothing else --
+what a member may then do is its PASETO token's role, enforced by
+designer-api. Deliberately not the `dispatch` group, which carries the
+journal, the repo, the recipe trees and the dispatcher control socket,
+none of which an MCP session needs. No user is added; an operator
+grants it per account. Nothing else in this component changed.
+
 2026-09-01 (converge pre-flight CPU): the closed-set pre-flight rebuilt
 its whole resolver index from scratch on every convergence pass, and a
 pass runs on every build completion (500ms debounce), not just the

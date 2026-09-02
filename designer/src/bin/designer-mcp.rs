@@ -17,7 +17,7 @@ use designer::mcp_client::{self, ApiClient};
 
 /// Where designer-api binds by default. A compiled-in constant, per
 /// the fixed-path contract in docs/design/deployment-layout.md.
-const DEFAULT_SOCKET: &str = "/var/lib/dispatcher/state/designer-api.sock";
+const DEFAULT_SOCKET: &str = "/run/designer-api/designer-api.sock";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -138,7 +138,7 @@ is whatever its token's role allows, enforced server-side.
 usage:
     designer-mcp serve [--socket PATH] [--token-file PATH]
         --socket      designer-api's unix socket
-                      (default /var/lib/dispatcher/state/designer-api.sock)
+                      (default /run/designer-api/designer-api.sock)
         --token-file  file holding one PASETO token
                       (default $XDG_CONFIG_HOME/urlinux/designer-token,
                       else ~/.config/urlinux/designer-token)
