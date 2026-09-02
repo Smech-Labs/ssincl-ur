@@ -4,6 +4,22 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-09-01"
 notes = """
+2026-09-01 (fifth pass, fixing the fourth): designer-api.service shipped
+ExecStart with `--socket PATH`, which is not a flag. uds_http::cli's
+ServeFlags carries exactly one option, --root, and rejects everything
+else; the service exited 2/INVALIDARGUMENT on every start and the
+socket accepted connections with nothing behind them, so a client saw
+ECONNRESET rather than a clear error. The flag came from designer-api's
+own usage text, which had advertised --socket and
+--auth-verify-key-hex/file since before the fixed-path migration
+removed them. Trusting that text over the parser was the mistake; the
+usage block now describes the real surface, which is no options at all.
+
+The startup log said "listening on <compiled-in path>" even when
+serving a systemd-passed socket, which is where the path actually
+comes from. It now names the activation socket instead of a path it
+is not using.
+
 2026-09-01 (fourth pass): designer-api is socket-activated. New
 designer-api.socket binds /run/designer-api/designer-api.sock at
 0660 dispatch:designer-client, and the service Requires= it.

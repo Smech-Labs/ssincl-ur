@@ -209,9 +209,15 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         topology_fetch,
     });
 
+    // Under activation systemd owns the path and `socket` is only the
+    // fallback bind target, so naming it here would be a lie.
+    let via = if std::env::var_os("LISTEN_FDS").is_some() {
+        "a systemd-passed socket".to_string()
+    } else {
+        socket.display().to_string()
+    };
     eprintln!(
-        "designer-api serve: listening on {} (registry {})",
-        socket.display(),
+        "designer-api serve: listening on {via} (registry {})",
         registry.as_deref().unwrap_or("<none/scratch-only>")
     );
     if let Err(e) = serve_unix(&socket, state) {
@@ -225,24 +231,20 @@ const USAGE: &str = "\
 designer-api -- HTTP approval surface over the design journal
 
 usage:
-    designer-api serve [--socket PATH]
-                       [--auth-verify-key-hex HEX | --auth-verify-key-file PATH]
-        Serve /designer/v1/* on a Unix socket. Paths are compiled in and
-        not configurable (docs/design/deployment-layout.md); a positional
-        data root is rejected.
+    designer-api serve
+        Serve /designer/v1/* on a Unix socket. There are no options:
+        every path is a compiled-in constant, per
+        docs/design/deployment-layout.md. A positional data root or any
+        flag is rejected.
 
-        Under designer-api.socket systemd binds the socket and passes the
-        descriptor, which is how it carries SocketGroup=designer-client --
-        --socket is then only the path named in errors. Started without
-        the socket unit the service binds --socket itself, and the result
-        is reachable by the dispatch user alone.
+        Under designer-api.socket systemd binds the socket and hands
+        over the descriptor, which is how it carries
+        SocketGroup=designer-client. Without the socket unit the service
+        binds /run/dispatcher/designer-api.sock for itself, reachable by
+        the dispatch user alone.
 
-        The verification key is resolved as: --auth-verify-key-hex, else
-        --auth-verify-key-file, else <data-dir>/keys/auth.pub.hex, else
-        auth-dev.pub.hex. The journal and config come from the state
-        tree while the socket and keys belong to the dispatcher tree, so
-        pass --socket and --auth-verify-key-file when they differ (see
-        systemd/designer-api.service).
+        The token verification key is <data-dir>/keys/auth.pub.hex,
+        falling back to auth-dev.pub.hex.
     designer-api version
 
 Endpoints (RBAC-gated; actor = token sub):
