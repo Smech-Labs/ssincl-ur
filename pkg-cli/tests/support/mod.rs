@@ -24,6 +24,30 @@ pub fn placeholder_digest(name: &str, version: &str) -> String {
     out
 }
 
+/// A process-wide empty drop-in repo directory, for `--repos-dir`.
+///
+/// `--repos-dir` defaults to `/etc/pkg/repos.d`, and configured repos take
+/// precedence over the bare `--repo` index (`repo_names` in
+/// pkg-cli/src/common/mod.rs). A test that spawns the binary without it
+/// resolves against whatever repos the HOST has configured: on a machine
+/// with no urlinux install there are none and the test passes, and on a
+/// configured urlinux system it searches the real Base and Common and fails
+/// with "no package named X in any enabled repo (searched: Common, Base)".
+///
+/// That is how 65 tests in this suite came to be red on a dogfooding box and
+/// green everywhere else. Any test that spawns `pkg` must pass this, or its
+/// own `--repos-dir`, or it is testing the machine it runs on.
+#[allow(dead_code)]
+pub fn empty_repos_dir() -> &'static Path {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let d = std::env::temp_dir().join(format!("pkg-cli-tests-empty-repos-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    })
+    .as_path()
+}
+
 pub fn fixture_manifest(name: &str, version: &str) -> Manifest {
     Manifest {
         meta: Default::default(),

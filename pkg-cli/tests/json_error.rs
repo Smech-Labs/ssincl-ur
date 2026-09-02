@@ -1,3 +1,5 @@
+mod support;
+
 use std::process::Command;
 
 fn pkg_bin() -> &'static str {
@@ -10,6 +12,8 @@ fn verify_error_is_json_when_flag_set() {
     // the failure must be a JSON object on stderr, not a bare line.
     let tmp = tempfile::tempdir().unwrap();
     let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
         .args([
             "--json",
             "--state-root",
@@ -31,6 +35,8 @@ fn verify_error_is_json_when_flag_set() {
 fn search_with_empty_repo_succeeds() {
     let tmp = tempfile::tempdir().unwrap();
     let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
         .args([
             "--repo",
             tmp.path().to_str().unwrap(),
@@ -47,6 +53,8 @@ fn search_with_empty_repo_succeeds() {
 fn search_json_shape() {
     let tmp = tempfile::tempdir().unwrap();
     let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
         .args([
             "--json",
             "--repo",

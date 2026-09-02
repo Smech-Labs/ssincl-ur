@@ -21,7 +21,14 @@ use support::{
 };
 
 fn run(args: &[&str]) -> Output {
-    Command::new(pkg_bin()).args(args).output().expect("spawn pkg")
+    let mut cmd = Command::new(pkg_bin());
+    // Default the repo config away from the host, but only when the caller
+    // has not chosen one: a few tests configure a chain deliberately, and
+    // clap refuses a repeated --repos-dir rather than taking the last.
+    if !args.contains(&"--repos-dir") {
+        cmd.arg("--repos-dir").arg(support::empty_repos_dir());
+    }
+    cmd.args(args).output().expect("spawn pkg")
 }
 
 fn ok(out: &Output) -> String {

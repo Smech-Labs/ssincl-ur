@@ -4,7 +4,7 @@ mod support;
 use support::{fixture_manifest, pkg_bin, write_manifest};
 
 fn run(args: &[&str]) -> std::process::Output {
-    Command::new(pkg_bin()).args(args).output().expect("spawn pkg")
+    Command::new(pkg_bin()).arg("--repos-dir").arg(support::empty_repos_dir()).args(args).output().expect("spawn pkg")
 }
 
 fn make_state_with(name: &str, version: &str) -> tempfile::TempDir {

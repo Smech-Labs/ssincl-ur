@@ -149,6 +149,8 @@ fn the_bare_local_arm_checks_too() {
 fn the_fallback_says_why_at_dash_v() {
     let (_t, repo, state) = fixture(odd_repo);
     let out = std::process::Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
         .args([
             "-v",
             "--repo",

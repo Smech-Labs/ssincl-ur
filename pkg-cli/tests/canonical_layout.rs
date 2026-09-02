@@ -150,7 +150,14 @@ fn search_finds_manifest_in_canonical_layout_via_binary() {
     write_manifest_canonical(&repo_root, &m);
 
     let out = Command::new(pkg_bin())
-        .args(["--repo", repo_root.to_str().unwrap(), "search", "libfoo"])
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
+        .args([
+            "--repo",
+            repo_root.to_str().unwrap(),
+            "search",
+            "libfoo",
+        ])
         .output()
         .expect("spawn pkg");
     assert!(
@@ -208,6 +215,8 @@ fn bundle_create_reads_blobs_from_canonical_layout() {
 
     let out_path = tmp.path().join("hello.pkgtar");
     let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
         .args([
             "--repo",
             repo_root.to_str().unwrap(),
@@ -260,6 +269,8 @@ fn dry_run_install_with_only_repo_flag_uses_canonical_root_for_blobs() {
     write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload_bytes);
 
     let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
         .args([
             "--json",
             "--repo",

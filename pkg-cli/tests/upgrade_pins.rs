@@ -12,6 +12,8 @@ use support::{fixture_manifest, pkg_bin, write_manifest_canonical};
 
 fn run(args: &[&str]) -> Output {
     std::process::Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
         .args(args)
         .output()
         .expect("spawn pkg")

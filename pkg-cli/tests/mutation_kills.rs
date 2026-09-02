@@ -15,7 +15,7 @@ use support::{
 };
 
 fn run(args: &[&str]) -> std::process::Output {
-    Command::new(pkg_bin()).args(args).output().expect("spawn pkg")
+    Command::new(pkg_bin()).arg("--repos-dir").arg(support::empty_repos_dir()).args(args).output().expect("spawn pkg")
 }
 
 fn out_str(out: &std::process::Output) -> String {

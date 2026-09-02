@@ -25,7 +25,12 @@ fn run(repo: &std::path::Path, state: &std::path::Path, level: &str, args: &[&st
     }
     argv.extend_from_slice(&["--repo", repo.to_str().unwrap(), "--state-root", state.to_str().unwrap()]);
     argv.extend_from_slice(args);
-    let out = Command::new(pkg_bin()).args(&argv).output().expect("spawn pkg");
+    let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
+        .args(&argv)
+        .output()
+        .expect("spawn pkg");
     assert!(out.status.success(), "{argv:?}: {}", String::from_utf8_lossy(&out.stderr));
     (
         String::from_utf8_lossy(&out.stdout).to_string(),

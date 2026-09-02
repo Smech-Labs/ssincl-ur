@@ -443,6 +443,8 @@ fn search_finds_manifest_in_signed_http_repo_via_binary() {
     let server = StaticServer::new(repo_root.clone());
 
     let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
         .args([
             "--repo-url",
             &server.base_url,
@@ -479,6 +481,8 @@ fn info_by_name_looks_up_signed_http_repo_via_binary() {
     let server = StaticServer::new(repo_root.clone());
 
     let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
         .args([
             "--repo-url",
             &server.base_url,
@@ -512,6 +516,8 @@ fn info_path_mode_still_works_against_local_file() {
     std::fs::write(&manifest_path, &item.manifest_bytes).unwrap();
 
     let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
         .args(["info", manifest_path.to_str().unwrap()])
         .output()
         .expect("spawn pkg");
@@ -536,6 +542,8 @@ fn info_by_unknown_name_without_repo_errors_clearly() {
     std::fs::create_dir_all(&repo_dir).unwrap();
 
     let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
         .args([
             "--state-root",
             state_root.to_str().unwrap(),
@@ -586,6 +594,8 @@ fn install_explicit_version_resolves_a_superseded_pkg_via_archive() {
     let server = StaticServer::new(repo_root.clone());
     let run = |spec: &str| {
         Command::new(pkg_bin())
+            .arg("--repos-dir")
+            .arg(support::empty_repos_dir())
             .args([
                 "--repo-url",
                 &server.base_url,

@@ -134,6 +134,8 @@ fn served_repo() -> (String, PathBuf, PathBuf, StaticServer, tempfile::TempDir) 
 
 fn list(base_url: &str, tuf_root: &Path, state_root: &Path, cache: &Path) -> std::process::Output {
     Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
         .args([
             "--repo-url",
             base_url,

@@ -99,6 +99,8 @@ fn compose_root_materializes_signed_closure_into_target_root() {
     write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload);
 
     let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
         .args([
             "--repo",
             repo_root.to_str().unwrap(),
@@ -153,6 +155,8 @@ fn compose_root_dry_run_writes_nothing() {
     write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload);
 
     let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
         .args([
             "--repo",
             repo_root.to_str().unwrap(),
