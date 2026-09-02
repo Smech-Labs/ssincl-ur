@@ -33,7 +33,7 @@ pub fn surface() -> Surface {
 /// they are read here and sent along.
 fn recipe_lint_body(a: &Value) -> Result<Value, RouteError> {
     if let Some(text) = a.get("text").and_then(Value::as_str) {
-        return Ok(json!({ "toml": text }));
+        return Ok(json!({ "toml": text, "source": "text" }));
     }
     let path = req(a, "path")?;
     let pb = std::path::Path::new(&path);
@@ -48,7 +48,11 @@ fn recipe_lint_body(a: &Value) -> Result<Value, RouteError> {
     };
     let toml = std::fs::read_to_string(&recipe)
         .map_err(|e| RouteError::Arg(format!("read {}: {e}", recipe.display())))?;
-    Ok(json!({ "toml": toml, "files": sidecars(&dir) }))
+    Ok(json!({
+        "toml": toml,
+        "files": sidecars(&dir),
+        "source": recipe.display().to_string(),
+    }))
 }
 
 /// Every readable UTF-8 file beside the recipe, one level into

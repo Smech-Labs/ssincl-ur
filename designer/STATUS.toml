@@ -4,6 +4,25 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-09-01"
 notes = """
+2026-09-02: recipe_lint reached the endpoint but got a thinner answer
+than the tool advertises. The tool documents {source, clean, diff,
+canonical} plus {diagnostics, lint_clean}; POST recipes/lint returned
+diagnostics alone, because it was written for dispatch-web's editor,
+which renders diagnostics and nothing else. It already computed the
+canonical form and threw it away in favour of a "not-canonical" info
+diagnostic. So a client-mode caller lost the format half entirely and
+every recipe read as format-clean. The endpoint now returns the whole
+documented result; dispatch-web reads only `diagnostics`, so the extra
+fields are additive for it. `source` is the caller's own fact ("text",
+or the path it read) and is echoed rather than derived.
+
+The gap that let it through, for the second time on this tool: the
+route cross-check asserts the request is accepted, which is not the
+same as the answer being the one the tool promises. Request shape and
+response shape are separate contracts and only the first is covered
+generically. recipe_lint now has an explicit response-shape test;
+nothing checks the others.
+
 2026-09-01 (sixth pass): recipe_lint was routed to the right endpoint
 with the wrong body. The tool takes `text` or `path`; the endpoint
 takes `toml` plus the recipe directory's sidecars as `files`, and the

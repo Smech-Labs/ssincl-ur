@@ -1621,10 +1621,18 @@ fn recipes_lint(state: &ApiState, body: &Value) -> HttpResponse {
 
     let mut diagnostics: Vec<Value> = Vec::new();
 
-    match crate::recipe_fmt::format_recipe(&toml) {
+    // `source` is the caller's own fact -- "text", or the recipe path it
+    // read -- so it is echoed rather than derived.
+    let source = body.get("source").and_then(Value::as_str);
+
+    let canonical = match crate::recipe_fmt::format_recipe(&toml) {
         Err(e) => {
             diagnostics.push(diagnostic_json("error", "parse", &e.to_string()));
-            return HttpResponse::ok(json!({ "diagnostics": diagnostics }));
+            let mut out = json!({ "diagnostics": diagnostics, "lint_clean": false });
+            if let Some(s) = source {
+                out["source"] = json!(s);
+            }
+            return HttpResponse::ok(out);
         }
         Ok(canonical) => {
             if canonical != toml {
@@ -1634,8 +1642,13 @@ fn recipes_lint(state: &ApiState, body: &Value) -> HttpResponse {
                     "recipe is not in canonical F1-F6 form; run format",
                 ));
             }
+            canonical
         }
-    }
+    };
+    let report = match crate::recipe_fmt::lint_recipe(&toml) {
+        Ok(r) => r,
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    };
 
     let files = lint_files(body);
     match lint_in_scratch(state, &toml, &files) {
@@ -1647,7 +1660,24 @@ fn recipes_lint(state: &ApiState, body: &Value) -> HttpResponse {
         Err(e) => return HttpResponse::err(500, e.to_string()),
     }
 
-    HttpResponse::ok(json!({ "diagnostics": diagnostics }))
+    let lint_clean = !diagnostics
+        .iter()
+        .any(|d| d.get("severity").and_then(Value::as_str) == Some("error"));
+    // The format half -- clean / diff / canonical -- is what tells a
+    // caller the recipe needs reformatting. dispatch-web reads only
+    // `diagnostics`, so these are additive for it and restore the
+    // recipe_lint tool's documented contract.
+    let mut out = json!({
+        "clean": report.clean,
+        "diff": report.diff,
+        "canonical": canonical,
+        "diagnostics": diagnostics,
+        "lint_clean": lint_clean,
+    });
+    if let Some(s) = source {
+        out["source"] = json!(s);
+    }
+    HttpResponse::ok(out)
 }
 
 /// Parse the optional `files` array (`[{name, text}]`) of the lint
@@ -4317,5 +4347,52 @@ mod tests {
                 call.path
             );
         }
+    }
+
+    /// recipe_lint's advertised result is `{source, clean, diff,
+    /// canonical}` plus `{diagnostics, lint_clean}`. The endpoint used
+    /// to return diagnostics alone, so a caller lost the format half
+    /// entirely and every recipe looked format-clean. Accepting the
+    /// request is not the same as answering it.
+    #[test]
+    fn recipe_lint_returns_the_whole_documented_result() {
+        let st = state_with(Some("dev"));
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let lint = |body: Value| {
+            handle_request(
+                &st,
+                "POST",
+                "/designer/v1/recipes/lint",
+                Some(&format!("Bearer {tok}")),
+                &body.to_string(),
+            )
+        };
+
+        // Already canonical: clean, empty diff, canonical echoes back.
+        let canonical = "[recipe]\nname = \"zlib\"\n";
+        let r = lint(json!({ "toml": canonical, "source": "text" }));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        for k in ["source", "clean", "diff", "canonical", "diagnostics", "lint_clean"] {
+            assert!(r.body.get(k).is_some(), "missing {k}: {:?}", r.body);
+        }
+        assert_eq!(r.body["source"], "text");
+        assert_eq!(r.body["clean"], true, "{:?}", r.body);
+        assert_eq!(r.body["canonical"], canonical);
+
+        // Not canonical: the caller learns so from `clean` and `diff`,
+        // not only from an info diagnostic.
+        let messy = "[recipe]\nname   =    \"zlib\"\n";
+        let r = lint(json!({ "toml": messy }));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["clean"], false, "{:?}", r.body);
+        assert!(!r.body["diff"].as_str().unwrap_or("").is_empty(), "{:?}", r.body);
+        assert_eq!(r.body["canonical"], canonical);
+        // `source` is the caller's fact; absent when it does not send one.
+        assert!(r.body.get("source").is_none(), "{:?}", r.body);
+
+        // Unparseable: still answers, and says it is not clean.
+        let r = lint(json!({ "toml": "this is not toml =" }));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["lint_clean"], false, "{:?}", r.body);
     }
 }
