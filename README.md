@@ -98,7 +98,9 @@ journal, so a session needs no access to `/var/lib/dispatcher`. It needs
 the `designer-client` group and a token:
 
 ```
-sudo systemctl enable --now designer-api.socket
+sudo systemctl enable designer-api.socket
+sudo systemctl stop designer-api.service      # a socket unit will not attach
+sudo systemctl start designer-api.service     #   to an already-running service
 sudo usermod -aG designer-client "$NAME"      # log out and back in
 mkdir -p ~/.config/urlinux
 sudo -u dispatch dispatch token-mint --role curator --sub "$NAME" \
