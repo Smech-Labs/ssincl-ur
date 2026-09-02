@@ -25,6 +25,8 @@ pub const CACHEDIR: &str = "/var/cache/dispatcher";
 pub const LOGDIR: &str = "/var/log/dispatcher";
 /// Sockets. Created and torn down by `RuntimeDirectory=` on every start.
 pub const RUNTIMEDIR: &str = "/run/dispatcher";
+/// Parent of the per-daemon socket directories in [`Layout::client_socket`].
+pub const RUNDIR: &str = "/run";
 /// Default config, copied into [`SYSCONFDIR`] by tmpfiles when absent.
 pub const FACTORYDIR: &str = "/usr/share/factory/etc/dispatcher";
 /// The `pkg` client's trust anchors, installed by the base system. A
@@ -227,6 +229,20 @@ impl Layout {
     /// never disagree.
     pub fn socket(&self, name: &str) -> PathBuf {
         self.at(RUNTIMEDIR).join(format!("{name}.sock"))
+    }
+
+    /// A daemon socket a client group may reach: `/run/<name>/<name>.sock`.
+    ///
+    /// Not in [`RUNTIMEDIR`] on purpose. Sockets there are bound by their
+    /// own service and carry the process umask, not a group, so the 0750
+    /// on `/run/dispatcher` is the only thing keeping them off every local
+    /// account -- making that directory traversable would expose all of
+    /// them at once. A socket that deliberately grants a client group is
+    /// bound by systemd with `SocketGroup=` and gets its own directory, so
+    /// the grant is expressed on the socket instead of on a directory
+    /// shared with every other daemon.
+    pub fn client_socket(&self, name: &str) -> PathBuf {
+        self.at(RUNDIR).join(name).join(format!("{name}.sock"))
     }
 }
 

@@ -126,7 +126,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     }
 
     // Socket: explicit override, else the canonical
-    let socket = layout.socket("designer-api");
+    let socket = layout.client_socket("designer-api");
     if let Some(parent) = socket.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

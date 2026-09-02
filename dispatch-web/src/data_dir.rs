@@ -212,7 +212,7 @@ pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, 
     } else {
         None
     };
-    let designer_api_socket = layout.socket("designer-api");
+    let designer_api_socket = layout.client_socket("designer-api");
     let license_api_socket = layout.socket("license-api");
     let cve_api_socket = layout.socket("cve-api");
     let malware_api_socket = layout.socket("malware-api");
