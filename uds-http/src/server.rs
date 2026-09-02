@@ -53,17 +53,35 @@ impl ServerHandle {
 
 /// N-worker accept loop over tiny_http with per-request panic
 /// isolation: a handler panic returns 500 and the worker survives.
+///
+/// Prefers the socket systemd passed, when a `.socket` unit is active,
+/// and binds `socket` itself otherwise. Activation is what lets the
+/// socket carry a `SocketMode` and `SocketGroup` the service's own
+/// umask cannot set, so callers get it without a call-site change --
+/// `socket` is then only the path reported in errors.
 pub fn serve_unix(
     socket: &Path,
     workers: usize,
     handle: impl Fn(&mut tiny_http::Request) -> HttpResponse + Send + Sync + 'static,
 ) -> Result<ServerHandle, Error> {
-    // A stale socket file from a previous run would make bind fail.
-    let _ = std::fs::remove_file(socket);
-    let server = tiny_http::Server::http_unix(socket).map_err(|e| Error::Bind {
-        path: socket.to_path_buf(),
-        msg: e.to_string(),
-    })?;
+    let server = match crate::activation::listener_from_env()? {
+        // systemd owns the socket file: binding, unlinking or
+        // replacing it here would drop the mode and group it set.
+        Some(listener) => {
+            tiny_http::Server::from_listener(listener, None).map_err(|e| Error::Bind {
+                path: socket.to_path_buf(),
+                msg: format!("adopting the activation socket: {e}"),
+            })?
+        }
+        None => {
+            // A stale socket file from a previous run would make bind fail.
+            let _ = std::fs::remove_file(socket);
+            tiny_http::Server::http_unix(socket).map_err(|e| Error::Bind {
+                path: socket.to_path_buf(),
+                msg: e.to_string(),
+            })?
+        }
+    };
     let server = Arc::new(server);
     let handle = Arc::new(handle);
 

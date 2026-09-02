@@ -8,6 +8,8 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+    #[error("socket activation: {0}")]
+    Activation(String),
     #[error("bind {path}: {msg}")]
     Bind { path: PathBuf, msg: String },
     #[error(transparent)]

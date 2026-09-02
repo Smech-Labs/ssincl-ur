@@ -8,8 +8,14 @@
 //! Sync only by design; the async proxy in dispatch-web is the
 //! sanctioned divergence (see docs/design/foundations.md).
 
-#![forbid(unsafe_code)]
+// Narrowed from `forbid` for exactly one thing: adopting the listening
+// descriptor systemd passes. `FromRawFd` has no safe form, and the
+// alternative -- every service chmod/chgrp-ing its own socket after
+// binding -- puts the same logic in five crates. The single
+// `#[allow]` is in `activation`, with its safety argument.
+#![deny(unsafe_code)]
 
+pub mod activation;
 mod client;
 pub mod cli;
 mod error;
@@ -17,6 +23,7 @@ mod server;
 pub mod sse;
 
 pub use client::{Client, DEFAULT_MAX_BODY, DEFAULT_TIMEOUT, Response};
+pub use activation::listener_from_env;
 pub use error::Error;
 pub use server::{HttpResponse, ServerHandle, serve_unix};
 pub use tiny_http;

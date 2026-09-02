@@ -2,8 +2,35 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/uds-http.md"
 progress_pct = 85
-last_updated = "2026-08-31"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01: systemd socket activation. serve_unix now prefers the
+descriptor systemd passes (LISTEN_PID / LISTEN_FDS, fd 3) and binds
+the path itself only when no socket was passed -- so every *-api gets
+activation without a call-site change, and none of them has to
+chmod/chgrp its own socket after binding.
+
+This is what lets a socket carry a mode and group the service's umask
+cannot set: SocketMode= and SocketGroup= are applied by systemd at
+bind time, so a client UID can be granted connect(2) on one socket
+without being granted anything on the directory holding it. When
+activated the harness does not unlink or replace the socket file --
+doing so would drop the mode and group systemd set.
+
+The crate-level forbid(unsafe_code) is narrowed to deny with one
+scoped allow in `activation`: FromRawFd has no safe form. The
+decision logic (activation_fd) is pure and takes the environment as
+parameters, so the contract -- LISTEN_PID must name this process,
+exactly one socket, malformed values refused -- is unit-tested
+without touching the process environment or racing other tests. An
+AtomicBool latch makes adoption single-owner instead of clearing the
+environment, which would need a second unsafe block and is not
+thread-safe once workers are running.
+
+Verified end to end with systemd-socket-activate against
+examples/activated.rs: a request was served over the passed
+descriptor, and the bogus path handed to serve_unix was never bound.
+
 2026-08-31: bounded the response framing. `max_body` bounded the body
 and nothing else -- the status line, each header line, the number of
 header lines, the chunk size line, the trailer drain, and the SSE
