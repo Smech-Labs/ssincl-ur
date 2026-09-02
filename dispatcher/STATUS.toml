@@ -4,6 +4,11 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-02"
 notes = """
+2026-09-02: sysusers.d completes the set -- cve-client and
+malware-client alongside designer-client and license-client. One group
+per service rather than a shared MCP group, so an account can be given
+one component's socket without the others.
+
 2026-09-02 (mutation run, cargo-mutants 27.1.0):
 1816 mutants: 1052 caught, 423 missed, 338 unviable, 3 timeouts.
 71.3% kill rate -- BELOW the >=80% gate and the lowest of the large
