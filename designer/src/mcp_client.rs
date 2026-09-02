@@ -170,14 +170,7 @@ pub(crate) fn route(name: &str, a: &Value) -> Result<Call, RouteError> {
         // -- recipe surface ---------------------------------------
         "redo" => post(format!("{V1}/recipes/redo"), a),
         "recipe_lint" => post(format!("{V1}/recipes/lint"), &recipe_lint_body(a)?),
-        "candidate_submit" => post(
-            format!(
-                "{V1}/candidates/{}/{}/save",
-                enc(&req(a, "closure")?),
-                enc(&req(a, "name")?)
-            ),
-            a,
-        ),
+        "candidate_submit" => post(format!("{V1}/candidates/submit"), a),
 
         other if UNROUTABLE.contains(&other) => Err(RouteError::NoEndpoint),
         _ => Err(RouteError::Unknown),
@@ -292,6 +285,28 @@ mod tests {
         assert_eq!(c.method, "POST");
         assert_eq!(c.path, "/designer/v1/proposals/p1/decide");
         assert_eq!(c.body.unwrap()["decision"], "approve");
+    }
+
+    /// Regression: `candidate_submit` used to route to the web editor's
+    /// `candidates/{closure}/{name}/save`, which reads `files:[{name,text}]`
+    /// off an already-existing candidate dir. A bump carries neither, so
+    /// every upstream-watcher handoff died on `400 no files to save`.
+    #[test]
+    fn candidate_submit_routes_to_the_producer_endpoint_not_the_editor_save() {
+        let staged = "/var/lib/dispatcher/state/upstream-watcher/nginx";
+        let args = json!({
+            "closure": "dev-bumps",
+            "name": "nginx",
+            "recipe_path": staged,
+            "origin": "upstream-watcher",
+        });
+        let c = route("candidate_submit", &args).unwrap();
+        assert_eq!(c.method, "POST");
+        assert_eq!(c.path, "/designer/v1/candidates/submit");
+        assert!(!c.path.ends_with("/save"), "{}", c.path);
+        let body = c.body.unwrap();
+        assert_eq!(body["recipe_path"], staged);
+        assert_eq!(body["origin"], "upstream-watcher");
     }
 
     #[test]

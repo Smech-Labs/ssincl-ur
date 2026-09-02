@@ -523,6 +523,15 @@ pub fn handle_request(
                 candidate_save(st, closure, name, &body_json)
             })
         }
+        // The producer handoff (upstream-watcher / cve-watcher): file an
+        // externally-produced recipe dir as a fresh candidate and target.
+        // Not `save`, which only rewrites the files of a candidate that
+        // already exists -- a bump has no prior target to save onto.
+        ("POST", ["candidates", "submit"]) => {
+            guarded(state, auth_header, Role::Curator, |_claims, st| {
+                write_tool(st, |ctx| crate::mcp::tool_candidate_submit(ctx, &body_json))
+            })
+        }
         ("POST", ["recipes", "seed-from-url"]) => {
             guarded(state, auth_header, Role::Curator, |_claims, st| {
                 recipes_seed_from_url(st, &body_json)
@@ -3905,6 +3914,118 @@ mod tests {
             "{}",
         );
         assert_eq!(r.status, 409, "{:?}", r.body);
+    }
+
+    // ---- candidate submit (the producer handoff) ----
+
+    // A producer's staging dir: a complete recipe outside the data root,
+    // which is where submit_candidate_into_closure insists it lives.
+    fn staged_recipe(name: &str, version: &str) -> std::path::PathBuf {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().to_path_buf();
+        std::mem::forget(dir);
+        std::fs::write(
+            p.join("recipe.toml"),
+            format!(
+                "[recipe]\nname = \"{name}\"\nversion = \"{version}\"\nrelease = 1\nlicense_hint = \"MIT\"\n"
+            ),
+        )
+        .unwrap();
+        p
+    }
+
+    fn create_closure(st: &ApiState, name: &str) {
+        let path = format!("/designer/v1/closures/{name}/create");
+        assert_eq!(post(st, &path, Role::Curator, "{}").status, 200);
+    }
+
+    fn submit_body(closure: &str, name: &str, dir: &std::path::Path) -> String {
+        json!({
+            "closure": closure,
+            "name": name,
+            "recipe_path": dir.display().to_string(),
+            "upstream": "https://example.invalid/foo-2.0.tar.gz",
+            "origin": "upstream-watcher",
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn candidate_submit_files_an_external_recipe_as_a_target() {
+        let st = state_with_canonical("dev");
+        create_closure(&st, "dev-bumps");
+        let src = staged_recipe("foo", "2.0");
+
+        let r = post(
+            &st,
+            "/designer/v1/candidates/submit",
+            Role::Curator,
+            &submit_body("dev-bumps", "foo", &src),
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["closure"], json!("dev-bumps"));
+        assert_eq!(r.body["name"], json!("foo"));
+        assert_eq!(r.body["deduped"], json!(false));
+        assert!(r.body["target_id"].as_str().is_some(), "{:?}", r.body);
+    }
+
+    /// The idempotency the watcher leans on: it re-submits after losing
+    /// its own dedup state, and must not get a second target.
+    #[test]
+    fn candidate_submit_dedups_the_same_version_and_release() {
+        let st = state_with_canonical("dev");
+        create_closure(&st, "dev-bumps");
+        let src = staged_recipe("foo", "2.0");
+        let body = submit_body("dev-bumps", "foo", &src);
+
+        let first = post(&st, "/designer/v1/candidates/submit", Role::Curator, &body);
+        assert_eq!(first.status, 200, "{:?}", first.body);
+        let second = post(&st, "/designer/v1/candidates/submit", Role::Curator, &body);
+        assert_eq!(second.status, 200, "{:?}", second.body);
+        assert_eq!(second.body["deduped"], json!(true));
+        assert_eq!(second.body["target_id"], first.body["target_id"]);
+    }
+
+    #[test]
+    fn candidate_submit_is_curator_gated() {
+        let st = state_with_canonical("dev");
+        let src = staged_recipe("foo", "2.0");
+        let r = post(
+            &st,
+            "/designer/v1/candidates/submit",
+            Role::Viewer,
+            &submit_body("dev-bumps", "foo", &src),
+        );
+        assert_eq!(r.status, 403);
+    }
+
+    /// candidate_submit no longer auto-creates a closure, and the error
+    /// has to say so rather than filing into nowhere.
+    #[test]
+    fn candidate_submit_refuses_a_missing_closure() {
+        let st = state_with_canonical("dev");
+        let src = staged_recipe("foo", "2.0");
+        let r = post(
+            &st,
+            "/designer/v1/candidates/submit",
+            Role::Curator,
+            &submit_body("no-such-closure", "foo", &src),
+        );
+        assert_eq!(r.status, 400, "{:?}", r.body);
+    }
+
+    #[test]
+    fn candidate_submit_rejects_a_name_that_disagrees_with_the_recipe() {
+        let st = state_with_canonical("dev");
+        create_closure(&st, "dev-bumps");
+        let src = staged_recipe("foo", "2.0");
+        let r = post(
+            &st,
+            "/designer/v1/candidates/submit",
+            Role::Curator,
+            &submit_body("dev-bumps", "bar", &src),
+        );
+        assert_eq!(r.status, 400, "{:?}", r.body);
     }
 
     // ---- seed-from-url (validation/auth; the fetch happy path needs

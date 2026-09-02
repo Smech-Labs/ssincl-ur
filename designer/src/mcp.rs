@@ -2248,7 +2248,7 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     }))
 }
 
-fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let closure = arg_string(args, "closure")?;
     let name = arg_string(args, "name")?;
     let recipe_path = arg_string(args, "recipe_path")?;

@@ -2,8 +2,32 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-09-01"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (candidate_submit had no API route at all): designer-api
+never carried a candidate-submit endpoint, so mcp_client.rs routed the
+tool at the web editor's candidates/{closure}/{name}/save -- which reads
+files:[{name,text}] off an ALREADY-EXISTING candidate dir. Every
+upstream-watcher bump handoff died on `400 no files to save`, and each
+failure then backed that row off 12-24h, so the watcher looked merely
+quiet rather than broken. No body-shape adapter could have fixed it (the
+recipe_lint_body trick): candidate_save resolves candidate_dir_for() and
+can only rewrite an existing candidate's files -- it cannot create a
+candidate, file a target, dedup on version+release, or record
+origin/upstream/cause, and a bump has no prior target to save onto.
+Added POST /designer/v1/candidates/submit (curator-gated, mirroring
+recipes/redo) running the existing tool_candidate_submit through
+write_tool, which already supplies data_dirs + pid_path; repointed
+mcp_client at it. tool_candidate_submit is now pub(crate), matching
+tool_target_abandon.
+
+Deployed instances: designer-API must be restarted, not just
+designer-mcp -- the route lives in the API server. The companion
+failure, designer-mcp dying at MCP initialize on a missing
+/var/lib/dispatcher/.config/urlinux/designer-token, is deployment
+config, not code: deploy-mcp.sh --grant mints tokens into the invoking
+user's home and never into the dispatch service account's.
+
 2026-09-02 (socket move fallout): moving license/cve/malware-api onto
 client_socket left their consumers on the old shared path, so the
 pre-build license gate failed closed and dispatch-web 502'd on
