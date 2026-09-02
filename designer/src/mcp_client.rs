@@ -21,6 +21,7 @@ pub fn surface() -> Surface {
         tools_list: crate::mcp::tools_list_result,
         unroutable: UNROUTABLE,
         route,
+        custom: None,
         probe: "/designer/v1/closures",
     }
 }

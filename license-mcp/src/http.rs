@@ -237,6 +237,39 @@ pub fn handle_request(
                 excluded_retire(st, claims, id, &body_json)
             })
         }
+        // Blacklist tokens and translation keys are arbitrary strings,
+        // and the router splits paths on '/' without percent-decoding,
+        // so the key travels in the body rather than a path segment.
+        ("GET", ["blacklist"]) => guarded(state, auth_header, Role::Viewer, |_c, st| {
+            mcp_read(st, |j| crate::mcp::tool_blacklist_list(j, &query_flags(path)))
+        }),
+        ("POST", ["blacklist"]) => guarded(state, auth_header, Role::Curator, |claims, st| {
+            mcp_write(st, |j| {
+                crate::mcp::blacklist_add_as(j, &body_json, &claims.sub)
+            })
+        }),
+        ("POST", ["blacklist", "retire"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                mcp_write(st, |j| {
+                    crate::mcp::blacklist_retire_as(j, &body_json, &claims.sub)
+                })
+            })
+        }
+        ("GET", ["translations"]) => guarded(state, auth_header, Role::Viewer, |_c, st| {
+            mcp_read(st, |j| crate::mcp::tool_translation_list(j, &query_flags(path)))
+        }),
+        ("POST", ["translations"]) => guarded(state, auth_header, Role::Curator, |claims, st| {
+            mcp_write(st, |j| {
+                crate::mcp::translation_add_as(j, &body_json, &claims.sub)
+            })
+        }),
+        ("POST", ["translations", "retire"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                mcp_write(st, |j| {
+                    crate::mcp::translation_retire_as(j, &body_json, &claims.sub)
+                })
+            })
+        }
         // Chunked scan sessions: the machine-caller surface
         // (designer's daemon) for running a whole source tree
         // through the detection ladder. begin -> chunk* -> finish;
@@ -266,6 +299,37 @@ pub fn handle_request(
 /// Authenticate, authorize against `required` (role only -- the corpus
 /// is global), then run `f` with the verified claims. Centralizes the
 /// 401/403 gate so no handler can forget it.
+/// Run one mcp tool body against the journal and shape it into a
+/// response. Reads and writes are the same shape here; the split names
+/// which is which at the call site.
+fn mcp_read(
+    state: &ApiState,
+    f: impl FnOnce(&crate::journal::Journal) -> Result<Value, String>,
+) -> HttpResponse {
+    let j = state.journal();
+    match f(&j) {
+        Ok(v) => HttpResponse::ok(v),
+        Err(e) => HttpResponse::err(400, e),
+    }
+}
+
+fn mcp_write(
+    state: &ApiState,
+    f: impl FnOnce(&crate::journal::Journal) -> Result<Value, String>,
+) -> HttpResponse {
+    mcp_read(state, f)
+}
+
+/// `include_retired` as the tool bodies expect to read it.
+fn query_flags(path: &str) -> Value {
+    let on = path
+        .split_once('?')
+        .map(|(_, q)| q)
+        .map(|q| q.split('&').any(|kv| kv == "include_retired=true"))
+        .unwrap_or(false);
+    serde_json::json!({ "include_retired": on })
+}
+
 fn guarded(
     state: &ApiState,
     auth_header: Option<&str>,
@@ -2408,5 +2472,191 @@ Foundation, either version 3 of the License, or (at your option) any later versi
             &st, "POST", "/license/v1/excluded/nope/retire", Some(&tok), r#"{"reason":"obsolete"}"#,
         );
         assert_eq!(missing.status, 404, "{:?}", missing.body);
+    }
+
+    fn as_role(st: &ApiState, method: &str, path: &str, role: Role, body: &Value) -> HttpResponse {
+        let tok = token(role, "real-curator");
+        handle_request(st, method, path, Some(&format!("Bearer {tok}")), &body.to_string())
+    }
+
+    #[test]
+    fn blacklist_round_trips_and_is_role_split() {
+        let st = state();
+        let add = json!({ "token": "all rights reserved" });
+        assert_eq!(handle_request(&st, "POST", "/license/v1/blacklist", None, &add.to_string()).status, 401);
+        assert_eq!(as_role(&st, "POST", "/license/v1/blacklist", Role::Viewer, &add).status, 403);
+
+        let r = as_role(&st, "POST", "/license/v1/blacklist", Role::Curator, &add);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+
+        let listed = as_role(&st, "GET", "/license/v1/blacklist", Role::Viewer, &json!({}));
+        assert_eq!(listed.status, 200, "{:?}", listed.body);
+        assert_eq!(listed.body["count"], 1);
+
+        let retire = json!({ "token": "all rights reserved", "reason": "wrong call" });
+        assert_eq!(
+            as_role(&st, "POST", "/license/v1/blacklist/retire", Role::Viewer, &retire).status,
+            403
+        );
+        let r = as_role(&st, "POST", "/license/v1/blacklist/retire", Role::Curator, &retire);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+
+        // Retired rows are hidden by default and shown on request.
+        let d = as_role(&st, "GET", "/license/v1/blacklist", Role::Viewer, &json!({}));
+        assert_eq!(d.body["count"], 0, "{:?}", d.body);
+        let all = as_role(
+            &st,
+            "GET",
+            "/license/v1/blacklist?include_retired=true",
+            Role::Viewer,
+            &json!({}),
+        );
+        assert_eq!(all.body["count"], 1, "{:?}", all.body);
+    }
+
+    #[test]
+    fn translations_round_trip_and_validate_spdx() {
+        let st = state();
+        let bad = json!({ "from_string": "GPL v2 or later", "to_string": "not a license" });
+        let r = as_role(&st, "POST", "/license/v1/translations", Role::Curator, &bad);
+        assert_eq!(r.status, 400, "{:?}", r.body);
+        assert!(r.body["error"].as_str().unwrap().contains("SPDX"), "{:?}", r.body);
+
+        let good = json!({ "from_string": "GPL v2 or later", "to_string": "GPL-2.0-or-later" });
+        assert_eq!(as_role(&st, "POST", "/license/v1/translations", Role::Viewer, &good).status, 403);
+        let r = as_role(&st, "POST", "/license/v1/translations", Role::Curator, &good);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+
+        let listed = as_role(&st, "GET", "/license/v1/translations", Role::Viewer, &json!({}));
+        assert_eq!(listed.body["count"], 1, "{:?}", listed.body);
+
+        let retire = json!({ "from_string": "GPL v2 or later", "reason": "superseded" });
+        let r = as_role(&st, "POST", "/license/v1/translations/retire", Role::Curator, &retire);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let d = as_role(&st, "GET", "/license/v1/translations", Role::Viewer, &json!({}));
+        assert_eq!(d.body["count"], 0, "{:?}", d.body);
+    }
+
+    #[test]
+    fn the_actor_is_the_token_sub_not_the_body() {
+        let st = state();
+        let r = as_role(
+            &st,
+            "POST",
+            "/license/v1/blacklist",
+            Role::Curator,
+            &json!({ "token": "tok", "decided_by": "attacker" }),
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let listed = as_role(
+            &st,
+            "GET",
+            "/license/v1/blacklist?include_retired=true",
+            Role::Viewer,
+            &json!({}),
+        );
+        let row = &listed.body["tokens"][0];
+        let who = row.to_string();
+        assert!(who.contains("real-curator"), "{row}");
+        assert!(!who.contains("attacker"), "{row}");
+    }
+
+    /// Every tool the client advertises, routed and then actually sent
+    /// to the endpoint that answers it. Routing to the right path is
+    /// not the same as sending fields the handler reads; designer
+    /// shipped a broken recipe_lint because only the path was checked.
+    #[test]
+    fn every_routed_tool_sends_a_body_its_endpoint_accepts() {
+        fn dummy_args(tool: &Value) -> Value {
+            let mut args = serde_json::Map::new();
+            if let Some(props) = tool
+                .get("inputSchema")
+                .and_then(|s| s.get("properties"))
+                .and_then(Value::as_object)
+            {
+                for (k, spec) in props {
+                    match spec.get("type").and_then(Value::as_str) {
+                        Some("string") => { args.insert(k.clone(), json!("x")); }
+                        Some("boolean") => { args.insert(k.clone(), json!(true)); }
+                        Some("integer") => { args.insert(k.clone(), json!(5)); }
+                        _ => {}
+                    }
+                }
+            }
+            Value::Object(args)
+        }
+
+        let st = state();
+        let tok = token(Role::Admin, "a");
+        let listed = mcp_api_client::tools_list(&crate::mcp_client::surface());
+        let tools = listed["tools"].as_array().unwrap();
+        assert!(!tools.is_empty());
+        let mut checked = 0;
+        for t in tools {
+            let name = t["name"].as_str().unwrap();
+            let call = match crate::mcp_client::route(name, &dummy_args(t)) {
+                Ok(c) => c,
+                // `scan` is a session, not one request; it is driven by
+                // the surface's custom handler and covered separately.
+                Err(mcp_api_client::RouteError::Unknown) if name == "scan" => continue,
+                Err(e) => panic!("{name} did not route: {e:?}"),
+            };
+            let body = call.body.as_ref().map(|b| b.to_string()).unwrap_or_default();
+            let r = handle_request(
+                &st,
+                call.method,
+                &call.path,
+                Some(&format!("Bearer {tok}")),
+                &body,
+            );
+            assert_ne!(r.status, 401, "{name}: {:?}", r.body);
+            assert_ne!(r.status, 403, "{name}: {:?}", r.body);
+            let err = r.body["error"].as_str().unwrap_or("");
+            assert!(
+                !err.contains("no such route"),
+                "{name} -> {} {}: {err}",
+                call.method,
+                call.path
+            );
+            assert!(
+                !err.contains("missing required"),
+                "{name} -> {} {}: {err}",
+                call.method,
+                call.path
+            );
+            checked += 1;
+        }
+        assert!(checked >= 14, "only {checked} tools cross-checked");
+    }
+
+    /// The scan session end to end through the custom handler's own
+    /// endpoints: begin, chunk, finish.
+    #[test]
+    fn the_scan_session_endpoints_accept_the_clients_bodies() {
+        let st = state();
+        let tok = token(Role::Admin, "a");
+        let call = |method: &str, path: &str, body: Value| {
+            handle_request(&st, method, path, Some(&format!("Bearer {tok}")), &body.to_string())
+        };
+        let begun = call("POST", "/license/v1/scan/begin", json!({}));
+        assert_eq!(begun.status, 200, "{:?}", begun.body);
+        let session = begun.body["session_id"].as_str().unwrap().to_string();
+
+        let chunk = call(
+            "POST",
+            "/license/v1/scan/chunk",
+            json!({
+                "session_id": session,
+                "submissions": [{ "label": "a.c", "bytes_base64": "" }],
+            }),
+        );
+        assert_eq!(chunk.status, 200, "{:?}", chunk.body);
+
+        let done = call(
+            "POST",
+            "/license/v1/scan/finish",
+            json!({ "session_id": session }),
+        );
+        assert_eq!(done.status, 200, "{:?}", done.body);
     }
 }

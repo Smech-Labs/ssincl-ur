@@ -50,9 +50,16 @@ pub struct Surface {
     pub tools_list: fn() -> Value,
     pub unroutable: &'static [&'static str],
     pub route: fn(&str, &Value) -> Result<Call, RouteError>,
+    /// Tools that need more than one request -- a chunked upload, say --
+    /// which a single [`Call`] cannot express. Returns `None` for a tool
+    /// the plain route table handles, so this stays an exception rather
+    /// than a second dispatch path.
+    pub custom: Option<Custom>,
     /// An authenticated read used once at startup to prove the token.
     pub probe: &'static str,
 }
+
+pub type Custom = fn(&ApiClient, &str, &Value) -> Option<Result<Value, String>>;
 
 pub struct ApiClient {
     http: uds_http::Client,
@@ -184,6 +191,12 @@ fn tools_call(client: &ApiClient, s: &Surface, params: &Value) -> Result<Value, 
         .ok_or((INVALID_PARAMS, "missing 'name'".to_string()))?;
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
 
+    if let Some(custom) = s.custom
+        && let Some(result) = custom(client, name, &args)
+    {
+        return Ok(wrap(result));
+    }
+
     let payload = match (s.route)(name, &args) {
         Ok(call) => client.call(&call),
         Err(RouteError::Unknown) => {
@@ -196,7 +209,12 @@ fn tools_call(client: &ApiClient, s: &Surface, params: &Value) -> Result<Value, 
         Err(RouteError::Arg(m)) => Err(m),
     };
 
-    Ok(match payload {
+    Ok(wrap(payload))
+}
+
+/// One tool result in MCP's content envelope.
+fn wrap(payload: Result<Value, String>) -> Value {
+    match payload {
         Ok(v) => json!({
             "content": [
                 {
@@ -210,7 +228,7 @@ fn tools_call(client: &ApiClient, s: &Surface, params: &Value) -> Result<Value, 
             "content": [ { "type": "text", "text": msg } ],
             "isError": true
         }),
-    })
+    }
 }
 
 /// A required string argument.
@@ -239,14 +257,21 @@ pub fn enc(s: &str) -> String {
 }
 
 /// `?a=1&b=2` from whichever of `keys` the call actually carries.
+///
+/// Strings, bools and numbers all render; a tool argument declared as
+/// an integer or a flag is as much a query parameter as a string one.
 pub fn query(args: &Value, keys: &[&str]) -> String {
     let parts: Vec<String> = keys
         .iter()
         .filter_map(|k| {
-            args.get(*k)
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(|v| format!("{k}={}", enc(v)))
+            let v = match args.get(*k)? {
+                Value::String(s) if s.is_empty() => return None,
+                Value::String(s) => s.clone(),
+                Value::Bool(b) => b.to_string(),
+                Value::Number(n) => n.to_string(),
+                _ => return None,
+            };
+            Some(format!("{k}={}", enc(&v)))
         })
         .collect();
     if parts.is_empty() {
@@ -291,6 +316,7 @@ mod tests {
             tools_list: tools,
             unroutable: &["local_only"],
             route,
+            custom: None,
             probe: "/v1/as",
         }
     }
@@ -317,6 +343,15 @@ mod tests {
     fn query_is_escaped_and_omitted_when_absent() {
         assert_eq!(query(&json!({ "state": "needs review" }), &["state"]), "?state=needs%20review");
         assert_eq!(query(&json!({}), &["state"]), "");
+    }
+
+    #[test]
+    fn query_renders_flags_and_numbers_not_just_strings() {
+        assert_eq!(query(&json!({ "include_retired": true }), &["include_retired"]), "?include_retired=true");
+        assert_eq!(query(&json!({ "limit": 50 }), &["limit"]), "?limit=50");
+        // A null or an object is not a query parameter.
+        assert_eq!(query(&json!({ "limit": null }), &["limit"]), "");
+        assert_eq!(query(&json!({ "limit": {} }), &["limit"]), "");
     }
 
     #[test]

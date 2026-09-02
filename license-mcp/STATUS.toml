@@ -2,8 +2,44 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-08-06"
+last_updated = "2026-09-01"
 notes = """
+2026-09-01: license-mcp is a client. It takes --socket and
+--token-file, talks to license-api over its unix socket, and no longer
+opens /var/lib/dispatcher/license/journal.sqlite -- which it used to
+*create*, so a session needed write on /var/lib/dispatcher itself.
+license-api.socket binds /run/license-api/license-api.sock at 0660
+dispatch:license-client. Per-service group, not one shared MCP group,
+so an account can be given license access without designer access.
+
+license-api gained the six endpoints its tool surface was missing:
+GET/POST blacklist, POST blacklist/retire, GET/POST translations, POST
+translations/retire. The four mutations take the actor from the
+verified token sub rather than a decided_by the caller supplies (a
+test pins that a body carrying decided_by="attacker" records the sub).
+Blacklist tokens and translation keys are arbitrary strings and the
+router does not percent-decode path segments, so those keys ride in
+the body rather than a path segment.
+
+scan is the one tool that is not one request: the endpoint is a
+session (begin -> chunk* -> finish) because a whole source tree does
+not belong in a single body. It runs through the surface's custom
+handler, which aborts the session on any failure rather than leaving
+it to age out. Note scan is Operator-gated and a curator token does
+not satisfy operator.
+
+The route table is cross-checked against the real handlers: a test
+routes every advertised tool and puts the resulting call through
+handle_request, failing on the router's own "no such route" or on
+"missing required". It caught a wrong argument name (pattern id is
+"id", not "pattern_id") before any of this was deployed.
+
+Four smoke tests that encoded the old contract -- spawn with --root,
+expect a journal on disk -- were rewritten to the new one: fails
+closed with no token, fails closed on an unreachable socket, creates
+no state tree, and round-trips a tool call against a stub API over a
+real unix socket.
+
 2026-08-06: POST /license/v1/reference/rank -- the review picker's
 candidate shortlist, ranked server-side against every reference body.
 

@@ -4,6 +4,11 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-01"
 notes = """
+2026-09-01 (later): sysusers.d also grows `license-client`, same shape
+as designer-client -- connect(2) on license-api's socket and nothing
+else. Per-service rather than one shared MCP group, so an account can
+hold license access without designer access.
+
 2026-09-01: sysusers.d grows a `designer-client` group. Membership is
 permission to connect(2) on designer-api's socket and nothing else --
 what a member may then do is its PASETO token's role, enforced by

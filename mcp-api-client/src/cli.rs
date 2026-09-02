@@ -11,6 +11,7 @@ use std::process::ExitCode;
 
 use crate::{ApiClient, Surface};
 
+#[derive(Debug)]
 pub struct Flags {
     pub socket: PathBuf,
     pub token_file: Option<PathBuf>,
@@ -30,7 +31,15 @@ pub fn parse_flags<I: Iterator<Item = String>>(
         match arg.as_str() {
             "--socket" => socket = PathBuf::from(value("--socket")?),
             "--token-file" => token_file = Some(PathBuf::from(value("--token-file")?)),
-            other => return Err(format!("unknown flag {other:?}")),
+            other if other.starts_with("--") => {
+                return Err(format!("unknown flag {other:?}"));
+            }
+            other => {
+                return Err(format!(
+                    "unexpected argument {other:?} -- this server takes no paths; \
+                     it reaches its journal through the API"
+                ));
+            }
         }
     }
     Ok(Flags { socket, token_file })
@@ -144,8 +153,10 @@ mod tests {
     fn unknown_flags_and_stray_paths_are_refused() {
         // A data root used to be positional. Accepting one now would
         // let a caller point the client back at a journal.
-        assert!(parse_flags(argv(&["/var/lib/dispatcher"]), "/d").is_err());
-        assert!(parse_flags(argv(&["--root", "/x"]), "/d").is_err());
+        let e = parse_flags(argv(&["/var/lib/dispatcher"]), "/d").unwrap_err();
+        assert!(e.contains("unexpected argument"), "{e}");
+        let e = parse_flags(argv(&["--root", "/x"]), "/d").unwrap_err();
+        assert!(e.contains("unknown flag"), "{e}");
     }
 
     #[test]

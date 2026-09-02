@@ -62,7 +62,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
 
-    let socket = layout.socket("license-api");
+    let socket = layout.client_socket("license-api");
     if let Some(parent) = socket.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

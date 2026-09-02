@@ -20,6 +20,7 @@ pub mod http;
 mod id;
 mod journal;
 pub mod mcp;
+pub mod mcp_client;
 mod model;
 mod rows;
 pub mod scan;

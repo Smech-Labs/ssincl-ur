@@ -4,6 +4,12 @@ Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 Requires=dispatcher-init.service
 After=dispatcher-init.service
 
+# systemd binds the socket and passes it in, which is the only way it
+# carries SocketGroup=license-client. Without the socket unit the
+# service binds for itself and the socket is dispatch-only.
+Requires=license-api.socket
+After=license-api.socket
+
 [Service]
 Type=simple
 User=dispatch

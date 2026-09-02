@@ -34,6 +34,7 @@ deploy-env = { path = "../deploy-env" }
 uds-http = { path = "../uds-http" }
 dispatch-token = { path = "../dispatch-token" }
 # JSON-RPC stdio transport shared by the workspace's MCP servers.
+mcp-api-client = { path = "../mcp-api-client" }
 mcp-stdio = { path = "../mcp-stdio" }
 autobuilder-api = { path = "../autobuilder-api" }
 # Detection engine. Same version as autobuilder-license uses;

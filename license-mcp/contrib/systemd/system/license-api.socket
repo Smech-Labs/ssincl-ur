@@ -1,0 +1,25 @@
+[Unit]
+Description=urlinux license-api socket (RBAC-gated license corpus API)
+Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
+PartOf=license-api.service
+
+[Socket]
+# Its own runtime directory rather than the shared /run/dispatcher.
+# A client UID needs +x on the directory holding the socket, and the
+# 0750 on /run/dispatcher is the only thing keeping the sockets inside
+# it off every local account -- making it traversable to reach one
+# would expose all of them.
+RuntimeDirectory=license-api
+RuntimeDirectoryMode=0755
+ListenStream=/run/license-api/license-api.sock
+SocketUser=dispatch
+SocketGroup=license-client
+# systemd binds the socket, so it carries a group the service's own
+# umask could never set. Membership is permission to speak to
+# license-api -- not permission to read anything. What a caller may do
+# is its token's role, checked server-side against docs/design/rbac.md.
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

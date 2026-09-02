@@ -164,7 +164,7 @@ fn initialize_result() -> Value {
     })
 }
 
-fn tools_list_result() -> Value {
+pub(crate) fn tools_list_result() -> Value {
     json!({
         "tools": [
             {
@@ -748,16 +748,24 @@ fn tool_pattern_retire(journal: &Journal, args: &Value) -> Result<Value, String>
     }))
 }
 
-fn tool_blacklist_add(journal: &Journal, args: &Value) -> Result<Value, String> {
-    let token = arg_string(args, "token")?;
+pub(crate) fn tool_blacklist_add(journal: &Journal, args: &Value) -> Result<Value, String> {
     let decided_by = arg_string(args, "decided_by")?;
+    blacklist_add_as(journal, args, &decided_by)
+}
+
+pub(crate) fn blacklist_add_as(
+    journal: &Journal,
+    args: &Value,
+    decided_by: &str,
+) -> Result<Value, String> {
+    let token = arg_string(args, "token")?;
     journal
-        .add_blacklist_token(&token, &decided_by)
+        .add_blacklist_token(&token, decided_by)
         .map_err(|e| format!("{e}"))?;
     Ok(json!({ "token": token, "status": "active" }))
 }
 
-fn tool_blacklist_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_blacklist_list(journal: &Journal, args: &Value) -> Result<Value, String> {
     let include_retired = args
         .get("include_retired")
         .and_then(|v| v.as_bool())
@@ -771,20 +779,36 @@ fn tool_blacklist_list(journal: &Journal, args: &Value) -> Result<Value, String>
     }))
 }
 
-fn tool_blacklist_retire(journal: &Journal, args: &Value) -> Result<Value, String> {
-    let token = arg_string(args, "token")?;
+pub(crate) fn tool_blacklist_retire(journal: &Journal, args: &Value) -> Result<Value, String> {
     let decided_by = arg_string(args, "decided_by")?;
+    blacklist_retire_as(journal, args, &decided_by)
+}
+
+pub(crate) fn blacklist_retire_as(
+    journal: &Journal,
+    args: &Value,
+    decided_by: &str,
+) -> Result<Value, String> {
+    let token = arg_string(args, "token")?;
     let reason = arg_string(args, "reason")?;
     journal
-        .retire_blacklist_token(&token, &decided_by, &reason)
+        .retire_blacklist_token(&token, decided_by, &reason)
         .map_err(|e| format!("{e}"))?;
     Ok(json!({ "token": token, "status": "retired" }))
 }
 
-fn tool_translation_add(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_translation_add(journal: &Journal, args: &Value) -> Result<Value, String> {
+    let decided_by = arg_string(args, "decided_by")?;
+    translation_add_as(journal, args, &decided_by)
+}
+
+pub(crate) fn translation_add_as(
+    journal: &Journal,
+    args: &Value,
+    decided_by: &str,
+) -> Result<Value, String> {
     let from_string = arg_string(args, "from_string")?;
     let to_string = arg_string(args, "to_string")?;
-    let decided_by = arg_string(args, "decided_by")?;
     // Validate `to_string` as SPDX. We don't validate
     // `from_string` -- the whole point is that loose strings
     // get mapped onto SPDX, so the from-side IS the loose
@@ -792,7 +816,7 @@ fn tool_translation_add(journal: &Journal, args: &Value) -> Result<Value, String
     spdx::Expression::parse_mode(&to_string, spdx::ParseMode::LAX)
         .map_err(|e| format!("to_string {to_string:?} is not valid SPDX: {e}"))?;
     journal
-        .add_translation(&from_string, &to_string, &decided_by)
+        .add_translation(&from_string, &to_string, decided_by)
         .map_err(|e| format!("{e}"))?;
     Ok(json!({
         "from_string": from_string,
@@ -801,7 +825,7 @@ fn tool_translation_add(journal: &Journal, args: &Value) -> Result<Value, String
     }))
 }
 
-fn tool_translation_list(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_translation_list(journal: &Journal, args: &Value) -> Result<Value, String> {
     let include_retired = args
         .get("include_retired")
         .and_then(|v| v.as_bool())
@@ -815,12 +839,20 @@ fn tool_translation_list(journal: &Journal, args: &Value) -> Result<Value, Strin
     }))
 }
 
-fn tool_translation_retire(journal: &Journal, args: &Value) -> Result<Value, String> {
-    let from_string = arg_string(args, "from_string")?;
+pub(crate) fn tool_translation_retire(journal: &Journal, args: &Value) -> Result<Value, String> {
     let decided_by = arg_string(args, "decided_by")?;
+    translation_retire_as(journal, args, &decided_by)
+}
+
+pub(crate) fn translation_retire_as(
+    journal: &Journal,
+    args: &Value,
+    decided_by: &str,
+) -> Result<Value, String> {
+    let from_string = arg_string(args, "from_string")?;
     let reason = arg_string(args, "reason")?;
     journal
-        .retire_translation(&from_string, &decided_by, &reason)
+        .retire_translation(&from_string, decided_by, &reason)
         .map_err(|e| format!("{e}"))?;
     Ok(json!({ "from_string": from_string, "status": "retired" }))
 }

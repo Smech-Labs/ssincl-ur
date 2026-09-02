@@ -1,1 +1,5 @@
 enable license-api.service
+# systemd binds this and hands license-api the descriptor, which is the
+# only way the socket carries SocketGroup=license-client. The service
+# Requires= it, so leaving it disabled would stop the service starting.
+enable license-api.socket
