@@ -302,9 +302,23 @@ mod tests {
     #[test]
     fn sockets_live_in_run_not_under_state() {
         let l = Layout::system();
-        let sock = l.socket("designer-api");
+        let sock = l.socket("api");
         assert!(sock.starts_with("/run/dispatcher"));
         assert!(!sock.starts_with(l.statedir()));
+    }
+
+    #[test]
+    /// A client-reachable socket sits in its own directory, not in the
+    /// shared one. `/run/dispatcher` is 0750 and that mode is the only
+    /// thing protecting the umask-bound sockets inside it, so a socket
+    /// opened to a client group cannot live there.
+    fn client_sockets_get_their_own_directory() {
+        let l = Layout::system();
+        let sock = l.client_socket("designer-api");
+        assert_eq!(sock, PathBuf::from("/run/designer-api/designer-api.sock"));
+        assert!(!sock.starts_with("/run/dispatcher"));
+        assert!(!sock.starts_with(l.statedir()));
+        assert_ne!(sock, l.socket("designer-api"));
     }
 
     #[test]

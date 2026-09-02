@@ -4,6 +4,27 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-09-01"
 notes = """
+2026-09-02 (socket move fallout): moving license/cve/malware-api onto
+client_socket left their consumers on the old shared path, so the
+pre-build license gate failed closed and dispatch-web 502'd on
+/#/license. designer's config default plus its template and test
+(config.rs) and dispatch-web's three resolutions (data_dir.rs) now use
+client_socket. Only the dispatcher's own api.sock and
+upstream-resolver-api still use socket(), which is right -- neither
+moved.
+
+Note for deployed instances: designer's license_api_socket is
+persisted in <state>/designer/config.toml and is
+#[serde(default)] Option<String>, so a stale value wins over the new
+default and an absent one silently SKIPS the pre-build scan rather
+than falling back. An existing config.toml has to be edited to
+/run/license-api/license-api.sock; deleting the key would turn the
+gate off.
+
+deploy-env grew a test pinning the two accessors apart, since the old
+one named designer-api as its example of a socket in /run/dispatcher
+and that is exactly what stopped being true.
+
 2026-09-02 (recipe comments): recipe_gen ported from toml::Value to
 toml_edit::DocumentMut, so an author's inline comments survive an
 update. They were being dropped at parse time -- toml::Value is a pure

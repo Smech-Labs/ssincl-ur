@@ -537,7 +537,7 @@ impl Config {
             canonical_registry_name: None,
             registries: Vec::new(),
             default_registry: None,
-            license_api_socket: Some(l.socket("license-api").display().to_string()),
+            license_api_socket: Some(l.client_socket("license-api").display().to_string()),
             malware_journal_dir: None,
             dispatcher_token: TokenSource::File {
                 path: l.key_file("designer.token").display().to_string(),
@@ -596,7 +596,7 @@ impl Config {
             .replace("@API_SOCKET@", &l.socket("api").display().to_string())
             .replace(
                 "@LICENSE_API_SOCKET@",
-                &l.socket("license-api").display().to_string(),
+                &l.client_socket("license-api").display().to_string(),
             )
             .replace(
                 "@RECIPES_DEV@",
@@ -1038,7 +1038,7 @@ mod tests {
         assert_eq!(cfg.dispatcher_socket, l.socket("api").display().to_string());
         assert_eq!(
             cfg.license_api_socket.as_deref(),
-            Some(l.socket("license-api").display().to_string().as_str()),
+            Some(l.client_socket("license-api").display().to_string().as_str()),
         );
         assert_eq!(
             cfg.canonical_recipes_root.as_deref(),
