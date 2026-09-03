@@ -608,7 +608,7 @@ mod tests {
         // discarded. Pin the threading by name so any future
         // refactor that drops it again trips this assertion.
         use std::path::PathBuf;
-        let sysroot = PathBuf::from("/var/lib/urlinux/sysroots/stage1");
+        let sysroot = PathBuf::from("/var/lib/ur/sysroots/stage1");
         let spec = phase_spec(
             &Phase::Build(c()),
             NetMode::None,

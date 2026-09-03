@@ -12,7 +12,7 @@ fn happy_path_loads_fully_populated_catalog() {
     let fx = Fixture::build();
     let cat = catalog::load(fx.root(), &fx.owner_pk, 1).expect("happy-path catalog should load");
     assert_eq!(cat.schema, 1);
-    assert_eq!(cat.name, "urlinux-test");
+    assert_eq!(cat.name, "ur-test");
     assert_eq!(cat.revision, 1);
     assert_eq!(cat.arches, vec![catalog::Arch::X86_64]);
     assert_eq!(cat.stage_repos.len(), 1);

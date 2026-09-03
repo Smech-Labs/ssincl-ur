@@ -28,7 +28,7 @@ fn sample_payload_file() -> PathBuf {
     static P: OnceLock<PathBuf> = OnceLock::new();
     P.get_or_init(|| {
         let p = std::env::temp_dir()
-            .join(format!("urlinux-pubfs-sample-{}.pkg-data", std::process::id()));
+            .join(format!("ur-pubfs-sample-{}.pkg-data", std::process::id()));
         fs::write(&p, sample_payload()).unwrap();
         p
     })

@@ -15,7 +15,7 @@ fn approver() -> Identity {
 }
 
 fn service() -> Identity {
-    Identity::new("urlinux designer", "designer@ur-build.lan")
+    Identity::new("ur designer", "designer@ur-build.lan")
 }
 
 fn when() -> Timestamp {
@@ -140,7 +140,7 @@ fn the_commit_names_the_approver_as_author_and_the_service_as_committer() {
     let who = git(&root, &["show", "-s", "--format=%an|%ae|%cn|%ce", &sha.to_string()]);
     assert_eq!(
         who,
-        "Auke Kok|sofar@foo-projects.org|urlinux designer|designer@ur-build.lan"
+        "Auke Kok|sofar@foo-projects.org|ur designer|designer@ur-build.lan"
     );
     let dates = git(&root, &["show", "-s", "--format=%aI|%cI", &sha.to_string()]);
     for d in dates.split('|') {

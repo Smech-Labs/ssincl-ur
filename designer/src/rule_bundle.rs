@@ -611,8 +611,8 @@ mod tests {
             Path::new("data/knowledge")
         );
         assert_eq!(
-            default_bundle_dir(Path::new("/srv/urlinux/data/designer")),
-            Path::new("/srv/urlinux/data/knowledge")
+            default_bundle_dir(Path::new("/srv/ur/data/designer")),
+            Path::new("/srv/ur/data/knowledge")
         );
         // No parent component -> bare knowledge/.
         assert_eq!(default_bundle_dir(Path::new("designer")), Path::new("knowledge"));

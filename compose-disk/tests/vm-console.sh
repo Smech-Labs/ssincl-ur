@@ -1,5 +1,5 @@
 #!/bin/bash
-# Drive the urlinux-disk VM's serial console non-interactively.
+# Drive the ur-disk VM's serial console non-interactively.
 #
 # `virsh console` needs a controlling TTY, which a script does not have, and
 # the pty behind it is qemu-owned so it cannot simply be cat'd. socat gives
@@ -18,8 +18,8 @@
 # FORCE=1 deliberately if you really do need to evict a stale holder.
 set -u
 export LIBVIRT_DEFAULT_URI=qemu:///system
-DOMAIN=${DOMAIN:-urlinux-disk}
-LOG=${LOG:-/var/tmp/urlinux-disk/console.log}
+DOMAIN=${DOMAIN:-ur-disk}
+LOG=${LOG:-/var/tmp/ur-disk/console.log}
 FORCE_ARG=${FORCE:+ --force}
 
 attach() { # $1 = seconds, stdin = what to type

@@ -119,7 +119,7 @@ fn ldconfig_pattern_matches_a_real_library_path() {
 // package writes. It was permanently skipped. ca-trust.md specifies the
 // replacement; these assertions are that spec.
 #[test]
-fn ca_trust_rule_names_the_binary_urlinux_actually_ships() {
+fn ca_trust_rule_names_the_binary_the_project_actually_ships() {
     use std::path::PathBuf;
     let r = default_ruleset();
     let ct = r.iter().find(|x| x.name == "ca-trust-generate").unwrap();

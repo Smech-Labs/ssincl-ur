@@ -40,7 +40,7 @@ fn rollback_failure_surfaces_as_rollback_incomplete() {
          +++ b/hello.txt\n\
          @@ -1 +1 @@\n\
          -Hello, World!\n\
-         +Hello, urlinux!\n",
+         +Hello, ur!\n",
     )
     .unwrap();
     fs::write(

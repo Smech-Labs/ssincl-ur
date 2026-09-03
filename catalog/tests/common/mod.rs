@@ -42,7 +42,7 @@ impl Fixture {
 
         let catalog = format!(
             "[catalog]\n\
-             name = \"urlinux-test\"\n\
+             name = \"ur-test\"\n\
              schema = 1\n\
              revision = 1\n\
              generated_at = \"2026-05-16T00:00:00Z\"\n\

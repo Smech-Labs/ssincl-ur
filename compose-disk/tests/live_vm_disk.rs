@@ -31,7 +31,7 @@
 //! ```text
 //! COMPOSE_DISK_LIVE_REPO=/data/repo/Base:/data/repo/Common \
 //! COMPOSE_DISK_TRUST_KEY=/data/keys/stage-dev.pub.hex \
-//! COMPOSE_DISK_OUT=/var/tmp/urlinux-disk \
+//! COMPOSE_DISK_OUT=/var/tmp/ur-disk \
 //! unshare -Ur cargo test -p compose-disk --test live_vm_disk -- --nocapture
 //! ```
 //!
@@ -100,7 +100,7 @@ const SELECTION: &[&str] = &[
 /// crypt(5) SHA-512 hash of the password `pass`, fixed salt for reproducibility.
 /// Console login: user root, password pass.
 const ROOT_PW_HASH: &str =
-    "$6$urlinuxvmsalt$F5spGJwtRRoJYVCETjl/dfze.3tWjV2cHdXZq6Z4yypnTcY3gwHOcsYkMNSvKZ4cF25Shc./nZGPax3u.Rqk61";
+    "$6$urvmsalt$fDiptFrcmzP9d8Vx89ciAOmiu891cNyJNVzhvs6qQCctgsqpqC7m5alecIzVfs5zF6hcWcIspKX2IbqN6Y0bS0";
 
 /// Fixed machine-id: it is boot-manager's default entry token, so pinning it
 /// keeps BLS entry names stable across rebuilds of the image.
@@ -266,7 +266,7 @@ fn build_bootable_disk() {
     // partition -> format_esp -> ESP dirs -> bootloader -> /boot onto the ESP
     // -> root ext4 -> qcow2. This test's job is to prove it against real
     // artifacts, not to carry the sequence.
-    let qcow2 = out_dir.join("urlinux.qcow2");
+    let qcow2 = out_dir.join("ur.qcow2");
     refuse_to_clobber(&qcow2);
     let spec = DiskImageSpec {
         size: DiskSize::Bytes(size_gib * GIB),
@@ -640,7 +640,7 @@ fn refuse_to_clobber(qcow2: &Path) {
         "{} already exists, and rebuilding replaces it wholesale -- every change \
          made inside that guest would be lost.\n\
          \n\
-         Keep it:      virsh -c qemu:///system snapshot-create-as urlinux-disk pre-rebuild\n\
+         Keep it:      virsh -c qemu:///system snapshot-create-as ur-disk pre-rebuild\n\
          Or move it:   mv {0} {0}.bak\n\
          Or discard:   COMPOSE_DISK_CLOBBER=1 <the same command again>\n\
          \n\

@@ -1,5 +1,5 @@
 <domain type='kvm'>
-  <name>urlinux-disk</name>
+  <name>ur-disk</name>
   <uuid>2516b75c-eb23-41df-bd4f-c95d0893ce29</uuid>
   <memory unit='KiB'>4194304</memory>
   <currentMemory unit='KiB'>4194304</currentMemory>
@@ -48,7 +48,7 @@
     <emulator>/usr/bin/qemu-system-x86_64</emulator>
     <disk type='file' device='disk'>
       <driver name='qemu' type='qcow2' cache='writeback'/>
-      <source file='/var/tmp/urlinux-disk/urlinux.qcow2'/>
+      <source file='/var/tmp/ur-disk/ur.qcow2'/>
       <target dev='vda' bus='virtio'/>
     </disk>
     <interface type='network'>

@@ -62,7 +62,7 @@ const SELECTION: &[(&str, &str)] = &[
 /// crypt(5) SHA-512 hash of the password `pass` (fixed salt so the image
 /// is reproducible). Console login: user root, password pass.
 const ROOT_PW_HASH: &str =
-    "$6$urlinuxvmsalt$F5spGJwtRRoJYVCETjl/dfze.3tWjV2cHdXZq6Z4yypnTcY3gwHOcsYkMNSvKZ4cF25Shc./nZGPax3u.Rqk61";
+    "$6$urvmsalt$fDiptFrcmzP9d8Vx89ciAOmiu891cNyJNVzhvs6qQCctgsqpqC7m5alecIzVfs5zF6hcWcIspKX2IbqN6Y0bS0";
 
 /// Payload store that resolves a blob across several repo data dirs (the
 /// closure spans Base + Common).

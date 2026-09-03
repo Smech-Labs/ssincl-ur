@@ -27,14 +27,14 @@ fn boots_writable_root_to_autologin_shell() {
     let image = match std::env::var_os("COMPOSE_DISK_BOOT_IMAGE") {
         Some(v) => PathBuf::from(v),
         None => {
-            eprintln!("skip: set COMPOSE_DISK_BOOT_IMAGE=/var/tmp/urlinux-bootspike/rootfs.ext4");
+            eprintln!("skip: set COMPOSE_DISK_BOOT_IMAGE=/var/tmp/ur-bootspike/rootfs.ext4");
             return;
         }
     };
     let kernel = match std::env::var_os("COMPOSE_DISK_BOOT_KERNEL") {
         Some(v) => PathBuf::from(v),
         None => {
-            eprintln!("skip: set COMPOSE_DISK_BOOT_KERNEL=/var/tmp/urlinux-bootspike/boot-r8/boot/vmlinuz-7.0.11");
+            eprintln!("skip: set COMPOSE_DISK_BOOT_KERNEL=/var/tmp/ur-bootspike/boot-r8/boot/vmlinuz-7.0.11");
             return;
         }
     };

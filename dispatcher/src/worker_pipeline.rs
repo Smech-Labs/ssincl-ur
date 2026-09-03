@@ -4648,7 +4648,7 @@ mod tests {
             .map(|(i, p)| {
                 let n = SEQ.fetch_add(1, Ordering::Relaxed);
                 let file = base.join(format!(
-                    "urlinux-test-payload-{}-{n}.pkg-data",
+                    "ur-test-payload-{}-{n}.pkg-data",
                     std::process::id()
                 ));
                 std::fs::write(&file, &p).unwrap();

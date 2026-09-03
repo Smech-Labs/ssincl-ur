@@ -62,7 +62,7 @@ fn build_item(name: &str, payload: &[u8], file_size: u64) -> PublishItem {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let payload_path = std::env::temp_dir().join(format!(
-        "urlinux-backfill-test-{}-{name}-{n}.pkg-data",
+        "ur-backfill-test-{}-{name}-{n}.pkg-data",
         std::process::id()
     ));
     std::fs::write(&payload_path, payload).unwrap();

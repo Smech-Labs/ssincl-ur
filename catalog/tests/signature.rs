@@ -56,7 +56,7 @@ fn signature_by_wrong_key() {
 fn signature_over_modified_bytes_fails() {
     let fx = Fixture::build();
     // Tamper with catalog.toml *without* re-signing.
-    let tampered = fx.catalog_toml.replace("urlinux-test", "urlinux-attacker");
+    let tampered = fx.catalog_toml.replace("ur-test", "ur-attacker");
     fx.replace_catalog_no_resign(&tampered);
     let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("sig over old bytes");
     assert!(matches!(err, Error::SignatureUntrusted), "{err:?}");

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build a stage0 urlinux-format package from a pinned upstream Fedora
+# Build a stage0 Ur Project-format package from a pinned upstream Fedora
 # RPM by transformational conversion (no compile step).
 #
 # Usage: ./scripts/build.sh <recipe-name>

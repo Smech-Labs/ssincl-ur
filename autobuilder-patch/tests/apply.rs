@@ -26,7 +26,7 @@ fn applies_a_single_build_patch() {
          +++ b/hello.txt\n\
          @@ -1 +1 @@\n\
          -Hello, World!\n\
-         +Hello, urlinux!\n",
+         +Hello, ur!\n",
     );
     let series = write_series(
         dir.path(),
@@ -39,7 +39,7 @@ file = "0001.patch"
     apply_stage(&parsed, PatchStage::Build, &source).unwrap();
     assert_eq!(
         fs::read_to_string(source.join("hello.txt")).unwrap(),
-        "Hello, urlinux!\n"
+        "Hello, ur!\n"
     );
 }
 
@@ -126,7 +126,7 @@ fn failing_patch_rolls_back_previously_applied() {
          +++ b/hello.txt\n\
          @@ -1 +1 @@\n\
          -Hello, World!\n\
-         +Hello, urlinux!\n",
+         +Hello, ur!\n",
     );
     write(
         dir.path().join("0002.patch"),
@@ -175,15 +175,15 @@ fn series_order_preserved_within_stage() {
          +++ b/hello.txt\n\
          @@ -1 +1 @@\n\
          -Hello, World!\n\
-         +Hello, urlinux!\n",
+         +Hello, ur!\n",
     );
     write(
         dir.path().join("0002.patch"),
         "--- a/hello.txt\n\
          +++ b/hello.txt\n\
          @@ -1 +1 @@\n\
-         -Hello, urlinux!\n\
-         +Hello, urlinux 2!\n",
+         -Hello, ur!\n\
+         +Hello, ur 2!\n",
     );
     let series = write_series(
         dir.path(),
@@ -199,7 +199,7 @@ file = "0002.patch"
     apply_stage(&parsed, PatchStage::Build, &source).unwrap();
     assert_eq!(
         fs::read_to_string(source.join("hello.txt")).unwrap(),
-        "Hello, urlinux 2!\n"
+        "Hello, ur 2!\n"
     );
 }
 

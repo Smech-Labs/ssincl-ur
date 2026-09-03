@@ -22,7 +22,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 #[test]
 fn matching_length_and_hash_passes() {
-    let blob = b"hello, urlinux\n";
+    let blob = b"hello, ur\n";
     let t = target_with(blob.len() as u64, &sha256_hex(blob));
     verify_target(&t, blob).unwrap();
 }
@@ -40,7 +40,7 @@ fn length_mismatch_is_caught_before_hash() {
 
 #[test]
 fn hash_mismatch_with_correct_length_is_caught() {
-    let blob = b"hello, urlinux\n";
+    let blob = b"hello, ur\n";
     let t = target_with(
         blob.len() as u64,
         "9999999999999999999999999999999999999999999999999999999999999999",

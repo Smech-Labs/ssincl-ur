@@ -236,7 +236,7 @@ fn fhs_buildroot_materializes_and_triggers_on_a_real_guest() {
     // ---- Host: build the closure + materialize a buildroot. ----
     let lib_path = "/usr/lib/libfoo.so.1";
     let bin_path = "/usr/bin/foo-tool";
-    let lib_bytes: &[u8] = b"\x7fELF\x02\x01\x01\x00urlinux-compose-fhs-vm-fixture";
+    let lib_bytes: &[u8] = b"\x7fELF\x02\x01\x01\x00ur-compose-fhs-vm-fixture";
     let bin_bytes: &[u8] = b"#!/bin/sh\necho foo-tool ran\n";
 
     let manifest = fixture_manifest((lib_path, lib_bytes), (bin_path, bin_bytes));

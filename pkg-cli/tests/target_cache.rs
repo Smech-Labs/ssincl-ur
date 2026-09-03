@@ -49,7 +49,7 @@ fn build_item(name: &str, abs_path: &str, content: &[u8]) -> PublishItem {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let payload_path = std::env::temp_dir().join(format!(
-        "urlinux-pkgcli-targetcache-{}-{seq}-{name}.pkg-data",
+        "ur-pkgcli-targetcache-{}-{seq}-{name}.pkg-data",
         std::process::id()
     ));
     std::fs::write(&payload_path, &payload_bytes).unwrap();

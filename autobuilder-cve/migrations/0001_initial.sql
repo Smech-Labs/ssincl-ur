@@ -1,4 +1,4 @@
--- 0001_initial -- the urlinux CVE journal schema.
+-- 0001_initial -- the Ur Project CVE journal schema.
 --
 -- One SQLite file (data/cve/journal.sqlite) owned by this crate
 -- (autobuilder-cve, Tier 0). Two halves share the file:

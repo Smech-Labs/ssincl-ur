@@ -10,7 +10,7 @@
 //! Gated; inert unless `TRIGGERS_DIAG_STAGE` points at a staged root:
 //!
 //! ```text
-//! TRIGGERS_DIAG_STAGE=/var/tmp/urlinux-disk/rootfs \
+//! TRIGGERS_DIAG_STAGE=/var/tmp/ur-disk/rootfs \
 //! unshare -Ur cargo test -p triggers-runner --test diag_prebake_systemctl -- --nocapture
 //! ```
 

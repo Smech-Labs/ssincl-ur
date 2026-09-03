@@ -1,5 +1,5 @@
 #!/bin/bash
-# Convert a verified upstream RPM to a urlinux-format
+# Convert a verified upstream RPM to an Ur Project-format
 # tar.zst + manifest + detached ed25519 signature. Called by
 # scripts/build.sh once the RPM sha256 and GPG signature have been
 # verified and SOURCE_DATE_EPOCH is set from the RPM BuildTime.
@@ -212,7 +212,7 @@ fi
 # Fedora's binutils ships /usr/bin/ld as the gold linker (a real
 # binary), with the bfd linker alongside at /usr/bin/ld.bfd. The Linux
 # kernel's Kconfig hard-rejects gold ("not capable of linking the kernel
-# proper"), and urlinux-native binutils defaults /usr/bin/ld to bfd.
+# proper"), and Ur Project-native binutils defaults /usr/bin/ld to bfd.
 # Repoint the stage0 default ld at the bfd sibling so the seed toolchain
 # matches the native one. Content-pattern driven -- fires only when ld
 # is gold and a bfd sibling is present -- so a fedora_release bump cannot

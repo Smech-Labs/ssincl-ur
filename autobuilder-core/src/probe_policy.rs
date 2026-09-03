@@ -1541,7 +1541,7 @@ command = "/usr/bin/make"
     }
 
     #[test]
-    fn composed_flags_are_mirrored_under_urlinux_names() {
+    fn composed_flags_are_mirrored_under_ur_names() {
         // The mirror is what lets a recipe hand the floor to a build
         // system that ignores CFLAGS, without restating the floor.
         let env = make_env(&base_env());

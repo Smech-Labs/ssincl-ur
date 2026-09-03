@@ -1050,7 +1050,7 @@ clean:
     let hello_c = br#"#include <stdio.h>
 
 int main(void) {
-    puts("hello, urlinux");
+    puts("hello, ur");
     return 0;
 }
 "#;

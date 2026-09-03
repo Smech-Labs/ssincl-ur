@@ -75,7 +75,7 @@ fn write_temp_payload(payload: &[u8]) -> std::path::PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let p = std::env::temp_dir().join(format!(
-        "urlinux-reposrv-roll-{}-{n}.pkg-data",
+        "ur-reposrv-roll-{}-{n}.pkg-data",
         std::process::id()
     ));
     std::fs::write(&p, payload).unwrap();

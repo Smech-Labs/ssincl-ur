@@ -303,7 +303,7 @@ clean:
     let hello_c = br#"#include <stdio.h>
 
 int main(void) {
-    puts("hello, urlinux");
+    puts("hello, ur");
     return 0;
 }
 "#
@@ -434,7 +434,7 @@ install(TARGETS hellocm RUNTIME DESTINATION bin)
     let hellocm_c = br#"#include <stdio.h>
 
 int main(void) {
-    puts("hello, cmake urlinux");
+    puts("hello, cmake ur");
     return 0;
 }
 "#

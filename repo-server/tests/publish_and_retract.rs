@@ -63,7 +63,7 @@ fn build_item(name: &str, version: &str, payload: &[u8]) -> PublishItem {
     let manifest_bytes = pkg_format::canonical_bytes(&m);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let payload_path = std::env::temp_dir().join(format!(
-        "urlinux-reposrv-test-{}-{n}.pkg-data",
+        "ur-reposrv-test-{}-{n}.pkg-data",
         std::process::id()
     ));
     std::fs::write(&payload_path, payload).unwrap();

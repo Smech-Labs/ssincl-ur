@@ -876,7 +876,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("serial.log");
         assert!(!file_contains(&log, "login:"), "missing file is not a match");
-        std::fs::write(&log, b"urlinux login: ").unwrap();
+        std::fs::write(&log, b"ur-cloud login: ").unwrap();
         assert!(file_contains(&log, "login:"));
         assert!(!file_contains(&log, "kernel panic"));
     }
