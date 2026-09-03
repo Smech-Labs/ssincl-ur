@@ -4,6 +4,42 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 88
 last_updated = "2026-09-01"
 notes = """
+2026-09-02 (list: a subpkg-qualified root read as not installed):
+`pkg list` printed a duplicate "(not installed)" row for every
+selection root that names a subpkg -- glibc/dev, glibc/staticdev,
+kernel-headers/dev, util-linux-lib/dev, pkg/man, vim/enhanced -- while
+the row directly above it showed the same package installed. All six
+are ordinary entries in roots.toml.
+
+Two bugs, both string-shape mismatches on the root token:
+
+- `RootView::build` tested presence with `names.contains(name)`, and
+  `names` holds bare package names, so a qualified token never matched.
+  The set-member path a few lines up already called
+  `member_present(m, &names, &ids)`, which dispatches on whether the
+  token carries a subpkg; the package-root path now calls the same
+  thing. A bare-name root was unaffected, which is why openssl (whose
+  root is recorded bare) looked fine and hid the bug.
+- `mark_package_roots` then looked the row up with `l.name == p.name`,
+  which cannot find a qualified root either: `collapse_main` builds a
+  non-runtime subpkg row as name="glibc", token="glibc/dev". So even
+  with presence fixed the ghost row survived. Now: token match, then
+  name match (a bare root under --collapse=none, where every row token
+  is qualified), then -- for a qualified root only -- the package row
+  its subpkg collapsed into, which is where a runtime subpkg like
+  vim/enhanced actually lives.
+
+Verified on the live installed set: 19 roots, all `installed: true` in
+--json, zero "(not installed)" rows, and `vim` now correctly carries
+[root]. Three unit tests added (own row, collapsed-into-package row,
+genuinely-absent subpkg still reports). `Line` gains `#[derive(Debug)]`
+so the assertions can print it.
+
+Pre-existing and NOT touched: tests/list.rs
+`list_sets_collapses_covered_rows_into_one_set_row` fails at HEAD
+(expects openssl/man on the listing; it is absent). Confirmed by
+reverting this change and re-running.
+
 2026-09-01 (provenance verify: the signature must cover the artifact):
 `verify` checked the record signature over `record.canonical_bytes()` -- a
 re-serialization of what parsing produced. pkg-format's provenance types

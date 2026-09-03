@@ -7,7 +7,7 @@ use crate::cmd::{Ctx, Error};
 use crate::common::chain::RepoChain;
 use crate::common::{
     build_chain, depgraph::DepGraph, repo_owners, repo_sets,
-    subpkg::{is_runtime, member_present},
+    subpkg::{is_runtime, member_present, split_subpkg},
     verbose,
 };
 
@@ -180,6 +180,7 @@ fn gather_repo(chain: &RepoChain) -> Vec<Row> {
 
 /// A rendered line: `kind` 0 is a collapsed runtime row (name + bracket), 1 is
 /// a single-subpkg row. Both carry name/version/release for a stable sort.
+#[derive(Debug)]
 struct Line {
     name: String,
     kind: u8,
@@ -492,7 +493,12 @@ impl RootView {
                 }
             }
             let deps = view.credit_closure(graph, &named, &row_ids, rows, name);
-            let present = names.contains(name);
+            // Same two shapes a set member can take, so the same test the set
+            // path above uses. `names` holds bare package names, so asking it
+            // about a subpkg-qualified root ("glibc/dev", "vim/enhanced" --
+            // roots.toml is full of them) always answered false, and every one
+            // of them was reported "(not installed)" while plainly installed.
+            let present = member_present(name, &names, &ids);
             verbose::log(
                 3,
                 format!("{name}: package root{}{}", if present { "" } else { ", not installed" },
@@ -593,8 +599,30 @@ impl RootView {
         let mut absent = Vec::new();
         for p in &self.packages {
             let note = Some(format!("[root{}]", deps_suffix(p.deps)));
-            match lines.iter_mut().find(|l| l.name == p.name) {
-                Some(l) if p.present => l.note = note,
+            // A root names either one subpkg ("glibc/dev", matching a row's
+            // `token`) or a whole package ("openssl", matching a collapsed
+            // row's `token`, or failing that the first row of that `name`).
+            // Matching on `name` alone never found a qualified root, so even
+            // once `present` is right the row would still be duplicated by an
+            // "(not installed)" line. Token first: in flat mode every row
+            // carries a qualified token, and only the name fallback can
+            // answer a bare root there.
+            let hit = lines
+                .iter()
+                .position(|l| l.token == p.name)
+                .or_else(|| lines.iter().position(|l| l.name == p.name))
+                .or_else(|| {
+                    // A qualified root whose subpkg is a runtime one has no
+                    // row of its own: `collapse_main` folded it into the
+                    // package's bracketed row (`vim/enhanced` lives inside
+                    // `vim [/bin, /data, /enhanced]`). The package row is the
+                    // row that holds it, so that is what carries the mark.
+                    let (pkg, sub) = split_subpkg(&p.name);
+                    sub?;
+                    lines.iter().position(|l| l.token == pkg)
+                });
+            match hit {
+                Some(i) if p.present => lines[i].note = note,
                 _ => absent.push(Line {
                     name: p.name.clone(),
                     kind: 0,
@@ -946,6 +974,74 @@ mod tests {
         let mut lines = collapse_main(&[&rows[0]]);
         v.mark_package_roots(&mut lines);
         assert_eq!(lines[0].note.as_deref(), Some("[root]"));
+    }
+
+    // roots.toml is full of subpkg-qualified roots (glibc/dev, util-linux-lib/dev,
+    // kernel-headers/dev). Presence was tested against the bare-name set, so
+    // every one of them read as absent and got a duplicate "(not installed)"
+    // row beside the row proving it installed.
+    #[test]
+    fn a_subpkg_qualified_root_is_found_by_its_own_row() {
+        let rows = vec![row("glibc", "dev")];
+        let v = RootView::build(
+            &selection(&[], &["glibc/dev"]),
+            &published(&[]),
+            &rows,
+            &[],
+            Some(&DepGraph::from_edges(&[])),
+        );
+        assert!(v.packages[0].present, "glibc/dev is installed");
+        let mut lines = collapse_main(&[&rows[0]]);
+        v.mark_package_roots(&mut lines);
+        assert_eq!(lines.len(), 1, "no ghost row: {lines:?}");
+        assert_eq!(lines[0].note.as_deref(), Some("[root]"));
+        assert!(lines.iter().all(|l| l.bracket.as_deref() != Some("(not installed)")));
+    }
+
+    // `enhanced` is a runtime subpkg, so collapse_main folds it into the vim
+    // row and there is no vim/enhanced line to find. The row that holds it is
+    // the row that carries the mark.
+    #[test]
+    fn a_qualified_root_collapsed_into_its_package_row_marks_that_row() {
+        let rows = vec![row("vim", "bin"), row("vim", "enhanced")];
+        let v = RootView::build(
+            &selection(&[], &["vim/enhanced"]),
+            &published(&[]),
+            &rows,
+            &[],
+            Some(&DepGraph::from_edges(&[])),
+        );
+        assert!(v.packages[0].present);
+        let mut lines = collapse_main(&[&rows[0], &rows[1]]);
+        v.mark_package_roots(&mut lines);
+        assert!(
+            lines.iter().all(|l| l.bracket.as_deref() != Some("(not installed)")),
+            "{lines:?}"
+        );
+        let vim = lines.iter().find(|l| l.token == "vim").expect("the collapsed vim row");
+        assert_eq!(vim.note.as_deref(), Some("[root]"));
+    }
+
+    // A qualified root whose subpkg really is missing still reports, even
+    // though its package is installed. Presence is per-subpkg, not per-name.
+    #[test]
+    fn a_qualified_root_whose_subpkg_is_absent_still_gets_a_row() {
+        let rows = vec![row("glibc", "bin")];
+        let v = RootView::build(
+            &selection(&[], &["glibc/dev"]),
+            &published(&[]),
+            &rows,
+            &[],
+            Some(&DepGraph::from_edges(&[])),
+        );
+        assert!(!v.packages[0].present, "glibc/dev is not installed; glibc/bin is");
+        let mut lines = collapse_main(&[&rows[0]]);
+        v.mark_package_roots(&mut lines);
+        let ghost = lines
+            .iter()
+            .find(|l| l.token == "glibc/dev")
+            .expect("a row for the absent root");
+        assert_eq!(ghost.bracket.as_deref(), Some("(not installed)"));
     }
 
     // Intent that no longer has an installation behind it -- the package was
