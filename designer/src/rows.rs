@@ -503,6 +503,24 @@ pub struct SourceAttestationRow {
     pub target_id: Option<String>,
 }
 
+/// `promotions` row -- the intent behind one member's canonical write.
+///
+/// Written before the commit and finalized after it, so a crash in
+/// between is recoverable: see migration 0024.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Promotion {
+    pub target_id: TargetId,
+    pub proposal_id: ProposalId,
+    pub registry: String,
+    /// Repository HEAD when the promotion started.
+    pub head_before: String,
+    /// `None` until the commit exists.
+    pub commit_sha: Option<String>,
+    pub state: PromotionState,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 pub struct NewTestVerdict {
     pub target_id: TargetId,
     pub recipe_name: String,

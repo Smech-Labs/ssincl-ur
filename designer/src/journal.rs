@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 23;
+pub const SCHEMA_VERSION: i64 = 24;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -59,7 +59,21 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (21, include_str!("../migrations/0021_target_cause.sql")),
     (22, include_str!("../migrations/0022_target_plan_id.sql")),
     (23, include_str!("../migrations/0023_withdraw_stranded_proposals.sql")),
+    (24, include_str!("../migrations/0024_promotion_commits.sql")),
 ];
+
+fn promotion_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Promotion> {
+    Ok(Promotion {
+        target_id: row.get(0)?,
+        proposal_id: row.get(1)?,
+        registry: row.get(2)?,
+        head_before: row.get(3)?,
+        commit_sha: row.get(4)?,
+        state: parse_state_column(row.get::<_, String>(5)?, "promotions.state")?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
 
 pub struct Journal {
     conn: Connection,
@@ -543,6 +557,28 @@ impl Journal {
         }
         let now = now_rfc3339();
         let tx = self.conn.unchecked_transaction()?;
+        // A promotion that has written its intent row but not yet
+        // confirmed its commit is mid-flight: the commit may already
+        // exist, and taking the acceptance back would leave canonical
+        // holding a recipe whose target is back in review. The state
+        // check below cannot see that, because such a target is still
+        // `accepted`. Inside the transaction for the same reason the
+        // state check is.
+        let committing: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM promotions WHERE target_id = ?1 AND state = 'committing'",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if committing > 0 {
+            return Err(Error::ConfigInvalid {
+                field: "promotions.state",
+                reason: format!(
+                    "target {} is mid-promotion (a commit may already exist); \
+                     let it finish or resolve it on restart before reverting",
+                    id.as_str(),
+                ),
+            });
+        }
         // The state check shares this transaction with the state write:
         // checking outside it would leave a window in which a
         // concurrent flush promotes the member behind the guard.
@@ -918,6 +954,122 @@ impl Journal {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Record that a canonical write into `registry` is starting, one
+    /// row per member, all naming the repository head it starts from.
+    ///
+    /// Written before the commit, so a crash between the commit and the
+    /// journal advance leaves evidence a human decision was behind it.
+    /// A commit's trailer alone cannot prove that: anyone who can write
+    /// to the repository can write a trailer. See migration 0024.
+    ///
+    /// Replaces any earlier row for the same target -- a promotion that
+    /// aborted is retried, and the retry starts from a new head.
+    pub fn begin_promotions(
+        &self,
+        members: &[(TargetId, ProposalId)],
+        registry: &str,
+        head_before: &str,
+    ) -> Result<(), Error> {
+        let now = now_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        for (target_id, proposal_id) in members {
+            tx.execute(
+                "INSERT INTO promotions (target_id, proposal_id, registry, head_before, \
+                                         commit_sha, state, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?6) \
+                 ON CONFLICT(target_id) DO UPDATE SET \
+                     proposal_id = ?2, registry = ?3, head_before = ?4, commit_sha = NULL, \
+                     state = ?5, updated_at = ?6",
+                params![
+                    target_id,
+                    proposal_id,
+                    registry,
+                    head_before,
+                    PromotionState::Committing.as_str(),
+                    &now
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Advance every member to `promoted` and stamp the commit that
+    /// carried them, in one transaction.
+    ///
+    /// The two writes share a transaction because a target that is
+    /// `promoted` with its promotion row still `committing` would be
+    /// swept by recovery as unfinished work.
+    pub fn finish_promotions(
+        &self,
+        ids: &[TargetId],
+        commit_sha: Option<&str>,
+    ) -> Result<(), Error> {
+        let now = now_rfc3339();
+        let tx = self.conn.unchecked_transaction()?;
+        for id in ids {
+            let updated = tx.execute(
+                "UPDATE targets SET state = ?1, updated_at = ?2 \
+                 WHERE id = ?3 AND state = 'accepted'",
+                params![TargetState::Promoted.as_str(), &now, id],
+            )?;
+            if updated == 0 {
+                return Err(Error::ConfigInvalid {
+                    field: "target.state",
+                    reason: format!(
+                        "target {} is missing or left accepted during the flush",
+                        id.as_str()
+                    ),
+                });
+            }
+            if let Some(sha) = commit_sha {
+                tx.execute(
+                    "UPDATE promotions SET state = ?1, commit_sha = ?2, updated_at = ?3 \
+                     WHERE target_id = ?4",
+                    params![PromotionState::Committed.as_str(), sha, &now, id],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Give up on an unfinished promotion: no commit was found for it.
+    /// The target keeps whatever state it has, which for a promotion
+    /// that never committed is `accepted` -- retryable.
+    pub fn abort_promotion(&self, target_id: &TargetId) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE promotions SET state = ?1, updated_at = ?2 WHERE target_id = ?3",
+            params![PromotionState::Aborted.as_str(), now_rfc3339(), target_id],
+        )?;
+        Ok(())
+    }
+
+    /// Every promotion still mid-flight, oldest first. The recovery
+    /// sweep's whole working set; also what tells a second flush that a
+    /// registry is busy.
+    pub fn committing_promotions(&self) -> Result<Vec<Promotion>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT target_id, proposal_id, registry, head_before, commit_sha, state, \
+                    created_at, updated_at \
+             FROM promotions WHERE state = 'committing' ORDER BY created_at",
+        )?;
+        let rows = stmt
+            .query_map([], promotion_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn promotion_for_target(&self, id: &TargetId) -> Result<Option<Promotion>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT target_id, proposal_id, registry, head_before, commit_sha, state, \
+                    created_at, updated_at \
+             FROM promotions WHERE target_id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![id], promotion_from_row)?;
+        rows.next().transpose().map_err(Into::into)
     }
 
     pub fn advance_target_state(
@@ -5449,12 +5601,96 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_twenty_three() {
+    fn a_promotion_intent_finishes_with_the_commit_that_carried_it() {
+        let j = open();
+        let c = seed_closure(&j);
+        let (tid, pid) = seed_accepted(&j, &c, "zlib");
+        j.begin_promotions(&[(tid.clone(), pid)], "common", "abc123").unwrap();
+
+        let open_rows = j.committing_promotions().unwrap();
+        assert_eq!(open_rows.len(), 1);
+        assert_eq!(open_rows[0].registry, "common");
+        assert_eq!(open_rows[0].head_before, "abc123");
+        assert_eq!(open_rows[0].state, PromotionState::Committing);
+        assert!(open_rows[0].commit_sha.is_none());
+
+        j.finish_promotions(&[tid.clone()], Some("deadbeef")).unwrap();
+        assert!(j.committing_promotions().unwrap().is_empty());
+        let row = j.promotion_for_target(&tid).unwrap().unwrap();
+        assert_eq!(row.state, PromotionState::Committed);
+        assert_eq!(row.commit_sha.as_deref(), Some("deadbeef"));
+        assert_eq!(
+            j.get_target(&tid).unwrap().unwrap().state,
+            TargetState::Promoted
+        );
+    }
+
+    #[test]
+    fn an_aborted_promotion_leaves_the_target_retryable() {
+        let j = open();
+        let c = seed_closure(&j);
+        let (tid, pid) = seed_accepted(&j, &c, "zlib");
+        j.begin_promotions(&[(tid.clone(), pid)], "common", "abc123").unwrap();
+        j.abort_promotion(&tid).unwrap();
+
+        assert!(j.committing_promotions().unwrap().is_empty());
+        assert_eq!(
+            j.promotion_for_target(&tid).unwrap().unwrap().state,
+            PromotionState::Aborted
+        );
+        assert_eq!(
+            j.get_target(&tid).unwrap().unwrap().state,
+            TargetState::Accepted,
+            "nothing committed, so the acceptance still stands"
+        );
+    }
+
+    #[test]
+    fn a_retried_promotion_starts_from_the_head_it_actually_saw() {
+        let j = open();
+        let c = seed_closure(&j);
+        let (tid, pid) = seed_accepted(&j, &c, "zlib");
+        j.begin_promotions(&[(tid.clone(), pid.clone())], "common", "old").unwrap();
+        j.abort_promotion(&tid).unwrap();
+        j.begin_promotions(&[(tid.clone(), pid)], "common", "new").unwrap();
+
+        let row = j.promotion_for_target(&tid).unwrap().unwrap();
+        assert_eq!(row.head_before, "new");
+        assert_eq!(row.state, PromotionState::Committing);
+    }
+
+    #[test]
+    fn a_revert_refuses_while_the_promotion_is_mid_commit() {
+        // The target is still `accepted` at this point, so the state
+        // check cannot see the hazard: a commit may already exist.
+        let j = open();
+        let c = seed_closure(&j);
+        let (tid, pid) = seed_accepted(&j, &c, "zlib");
+        j.begin_promotions(&[(tid.clone(), pid)], "common", "abc123").unwrap();
+
+        let err = j.revert_acceptance(&tid, "auke", None).unwrap_err();
+        assert!(format!("{err}").contains("mid-promotion"), "{err}");
+        assert_eq!(
+            j.get_target(&tid).unwrap().unwrap().state,
+            TargetState::Accepted
+        );
+
+        // Once it is resolved either way, the revert is available again.
+        j.abort_promotion(&tid).unwrap();
+        j.revert_acceptance(&tid, "auke", None).unwrap();
+        assert_eq!(
+            j.get_target(&tid).unwrap().unwrap().state,
+            TargetState::Proposed
+        );
+    }
+
+    #[test]
+    fn schema_version_is_twenty_four() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(23));
+        assert_eq!(j.schema_version().unwrap(), Some(24));
     }
 
     #[test]

@@ -169,6 +169,21 @@ string_enum!(
 );
 
 string_enum!(
+    /// `promotions.state` -- where one member's canonical write got to.
+    PromotionState {
+        /// The intent row is written and the commit has not been
+        /// confirmed. A registry holding one of these is mid-promotion.
+        Committing = "committing",
+        /// The commit exists and the target advanced, in one
+        /// transaction.
+        Committed  = "committed",
+        /// Recovery found no commit for it. The target stayed
+        /// `accepted` and can be promoted again.
+        Aborted    = "aborted",
+    }
+);
+
+string_enum!(
     /// `proposals.state` -- promotion review lifecycle.
     ProposalState {
         Pending   = "pending",
