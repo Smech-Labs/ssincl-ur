@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "FHS-install backend for urlinux composition: materializes a closure onto a target rootfs (live `/` or a buildroot tmpdir) via pkg-install."
+description = "FHS-install backend for Ur Project composition: materializes a closure onto a target rootfs (live `/` or a buildroot tmpdir) via pkg-install."
 
 [lib]
 

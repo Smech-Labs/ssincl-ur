@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Resolve the urlinux data root: explicit CLI argument, then URLINUX_DATA_ROOT, then ~/.config/urlinux/deploy.env (the same file the systemd units read via EnvironmentFile=)."
+description = "Resolve the Ur Project data root: explicit CLI argument, then URLINUX_DATA_ROOT, then ~/.config/urlinux/deploy.env (the same file the systemd units read via EnvironmentFile=)."
 
 [lib]
 

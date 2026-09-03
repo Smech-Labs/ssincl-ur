@@ -1,4 +1,4 @@
-//! The canonical build-system probe set for the urlinux autobuilder.
+//! The canonical build-system probe set for the Ur Project autobuilder.
 //!
 //! [`default_probes`] is the single source of truth for which probes run
 //! and in what order. Both the producer (the dispatcher worker) and the

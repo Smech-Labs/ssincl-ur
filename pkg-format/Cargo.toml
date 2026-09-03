@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "TOML manifest schema, parser, writer, and canonical-bytes serializer for urlinux pkg-meta."
+description = "TOML manifest schema, parser, writer, and canonical-bytes serializer for Ur Project pkg-meta."
 
 [lib]
 

@@ -6,7 +6,7 @@ use test_coverage_gate::{
 };
 
 const USAGE: &str = "\
-test-coverage-gate -- run the urlinux coverage gate against cargo-llvm-cov JSON.
+test-coverage-gate -- run the Ur Project coverage gate against cargo-llvm-cov JSON.
 
 Usage:
     test-coverage-gate verify     --config <toml> --crate <name> --report <json>

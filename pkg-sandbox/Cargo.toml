@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Hermetic sandbox for urlinux: userns + landlock + seccomp over kernel features (no bubblewrap dependency)."
+description = "Hermetic sandbox for the Ur Project: userns + landlock + seccomp over kernel features (no bubblewrap dependency)."
 
 [lib]
 

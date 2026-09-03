@@ -52,7 +52,7 @@ pub use error::Error;
 use sha2::{Digest, Sha256};
 
 /// Read-side cap on downloaded bytes. 4GiB. Sources larger than
-/// this should be rare in the urlinux corpus; the cap mostly exists
+/// this should be rare in the Ur Project corpus; the cap mostly exists
 /// to bound tar-bomb / runaway-server risk.
 pub const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
@@ -106,7 +106,7 @@ pub enum Verification<'a> {
     /// Detached GPG signature verification. The caller supplies a
     /// path to a key (single ASCII-armored / binary public-key
     /// file, OR a directory of them). The path is a per-recipe
-    /// concept -- urlinux stores trust artifacts inside each
+    /// concept -- the Ur Project stores trust artifacts inside each
     /// recipe directory, not in a central operator keyring.
     GpgSig { sig_url: &'a str, keyring: &'a Path },
     /// Fetch + hash, no verification. Returns

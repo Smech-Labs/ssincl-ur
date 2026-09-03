@@ -163,7 +163,7 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
             &["/usr/lib/fontconfig/cache", "/var/cache/fontconfig"],
         ),
         // Was `/etc/pki/ca-trust/source/** -> /usr/bin/update-ca-trust`, a
-        // Fedora placeholder for a binary urlinux does not ship, watching a
+        // Fedora placeholder for a binary the Ur Project does not ship, watching a
         // path no package writes -- so it never fired, and the first bootable
         // VM needed `ca-trust generate` by hand to get a trust store.
         // ca-trust.md specifies this shape: anchors at /usr/share/ca-certs,

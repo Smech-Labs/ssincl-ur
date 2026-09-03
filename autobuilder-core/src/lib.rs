@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Autobuilder pipeline orchestrator for urlinux.
+//! Autobuilder pipeline orchestrator for the Ur Project.
 //!
 //! Reads a per-upstream recipe directory (`recipe.toml` plus
 //! optional sidecars: `patches/`, `overrides.lua`,

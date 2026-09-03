@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[command(
     name = "pkg",
     version = version_stamp::VERSION,
-    about = "urlinux package and composition CLI",
+    about = "Ur Project package and composition CLI",
     propagate_version = true
 )]
 pub struct Cli {

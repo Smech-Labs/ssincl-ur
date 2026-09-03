@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Catalog parser and validator for the urlinux orchestrator: signed Ed25519 catalog.toml plus inline TUF trust roots, fully cross-checked before emission."
+description = "Catalog parser and validator for the Ur Project orchestrator: signed Ed25519 catalog.toml plus inline TUF trust roots, fully cross-checked before emission."
 
 [lib]
 

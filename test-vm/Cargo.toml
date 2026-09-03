@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "qemu-based test harness for kernel-touching integration tests in urlinux."
+description = "qemu-based test harness for kernel-touching integration tests in the Ur Project."
 
 [lib]
 

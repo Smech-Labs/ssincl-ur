@@ -1,4 +1,4 @@
-//! deploy-env -- the compiled-in FHS layout of the urlinux producer stack.
+//! deploy-env -- the compiled-in FHS layout of the Ur Project producer stack.
 //!
 //! There is no configurable data root. Every path the stack touches is a
 //! constant below, and [`Layout`] is the only thing that joins them. Binaries

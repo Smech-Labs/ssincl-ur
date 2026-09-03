@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Trigger ruleset for urlinux.
+//! Trigger ruleset for the Ur Project.
 //!
 //! A trigger is a `(watch-glob, command)` pair that runs after a package
 //! transaction. The default ruleset replaces the RPM scriptlets that

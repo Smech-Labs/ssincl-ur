@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Slice composition backend for urlinux.
+//! Slice composition backend for the Ur Project.
 //!
 //! Builds an immutable, signed erofs slice from a verified package
 //! closure. Slices are the recommended deployment target for atomic,

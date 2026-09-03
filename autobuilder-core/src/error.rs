@@ -257,7 +257,7 @@ pub enum Error {
     EmitPayload { path: String, message: String },
 
     #[error(
-        "/usr-merge violation: package {package:?} ships {path:?}, which lands on the filesystem-owned symlink {symlink:?}. urlinux is /usr-native; install under /usr (e.g. force --bindir=/usr/bin --sbindir=/usr/sbin) rather than into the merge-dir symlinks."
+        "/usr-merge violation: package {package:?} ships {path:?}, which lands on the filesystem-owned symlink {symlink:?}. The Ur Project is /usr-native; install under /usr (e.g. force --bindir=/usr/bin --sbindir=/usr/sbin) rather than into the merge-dir symlinks."
     )]
     UsrMergeViolation {
         package: String,

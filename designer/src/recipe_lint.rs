@@ -38,7 +38,7 @@
 //! L9 was born at info severity during the 2026-06 metadata seeding
 //! transition and graduated to a warning once the wave landed. It is
 //! silent for in-tree-only recipes (same shape as L5/L8): a
-//! urlinux-own packaging construct has no upstream project to point
+//! Ur Project-own packaging construct has no upstream project to point
 //! at. Missing `summary` is deliberately not linted -- genuinely
 //! optional.
 //!
@@ -369,7 +369,7 @@ fn check_upstream_key(dir: &Path, doc: &toml::Value, out: &mut Vec<Diagnostic>) 
 }
 
 /// L9: `[recipe].homepage` absent or empty. Silent when every source
-/// is in-tree -- a urlinux-own packaging construct has no upstream
+/// is in-tree -- an Ur Project-own packaging construct has no upstream
 /// project to point at (the L5/L8 in-tree-silence shape).
 fn check_homepage(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     let has_remote = sources(doc).iter().any(|s| s.get("url").is_some());
@@ -902,7 +902,7 @@ mod tests {
 
     #[test]
     fn homepage_missing_silent_for_intree_only() {
-        // urlinux-own packaging constructs (filesystem, os-release,
+        // Ur Project-own packaging constructs (filesystem, os-release,
         // sysusers) fetch nothing; no upstream means no homepage nag.
         let dir = tempfile::tempdir().unwrap();
         write_recipe(

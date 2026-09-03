@@ -1,4 +1,4 @@
-//! designer -- autonomous recipe-crafting agent for urlinux.
+//! designer -- autonomous recipe-crafting agent for the Ur Project.
 //!
 //! See `docs/components/designer.md` for the architecture. This
 //! crate is in the **scaffolded** phase: the public types and the

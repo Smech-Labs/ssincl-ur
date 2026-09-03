@@ -59,7 +59,7 @@ pub fn apply_rustlib_autodep(
         }
     }
 
-    // Binary crate (a urlinux tool): no rustlib artifact provides anything, so
+    // Binary crate (an Ur Project tool): no rustlib artifact provides anything, so
     // the compiled-in requires attach to the subpackage shipping the crate's
     // /usr/bin executable instead (build-provenance -- the install resolver
     // skips them; the binary is statically linked).

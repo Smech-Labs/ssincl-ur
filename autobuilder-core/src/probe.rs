@@ -145,7 +145,7 @@ pub struct BuildEnv {
 }
 
 /// Decide the libdir name for the assembled sysroot, by reading the
-/// shape the `filesystem` recipe materialized. urlinux is lib-only:
+/// shape the `filesystem` recipe materialized. The Ur Project is lib-only:
 /// the filesystem ships `/usr/lib` as the single real libdir and
 /// `/usr/lib64` as a symlink into it, so this returns `"lib"`. A
 /// legacy multilib filesystem that shipped a real `/usr/lib64` (with
@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn detect_libdir_returns_lib_when_usr_lib64_is_symlink_and_usr_lib_is_real() {
-        // urlinux lib-only layout: real /usr/lib, /usr/lib64 -> lib.
+        // The Ur Project lib-only layout: real /usr/lib, /usr/lib64 -> lib.
         let td = TempDir::new().unwrap();
         std::fs::create_dir_all(td.path().join("usr/lib")).unwrap();
         symlink("lib", td.path().join("usr/lib64")).unwrap();

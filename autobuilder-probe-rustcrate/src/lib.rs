@@ -226,7 +226,7 @@ fn cargo_build_env(
         // pkg-config discovery for `-sys` crates' build scripts (system-deps
         // and the hand-rolled `pkg_config`-crate path). The buildroot IS the
         // sysroot, so the staged `.pc` files sit at the canonical prefixes
-        // (urlinux is lib-only -> /usr/lib, plus the arch-independent
+        // (the Ur Project is lib-only -> /usr/lib, plus the arch-independent
         // datadir tree). PKG_CONFIG_SYSROOT_DIR stays unset: the `.pc`
         // prefixes are already correct and would otherwise be double-applied.
         // A fixed literal -> no host leakage, reproducible. See SYS-SYSTEMDEPS.
@@ -624,7 +624,7 @@ impl Probe for RustcrateProbe {
             lib_dir: insandbox_rustlib_lib_dir(&triple),
             remap_prefix: "/build=.".to_string(),
         };
-        // A binary crate (a urlinux tool at the top of the graph) emits an
+        // A binary crate (an Ur Project tool at the top of the graph) emits an
         // executable into /usr/bin, not an .rlib. The rustcrate probe only wins
         // a bin over the cargo probe when a recipe prefers it (Model R); a pure
         // library falls through to the lib path below.
@@ -1839,7 +1839,7 @@ mod tests {
 
     #[test]
     fn bin_crate_with_a_build_rs_is_orchestrated_like_a_lib() {
-        // pkg-cli (urlinux 0.0.4) is the first bin consumer with a build.rs:
+        // pkg-cli (Ur Project 0.0.4) is the first bin consumer with a build.rs:
         // it bakes the release version into `pkg --version`. This used to
         // return a failing plan ("bin crate with a build.rs is not yet
         // supported"), which blocked the whole Model R chain on its last

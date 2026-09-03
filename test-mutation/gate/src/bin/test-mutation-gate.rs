@@ -6,7 +6,7 @@ use test_mutation_gate::{
 };
 
 const USAGE: &str = "\
-test-mutation-gate -- run the urlinux mutation-testing gate against cargo-mutants outcomes.
+test-mutation-gate -- run the Ur Project mutation-testing gate against cargo-mutants outcomes.
 
 Usage:
     test-mutation-gate verify     --schedule <toml> --crate <id> --outcomes <json>

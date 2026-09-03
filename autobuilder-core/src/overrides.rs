@@ -91,7 +91,7 @@ impl Default for CheckOverrides {
     }
 }
 
-/// `[build_deps]` shape -- urlinux package names installed in the
+/// `[build_deps]` shape -- Ur Project package names installed in the
 /// sandbox rootfs before this recipe's probes run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BuildDepsOverrides {

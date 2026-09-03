@@ -1,6 +1,6 @@
 #![deny(unsafe_code)]
 
-//! Hand-bound lua-5.4 sandbox for urlinux autobuilder escape hatches.
+//! Hand-bound lua-5.4 sandbox for Ur Project autobuilder escape hatches.
 //!
 //! `pkg-lua` is the Lua sandbox used by `autobuilder-core` and the
 //! `autobuilder-probe-*` family for edge-case build recipes that fall

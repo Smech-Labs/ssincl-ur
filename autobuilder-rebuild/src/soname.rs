@@ -53,7 +53,7 @@ impl From<&str> for Soname {
 /// rebuilds, which is the wrong failure mode -- so the regex
 /// stays focused on the conventional ELF case. Extensions (e.g.
 /// Mach-O `lib...dylib`, Windows `.dll`) would land as separate
-/// classifiers if urlinux ever needed them; not in MVP scope.
+/// classifiers if the Ur Project ever needed them; not in MVP scope.
 pub fn is_soname(key: &str) -> bool {
     if key.is_empty() || key.contains('/') {
         return false;

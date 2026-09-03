@@ -1,6 +1,6 @@
 #![deny(unsafe_code)]
 
-//! Hermetic sandbox specification and launcher for urlinux.
+//! Hermetic sandbox specification and launcher for the Ur Project.
 //!
 //! `pkg-sandbox` is the sandbox crate used by `pkg-build` for build phases
 //! and by `triggers-runner` for trigger execution. It owns the spec

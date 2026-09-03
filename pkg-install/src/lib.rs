@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Transaction engine for urlinux: plan + apply over the resolver,
+//! Transaction engine for the Ur Project: plan + apply over the resolver,
 //! payload, state, gc, and triggers crates. See
 //! [`docs/components/pkg-install.md`](../../docs/components/pkg-install.md)
 //! for the authoritative spec and

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Shared composition pipeline and `Composer` trait for urlinux.
+//! Shared composition pipeline and `Composer` trait for the Ur Project.
 //!
 //! Composition turns a resolved closure of packages into a deployable
 //! shape. Four backends (`compose-fhs`, `compose-slice`, `compose-oci`,

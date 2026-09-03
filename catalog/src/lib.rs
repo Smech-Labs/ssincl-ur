@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Catalog parser and validator for the urlinux orchestrator.
+//! Catalog parser and validator for the Ur Project orchestrator.
 //!
 //! Loads a checked-out `urlinux-catalog` repo, verifies the detached
 //! Ed25519 signature against a caller-supplied owner key, loads and

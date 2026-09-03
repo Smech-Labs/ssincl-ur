@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "OCI image composition backend for urlinux: builds an OCI-spec-compliant container image from a package closure or a stack of slices, driven through compose-core's Composer pipeline."
+description = "OCI image composition backend for the Ur Project: builds an OCI-spec-compliant container image from a package closure or a stack of slices, driven through compose-core's Composer pipeline."
 
 [lib]
 

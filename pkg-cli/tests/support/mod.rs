@@ -30,8 +30,8 @@ pub fn placeholder_digest(name: &str, version: &str) -> String {
 /// precedence over the bare `--repo` index (`repo_names` in
 /// pkg-cli/src/common/mod.rs). A test that spawns the binary without it
 /// resolves against whatever repos the HOST has configured: on a machine
-/// with no urlinux install there are none and the test passes, and on a
-/// configured urlinux system it searches the real Base and Common and fails
+/// with no Ur Project install there are none and the test passes, and on a
+/// configured Ur Project system it searches the real Base and Common and fails
 /// with "no package named X in any enabled repo (searched: Common, Base)".
 ///
 /// That is how 65 tests in this suite came to be red on a dogfooding box and

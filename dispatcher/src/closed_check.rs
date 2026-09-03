@@ -14,10 +14,10 @@
 //!
 //! - **Pre-round (P1):** resolve against the stage0 *seed*. Cheap, runs
 //!   before any build. The seed's dependency metadata is Fedora's, not
-//!   urlinux's, so it can over-report; callers run it as a non-fatal
+//!   the Ur Project's, so it can over-report; callers run it as a non-fatal
 //!   warning, not a hard gate.
 //! - **Post-stage1 (P2):** resolve against the actual `bootstrap-stage1`
-//!   outputs -- urlinux's own metadata. Faithful; the round-driver runs
+//!   outputs -- the Ur Project's own metadata. Faithful; the round-driver runs
 //!   it as a hard gate before proceeding to stage2.
 //!
 //! Membership in `check_closed` is by manifest `name`, so resolution

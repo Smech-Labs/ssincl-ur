@@ -1,4 +1,4 @@
-//! Per-file license discovery for the urlinux autobuilder.
+//! Per-file license discovery for the Ur Project autobuilder.
 //!
 //! Given a source tree, [`detect`] walks the files, identifies plausible
 //! license-text candidates by filename, runs each through [`askalono`]

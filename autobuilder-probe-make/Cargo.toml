@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Plain-Makefile build-system probe for the urlinux autobuilder."
+description = "Plain-Makefile build-system probe for the Ur Project autobuilder."
 
 [lib]
 

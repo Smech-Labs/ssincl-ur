@@ -1,4 +1,4 @@
-//! Patch staging for the urlinux autobuilder.
+//! Patch staging for the Ur Project autobuilder.
 //!
 //! Patches are declared in a TOML series file. Each entry carries a stage
 //! (one of `pre-probe`, `build`, `post-build`; default `build`) and a strip

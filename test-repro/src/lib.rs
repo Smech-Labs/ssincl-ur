@@ -1,6 +1,6 @@
 #![deny(unsafe_code)]
 
-//! Reproducibility CI gate for urlinux builds.
+//! Reproducibility CI gate for Ur Project builds.
 //!
 //! Given a [`pkg_build::BuildPlan`], `verify_repro` runs the build N times
 //! in fresh sandboxes (each with a distinct staging directory) and

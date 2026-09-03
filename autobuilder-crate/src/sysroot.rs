@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::single::DepArtifact;
 
-/// The rustc target triple for a urlinux arch. x86_64 only today; aarch64 is
+/// The rustc target triple for an Ur Project arch. x86_64 only today; aarch64 is
 /// deferred (see the aarch64 note), so anything else falls through to the
 /// GNU/Linux convention rather than erroring.
 pub fn target_triple(arch: &str) -> String {

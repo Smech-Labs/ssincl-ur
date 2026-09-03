@@ -13,7 +13,7 @@
 // install, upgrade replace, dependent-blocked remove, hold /
 // versionlock.
 //
-// urlinux's multi-installable flag maps onto dnf's installonlypkgs
+// The Ur Project's multi-installable flag maps onto dnf's installonlypkgs
 // (kernel, kernel-core, etc.). Single-installable maps onto the
 // rest of the RPM graph -- one version of each name per system,
 // installs of a newer version replace the older one.

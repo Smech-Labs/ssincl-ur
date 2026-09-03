@@ -80,7 +80,7 @@ const SPECS: &[Spec] = &[
     Spec {
         code: "usr-local",
         glob: "/usr/local/**",
-        hint: "urlinux is /usr-native; install under /usr (force --prefix=/usr), never /usr/local",
+        hint: "The Ur Project is /usr-native; install under /usr (force --prefix=/usr), never /usr/local",
     },
     Spec {
         code: "opt-dir",

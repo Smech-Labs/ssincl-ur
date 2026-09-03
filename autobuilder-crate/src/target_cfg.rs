@@ -29,7 +29,7 @@ impl TargetFacts {
     }
 }
 
-/// Built-in cfg facts for a urlinux arch. x86_64 today; every urlinux target is
+/// Built-in cfg facts for an Ur Project arch. x86_64 today; every Ur Project target is
 /// 64-bit little-endian linux-gnu, so other arches take the same shape with
 /// their arch string (aarch64 is deferred but slots in here).
 pub fn facts_for(arch: &str) -> TargetFacts {

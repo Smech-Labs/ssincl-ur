@@ -69,7 +69,7 @@ pub struct RustPlanSubmission {
     pub release: u32,
     pub arch: String,
     /// The release version the recipes track. Workspace members version
-    /// themselves independently of the tarball -- a placeholder (urlinux
+    /// themselves independently of the tarball -- a placeholder (Ur Project
     /// pins 0.0.0 and stamps the real one at build time), a pre-release
     /// (librsvg's `rsvg` says 2.59.0-beta.4 in a 2.58.94 tarball), or just
     /// their own (`pixbufloader-svg` 0.0.1). Left unset, designer plans

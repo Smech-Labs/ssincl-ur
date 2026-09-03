@@ -246,7 +246,7 @@ fn extract_one(
     };
     // Walk the priority chain: first repo that has this
     // (name, subpkg) wins. stage-dev typically comes first so
-    // urlinux-built packages shadow the bootstrap seed. A pin binds
+    // Ur Project-built packages shadow the bootstrap seed. A pin binds
     // the resolution to one N-V-R (named-pointer selection).
     let (resolved_repo, manifest_path) =
         resolve_manifest(stage_repos, &name, &subpkg, pins.get(&name), soft)?;

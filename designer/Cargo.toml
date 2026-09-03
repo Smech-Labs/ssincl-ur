@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Autonomous recipe-crafting agent for urlinux. Plans dependency closures, generates candidate recipes, dispatches scratch builds, classifies outcomes, escalates blocks to a human via the companion designer-mcp MCP server."
+description = "Autonomous recipe-crafting agent for the Ur Project. Plans dependency closures, generates candidate recipes, dispatches scratch builds, classifies outcomes, escalates blocks to a human via the companion designer-mcp MCP server."
 
 [lib]
 

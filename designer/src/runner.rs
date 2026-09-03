@@ -811,7 +811,7 @@ impl Runner {
         let recipe_path = match target.recipe_path.as_deref() {
             Some(p) => PathBuf::from(p),
             // A bare build-dep seed (no recipe_path) may name a
-            // package urlinux already has a canonical recipe for --
+            // package the Ur Project already has a canonical recipe for --
             // a local-source one like `filesystem` (no upstream
             // tarball exists) or an upstream one like `libxcrypt`.
             // Resolve against the registry before declaring it needs

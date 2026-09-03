@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Coverage gate runner for urlinux: compare cargo-llvm-cov JSON exports against per-crate floors declared in test-coverage/config.toml."
+description = "Coverage gate runner for the Ur Project: compare cargo-llvm-cov JSON exports against per-crate floors declared in test-coverage/config.toml."
 
 [lib]
 

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! OCI image composition backend for urlinux.
+//! OCI image composition backend for the Ur Project.
 //!
 //! Produces an OCI-spec-compliant container image from a package
 //! closure or a stack of slices. `PerSlice` mode maps each slice to

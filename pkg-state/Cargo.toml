@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Installed-package state store for urlinux: transactional file layout under /var/lib/pkg/installed/."
+description = "Installed-package state store for the Ur Project: transactional file layout under /var/lib/pkg/installed/."
 
 [lib]
 

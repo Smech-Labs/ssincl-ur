@@ -86,7 +86,7 @@ fn main() -> ExitCode {
 }
 
 const USAGE: &str = "\
-designer -- autonomous recipe-crafting agent for urlinux
+designer -- autonomous recipe-crafting agent for the Ur Project
 
 The designer works under /var/lib/dispatcher/designer, fixed by the
 deployment layout -- there is no data-root argument. Config is

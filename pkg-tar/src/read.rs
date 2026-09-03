@@ -12,7 +12,7 @@ use crate::error::Error;
 /// Default per-entry size cap on a `.pkgtar` (8 GiB).
 ///
 /// Sized to comfortably hold any realistic single blob in a bundle.
-/// The largest content-addressed objects urlinux currently produces
+/// The largest content-addressed objects the Ur Project currently produces
 /// are kernel images at ~100 MiB and complete LLVM toolchains at
 /// ~2 GiB; 8 GiB leaves room for whole-distro snapshot blobs (an
 /// `everything.tar` shipped as one entry) while still refusing the
@@ -23,7 +23,7 @@ pub const MAX_ENTRY_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 /// (64 GiB).
 ///
 /// Sized for the largest plausible legitimate bundle: a complete
-/// urlinux distribution snapshot (every package, every payload,
+/// The Ur Project distribution snapshot (every package, every payload,
 /// every signature) currently sits well under 32 GiB; 64 GiB is 2x
 /// headroom plus growth budget. Bundles past this cap should be
 /// split or use a streaming-install path (not yet built) -- they
@@ -56,7 +56,7 @@ pub const MAX_ZSTD_WINDOW_LOG: u32 = 27;
 /// verified.
 ///
 /// The defaults (`ReadOptions::default()`) are sized for the
-/// largest realistic bundles urlinux produces -- whole-distro
+/// largest realistic bundles the Ur Project produces -- whole-distro
 /// snapshots inclusive -- while refusing the obvious DoS shapes
 /// (single entry of preposterous size, million-entry tar, zstd
 /// frame with a pathological window log). Callers with a tighter

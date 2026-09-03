@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Build phase runner for urlinux: executes configure/build/check/install per BuildPlan, each phase sandboxed."
+description = "Build phase runner for the Ur Project: executes configure/build/check/install per BuildPlan, each phase sandboxed."
 
 [lib]
 

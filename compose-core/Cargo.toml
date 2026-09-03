@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Shared composition pipeline and `Composer` trait for urlinux: FHS / slice / OCI / disk-image backends target this."
+description = "Shared composition pipeline and `Composer` trait for the Ur Project: FHS / slice / OCI / disk-image backends target this."
 
 [lib]
 

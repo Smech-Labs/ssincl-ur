@@ -2,7 +2,7 @@ bin.name = "pkg"
 args = ["--help"]
 status.code = 0
 stdout = """
-urlinux package and composition CLI
+Ur Project package and composition CLI
 
 Usage: pkg [OPTIONS] <COMMAND>
 

@@ -787,7 +787,7 @@ fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error>
     ///
     /// Failure is tolerated only when the destination filesystem cannot
     /// represent the mode and gave us something no wider: a FAT ESP -- the one
-    /// non-rootfs mount a urlinux image carries -- synthesizes every mode from
+    /// non-rootfs mount an Ur Project image carries -- synthesizes every mode from
     /// its mount options and rejects `chmod` outright, and failing the
     /// transaction over that would make `/boot` unwritable to pkg entirely. A
     /// filesystem that answers with *more* permission than asked for is a

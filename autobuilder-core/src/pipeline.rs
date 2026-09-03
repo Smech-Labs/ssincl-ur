@@ -82,7 +82,7 @@ pub struct RunConfig {
     /// sandbox's bind-mount setup. `None` keeps the host-toolchain
     /// behaviour.
     pub sysroot: Option<PathBuf>,
-    /// Caller-supplied package identity, e.g. parsed from urlinux's
+    /// Caller-supplied package identity, e.g. parsed from the Ur Project's
     /// `recipe.toml`. When present, this is the top-precedence
     /// source for name / version / release / arch -- the resolver
     /// returns it as-is. Otherwise identity is taken from the
@@ -827,7 +827,7 @@ pub fn run_check(
 /// Final package coordinate (name / version / release / arch) used
 /// to populate every subpackage's `PackageHeader` and to compose
 /// each payload's repository path. Public so callers (the
-/// dispatcher in particular) can construct one from urlinux's
+/// dispatcher in particular) can construct one from the Ur Project's
 /// `recipe.toml` and pass it as `RunConfig.identity_hint`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageIdentity {
@@ -908,7 +908,7 @@ fn copy_tree(src: &Path, dest: &Path) -> Result<(), Error> {
 ///
 /// `release` is the integer from `[recipe].release`. `arch` is
 /// `[recipe].arch` when set; otherwise `"x86_64"` (the only target
-/// urlinux ships today).
+/// the Ur Project ships today).
 fn resolve_package_identity(
     _sources: &crate::sources::SourcesToml,
     recipe: &RecipeHeader,
@@ -1757,7 +1757,7 @@ fn skeleton_dirs(closure: &[Manifest]) -> BTreeSet<String> {
 }
 
 /// Merge-dir symlinks the skeleton package owns: `/bin -> usr/bin`,
-/// `/sbin -> usr/sbin`, `/lib`, `/lib64`. urlinux is /usr-native, so
+/// `/sbin -> usr/sbin`, `/lib`, `/lib64`. The Ur Project is /usr-native, so
 /// nothing but `filesystem` may put a file on or under these paths --
 /// doing so collides with the symlink at install time. Empty when the
 /// closure carries no `filesystem` (its own build, or a closure-less

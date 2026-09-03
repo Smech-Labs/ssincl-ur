@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Bootable disk-image composition backend for urlinux.
+//! Bootable disk-image composition backend for the Ur Project.
 //!
 //! Produces a complete bootable image: GPT partition table, ESP
 //! holding bootloader + kernel + initramfs, signed erofs `/usr` (built

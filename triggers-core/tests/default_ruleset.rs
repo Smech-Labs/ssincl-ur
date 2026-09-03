@@ -115,7 +115,7 @@ fn ldconfig_pattern_matches_a_real_library_path() {
 }
 
 // The rule shipped as a Fedora placeholder: /usr/bin/update-ca-trust is a
-// binary urlinux does not have, watching /etc/pki/ca-trust/source, which no
+// binary the Ur Project does not have, watching /etc/pki/ca-trust/source, which no
 // package writes. It was permanently skipped. ca-trust.md specifies the
 // replacement; these assertions are that spec.
 #[test]

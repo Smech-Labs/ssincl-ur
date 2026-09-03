@@ -5,7 +5,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 authors = ["Auke Kok <sofar@foo-projects.org>"]
 rust-version = "1.85"
-description = "Shared ELF preamble for urlinux: magic check, EI_CLASS dispatch, DT_NEEDED/DT_SONAME and GNU build-id readers."
+description = "Shared ELF preamble for the Ur Project: magic check, EI_CLASS dispatch, DT_NEEDED/DT_SONAME and GNU build-id readers."
 
 [lib]
 

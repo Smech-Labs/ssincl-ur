@@ -96,13 +96,13 @@ pub struct ConvergencePlan {
 ///
 /// The needed/host-only asymmetry is what breaks bootstrap cycles. A
 /// `needed` dep is linked into the artifact, so it must be the
-/// urlinux-built version and is a hard ordering edge. A `host-only`
+/// Ur Project-built version and is a hard ordering edge. A `host-only`
 /// dep is a build *tool*: the sysroot assembler installs the whole
 /// stage0 seed first (worker_pipeline `assemble_sysroot_if_needed`
 /// pass 1), so a seed copy of the tool is always present at build
 /// time. When such a tool's own build cycles back to the consumer
 /// (e.g. libxcrypt host-needs perl, perl links libxcrypt) there is no
-/// build order that produces the urlinux tool first; the edge is
+/// build order that produces the Ur Project tool first; the edge is
 /// dropped and the seed copy stands in, rather than deadlocking
 /// convergence.
 /// [`plan_with_available`] with no consumed repos -- the root-registry

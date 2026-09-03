@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "The urlinux orchestrator daemon (binary: `dispatch`): DAG dispatch, worker subprocess supervision, stage-repo publish, HTTP+SSE API. Drives both the autobuilder pipeline and (post-MVP) the composition side."
+description = "The Ur Project orchestrator daemon (binary: `dispatch`): DAG dispatch, worker subprocess supervision, stage-repo publish, HTTP+SSE API. Drives both the autobuilder pipeline and (post-MVP) the composition side."
 
 [lib]
 

@@ -1,4 +1,4 @@
-//! Shared version primitives for urlinux.
+//! Shared version primitives for the Ur Project.
 //!
 //! Two mature crates need to agree on what a "version line" is:
 //! `autobuilder-cve` groups a CVE fix and our version onto the same release

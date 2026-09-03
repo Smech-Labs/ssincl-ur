@@ -1,6 +1,6 @@
 #![deny(unsafe_code)]
 
-//! Trigger runner for urlinux.
+//! Trigger runner for the Ur Project.
 //!
 //! Takes a slice of `triggers_core::TriggerRule` references (the affected
 //! rules computed by `triggers_core::affected_rules`) and dispatches each

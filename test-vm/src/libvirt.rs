@@ -1,4 +1,4 @@
-//! libvirt domain XML for a composed urlinux image.
+//! libvirt domain XML for a composed Ur Project image.
 //!
 //! The qemu path in this crate is for tests: it boots, asserts, and throws the
 //! guest away. This is for the other thing -- an image you want to keep, log

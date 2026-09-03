@@ -392,7 +392,7 @@ impl CrateNames {
     ///
     /// Re-filing a version the registry already carries MUST advance the
     /// release: a same-N-V-R refile collides with the canonical build, and
-    /// urlinux's reproducibility-as-identity rule forbids two distinct builds
+    /// The Ur Project's reproducibility-as-identity rule forbids two distinct builds
     /// sharing one N-V-R. A different version is a fresh line and starts at the
     /// floor.
     pub fn release_for(&self, recipe_name: &str, version: &str, floor: u32) -> u32 {
@@ -674,7 +674,7 @@ pub fn apply_internal_homepage(plan: &mut RustLockPlan, homepage: &str) {
 
 /// Stamp the release version onto every package that ships from the app
 /// tarball. A workspace usually carries a placeholder in
-/// `[workspace.package] version` (urlinux pins `0.0.0` and bakes the real
+/// `[workspace.package] version` (the Ur Project pins `0.0.0` and bakes the real
 /// version from the git tag at build time), so `cargo metadata` reports that
 /// placeholder for every member -- which would classify the whole hub as a
 /// downgrade against a registry that already carries the last release.
@@ -889,7 +889,7 @@ pub fn plan_from_metadata(
         // even if it also ships a bin (weezl, phf_generator): building the bin
         // fails ("couldn't read src/main.rs") and yields no rustlib. Only a
         // pure-bin crate (or the root tool) is a bin. The root keeps its own
-        // bin routing (a urlinux tool at the top of the graph).
+        // bin routing (an Ur Project tool at the top of the graph).
         let is_bin = if is_root { has_bin } else { has_bin && !has_lib };
         // For a lib+bin dependency, force the probe's lib routing.
         let crate_type_lib = !is_root && has_lib && has_bin && !is_proc_macro;

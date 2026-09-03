@@ -22,7 +22,7 @@ use crate::Error;
 /// Errors with [`Error::SubuidMissing`] / [`Error::SubgidMissing`]
 /// when the host's `/etc/subuid` / `/etc/subgid` doesn't have an
 /// entry for the operator. This is a hard requirement on the
-/// build host -- see the urlinux project's host-setup notes.
+/// build host -- see the Ur Project's host-setup notes.
 /// Configure / Build / Check never need this -- use
 /// [`current_user_identity`] for those phases instead.
 pub fn current_user_to_root() -> Result<UidMap, Error> {

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "The canonical build-system probe set for the urlinux autobuilder (default_probes), shared by the dispatcher and pkg build so producer and verifier detect identically."
+description = "The canonical build-system probe set for the Ur Project autobuilder (default_probes), shared by the dispatcher and pkg build so producer and verifier detect identically."
 
 [lib]
 

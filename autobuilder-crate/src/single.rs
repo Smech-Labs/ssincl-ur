@@ -461,7 +461,7 @@ pub fn plan_single_crate_with_externs(
     })
 }
 
-/// The plan for building a Rust *binary* crate package -- a urlinux tool at the
+/// The plan for building a Rust *binary* crate package -- an Ur Project tool at the
 /// top of a crate graph (docs/design/rust-packaging.md). Unlike a library, it
 /// emits an executable (no `.rlib`, no `rustlib:` provide, no ABI token to
 /// share), installed to `/usr/bin`; its `rustlib:` requires are recorded as

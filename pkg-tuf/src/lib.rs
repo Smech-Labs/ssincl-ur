@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! TUF metadata for urlinux.
+//! TUF metadata for the Ur Project.
 //!
 //! Implements [The Update Framework](https://theupdateframework.io/) metadata
 //! roles -- root, targets, snapshot, timestamp -- with threshold-N Ed25519

@@ -1,4 +1,4 @@
-//! Path-glob -> subpackage classifier for the urlinux autobuilder.
+//! Path-glob -> subpackage classifier for the Ur Project autobuilder.
 //!
 //! Given a slice of `pkg_format::FileEntry`, produces a deterministic map from
 //! subpackage name to file lists. Rules are matched in declared order with the

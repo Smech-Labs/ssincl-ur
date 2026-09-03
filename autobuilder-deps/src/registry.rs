@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Stage};
 
-/// A urlinux package name (matches the `name` field of a produced
+/// An Ur Project package name (matches the `name` field of a produced
 /// manifest). Newtyped so misuse in API positions is a type error
 /// rather than a string-stringly bug.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -206,7 +206,7 @@ pub struct RegistryHeader {
     pub require_pins: bool,
     /// Name of a recipe that must appear in every non-stage-0
     /// recipe's effective `[build_deps]` closure. Typically
-    /// `"filesystem"` for urlinux registries -- catches the
+    /// `"filesystem"` for Ur Project registries -- catches the
     /// failure mode where a non-bootstrap recipe with
     /// `needed = []` (or with deps that don't transitively reach
     /// the FHS skeleton) silently ships pkg-meta that fabricates

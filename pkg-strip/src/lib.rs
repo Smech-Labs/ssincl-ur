@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! ELF stripping and debug-symbol separation for urlinux package builds.
+//! ELF stripping and debug-symbol separation for Ur Project package builds.
 //!
 //! Runs inside `pkg-build`'s build phase, after install and before
 //! `walk_staging` captures file hashes -- stripping mutates binary

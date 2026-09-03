@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Mutation gate runner for urlinux: compare cargo-mutants outcomes.json against per-crate kill-rate targets declared in test-mutation/ci/schedule.toml."
+description = "Mutation gate runner for the Ur Project: compare cargo-mutants outcomes.json against per-crate kill-rate targets declared in test-mutation/ci/schedule.toml."
 
 [lib]
 

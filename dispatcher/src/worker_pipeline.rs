@@ -2951,7 +2951,7 @@ fn load_closure_pins(closure_store: Option<&Path>) -> BTreeMap<String, (String, 
         }
     };
     for (name, nvr) in parsed.pins {
-        // A urlinux version carries no dash (the version-no-dash naming
+        // An Ur Project version carries no dash (the version-no-dash naming
         // principle), so the last '-' unambiguously splits version from
         // release: "3.5.6-14" -> ("3.5.6", 14).
         match nvr.rsplit_once('-').and_then(|(v, r)| r.parse::<u32>().ok().map(|rel| (v.to_string(), rel))) {

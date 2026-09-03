@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Transaction engine for urlinux: plan + apply over resolver, payload, state, gc, and triggers."
+description = "Transaction engine for the Ur Project: plan + apply over resolver, payload, state, gc, and triggers."
 
 [lib]
 

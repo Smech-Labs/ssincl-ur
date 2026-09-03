@@ -60,7 +60,7 @@ pub struct RepoAbi {
 pub type Pins = BTreeMap<String, (String, u32)>;
 
 /// Parse a `pins.toml` (`[pins]` table of `name = "version-release"`, as
-/// written by designer and read by the dispatcher). A urlinux version
+/// written by designer and read by the dispatcher). An Ur Project version
 /// carries no dash, so the last `-` splits version from release. Malformed
 /// entries are dropped.
 pub fn parse_pins(text: &str) -> Pins {
@@ -282,7 +282,7 @@ fn collect_chain_metas(chain: &[&Path], recipe: &str) -> Vec<Manifest> {
 }
 
 /// The newest published *release* of `recipe` at exactly `version` across the
-/// chain, with its subpackage manifests. A urlinux release bump is
+/// chain, with its subpackage manifests. An Ur Project release bump is
 /// soname-stable, so this is the publish-lag fallback when the pin's exact
 /// release has not yet landed: it yields the pinned version's provides
 /// without ever crossing to a different version. Crossing versions is the bug

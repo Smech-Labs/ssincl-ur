@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! FHS-install backend for urlinux composition.
+//! FHS-install backend for Ur Project composition.
 //!
 //! Materializes a closure of packages onto a target filesystem path:
 //!

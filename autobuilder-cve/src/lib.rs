@@ -1,4 +1,4 @@
-//! Build-time CVE scan gate for the urlinux autobuilder.
+//! Build-time CVE scan gate for the Ur Project autobuilder.
 //!
 //! Queries a local OSV advisory index (populated by `cve-watcher`) for
 //! every package name + upstream version passing through
@@ -7,7 +7,7 @@
 //! `data/cve/journal.sqlite`, and exposes [`promotion_gate`] -- the
 //! predicate the dispatcher checks before a package enters a closure.
 //!
-//! urlinux ships upstream versions without backporting, so the match key
+//! The Ur Project ships upstream versions without backporting, so the match key
 //! is `(source_name, upstream_version)` -- the same tuple OSV files CVEs
 //! against. No CPE, no OVAL, no distro EVR comparison.
 //!

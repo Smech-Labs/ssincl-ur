@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Upstream release-feed watcher for urlinux.
+//! Upstream release-feed watcher for the Ur Project.
 //!
 //! Polls upstream release feeds (release-monitoring.org, GitHub /
 //! GitLab releases, FTP directory indices, RSS) on a configured

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! TOML manifest schema, parser, writer, and canonical-bytes serializer
-//! for the urlinux `pkg-meta` wire format.
+//! for the Ur Project `pkg-meta` wire format.
 //!
 //! Foundation crate. The types here are the contract every downstream
 //! crate operates on; the format itself is specified in

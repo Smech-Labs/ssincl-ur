@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Dependency resolver for urlinux: Requires/Provides/Conflicts/multi-installable closures over the package model."
+description = "Dependency resolver for the Ur Project: Requires/Provides/Conflicts/multi-installable closures over the package model."
 
 [lib]
 

@@ -1,4 +1,4 @@
-//! The single point every urlinux binary reads its own version from.
+//! The single point every Ur Project binary reads its own version from.
 //!
 //! Depend on this crate and use [`VERSION`] instead of
 //! `env!("CARGO_PKG_VERSION")`, which only ever says `0.0.0`: the workspace
@@ -9,7 +9,7 @@ mod pick;
 
 pub use pick::pick;
 
-/// The version of this urlinux build: the release tag in a `make pkg-dist`
+/// The version of this Ur Project build: the release tag in a `make pkg-dist`
 /// tarball, the `git describe` of the checkout in a dev build.
 pub const VERSION: &str = env!("URLINUX_VERSION");
 
