@@ -35,6 +35,7 @@ Can all start on day one, in parallel.
 | `elf-read` | object | XS (2d) |
 | `deploy-env` | -- | XS (1d) |
 | `version-stamp` | -- (build-time `git describe`) | XS (1d) |
+| `registry-git` | -- (the `git` binary at runtime) | XS (2d) |
 
 ### Tier 1 -- depend on Tier 0 only
 

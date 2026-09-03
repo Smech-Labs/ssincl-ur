@@ -98,7 +98,7 @@ pre-existing closure keeps its current behaviour with no backfill.
 
 Because the flag lives on the closure row and is consulted inside the
 acceptance path, it applies uniformly to every route that accepts a
-proposal: the HTTP API, the review TUI, and any future caller. There
+proposal: the HTTP API and any future caller. There
 is no "staged accept" verb distinct from accept. The operator toggles
 the mode; the accept button means the same thing it always did.
 
@@ -158,21 +158,51 @@ was not complete and why.
 ## Atomicity
 
 A flush spans the filesystem (recipe subtrees, `registry.toml`) and
-SQLite (target states). No single transaction covers both, so the
-operation is made atomic by construction plus rollback:
+SQLite (target states), and for a git-backed registry the repository as
+well. No single transaction covers them, so the operation is made
+atomic by construction plus rollback:
 
+0. **Preflight**, where the registry commits. The repository must be on
+   a branch with no merge or rebase in progress, and no uncommitted
+   change may sit at the paths this flush will write, `registry.toml`
+   included -- the commit stages those paths wholesale and cannot tell
+   an operator's edit from the flush's own. The head is recorded, and a
+   `promotions` intent row is written per member naming it.
 1. **Snapshot.** Read `registry.toml` into memory. For each
    destination directory that already exists, move it aside into a
-   rollback staging directory under the registry root.
+   rollback staging directory under the registry root. A baseline
+   recipe built in place is skipped here: its destination *is* its
+   candidate, so moving it aside would move the source.
 2. **Write.** Copy every member's candidate subtree, canonicalise it,
    and append its `registry.toml` entry. The journal is not touched.
-3. **Commit.** In a single journal transaction, advance every flushed
-   member to `Promoted`.
-4. **Rollback**, on any failure in step 2 or step 3: remove the
-   destination directories this flush created, restore the ones it
-   moved aside, and restore `registry.toml` from the snapshot. The
-   journal is either untouched (failure in step 2) or rolled back by
-   SQLite (failure in step 3).
+3. **Commit**, where the registry commits: one commit for the whole
+   batch, staged through a private index so nothing outside these
+   paths is swept in, guarded by the head from step 0, and verified by
+   reading its blobs back out against the bytes on disk.
+4. **Advance.** In a single journal transaction, advance every flushed
+   member to `Promoted` and stamp the commit sha on its intent row.
+5. **Rollback**, on any failure in steps 2 to 4: move the branch back
+   (guarded, so an operator commit that landed meanwhile is reported
+   rather than clobbered), remove the destination directories this
+   flush created, restore the ones it moved aside, and restore
+   `registry.toml` from the snapshot. The journal is either untouched
+   or rolled back by SQLite.
+
+The ledger is not made redundant by the repository. HEAD is a snapshot
+of tracked, committed state only: it cannot restore untracked content
+the write deleted, nor the prior dirty state of a file it overwrote,
+and the git operations that could restore a working tree are exactly
+the ones this must never run. History undo is the ref; file undo is the
+ledger.
+
+A crash between steps 3 and 4 is the one window the rollback cannot
+close, because the commit exists and the journal does not know. Startup
+resolves it from the intent row: the commits between `head_before` and
+HEAD are read, and a `Proposal:` trailer naming the row finishes the
+advance while its absence aborts the row and leaves the member
+`Accepted`. The row is what makes this safe to automate -- a commit
+message is text anyone with write access can produce, so a trailer
+alone would make writing one a way to promote.
 
 The observable result is all-or-nothing: either every member is in
 canonical and `Promoted`, or the tree and the journal are as they were

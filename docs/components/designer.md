@@ -97,7 +97,7 @@ tier has a different gate:
 | Tier | Scope                                          | Gate                         |
 |------|------------------------------------------------|------------------------------|
 | 1    | Recipe-only edits in `data/designer/candidates/` | Autonomous within attempt budget |
-| 2    | Promotion: candidate -> canonical recipe tree   | Human review in dispatch UI; designer never commits |
+| 2    | Promotion: candidate -> canonical recipe tree   | Human review in dispatch UI; the approval is the commit |
 | 3    | Rust changes (probes, autobuilder-core, pkg-sandbox, ...) | Block-and-wait; human + Claude Code session resolves |
 
 **Tier 1 (autonomous)** covers the iteration inner loop: write
@@ -111,10 +111,12 @@ files outside `data/designer/`.
 candidate into a row in the canonical recipe tree. Designer
 writes a `proposals` row pointing at the winning attempt; a human
 reviews via the dispatch UI's proposal surface; on approve, the
-dispatch UI mechanically copies `data/designer/candidates/<name>/<attempt-id>/`
-to `data/recipes/<registry>/recipes/<name>/` and runs `git add`.
-The human still drives the `git commit`. Designer is not in the
-git workflow at all.
+candidate directory is copied to
+`data/recipes/<registry>/recipes/<name>/` and, when that registry
+commits (see [Promotion commits](#promotion-commits)), the paths
+that write touched become one commit authored by the approver.
+The gate is unchanged and still human: designer never decides to
+promote, it only records the decision somewhere durable.
 
 **Tier 3 (block-and-wait)** is for everything that requires
 mutating non-recipe code: a probe needs a new build-system
@@ -126,9 +128,13 @@ commits, and calls `block_resolve(id, Retry)`. Designer re-enters
 the loop and uses whatever's on disk now.
 
 The cleanest invariant: **designer never writes a Rust file**,
-**designer never writes inside `data/recipes/.../recipes/`**, and
-**designer never runs `git`**. Three mechanical bans, three
-distinct human gates.
+**designer never writes inside `data/recipes/.../recipes/`
+except through the promote path**, and **designer performs no git
+operation except through `registry-git`** -- which commits only
+inside a configured registry root, stages only the paths that
+promotion wrote, and never pushes, fetches, rebases, checks out,
+or moves any ref but the checked-out branch's. Three mechanical
+bans, three distinct human gates.
 
 **Only a direct human interaction may set a target to `promoted`.**
 No automated path -- not the startup registry reconcile, the
@@ -971,9 +977,9 @@ entry is appended to `<root>/registry.toml` if not already
 listed, the proposal is marked `approved`, and the target
 advances to `promoted` in the same flow. The post-promotion
 landing dispatch then submits a registry build to that same
-registry. No `git` calls -- the canonical tree may or may not be a
-git working tree, and staging / committing remains the operator's
-job. With no registry configured (and for a closure naming a
+registry. When the registry commits, the commit is made before the
+journal advance and the landing dispatch -- see
+[Promotion commits](#promotion-commits). With no registry configured (and for a closure naming a
 registry that has no config entry) approve **refuses** -- it does
 not fall back to a bare `decide_proposal(Approved)` write, which
 would desync the journal from the canonical tree.
@@ -999,6 +1005,109 @@ second pass; the cleanly-licensed payload then scans `auto` and
 the gate passes with no curator step. The two passes live in
 [`license_scan::backfill_canonical_gaps`](../../designer/src/license_scan.rs)
 and `backfill_pending_candidates`.
+
+## Promotion commits
+
+A canonical recipe registry is normally a git working tree. Where it
+is, the promotion is what writes the history: accepting a proposal
+copies the candidate in and then commits exactly the paths that copy
+touched, authored by the approver.
+
+Whether it does is `[git] mode` in designer's config, overridable per
+`[[registry]]`: `off` (write the tree and stop -- the default, and the
+behaviour before commits existed), `auto` (commit where the registry
+root is inside a repository), `required` (refuse the promotion where it
+is not). The live layout needs the distinction: `base` and `common` are
+repositories, `buildroot` is not.
+
+One accept is one commit. A staged flush is one commit for the whole
+batch, and so is an ABI-cascade set -- the same rule that makes those
+sets land all-or-none in the journal makes them one commit in the
+repository.
+
+### What the commit says
+
+Subject is `<recipe>: <version>-<release>` for a single promotion, and
+names the batch for a flush. The body carries the trailers, all of them
+already in the journal at the moment of the accept:
+
+```
+zlib: 1.3.1-2
+
+Routine upstream bump, 1.3.0 -> 1.3.1. Promoted from designer
+closure 'gnome-49'.
+
+Recipe: zlib
+Version: 1.3.1-2
+Closure: gnome-49
+Origin: upstream-watcher
+Cause: 1.3.0 -> 1.3.1
+Proposal: 01JBQ...
+Target: 01JBP...
+Attempt: 01JBQ...
+Build-Run: run-2026-0902-0031
+Build-Job: 4711
+Recipe-Digest: sha256:9f3a...
+Source-Shas: sha256:1c2d...
+License: Zlib
+License-Scan: 01JB9...
+Approved-By: Auke Kok <sofar@foo-projects.org>
+Approver-Sub: auke
+```
+
+`Origin` and `Cause` are the target's attribution (see
+[Attribution](#attribution)): an upstream-watcher scan, a CVE with its
+ids, an ABI bump with its capability vector. A batch repeats one
+`Member:` trailer per recipe instead of the per-recipe fields.
+
+`Approved-By` comes from the `name` and `email` claims on the verified
+token, not from configuration. A token without them cannot approve into
+a committing registry: an unattributable commit cannot be fixed after
+the fact, and `sub` names an account rather than a person.
+
+### Ordering, and what it costs
+
+1. **Preflight.** The registry must be on a branch, with no merge or
+   rebase in progress, and with no uncommitted change at the paths this
+   promotion will write -- `registry.toml` included. A promotion stages
+   those paths wholesale and cannot tell the operator's edit from its
+   own. The one exception is a baseline recipe built in place, where
+   the dirty destination *is* the candidate.
+2. **Intent.** A `promotions` row per member, carrying the head the
+   repository was at (migration 0024).
+3. **Write.** The copy, the canonicalize, the `registry.toml` entry --
+   unchanged, and still covered by the rollback ledger.
+4. **Commit**, guarded by the head from step 1, then verified by
+   reading the committed blobs back out and comparing them to the bytes
+   on disk.
+5. **Advance**, in one journal transaction that also stamps the sha.
+6. **Landing dispatch and rebuild requests**, after the commit exists.
+
+The refusal in step 1 is the cost. A registry whose working tree is
+dirty at those paths cannot take a promotion until the operator commits
+or reverts; on a tree that has accumulated hand edits, that is a
+one-time cleanup before adoption.
+
+A failure after step 4 moves the ref back (guarded, so an operator
+commit landing in between is reported rather than clobbered) and rolls
+the worktree back from the ledger. Git cannot restore untracked content
+the write overwrote, which is why the ledger stays: history undo and
+file undo are different problems.
+
+### After a crash
+
+A crash between step 4 and step 5 leaves a commit whose targets are
+still `accepted`. On restart, each `committing` row is resolved by
+reading the commits between its `head_before` and HEAD and looking for
+one whose `Proposal:` trailer names it: found, the advance finishes;
+not found, the row is `aborted` and the target stays `accepted` and
+retryable.
+
+The intent row is what makes that safe. A commit message is text anyone
+with write access can produce, so a trailer alone would make writing
+one a way to promote. Only the accept path writes intent rows, so a
+commit with a forged trailer and no row does nothing -- and "only a
+direct human interaction may set a target to `promoted`" still holds.
 
 ## designer-mcp <-> designer interaction
 
@@ -1157,8 +1266,14 @@ construction.
   tree is off limits at the syscall level (enforced via Linux
   landlock when run under a sandbox, and asserted in every
   file-writing helper).
-- **Designer never runs `git`.** No `Command::new("git")` calls;
-  the binary is not on the PATH inside designer's process.
+- **Designer performs no git operation except through
+  `registry-git`.** That crate commits only inside a configured
+  registry root, stages only the paths a promotion wrote, guards
+  every ref move with an old value, and has no worktree-restoring
+  operation at all -- no checkout, no reset, no restore. Designer
+  itself makes no other `Command::new("git")` call, and remains
+  outside the human git workflow: it does not push, and it does not
+  decide what to promote.
 - **Decisions are durable in the journal.** Designer's wakeup
   channel (signal/UDS) is an optimization for low-latency
   pickup; a missed signal is harmless because the loop polls.
@@ -1249,9 +1364,16 @@ Post-MVP slices:
   extensions are always human-authored. Designer surfaces
   prose context in a block; the human (with or without a
   Claude session) does the actual edit + commit.
-- **Designer running `git`.** Promotion goes through the
-  dispatch UI. Even mechanical `git add` is dispatch's job,
-  not designer's.
+- **Designer pushing.** A promotion commit lands on the
+  checked-out branch of a local registry and stops there.
+  Publishing it is the maintainer's, and needs a human who can
+  answer for the whole branch rather than for one recipe.
+- **Designer signing a commit.** The approver is the author and
+  the journal holds the evidence; a signing key in a long-running
+  service is a different trust decision, made elsewhere.
+- **Un-promoting.** There is no verb that takes a canonical write
+  back. Reverting a commit is a commit, and it needs the same
+  human gate the promotion had.
 - **Designer making security-relevant decisions.** Trust roots,
   signing key access, TUF metadata authoring -- not designer's
   concern. The candidates designer produces feed through the

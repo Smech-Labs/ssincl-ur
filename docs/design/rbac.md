@@ -42,7 +42,8 @@ What is missing for web approvals:
    HTTP front door.
 2. Decisions record a free-text `decided_by` / `resolved_by`
    supplied by the caller. The TUI hardcodes `"tui"`. Audit
-   attribution is therefore unverifiable.
+   attribution is therefore unverifiable. (Both are now resolved:
+   the HTTP API is the front door and the TUI is gone.)
 3. `dispatch-web` is read-only: it auto-mints a Viewer token,
    injects it on every proxied request, and has no per-user
    identity and no role enforcement in any handler.
@@ -230,8 +231,19 @@ Two enforcement points, both in designer's HTTP layer:
 The **MCP path** keeps accepting a caller-supplied actor for now --
 it is a trusted local maintainer session over stdio -- but should
 converge on token-derived identity once MCP sessions carry a token.
-The **TUI** continues to stamp `"tui"` until it is retired in favor
-of the SPA.
+The **TUI** is gone: it could not name a human, which stopped being
+tolerable once a promotion started producing a git commit.
+
+3. **Identity, not just an identifier.** `sub` names an account. A
+   decision that ends up in a durable record outside the journal --
+   a promotion commit, whose author is the approver -- needs a person,
+   so `TokenClaims` carries optional `name` and `email` claims and the
+   commit path requires both. They are optional on the wire because
+   machine tokens have no human behind them and tokens minted before
+   the claims existed must keep verifying; the refusal is at use time,
+   where it can say which token to re-mint. See
+   [`../components/designer.md`](../components/designer.md)
+   "Promotion commits".
 
 The audit log specified in
 [`autobuilder-pipeline.md`](autobuilder-pipeline.md#auth-model)
@@ -288,10 +300,11 @@ currency.
 
 ## Open questions
 
-- **TUI retirement.** Once the SPA covers every decision the TUI
-  does, the `"tui"` actor and the ratatui surface can be retired.
-  Until then both write the same journal; the SPA's token-stamped
-  decisions and the TUI's `"tui"` decisions coexist.
+- **Signing promotion commits.** A promotion commit is authored by
+  the approver and unsigned. The journal holds the evidence and the
+  maintainer's own publishing step is where a signature would carry
+  weight; a signing key inside a long-running service is a separate
+  trust decision.
 - **MCP identity convergence.** When should the MCP path stop
   accepting a caller-supplied actor and require a token like the
   HTTP path? Deferred until MCP sessions routinely carry a token.

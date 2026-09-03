@@ -11,7 +11,7 @@
 > per recipe-component file diff, per-subpackage `pkg-meta` + semantic
 > contents diff, `new`-vs-`update` classification, and the upstream
 > source-bump diffstat. Review happens **live against the designer journal**
-> with a **human-gated promote** (`designer review -> approve`), not by
+> with a **human-gated promote** (the designer API's approve), not by
 > loading git-forge PR artifacts and clicking "merge" as this spec assumed.
 >
 > Two surfaces from the table below are **not yet first-class** in
