@@ -1,5 +1,5 @@
 [Unit]
-Description=urlinux license-api (RBAC-gated HTTP review surface over the license corpus)
+Description=Ur Project license-api (RBAC-gated HTTP review surface over the license corpus)
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 Requires=dispatcher-init.service
 After=dispatcher-init.service

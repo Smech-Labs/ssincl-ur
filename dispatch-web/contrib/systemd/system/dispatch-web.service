@@ -1,5 +1,5 @@
 [Unit]
-Description=urlinux dispatch-web (read-only web UI over dispatcher + designer journals)
+Description=Ur Project dispatch-web (read-only web UI over dispatcher + designer journals)
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 Requires=dispatcher-init.service
 After=dispatcher-init.service

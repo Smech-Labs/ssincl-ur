@@ -5,7 +5,7 @@
 // through fetch + EventSource against same-origin /api/v1/*; the
 // reverse-proxy in src/proxy.rs forwards to the dispatcher's UDS.
 //
-// Wire shapes mirror urlinux's autobuilder-api crate (types.rs).
+// Wire shapes mirror the Ur Project's autobuilder-api crate (types.rs).
 // Hand-reviewed; if drift gets painful, generate from the
 // dispatcher's OpenAPI later -- see docs/components/dispatch-web.md.
 
@@ -8196,7 +8196,7 @@
         "AcceptedRisk",
         "accept",
         "warn",
-        "Accept the risk for this version: the CVEs are acknowledged and promotion may proceed even though the package stays vulnerable. Requires a rationale; published in the urlinux advisory feed.",
+        "Accept the risk for this version: the CVEs are acknowledged and promotion may proceed even though the package stays vulnerable. Requires a rationale; published in the Ur Project advisory feed.",
       ),
       cveDecideBtn(
         g,

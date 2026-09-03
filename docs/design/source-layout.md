@@ -4,7 +4,7 @@ Two repo shapes, deliberately chosen for different scope:
 
 | Scope | Shape | Where |
 |---|---|---|
-| Toolchain (format, install, build, autobuilder, composition, triggers, ops, test infra) | **monorepo** | this repo (`urlinux`) |
+| Toolchain (format, install, build, autobuilder, composition, triggers, ops, test infra) | **monorepo** | this repo (`ur-project`) |
 | Upstream package recipes (one per software project being packaged) | **polyrepo** -- one git repo per upstream | `urlinux-pkg-glibc`, `urlinux-pkg-gcc`, `urlinux-pkg-systemd`, ... (thousands at full scale) |
 
 No git submodules anywhere. The two scopes are linked by convention and tooling, not by submodule machinery.

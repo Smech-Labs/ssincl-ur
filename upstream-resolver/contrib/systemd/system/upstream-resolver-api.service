@@ -1,5 +1,5 @@
 [Unit]
-Description=urlinux upstream-resolver-api (RBAC-gated HTTP tool surface for resolving missing upstream URLs)
+Description=Ur Project upstream-resolver-api (RBAC-gated HTTP tool surface for resolving missing upstream URLs)
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 Requires=dispatcher-init.service
 After=dispatcher-init.service

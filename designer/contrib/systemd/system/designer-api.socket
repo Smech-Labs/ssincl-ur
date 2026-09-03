@@ -1,5 +1,5 @@
 [Unit]
-Description=urlinux designer-api socket (RBAC-gated design journal API)
+Description=Ur Project designer-api socket (RBAC-gated design journal API)
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 PartOf=designer-api.service
 

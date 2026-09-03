@@ -1,5 +1,5 @@
 [Unit]
-Description=urlinux designer runner (autonomous recipe-crafting loop)
+Description=Ur Project designer runner (autonomous recipe-crafting loop)
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 Requires=dispatcher-init.service
 After=dispatcher-init.service

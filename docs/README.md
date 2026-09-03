@@ -17,7 +17,7 @@ Single-person BDFL project, early design phase. The architecture and design choi
 
 ## Status
 
-Building. The workspace carries the producer stack (dispatcher, designer, the watchers and review surfaces) and the `pkg` client; `make install` produces what a urlinux machine gets. Bring-up steps are in the [root README](../README.md); the layout contract is [`design/deployment-layout.md`](design/deployment-layout.md).
+Building. The workspace carries the producer stack (dispatcher, designer, the watchers and review surfaces) and the `pkg` client; `make install` produces what an Ur Project machine gets. Bring-up steps are in the [root README](../README.md); the layout contract is [`design/deployment-layout.md`](design/deployment-layout.md).
 
 ## License
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=urlinux dispatcher first-run provisioning
+Description=Ur Project dispatcher first-run provisioning
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 # Signing seeds and the auth verify key are per-machine secrets: they
 # cannot ship in a package, so they are generated here on first start.

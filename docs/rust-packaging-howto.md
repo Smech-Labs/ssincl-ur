@@ -86,7 +86,7 @@ ripgrep, a CLI we ship.
 
 6. **Then stop.** Report status. Promotion is the maintainer's.
 
-## Action: plan a urlinux workspace tool
+## Action: plan an Ur Project workspace tool
 
 For our own tools -- `pkg` (from `pkg-cli`), `boot-manager`. These are
 workspace hubs: one member plus dozens of sibling path crates.
@@ -96,7 +96,7 @@ Same as above with three differences:
 - **`app_dir` points at the MEMBER**, not the workspace root. That is how
   you choose which member to plan. `plan_app` reads `Cargo.lock` from the
   workspace root itself.
-- **`app_url` / `app_sha256` are the urlinux release tarball**, and every
+- **`app_url` / `app_sha256` are the Ur Project release tarball**, and every
   internal crate shares it. Each recipe selects its crate with
   `[build] subdir`.
 - **Pass `app_homepage`.** Workspace members declare no homepage (nothing
@@ -110,12 +110,12 @@ Same as above with three differences:
 
 ```
 rust_plan
-  app_dir       = /home/sofar/git/urlinux/pkg-cli
+  app_dir       = /home/sofar/git/ur-project/pkg-cli
   closure       = pkg-<version>-common
   registry      = common
   app_url       = http://localhost:8082/dist/urlinux-<version>.tar.gz
   app_sha256    = <sha>
-  app_homepage  = https://foo-projects.org/urlinux
+  app_homepage  = https://ur.foo-projects.org/
   app_version   = <version>
 ```
 

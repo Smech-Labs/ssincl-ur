@@ -1,5 +1,5 @@
 [Unit]
-Description=urlinux upstream-watcher (polls upstream release feeds, files bumped recipe candidates to the designer)
+Description=Ur Project upstream-watcher (polls upstream release feeds, files bumped recipe candidates to the designer)
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 Requires=dispatcher-init.service
 After=dispatcher-init.service

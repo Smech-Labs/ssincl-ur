@@ -1,5 +1,5 @@
 [Unit]
-Description=urlinux bump-watcher (level-triggered ABI-drift reconciler; seeds release-bumped rebuilds of consumers stranded by a dependency soname bump)
+Description=Ur Project bump-watcher (level-triggered ABI-drift reconciler; seeds release-bumped rebuilds of consumers stranded by a dependency soname bump)
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 Requires=dispatcher-init.service
 After=dispatcher-init.service

@@ -1,5 +1,5 @@
 [Unit]
-Description=urlinux dispatcher (build orchestrator, UDS API)
+Description=Ur Project dispatcher (build orchestrator, UDS API)
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 Requires=dispatcher-init.service
 After=dispatcher-init.service

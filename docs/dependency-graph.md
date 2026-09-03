@@ -1,6 +1,6 @@
 # Component dependency graph
 
-Ordering and parallelism reference for the urlinux component crates. Read alongside [`ARCHITECTURE.md`](ARCHITECTURE.md) and the per-component specs in [`components/`](components/).
+Ordering and parallelism reference for the Ur Project component crates. Read alongside [`ARCHITECTURE.md`](ARCHITECTURE.md) and the per-component specs in [`components/`](components/).
 
 The intent is to make work splittable: identify what blocks what, what can proceed in parallel, and what's safe to delegate first.
 

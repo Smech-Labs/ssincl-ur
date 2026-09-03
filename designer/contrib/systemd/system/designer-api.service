@@ -1,5 +1,5 @@
 [Unit]
-Description=urlinux designer-api (RBAC-gated HTTP approval surface over the design journal)
+Description=Ur Project designer-api (RBAC-gated HTTP approval surface over the design journal)
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 Requires=dispatcher-init.service
 After=dispatcher-init.service

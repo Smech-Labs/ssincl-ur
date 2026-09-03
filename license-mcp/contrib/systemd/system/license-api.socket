@@ -1,5 +1,5 @@
 [Unit]
-Description=urlinux license-api socket (RBAC-gated license corpus API)
+Description=Ur Project license-api socket (RBAC-gated license corpus API)
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 PartOf=license-api.service
 
