@@ -4,6 +4,41 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-09-02"
 notes = """
+2026-09-02 (rust_plan was unreachable, and the topology with it):
+42b49d48 turned designer-mcp into a pure designer-api client the day
+before, and parked rust_plan in UNROUTABLE on the grounds that it
+"stages a recipe tree on the caller's filesystem". Since designer-mcp
+now has no local mode and the designer CLI has no rust-plan verb, that
+left NO path to the tool: all three Rust roots (librsvg,
+librsvg-pixbuf-loader, rsvg-convert) errored on every upstream-watcher
+sweep.
+
+The stated reason does not hold in this deployment. Staging is
+std::env::temp_dir() -- the SERVER's tmp when run server-side, created
+and consumed inside the same call by submit_plan. The only caller-side
+dependency is READING app_dir, and every designer-api client arrives
+over a unix socket, so it is the same filesystem: the watcher stages
+under /var/lib/dispatcher/state/upstream-watcher/work as `dispatch`,
+and designer-api runs as `dispatch` with ReadWritePaths=/var/lib/
+dispatcher.
+
+Added POST /designer/v1/rust-plan, curator-gated. The handler
+canonicalizes app_dir and confines it to the deployment data root: a
+socket peer holding a curator token should not be able to aim the
+planner at an arbitrary directory, and the handoff has no reason to
+live elsewhere. Resolution happens before the comparison, so a `..`
+or a symlink cannot walk out.
+
+Found while wiring it: Context.dispatcher is never set on the HTTP path
+(designer-api builds no DispatcherCtx, because its dispatcher token is
+re-resolved per call -- a handle captured at startup 401s after a
+rotation). So ctx.topology() returned None for EVERY mcp tool body
+reached over HTTP and each one silently fell back to the consume graph.
+That included candidate_submit, routed yesterday. Context now carries an
+optional TopologyFetch and topology() falls back to it; ApiState's
+existing fetcher is wired in through read_ctx. Pinned by
+the_http_context_carries_the_topology_fetcher.
+
 2026-09-02 (candidate_submit had no API route at all): designer-api
 never carried a candidate-submit endpoint, so mcp_client.rs routed the
 tool at the web editor's candidates/{closure}/{name}/save -- which reads

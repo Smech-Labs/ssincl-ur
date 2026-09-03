@@ -15,6 +15,7 @@
 //! `mcp_stdio::serve_stdio`.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use mcp_stdio::{INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, Request};
 use serde_json::{Value, json};
@@ -36,6 +37,12 @@ pub const SERVER_VERSION: &str = version_stamp::VERSION;
 /// tool error explaining the dispatcher isn't configured. Carries
 /// the stage-repo name separately so the tool doesn't have to
 /// re-read config.
+/// A live topology fetcher: resolves the dispatcher's current layout
+/// snapshot, or `None` when it is unreachable. Held by designer-api,
+/// which has no long-lived dispatcher handle, so tools reach the floor
+/// chain through this instead. Shared across the worker pool.
+pub type TopologyFetch = Arc<dyn Fn() -> Option<crate::decision::TopologyView> + Send + Sync>;
+
 pub struct DispatcherCtx {
     pub client: crate::dispatcher::DispatcherClient,
     pub stage_repo: String,
@@ -52,6 +59,12 @@ pub struct Context<'a> {
     pub pid_path: Option<PathBuf>,
     pub data_dirs: Option<crate::layout::DataDirs>,
     pub dispatcher: Option<DispatcherCtx>,
+    /// designer-api's route to the same snapshot. It builds no
+    /// `DispatcherCtx` (the token is re-resolved per call, so a handle
+    /// captured at startup would 401 after a rotation), so without this
+    /// every tool reaching for the topology over HTTP silently got
+    /// `None` and fell back to the consume graph.
+    pub topology_fetch: Option<TopologyFetch>,
     /// Root of the canonical recipe registry. Read-only over MCP:
     /// `redo` clones a canonical recipe into a fresh candidate and
     /// `proposal_inspect` names the registry for its diff. The MCP
@@ -90,6 +103,7 @@ impl<'a> Context<'a> {
             pid_path: None,
             data_dirs: None,
             dispatcher: None,
+            topology_fetch: None,
             canonical_recipes_root: None,
             registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
@@ -106,6 +120,7 @@ impl<'a> Context<'a> {
             pid_path: Some(pid_path.into()),
             data_dirs: None,
             dispatcher: None,
+            topology_fetch: None,
             canonical_recipes_root: None,
             registry_set: crate::config::RegistrySet::default(),
             scratch_stage_repo_root: None,
@@ -162,6 +177,11 @@ impl<'a> Context<'a> {
     /// tools can submit new builds. `None` is the default; missing
     /// dispatcher surfaces as a tool error when the tool is
     /// invoked.
+    pub fn with_topology_fetch(mut self, f: TopologyFetch) -> Self {
+        self.topology_fetch = Some(f);
+        self
+    }
+
     pub fn with_dispatcher(mut self, d: DispatcherCtx) -> Self {
         self.dispatcher = Some(d);
         self
@@ -172,7 +192,10 @@ impl<'a> Context<'a> {
     /// `rust_plan`). No dispatcher configured, or an unreachable one, yields
     /// `None` and the stack degrades to the target registry alone.
     pub fn topology(&self) -> Option<crate::decision::TopologyView> {
-        self.dispatcher.as_ref().and_then(|d| d.client.layout().ok())
+        match &self.dispatcher {
+            Some(d) => d.client.layout().ok(),
+            None => self.topology_fetch.as_ref().and_then(|f| f()),
+        }
     }
 
     /// Project the decision-relevant fields into a [`DecisionCtx`]
@@ -2308,7 +2331,7 @@ pub(crate) fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<V
     }))
 }
 
-fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let app_dir = arg_string(args, "app_dir")?;
     let closure = arg_string(args, "closure")?;
     let registry = arg_string(args, "registry")?;

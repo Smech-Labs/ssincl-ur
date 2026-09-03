@@ -8,10 +8,8 @@ use mcp_api_client::{Call, RouteError, Surface, enc, get, post, query, req};
 use serde_json::{Value, json};
 
 /// Tools with no designer-api endpoint, so unreachable in client mode.
-/// `attempt_replay` needs a dispatcher handle designer-api does not
-/// have; `rust_plan` stages a recipe tree on the *caller's* filesystem,
-/// which does not survive being run server-side.
-pub const UNROUTABLE: &[&str] = &["attempt_replay", "rust_plan"];
+/// `attempt_replay` needs a dispatcher handle designer-api does not have.
+pub const UNROUTABLE: &[&str] = &["attempt_replay"];
 
 pub fn surface() -> Surface {
     Surface {
@@ -171,6 +169,10 @@ pub(crate) fn route(name: &str, a: &Value) -> Result<Call, RouteError> {
         "redo" => post(format!("{V1}/recipes/redo"), a),
         "recipe_lint" => post(format!("{V1}/recipes/lint"), &recipe_lint_body(a)?),
         "candidate_submit" => post(format!("{V1}/candidates/submit"), a),
+        // Routable only because designer-api is reached over a unix socket:
+        // the server reads `app_dir` off the same filesystem the caller
+        // staged it on. The endpoint fences it to the data root.
+        "rust_plan" => post(format!("{V1}/rust-plan"), a),
 
         other if UNROUTABLE.contains(&other) => Err(RouteError::NoEndpoint),
         _ => Err(RouteError::Unknown),
@@ -220,6 +222,23 @@ mod tests {
                 Err(RouteError::Unknown) => panic!("{name} advertised but not in route()"),
             }
         }
+    }
+
+    /// Regression: `rust_plan` sat in UNROUTABLE, so every Rust-root row
+    /// in upstream-watcher died on "not available over the API" each sweep.
+    /// It is routable because designer-api is only ever reached over a unix
+    /// socket, so the caller staged `app_dir` on the server's own
+    /// filesystem; the endpoint fences it to the data root.
+    #[test]
+    fn rust_plan_routes_to_the_planner_endpoint() {
+        let app = "/var/lib/dispatcher/state/upstream-watcher/work/librsvg/src/x";
+        let args = json!({ "app_dir": app, "closure": "common-bumps", "registry": "common" });
+        let c = route("rust_plan", &args).unwrap();
+        assert_eq!(c.method, "POST");
+        assert_eq!(c.path, "/designer/v1/rust-plan");
+        let body = c.body.unwrap();
+        assert_eq!(body["app_dir"], app);
+        assert_eq!(body["closure"], "common-bumps");
     }
 
     #[test]

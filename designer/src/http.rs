@@ -98,8 +98,7 @@ pub struct ApiState {
 /// A live topology fetcher: resolves the dispatcher's current layout snapshot,
 /// or `None` when it is unreachable/unauthorized (the gate then falls back to
 /// the consume graph). Shared across the worker pool, so `Send + Sync`.
-pub type TopologyFetch =
-    Arc<dyn Fn() -> Option<crate::decision::TopologyView> + Send + Sync>;
+pub type TopologyFetch = crate::mcp::TopologyFetch;
 
 impl ApiState {
     /// Acquire the single-writer journal, recovering from a poisoned
@@ -155,6 +154,9 @@ impl ApiState {
         }
         if let Some(r) = &self.scratch_root {
             ctx = ctx.with_scratch_root(r.clone());
+        }
+        if let Some(f) = &self.topology_fetch {
+            ctx = ctx.with_topology_fetch(f.clone());
         }
         ctx
     }
@@ -532,6 +534,11 @@ pub fn handle_request(
                 write_tool(st, |ctx| crate::mcp::tool_candidate_submit(ctx, &body_json))
             })
         }
+        // The Rust-root handoff (upstream-watcher). Reads a source tree by
+        // absolute path, so the handler fences it to the data root.
+        ("POST", ["rust-plan"]) => guarded(state, auth_header, Role::Curator, |_claims, st| {
+            rust_plan(st, &body_json)
+        }),
         ("POST", ["recipes", "seed-from-url"]) => {
             guarded(state, auth_header, Role::Curator, |_claims, st| {
                 recipes_seed_from_url(st, &body_json)
@@ -1868,6 +1875,49 @@ fn path_escapes(rel: &std::path::Path) -> bool {
         || rel
             .components()
             .any(|c| matches!(c, Component::ParentDir | Component::RootDir))
+}
+
+/// POST /designer/v1/rust-plan -- plan, and with `apply` file, the crate
+/// closure of a Rust root from a source tree on disk. The producer is
+/// upstream-watcher, which unpacks the release tarball under the data root
+/// and hands over its path.
+///
+/// designer-api reads `app_dir` itself, so it is fenced to the deployment
+/// data root. Every client reaches designer-api over a unix socket and so
+/// shares this filesystem -- that is what makes the tool routable at all --
+/// but a curator token should not be able to aim the planner at an
+/// arbitrary directory, and the handoff has no reason to live elsewhere.
+fn rust_plan(state: &ApiState, body: &Value) -> HttpResponse {
+    let dirs = match &state.data_dirs {
+        Some(d) => d,
+        None => return HttpResponse::err(503, "no data dir configured"),
+    };
+    // dirs.root is <data>/designer; the shared root is its parent.
+    let root = match dirs.root.parent().map(std::path::Path::canonicalize) {
+        Some(Ok(p)) => p,
+        _ => return HttpResponse::err(503, "data root is not resolvable"),
+    };
+    let app_dir = match req_str(body, "app_dir") {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    // Resolve first: a `..` inside an otherwise-conforming path climbs out
+    // of the fence, and a symlink walks straight through it.
+    let app = match std::path::Path::new(&app_dir).canonicalize() {
+        Ok(p) => p,
+        Err(e) => return HttpResponse::err(400, format!("rust-plan: app_dir {app_dir:?}: {e}")),
+    };
+    if !app.starts_with(&root) {
+        return HttpResponse::err(
+            400,
+            format!(
+                "rust-plan: app_dir {} is outside the data root {}",
+                app.display(),
+                root.display()
+            ),
+        );
+    }
+    write_tool(state, |ctx| crate::mcp::tool_rust_plan(ctx, body))
 }
 
 /// POST /designer/v1/recipes/redo -- clone a canonical recipe into a
@@ -4026,6 +4076,102 @@ mod tests {
             &submit_body("dev-bumps", "bar", &src),
         );
         assert_eq!(r.status, 400, "{:?}", r.body);
+    }
+
+    // ---- rust-plan: the Rust-root handoff. Routable only because every
+    // designer-api client is on the far end of a unix socket and so shares
+    // this filesystem; the fence is what keeps that from meaning "any path".
+
+    fn err_of(r: &HttpResponse) -> String {
+        r.body["error"].as_str().unwrap_or_default().to_string()
+    }
+
+    fn data_root(st: &ApiState) -> std::path::PathBuf {
+        let dirs = st.data_dirs.as_ref().unwrap();
+        dirs.root.parent().unwrap().to_path_buf()
+    }
+
+    fn post_rust_plan(st: &ApiState, role: Role, body: &Value) -> HttpResponse {
+        post(st, "/designer/v1/rust-plan", role, &body.to_string())
+    }
+
+    /// designer-api holds no `DispatcherCtx` -- its dispatcher token is
+    /// re-resolved per call, so a handle captured at startup would 401
+    /// after a rotation. Without the fetcher on the context every mcp tool
+    /// body reached over HTTP saw `topology: None` and quietly fell back to
+    /// the consume graph; `candidate_submit` and `rust_plan` both build
+    /// their registry stack from it.
+    #[test]
+    fn the_http_context_carries_the_topology_fetcher() {
+        let mut st = state_with_dirs(Some("dev"));
+        {
+            let j = st.journal();
+            assert!(st.write_ctx(&j).topology().is_none());
+        }
+        st.topology_fetch = Some(std::sync::Arc::new(|| {
+            Some(crate::decision::TopologyView { repos: Vec::new() })
+        }));
+        let j = st.journal();
+        assert!(st.write_ctx(&j).topology().is_some());
+    }
+
+    #[test]
+    fn rust_plan_is_curator_gated() {
+        let st = state_with_dirs(Some("dev"));
+        let body = json!({ "app_dir": "/nonexistent", "closure": "c", "registry": "dev" });
+        let r = post_rust_plan(&st, Role::Viewer, &body);
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn rust_plan_refuses_an_app_dir_outside_the_data_root() {
+        let st = state_with_dirs(Some("dev"));
+        let outside = tempfile::tempdir().unwrap();
+        let body = json!({
+            "app_dir": outside.path().to_str().unwrap(),
+            "closure": "c",
+            "registry": "dev",
+        });
+        let r = post_rust_plan(&st, Role::Curator, &body);
+        assert_eq!(r.status, 400);
+        assert!(err_of(&r).contains("outside the data root"), "{}", r.body);
+    }
+
+    #[test]
+    fn rust_plan_refuses_a_traversal_out_of_the_data_root() {
+        // A path that conforms as written and escapes once resolved. Both
+        // tempdirs are siblings, so `<root>/../<other>` lands outside.
+        let st = state_with_dirs(Some("dev"));
+        let outside = tempfile::tempdir().unwrap();
+        let escaped = data_root(&st)
+            .join("..")
+            .join(outside.path().file_name().unwrap());
+        let body = json!({
+            "app_dir": escaped.to_str().unwrap(),
+            "closure": "c",
+            "registry": "dev",
+        });
+        let r = post_rust_plan(&st, Role::Curator, &body);
+        assert_eq!(r.status, 400);
+        assert!(err_of(&r).contains("outside the data root"), "{}", r.body);
+    }
+
+    #[test]
+    fn rust_plan_lets_a_tree_inside_the_data_root_reach_the_planner() {
+        // Past the fence the real tool body answers: this dir carries no
+        // Cargo.toml, which is rust_plan's own complaint, not the fence's.
+        let st = state_with_dirs(Some("dev"));
+        let app = data_root(&st).join("state/upstream-watcher/work/x/src/x-1.0");
+        std::fs::create_dir_all(&app).unwrap();
+        let body = json!({
+            "app_dir": app.to_str().unwrap(),
+            "closure": "c",
+            "registry": "dev",
+        });
+        let r = post_rust_plan(&st, Role::Curator, &body);
+        assert_eq!(r.status, 400);
+        assert!(err_of(&r).contains("Cargo.toml not found"), "{}", r.body);
+        assert!(!err_of(&r).contains("outside the data root"), "{}", r.body);
     }
 
     // ---- seed-from-url (validation/auth; the fetch happy path needs

@@ -67,8 +67,11 @@ Roles (see docs/design/rbac.md):
     admin    curator + rule_promote / rule_graduate / rule_retire
 
 Not available over designer-api: attempt_replay (needs a dispatcher
-handle designer-api does not hold) and rust_plan (stages a recipe tree
-on the caller's filesystem). Both are absent from tools/list.
+handle designer-api does not hold). Absent from tools/list.
+
+rust_plan reads its app_dir off the server's filesystem, which is the
+same one every client sees -- designer-api is reached over a unix
+socket. The endpoint confines app_dir to the deployment data root.
 
 See docs/components/designer.md for the full planned surface.
 ";

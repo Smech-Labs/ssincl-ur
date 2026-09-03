@@ -265,7 +265,7 @@ Endpoints (RBAC-gated; actor = token sub):
              stage-mode,flush},
              targets/{id}/{retry,revert-accept,abandon,attach-upstream},
              candidates/{closure}/{name}/save, candidates/submit,
-             recipes/redo,
+             recipes/redo, rust-plan,
              recipes/seed-from-url, license-scans/{id}/resolve,
              rules (propose), curation-rules (add),
              curation-rules/{id}/retire
