@@ -191,6 +191,77 @@ pub fn find_cargo_root(dir: &Path) -> Option<PathBuf> {
     candidate
 }
 
+/// Pick the workspace member of an unpacked release to plan.
+///
+/// designer's planner needs a manifest with a `[package]`; a virtual
+/// workspace root has none, and the lock is one per workspace, so naming a
+/// member is how the caller chooses what gets planned. `member` is the
+/// curated override; absent one, match the recipe name against each
+/// member's package name (`-` and `_` fold together, as cargo and our
+/// recipe names disagree: `rsvg_convert` vs `rsvg-convert`). Falling back
+/// to `root` keeps every single-package tarball working untouched.
+pub fn select_cargo_member(
+    root: &Path,
+    recipe: &str,
+    member: Option<&str>,
+) -> Result<PathBuf, Error> {
+    if let Some(m) = member {
+        let dir = root.join(m);
+        if !dir.join("Cargo.toml").is_file() {
+            return Err(Error::Unpack {
+                path: dir,
+                message: format!("rust_member {m:?} has no Cargo.toml in this release"),
+            });
+        }
+        return Ok(dir);
+    }
+    if manifest_package_name(&root.join("Cargo.toml")).is_some() {
+        return Ok(root.to_path_buf());
+    }
+    let want = fold_name(recipe);
+    let mut found = None;
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(root)
+        .map_err(|source| Error::Read {
+            path: root.to_path_buf(),
+            source,
+        })?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+    for dir in entries {
+        let Some(pkg) = manifest_package_name(&dir.join("Cargo.toml")) else {
+            continue;
+        };
+        if fold_name(&pkg) == want {
+            found = Some(dir);
+            break;
+        }
+    }
+    found.ok_or_else(|| Error::Unpack {
+        path: root.to_path_buf(),
+        message: format!(
+            "no workspace member packages {recipe:?} (virtual workspace root); \
+             set one with `assign --recipe {recipe} --rust-member <dir>`"
+        ),
+    })
+}
+
+/// `[package] name` of a manifest, or `None` when the file is absent or
+/// declares no package (a virtual workspace root).
+fn manifest_package_name(manifest: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(manifest).ok()?;
+    let doc: toml::Value = text.parse().ok()?;
+    doc.get("package")?
+        .get("name")?
+        .as_str()
+        .map(str::to_string)
+}
+
+fn fold_name(s: &str) -> String {
+    s.replace('_', "-").to_ascii_lowercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,6 +390,79 @@ mod tests {
         let err = fetch_to_file("u", &s, &dest, 999).unwrap_err();
         assert!(matches!(err, Error::BadResponse { .. }), "{err:?}");
         assert!(!dest.exists(), "partial download must be removed");
+    }
+
+    /// librsvg 2.58.94's real shape: a virtual workspace root plus members
+    /// whose directory names do not match their package names. Planning the
+    /// root is what left the three rsvg rows dead.
+    fn librsvg_tree() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+        for (dir, pkg) in [
+            ("rsvg", "librsvg"),
+            ("gdk-pixbuf-loader", "pixbufloader-svg"),
+            ("rsvg_convert", "rsvg_convert"),
+        ] {
+            let m = d.path().join(dir);
+            std::fs::create_dir_all(&m).unwrap();
+            let manifest = format!("[package]\nname = \"{pkg}\"\n");
+            std::fs::write(m.join("Cargo.toml"), manifest).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn member_is_derived_from_the_recipe_name() {
+        let d = librsvg_tree();
+        let got = select_cargo_member(d.path(), "librsvg", None).unwrap();
+        assert_eq!(got, d.path().join("rsvg"));
+    }
+
+    #[test]
+    fn member_derivation_folds_underscores_against_the_recipe_name() {
+        // Recipe `rsvg-convert`, cargo package `rsvg_convert`.
+        let d = librsvg_tree();
+        let got = select_cargo_member(d.path(), "rsvg-convert", None).unwrap();
+        assert_eq!(got, d.path().join("rsvg_convert"));
+    }
+
+    #[test]
+    fn an_underivable_member_says_how_to_set_it() {
+        // Recipe `librsvg-pixbuf-loader` packages `pixbufloader-svg`:
+        // nothing links the two, so the curator has to say.
+        let d = librsvg_tree();
+        let err = select_cargo_member(d.path(), "librsvg-pixbuf-loader", None).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("virtual workspace root"), "{msg}");
+        assert!(msg.contains("--rust-member"), "{msg}");
+    }
+
+    #[test]
+    fn an_explicit_member_overrides_derivation() {
+        let d = librsvg_tree();
+        let m = Some("gdk-pixbuf-loader");
+        let got = select_cargo_member(d.path(), "librsvg-pixbuf-loader", m).unwrap();
+        assert_eq!(got, d.path().join("gdk-pixbuf-loader"));
+    }
+
+    #[test]
+    fn an_explicit_member_that_is_not_there_is_an_error() {
+        let d = librsvg_tree();
+        let err = select_cargo_member(d.path(), "librsvg", Some("nope")).unwrap_err();
+        assert!(err.to_string().contains("no Cargo.toml"), "{err}");
+    }
+
+    #[test]
+    fn a_single_package_tarball_still_plans_its_root() {
+        // cbindgen and every other non-workspace crate: unchanged.
+        let d = tempfile::tempdir().unwrap();
+        let manifest = "[package]\nname = \"cbindgen\"\n";
+        std::fs::write(d.path().join("Cargo.toml"), manifest).unwrap();
+        let pick = |recipe| select_cargo_member(d.path(), recipe, None).unwrap();
+        assert_eq!(pick("cbindgen"), d.path());
+        // Even when the recipe name disagrees with the package name: a root
+        // package is unambiguous, so there is nothing to choose between.
+        assert_eq!(pick("whatever"), d.path());
     }
 
     #[test]

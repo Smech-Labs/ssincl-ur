@@ -108,6 +108,11 @@ pub struct WatchEntry {
     /// A Rust root application: a new release regenerates the whole crate
     /// closure via rust_plan instead of filing a version-bump candidate.
     pub rust_root: bool,
+    /// Which workspace member of the release tarball to plan. The lock is
+    /// one per workspace, so naming a member is how you pick what gets
+    /// planned; a virtual workspace root cannot be planned at all. `None`
+    /// derives it from the recipe name.
+    pub rust_member: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -319,6 +324,7 @@ pub fn parse(text: &str, path: &Path) -> Result<WatchSet, Error> {
             // The legacy watch-config path does not model rust roots; the
             // live DB path (reconcile) populates this.
             rust_root: false,
+            rust_member: None,
         });
     }
     Ok(WatchSet {

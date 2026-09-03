@@ -38,6 +38,10 @@ pub struct CurationEntry {
     /// Per-recipe version unpack Lua snippet (url form -> dotted).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unpack: Option<String>,
+    /// Workspace member a Rust root plans from, when it does not follow
+    /// from the recipe name (or the root manifest is a virtual workspace).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rust_member: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distro: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -85,6 +89,7 @@ pub fn export_curation(db: &Db) -> Result<String, Error> {
             e.track = r.track.clone();
             e.pack = r.pack.clone();
             e.unpack = r.unpack.clone();
+            e.rust_member = r.rust_member.clone();
         }
         if disabled {
             e.disabled = true;
@@ -143,6 +148,9 @@ pub fn import_curation(db: &Db, text: &str, path: &Path) -> Result<ImportReport,
             check("pack", &e.pack)?;
             check("unpack", &e.unpack)?;
             db.set_transforms(&name, e.pack.as_deref(), e.unpack.as_deref())?;
+        }
+        if let Some(m) = &e.rust_member {
+            db.set_rust_member(&name, Some(m))?;
         }
         if e.disabled {
             db.disable(&name, e.reason.as_deref().unwrap_or(""))?;
@@ -237,6 +245,33 @@ mod tests {
         assert_eq!(cat["gnupg"].anitya.as_deref(), Some("gnupg2"));
         assert_eq!(cat["isl"].pattern.as_deref(), Some("isl-(.+)\\.tar"));
         assert!(cat["filesystem"].disabled);
+    }
+
+    /// The member a Rust root plans from is curation, not something a
+    /// reconcile can re-derive: `librsvg-pixbuf-loader` packages
+    /// `pixbufloader-svg`, and nothing links those two names. It has to
+    /// survive a rebuild the way pack/unpack do.
+    #[test]
+    fn rust_member_round_trips_through_the_catalog() {
+        let db = Db::open_in_memory().unwrap();
+        watched(&db, "librsvg-pixbuf-loader");
+        db.set_backend(
+            "librsvg-pixbuf-loader",
+            "index",
+            Some("https://download.gnome.org/sources/librsvg/2.58/"),
+            None,
+            None,
+        )
+        .unwrap();
+        db.set_rust_member("librsvg-pixbuf-loader", Some("gdk-pixbuf-loader"))
+            .unwrap();
+
+        let exported = export_curation(&db).unwrap();
+        let fresh = Db::open_in_memory().unwrap();
+        watched(&fresh, "librsvg-pixbuf-loader");
+        import_curation(&fresh, &exported, Path::new("c.toml")).unwrap();
+        let row = fresh.get("librsvg-pixbuf-loader").unwrap().unwrap();
+        assert_eq!(row.rust_member.as_deref(), Some("gdk-pixbuf-loader"));
     }
 
     #[test]

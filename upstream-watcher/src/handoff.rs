@@ -68,6 +68,13 @@ pub struct RustPlanSubmission {
     pub upstream: String,
     pub release: u32,
     pub arch: String,
+    /// The release version the recipes track. Workspace members version
+    /// themselves independently of the tarball -- a placeholder (urlinux
+    /// pins 0.0.0 and stamps the real one at build time), a pre-release
+    /// (librsvg's `rsvg` says 2.59.0-beta.4 in a 2.58.94 tarball), or just
+    /// their own (`pixbufloader-svg` 0.0.1). Left unset, designer plans
+    /// whichever of those the manifest happens to carry.
+    pub app_version: String,
 }
 
 /// What `rust_plan` filed: the crate closure size and whether the root
@@ -272,6 +279,7 @@ fn rust_plan_args(submission: &RustPlanSubmission) -> Value {
         "app_url": submission.app_url,
         "app_sha256": submission.app_sha256,
         "upstream": submission.upstream,
+        "app_version": submission.app_version,
         "apply": true,
     })
 }
@@ -490,13 +498,35 @@ mod tests {
                 upstream: "n".into(),
                 release: 1,
                 arch: "x86_64".into(),
+                app_version: "1.0".into(),
             })
             .unwrap_err();
         assert!(matches!(err, Error::Handoff { .. }), "{err:?}");
         assert!(Bare.resume_closure("c").is_ok());
     }
 
+    /// The recipes track the tarball version, not the member crate's own.
+    /// librsvg 2.58.94 ships `rsvg` at 2.59.0-beta.4 and
+    /// `gdk-pixbuf-loader` at 0.0.1; planning either without naming the
+    /// release files a pre-release, or a downgrade from the recipe's
+    /// 2.58.5. designer only rewrites members sourced from the app
+    /// tarball, so this never touches a crates.io dependency's version.
     #[test]
+    fn rust_plan_names_the_release_version_the_recipes_track() {
+        let args = rust_plan_args(&RustPlanSubmission {
+            closure: "c".into(),
+            registry: "common".into(),
+            app_dir: "/var/lib/dispatcher/state/upstream-watcher/work/x/src/x".into(),
+            app_url: "https://example.invalid/x.tar.xz".into(),
+            app_sha256: "00".into(),
+            upstream: "x".into(),
+            release: 1,
+            arch: "x86_64".into(),
+            app_version: "2.58.94".into(),
+        });
+        assert_eq!(args["app_version"], json!("2.58.94"));
+    }
+
     /// The lane was dead for a month without this: designer made rust_plan
     /// dry-run by default (9d21879e) and did not update its only caller, so
     /// the watcher asked for a plan, got no `submitted` count, and failed on
@@ -512,12 +542,14 @@ mod tests {
             upstream: "x".into(),
             release: 1,
             arch: "x86_64".into(),
+            app_version: "1.2.3".into(),
         });
         assert_eq!(args["apply"], json!(true));
         assert_eq!(args["closure"], json!("common-bumps"));
         assert_eq!(args["registry"], json!("common"));
     }
 
+    #[test]
     fn parse_plan_receipt_requires_counts() {
         let ok = parse_plan_receipt(&json!({
             "planned": 7,
@@ -553,6 +585,7 @@ mod tests {
                 upstream: "n".into(),
                 release: 1,
                 arch: "x86_64".into(),
+                app_version: "1.0".into(),
             })
             .unwrap_err();
         match err {

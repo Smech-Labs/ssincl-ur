@@ -4,6 +4,41 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-09-02"
 notes = """
+2026-09-02 (the Rust-root handoff planned the wrong thing, twice):
+Two independent reasons a Rust root could not be planned, both found
+while fixing the rsvg rows.
+
+1. The recipes track the RELEASE version; a workspace member versions
+itself independently. urlinux pins 0.0.0 in [workspace.package] and
+stamps the real version at build time (version-stamp documents this);
+librsvg 2.58.94 ships `rsvg` at 2.59.0-beta.4 and `gdk-pixbuf-loader`
+at 0.0.1. Planning any of those without naming the release files a
+pre-release or a downgrade -- a hand-run plan of urlinux 0.0.18 came
+back 49 downgrades until app_version was supplied. The watcher already
+knows the answer (plan.new_version) and was dropping it. It is now
+always sent. designer only rewrites members sourced from the app
+tarball (needs_app_source), so a crates.io dependency is untouched.
+
+2. find_cargo_root returns the first Cargo.toml it finds -- the
+workspace root -- and a virtual workspace root has no [package], so the
+planner refuses it. That is what librsvg, librsvg-pixbuf-loader and
+rsvg-convert have been failing on. The lock is one per workspace, so
+naming a MEMBER is how designer's rust_plan chooses what to plan
+(rust_lock.rs says so outright). New `rust_member` curation column
+(migration 0009, `assign --rust-member`, carried by export-curation
+like pack/unpack). Null derives it: match the recipe name against each
+member's package name, folding `-`/`_` (`rsvg-convert` vs
+`rsvg_convert`). That covers librsvg and rsvg-convert; nothing links
+`librsvg-pixbuf-loader` to `pixbufloader-svg`, so that one needs the
+explicit setting -- the error says so. A single-package tarball
+(cbindgen) still plans its root, unchanged.
+
+Also repaired here: 78cc9aba inserted a test immediately above
+`fn parse_plan_receipt_requires_counts`, between it and its `#[test]`,
+which silently turned that test into dead code. rustc said "function is
+never used" and the warning was missed. Restored, and the whole crate
+re-checked for the same shape (nothing else).
+
 2026-09-02 (the Rust-root lane had TWO blockers, not one): with
 designer routing rust_plan again (POST /designer/v1/rust-plan), the
 handoff still could not work. designer made rust_plan dry-run by default

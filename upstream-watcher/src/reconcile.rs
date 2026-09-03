@@ -552,6 +552,7 @@ pub fn watch_entry(row: &UpstreamRow, defaults: &ServiceDefaults) -> Result<Watc
         origin: "upstream-watcher".to_string(),
         cause: None,
         rust_root: row.rust_root,
+        rust_member: row.rust_member.clone(),
     })
 }
 

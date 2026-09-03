@@ -18,7 +18,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::Error;
 
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -29,6 +29,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (6, include_str!("../migrations/0006_rust_managed.sql")),
     (7, include_str!("../migrations/0007_rust_root.sql")),
     (8, include_str!("../migrations/0008_last_success.sql")),
+    (9, include_str!("../migrations/0009_rust_member.sql")),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,6 +155,10 @@ pub struct UpstreamRow {
     /// version-bump candidate. Populated at reconcile from the recipe's
     /// `[probes] preferred`.
     pub rust_root: bool,
+    /// Which workspace member of the release tarball to plan, for a
+    /// `rust_root` whose root manifest is a virtual workspace (or whose
+    /// member name does not follow from the recipe name). Null derives it.
+    pub rust_member: Option<String>,
 }
 
 impl UpstreamRow {
@@ -200,6 +205,7 @@ impl UpstreamRow {
             pack: None,
             unpack: None,
             rust_root: false,
+            rust_member: None,
         }
     }
 }
@@ -226,7 +232,7 @@ pub struct Db {
 const COLS: &str = "name, state, backend, backend_param, backend_extra, track, closure, \
      poll_interval, api_base, source, disable_reason, recipe_dir, added_at, last_seen, \
      last_poll, outcome, detail, flagged, consecutive_failures, available, behind_since, target, \
-     base_recipe_hash, regenerate_requested, base_release, pack, unpack, rust_root, last_success";
+     base_recipe_hash, regenerate_requested, base_release, pack, unpack, rust_root, last_success, rust_member";
 
 impl Db {
     pub fn open_or_init(path: &Path) -> Result<Self, Error> {
@@ -297,7 +303,7 @@ impl Db {
             &format!(
                 "INSERT OR IGNORE INTO upstreams ({COLS}) VALUES \
                  (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,\
-                  ?23,?24,?25,?26,?27,?28,?29)"
+                  ?23,?24,?25,?26,?27,?28,?29,?30)"
             ),
             params![
                 row.name,
@@ -328,6 +334,7 @@ impl Db {
                 row.pack,
                 row.unpack,
                 row.rust_root as i64,
+                row.rust_member,
                 row.last_success.map(|v| v as i64),
             ],
         )?;
@@ -353,6 +360,17 @@ impl Db {
         self.conn.execute(
             "UPDATE upstreams SET rust_root = ?2 WHERE name = ?1",
             params![name, rust_root as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Name the workspace member a Rust root plans from, or clear it back
+    /// to derivation. A curation column: `assign` sets it and reconcile
+    /// leaves it alone.
+    pub fn set_rust_member(&self, name: &str, member: Option<&str>) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE upstreams SET rust_member = ?2 WHERE name = ?1",
+            params![name, member],
         )?;
         Ok(())
     }
@@ -668,6 +686,7 @@ fn row_from(r: &rusqlite::Row) -> rusqlite::Result<UpstreamRow> {
         pack: r.get(25)?,
         unpack: r.get(26)?,
         rust_root: rust_root != 0,
+        rust_member: r.get(29)?,
     })
 }
 

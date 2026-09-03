@@ -49,7 +49,7 @@ const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --ani
        upstream-watcher check  --recipe NAME [--state-root DIR]
        upstream-watcher list   [--state watched|unwatchable|disabled] [--stale [DAYS]] [--state-root DIR]
        upstream-watcher disable --recipe NAME --reason STR [--state-root DIR]
-       upstream-watcher assign  --recipe NAME (--github OWNER/REPO | --anitya PKG [--distro NAME] | --index URL [--pattern RE]) [--track PREDICATE] [--pack LUA] [--unpack LUA] [--state-root DIR]
+       upstream-watcher assign  --recipe NAME (--github OWNER/REPO | --anitya PKG [--distro NAME] | --index URL [--pattern RE]) [--track PREDICATE] [--pack LUA] [--unpack LUA] [--rust-member DIR] [--state-root DIR]
 
 poll runs one read-only poll of an upstream and reports what it
 observed, printing the recipe.toml bump a new version would produce
@@ -492,6 +492,7 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
         // lane runs from the DB service. An interior `rust-*` name is still
         // short-circuited by the guard in submit_observed_store.
         rust_root: false,
+        rust_member: None,
     };
     let mcp = McpHandoff::new(designer_cmd).map_err(runtime)?;
     let outcome =
@@ -798,6 +799,7 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
         // The on-demand bump (cve-watcher) targets a single recipe; rust-plan
         // regeneration is the DB-service path only.
         rust_root: false,
+        rust_member: None,
     };
     let mcp = McpHandoff::new(opts.designer_mcp.clone()).map_err(runtime)?;
     let store = DbStore::new(&db);
@@ -1313,6 +1315,10 @@ fn assign_cmd(args: &[String]) -> Result<(), Failure> {
                 .map_err(|e| Failure::Usage(format!("{flag} {s:?}: {e}")))?;
         }
     }
+    // Which workspace member a Rust root plans from. Needed when the
+    // release's root manifest is a virtual workspace, or when the member
+    // directory does not follow from the recipe name.
+    let rust_member = one_flag(&rest, "--rust-member")?;
     let db = open_db(&state_root)?;
     if db.get(&name).map_err(runtime)?.is_none() {
         return Err(Failure::Runtime(format!("no upstream named {name:?}")));
@@ -1322,6 +1328,9 @@ fn assign_cmd(args: &[String]) -> Result<(), Failure> {
     if pack.is_some() || unpack.is_some() {
         db.set_transforms(&name, pack.as_deref(), unpack.as_deref())
             .map_err(runtime)?;
+    }
+    if let Some(m) = &rust_member {
+        db.set_rust_member(&name, Some(m)).map_err(runtime)?;
     }
     println!("assigned {name}: {backend} {param}");
     Ok(())

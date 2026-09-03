@@ -496,7 +496,7 @@ fn submit_rust_plan(
     progress(&format!("sha256:   {sha}"));
     let unpacked = work.join("src");
     artifact::unpack_archive(&tarball, &unpacked)?;
-    let Some(app_dir) = artifact::find_cargo_root(&unpacked) else {
+    let Some(ws_root) = artifact::find_cargo_root(&unpacked) else {
         return Err(Error::Unpack {
             path: unpacked,
             message: "no Cargo.toml in unpacked release".into(),
@@ -504,14 +504,23 @@ fn submit_rust_plan(
     };
     // A lockless root cannot be planned deterministically -- skip and flag,
     // advancing last_seen so a permanently-lockless upstream is not refetched
-    // every poll. The next distinct release re-triggers naturally.
-    if !app_dir.join("Cargo.lock").is_file() {
+    // every poll. The next distinct release re-triggers naturally. Checked at
+    // the workspace root, which is where the one lock lives even when the
+    // member selected below is what gets planned.
+    if !ws_root.join("Cargo.lock").is_file() {
         progress("plan skipped: release ships no Cargo.lock (not synthesizing one)");
         store.set_last_seen(name, &observed.raw)?;
         return Ok(Outcome::PlanSkipped {
             observed: observed.raw.clone(),
             reason: "release tarball ships no Cargo.lock".into(),
         });
+    }
+    let app_dir = artifact::select_cargo_member(&ws_root, name, entry.rust_member.as_deref())?;
+    if app_dir != ws_root {
+        progress(&format!(
+            "member:   {} (workspace root has no root package)",
+            app_dir.file_name().unwrap_or_default().to_string_lossy()
+        ));
     }
     let app_dir = std::path::absolute(&app_dir).map_err(|source| Error::Write {
         path: app_dir.clone(),
@@ -531,6 +540,7 @@ fn submit_rust_plan(
         upstream: entry.upstream_note.clone(),
         release: 1,
         arch: "x86_64".into(),
+        app_version: plan.new_version.clone(),
     })?;
     // Do not leave a freshly created closure paused: build the filed
     // targets without a manual resume step.
@@ -2045,6 +2055,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             origin: "upstream-watcher".into(),
             cause: None,
             rust_root: false,
+            rust_member: None,
         }
     }
 
@@ -2122,6 +2133,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             origin: "upstream-watcher".into(),
             cause: None,
             rust_root: false,
+            rust_member: None,
         };
         // Poll observes a new version; the guard must fire before any fetch
         // or handoff, even though a reputation bump would otherwise proceed.
@@ -2195,6 +2207,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             origin: "upstream-watcher".into(),
             cause: None,
             rust_root: true,
+            rust_member: None,
         }
     }
 
@@ -2316,6 +2329,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             origin: "upstream-watcher".into(),
             cause: None,
             rust_root: false,
+            rust_member: None,
         };
         // 1st GET = packages endpoint (the poll); 2nd = projects
         // endpoint (the lazy history fetch). The observed 2.5 series
