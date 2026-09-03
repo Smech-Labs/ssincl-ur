@@ -6,7 +6,7 @@
 //!     Trivial-startup path: derives socket path + viewer token
 //!     from the dispatcher data tree. An omitted <data-dir>
 //!     resolves from $UR_DATA_ROOT or
-//!     ~/.config/urlinux/deploy.env (unless --config/--socket
+//!     ~/.config/ur/deploy.env (unless --config/--socket
 //!     select the explicit mode).
 //! - `serve [--config PATH] [--listen ADDR] [--socket PATH]`
 //!     Explicit-config path: TOML config with optional flag
@@ -85,7 +85,7 @@ fn usage(exe: &str) -> String {
            check-config PATH\n  \
            version\n\
          an omitted <data-dir> resolves from $UR_DATA_ROOT or\n\
-         ~/.config/urlinux/deploy.env when neither --config nor --socket is given"
+         ~/.config/ur/deploy.env when neither --config nor --socket is given"
     )
 }
 

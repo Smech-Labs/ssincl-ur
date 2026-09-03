@@ -100,10 +100,10 @@ be given one without the others:
 
 | Server | Group | Token file |
 |---|---|---|
-| `designer-mcp` | `designer-client` | `~/.config/urlinux/designer-token` |
-| `license-mcp` | `license-client` | `~/.config/urlinux/license-token` |
-| `cve-mcp` | `cve-client` | `~/.config/urlinux/cve-token` |
-| `malware-mcp` | `malware-client` | `~/.config/urlinux/malware-token` |
+| `designer-mcp` | `designer-client` | `~/.config/ur/designer-token` |
+| `license-mcp` | `license-client` | `~/.config/ur/license-token` |
+| `cve-mcp` | `cve-client` | `~/.config/ur/cve-token` |
+| `malware-mcp` | `malware-client` | `~/.config/ur/malware-token` |
 
 For each one you want, with `X` the service name:
 
@@ -112,11 +112,16 @@ sudo systemctl enable X-api.socket
 sudo systemctl stop X-api.service        # a socket unit will not attach
 sudo systemctl start X-api.service       #   to an already-running service
 sudo usermod -aG X-client "$NAME"        # log out and back in
-mkdir -p ~/.config/urlinux
+mkdir -p ~/.config/ur
 sudo -u dispatch dispatch token-mint --role curator --sub "$NAME" \
-  > ~/.config/urlinux/X-token
-chmod 600 ~/.config/urlinux/X-token      # it is a bearer credential
+  > ~/.config/ur/X-token
+chmod 600 ~/.config/ur/X-token      # it is a bearer credential
 ```
+
+Tokens written before the project was renamed still live in
+`~/.config/urlinux/`. Nothing needs moving: each client checks
+`~/.config/ur/<name>` first and falls back to the old directory when only
+that one has the token.
 
 The group buys `connect(2)` on that one socket and nothing else. What
 the session may do is its token's role from the table above, checked

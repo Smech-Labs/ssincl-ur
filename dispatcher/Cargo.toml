@@ -22,7 +22,7 @@ pkg-build = { path = "../pkg-build" }
 dispatch-token = { path = "../dispatch-token" }
 # Omitted --config defaults to <data-root>/config/dispatch.toml, the
 # root resolving like the systemd units (UR_DATA_ROOT /
-# ~/.config/urlinux/deploy.env).
+# ~/.config/ur/deploy.env).
 deploy-env = { path = "../deploy-env" }
 serde = { workspace = true }
 serde_json = { workspace = true }

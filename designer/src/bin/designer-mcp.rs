@@ -51,8 +51,8 @@ usage:
         --socket      designer-api's unix socket
                       (default /run/designer-api/designer-api.sock)
         --token-file  file holding one PASETO token
-                      (default $XDG_CONFIG_HOME/urlinux/designer-token,
-                      else ~/.config/urlinux/designer-token)
+                      (default $XDG_CONFIG_HOME/ur/designer-token,
+                      else ~/.config/ur/designer-token)
     designer-mcp version
 
 An unreachable socket, a missing or empty token file, or a token the

@@ -71,7 +71,7 @@ usage:
     upstream-resolver-mcp version
 
 An omitted <data-dir> resolves from $UR_DATA_ROOT or
-~/.config/urlinux/deploy.env (the file the systemd units read).
+~/.config/ur/deploy.env (the file the systemd units read).
 
 <data-dir> is the workspace `data/` directory: the key cache lives at
 <data-dir>/upstream-keys-cache/ and the bootstrap list at

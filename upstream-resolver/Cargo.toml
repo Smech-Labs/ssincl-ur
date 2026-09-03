@@ -21,7 +21,7 @@ path = "src/bin/upstream-resolver-api.rs"
 version-stamp = { path = "../version-stamp" }
 autobuilder-api = { path = "../autobuilder-api" }
 # Omitted <data-dir> resolves like the systemd units (UR_DATA_ROOT
-# / ~/.config/urlinux/deploy.env); these binaries anchor at the root.
+# / ~/.config/ur/deploy.env); these binaries anchor at the root.
 deploy-env = { path = "../deploy-env" }
 dispatch-token = { path = "../dispatch-token" }
 # Shared JSON-RPC 2.0 stdio transport (envelope, line loop, error

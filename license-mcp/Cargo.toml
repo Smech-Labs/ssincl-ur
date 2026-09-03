@@ -26,7 +26,7 @@ version-stamp = { path = "../version-stamp" }
 # lives in autobuilder-license; license-mcp builds its own store from it.
 autobuilder-license = { path = "../autobuilder-license" }
 # Omitted <data-dir> resolves like the systemd units (UR_DATA_ROOT
-# / ~/.config/urlinux/deploy.env), suffixed /license.
+# / ~/.config/ur/deploy.env), suffixed /license.
 deploy-env = { path = "../deploy-env" }
 # RBAC review surface (license-api): UDS HTTP serve harness, PASETO
 # verify + authorize, and the Role/TokenClaims types. Mirrors
