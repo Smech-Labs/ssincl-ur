@@ -44,7 +44,7 @@ use std::process::Command;
 
 use test_vm::{ImageBoot, Layout, Seed, Vm};
 
-const HOSTNAME: &str = "urlinux-cloud";
+const HOSTNAME: &str = "ur-cloud";
 const ADMIN: &str = "operator";
 /// The host, as a SLIRP guest sees it, plus the port the rootless nginx over
 /// `/data/repo` listens on. `-netdev user` has no route to the host's LAN
@@ -136,7 +136,7 @@ fn provisions_from(layout: Layout) {
     );
     // SLIRP, not the libvirt gateway: `-netdev user` puts the host at 10.0.2.2
     // from inside the guest, which is a different address than the one
-    // `urlinux-vm` derives for the same repository server on the same machine.
+    // `ur-vm` derives for the same repository server on the same machine.
     assert!(
         seed.substitute_repo_base_url(SLIRP_HOST_REPO_URL),
         "the seed carries no {} placeholder, so the repositories it configures \

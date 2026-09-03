@@ -8,13 +8,13 @@
 //! a domain with both consoles wired up.
 //!
 //! ```text
-//! cargo run -p test-vm --bin urlinux-vm -- \
+//! cargo run -p test-vm --bin ur-vm -- \
 //!     --composition composition/generic-cloud \
 //!     --image /var/tmp/generic-cloud.qcow2
 //!
-//! virsh --connect qemu:///system start urlinux-cloud
-//! virsh --connect qemu:///system console urlinux-cloud   # serial
-//! virt-viewer --connect qemu:///system urlinux-cloud     # graphical
+//! virsh --connect qemu:///system start ur-cloud
+//! virsh --connect qemu:///system console ur-cloud   # serial
+//! virt-viewer --connect qemu:///system ur-cloud     # graphical
 //! ```
 //!
 //! The instance disk is a copy, never the composed artifact: a running guest
@@ -32,7 +32,7 @@ use test_vm::{Layout, Seed};
 const CONNECT: &str = "qemu:///system";
 /// Under /var/tmp because that is where libvirt's qemu can read from without a
 /// relabel dance, and it survives a reboot.
-const VM_ROOT: &str = "/var/tmp/urlinux-vm";
+const VM_ROOT: &str = "/var/tmp/ur-vm";
 /// Where the rootless nginx serving /data/repo listens.
 const REPO_PORT: u16 = 8082;
 /// The libvirt network the domain attaches to. Named once because the guest's
@@ -55,7 +55,7 @@ struct Args {
 }
 
 const USAGE: &str = "\
-urlinux-vm -- define a libvirt domain from a composed image and its seed
+ur-vm -- define a libvirt domain from a composed image and its seed
 
     --composition <dir>   Composition directory holding seed/ (required)
     --image <qcow2>       Composed image to instantiate (required)
@@ -76,7 +76,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("urlinux-vm: {e}");
+            eprintln!("ur-vm: {e}");
             ExitCode::FAILURE
         }
     }

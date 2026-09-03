@@ -106,8 +106,8 @@ const ROOT_PW_HASH: &str =
 /// keeps BLS entry names stable across rebuilds of the image.
 const MACHINE_ID: &str = "0ec1a5d4b7f24c0e9a3b6d8f10245c37";
 
-const ROOT_LABEL: &str = "urlinux-root";
-const ESP_LABEL: &str = "URLINUXESP";
+const ROOT_LABEL: &str = "ur-root";
+const ESP_LABEL: &str = "ESP";
 
 /// What the guest boots with, once it boots itself, and what boot-manager
 /// stamps into each BLS entry.

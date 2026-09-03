@@ -118,8 +118,8 @@ impl Default for DiskImageSpec {
             bootloader: Bootloader::SystemdBoot,
             layout: PartitionLayout::Default,
             esp_bytes: GptLayout::DEFAULT_ESP_BYTES,
-            esp_label: "URLINUXESP".to_string(),
-            root_label: "urlinux-root".to_string(),
+            esp_label: "ESP".to_string(),
+            root_label: "ur-root".to_string(),
             guest: None,
             seed: None,
         }

@@ -115,8 +115,8 @@ impl Default for DiskTable {
             bootloader: "systemd-boot".into(),
             filesystem_root: "ext4".into(),
             overlay_size_mib: 256,
-            esp_label: "URLINUXESP".into(),
-            root_label: "urlinux-root".into(),
+            esp_label: "ESP".into(),
+            root_label: "ur-root".into(),
             machine_id: None,
             cmdline: None,
             seed_mib: 0,
@@ -663,7 +663,7 @@ needed = ["+sys", "openssh/server"]
         let disk = d.disk_or_default();
         assert_eq!(disk.size_mib, 4096);
         assert_eq!(disk.filesystem_root, "ext4");
-        assert_eq!(disk.esp_label, "URLINUXESP");
+        assert_eq!(disk.esp_label, "ESP");
     }
 
     #[test]
@@ -691,7 +691,7 @@ machine_id = "0ec1a5d4b7f24c0e9a3b6d8f10245c37"
         assert!(disk.cmdline.expect("cmdline").contains("PARTUUID"));
         assert_eq!(disk.machine_id.as_deref(), Some("0ec1a5d4b7f24c0e9a3b6d8f10245c37"));
         // untouched knobs keep their defaults
-        assert_eq!(disk.esp_label, "URLINUXESP");
+        assert_eq!(disk.esp_label, "ESP");
     }
 
     /// A table that does not match the kind means everything in it is

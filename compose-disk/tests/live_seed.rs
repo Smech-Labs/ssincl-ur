@@ -42,7 +42,7 @@ fn build(dir: &Path) -> (std::path::PathBuf, GptLayout) {
     let layout = GptLayout::new_with_seed(TOTAL_BYTES, ESP_BYTES, SEED_BYTES).expect("layout");
     compose_disk::create_raw(&raw, &layout).expect("create_raw");
     compose_disk::partition(&raw, &layout).expect("partition");
-    compose_disk::format_esp(&raw, &layout, "URLINUXESP").expect("format_esp");
+    compose_disk::format_esp(&raw, &layout, "ESP").expect("format_esp");
     (raw, layout)
 }
 
@@ -65,7 +65,7 @@ fn the_seed_partition_carries_its_documents_and_its_label() {
     let spec = SeedSpec {
         bytes: SEED_BYTES,
         label: NOCLOUD_LABEL.to_string(),
-        meta_data: Some("instance-id: urlinux-live\nlocal-hostname: urlinux-live\n".into()),
+        meta_data: Some("instance-id: ur-live\nlocal-hostname: ur-live\n".into()),
         user_data: Some("#cloud-config\nusers:\n  - name: live-usb-user\n".into()),
         network_config: None,
     };

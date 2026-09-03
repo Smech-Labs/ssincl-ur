@@ -16,7 +16,7 @@
 # bakes /etc/gdm/custom.conf from `[guest] graphical_autologin` instead. The
 # username below and that setting have to agree.
 
-hostname: urlinux-live
+hostname: ur-live
 
 users:
   - name: live-usb-user

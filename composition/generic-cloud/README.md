@@ -23,7 +23,7 @@ time: `@SSH_AUTHORIZED_KEY@` and `@REPO_BASE_URL@`. Both are quoted, because `@`
 is a reserved indicator in YAML and a plain scalar may not begin with one.
 
 The repository *URL* is a placeholder because it describes the network the guest
-was booted on, not the seed: `urlinux-vm` asks libvirt for the network's gateway
+was booted on, not the seed: `ur-vm` asks libvirt for the network's gateway
 (192.168.124.1 here), while the test boots under SLIRP where the host is
 10.0.2.2. The trust *anchors* are deliberately literal. An anchor is a pin -- it
 belongs in a document you can review, and a repository that rotates its root
@@ -69,21 +69,21 @@ Takes about 75s and produces a 4 GiB qcow2 (~900 MiB on disk).
 ## Run it as a libvirt VM
 
 ```
-cargo run -p test-vm --bin urlinux-vm -- \
+cargo run -p test-vm --bin ur-vm -- \
     --composition composition/generic-cloud \
     --image /var/tmp/generic-cloud.qcow2 \
-    --name urlinux-cloud
+    --name ur-cloud
 
-virsh --connect qemu:///system start urlinux-cloud
-virsh --connect qemu:///system console urlinux-cloud    # serial
-virt-viewer --connect qemu:///system urlinux-cloud      # graphical (VNC)
-virsh --connect qemu:///system domifaddr urlinux-cloud  # where to ssh
+virsh --connect qemu:///system start ur-cloud
+virsh --connect qemu:///system console ur-cloud    # serial
+virt-viewer --connect qemu:///system ur-cloud      # graphical (VNC)
+virsh --connect qemu:///system domifaddr ur-cloud  # where to ssh
 ```
 
-`urlinux-vm` substitutes `@SSH_AUTHORIZED_KEY@` in `seed/user-data` with your
+`ur-vm` substitutes `@SSH_AUTHORIZED_KEY@` in `seed/user-data` with your
 public key (`--ssh-key`, default `~/.ssh/id_ed25519.pub`), builds the seed ISO,
 gives the instance its **own copy** of the disk under
-`/var/tmp/urlinux-vm/<name>/`, and defines the domain. The composed artifact is
+`/var/tmp/ur-vm/<name>/`, and defines the domain. The composed artifact is
 never the disk libvirt boots -- a running guest writes to its disk, and what was
 composed has to stay what was composed.
 

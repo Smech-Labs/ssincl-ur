@@ -197,7 +197,7 @@ pub fn build_ext4(staging_dir: &Path, output: &Path, size_bytes: u64) -> Result<
         .arg("-t")
         .arg("ext4")
         .arg("-L")
-        .arg("urlinux-root")
+        .arg("ur-root")
         .arg("-U")
         .arg("00000000-0000-0000-0000-000000000000")
         .arg("-d")

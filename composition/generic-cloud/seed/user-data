@@ -5,7 +5,7 @@
 #
 # @SSH_AUTHORIZED_KEY@ is substituted at seed-build time. Two callers do it:
 #
-#   - `urlinux-vm` puts your public key there (--ssh-key, default
+#   - `ur-vm` puts your public key there (--ssh-key, default
 #     ~/.ssh/id_ed25519.pub), so the libvirt VM lets you in.
 #   - test-vm's cloud_seed test puts a keypair it generates per run there. A
 #     key committed here would let that test pass against an image that had it
@@ -20,7 +20,7 @@
 # fbootcmd, packages, package_upgrade and wait-for-network are recognised and
 # reported as not implemented -- warned about, never fatal. See cloud-config(5).
 
-hostname: urlinux-cloud
+hostname: ur-cloud
 
 users:
   - name: operator

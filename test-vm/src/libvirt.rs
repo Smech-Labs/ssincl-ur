@@ -188,7 +188,7 @@ mod tests {
     use super::*;
 
     fn spec() -> DomainSpec {
-        DomainSpec::new("urlinux-cloud", "/var/tmp/urlinux-vm/urlinux-cloud/disk.qcow2")
+        DomainSpec::new("ur-cloud", "/var/tmp/ur-vm/ur-cloud/disk.qcow2")
     }
 
     #[test]
@@ -218,7 +218,7 @@ mod tests {
     #[test]
     fn the_seed_is_a_read_only_cdrom_on_sata() {
         let mut s = spec();
-        s.seed_iso = Some(PathBuf::from("/var/tmp/urlinux-vm/urlinux-cloud/seed.iso"));
+        s.seed_iso = Some(PathBuf::from("/var/tmp/ur-vm/ur-cloud/seed.iso"));
         let xml = domain_xml(&s);
         assert!(xml.contains("device='cdrom'"), "{xml}");
         assert!(xml.contains("bus='sata'"), "{xml}");
@@ -285,7 +285,7 @@ mod tests {
     #[test]
     fn the_disk_is_the_instance_copy_not_the_composed_artifact() {
         let xml = domain_xml(&spec());
-        assert!(xml.contains("/var/tmp/urlinux-vm/urlinux-cloud/disk.qcow2"), "{xml}");
+        assert!(xml.contains("/var/tmp/ur-vm/ur-cloud/disk.qcow2"), "{xml}");
         assert!(xml.contains("bus='virtio'"), "{xml}");
     }
 }

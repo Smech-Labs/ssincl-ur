@@ -104,8 +104,8 @@ firmware         = "uefi"            # uefi | bios | hybrid
 bootloader       = "systemd-boot"    # systemd-boot | grub
 filesystem_root  = "ext4"            # ext4 | erofs
 overlay_size_mib = 256
-esp_label        = "URLINUXESP"
-root_label       = "urlinux-root"
+esp_label        = "ESP"
+root_label       = "ur-root"
 machine_id       = "0ec1a5d4b7f24c0e9a3b6d8f10245c37"
 cmdline          = "root=PARTUUID=... rw console=ttyS0,115200"
 

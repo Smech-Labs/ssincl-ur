@@ -64,7 +64,7 @@ impl Default for GuestConfig {
             graphical_autologin: None,
             root_shell: "/bin/bash".into(),
             dhcp: true,
-            esp_label: "URLINUXESP".into(),
+            esp_label: "ESP".into(),
             boot_timeout: 5,
             boot_extra: 3,
             seed_boot_entries: true,

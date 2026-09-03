@@ -7,7 +7,7 @@
 //! span Base (core) + Common (pkg), e.g.
 //!   COMPOSE_DISK_LIVE_REPO=/data/repo/Base:/data/repo/Common
 //!   COMPOSE_DISK_TRUST_KEY=/data/keys/stage-dev.pub.hex
-//!   COMPOSE_DISK_OUT=/var/tmp/urlinux-vm
+//!   COMPOSE_DISK_OUT=/var/tmp/ur-vm
 //! Run under fakeroot so the tree is root-owned (setuid `su`/`login` work):
 //!   fakeroot cargo test -p compose-disk --test live_vm_pkg -- --nocapture
 
