@@ -232,7 +232,7 @@ The same on-disk shape is reused for **stage repos** (see [`design/stage-repo.md
 
 ## Source code layout
 
-Toolchain lives in this monorepo (single Cargo workspace, all ~48 component crates as siblings). Upstream package recipes live in a polyrepo (one git repo per upstream, naming `urlinux-pkg-<name>`). No git submodules anywhere. See [`design/source-layout.md`](design/source-layout.md) for the full rationale.
+Toolchain lives in this monorepo (single Cargo workspace, all ~48 component crates as siblings). Upstream package recipes live in a polyrepo (one git repo per upstream, naming `ur-pkg-<name>`). No git submodules anywhere. See [`design/source-layout.md`](design/source-layout.md) for the full rationale.
 
 ## Governance
 

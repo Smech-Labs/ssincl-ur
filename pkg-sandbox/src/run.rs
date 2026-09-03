@@ -594,7 +594,7 @@ fn build_pivot_root_spec(
     sysroot: Option<&Path>,
 ) -> Result<(PivotRootSpec, tempfile::TempDir), Error> {
     let scratch_td = tempfile::Builder::new()
-        .prefix(".urlinux-sandbox-")
+        .prefix(".ur-sandbox-")
         .tempdir()
         .map_err(Error::PivotScratch)?;
     let scratch_path = scratch_td.path();

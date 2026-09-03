@@ -15,11 +15,11 @@ discovers the catalog at startup; everything else cascades from there.
 
 ## Catalog repo shape
 
-The catalog lives in its own git repo, `urlinux-catalog`. Polyrepo, no
+The catalog lives in its own git repo, `ur-catalog`. Polyrepo, no
 submodules, same pattern as recipe and image registries.
 
 ```
-urlinux-catalog/
+ur-catalog/
 +-- catalog.toml
 +-- catalog.toml.sig         # detached Ed25519 over catalog.toml
 +-- trust/
@@ -40,7 +40,7 @@ Single file, all sections required (empty arrays allowed where noted):
 
 ```toml
 [catalog]
-name         = "urlinux-main"
+name         = "ur-main"
 schema       = 1
 revision     = 47                          # monotonic, +1 per commit
 generated_at = "2026-05-16T12:00:00Z"
@@ -58,13 +58,13 @@ retention_days    = 30
 
 [[release_repo]]
 name              = "release"
-url               = "https://repo.urlinux.example/release"
+url               = "https://repo.ur.example/release"
 tuf_root_path     = "trust/release.root.json"
 tuf_root_sha256   = "..."
 
 [[recipe_registry]]
 name          = "bootstrap"
-git_url       = "https://example.com/urlinux-bootstrap.git"
+git_url       = "https://example.com/ur-bootstrap.git"
 ref           = "refs/heads/main"
 shape         = "local"                    # local | federated
 publishes_to  = "bootstrap-stage1"
@@ -73,20 +73,20 @@ stage_max     = "stage2"
 
 [[image_registry]]
 name      = "gnome"
-git_url   = "https://example.com/urlinux-gnome.git"
+git_url   = "https://example.com/ur-gnome.git"
 ref       = "refs/tags/v2026.05"
 shape     = "local"
 consumes  = "release@2026-05-15"           # repo_snapshot per images.md
 
 [signing]
-farm_url = "https://sign.urlinux.example"
+farm_url = "https://sign.ur.example"
 ```
 
 ### `[catalog]`
 
 - `name` -- catalog identifier, unique across the project. Lets one
   orchestrator host serve multiple disjoint catalogs (e.g.,
-  `urlinux-main`, `urlinux-experimental`).
+  `ur-main`, `ur-experimental`).
 - `schema` -- integer schema version. Orchestrator refuses to load a
   catalog whose `schema` doesn't match its compiled-in expectation.
   This is the upgrade gate: bump the orchestrator first, then the
@@ -294,7 +294,7 @@ in the catalog itself):
 
 ```toml
 [catalog]
-url        = "https://example.com/urlinux-catalog.git"
+url        = "https://example.com/ur-catalog.git"
 ref        = "refs/heads/main"
 local_path = "/var/lib/urlinux/catalog"      # checkout location
 

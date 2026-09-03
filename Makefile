@@ -1,6 +1,6 @@
-# urlinux -- build, install and seed the producer stack.
+# The Ur Project -- build, install and seed the producer stack.
 #
-# This Makefile builds the binaries, installs the payload a urlinux
+# This Makefile builds the binaries, installs the payload an Ur Project
 # machine gets, and seeds the state tree that payload expects.
 #
 # The default deployment builds its OWN recipes into a Dev repo and
@@ -63,7 +63,7 @@ ROOT     ?=
 # a peer, so this is the one thing most operators need to set. The
 # placeholder is the design docs' example host; point it at a real repo
 # server (repo-server serves :8082) before `dispatch base-sync`.
-FEDERATION_URL ?= https://repo.urlinux.example
+FEDERATION_URL ?= https://repo.ur.example
 
 # The service account, and the size of the subordinate id range the build
 # sandbox's user namespace needs.
@@ -127,7 +127,7 @@ IMPORT_BIN   := $(REPO)/target/debug/examples/import_to_stage_repo
 # --- install (packaging) --------------------------------------------
 #
 # `make install` produces exactly what the `dispatch` recipe installs on a
-# urlinux system. DESTDIR stages it for packaging; the recipe calls
+# system. DESTDIR stages it for packaging; the recipe calls
 # install-aux from post_install, so that target must never depend on a
 # build. Layout contract: docs/design/deployment-layout.md.
 PREFIX        ?= /usr
@@ -189,7 +189,7 @@ export UR_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 # --- help (default) --------------------------------------------------
 
 help:
-	@echo "urlinux -- build, install and seed the producer stack."
+	@echo "The Ur Project -- build, install and seed the producer stack."
 	@echo
 	@echo "state root:  $(STATEDIR)"
 	@echo "config:      $(CONFIG)"
@@ -568,7 +568,7 @@ prime-recipes:
 	    required_line="required_in_closure = \"filesystem\""
 	fi
 	atomic_write "[registry]
-	name = \"urlinux-dev\"
+	name = \"ur-dev\"
 	description = \"Dev recipe registry\"
 	seed = \"bootstrap-assets@dev-stub\"
 	stage_max = \"stage2\"
@@ -744,7 +744,7 @@ init: require-bins provision designer-init
 	# 3. catalog.toml -------------------------------------------------
 	generated_at="$$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	atomic_write "[catalog]
-	name = \"urlinux-dev\"
+	name = \"ur-dev\"
 	schema = 1
 	revision = 1
 	generated_at = \"$$generated_at\"
@@ -1166,7 +1166,7 @@ provision:
 	    echo "       /var tree it owns, via systemd-sysusers and systemd-tmpfiles." >&2
 	    echo "  run:            sudo make init" >&2
 	    echo "  or unprivileged against a throwaway tree:" >&2
-	    echo "                  make init ROOT=/tmp/urlinux" >&2
+	    echo "                  make init ROOT=/tmp/ur" >&2
 	    exit 1
 	fi
 	systemd-sysusers
@@ -1321,7 +1321,7 @@ gpg-cache-bootstrap:
 # the SPDX reference texts (data/license/reference/ -- byte-identical
 # texts on the importing node keep the carried scan verdicts valid;
 # also saves the `make license-corpus` network fetch).
-# Deliberately excluded: urlinux key material
+# Deliberately excluded: Ur Project key material
 # and everything embedding it (data/keys/, config/dispatch.toml,
 # catalog.toml.sig, trust/*.root.json, the upstream-keys-cache +
 # bootstrap list) and machine state (designer journal, repo/, state/,
@@ -1341,17 +1341,17 @@ gpg-cache-bootstrap:
 # Refuses a dirty tree: a released tarball must not claim a version that no
 # commit corresponds to.
 #
-# Output: dist/urlinux-<version>.tar.gz. Override the dir with DIST_DIR=.
+# Output: dist/ur-<version>.tar.gz. Override the dir with DIST_DIR=.
 
 DIST_DIR ?= $(CURDIR)/dist
 
 pkg-dist:
 	@v="$$(git describe --tags --always)"; \
 	mkdir -p "$(DIST_DIR)"; \
-	out="$(DIST_DIR)/urlinux-$$v.tar.gz"; \
-	git archive --format=tar.gz --prefix="urlinux-$$v/" -o "$$out" HEAD; \
+	out="$(DIST_DIR)/ur-$$v.tar.gz"; \
+	git archive --format=tar.gz --prefix="ur-$$v/" -o "$$out" HEAD; \
 	echo "pkg-dist: wrote $$out"; \
-	echo "pkg-dist: baked version = $$(tar -xzOf "$$out" "urlinux-$$v/version-stamp/src/version.txt")"
+	echo "pkg-dist: baked version = $$(tar -xzOf "$$out" "ur-$$v/version-stamp/src/version.txt")"
 
 EXPORT_TAR ?= $(CURDIR)/export-$(shell date +%Y-%m%d).tar
 

@@ -223,7 +223,7 @@ registry, the same rule that applies to recipe registries.
 
 ```toml
 [registry]
-name          = "urlinux-gnome"
+name          = "ur-gnome"
 description   = "GNOME 46 desktop set"
 repo_snapshot = "release@2026-05-15"
 
@@ -242,18 +242,18 @@ version = "2026.05"
 
 ```toml
 [registry]
-name          = "urlinux-images"
+name          = "ur-images"
 description   = "Top-level image registry"
 repo_snapshot = "release@2026-05-15"
 
 [[image]]
 name    = "gnome-desktop"
-git_url = "https://example.com/urlinux-image-gnome-desktop.git"
+git_url = "https://example.com/ur-image-gnome-desktop.git"
 ref     = "refs/tags/v2026.05"
 
 [[image]]
 name    = "minimal-cli"
-git_url = "https://example.com/urlinux-image-minimal-cli.git"
+git_url = "https://example.com/ur-image-minimal-cli.git"
 ref     = "refs/tags/v2026.05"
 ```
 

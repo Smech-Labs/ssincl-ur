@@ -38,7 +38,7 @@ jobs are dispatched, and how the whole thing stays auditable.
 
 ### Recipes -- [`recipes.md`](recipes.md)
 
-A **recipe** is a per-upstream git tree (`urlinux-pkg-<name>`) telling
+A **recipe** is a per-upstream git tree (`ur-pkg-<name>`) telling
 the autobuilder how to build one source. A **recipe registry** is a
 named, ordered collection of recipes the runner walks to produce a
 coherent build set (the bootstrap closure, a stable channel, a focused
@@ -63,7 +63,7 @@ A **catalog** is the orchestrator's single source of truth: a signed,
 versioned declaration of every recipe registry, image registry, stage
 repo, release repo, and signing endpoint the orchestrator consumes,
 plus the TUF trust roots that authenticate them. One git repo
-(`urlinux-catalog`), one `catalog.toml`, one detached Ed25519
+(`ur-catalog`), one `catalog.toml`, one detached Ed25519
 signature by an offline-held owner key whose fingerprint is compiled
 into the daemon. The catalog is the trust pivot: until it loads and
 validates, the daemon does nothing.
@@ -200,7 +200,7 @@ image registry side.
 | --------------------------- | --------------------------------------------------- | ---------------------------------------------------- |
 | Recipe schema               | [`recipes.md`](recipes.md), [`autobuilder.md`](autobuilder.md) | recipe repos (polyrepo)                              |
 | Image schema                | [`images.md`](images.md)                            | image repos (polyrepo)                               |
-| Catalog schema + trust      | [`catalog.md`](catalog.md)                          | `urlinux-catalog` repo                               |
+| Catalog schema + trust      | [`catalog.md`](catalog.md)                          | `ur-catalog` repo                               |
 | Build-side orchestration    | [`autobuilder-pipeline.md`](autobuilder-pipeline.md) | `dispatcher`                                         |
 | Composition orchestration   | [`composition.md`](composition.md), this doc        | `dispatcher` (post-MVP)                              |
 | Recipe planner              | [`recipes.md`](recipes.md) section "Resolution"     | [`autobuilder-deps`](../components/autobuilder-deps.md) |

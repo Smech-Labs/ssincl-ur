@@ -510,7 +510,7 @@ autotools = ["--disable-multilib", "--enable-languages=c,c++"]
 #   Must be a relative path with no `..` components. The escape hatch for
 #   a workspace/monorepo tarball whose root is a virtual manifest: one
 #   shared source archive, one member crate per recipe (Model R packages
-#   every internal urlinux crate from the single urlinux-<ver>.tar.gz).
+#   every internal urlinux crate from the single ur-<ver>.tar.gz).
 # seccomp ("fatal" | "softgap" | "errno"): per-recipe override of what a
 #   sandbox-blocked syscall does. Omitted defers to the dispatch.toml
 #   fleet default (seccomp_deny_action). "fatal" kills the child with
@@ -755,7 +755,7 @@ and content shas.
 
 ```toml
 [registry]
-name        = "urlinux-bootstrap"
+name        = "ur-bootstrap"
 description = "Self-rebuilding bootstrap closure, fc43-seed -> stage1"
 seed        = "bootstrap-assets@2026-05-15"  # or a sha
 stage_max   = "stage2"
@@ -954,7 +954,7 @@ no `[[patch]]`, no overrides, an empty or near-empty `[build_deps]`.
 recipe registry consumes that as the stage0 sandbox rootfs. Once
 stage1 closes the toolchain core and produces native urlinux manifests
 for binutils + gcc + glibc, the registry's `seed` field can pivot from
-`bootstrap-assets@<sha>` to `urlinux-stage1@<sha>` -- and from that
+`bootstrap-assets@<sha>` to `ur-stage1@<sha>` -- and from that
 point the fc43-derived seed is only needed to bisect old failures or
 re-prove the bootstrap from scratch.
 

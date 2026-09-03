@@ -2,7 +2,7 @@
 
 //! Catalog parser and validator for the Ur Project orchestrator.
 //!
-//! Loads a checked-out `urlinux-catalog` repo, verifies the detached
+//! Loads a checked-out `ur-catalog` repo, verifies the detached
 //! Ed25519 signature against a caller-supplied owner key, loads and
 //! verifies TUF trust roots, cross-checks every reference declared in
 //! `catalog.toml`, and emits a typed [`Catalog`] value.

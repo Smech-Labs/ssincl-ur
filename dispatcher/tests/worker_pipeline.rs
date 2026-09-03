@@ -239,7 +239,7 @@ fn demo_worker_publishes_pkg_format_manifest() {
     // Payload bytes are unchanged (still synthesised) but on-disk
     // shape is now content-addressed via the manifest's payload.sha256
     // not a fixed string.
-    let payload = b"urlinux-demo-build:m4/1.4.21\n";
+    let payload = b"ur-demo-build:m4/1.4.21\n";
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(payload);

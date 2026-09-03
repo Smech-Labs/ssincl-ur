@@ -76,7 +76,7 @@ source_date_epoch = 1751212800               # canonical epoch for this N-V-R (r
 published         = 1752192000               # wall-clock publish time; source-retention clock
 env_fingerprint   = "sha256:..."             # sha256 of pkg-build's canonical base env
 winning_probe     = "make"                   # the probe that drove the build
-builder           = "urlinux"                # schema 6: producing tool tree
+builder           = "ur"                     # schema 6: producing tool tree
 builder_version   = "v0.3.1-42-gda5cbbe3"    # schema 6: its version (audit, SBOM)
 probe_policy_sha256 = "..."                  # schema 6: the probes.toml the build ran under
 
@@ -222,7 +222,7 @@ and the output changes.
 Schema 6 adds two fields to `[buildroot]`:
 
 ```toml
-builder         = "urlinux"                  # producing tool tree, stable identifier
+builder         = "ur"                       # producing tool tree, stable identifier
 builder_version = "v0.3.1-42-gda5cbbe3"      # git describe of the workspace that built it
 ```
 

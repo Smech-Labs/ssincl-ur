@@ -9,7 +9,7 @@
 //!    registry, stage repo, recipe.
 //! 2. Build a **real** [`pkg_format::Manifest`] from the recipe
 //!    metadata plus a synthesised payload. The payload is still a
-//!    deterministic byte-string ("urlinux-demo-build:<name>/<ver>");
+//!    deterministic byte-string ("ur-demo-build:<name>/<ver>");
 //!    the manifest is the real wire format.
 //! 3. Sign the manifest via [`pkg_sign::sign`] using the stage
 //!    repo's `signing_key_seed_hex`. The signature is embedded
@@ -433,7 +433,7 @@ fn build_manifest_and_payload(
     let privkey = privkey_from_config(stage_cfg, seed_hex)?;
     let pubkey_hex = pkg_sign::encode_pubkey(&privkey.public_key());
 
-    let payload_bytes = format!("urlinux-demo-build:{name}/{version}\n").into_bytes();
+    let payload_bytes = format!("ur-demo-build:{name}/{version}\n").into_bytes();
     let payload_sha256 = sha256_hex(&payload_bytes);
 
     let mut manifest = pkg_format::Manifest {

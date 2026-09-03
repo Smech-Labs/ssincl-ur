@@ -113,7 +113,7 @@ rust_plan
   app_dir       = /home/sofar/git/ur-project/pkg-cli
   closure       = pkg-<version>-common
   registry      = common
-  app_url       = http://localhost:8082/dist/urlinux-<version>.tar.gz
+  app_url       = http://localhost:8082/dist/ur-<version>.tar.gz
   app_sha256    = <sha>
   app_homepage  = https://ur.foo-projects.org/
   app_version   = <version>

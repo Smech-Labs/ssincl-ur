@@ -72,9 +72,9 @@ The catalog gains a new entry kind alongside `[[stage_repo]]` and
 
 ```toml
 [[upstream_repo]]
-name              = "urlinux-main"
-url               = "https://repo.urlinux.example/release"
-tuf_root_path     = "trust/urlinux-main.root.json"
+name              = "ur-main"
+url               = "https://repo.ur.example/release"
+tuf_root_path     = "trust/ur-main.root.json"
 tuf_root_sha256   = "..."
 delegate_into     = "release"                   # which local release_repo
 delegate_prefixes = [ "pkgs/" ]                 # paths delegated upstream
@@ -115,7 +115,7 @@ delegation. The derivative's `targets.json` includes:
     "keys": { "<upstream-targets-keyid>": { ... upstream's public key ... } },
     "roles": [
       {
-        "name": "urlinux-main",
+        "name": "ur-main",
         "keyids": ["<upstream-targets-keyid>"],
         "threshold": 1,
         "paths": ["pkgs/*"],
@@ -210,8 +210,8 @@ shape        = "federated"
 publishes_to = "mydistro-stage1"
 
 [[recipe_registry]]
-name         = "urlinux-mirror"            # optional, audit-only
-git_url      = "https://example.com/urlinux-recipes-mirror.git"
+name         = "ur-mirror"            # optional, audit-only
+git_url      = "https://example.com/ur-recipes-mirror.git"
 ref          = "refs/tags/v2026.05"
 shape        = "federated"
 publishes_to = "mydistro-audit-stage"      # separate stage, not promoted
@@ -271,9 +271,9 @@ tuf_root_sha256 = "..."
 
 # Upstream urlinux: everything not overridden below.
 [[upstream_repo]]
-name              = "urlinux-main"
-url               = "https://repo.urlinux.example/release"
-tuf_root_path     = "trust/urlinux-main.root.json"
+name              = "ur-main"
+url               = "https://repo.ur.example/release"
+tuf_root_path     = "trust/ur-main.root.json"
 tuf_root_sha256   = "..."
 delegate_into     = "mydistro-release"
 delegate_prefixes = [ "pkgs/" ]
@@ -326,12 +326,12 @@ farm_url = "https://sign.mydistro.example"
 
 Priority resolution:
 
-- `pkgs/kernel-lts/*` is claimed by both `urlinux-main` (priority 10)
+- `pkgs/kernel-lts/*` is claimed by both `ur-main` (priority 10)
   and `kernel-org-fork` (priority 50). Higher wins; the kernel-org-fork
   delegation answers.
-- `pkgs/gcc/*` is claimed by both `urlinux-main` and
+- `pkgs/gcc/*` is claimed by both `ur-main` and
   `toolchain-vendor`. Toolchain-vendor wins.
-- `pkgs/firefox/*` is claimed only by `urlinux-main`. Upstream answers.
+- `pkgs/firefox/*` is claimed only by `ur-main`. Upstream answers.
 - A package the derivative builds itself (say `pkgs/mydistro-tool/*`)
   appears in the derivative's own `targets.json` directly; the
   terminating-false delegation check finds it before falling through.
@@ -388,7 +388,7 @@ trusted channel and hashes it. After that, the chain is mechanical.
 Rotation:
 
 - **Upstream rotates targets key**: derivative observes upstream root
-  rotation, updates `trust/urlinux-main.root.json` in their catalog,
+  rotation, updates `trust/ur-main.root.json` in their catalog,
   commits a catalog revision, re-signs. One catalog commit per rotation.
   No client-side action.
 - **Derivative rotates targets key**: standard TUF rotation in the
@@ -493,7 +493,7 @@ How a derivative manages this in practice:
 
 1. **Social baselines.** Pick upstreams that publish against a shared
    ABI baseline by agreement -- for instance, an upstream toolchain
-   vendor that explicitly tracks urlinux-main's glibc snapshots. The
+   vendor that explicitly tracks ur-main's glibc snapshots. The
    coherence guarantee then lives in the upstream's release notes, not
    in the catalog schema.
 2. **Override the boundary packages.** If A's kernel needs B's glibc

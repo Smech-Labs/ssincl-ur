@@ -167,7 +167,7 @@ no crates.io release behind it. The planner treats those as **internal**
 crates:
 
 - They all share the app's **one release tarball** as their source
-  (`[[source]] name = "urlinux"`, no `unpack_to` -- the tarball is the whole
+  (`[[source]] name = "ur"`, no `unpack_to` -- the tarball is the whole
   workspace), and each recipe selects its crate with
   `[build] subdir = <workspace-relative dir>`.
 - They state `[rust] crate_type` explicitly. The probe cannot infer it: the

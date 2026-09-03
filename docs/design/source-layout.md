@@ -5,7 +5,7 @@ Two repo shapes, deliberately chosen for different scope:
 | Scope | Shape | Where |
 |---|---|---|
 | Toolchain (format, install, build, autobuilder, composition, triggers, ops, test infra) | **monorepo** | this repo (`ur-project`) |
-| Upstream package recipes (one per software project being packaged) | **polyrepo** -- one git repo per upstream | `urlinux-pkg-glibc`, `urlinux-pkg-gcc`, `urlinux-pkg-systemd`, ... (thousands at full scale) |
+| Upstream package recipes (one per software project being packaged) | **polyrepo** -- one git repo per upstream | `ur-pkg-glibc`, `ur-pkg-gcc`, `ur-pkg-systemd`, ... (thousands at full scale) |
 
 No git submodules anywhere. The two scopes are linked by convention and tooling, not by submodule machinery.
 
@@ -45,10 +45,10 @@ The same principle covers any shared-root file a scoped change touches as a side
 
 ## Upstream package recipes: polyrepo (no submodules)
 
-Each upstream software project being packaged for urlinux gets its own git repo. Naming convention: `urlinux-pkg-<name>` (e.g., `urlinux-pkg-glibc`, `urlinux-pkg-systemd`, `urlinux-pkg-cargo`). Per [`autobuilder.md`](autobuilder.md), each contains:
+Each upstream software project being packaged for urlinux gets its own git repo. Naming convention: `ur-pkg-<name>` (e.g., `ur-pkg-glibc`, `ur-pkg-systemd`, `ur-pkg-cargo`). Per [`autobuilder.md`](autobuilder.md), each contains:
 
 ```
-urlinux-pkg-<name>/
+ur-pkg-<name>/
 +-- recipe.toml          # the entire recipe: identity + [[source]] +
 |                        #   [[patch]] + build_deps + stage + overrides
 +-- patches/
@@ -87,7 +87,7 @@ Loosely, by convention:
 ## What's deliberately not in this design
 
 - **Submodules.** Anywhere. The simplification is real: humans and tools never have to reason about submodule state.
-- **A `urlinux-monorepo-of-recipes` aggregator repo.** Tempting at small scale; at thousands of recipes it's unmanageable. The polyrepo registry pattern (a list of recipe repo URLs) scales better.
+- **A `ur-monorepo-of-recipes` aggregator repo.** Tempting at small scale; at thousands of recipes it's unmanageable. The polyrepo registry pattern (a list of recipe repo URLs) scales better.
 - **Mirroring recipe repos into the toolchain.** Not done. Recipe repos are independently cloneable and don't need to be co-located.
 - **Per-component repos for the toolchain.** The toolchain crates stay as one repo for the reasons above. If a single component genuinely outgrows the workspace and needs independent release cadence (e.g., `pkg-lua` becomes a general-purpose Rust-Lua crate with its own users outside urlinux), it can be spun out then. That's a future migration, not a startup choice.
 

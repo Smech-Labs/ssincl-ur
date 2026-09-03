@@ -681,7 +681,7 @@ pub fn apply_internal_homepage(plan: &mut RustLockPlan, homepage: &str) {
 ///
 /// The recipe version names the *source*, and for these packages the source is
 /// one tarball, so the override is unconditional: whatever a member declares
-/// for its own crate version, the thing being packaged is `urlinux-<v>.tar.gz`.
+/// for its own crate version, the thing being packaged is `ur-<v>.tar.gz`.
 /// crates.io dependencies are untouched -- their version is the lock's.
 pub fn apply_app_version(plan: &mut RustLockPlan, version: &str) {
     if version.is_empty() {
@@ -1094,7 +1094,7 @@ pub fn render_recipe(
     // tarball, so the source is named for the app and the tree is used where
     // it unpacks -- `[build] subdir` selects the crate. A crates.io `.crate`
     // (and a single-crate root) unpacks in place as `main`.
-    source.insert("name".into(), s(if plan.is_internal() { "urlinux" } else { "main" }));
+    source.insert("name".into(), s(if plan.is_internal() { "ur" } else { "main" }));
     source.insert("url".into(), s(&url));
     source.insert("sha256".into(), s(&sha));
     if !plan.is_internal() {
@@ -2338,7 +2338,7 @@ mod tests {
             Some(cur)
         };
         let src = &get(&["source"]).unwrap().as_array().unwrap()[0];
-        assert_eq!(src.get("name").unwrap().as_str(), Some("urlinux"));
+        assert_eq!(src.get("name").unwrap().as_str(), Some("ur"));
         assert_eq!(src.get("url").unwrap().as_str(), Some("https://x/app-0.3.0.tar.gz"));
         // The tarball holds the whole app, so it is NOT unpacked in place --
         // `subdir` selects the crate.
@@ -2440,7 +2440,7 @@ mod tests {
         for n in ["rust-helper", "rust-tool", "mytool"] {
             let t = std::fs::read_to_string(tmp.path().join(n).join("recipe.toml")).unwrap();
             assert!(t.contains("https://x/app-0.3.0.tar.gz"), "{n}: {t}");
-            assert!(t.contains("name = \"urlinux\""), "{n}: {t}");
+            assert!(t.contains("name = \"ur\""), "{n}: {t}");
         }
         // The crates.io dep still comes from crates.io.
         let cfg = std::fs::read_to_string(tmp.path().join("rust-cfg-if/recipe.toml")).unwrap();
