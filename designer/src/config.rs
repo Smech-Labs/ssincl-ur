@@ -140,6 +140,12 @@ pub struct Config {
     /// first `registries` entry when unset. Must name one of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_registry: Option<String>,
+
+    /// Whether an accepted promotion also becomes a git commit, and who
+    /// commits it. Defaults to off, which is designer's pre-existing
+    /// behaviour byte for byte.
+    #[serde(default)]
+    pub git: GitConfig,
 }
 
 /// One entry in the [`Config::registries`] map: a registry name and
@@ -159,6 +165,55 @@ pub struct RegistryRoot {
     /// Falls back to the global when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage_repo: Option<String>,
+    /// Commit mode for this registry alone. Unset means the instance
+    /// `[git] mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitMode>,
+}
+
+/// Whether a promotion into a registry also becomes a git commit.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GitMode {
+    /// Write the tree and stop, as designer always has.
+    #[default]
+    Off,
+    /// Commit when the registry root is inside a repository, and write
+    /// the tree and stop when it is not. `buildroot` is not a
+    /// repository today; `auto` leaves it alone without an opt-out.
+    Auto,
+    /// Commit, and refuse the promotion when there is no repository to
+    /// commit into. For a registry whose history must not have gaps.
+    Required,
+}
+
+/// How this designer instance commits promotions.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitConfig {
+    /// Instance-wide default, overridable per registry.
+    #[serde(default)]
+    pub mode: GitMode,
+    /// The committer every promotion commit carries. The AUTHOR is the
+    /// approver, from their token; the committer is the machine that
+    /// wrote the tree, and saying so is the honest split. Defaults to
+    /// [`GitConfig::DEFAULT_COMMITTER`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committer_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committer_email: Option<String>,
+}
+
+impl GitConfig {
+    pub const DEFAULT_COMMITTER: (&'static str, &'static str) =
+        ("Ur Project designer", "designer@localhost");
+
+    /// Name and email for the commit's committer field.
+    pub fn committer(&self) -> (&str, &str) {
+        (
+            self.committer_name.as_deref().unwrap_or(Self::DEFAULT_COMMITTER.0),
+            self.committer_email.as_deref().unwrap_or(Self::DEFAULT_COMMITTER.1),
+        )
+    }
 }
 
 /// Resolved name -> canonical-root map plus the default registry,
@@ -174,6 +229,10 @@ pub struct RegistrySet {
     /// the registries that declare one. Empty means every registry falls
     /// back to the global `scratch_stage_repo`.
     stage_repos: Vec<(String, String)>,
+    /// Per-registry commit mode, already folded with the instance
+    /// default. A name missing here is [`GitMode::Off`], which is also
+    /// what an unconfigured set answers.
+    git_modes: Vec<(String, GitMode)>,
 }
 
 impl RegistrySet {
@@ -185,6 +244,7 @@ impl RegistrySet {
             entries: vec![(name.clone(), root.into())],
             default: Some(name),
             stage_repos: Vec::new(),
+            git_modes: Vec::new(),
         }
     }
 
@@ -197,6 +257,30 @@ impl RegistrySet {
             .iter()
             .find(|(n, _)| n == name)
             .map(|(_, s)| s.as_str())
+    }
+
+    /// Whether promotions into this closure's registry also commit.
+    ///
+    /// An unresolvable registry answers [`GitMode::Off`] rather than a
+    /// mode it cannot honour; the promote path has already refused such
+    /// a closure by the time this is asked.
+    pub fn git_mode_for(&self, closure_registry: Option<&str>) -> GitMode {
+        let Some(name) = self.name_for(closure_registry) else {
+            return GitMode::Off;
+        };
+        self.git_modes
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, m)| *m)
+            .unwrap_or_default()
+    }
+
+    /// Build a set that commits, for tests and for the single-registry
+    /// path that has no `[[registry]]` entry to carry the mode.
+    pub fn with_git_mode(mut self, name: &str, mode: GitMode) -> Self {
+        self.git_modes.retain(|(n, _)| n != name);
+        self.git_modes.push((name.to_string(), mode));
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -504,7 +588,12 @@ impl Config {
                 .iter()
                 .filter_map(|r| r.stage_repo.clone().map(|s| (r.name.clone(), s)))
                 .collect();
-            return RegistrySet { entries, default, stage_repos };
+            let git_modes = self
+                .registries
+                .iter()
+                .map(|r| (r.name.clone(), r.git.unwrap_or(self.git.mode)))
+                .collect();
+            return RegistrySet { entries, default, stage_repos, git_modes };
         }
         match (
             self.effective_canonical_registry_name(),
@@ -512,6 +601,7 @@ impl Config {
         ) {
             (Some(name), Some(root)) => RegistrySet {
                 entries: vec![(name.clone(), PathBuf::from(root))],
+                git_modes: vec![(name.clone(), self.git.mode)],
                 default: Some(name),
                 stage_repos: Vec::new(),
             },
@@ -537,6 +627,7 @@ impl Config {
             canonical_registry_name: None,
             registries: Vec::new(),
             default_registry: None,
+            git: GitConfig::default(),
             license_api_socket: Some(l.client_socket("license-api").display().to_string()),
             malware_journal_dir: None,
             dispatcher_token: TokenSource::File {
@@ -769,6 +860,30 @@ failure_ratio   = 2.0
 maturity_score           = 3.0
 probation_budget_classes = ["known_pattern", "known_pattern_2x"]
 probation_max_inflight   = 1
+
+# --- promotion commits --------------------------------------
+#
+# A registry is normally a git working tree. With `mode` other
+# than "off", accepting a proposal also commits the paths the
+# promotion wrote -- one commit per accept, one commit for a
+# whole staged flush -- authored by the approver named in their
+# token and committed by this instance.
+#
+#   off      write the tree and stop (the default; what designer
+#            did before commits existed)
+#   auto     commit when the registry root is in a repository,
+#            write and stop when it is not
+#   required commit, and refuse the promotion when there is no
+#            repository to commit into
+#
+# Per-registry override: `git = "required"` on a [[registry]]
+# entry. Note that a promotion refuses while the registry's
+# working tree is dirty at the paths it would write, including
+# registry.toml -- it cannot tell your edits from its own.
+[git]
+mode = "off"
+# committer_name  = "Ur Project designer"
+# committer_email = "designer@ur-build.lan"
 "#;
 
     fn validate(&self) -> Result<(), Error> {
@@ -1153,6 +1268,57 @@ mod tests {
         let s = cfg.to_toml();
         let back: Config = toml::from_str(&s).unwrap();
         assert_eq!(back.rule_lifecycle, cfg.rule_lifecycle);
+    }
+
+    #[test]
+    fn git_mode_defaults_to_off_so_nothing_starts_committing_on_upgrade() {
+        let cfg = Config::default_for_init();
+        assert_eq!(cfg.git.mode, GitMode::Off);
+        assert_eq!(cfg.registry_set().git_mode_for(None), GitMode::Off);
+    }
+
+    #[test]
+    fn git_config_round_trips_through_toml() {
+        let mut cfg = Config::default_for_init();
+        cfg.git = GitConfig {
+            mode: GitMode::Required,
+            committer_name: Some("Ur Project designer".into()),
+            committer_email: Some("designer@ur-build.lan".into()),
+        };
+        let back: Config = toml::from_str(&cfg.to_toml()).unwrap();
+        assert_eq!(back.git, cfg.git);
+        assert_eq!(back.git.committer(), ("Ur Project designer", "designer@ur-build.lan"));
+    }
+
+    #[test]
+    fn a_registry_overrides_the_instance_mode_and_the_others_inherit_it() {
+        let mut cfg = Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.git.mode = GitMode::Auto;
+        cfg.registries = vec![
+            RegistryRoot {
+                name: "common".into(),
+                root: "/r/common".into(),
+                git: Some(GitMode::Required),
+                ..Default::default()
+            },
+            RegistryRoot {
+                name: "buildroot".into(),
+                root: "/r/buildroot".into(),
+                ..Default::default()
+            },
+        ];
+        let set = cfg.registry_set();
+        assert_eq!(set.git_mode_for(Some("common")), GitMode::Required);
+        assert_eq!(set.git_mode_for(Some("buildroot")), GitMode::Auto);
+        assert_eq!(set.git_mode_for(None), GitMode::Required, "the default registry");
+        assert_eq!(set.git_mode_for(Some("nope")), GitMode::Off);
+    }
+
+    #[test]
+    fn the_committer_falls_back_to_the_service_identity() {
+        let g = GitConfig::default();
+        assert_eq!(g.committer(), GitConfig::DEFAULT_COMMITTER);
     }
 
     #[test]

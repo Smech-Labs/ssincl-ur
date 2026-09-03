@@ -3793,6 +3793,7 @@ mod tests {
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
+                git: crate::config::GitConfig::default(),
             },
             params: LoopParams {
                 poll_interval: Duration::from_millis(5),
@@ -4485,11 +4486,13 @@ recipe_path = "/abs/libxcrypt"
                 name: "common".into(),
                 root: common_canon.to_string_lossy().into(),
                 stage_repo: Some("Common".into()),
+                git: None,
             },
             crate::config::RegistryRoot {
                 name: "base".into(),
                 root: base_canon.to_string_lossy().into(),
                 stage_repo: Some("Base".into()),
+                git: None,
             },
         ];
 
@@ -4571,6 +4574,7 @@ recipe_path = "/abs/libxcrypt"
             name: "common".into(),
             root: "/r/common".into(),
             stage_repo: Some("Common".into()),
+            git: None,
             ..Default::default()
         }];
         assert_eq!(runner.scratch_stage_repo_for(&clang).unwrap(), "Common");
@@ -5109,6 +5113,7 @@ recipe_path = "/abs/libxcrypt"
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
+                git: crate::config::GitConfig::default(),
             },
             params: LoopParams::default(),
         };
@@ -5873,6 +5878,7 @@ recipe_path = "/abs/b"
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
+                git: crate::config::GitConfig::default(),
             },
             params: LoopParams {
                 poll_interval: Duration::from_millis(5),
@@ -5923,6 +5929,7 @@ recipe_path = "/abs/b"
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
+                git: crate::config::GitConfig::default(),
             },
             params: LoopParams::default(),
         };
@@ -7474,6 +7481,7 @@ recipe_path = "{}"
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
+                git: crate::config::GitConfig::default(),
             },
             params: LoopParams::default(),
         };
@@ -7536,6 +7544,7 @@ recipe_path = "{}"
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
+                git: crate::config::GitConfig::default(),
             },
             params: LoopParams::default(),
         };
@@ -7573,6 +7582,7 @@ recipe_path = "{}"
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
+                git: crate::config::GitConfig::default(),
             },
             params: LoopParams::default(),
         };
@@ -7670,6 +7680,7 @@ recipe_path = "{}"
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
+                git: crate::config::GitConfig::default(),
             },
             params: LoopParams::default(),
         };
@@ -7713,6 +7724,7 @@ recipe_path = "{}"
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
+                git: crate::config::GitConfig::default(),
             },
             params: LoopParams::default(),
         };
@@ -8069,6 +8081,7 @@ recipe_path = "/abs/readline"
                 rule_lifecycle: crate::config::RuleLifecycle::default(),
                 registries: Vec::new(),
                 default_registry: None,
+                git: crate::config::GitConfig::default(),
             },
             params: LoopParams::default(),
         };

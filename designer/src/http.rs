@@ -2479,11 +2479,13 @@ mod tests {
                 name: "base".into(),
                 root: "/data/recipes/base".into(),
                 stage_repo: Some("Base".into()),
+                git: None,
             },
             crate::config::RegistryRoot {
                 name: "common".into(),
                 root: "/data/recipes/common".into(),
                 stage_repo: Some("Common".into()),
+                git: None,
             },
         ];
         cfg.registry_set()
@@ -2968,6 +2970,7 @@ mod tests {
             name: "base".into(),
             root: root.to_str().unwrap().into(),
             stage_repo: Some("Base".into()),
+            git: None,
         }];
         st.registry_set = cfg.registry_set();
         seed_closure_row(&st, "stage1");

@@ -1773,12 +1773,14 @@ mod tests {
                 name: "base".into(),
                 root: "/data/recipes/base".into(),
                 stage_repo: Some("Base".into()),
+                git: None,
                 ..Default::default()
             },
             crate::config::RegistryRoot {
                 name: "common".into(),
                 root: "/data/recipes/common".into(),
                 stage_repo: Some("Common".into()),
+                git: None,
             },
         ];
         let set = cfg.registry_set();
@@ -1802,12 +1804,14 @@ mod tests {
                 name: "base".into(),
                 root: "/data/recipes/base".into(),
                 stage_repo: Some("Base".into()),
+                git: None,
                 ..Default::default()
             },
             crate::config::RegistryRoot {
                 name: "common".into(),
                 root: "/data/recipes/common".into(),
                 stage_repo: Some("Common".into()),
+                git: None,
             },
         ];
         let set = cfg.registry_set();
@@ -1863,6 +1867,7 @@ mod tests {
             name: "dev".into(),
             root: "/data/recipes/dev".into(),
             stage_repo: Some("stage-dev".into()),
+            git: None,
             ..Default::default()
         }];
         let set = cfg.registry_set();
@@ -1934,12 +1939,14 @@ mod tests {
                 name: "base".into(),
                 root: "/data/recipes/base".into(),
                 stage_repo: Some("Base".into()),
+                git: None,
                 ..Default::default()
             },
             crate::config::RegistryRoot {
                 name: "common".into(),
                 root: "/data/recipes/common".into(),
                 stage_repo: Some("Common".into()),
+                git: None,
             },
         ];
         let set = cfg.registry_set();
@@ -2018,12 +2025,14 @@ mod tests {
                 name: "base".into(),
                 root: "/data/recipes/base".into(),
                 stage_repo: Some("Base".into()),
+                git: None,
                 ..Default::default()
             },
             crate::config::RegistryRoot {
                 name: "common".into(),
                 root: "/data/recipes/common".into(),
                 stage_repo: Some("Common".into()),
+                git: None,
             },
         ];
         let set = cfg.registry_set();
@@ -2088,6 +2097,7 @@ mod tests {
             name: "common".into(),
             root: "/data/recipes/common".into(),
             stage_repo: Some("Common".into()),
+            git: None,
         }];
         assert_eq!(
             closure_stage_roots(&cfg.registry_set(), Some("common"), None, Some(&view)),
