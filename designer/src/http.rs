@@ -4225,6 +4225,54 @@ mod tests {
         assert!(r.body["target_id"].as_str().is_some(), "{:?}", r.body);
     }
 
+    /// The whole point of the content form, end to end: a recipe dir
+    /// only the CALLER can see goes through the real client route and
+    /// the real endpoint and lands as a filed target with its sidecars
+    /// intact. designer-api never opens that directory -- under
+    /// ProtectHome/PrivateTmp it could not -- so this is the path every
+    /// agent-side submit takes.
+    #[test]
+    fn candidate_submit_files_a_caller_side_dir_through_the_real_route() {
+        let st = state_with_canonical("dev");
+        create_closure(&st, "dev-bumps");
+        let src = staged_recipe("foo", "2.0");
+        std::fs::create_dir_all(src.join("patches")).unwrap();
+        std::fs::write(src.join("patches/0001-x.patch"), "--- a\n+++ b\n").unwrap();
+
+        let call = crate::mcp_client::route(
+            "candidate_submit",
+            &json!({
+                "closure": "dev-bumps",
+                "name": "foo",
+                "recipe_path": src.display().to_string(),
+            }),
+        )
+        .unwrap();
+        assert_eq!(call.path, "/designer/v1/candidates/submit");
+        let body = call.body.unwrap();
+        // The caller's path is resolved on the caller's side and never
+        // reaches the server, which is the entire fix.
+        assert!(body.get("recipe_path").is_none(), "{body}");
+
+        let r = post(
+            &st,
+            "/designer/v1/candidates/submit",
+            Role::Curator,
+            &body.to_string(),
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["deduped"], json!(false));
+        assert!(r.body["target_id"].as_str().is_some(), "{:?}", r.body);
+
+        let cand = std::path::PathBuf::from(r.body["candidate_dir"].as_str().unwrap());
+        let toml = std::fs::read_to_string(cand.join("recipe.toml")).unwrap();
+        assert!(toml.contains("version = \"2.0\""), "{toml}");
+        assert_eq!(
+            std::fs::read_to_string(cand.join("patches/0001-x.patch")).unwrap(),
+            "--- a\n+++ b\n"
+        );
+    }
+
     /// The idempotency the watcher leans on: it re-submits after losing
     /// its own dedup state, and must not get a second target.
     #[test]
