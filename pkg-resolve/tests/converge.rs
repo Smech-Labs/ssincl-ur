@@ -62,10 +62,13 @@ fn exact_version_install_goal_cannot_express_the_move() {
     assert!(closure.install.is_empty());
 }
 
-// Identical bytes are the same artifact. A release bump that reproduced the
-// payload is not work, even though the N-V-R label moved 6 -> 8.
+// Identical bytes under a NEW label are metadata work, not a no-op. No payload
+// moves, but the installed manifest has to carry the label the pin named --
+// it is the record the next resolution reads, and a `=<version>` require is
+// matched against it. The pair comes back with one digest on both sides, which
+// is pkg-install's signal to rewrite the manifest and fetch nothing.
 #[test]
-fn identical_bytes_across_a_release_bump_are_a_noop() {
+fn identical_bytes_at_a_new_label_are_metadata_only_work() {
     let installed = build_at("expect", "bin", "5.45.4", 6, BASE_BUILD);
     let pinned = build_at("expect", "bin", "5.45.4", 8, BASE_BUILD);
 
@@ -77,9 +80,115 @@ fn identical_bytes_across_a_release_bump_are_a_noop() {
         .resolve(&[Goal::Converge(Selected::from_manifest(&pinned))])
         .unwrap();
 
-    assert!(closure.upgrade.is_empty(), "identical bytes must not be rewritten");
+    assert_eq!(closure.upgrade.len(), 1, "expected one relabel, got {closure:?}");
+    let (from, to) = &closure.upgrade[0];
+    assert_eq!(from.digest, to.digest, "no payload work");
+    assert_eq!(from.nvr(), "5.45.4-6");
+    assert_eq!(to.nvr(), "5.45.4-8");
     assert!(closure.install.is_empty());
     assert!(closure.remove.is_empty());
+}
+
+// Same bytes AND same label is the real no-op: the installed record already
+// says what the pin says, so there is nothing left to write.
+#[test]
+fn identical_bytes_at_the_same_label_are_a_noop() {
+    let installed = build_at("expect", "bin", "5.45.4", 8, BASE_BUILD);
+    let pinned = build_at("expect", "bin", "5.45.4", 8, BASE_BUILD);
+
+    let state = StateView::from_manifests([installed]);
+    let repo = RepoIndex::from_manifests([pinned.clone()]);
+    let resolver = Resolver::from_both(&repo, &state);
+
+    let closure = resolver
+        .resolve(&[Goal::Converge(Selected::from_manifest(&pinned))])
+        .unwrap();
+
+    assert!(closure.upgrade.is_empty(), "nothing to write: {closure:?}");
+    assert!(closure.install.is_empty());
+    assert!(closure.remove.is_empty());
+}
+
+// A multi-installable package keeps the bytes-only test. Several instances
+// live side by side, so the same payload under another label is a sibling that
+// is legitimately present -- not a stale label to correct. Relabeling one of
+// several instances is not a well-defined operation.
+#[test]
+fn identical_bytes_stay_a_noop_for_a_multi_installable_package() {
+    let mut installed = build_at("linux-kernel-stable", "boot", "7.1.10", 2, BASE_BUILD);
+    installed.multi_installable.enabled = true;
+    let mut pinned = build_at("linux-kernel-stable", "boot", "7.1.10", 3, BASE_BUILD);
+    pinned.multi_installable.enabled = true;
+
+    let state = StateView::from_manifests([installed]);
+    let repo = RepoIndex::from_manifests([pinned.clone()]);
+    let resolver = Resolver::from_both(&repo, &state);
+
+    let closure = resolver
+        .resolve(&[Goal::Converge(Selected::from_manifest(&pinned))])
+        .unwrap();
+
+    assert!(closure.install.is_empty(), "must not install a second copy: {closure:?}");
+    assert!(closure.upgrade.is_empty());
+    assert!(closure.remove.is_empty());
+}
+
+// The live regression, from ur-build on 2026-09-02. `pkg upgrade` moved
+// util-linux/bin 2.42.2-13 -> 2.42.3-1 and skipped util-linux/data, whose
+// 1385-byte payload was byte-identical across the bump. That left bin
+// requiring `util-linux/data = "=2.42.3"` next to data still labeled
+// 2.42.2-13, which no later transaction could repair. Both sides must move.
+#[test]
+fn a_relabeled_sibling_travels_with_the_package_that_requires_it() {
+    let mut bin_old = common::manifest(
+        "util-linux",
+        "bin",
+        "2.42.2",
+        &[("util-linux/data", "=2.42.2")],
+        &[],
+        &[],
+        false,
+    );
+    bin_old.package.release = 13;
+    bin_old.payload.sha256 = BASE_BUILD.into();
+    let mut data_old = build_at("util-linux", "data", "2.42.2", 13, COMMON_BUILD);
+    data_old.package.arch = "noarch".into();
+
+    let mut bin_new = common::manifest(
+        "util-linux",
+        "bin",
+        "2.42.3",
+        &[("util-linux/data", "=2.42.3")],
+        &[],
+        &[],
+        false,
+    );
+    bin_new.package.release = 1;
+    bin_new.payload.sha256 = "aa".repeat(32);
+    // The whole point: the data payload did not change across the bump.
+    let mut data_new = build_at("util-linux", "data", "2.42.3", 1, COMMON_BUILD);
+    data_new.package.arch = "noarch".into();
+
+    let state = StateView::from_manifests([bin_old, data_old]);
+    let repo = RepoIndex::from_manifests([bin_new.clone(), data_new.clone()]);
+    let resolver = Resolver::from_both(&repo, &state);
+
+    let closure = resolver
+        .resolve(&[
+            Goal::Converge(Selected::from_manifest(&bin_new)),
+            Goal::Converge(Selected::from_manifest(&data_new)),
+        ])
+        .unwrap();
+
+    assert_eq!(closure.upgrade.len(), 2, "both sides must move, got {closure:?}");
+    let data = closure
+        .upgrade
+        .iter()
+        .find(|(_, to)| to.id.subpkg == "data")
+        .expect("data must be in the closure");
+    assert_eq!(data.0.digest, data.1.digest, "no payload work for data");
+    assert_eq!(data.0.nvr(), "2.42.2-13");
+    assert_eq!(data.1.nvr(), "2.42.3-1", "the label bin requires by = must land");
 }
 
 // Converging a name that is not installed at all is a plain install.

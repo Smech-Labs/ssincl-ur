@@ -172,7 +172,11 @@ impl<'r, 's> Engine<'r, 's> {
     /// new side joins the install set (fetched + extracted via the
     /// store, txn.add at commit) and the old side joins the remove
     /// set (manifest snapshot pre-commit, txn.remove at commit,
-    /// post-commit unlink walk). pkg-state's commit applies removes
+    /// post-commit unlink walk). A pair whose two sides share a digest
+    /// (see [`is_relabel`]) still travels that path, minus the bytes:
+    /// no fetch was derived for it, so nothing extracts, and the
+    /// unlink walk skips every file because the manifest committed a
+    /// moment earlier still owns it. What lands is the new label. pkg-state's commit applies removes
     /// before adds, so the rename target is free by the time the
     /// new manifest moves into place even when single-installable
     /// upgrades reuse the same PackageId for both sides.
@@ -474,6 +478,7 @@ impl<'r, 's> Engine<'r, 's> {
         let upgrade_old_candidates: BTreeSet<pkg_state::PackageId> = closure
             .upgrade
             .iter()
+            .filter(|(old, new)| !is_relabel(old, new))
             .filter_map(|(old, _)| state_id_for(&self.state, old))
             .collect();
 
@@ -503,7 +508,11 @@ impl<'r, 's> Engine<'r, 's> {
             .install
             .iter()
             .chain(closure.upgrade.iter().map(|(_, new)| new))
-            .filter_map(|sel| self.repo.by_digest(&sel.id, &sel.digest))
+            .filter_map(|sel| {
+                self.repo
+                    .exact(sel)
+                    .or_else(|| self.repo.by_digest(&sel.id, &sel.digest))
+            })
             .collect();
         let retained = self
             .state
@@ -622,6 +631,20 @@ fn state_view_from(state: &State) -> StateView {
 /// caught it, but plan-only callers (dry-run, audit) saw "no bytes
 /// needed" when the truth was "this package cannot be fetched at all."
 /// Two stories for one condition. Now plan and apply agree.
+/// An upgrade pair whose two sides are the same bytes under different labels.
+///
+/// The resolver emits one when a pin moved a package to an N-V-R whose payload
+/// reproduced byte-for-byte -- routine for a small `data` subpkg. There is
+/// nothing to fetch, nothing to extract and nothing to unlink; the whole
+/// transaction is rewriting the manifest in installed state so the label the
+/// resolver chose is the label later resolutions read back. Treating it as an
+/// ordinary upgrade would re-download and re-extract a full payload (glibc,
+/// gcc) to change two lines of TOML, and would put the old side through the
+/// GC blocker scan as though its files were going away.
+pub(crate) fn is_relabel(old: &Selected, new: &Selected) -> bool {
+    old.digest == new.digest
+}
+
 pub(crate) fn derive_fetches(
     manifests: &dyn ManifestSource,
     closure: &Closure,
@@ -630,7 +653,10 @@ pub(crate) fn derive_fetches(
     for sel in &closure.install {
         fetches.push(fetch_for(manifests, sel)?);
     }
-    for (_, new) in &closure.upgrade {
+    for (old, new) in &closure.upgrade {
+        if is_relabel(old, new) {
+            continue;
+        }
         fetches.push(fetch_for(manifests, new)?);
     }
     Ok(fetches)
@@ -674,7 +700,10 @@ pub(crate) fn sum_install_bytes(repo: &RepoIndex, closure: &Closure) -> u64 {
             total = total.saturating_add(m.payload.size);
         }
     }
-    for (_, new) in &closure.upgrade {
+    for (old, new) in &closure.upgrade {
+        if is_relabel(old, new) {
+            continue;
+        }
         if let Some(m) = repo_manifest(repo, new) {
             total = total.saturating_add(m.payload.size);
         }

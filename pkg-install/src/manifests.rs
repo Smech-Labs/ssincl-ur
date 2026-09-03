@@ -33,7 +33,19 @@ pub trait ManifestSource {
 }
 
 impl ManifestSource for RepoIndex {
+    /// Exact match first, digest match second.
+    ///
+    /// The manifest this returns is the one written into installed state, so
+    /// which of two same-digest candidates comes back is not cosmetic: a
+    /// release bump that reproduced identical bytes leaves both in the index,
+    /// and answering with the wrong one records a label the resolver did not
+    /// choose. That is the shape that stranded `util-linux/data` at 2.42.2-13
+    /// under a `=2.42.3` require. `by_digest` remains the fallback because a
+    /// `Selected` may be hand-built (tests, a caller assembling a closure) and
+    /// carry a label no candidate has, where the digest is still unambiguous.
     fn full(&self, selected: &Selected) -> Option<Cow<'_, Manifest>> {
-        self.by_digest(&selected.id, &selected.digest).map(Cow::Borrowed)
+        self.exact(selected)
+            .or_else(|| self.by_digest(&selected.id, &selected.digest))
+            .map(Cow::Borrowed)
     }
 }

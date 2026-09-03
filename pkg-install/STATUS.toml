@@ -4,6 +4,122 @@ spec = "docs/components/pkg-install.md"
 progress_pct = 100
 last_updated = "2026-09-02"
 notes = """
+2026-09-02 (fixed, same day): the elision described below now keeps
+the member as an upgrade pair whose two sides share a digest, and
+this crate applies it metadata-only.
+
+pkg-install side: `is_relabel(old, new)` (engine.rs) is `old.digest
+== new.digest`. `derive_fetches` and `sum_install_bytes` skip such a
+pair -- no FetchSpec, so nothing extracts and nothing promotes --
+and `scan_remove_blockers` drops its old side from the candidate
+set, since no file is going away and a running process holding one
+must not block a two-line metadata rewrite. The pair still travels
+the normal remove+add commit path; the post-commit unlink walk skips
+every file because `state.owner_of` finds the manifest committed a
+moment earlier still owns it. `ManifestSource for RepoIndex::full`
+now asks `RepoIndex::exact` (id + label + digest) before falling
+back to `by_digest`, because the manifest it returns is the one
+written into installed state and two same-digest candidates are
+exactly what this bug is made of.
+
+pkg-resolve side (cross-component, maintainer-approved): the
+`into_closure` elision gains the label test, `converge_goal` looks
+the pinned artifact up with `exact` first, and `RepoIndex::exact` is
+new. Multi-installable keeps the bytes-only test -- an identical
+payload under another label is a legitimate sibling there, not a
+stale label.
+
+Verified against the live repo, replaying the 2026-09-02 20:11:46
+`pkg upgrade` from archived manifests in a scratch state root:
+before, 3 upgrades / 2.4 MiB, both `data` subpkgs silently dropped;
+after, 15 upgrades / 2.4 MiB -- same three payloads, twelve free
+relabels. The extra twelve were a backlog the elision had been
+hiding: ca-trust/bin, expat/bin, six glibc subpkgs, pkg/bin,
+pkg/data and util-linux-lib/data were all stranded at stale labels.
+
+Tests: pkg-install/tests/relabel.rs (relabel plans zero fetches and
+zero disk, applies against an EMPTY payload store, moves the label,
+leaves the file untouched; and same-label converge still plans
+nothing). pkg-resolve/tests/converge.rs gains the new-label,
+same-label, multi-installable and util-linux-shaped regression
+cases; `identical_bytes_across_a_release_bump_are_a_noop` encoded
+the defect and was rewritten, not deleted.
+
+NOT done, needs a maintainer call: docs/design/repo.md still says "a
+release bump that reproduced identical bytes is not [work] at all",
+which is now true only of payload work. docs/ is a shared tree.
+Triggers still fire for a relabel (changed_paths is built from the
+committed add + remove regardless), which is wasteful but safe --
+the ruleset is idempotent by design.
+
+2026-09-02 (bug, as found): a converge whose payload digest
+already matches leaves the installed manifest labeled with the OLD
+N-V-R, while the resolver validated the closure against the NEW one.
+
+pkg-resolve/src/resolver.rs:908-916 (`Resolver::into_closure`) drops
+any chosen selection whose payload sha256 equals an installed one:
+
+    // Content equality, not N-V-R equality.
+    let exact_match = installed
+        .iter()
+        .any(|im| im.payload.sha256 == sel.digest);
+    if exact_match { continue; }
+
+Correct for deciding whether payload bytes must move; wrong as the
+sole test for whether the transaction has work, because the elided
+member still carries a version/release other packages depend on by
+exact string. `[deps.requires.package] "x/data" = "=<ver>"` is a
+label comparison, so eliding the relabel writes an installed set
+that violates the constraint resolution just proved satisfied.
+
+Observed on ur-build. `pkg upgrade` (sudo, 20:11:46) moved
+util-linux/bin 2.42.2-13 -> 2.42.3-1 and elided util-linux/data,
+whose 1385-byte payload (40eb6539...) is byte-identical across the
+bump. Result: bin 2.42.3-1 installed, requiring util-linux/data
+"=2.42.3", next to data still labeled 2.42.2-13. Same run left
+pkg/bin 0.0.18-1 against pkg/data 0.0.17-1 (both 08a772d6...).
+Replayed from archived manifests in a scratch state root: 374
+converge goals, plan = 3 upgrades, both data subpkgs absent, no
+conflict raised.
+
+The state is then unrepairable by any pkg command. upgrade
+re-elides on the same digest match (--force too; PlanOptions.force
+only relaxes dependency edges), and install holds installed
+non-goal packages, so `pkg install +sys` reports
+
+  constraint conflict: util-linux/bin requires
+  'package:util-linux/data' but util-linux/data blocks it
+  (no available version matches '=2.42.3'; have: 2.42.2)
+
+where "have: 2.42.2" is the held installed label, not a repo
+candidate -- Base publishes only 2.42.3-1.
+
+Repaired by hand: installed manifest and repo pkg-meta differ in
+exactly version, release and the signature value (file list and
+payload identical), so dropping the repo's signed pkg-meta in as
+manifest.toml relabels correctly. `pkg verify util-linux/data`
+all-ok afterwards; `pkg install +sys` then planned the 13 doc/man
+subpkgs it had been refusing. Live set back to 0 unsatisfied
+package requires across 387 subpackages.
+
+Fix belongs in pkg-resolve, not here: either keep the member in the
+closure and let pkg-install apply it metadata-only (rewrite the
+installed manifest, skip fetch and file materialization), or gate
+the elision on N-V-R equality as well as digest equality. The first
+preserves what the elision is for. Filed here because pkg-install
+owns the consequence -- it is the crate that writes the installed
+set, and the metadata-only apply mode would live in engine.rs.
+
+Found while tracing, not filed elsewhere:
+  - Base archive.json lists pkgs/openssl/bin/4.0.1/1/x86_64/pkg-meta
+    which 404s (pkgs/openssl/bin/ holds only 3.5.6, 3.5.7). Breaks
+    every history-folding path: `pkg install <name>=<ver>` dies on
+    it before reaching the named package.
+  - Archived ca-trust 1.1.0-{4,5} manifests are skipped by the
+    index with "invalid meta field homepage".
+  - `pkg check-update` collapses a package to one N-V-R and misses
+    subpackage skew: it listed util-linux and not pkg.
+
 2026-09-02 (mutation run, cargo-mutants 27.1.0):
 80 mutants: 44 caught, 13 missed, 23 unviable. 77.2% kill rate --
 BELOW the >=80% gate, on the crate that writes to a live rootfs, whose

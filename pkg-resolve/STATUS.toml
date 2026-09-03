@@ -4,6 +4,50 @@ spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
 last_updated = "2026-09-02"
 notes = """
+2026-09-02 (fix, cross-component, maintainer-approved): closure
+elision keyed on the payload digest alone, so a pin that moved a
+package to an N-V-R whose bytes reproduced exactly was dropped from
+the closure entirely -- and with it the label rewrite. The installed
+manifest kept the old N-V-R, which is the record the NEXT resolution
+matches a `=<version>` package require against. On ur-build that
+left util-linux/bin 2.42.3-1 installed beside util-linux/data still
+labeled 2.42.2-13 (one 1385-byte payload, `40eb6539...`, on both
+sides of the bump), unrepairable by any pkg command: upgrade
+re-elided on the same digest match, install holds what it is not
+converging, and --force only relaxes dependency edges.
+
+Three changes:
+
+- `into_closure` elides only when the digest AND the label match. A
+  chosen artifact already on disk under a different label leaves as
+  an upgrade pair with one digest on both sides; pkg-install reads
+  that as "rewrite the manifest, move no bytes". Multi-installable
+  keeps the bytes-only test -- an identical payload under another
+  label is a sibling that is legitimately present there.
+- `converge_goal` resolves the pinned artifact with `RepoIndex::exact`
+  before falling back to `by_digest`. Two same-digest candidates both
+  match the digest and `find` returned whichever the index held
+  first, so the goal could silently become the label the pin did not
+  name -- which then read as "already converged".
+- `RepoIndex::exact(&Selected)` is new: id + version + release +
+  digest. `by_digest` stays for the digest-identity callers.
+
+`Selected`'s identity is still the payload digest; nothing here makes
+the N-V-R an identity. What changed is narrower: the installed record
+must match the record the resolver chose, because other packages
+depend on that record by exact string.
+
+Verified end to end -- replaying the upgrade that caused the incident
+went from 3 upgrades (2.4 MiB, both `data` subpkgs dropped) to 15
+upgrades (same 2.4 MiB, twelve free relabels), clearing a stranded
+backlog across ca-trust, expat, glibc, pkg and util-linux-lib.
+
+tests/converge.rs: `identical_bytes_across_a_release_bump_are_a_noop`
+encoded the defect and was rewritten as
+`identical_bytes_at_a_new_label_are_metadata_only_work`, plus
+same-label, multi-installable and a util-linux-shaped case asserting
+the required sibling travels with the package that requires it.
+
 2026-09-02 (mutation run, cargo-mutants 27.1.0):
 267 mutants: 212 caught, 8 missed, 36 unviable, 11 timeouts. 96.4%
 kill rate. Two survivors worth a note: BOTH `^` match arms in

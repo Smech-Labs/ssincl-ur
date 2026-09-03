@@ -41,7 +41,10 @@ pub enum Goal {
     /// named pointer, so convergence is an identity check against the artifact
     /// it names, never a comparison against what is installed. Moving to a
     /// different repo in the consume stack at an identical N-V-R is a real
-    /// convergence; a release bump that reproduced identical bytes is not.
+    /// convergence. A release bump that reproduced identical bytes moves no
+    /// payload, but it is still a convergence: the installed manifest has to
+    /// end up carrying the label the pin named, because that record is what
+    /// the next resolution reads a `=<version>` require against.
     Converge(Selected),
 }
 
@@ -520,7 +523,16 @@ impl<'a> Session<'a> {
                     .unwrap_or_default(),
             });
         }
-        let Some(m) = self.repo.and_then(|r| r.by_digest(&sel.id, &sel.digest)) else {
+        // Exact first. A release bump that reproduced identical bytes leaves
+        // two candidates matching the digest, and this manifest is what the
+        // goal becomes -- answering with the other one silently converges onto
+        // the label the pin did not name, which reads as "already converged"
+        // and writes nothing. The digest-only fallback is for a `Selected`
+        // assembled by hand, carrying a label no candidate has.
+        let Some(m) = self
+            .repo
+            .and_then(|r| r.exact(sel).or_else(|| r.by_digest(&sel.id, &sel.digest)))
+        else {
             return Err(ResolutionError::NotFound(sel.id.clone()));
         };
         self.choose_goal(Selected::from_manifest(m), m)?;
@@ -905,13 +917,37 @@ impl<'a> Session<'a> {
             for m in inner.values() {
                 let sel = Selected::from_manifest(m);
                 let installed = self.installed_versions(id);
-                // Content equality, not N-V-R equality. Identical bytes are
-                // the same artifact and need no work even across a repo move;
-                // differing bytes are real work even at an identical N-V-R.
-                let exact_match = installed
-                    .iter()
-                    .any(|im| im.payload.sha256 == sel.digest);
-                if exact_match {
+                // Content equality decides whether PAYLOAD work is needed:
+                // identical bytes are the same artifact even across a repo
+                // move, and differing bytes are real work even at an
+                // identical N-V-R. It does not decide whether the
+                // transaction is a no-op, because the installed manifest is
+                // also the record every later resolution reads, and a
+                // `package` require pinned with `=<version>` is matched
+                // against the label in that record. Eliding on bytes alone
+                // left `util-linux/bin 2.42.3-1` installed next to
+                // `util-linux/data` still labeled 2.42.2-13 -- same 1385-byte
+                // payload across the bump -- and no later transaction could
+                // repair it: upgrade re-elided on the same digest match and
+                // install holds what it is not converging.
+                //
+                // So a chosen artifact already on disk under a DIFFERENT
+                // label is still work; it is just metadata work. It leaves
+                // here as an upgrade pair whose two sides share a digest,
+                // which is pkg-install's signal to rewrite the manifest and
+                // move no bytes.
+                //
+                // Multi-installable packages keep the bytes-only test: several
+                // instances live side by side, so an identical payload under
+                // another label is a sibling that is legitimately present, not
+                // a stale label to correct.
+                let same_bytes = installed.iter().any(|im| im.payload.sha256 == sel.digest);
+                let same_artifact_and_label = installed.iter().any(|im| {
+                    im.payload.sha256 == sel.digest
+                        && im.package.version == sel.version
+                        && im.package.release == sel.release
+                });
+                if same_artifact_and_label || (same_bytes && m.multi_installable.enabled) {
                     continue;
                 }
                 if m.multi_installable.enabled || installed.is_empty() {

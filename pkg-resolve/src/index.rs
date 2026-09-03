@@ -76,6 +76,22 @@ impl RepoIndex {
         self.candidates(id).iter().find(|m| m.payload.sha256 == digest)
     }
 
+    /// The candidate that is exactly `sel`: same payload AND same label.
+    ///
+    /// [`by_digest`](Self::by_digest) alone is ambiguous whenever a release
+    /// bump reproduced byte-identical bytes, which the repo layout expects to
+    /// happen. Both candidates then match the digest and `find` returns
+    /// whichever the index holds first -- so a caller that means one specific
+    /// published artifact (the one a pin names, the one whose manifest is
+    /// about to be written into installed state) must ask for it by label too.
+    pub fn exact(&self, sel: &Selected) -> Option<&Manifest> {
+        self.candidates(&sel.id).iter().find(|m| {
+            m.payload.sha256 == sel.digest
+                && m.package.version == sel.version
+                && m.package.release == sel.release
+        })
+    }
+
     pub fn ids(&self) -> impl Iterator<Item = &PackageId> {
         self.by_id.keys()
     }
