@@ -1,6 +1,6 @@
-.TH PKG 1 "2026-08-28" "urlinux" "urlinux Manual"
+.TH PKG 1 "2026-08-28" "Ur Project" "Ur Project Manual"
 .SH NAME
-pkg \- urlinux package and composition CLI
+pkg \- Ur Project package and composition CLI
 .SH SYNOPSIS
 .B pkg
 .RI [ global-options ]
@@ -9,7 +9,7 @@ pkg \- urlinux package and composition CLI
 .RI [ args ...]
 .SH DESCRIPTION
 .B pkg
-is the single client-facing binary of urlinux. It installs, removes, upgrades,
+is the single client-facing binary of the Ur Project. It installs, removes, upgrades,
 inspects and verifies packages on a running system, manages the repositories
 those packages come from, and composes closures into deployable artifacts
 (filesystem trees, immutable slices, OCI images, bootable disk images).
@@ -508,7 +508,7 @@ pkg \-\-repo\-url http://staging:8082/Common \e
 .EX
 pkg compose root \-\-output /srv/roots/minimal \e
     \-\-closure +console \-\-trust\-key "$PUBKEY"
-pkg compose image \-\-output /srv/images/urlinux.raw \e
+pkg compose image \-\-output /srv/images/ur.raw \e
     \-\-closure +console \-\-trust\-key "$PUBKEY"
 .EE
 .SS Seeing where the time goes

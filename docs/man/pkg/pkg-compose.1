@@ -1,4 +1,4 @@
-.TH PKG\-COMPOSE 1 "2026-08-28" "urlinux" "urlinux Manual"
+.TH PKG\-COMPOSE 1 "2026-08-28" "Ur Project" "Ur Project Manual"
 .SH NAME
 pkg-compose \- compose a closure into a deployable artifact
 .SH SYNOPSIS
@@ -360,9 +360,9 @@ pkg compose oci \-\-output /srv/oci/console \e
 .SS A bootable disk image
 .PP
 .EX
-pkg compose image \-\-output /srv/images/urlinux.raw \e
+pkg compose image \-\-output /srv/images/ur.raw \e
     \-\-closure +console \-\-trust\-key "$PUBKEY"
-ls \-d /srv/images/urlinux.staging
+ls \-d /srv/images/ur.staging
 .EE
 .SS Trusting more than one key
 During a key rollover both are accepted:
