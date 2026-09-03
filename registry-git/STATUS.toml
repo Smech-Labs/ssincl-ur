@@ -1,9 +1,21 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/design/registry-git.md"
-progress_pct = 70
+progress_pct = 85
 last_updated = "2026-09-02"
 notes = """
+2026-09-02 (consumed by designer; index sync added):
+Designer's promote path now calls this on every accept into a
+git-backed registry. One thing changed as a result: `commit` and
+`undo_ref` now point the repository's own index at the new head for
+the paths they touched. Building the commit in a private index left
+the real one describing the previous commit, so an operator's next
+`git status` reported every promoted file as deleted-from-the-index
+with the worktree copies alongside as untracked -- nothing lost, but a
+wall of noise about work that landed correctly. `reset <sha> -- <paths>`
+sets index entries and touches no file, and it is scoped to paths where
+preflight already established the operator had nothing staged.
+
 2026-09-02 (initial scaffold):
 The commit half of "registries are git trees": designer writes the
 canonical tree as it always has, then hands the paths it wrote to this
