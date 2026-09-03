@@ -202,19 +202,7 @@ impl DesignerHandoff for McpHandoff {
             .initialize("upstream-watcher", version_stamp::VERSION)
             .map_err(|e| handoff_err(format!("initialize: {e}")))?;
         let receipt = client
-            .tool_call(
-                "rust_plan",
-                json!({
-                    "app_dir": submission.app_dir.display().to_string(),
-                    "closure": submission.closure,
-                    "registry": submission.registry,
-                    "arch": submission.arch,
-                    "release": submission.release,
-                    "app_url": submission.app_url,
-                    "app_sha256": submission.app_sha256,
-                    "upstream": submission.upstream,
-                }),
-            )
+            .tool_call("rust_plan", rust_plan_args(submission))
             .map_err(|e| handoff_err(format!("rust_plan: {e}")))?;
         parse_plan_receipt(&receipt)
     }
@@ -266,6 +254,25 @@ fn parse_receipt(v: &Value) -> Result<SubmitReceipt, Error> {
         candidate_dir: field("candidate_dir")?,
         deduped: v.get("deduped").and_then(Value::as_bool).unwrap_or(false),
         reopened: v.get("reopened").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+/// The `rust_plan` call body. `apply` is the load-bearing one: the tool
+/// has been dry-run by default since designer 9d21879e, a dry run files
+/// nothing and returns no `submitted` count, and the resume immediately
+/// after this has no closure to act on -- rust_plan's apply path is what
+/// creates it (paused).
+fn rust_plan_args(submission: &RustPlanSubmission) -> Value {
+    json!({
+        "app_dir": submission.app_dir.display().to_string(),
+        "closure": submission.closure,
+        "registry": submission.registry,
+        "arch": submission.arch,
+        "release": submission.release,
+        "app_url": submission.app_url,
+        "app_sha256": submission.app_sha256,
+        "upstream": submission.upstream,
+        "apply": true,
     })
 }
 
@@ -490,6 +497,27 @@ mod tests {
     }
 
     #[test]
+    /// The lane was dead for a month without this: designer made rust_plan
+    /// dry-run by default (9d21879e) and did not update its only caller, so
+    /// the watcher asked for a plan, got no `submitted` count, and failed on
+    /// the receipt -- then resumed a closure the dry run never created.
+    #[test]
+    fn rust_plan_asks_designer_to_apply_the_plan() {
+        let args = rust_plan_args(&RustPlanSubmission {
+            closure: "common-bumps".into(),
+            registry: "common".into(),
+            app_dir: "/var/lib/dispatcher/state/upstream-watcher/work/x/src/x".into(),
+            app_url: "https://example.invalid/x.tar.xz".into(),
+            app_sha256: "00".into(),
+            upstream: "x".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        });
+        assert_eq!(args["apply"], json!(true));
+        assert_eq!(args["closure"], json!("common-bumps"));
+        assert_eq!(args["registry"], json!("common"));
+    }
+
     fn parse_plan_receipt_requires_counts() {
         let ok = parse_plan_receipt(&json!({
             "planned": 7,

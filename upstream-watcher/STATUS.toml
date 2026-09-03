@@ -4,6 +4,31 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-09-02"
 notes = """
+2026-09-02 (the Rust-root lane had TWO blockers, not one): with
+designer routing rust_plan again (POST /designer/v1/rust-plan), the
+handoff still could not work. designer made rust_plan dry-run by default
+in 9d21879e (2026-07-28) and did not update this crate, its only caller.
+A dry run files nothing and returns no `submitted` count, so
+parse_plan_receipt errored on the receipt -- and resume_closure right
+after it had no closure to resume, because only the apply path creates
+one (paused). So this lane has been dead since 2026-07-28, a month
+before UNROUTABLE buried it under a different message.
+
+The call now sends apply=true, which is what the surrounding code has
+always assumed: the resume exists precisely to start the closure the
+apply creates. Args extracted into rust_plan_args so the flag is
+testable without spawning designer-mcp.
+
+Still blocked, and NOT this bug: the three rsvg rows (librsvg,
+librsvg-pixbuf-loader, rsvg-convert) hand over librsvg 2.58.94, whose
+root Cargo.toml is a virtual workspace ([workspace.package], no
+[package]). The planner refuses it -- "no root package (a virtual
+workspace is not supported in v0)" -- which is a deliberate v0 scope
+limit in designer/rust_lock, not a watch-config or transport problem.
+Verified by calling the new endpoint directly over the socket. The rows
+now report that instead of a transport error; a Rust root that is not a
+virtual workspace goes through.
+
 2026-09-02 (a pre-release tag bumped the recipe to version "1"):
 version-line's `normalize` used to read the trailing digit run of a
 suffixed tag as the version, and bump::plan wrote it straight into
