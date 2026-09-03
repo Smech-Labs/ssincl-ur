@@ -1,6 +1,6 @@
 # Glossary
 
-Terminology used across Ur Linux design and code.
+Terminology used across the Ur Project's design and code.
 
 | Term | Meaning |
 |---|---|

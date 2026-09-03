@@ -1,8 +1,8 @@
-# Ur Linux -- Documentation
+# The Ur Project -- Documentation
 
 A Linux distribution from first principles, designed in the open and built deliberately.
 
-The Ur Linux package system is layered: a build layer produces canonical raw artifacts (RPM-shaped, FHS-respecting, Rust-native tooling with no Python in the code that builds the distribution; Python *content* is fine), and a composition layer turns those into deployable shapes (FHS install, immutable slices, OCI images, bootable disk images). Authoring is automated by an "autobuilder" that consumes upstream tarballs and emits signed manifests directly -- humans write nudges, not specs.
+The Ur Project package system is layered: a build layer produces canonical raw artifacts (RPM-shaped, FHS-respecting, Rust-native tooling with no Python in the code that builds the distribution; Python *content* is fine), and a composition layer turns those into deployable shapes (FHS install, immutable slices, OCI images, bootable disk images). Authoring is automated by an "autobuilder" that consumes upstream tarballs and emits signed manifests directly -- humans write nudges, not specs.
 
 Single-person BDFL project, early design phase. The architecture and design choices are documented here so the work can be split into discrete components for parallel development as contributors arrive.
 

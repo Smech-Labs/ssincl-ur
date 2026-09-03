@@ -2,7 +2,7 @@
 
 **Pure declarative. No scriptlets, ever.**
 
-This is the most contentious of Ur Linux's design choices, and the most load-bearing. Per-package install-time code (scriptlets in RPM, maintainer scripts in deb) is rejected entirely. All install-time effects must be expressible through one of the mechanisms below.
+This is the most contentious of the Ur Project's design choices, and the most load-bearing. Per-package install-time code (scriptlets in RPM, maintainer scripts in deb) is rejected entirely. All install-time effects must be expressible through one of the mechanisms below.
 
 ## Mechanisms
 

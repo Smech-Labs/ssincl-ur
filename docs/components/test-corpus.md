@@ -6,7 +6,7 @@
 
 ## Purpose
 
-Conformance test vectors shared across format/sign/tuf/payload. Vectors anchor cross-implementation correctness -- if Ur Linux ever has a second package-format implementation, these are what proves they agree.
+Conformance test vectors shared across format/sign/tuf/payload. Vectors anchor cross-implementation correctness -- if the Ur Project ever has a second package-format implementation, these are what proves they agree.
 
 ## Position in architecture
 

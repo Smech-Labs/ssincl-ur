@@ -1,6 +1,6 @@
 # Vision
 
-Ur Linux exists because Linux package management is fragmented, technically dated, and authored by hand in ways that don't scale. The bet:
+The Ur Project exists because Linux package management is fragmented, technically dated, and authored by hand in ways that don't scale. The bet:
 
 1. **The package format itself need not be authored by humans.** Modern upstream projects expose enough metadata (build systems, license files, manifest schemas) that an autobuilder can generate canonical packaging mechanically, with humans nudging only the long tail.
 2. **The same canonical artifact should compose into every deployment shape.** FHS install, immutable image, container layer, bootable disk -- these are output formats, not separate build pipelines.

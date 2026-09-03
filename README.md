@@ -1,4 +1,4 @@
-# The Ur Linux Project
+# The Ur Project
 
 This project creates both a build system that builds a full Linux distribution,
 images, packages, and the tools to manage the product of the build system. That
