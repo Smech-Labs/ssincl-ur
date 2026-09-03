@@ -5478,7 +5478,7 @@ recipe_path = "/abs/libxcrypt"
     fn success_path_records_log_path_on_the_attempt() {
         // The dispatcher's Job carries log_path now; designer's
         // runner should thread it through to attempt.log_path so
-        // the review TUI can read it back later.
+        // the review surface can read it back later.
         let tmp = tempdir().unwrap();
         let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
         let spec = ClosureSpec::parse(&spec_path).unwrap();

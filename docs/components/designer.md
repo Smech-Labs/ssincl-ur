@@ -938,68 +938,12 @@ journal records *that* a Rust-change-needed block was resolved
 with Retry, but not *what* was changed -- the git log already
 captures that.
 
-## Operator review TUI
+## Promotion ceremony
 
-`designer-mcp` is the right surface for an operator driving a
-Claude Code session; for direct, eyes-on review of pending
-suggestions, threading every decision through MCP is tedious.
-A second operator-facing surface ships as a TUI subcommand of
-the `designer` binary itself:
-
-```
-designer review            # interactive TUI over the local journal
-```
-
-`designer review` opens a read-write handle on `journal.sqlite`
-and walks pending operator-decidable items one at a time. Two
-row kinds share the same feed, merged in chronological order:
-
-- **Seed suggestions** -- shown as `[sug]  <name>`. Detail panel
-  surfaces source kind, parent attempt, closure, confidence,
-  detail string.
-- **Promotion proposals** -- shown as `[prop] <target>`. Detail
-  panel surfaces target name + state, upstream, winning
-  attempt + verdict, recipe path, run id, rationale.
-
-Keybindings adapt to the current row's kind:
-
-```
-j / k    next / prev pending item
-a        accept (suggestion) / approve (proposal); prompts for
-         optional note
-r        reject; prompts for optional note. On a proposal this
-         also returns the parent target to `Pending` so the
-         design loop tries another mutation.
-d        add deny-rule from current suggestion (prompts for
-         match_type / pattern / reason; applies retroactively
-         in the same transaction). Suggestion-only.
-w        withdraw the current proposal (soft revoke; target
-         state untouched). Proposal-only.
-v        open the full recipe view (recipe.toml + the patches/
-         directory listing) for the proposal's winning attempt.
-         j/k or PgUp/PgDn scroll, g/G or Home/End jump to
-         start/end; Esc / q return to the list. Read-only;
-         the file content is read from disk at the moment v
-         is pressed. Proposal-only.
-l        open the worker's combined stdout/stderr log for the
-         proposal's winning attempt (the file the dispatcher's
-         worker subprocess captures to
-         `<state_dir>/logs/<job_id>.log` and exposes via
-         `Job.log_path`). Same scroll keymap as the recipe
-         view. Attempts captured before log_path wire-through
-         show a placeholder. Proposal-only.
-c        open the contents view: every `pkg-meta` published under
-         `<scratch_stage_repo_root>/pkgs/<target.name>/` is parsed
-         and rendered as a unified file listing, grouped per
-         subpackage with mode / size / path / symlink target.
-         Same scroll keymap as the other overlays. Needs
-         `scratch_stage_repo_root` in `config.toml`; otherwise
-         shows a placeholder. Proposal-only.
-q        quit
-```
-
-On a proposal row, `a` (approve) drives the full promotion
-ceremony when a canonical registry is configured (see [Registry
+Approving a proposal (`POST /designer/v1/proposals/{id}/decide`
+with `verb = "approve"`, Curator-gated, reached from dispatch-web
+or from designer-mcp) drives the full promotion ceremony when a
+canonical registry is configured (see [Registry
 routing](#registry-routing)).
 Three gates run first, each refusing the promotion outright:
 the required-closure guard (a non-stage0 recipe with empty
@@ -1055,35 +999,6 @@ second pass; the cleanly-licensed payload then scans `auto` and
 the gate passes with no curator step. The two passes live in
 [`license_scan::backfill_canonical_gaps`](../../designer/src/license_scan.rs)
 and `backfill_pending_candidates`.
-
-Stack: `ratatui` over `crossterm`. No background threads, no
-async runtime; the TUI is synchronous over a single sqlite
-connection. The event loop polls for input on a 2-second
-timeout and re-reads the journal each time the timeout fires --
-so rows designer writes in the background (new suggestions,
-fresh proposals) appear without operator input. The background
-refresh is suppressed while a prompt is open or the recipe view
-is up, so the refresh tick never clamps the selection out from
-under an in-flight decision. Decisions persist on keypress, so
-quitting abruptly never loses operator input. Each successful
-decide-class write best-effort wakes designer via the pidfile
-signal, matching the MCP `proposal_decide` /
-`suggestion_accept` paths.
-
-Scope: pending suggestions and pending proposals. Block review,
-rules-list inspection, journal queries -- all stay on MCP. The
-TUI is the path of least friction for the high-volume
-operator-decision workflows; the MCP surface remains the
-machine-readable contract and the place for everything outside
-that hot path.
-
-The TUI does **not** open the dispatcher socket, mutate
-recipes, or touch the candidates tree; it writes only to
-`seed_suggestions`, `curation_rules`, and `proposals` (and the
-parent-target reset that `decide_proposal(Rejected)` carries
-out). Everything else is `designer-mcp`'s job, and the TUI
-binary is a strict subset of designer's existing filesystem
-permissions.
 
 ## designer-mcp <-> designer interaction
 
@@ -1320,10 +1235,6 @@ Post-MVP slices:
   deny-rules with auto-rejection at insert time, retroactive
   application to pending rows, and one-off override via the
   `force` flag on accept (see [Curation rules](#curation-rules)).
-- **`designer review` TUI**: ratatui surface for accepting,
-  rejecting, and deriving deny-rules from pending suggestions,
-  scoped to the highest-volume operator workflow (see
-  [Operator review TUI](#operator-review-tui)).
 - **Closure-load transitive preview**: recursive expansion of
   `build_deps.needed` at seed-acceptance time, budget-capped,
   so the operator can gate whole families before designer

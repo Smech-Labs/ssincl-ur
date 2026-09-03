@@ -4,6 +4,23 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-09-02"
 notes = """
+2026-09-02 (the review TUI is gone):
+`designer review` and its 3242-line ratatui surface were removed.
+Every accept now arrives over the HTTP API with a verified token,
+which is the precondition for the registry-git work: a promotion
+that becomes a git commit must name an approver, and the TUI's
+hardcoded `decided_by = "tui"` could not. Removed with it:
+`src/review.rs`, the `review` subcommand and its help block,
+`lib.rs`'s `run_review` / `RebuildDispatcher` re-exports,
+`src/contents.rs` (a re-export the TUI was the only consumer of --
+dispatch-web reads `pkg_format::contents` directly), and
+`GatePreviewCache::overlays_for`, superseded by `gate_inputs`.
+The ratatui + crossterm deps go too: 33 crates leave Cargo.lock.
+docs/components/designer.md's "Operator review TUI" section is now
+"Promotion ceremony" -- the promotion contract and the license
+sha-set consequence lived inside that section and were kept; only
+the TUI surface prose went.
+
 2026-09-02 (rust_plan was unreachable, and the topology with it):
 42b49d48 turned designer-mcp into a pure designer-api client the day
 before, and parked rust_plan in UNROUTABLE on the grounds that it

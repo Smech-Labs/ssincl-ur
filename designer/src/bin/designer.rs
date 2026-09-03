@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use designer::{
     ClosureState, Config, DataDirs, DispatcherClient, Journal, NewSeedSuggestion, RegistrySet,
-    Runner, RebuildDispatcher, SCHEMA_VERSION, Step, SuggestionConfidence, SuggestionSource, closure,
+    Runner, SCHEMA_VERSION, Step, SuggestionConfidence, SuggestionSource, closure,
     format_recipe,
     init_data_dir, lint_recipe, lint_recipe_dir, parse_name_version_from_url,
 };
@@ -66,7 +66,6 @@ fn main() -> ExitCode {
         Some("malware-rules") => malware_rules(args),
         Some("attestation-gaps") => attestation_gaps(args),
         Some("dashboard") => dashboard(args),
-        Some("review") => review(args),
         Some("fmt") => fmt(args, false),
         Some("lint") => fmt(args, true),
         Some("run") => run(args),
@@ -338,12 +337,6 @@ usage:
                                                       suggestions). journal-only, no
                                                       dispatcher token needed. Compose with
                                                       `watch -n 5 designer dashboard`.
-    designer review                                   interactive TUI over pending seed
-                                                      suggestions. j/k navigate, a accept,
-                                                      r reject, d derive a deny-rule from
-                                                      the current row, q quit. ratatui +
-                                                      crossterm; writes seed_suggestions +
-                                                      curation_rules only.
     designer fmt <path>... [--check]
                                                       canonicalize recipe.toml files in place per
                                                       the F1-F6 rules in docs/design/recipes.md
@@ -3196,75 +3189,6 @@ fn dashboard<I: Iterator<Item = String>>(args: I) -> ExitCode {
     println!();
     println!("  decide via: designer-mcp serve <data-root> (then proposal_decide / block_resolve / suggestion_accept)");
     println!("  or query : designer status <data-root>");
-    ExitCode::SUCCESS
-}
-
-fn review<I: Iterator<Item = String>>(args: I) -> ExitCode {
-    if let Err(code) = no_args("review", args) {
-        return code;
-    }
-    let data_dir = resolve_data_dir("review");
-    let dirs = DataDirs::at(&data_dir);
-    let journal = match Journal::open_or_init(&dirs.journal_path) {
-        Ok(j) => j,
-        Err(e) => {
-            eprintln!("designer review: open journal: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    // Optional: read config to discover canonical_recipes_root
-    // (drives promote-on-approve) and scratch_stage_repo_root
-    // (drives the `c` contents overlay). Failing to read config
-    // is not fatal -- the TUI still works, the optional features
-    // just degrade to their not-configured placeholders.
-    let cfg = Config::read(&dirs.config_path).ok();
-    let registry_set = cfg.as_ref().map(|c| c.registry_set()).unwrap_or_default();
-    // Bring target rows back in sync with each registry's
-    // registry.toml before the TUI reads its first batch. See
-    // `designer::reconcile` for what this catches and why it's
-    // safe to run on every TUI start.
-    designer::reconcile_and_log(&journal, &registry_set, "designer review");
-    let scratch_stage_repo_root = cfg
-        .as_ref()
-        .and_then(|c| c.scratch_stage_repo_root.clone())
-        .map(std::path::PathBuf::from);
-    // Optional: rebuild dispatcher for post-promotion fan-out.
-    // Built from the same dispatcher socket + token + scratch
-    // stage repo the runner uses. A token-load failure is not
-    // fatal -- the TUI still works, promote just reports the
-    // rebuild list without dispatching.
-    let rebuild_dispatcher = cfg.as_ref().and_then(|c| {
-        match DispatcherClient::from_token_source(&c.dispatcher_socket, &c.dispatcher_token) {
-            Ok(client) => Some(RebuildDispatcher {
-                client,
-                stage_repo: c.scratch_stage_repo.clone(),
-            }),
-            Err(e) => {
-                eprintln!(
-                    "designer review: rebuild dispatcher disabled (token load failed: {e})"
-                );
-                None
-            }
-        }
-    });
-    // Malware promotion gate: explicit config wins, else the deploy-env
-    // <data-root>/malware when it exists. Resolved here, at the edge that
-    // already loaded config -- resolving inside the gate is what made
-    // library code read the real data root.
-    let malware_journal_dir = designer::malware_scan::resolve_journal_dir_at_edge(
-        cfg.as_ref().and_then(|c| c.malware_journal_dir.as_deref()),
-    );
-    if let Err(e) = designer::run_review(
-        &journal,
-        Some(dirs),
-        registry_set,
-        scratch_stage_repo_root,
-        rebuild_dispatcher,
-        malware_journal_dir,
-    ) {
-        eprintln!("designer review: {e}");
-        return ExitCode::FAILURE;
-    }
     ExitCode::SUCCESS
 }
 

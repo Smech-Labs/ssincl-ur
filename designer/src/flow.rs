@@ -1,5 +1,5 @@
-//! Operator-decision side-effects shared by designer-mcp and the
-//! `designer review` TUI.
+//! Operator-decision side-effects shared by every surface that
+//! decides: the designer HTTP API and designer-mcp.
 //!
 //! Accepting a seed suggestion is more than flipping
 //! `seed_suggestions.state`. The full choreography is:

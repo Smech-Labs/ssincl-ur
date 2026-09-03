@@ -65,8 +65,6 @@ rusqlite = { workspace = true }
 # dispatcher, so this adds no new supply-chain surface.
 time = { workspace = true }
 ulid = { workspace = true }
-ratatui = "0.29"
-crossterm = "0.28"
 # Classification rules support regex patterns with capture groups.
 # rust-lang/regex; mature, no fancy features used.
 regex = { version = "1", default-features = false, features = ["std"] }

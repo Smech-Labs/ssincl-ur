@@ -604,21 +604,6 @@ impl GatePreviewCache {
         })
     }
 
-    /// Every cached index for `roots`, in one borrow -- the gate needs them
-    /// together, and they come out of one walk.
-    pub(crate) fn overlays_for(
-        &mut self,
-        roots: &[PathBuf],
-    ) -> (
-        &crate::abi_index::RustlibScan,
-        &crate::abi_index::SonameOverlay,
-        &crate::abi_index::ResolutionIndex,
-    ) {
-        let at = self.stack_at(roots);
-        let idx = &self.stacks[at].indexes;
-        (&idx.rustlib, &idx.soname, &idx.resolution)
-    }
-
     /// Every input the gate chain takes off a cache, in one borrow: the three
     /// stage-repo overlays plus, when the caller is sweeping a closure, its
     /// accepted members' store index. One method because they come out of two
@@ -1481,7 +1466,7 @@ mod tests {
         let roots = vec![signed_root(&tmp.path().join("Base"))];
 
         let mut cache = GatePreviewCache::default();
-        cache.overlays_for(&roots);
+        cache.gate_inputs(&roots, None);
         assert_eq!(cache.stacks.len(), 1);
 
         cache.revalidate();
@@ -1495,7 +1480,7 @@ mod tests {
         let roots = vec![root.clone()];
 
         let mut cache = GatePreviewCache::default();
-        cache.overlays_for(&roots);
+        cache.gate_inputs(&roots, None);
 
         // A publish's visibility commit. Longer bytes, so the stamp differs
         // even where mtime granularity would not show it.
@@ -1511,7 +1496,7 @@ mod tests {
         let roots = vec![root.clone()];
 
         let mut cache = GatePreviewCache::default();
-        cache.overlays_for(&roots);
+        cache.gate_inputs(&roots, None);
 
         std::fs::write(root.join("metadata").join("targets.json"), b"{\"signed\":{}}").unwrap();
         cache.revalidate();
@@ -1526,7 +1511,7 @@ mod tests {
         let roots = vec![root];
 
         let mut cache = GatePreviewCache::default();
-        cache.overlays_for(&roots);
+        cache.gate_inputs(&roots, None);
         assert_eq!(cache.stacks.len(), 1, "one walk still serves the whole sweep");
 
         cache.revalidate();
@@ -1541,7 +1526,7 @@ mod tests {
         let roots = vec![own, floor.clone()];
 
         let mut cache = GatePreviewCache::default();
-        cache.overlays_for(&roots);
+        cache.gate_inputs(&roots, None);
 
         std::fs::write(floor.join("metadata").join("timestamp.json"), b"{\"version\":2}").unwrap();
         cache.revalidate();
@@ -1592,7 +1577,7 @@ mod tests {
         let mut cache = GatePreviewCache::default();
         for i in 0..(MAX_CACHED_STACKS + 3) {
             let roots = vec![signed_root(&tmp.path().join(format!("r{i}")))];
-            cache.overlays_for(&roots);
+            cache.gate_inputs(&roots, None);
         }
         assert_eq!(cache.stacks.len(), MAX_CACHED_STACKS);
     }

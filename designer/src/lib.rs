@@ -24,7 +24,6 @@ pub mod attestation_gaps;
 pub mod cli;
 pub mod closure;
 pub mod config;
-pub mod contents;
 pub mod decision;
 pub mod dispatcher;
 pub mod error;
@@ -47,7 +46,6 @@ pub mod recipe_fmt;
 pub mod recipe_gen;
 pub mod recipe_lint;
 pub mod reconcile;
-pub mod review;
 pub mod rust_lock;
 pub mod rows;
 pub mod rule_bundle;
@@ -72,7 +70,6 @@ pub use recipe_gen::{
     FetchAndWriteOutcome, FetchSpec, StubRecipe, VerifyMode, fetch_and_write_stub,
     parse_name_version_from_url, redo_from_recipe, write_stub,
 };
-pub use review::{RebuildDispatcher, run_review};
 pub use rule_bundle::{
     ExportOptions, ImportOptions, ImportOutcome, RuleBundle, SNAPSHOT_FILE, build_bundle,
     default_bundle_dir, export_rules, import_dir, import_rules,
