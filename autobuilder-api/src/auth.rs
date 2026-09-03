@@ -61,7 +61,9 @@ fn glob_match(pattern: &str, name: &str) -> bool {
 ///
 /// Field names are wire-stable: changing any of these is a major
 /// `API_VERSION` bump because token issuance is offline and
-/// long-lived tokens must remain parseable.
+/// long-lived tokens must remain parseable. Adding an OPTIONAL field
+/// is not such a change -- a token minted before it still verifies --
+/// which is what `name` / `email` rely on.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TokenClaims {
     /// Subject identifier (operator id, machine id, etc.).
@@ -74,4 +76,26 @@ pub struct TokenClaims {
     pub exp: i64,
     /// Must equal [`TOKEN_AUDIENCE`].
     pub aud: String,
+    /// Human name of the subject. Absent on machine tokens and on any
+    /// token minted before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Email of the subject, on the same terms as `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
+impl TokenClaims {
+    /// The subject as `Name <email>`, when the token carries both.
+    ///
+    /// An action that records who took it in something durable outside
+    /// the journal -- a promotion commit's author -- requires this and
+    /// refuses a token without it. `sub` alone identifies an account,
+    /// not a person, and an unattributable commit cannot be fixed after
+    /// the fact.
+    pub fn identity(&self) -> Option<(&str, &str)> {
+        let name = self.name.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+        let email = self.email.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+        Some((name, email))
+    }
 }

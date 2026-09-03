@@ -95,6 +95,8 @@ fn mint_token(role: Role) -> String {
         iat: now - 30,
         exp: now + 3600,
         aud: TOKEN_AUDIENCE.into(),
+        name: None,
+        email: None,
     };
     let key = Key::<64>::from(sk);
     let private = PasetoAsymmetricPrivateKey::<V4, Public>::from(key.as_slice());

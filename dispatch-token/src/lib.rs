@@ -103,6 +103,30 @@ pub fn mint_token(
     mint_with_claims(seed_hex, &default_claims(role, sub, exp_secs, now))
 }
 
+/// As [`mint_token`], with the human behind the subject.
+///
+/// A decision that ends up in a durable record outside the journal --
+/// a promotion commit, whose author is the approver -- needs a name and
+/// an email, and `sub` is an account id rather than a person. Both are
+/// optional here so machine tokens stay as they were; the surface that
+/// requires them refuses at use time, where it can say what to do.
+pub fn mint_identified(
+    seed_hex: &str,
+    role: Role,
+    sub: &str,
+    name: Option<&str>,
+    email: Option<&str>,
+    exp_secs: i64,
+) -> Result<String, Error> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs() as i64;
+    let mut claims = default_claims(role, sub, exp_secs, now);
+    claims.name = name.map(str::to_string);
+    claims.email = email.map(str::to_string);
+    mint_with_claims(seed_hex, &claims)
+}
+
 /// Clock-skew slack (seconds) subtracted from `now` for `iat`, so a
 /// verifier with no slack still accepts a token at the issuing instant.
 const IAT_SKEW_SECS: i64 = 30;
@@ -115,6 +139,8 @@ fn default_claims(role: Role, sub: &str, exp_secs: i64, now: i64) -> TokenClaims
         iat: now - IAT_SKEW_SECS,
         exp: now + exp_secs,
         aud: TOKEN_AUDIENCE.into(),
+        name: None,
+        email: None,
     }
 }
 
@@ -160,6 +186,8 @@ mod tests {
             iat: 1_000_000,
             exp: 1_003_600,
             aud: TOKEN_AUDIENCE.into(),
+            name: None,
+            email: None,
         };
         let token = mint_with_claims(TEST_SEED_HEX, &claims).unwrap();
         // Surface check only; full verifier round-trip is exercised by

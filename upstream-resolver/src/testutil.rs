@@ -131,6 +131,8 @@ pub fn token(role: autobuilder_api::Role, sub: &str) -> String {
         iat: now - 30,
         exp: now + 3600,
         aud: autobuilder_api::TOKEN_AUDIENCE.into(),
+        name: None,
+        email: None,
     };
     dispatch_token::mint_with_claims(TEST_SEED_HEX, &claims).unwrap()
 }

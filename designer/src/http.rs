@@ -2443,6 +2443,8 @@ mod tests {
             iat: now() - 30,
             exp: now() + 3600,
             aud: TOKEN_AUDIENCE.into(),
+            name: None,
+            email: None,
         };
         dispatch_token::mint_with_claims(TEST_SEED_HEX, &claims).unwrap()
     }

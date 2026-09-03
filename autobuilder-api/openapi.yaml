@@ -677,6 +677,8 @@ components:
         iat:   { type: integer, format: int64 }
         exp:   { type: integer, format: int64 }
         aud:   { type: string, enum: ['autobuilder-pipeline'] }
+        name:  { type: string, description: 'Human name behind sub. Optional; absent on machine tokens and on tokens minted before this field existed. A promotion commit is authored by the approver, so a curator token without name+email cannot approve into a git-backed registry.' }
+        email: { type: string, description: 'Email behind sub, on the same terms as name.' }
 
     ApiError:
       type: object

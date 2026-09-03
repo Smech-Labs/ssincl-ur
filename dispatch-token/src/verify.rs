@@ -194,7 +194,7 @@ fn unix_seconds_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{mint_token, mint_with_claims};
+    use crate::{mint_identified, mint_token, mint_with_claims};
     use autobuilder_api::Scope;
     use ed25519_dalek::SigningKey;
 
@@ -219,6 +219,48 @@ mod tests {
         assert_eq!(claims.sub, "auke");
         assert_eq!(claims.role, Role::Curator);
         assert_eq!(claims.aud, TOKEN_AUDIENCE);
+    }
+
+    #[test]
+    fn an_identified_token_round_trips_its_name_and_email() {
+        let token = mint_identified(
+            TEST_SEED_HEX,
+            Role::Curator,
+            "auke",
+            Some("Auke Kok"),
+            Some("sofar@foo-projects.org"),
+            3600,
+        )
+        .unwrap();
+        let claims = verifier_for_seed(TEST_SEED_HEX).verify(&token).unwrap();
+        assert_eq!(
+            claims.identity(),
+            Some(("Auke Kok", "sofar@foo-projects.org"))
+        );
+    }
+
+    #[test]
+    fn a_token_minted_before_the_identity_claims_still_verifies() {
+        // The fields are optional on purpose: the long-lived tokens
+        // already in operators' hands were minted without them.
+        let token = mint_token(TEST_SEED_HEX, Role::Curator, "auke", 3600).unwrap();
+        let claims = verifier_for_seed(TEST_SEED_HEX).verify(&token).unwrap();
+        assert_eq!(claims.sub, "auke");
+        assert_eq!(claims.identity(), None);
+    }
+
+    #[test]
+    fn a_half_identified_or_blank_identity_is_no_identity() {
+        for (name, email) in [
+            (Some("Auke Kok"), None),
+            (None, Some("sofar@foo-projects.org")),
+            (Some("   "), Some("sofar@foo-projects.org")),
+        ] {
+            let token =
+                mint_identified(TEST_SEED_HEX, Role::Curator, "auke", name, email, 3600).unwrap();
+            let claims = verifier_for_seed(TEST_SEED_HEX).verify(&token).unwrap();
+            assert_eq!(claims.identity(), None, "{name:?} / {email:?}");
+        }
     }
 
     #[test]
@@ -247,6 +289,8 @@ mod tests {
             iat: now() - 7200,
             exp: now() - 3600,
             aud: TOKEN_AUDIENCE.into(),
+            name: None,
+            email: None,
         };
         let token = mint_with_claims(TEST_SEED_HEX, &claims).unwrap();
         let v = verifier_for_seed(TEST_SEED_HEX);
@@ -263,6 +307,8 @@ mod tests {
             iat: now() + 3600,
             exp: now() + 7200,
             aud: TOKEN_AUDIENCE.into(),
+            name: None,
+            email: None,
         };
         let token = mint_with_claims(TEST_SEED_HEX, &claims).unwrap();
         let v = verifier_for_seed(TEST_SEED_HEX);
@@ -279,6 +325,8 @@ mod tests {
             iat: now() - 30,
             exp: now() + 3600,
             aud: "some-other-audience".into(),
+            name: None,
+            email: None,
         };
         let token = mint_with_claims(TEST_SEED_HEX, &claims).unwrap();
         let v = verifier_for_seed(TEST_SEED_HEX);
@@ -344,6 +392,8 @@ mod tests {
             iat: now() - 30,
             exp: now() + 3600,
             aud: TOKEN_AUDIENCE.into(),
+            name: None,
+            email: None,
         };
         assert_eq!(
             authorize(&claims, Role::Curator, None, None),
@@ -404,6 +454,8 @@ mod tests {
             iat: now() - 30,
             exp: now() + 3600,
             aud: TOKEN_AUDIENCE.into(),
+            name: None,
+            email: None,
         };
         assert_eq!(
             authorize(&claims, Role::Operator, None, Some("bootstrap-core")),
@@ -427,6 +479,8 @@ mod tests {
             iat: now() - 30,
             exp: now() + 3600,
             aud: TOKEN_AUDIENCE.into(),
+            name: None,
+            email: None,
         };
         assert_eq!(
             authorize(&claims, Role::Curator, Some("dev-core"), None),

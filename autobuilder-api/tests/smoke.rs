@@ -397,6 +397,8 @@ fn token_claims_round_trip_and_audience() {
         iat: 1_700_000_000,
         exp: 1_700_086_400,
         aud: TOKEN_AUDIENCE.into(),
+        name: None,
+        email: None,
     };
     let back = roundtrip(&claims);
     assert_eq!(back.aud, TOKEN_AUDIENCE);

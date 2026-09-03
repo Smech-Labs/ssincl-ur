@@ -383,6 +383,8 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         iat: 0,
         exp: 0,
         aud: TOKEN_AUDIENCE.into(),
+        name: Some("Auke Kok".into()),
+        email: Some("sofar@foo-projects.org".into()),
     };
     m.insert(s("TokenClaims"), Shape::Object(keys(&claims)));
 

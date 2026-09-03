@@ -1014,6 +1014,11 @@ mcp: require-bins
 WEB_AUTH_ROLE ?= admin
 WEB_AUTH_SUB  ?= $(USER)
 WEB_AUTH_EXP  ?= 8640000
+# The human behind the subject. A promotion commit is authored by the
+# approver, so a curator token without these cannot approve into a
+# git-backed registry. Defaults to this clone's git identity.
+WEB_AUTH_NAME  ?= $(shell git config user.name)
+WEB_AUTH_EMAIL ?= $(shell git config user.email)
 
 web-auth-token: require-bins
 	# The binary resolves the seed from the gated keys dir; this target
@@ -1021,7 +1026,11 @@ web-auth-token: require-bins
 	# dispatch_token::keyfile's and preferred a stale auth-dev seed,
 	# which minted tokens the verifier rejected as forgeries.
 	@sub="$(WEB_AUTH_SUB)"; [ -n "$$sub" ] || sub="$${USER:-dev}"
-	tok="$$("$(DISPATCH_BIN)" token-mint --role $(WEB_AUTH_ROLE) --sub "$$sub" --exp-secs $(WEB_AUTH_EXP))"
+	set -- --role $(WEB_AUTH_ROLE) --sub "$$sub" --exp-secs $(WEB_AUTH_EXP)
+	if [ -n "$(WEB_AUTH_NAME)" ] && [ -n "$(WEB_AUTH_EMAIL)" ]; then
+	    set -- "$$@" --name "$(WEB_AUTH_NAME)" --email "$(WEB_AUTH_EMAIL)"
+	fi
+	tok="$$("$(DISPATCH_BIN)" token-mint "$$@")"
 	echo "  minted role=$(WEB_AUTH_ROLE) sub=$$sub exp=$(WEB_AUTH_EXP)s" >&2
 	echo "  paste into the dispatch-web Designer token bar (set token):" >&2
 	printf '%s\n' "$$tok"

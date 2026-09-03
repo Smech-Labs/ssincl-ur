@@ -56,6 +56,8 @@ fn fresh_claims() -> TokenClaims {
         iat: now - 30,
         exp: now + 3600,
         aud: TOKEN_AUDIENCE.into(),
+        name: None,
+        email: None,
     }
 }
 
@@ -133,6 +135,8 @@ fn wrong_audience_rejected() {
     let (sk, pk) = test_keypair();
     let claims = TokenClaims {
         aud: "other-pipeline".into(),
+        name: None,
+        email: None,
         ..fresh_claims()
     };
     let token = mint(&sk, &claims);

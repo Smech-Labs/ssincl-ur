@@ -558,8 +558,13 @@ fn fmt_nvr(v: &Option<(String, u32)>) -> String {
 /// dispatch token-mint --auth-key-hex <32-byte-seed-hex>
 ///                     [--role admin|operator|viewer|signer]
 ///                     [--sub <subject>]
+///                     [--name <full name>] [--email <address>]
 ///                     [--exp-secs <N>]
 /// ```
+///
+/// `--name` / `--email` are the human behind `--sub`. A promotion
+/// commit is authored by the approver, so a curator token without them
+/// cannot approve into a git-backed registry.
 fn token_mint(args: &[String]) -> Result<(), Error> {
     // The seed comes from the gated keys dir by default. Passing it on the
     // command line leaks it into shell history and into `ps`, so
@@ -612,10 +617,22 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
         }
     };
 
-    let token = dispatch_token::mint_token(&seed_hex, role, &sub, exp_secs).map_err(|e| {
-        Error::ConfigInvalid {
-            message: format!("mint: {e}"),
-        }
+    // A curator token is the author of every promotion commit it
+    // approves, and git needs a name and an email for that. Optional
+    // here so machine tokens are unchanged; designer refuses a
+    // commit-producing call from a token that lacks them.
+    let name = parse_flag(args, "--name");
+    let email = parse_flag(args, "--email");
+    let token = dispatch_token::mint_identified(
+        &seed_hex,
+        role,
+        &sub,
+        name.as_deref(),
+        email.as_deref(),
+        exp_secs,
+    )
+    .map_err(|e| Error::ConfigInvalid {
+        message: format!("mint: {e}"),
     })?;
     // The expiry goes to stderr so `token-mint` still pipes cleanly, but an
     // operator is never surprised by a lifetime they did not choose.
@@ -624,6 +641,12 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
          ({} days; --exp-secs to change)",
         exp_secs / 86_400
     );
+    if matches!(role, Role::Curator | Role::Admin) && (name.is_none() || email.is_none()) {
+        eprintln!(
+            "  warning: no --name/--email, so this token cannot approve a promotion \
+             into a git-backed registry (the commit would have no author)"
+        );
+    }
     // The lattice is not a ladder, and finding that out from a 403 in the
     // middle of an approval is a poor way to learn it.
     if !matches!(role, Role::Admin) {
