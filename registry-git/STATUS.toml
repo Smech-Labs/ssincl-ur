@@ -1,0 +1,62 @@
+phase = "mvp"
+api_stable = false
+spec = "docs/design/registry-git.md"
+progress_pct = 70
+last_updated = "2026-09-02"
+notes = """
+2026-09-02 (initial scaffold):
+The commit half of "registries are git trees": designer writes the
+canonical tree as it always has, then hands the paths it wrote to this
+crate, which turns them into one commit naming the approver.
+
+Shape, and why:
+
+- `Repo::commit` stages into a PRIVATE index (`GIT_INDEX_FILE` beside
+  the repo's own, `read-tree HEAD` + `add -A -- <our pathspecs>` +
+  `write-tree` + `commit-tree` + guarded `update-ref`). The live
+  registries are not clean checkouts -- `common` currently carries 366
+  modified and 654 untracked entries -- so a commit that used the real
+  index, or an unscoped `add`, would publish hundreds of paths the
+  promotion never touched. A test asserts `.git/index` is byte-identical
+  afterwards.
+- No worktree-restoring git operation exists in this crate. `undo_ref`
+  moves the branch back and touches nothing on disk; file-level undo
+  stays with designer's RollbackLedger, which is the only thing that can
+  restore untracked content a promotion overwrote.
+- Every ref move carries an old-value guard, so an operator commit that
+  lands between preflight and commit is reported (`HeadMoved`) rather
+  than clobbered.
+- `verify_tree` reads the committed blobs back out and compares bytes and
+  modes against the working tree, instead of trying to enumerate the ways
+  a repo can rewrite content (`.gitattributes` filters, eol conversion, a
+  pathspec that missed a file). One check, and the test that proves it is
+  a `text eol=lf` attribute silently normalizing CRLF in the object.
+- Empty directories are deliberately NOT a divergence: `recipes/*/patches`
+  ships empty in the live tree, git cannot record that, and refusing
+  would make those recipes unpromotable.
+- Author is the approver, committer is the designer instance, and both
+  dates come from the journal decision timestamp -- so re-running a
+  promotion from the same journal state produces the same commit id
+  (asserted).
+
+Dirty-tree policy is refuse, per the maintainer: `preflight` rejects any
+uncommitted change at the paths the promotion will write, including
+`registry.toml`. `exempt` carries the one legitimate case, a baseline
+recipe like `filesystem` whose candidate IS its canonical directory.
+Consequence for adoption: `common` must have its WIP committed before it
+can take a promotion.
+
+37 tests (14 unit + 23 against a real git repository, fixture modelled on
+the live registry's dirty state). Zero warnings. Coverage not measured
+locally -- llvm-tools-preview is not installed on this box; the crate has
+no per-crate entry in test-coverage/config.toml and so inherits the 90.0
+default floor.
+
+Verified standalone (temporary `[workspace]` block). Next: join the
+workspace (isolated commit), then designer's promote path calls it --
+see the phasing in the registry-git plan.
+"""
+
+[blockers]
+internal = []
+external = []

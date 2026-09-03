@@ -1,0 +1,16 @@
+[package]
+name = "registry-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Commit a recipe promotion into a registry's git tree. Builds the commit through a private index so the operator's index and unrelated working-tree changes are never staged, guards every ref move with an old-value check, and verifies the committed blobs against the bytes on disk."
+
+[lib]
+
+[dependencies]
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

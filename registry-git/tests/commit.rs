@@ -1,0 +1,546 @@
+//! Every promise this crate makes, against a real git repository.
+//!
+//! The fixture deliberately models the registry as it is on a working
+//! box: a checkout that already carries unrelated modified files and
+//! whole untracked directories the operator has not committed yet.
+
+use std::path::{Path, PathBuf};
+
+use registry_git::{Identity, Message, Repo, Timestamp};
+
+const WHEN: &str = "2026-09-02T10:11:12+00:00";
+
+fn approver() -> Identity {
+    Identity::new("Auke Kok", "sofar@foo-projects.org")
+}
+
+fn service() -> Identity {
+    Identity::new("urlinux designer", "designer@ur-build.lan")
+}
+
+fn when() -> Timestamp {
+    Timestamp::new(WHEN).unwrap()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Fixture")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.org")
+        .env("GIT_COMMITTER_NAME", "Fixture")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.org")
+        .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00+00:00")
+        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+00:00")
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+}
+
+fn write(root: &Path, rel: &str, content: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, content).unwrap();
+}
+
+/// A registry repo with one committed recipe, plus the working-tree
+/// noise a real one carries.
+fn fixture() -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("common");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    write(&root, "registry.toml", "required_in_closure = \"filesystem\"\n\n[[recipe]]\npath = \"recipes/zlib\"\n");
+    write(&root, "recipes/zlib/recipe.toml", "name = \"zlib\"\nversion = \"1.3.0\"\n");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "seed"]);
+    let root2 = root.clone();
+    (tmp, root2)
+}
+
+/// The operator's uncommitted work, on paths this promotion never
+/// touches.
+fn add_unrelated_wip(root: &Path) {
+    write(root, "recipes/zlib/notes.txt", "operator scratch\n");
+    write(root, "sets/desktop.toml", "hand edit\n");
+    git(root, &["add", "sets/desktop.toml"]);
+    write(root, "sets/desktop.toml", "hand edit, again\n");
+    write(root, "recipes/handwritten/recipe.toml", "untracked recipe\n");
+}
+
+fn promote(root: &Path, name: &str, version: &str) {
+    write(
+        root,
+        &format!("recipes/{name}/recipe.toml"),
+        &format!("name = \"{name}\"\nversion = \"{version}\"\n"),
+    );
+}
+
+fn msg(subject: &str) -> Message {
+    Message::new(subject)
+        .trailer("Proposal", "01JBQTESTTESTTESTTESTTESTTE")
+        .trailer("Approved-By", "Auke Kok <sofar@foo-projects.org>")
+}
+
+#[test]
+fn a_promotion_commits_only_its_own_paths_and_leaves_the_operators_work_alone() {
+    let (_tmp, root) = fixture();
+    add_unrelated_wip(&root);
+    let index_before = std::fs::read(root.join(".git/index")).unwrap();
+
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    let sha = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+    repo.verify_tree(&sha, &paths).unwrap();
+
+    let files = git(&root, &["show", "--name-only", "--format=", &sha.to_string()]);
+    assert_eq!(files, "recipes/curl/recipe.toml");
+
+    let status = git(&root, &["status", "--porcelain"]);
+    assert!(status.contains("sets/desktop.toml"), "{status}");
+    assert!(status.contains("recipes/handwritten/"), "{status}");
+    assert!(status.contains("recipes/zlib/notes.txt"), "{status}");
+
+    assert_eq!(
+        index_before,
+        std::fs::read(root.join(".git/index")).unwrap(),
+        "the operator's index must not be touched"
+    );
+    assert!(
+        std::fs::read_dir(root.join(".git"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|e| !e.file_name().to_string_lossy().starts_with("registry-git-")),
+        "the private index must not outlive the commit"
+    );
+}
+
+#[test]
+fn the_commit_names_the_approver_as_author_and_the_service_as_committer() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    let sha = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+
+    let who = git(&root, &["show", "-s", "--format=%an|%ae|%cn|%ce", &sha.to_string()]);
+    assert_eq!(
+        who,
+        "Auke Kok|sofar@foo-projects.org|urlinux designer|designer@ur-build.lan"
+    );
+    let dates = git(&root, &["show", "-s", "--format=%aI|%cI", &sha.to_string()]);
+    for d in dates.split('|') {
+        assert!(d.starts_with("2026-09-02T10:11:12"), "{dates}");
+    }
+}
+
+#[test]
+fn the_same_promotion_twice_produces_the_same_commit_id() {
+    let one = {
+        let (_tmp, root) = fixture();
+        let repo = Repo::discover(&root).unwrap().unwrap();
+        let paths = [Path::new("recipes/curl")];
+        let head = repo.preflight(&paths, &[]).unwrap();
+        promote(&root, "curl", "8.19.0");
+        repo.commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+            .unwrap()
+    };
+    let two = {
+        let (_tmp, root) = fixture();
+        let repo = Repo::discover(&root).unwrap().unwrap();
+        let paths = [Path::new("recipes/curl")];
+        let head = repo.preflight(&paths, &[]).unwrap();
+        promote(&root, "curl", "8.19.0");
+        repo.commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+            .unwrap()
+    };
+    assert_eq!(one, two, "the date comes from the decision, not the clock");
+}
+
+#[test]
+fn replacing_a_recipe_records_the_files_it_dropped() {
+    let (_tmp, root) = fixture();
+    write(&root, "recipes/zlib/patches/old.patch", "--- a\n");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "zlib with a patch"]);
+
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/zlib")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    std::fs::remove_dir_all(root.join("recipes/zlib")).unwrap();
+    promote(&root, "zlib", "1.3.1");
+    let sha = repo
+        .commit(&paths, &msg("zlib: 1.3.1-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+    repo.verify_tree(&sha, &paths).unwrap();
+
+    let stat = git(&root, &["show", "--name-status", "--format=", &sha.to_string()]);
+    assert!(stat.contains("D\trecipes/zlib/patches/old.patch"), "{stat}");
+    assert!(stat.contains("M\trecipes/zlib/recipe.toml"), "{stat}");
+}
+
+#[test]
+fn an_untracked_recipe_directory_becomes_tracked() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/brand-new")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "brand-new", "1.0");
+    let sha = repo
+        .commit(&paths, &msg("brand-new: 1.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+    repo.verify_tree(&sha, &paths).unwrap();
+    assert_eq!(
+        git(&root, &["show", "--name-status", "--format=", &sha.to_string()]),
+        "A\trecipes/brand-new/recipe.toml"
+    );
+}
+
+#[test]
+fn an_empty_directory_is_not_a_divergence() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    std::fs::create_dir_all(root.join("recipes/curl/patches")).unwrap();
+    let sha = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+    repo.verify_tree(&sha, &paths)
+        .expect("git cannot record an empty dir, and that is inert");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_and_an_exec_bit_survive_the_round_trip() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    let script = root.join("recipes/curl/hook.sh");
+    std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("recipe.toml", root.join("recipes/curl/alias.toml")).unwrap();
+    let sha = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+    repo.verify_tree(&sha, &paths).unwrap();
+
+    let listing = git(&root, &["ls-tree", "-r", &sha.to_string(), "--", "recipes/curl"]);
+    assert!(listing.contains("100755 blob"), "{listing}");
+    assert!(listing.contains("120000 blob"), "{listing}");
+}
+
+#[test]
+fn verify_refuses_a_commit_a_filter_rewrote() {
+    let (_tmp, root) = fixture();
+    write(&root, ".gitattributes", "*.toml text eol=lf\n");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "attributes"]);
+
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    // Written with CRLF; `text` normalizes it to LF in the object, so the
+    // commit no longer holds the bytes the promotion put on disk.
+    write(&root, "recipes/curl/recipe.toml", "name = \"curl\"\r\nversion = \"8.19.0\"\r\n");
+    let sha = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+
+    let err = repo.verify_tree(&sha, &paths).unwrap_err();
+    assert!(
+        err.to_string().contains("does not match what was written"),
+        "{err}"
+    );
+}
+
+#[test]
+fn preflight_refuses_a_dirty_member_path_and_a_dirty_registry_toml() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+
+    write(&root, "recipes/zlib/recipe.toml", "hand edit\n");
+    let err = repo.preflight(&[Path::new("recipes/zlib")], &[]).unwrap_err();
+    assert!(err.to_string().contains("recipes/zlib/recipe.toml"), "{err}");
+
+    let (_tmp2, root2) = fixture();
+    let repo2 = Repo::discover(&root2).unwrap().unwrap();
+    write(&root2, "registry.toml", "hand edit\n");
+    let err = repo2.preflight(&[Path::new("registry.toml")], &[]).unwrap_err();
+    assert!(err.to_string().contains("registry.toml"), "{err}");
+}
+
+#[test]
+fn preflight_allows_an_exempt_in_place_candidate() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    write(&root, "recipes/zlib/recipe.toml", "built in place\n");
+    repo.preflight(&[Path::new("recipes/zlib")], &[Path::new("recipes/zlib")])
+        .expect("a baseline recipe is built in the canonical tree; that is the content");
+}
+
+#[test]
+fn preflight_refuses_a_detached_head_and_an_interrupted_operation() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+
+    std::fs::write(root.join(".git/MERGE_HEAD"), "deadbeef\n").unwrap();
+    let err = repo.preflight(&paths, &[]).unwrap_err();
+    assert!(err.to_string().contains("merge in progress"), "{err}");
+    std::fs::remove_file(root.join(".git/MERGE_HEAD")).unwrap();
+
+    let sha = git(&root, &["rev-parse", "HEAD"]);
+    git(&root, &["checkout", "-q", "--detach", &sha]);
+    let err = repo.preflight(&paths, &[]).unwrap_err();
+    assert!(err.to_string().contains("detached"), "{err}");
+}
+
+#[test]
+fn a_branch_that_moved_under_us_is_reported_not_clobbered() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+
+    write(&root, "sets/desktop.toml", "operator commit\n");
+    git(&root, &["add", "sets/desktop.toml"]);
+    git(&root, &["commit", "-qm", "operator got there first"]);
+    let theirs = git(&root, &["rev-parse", "HEAD"]);
+
+    let err = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap_err();
+    assert!(err.to_string().contains("moved under us"), "{err}");
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), theirs, "their commit stands");
+}
+
+#[test]
+fn undo_moves_the_ref_back_and_touches_no_file() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    let sha = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+
+    let before = std::fs::read(root.join("recipes/curl/recipe.toml")).unwrap();
+    repo.undo_ref(&sha, &head).unwrap();
+
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), head.sha.to_string());
+    assert_eq!(
+        std::fs::read(root.join("recipes/curl/recipe.toml")).unwrap(),
+        before,
+        "history undo is not file undo",
+    );
+    assert!(git(&root, &["status", "--porcelain"]).contains("recipes/curl/"));
+}
+
+#[test]
+fn recovery_finds_the_promotion_that_committed_before_the_journal_advanced() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    let sha = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+
+    write(&root, "sets/desktop.toml", "later, by hand\n");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "an operator commit on top"]);
+
+    let found = repo.trailers_between(&head.sha).unwrap();
+    assert_eq!(found.len(), 2, "HEAD is not necessarily ours");
+    let ours = found.iter().find(|(s, _)| *s == sha).expect("our commit");
+    assert!(
+        ours.1
+            .iter()
+            .any(|(k, v)| k == "Proposal" && v == "01JBQTESTTESTTESTTESTTESTTE")
+    );
+    let theirs = found.iter().find(|(s, _)| *s != sha).unwrap();
+    assert!(theirs.1.is_empty(), "a hand commit carries no trailers");
+}
+
+#[test]
+fn a_hook_cannot_gate_a_promotion_and_a_repo_identity_cannot_claim_it() {
+    let (_tmp, root) = fixture();
+    let hooks = root.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    git(&root, &["config", "user.name", "Repo Local"]);
+    git(&root, &["config", "user.email", "repo@local"]);
+
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    let sha = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+    assert_eq!(
+        git(&root, &["show", "-s", "--format=%ae", &sha.to_string()]),
+        "sofar@foo-projects.org"
+    );
+}
+
+#[test]
+fn a_registry_that_is_not_a_repository_is_not_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("buildroot");
+    std::fs::create_dir_all(root.join("recipes")).unwrap();
+    assert!(Repo::discover(&root).unwrap().is_none());
+}
+
+#[test]
+fn a_registry_nested_in_a_shared_repository_commits_repo_relative_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("recipes-repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    git(&repo_root, &["init", "-q", "-b", "main"]);
+    write(&repo_root, "common/registry.toml", "\n");
+    write(&repo_root, "base/registry.toml", "\n");
+    git(&repo_root, &["add", "-A"]);
+    git(&repo_root, &["commit", "-qm", "two registries, one repo"]);
+
+    let registry = repo_root.join("common");
+    let repo = Repo::discover(&registry).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&registry, "curl", "8.19.0");
+    let sha = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+    repo.verify_tree(&sha, &paths).unwrap();
+    assert_eq!(
+        git(&repo_root, &["show", "--name-only", "--format=", &sha.to_string()]),
+        "common/recipes/curl/recipe.toml"
+    );
+}
+
+#[test]
+fn a_path_that_climbs_out_of_the_registry_is_refused() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let err = repo.preflight(&[Path::new("../elsewhere")], &[]).unwrap_err();
+    assert!(err.to_string().contains("not inside the registry root"), "{err}");
+}
+
+#[test]
+fn a_batch_lands_as_one_commit_carrying_one_trailer_per_member() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths: Vec<PathBuf> = ["recipes/ripgrep", "recipes/serde", "recipes/tokio", "registry.toml"]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let head = repo.preflight(&refs, &[]).unwrap();
+
+    for name in ["ripgrep", "serde", "tokio"] {
+        promote(&root, name, "1.0");
+    }
+    write(
+        &root,
+        "registry.toml",
+        "required_in_closure = \"filesystem\"\n\n[[recipe]]\npath = \"recipes/zlib\"\n\n\
+         [[recipe]]\npath = \"recipes/ripgrep\"\n\n[[recipe]]\npath = \"recipes/serde\"\n\n\
+         [[recipe]]\npath = \"recipes/tokio\"\n",
+    );
+
+    let message = Message::new("flush 3 members of plan rustplan:9f3a")
+        .body_line("Closure 'rust-1.90', stage mode, all-or-none.")
+        .trailer("Member", "name=ripgrep nvr=1.0-1 origin=upstream-watcher")
+        .trailer("Member", "name=serde nvr=1.0-1 origin=abi")
+        .trailer("Member", "name=tokio nvr=1.0-1 origin=converger")
+        .trailer("Approved-By", "Auke Kok <sofar@foo-projects.org>");
+    let sha = repo
+        .commit(&refs, &message, &approver(), &service(), &when(), &head)
+        .unwrap();
+    repo.verify_tree(&sha, &refs).unwrap();
+
+    assert_eq!(git(&root, &["rev-list", "--count", &format!("{}..HEAD", head.sha)]), "1");
+    let members: Vec<_> = repo.trailers_between(&head.sha).unwrap()[0]
+        .1
+        .iter()
+        .filter(|(k, _)| k == "Member")
+        .cloned()
+        .collect();
+    assert_eq!(members.len(), 3);
+    let files = git(&root, &["show", "--name-only", "--format=", &sha.to_string()]);
+    assert!(files.contains("registry.toml"), "{files}");
+    assert!(files.contains("recipes/tokio/recipe.toml"), "{files}");
+}
+
+#[test]
+fn a_repository_with_no_commits_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("fresh");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let err = repo.preflight(&[Path::new("recipes/curl")], &[]).unwrap_err();
+    assert!(err.to_string().contains("no commits yet"), "{err}");
+}
+
+#[test]
+fn a_registry_root_that_does_not_exist_is_an_io_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let err = Repo::discover(&tmp.path().join("absent")).unwrap_err();
+    assert!(err.to_string().contains("canonicalize registry root"), "{err}");
+}
+
+#[test]
+fn verify_reports_a_file_the_commit_holds_but_the_tree_no_longer_does() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    let sha = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+
+    std::fs::remove_file(root.join("recipes/curl/recipe.toml")).unwrap();
+    let err = repo.verify_tree(&sha, &paths).unwrap_err();
+    assert!(err.to_string().contains("absent from the working tree"), "{err}");
+}
+
+#[test]
+fn head_reports_the_branch_the_promotion_will_move() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let head = repo.head().unwrap();
+    assert_eq!(head.branch, "main");
+    assert_eq!(head.sha.to_string(), git(&root, &["rev-parse", "HEAD"]));
+    assert_eq!(repo.work_root(), root.canonicalize().unwrap());
+}
