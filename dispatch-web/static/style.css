@@ -89,7 +89,7 @@ header .tokenbox {
   border-radius: 3px;
   padding: 0.2em 0.5em;
 }
-header .tokenbox .token-set { color: var(--ok); }
+header .tokenbox .token-set { color: var(--ok); cursor: help; }
 header .tokenbox .token-unset { color: var(--fail); }
 header .tokenbox button {
   background: none;

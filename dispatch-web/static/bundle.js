@@ -6051,15 +6051,14 @@
     return wrap;
   }
 
-  // Decode the `sub` (operator identity) out of a PASETO v4.public
-  // token without verifying it -- the payload is signed, not encrypted,
-  // so the JSON claims are plainly readable. Used only to label the
-  // header token box; the signature still gates every decision
-  // server-side. Returns "" on any malformed input.
-  function tokenSubject(tok) {
+  // Decode the claims out of a PASETO v4.public token without verifying
+  // it -- the payload is signed, not encrypted, so the JSON is plainly
+  // readable. Used only to label the header token box; the signature
+  // still gates every decision server-side. Null on malformed input.
+  function tokenClaims(tok) {
     try {
       const parts = tok.split(".");
-      if (parts.length < 3 || parts[0] !== "v4" || parts[1] !== "public") return "";
+      if (parts.length < 3 || parts[0] !== "v4" || parts[1] !== "public") return null;
       let b64 = parts[2].replace(/-/g, "+").replace(/_/g, "/");
       while (b64.length % 4) b64 += "=";
       const bin = atob(b64);
@@ -6068,10 +6067,48 @@
       // UTF-8 claims JSON.
       const json = new TextDecoder().decode(bytes.slice(0, Math.max(0, bytes.length - 64)));
       const claims = JSON.parse(json);
-      return claims.sub || "";
+      return claims && typeof claims === "object" ? claims : null;
     } catch (_e) {
-      return "";
+      return null;
     }
+  }
+  function tokenSubject(tok) {
+    const claims = tokenClaims(tok);
+    return (claims && claims.sub) || "";
+  }
+
+  // Hover detail for the header token badge. A token that mints cleanly
+  // and then 403s on the first promotion is indistinguishable in the
+  // badge from one that works, so name the claims that decide it: the
+  // role, the author a promotion commit needs, and the expiry (there is
+  // no refresh path, so a lapse surfaces as a bare "token expired").
+  function tokenTooltip(tok) {
+    const c = tokenClaims(tok);
+    if (!c) return "unreadable token -- not a v4.public PASETO";
+    const lines = [
+      `subject:  ${c.sub || "(none)"}`,
+      `role:     ${c.role || "(none)"}`,
+    ];
+    const name = String(c.name || "").trim();
+    const email = String(c.email || "").trim();
+    lines.push(
+      name && email
+        ? `author:   ${name} <${email}>`
+        : "author:   (none) -- this token cannot approve a promotion into a\n" +
+          "          git-backed registry; re-mint it with --name and --email",
+    );
+    if (typeof c.exp === "number") {
+      const ms = c.exp * 1000;
+      const days = Math.floor((ms - Date.now()) / 86400000);
+      const when = new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+      lines.push(`expires:  ${when}Z (${days < 0 ? "EXPIRED" : `in ${days}d`})`);
+    }
+    const scope = c.scope || {};
+    const listed = (v) => (Array.isArray(v) && v.length ? v.join(", ") : "(none)");
+    if (scope.registries || scope.stage_repos) {
+      lines.push(`scope:    registries ${listed(scope.registries)} / stage repos ${listed(scope.stage_repos)}`);
+    }
+    return lines.join("\n");
   }
 
   // Header token box: paste / clear the per-user approval token. Lives
@@ -6110,7 +6147,11 @@
       );
       return [label, setBtn];
     }
-    const label = h("span", { class: "token-set" }, tokenSubject(tok) || "authenticated");
+    const label = h(
+      "span",
+      { class: "token-set", title: tokenTooltip(tok) },
+      tokenSubject(tok) || "authenticated",
+    );
     const clearBtn = h(
       "button",
       {

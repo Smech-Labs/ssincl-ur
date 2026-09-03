@@ -3,8 +3,24 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-09-02"
+last_updated = "2026-09-03"
 notes = """
+2026-09-03 (the token badge said nothing about why a token failed):
+designer-api now records a promotion as a git commit, so a decision needs
+a token carrying name + email. A token without them mints cleanly, passes
+the role gate, and 403s on the first accept -- and the header badge, which
+showed only `sub`, looked identical either way. Hovering the badge now
+lists subject, role, author, expiry and scope, and says outright when the
+author is missing and how to re-mint. `cursor: help` on the badge so the
+tooltip is discoverable.
+
+Decoding moved from tokenSubject to a tokenClaims helper; tokenSubject is
+now a thin wrapper, so the one PASETO decode serves both.
+
+Not fixed here: explainAuth renders every 403 as "does not carry the role
+this action needs", which flatly contradicted the server's own message in
+this case (role was fine, identity was not).
+
 2026-09-02 (curation writes 422ed on the rows that needed them most):
 assign_upstream required a `pattern` for any index backend. The watcher
 CLI does not: it leaves version_regex empty and lets reconcile derive it
