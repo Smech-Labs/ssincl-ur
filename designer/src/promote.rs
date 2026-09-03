@@ -563,15 +563,6 @@ pub fn flush_closure(
     canonical_root: &Path,
     closure_id: &ClosureId,
 ) -> Result<FlushOutcome, Error> {
-    if !canonical_root.is_dir() {
-        return Err(Error::ConfigInvalid {
-            field: "canonical_recipes_root",
-            reason: format!(
-                "flush: canonical recipes root {} does not exist or is not a directory",
-                canonical_root.display()
-            ),
-        });
-    }
     let all = journal.all_targets_in_closure(closure_id)?;
     let staged: Vec<Target> = all
         .iter()
@@ -590,6 +581,68 @@ pub fn flush_closure(
         });
     }
 
+    let written = write_and_promote(journal, canonical_root, &members)?;
+    Ok(FlushOutcome {
+        flushed: written.members.iter().map(|m| m.name.clone()).collect(),
+        held,
+        rebuild_requests: written.rebuild_requests,
+        registry_updated: written.members.iter().any(|m| m.registry_updated),
+        files_copied: written.members.iter().map(|m| m.files_copied).sum(),
+    })
+}
+
+/// One member's share of a canonical write.
+struct MemberWrite {
+    name: String,
+    dest_dir: PathBuf,
+    files_copied: usize,
+    registry_updated: bool,
+}
+
+/// Everything one canonical write produced.
+struct Written {
+    members: Vec<MemberWrite>,
+    rebuild_requests: Vec<RebuildRequest>,
+}
+
+/// Write every member to canonical and advance them all to `Promoted`,
+/// as one all-or-nothing operation.
+///
+/// The single canonical-write path: a lone accept, an ABI-cascade set,
+/// and a staged flush differ only in how their member list is chosen.
+/// They used to differ in more than that -- the cascade wrote its
+/// members one at a time with a per-member state advance and no
+/// rollback record, so a failure on the third consumer of five left
+/// canonical half-written against a journal that was half-advanced.
+/// That is the same half-landed set `try_flush` already refuses to risk
+/// for a plan.
+///
+/// No promotion gate runs here. Each member cleared every gate at
+/// accept time against these same candidate bytes, and the
+/// content-drift gate pinned those bytes to the digest captured at
+/// build time.
+///
+/// Atomicity spans a filesystem and a database, so it is built rather
+/// than borrowed: snapshot `registry.toml` and move aside every
+/// destination directory that already exists, write all members, then
+/// advance them in a single journal transaction. Any failure in either
+/// half restores the tree and leaves the journal untouched. See
+/// docs/design/staged-promotion.md.
+fn write_and_promote(
+    journal: &Journal,
+    canonical_root: &Path,
+    members: &[Target],
+) -> Result<Written, Error> {
+    if !canonical_root.is_dir() {
+        return Err(Error::ConfigInvalid {
+            field: "canonical_recipes_root",
+            reason: format!(
+                "flush: canonical recipes root {} does not exist or is not a directory",
+                canonical_root.display()
+            ),
+        });
+    }
+
     let registry_path = canonical_root.join("registry.toml");
     let registry_before = match fs::read(&registry_path) {
         Ok(b) => Some(b),
@@ -600,24 +653,22 @@ pub fn flush_closure(
     fs::create_dir_all(&rollback_dir).map_err(io_err("create rollback dir", &rollback_dir))?;
 
     let mut ledger = RollbackLedger {
-        rollback_dir: rollback_dir.clone(),
-        registry_path: registry_path.clone(),
+        rollback_dir,
+        registry_path,
         registry_before,
         moved_aside: Vec::new(),
         created: Vec::new(),
     };
 
-    let mut outcome = FlushOutcome {
-        held,
-        ..Default::default()
-    };
-    for t in &members {
+    let mut written = Vec::new();
+    for t in members {
         match write_member(canonical_root, t, &mut ledger) {
-            Ok((copied, reg)) => {
-                outcome.files_copied += copied;
-                outcome.registry_updated |= reg;
-                outcome.flushed.push(t.name.clone());
-            }
+            Ok((files_copied, registry_updated)) => written.push(MemberWrite {
+                name: t.name.clone(),
+                dest_dir: canonical_root.join("recipes").join(&t.name),
+                files_copied,
+                registry_updated,
+            }),
             Err(e) => {
                 ledger.roll_back();
                 return Err(e);
@@ -632,20 +683,24 @@ pub fn flush_closure(
     }
     ledger.discard();
 
-    // Rebuild requests are gathered only after the commit: a suggester
-    // must not be re-dispatched against a promotion that rolled back.
-    for t in &members {
+    // Rebuild requests are gathered only after the journal advance: a
+    // suggester must not be re-dispatched against a promotion that
+    // rolled back.
+    let mut rebuild_requests: Vec<RebuildRequest> = Vec::new();
+    for t in members {
         for req in gather_rebuild_requests(journal, &t.name, &t.id)? {
-            if !outcome
-                .rebuild_requests
+            if !rebuild_requests
                 .iter()
                 .any(|r| r.suggester_target_id == req.suggester_target_id)
             {
-                outcome.rebuild_requests.push(req);
+                rebuild_requests.push(req);
             }
         }
     }
-    Ok(outcome)
+    Ok(Written {
+        members: written,
+        rebuild_requests,
+    })
 }
 
 /// Split the staged set into what this flush writes and what it holds,
@@ -770,11 +825,29 @@ fn write_member(
             ),
         })?;
     let dest_dir = canonical_root.join("recipes").join(&target.name);
-    ledger.stash(&dest_dir, &target.name)?;
+    // A baseline like `filesystem` has no upstream tarball, so its
+    // attempt builds the recipe in place, in the canonical tree: the
+    // candidate IS the destination. Moving that aside for rollback
+    // would move the source, and the copy would then find nothing to
+    // copy. There is also nothing to restore -- the promotion replaces
+    // no prior content -- so the ledger simply has no business here.
+    if !same_dir(&candidate_dir, &dest_dir) {
+        ledger.stash(&dest_dir, &target.name)?;
+    }
     let files_copied = copy_recipe_tree(&candidate_dir, &dest_dir)?;
     canonicalize_recipe_in_place(&dest_dir)?;
     let registry_updated = ensure_registry_entry(&ledger.registry_path, &target.name)?;
     Ok((files_copied, registry_updated))
+}
+
+/// Whether two paths name the same directory, or the first is inside
+/// the second -- the two shapes `copy_recipe_tree` treats as an
+/// in-place candidate.
+fn same_dir(candidate: &Path, dest: &Path) -> bool {
+    let (Ok(c), Ok(d)) = (fs::canonicalize(candidate), fs::canonicalize(dest)) else {
+        return false;
+    };
+    c == d || c.starts_with(&d)
 }
 
 /// Undo record for an in-progress flush. Holds the pre-flush
@@ -873,15 +946,14 @@ fn try_flush(
         // `target` is a soname-bumping dependency. The accept gate
         // guaranteed every consumer is Accepted/Promoted, so the set is
         // ready: flush the dependency, then each still-Accepted consumer.
-        let primary = flush_member(journal, canonical_root, target)?;
-        let mut also = Vec::new();
-        for c in &consumers {
-            if matches!(c.state, TargetState::Accepted) {
-                flush_member(journal, canonical_root, c)?;
-                also.push(c.name.clone());
-            }
-        }
-        return Ok(FlushResult::Flushed { primary, also });
+        let mut members = vec![target.clone()];
+        members.extend(
+            consumers
+                .iter()
+                .filter(|c| matches!(c.state, TargetState::Accepted))
+                .cloned(),
+        );
+        return flushed(journal, canonical_root, &members, target);
     }
     // `target` has no dependents: it is either a cascade consumer or a
     // standalone recipe.
@@ -901,51 +973,43 @@ fn try_flush(
         // The dependency is already canonical (promoted, or absent from
         // this closure): no ordering hazard, flush the consumer alone.
     }
-    let primary = flush_member(journal, canonical_root, target)?;
-    Ok(FlushResult::Flushed {
-        primary,
-        also: Vec::new(),
-    })
+    flushed(journal, canonical_root, std::slice::from_ref(target), target)
 }
 
-/// Write a single `Accepted` target's candidate into the canonical tree
-/// and advance it to `Promoted`. The proposal is already `Approved`
-/// (set at accept), so this is the canonical-write half only.
-fn flush_member(
+/// Write `members` and report it as the just-accepted `target`'s
+/// promotion, with the rest of the set named alongside.
+fn flushed(
     journal: &Journal,
     canonical_root: &Path,
+    members: &[Target],
     target: &Target,
-) -> Result<PromoteOutcome, Error> {
-    let candidate_dir = target
-        .recipe_path
-        .as_deref()
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-        .ok_or_else(|| Error::ConfigInvalid {
-            field: "target.recipe_path",
-            reason: format!(
-                "flush: target '{}' has no candidate recipe dir to promote",
-                target.name
-            ),
-        })?;
-    let dest_dir = canonical_root.join("recipes").join(&target.name);
-    let files_copied = copy_recipe_tree(&candidate_dir, &dest_dir)?;
-    canonicalize_recipe_in_place(&dest_dir)?;
-    let registry_updated =
-        ensure_registry_entry(&canonical_root.join("registry.toml"), &target.name)?;
-    journal.advance_target_state(&target.id, TargetState::Promoted)?;
-    let rebuild_requests = gather_rebuild_requests(journal, &target.name, &target.id)?;
-    Ok(PromoteOutcome {
-        promoted_name: target.name.clone(),
-        dest_dir,
-        files_copied,
-        registry_updated,
-        proposal_approved: true,
-        target_promoted: true,
-        rebuild_requests,
-        staged: false,
-        staged_reason: None,
-        also_flushed: Vec::new(),
+) -> Result<FlushResult, Error> {
+    let written = write_and_promote(journal, canonical_root, members)?;
+    let primary = written
+        .members
+        .iter()
+        .find(|m| m.name == target.name)
+        .ok_or(Error::NotImplemented("flush: accepted target missing from its own write"))?;
+    let also = written
+        .members
+        .iter()
+        .filter(|m| m.name != target.name)
+        .map(|m| m.name.clone())
+        .collect();
+    Ok(FlushResult::Flushed {
+        primary: PromoteOutcome {
+            promoted_name: primary.name.clone(),
+            dest_dir: primary.dest_dir.clone(),
+            files_copied: primary.files_copied,
+            registry_updated: primary.registry_updated,
+            proposal_approved: true,
+            target_promoted: true,
+            rebuild_requests: written.rebuild_requests,
+            staged: false,
+            staged_reason: None,
+            also_flushed: Vec::new(),
+        },
+        also,
     })
 }
 
@@ -4327,6 +4391,104 @@ mod tests {
         let out = flush_closure(&j, &canon, &cid).unwrap();
         assert_eq!(out.flushed, vec!["libxcrypt", "perl"]);
         assert!(out.held.is_empty());
+    }
+
+    #[test]
+    fn accepting_a_cascade_dependency_lands_the_whole_set_or_none_of_it() {
+        // The cascade used to write its members one at a time, each with
+        // its own state advance and no rollback record, so a failure on
+        // the second consumer left canonical half-written against a
+        // half-advanced journal. It shares the batch writer now.
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "cascade".into(),
+                spec_path: "/s".into(),
+            })
+            .unwrap();
+        let dep = write_candidate(tmp.path(), "libxcrypt");
+        let good = write_candidate(tmp.path(), "perl");
+        let doomed = write_candidate(tmp.path(), "shadow");
+        let (dep_pid, dep_tid) = seed_member(&j, &cid, "libxcrypt", &dep, "u");
+        let (good_pid, good_tid) =
+            seed_member(&j, &cid, "perl", &good, "abi-rebuild-of: libxcrypt@4.5.2");
+        let (doomed_pid, doomed_tid) =
+            seed_member(&j, &cid, "shadow", &doomed, "abi-rebuild-of: libxcrypt@4.5.2");
+
+        // Both consumers clear review first; neither lands, because the
+        // dependency has to reach canonical ahead of them.
+        for pid in [&good_pid, &doomed_pid] {
+            let out = promote_proposal(&j, &canon, pid, "auke", None, AbiGate::default()).unwrap();
+            assert!(out.staged, "a consumer waits for its dependency");
+        }
+        // Now break the last member's candidate, and accept the
+        // dependency -- which is what drives the whole set's write.
+        fs::remove_dir_all(&doomed).unwrap();
+        let err =
+            promote_proposal(&j, &canon, &dep_pid, "auke", None, AbiGate::default()).unwrap_err();
+        assert!(format!("{err}").contains("shadow"), "{err}");
+
+        for (name, tid) in [("libxcrypt", &dep_tid), ("perl", &good_tid), ("shadow", &doomed_tid)] {
+            assert!(
+                !canon.join("recipes").join(name).exists(),
+                "{name} reached canonical from a set that failed"
+            );
+            assert_eq!(
+                j.get_target(tid).unwrap().unwrap().state,
+                TargetState::Accepted,
+                "{name} advanced from a set that failed"
+            );
+        }
+        assert!(
+            !fs::read_to_string(canon.join("registry.toml")).unwrap().contains("perl"),
+            "registry.toml kept an entry for a member that never landed"
+        );
+    }
+
+    #[test]
+    fn a_batch_promotes_a_baseline_whose_candidate_is_its_canonical_dir() {
+        // A baseline like `filesystem` builds in place, so the rollback
+        // ledger must not move its destination aside -- that would move
+        // the candidate the copy is about to read.
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let in_place = canon.join("recipes/filesystem");
+        fs::create_dir_all(&in_place).unwrap();
+        fs::write(
+            in_place.join("recipe.toml"),
+            "[recipe]\nname = \"filesystem\"\nversion = \"1.0\"\nrelease = 1\n",
+        )
+        .unwrap();
+
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "base".into(),
+                spec_path: "/s".into(),
+            })
+            .unwrap();
+        enable_stage_mode(&j, "base");
+        let other = write_candidate(tmp.path(), "zlib");
+        let (fs_pid, fs_tid) = seed_member(&j, &cid, "filesystem", &in_place, "u");
+        let (zlib_pid, _) = seed_member(&j, &cid, "zlib", &other, "u");
+        for pid in [&fs_pid, &zlib_pid] {
+            promote_proposal(&j, &canon, pid, "auke", None, AbiGate::default()).unwrap();
+        }
+
+        let out = flush_closure(&j, &canon, &cid).unwrap();
+        assert_eq!(out.flushed, vec!["filesystem", "zlib"]);
+        assert!(
+            fs::read_to_string(in_place.join("recipe.toml"))
+                .unwrap()
+                .contains("filesystem"),
+            "the in-place candidate was moved aside and lost"
+        );
+        assert_eq!(
+            j.get_target(&fs_tid).unwrap().unwrap().state,
+            TargetState::Promoted
+        );
     }
 
     #[test]
