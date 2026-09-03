@@ -53,6 +53,113 @@ fn recipe_lint_body(a: &Value) -> Result<Value, RouteError> {
     }))
 }
 
+/// `candidate_submit` names a recipe directory, and designer-api cannot
+/// open it. The service runs `ProtectHome=yes`, `PrivateTmp=yes` and
+/// `ProtectSystem=strict`, so the caller's `/home` and `/tmp` are not in
+/// its mount namespace and a perfectly readable path comes back as "not
+/// found". The directory is therefore read here and sent as content --
+/// the same reason [`recipe_lint_body`] exists.
+///
+/// Strict where the lint adapter is lenient: a file this cannot read is
+/// an error, never a skip. A dropped sidecar makes a lint less
+/// thorough; a dropped `.patch` files a candidate that builds something
+/// else entirely.
+///
+/// A caller that already has content (a producer running server-side)
+/// passes `files` itself and is left alone.
+fn candidate_submit_body(a: &Value) -> Result<Value, RouteError> {
+    let mut body = a.clone();
+    if body.get("files").is_some() {
+        return Ok(body);
+    }
+    let path = req(a, "recipe_path")?;
+    let pb = std::path::Path::new(&path);
+    let dir = if pb.file_name() == Some(std::ffi::OsStr::new("recipe.toml")) {
+        pb.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf()
+    } else {
+        pb.to_path_buf()
+    };
+    if !dir.join("recipe.toml").is_file() {
+        return Err(RouteError::Arg(format!(
+            "candidate_submit: {}/recipe.toml not found",
+            dir.display()
+        )));
+    }
+    let files = recipe_dir_files(&dir)?;
+    let obj = body
+        .as_object_mut()
+        .ok_or_else(|| RouteError::Arg("candidate_submit: arguments must be an object".into()))?;
+    obj.remove("recipe_path");
+    // The endpoint defaulted `upstream` from the path it was handed;
+    // keep that provenance now that it never sees one.
+    obj.entry("upstream")
+        .or_insert_with(|| json!(format!("(candidate_submit of {})", dir.display())));
+    obj.insert("files".into(), Value::Array(files));
+    Ok(body)
+}
+
+/// Every file under a recipe directory, recursively, named relative to
+/// it. UTF-8 travels as `text`, anything else as base64 `b64`, so a
+/// binary in-tree source file is carried rather than silently dropped.
+/// Size caps and anything that is not a regular file are hard errors:
+/// see the strictness note on [`candidate_submit_body`]. Sorted, so the
+/// same directory always produces the same body.
+fn recipe_dir_files(dir: &std::path::Path) -> Result<Vec<Value>, RouteError> {
+    use base64::Engine as _;
+    const MAX_FILE: u64 = 1 << 20;
+    const MAX_TOTAL: u64 = 8 << 20;
+
+    let bad = |m: String| RouteError::Arg(format!("candidate_submit: {m}"));
+    let mut out = Vec::new();
+    let mut total: u64 = 0;
+    let mut stack = vec![(dir.to_path_buf(), String::new())];
+
+    while let Some((d, prefix)) = stack.pop() {
+        let entries =
+            std::fs::read_dir(&d).map_err(|e| bad(format!("read {}: {e}", d.display())))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| bad(format!("read {}: {e}", d.display())))?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)
+                .map_err(|e| bad(format!("stat {}: {e}", path.display())))?;
+            if meta.is_dir() {
+                stack.push((path, rel));
+                continue;
+            }
+            if !meta.is_file() {
+                return Err(bad(format!("{rel} is not a regular file")));
+            }
+            if meta.len() > MAX_FILE {
+                return Err(bad(format!("{rel} is {} bytes, over the {MAX_FILE}-byte per-file cap", meta.len())));
+            }
+            total += meta.len();
+            if total > MAX_TOTAL {
+                return Err(bad(format!(
+                    "recipe dir exceeds the {MAX_TOTAL}-byte total cap at {rel} -- is {} really a recipe directory?",
+                    dir.display()
+                )));
+            }
+            let bytes =
+                std::fs::read(&path).map_err(|e| bad(format!("read {}: {e}", path.display())))?;
+            match String::from_utf8(bytes) {
+                Ok(text) => out.push(json!({ "name": rel, "text": text })),
+                Err(e) => out.push(json!({
+                    "name": rel,
+                    "b64": base64::engine::general_purpose::STANDARD.encode(e.as_bytes()),
+                })),
+            }
+        }
+    }
+    out.sort_by(|x, y| x["name"].as_str().cmp(&y["name"].as_str()));
+    Ok(out)
+}
+
 /// Every readable UTF-8 file beside the recipe, one level into
 /// subdirectories, named relative to the recipe directory. Anything
 /// unreadable or not UTF-8 is skipped rather than failing the lint --
@@ -168,7 +275,10 @@ pub(crate) fn route(name: &str, a: &Value) -> Result<Call, RouteError> {
         // -- recipe surface ---------------------------------------
         "redo" => post(format!("{V1}/recipes/redo"), a),
         "recipe_lint" => post(format!("{V1}/recipes/lint"), &recipe_lint_body(a)?),
-        "candidate_submit" => post(format!("{V1}/candidates/submit"), a),
+        "candidate_submit" => post(
+            format!("{V1}/candidates/submit"),
+            &candidate_submit_body(a)?,
+        ),
         // Routable only because designer-api is reached over a unix socket:
         // the server reads `app_dir` off the same filesystem the caller
         // staged it on. The endpoint fences it to the data root.
@@ -195,7 +305,12 @@ mod tests {
         {
             for (k, spec) in props {
                 let ty = spec.get("type").and_then(Value::as_str).unwrap_or("string");
-                if ty == "string" {
+                // An array property gets an empty array: enough for a
+                // route that only asks whether content was supplied
+                // (candidate_submit) without touching the filesystem.
+                if ty == "array" {
+                    args.insert(k.clone(), json!([]));
+                } else if ty == "string" {
                     args.insert(k.clone(), json!("x"));
                 }
             }
@@ -312,11 +427,12 @@ mod tests {
     /// every upstream-watcher handoff died on `400 no files to save`.
     #[test]
     fn candidate_submit_routes_to_the_producer_endpoint_not_the_editor_save() {
-        let staged = "/var/lib/dispatcher/state/upstream-watcher/nginx";
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("recipe.toml"), "[recipe]\nname = \"nginx\"\n").unwrap();
         let args = json!({
             "closure": "dev-bumps",
             "name": "nginx",
-            "recipe_path": staged,
+            "recipe_path": dir.path().to_str().unwrap(),
             "origin": "upstream-watcher",
         });
         let c = route("candidate_submit", &args).unwrap();
@@ -324,8 +440,73 @@ mod tests {
         assert_eq!(c.path, "/designer/v1/candidates/submit");
         assert!(!c.path.ends_with("/save"), "{}", c.path);
         let body = c.body.unwrap();
-        assert_eq!(body["recipe_path"], staged);
         assert_eq!(body["origin"], "upstream-watcher");
+        // The path was resolved here, not forwarded for the server to open.
+        assert!(body.get("recipe_path").is_none());
+        assert_eq!(body["files"][0]["name"], "recipe.toml");
+    }
+
+    /// designer-api runs ProtectHome/PrivateTmp, so a `recipe_path` it
+    /// was handed verbatim would fail as "not found" for any caller
+    /// working out of a home directory. The dir is read on this side and
+    /// travels as content instead.
+    #[test]
+    fn candidate_submit_sends_the_recipe_dir_as_content() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("recipe.toml"), "[recipe]\nname = \"nft\"\n").unwrap();
+        std::fs::create_dir(dir.path().join("patches")).unwrap();
+        std::fs::write(dir.path().join("patches/0001-x.patch"), "--- a\n+++ b\n").unwrap();
+        // A sidecar that is not UTF-8 rides along base64-encoded rather
+        // than being dropped on the floor.
+        std::fs::write(dir.path().join("upstream-key.gpg"), [0xff, 0xfe, 0x00]).unwrap();
+
+        let c = route(
+            "candidate_submit",
+            &json!({"closure": "c", "name": "nft", "recipe_path": dir.path().to_str().unwrap()}),
+        )
+        .unwrap();
+        let files = c.body.unwrap()["files"].as_array().unwrap().clone();
+        let named = |n: &str| files.iter().find(|f| f["name"] == n).cloned();
+
+        assert_eq!(files.len(), 3, "{files:?}");
+        assert!(named("recipe.toml").unwrap()["text"].as_str().unwrap().contains("nft"));
+        // Nested sidecars keep their path relative to the recipe root.
+        assert_eq!(
+            named("patches/0001-x.patch").unwrap()["text"],
+            "--- a\n+++ b\n"
+        );
+        let key = named("upstream-key.gpg").unwrap();
+        assert!(key.get("text").is_none());
+        assert_eq!(key["b64"], "//4A");
+    }
+
+    /// Strict where the lint adapter is lenient: submitting a recipe
+    /// whose sidecar could not be read would build something other than
+    /// what the caller staged, so it refuses rather than skipping.
+    #[test]
+    fn candidate_submit_refuses_a_dir_with_no_recipe() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("patches.txt"), "stray").unwrap();
+        let err = route(
+            "candidate_submit",
+            &json!({"closure": "c", "name": "x", "recipe_path": dir.path().to_str().unwrap()}),
+        )
+        .unwrap_err();
+        assert!(matches!(err, RouteError::Arg(m) if m.contains("recipe.toml not found")));
+    }
+
+    /// A producer that already has content in hand is left alone.
+    #[test]
+    fn candidate_submit_passes_supplied_files_through() {
+        let files = json!([{ "name": "recipe.toml", "text": "[recipe]\n" }]);
+        let c = route(
+            "candidate_submit",
+            &json!({"closure": "c", "name": "x", "files": files}),
+        )
+        .unwrap();
+        let body = c.body.unwrap();
+        assert_eq!(body["files"], files);
+        assert!(body.get("upstream").is_none());
     }
 
     #[test]

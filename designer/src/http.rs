@@ -4775,8 +4775,15 @@ mod tests {
                 .and_then(Value::as_object)
             {
                 for (k, spec) in props {
-                    if spec.get("type").and_then(Value::as_str) == Some("string") {
-                        args.insert(k.clone(), json!("x"));
+                    match spec.get("type").and_then(Value::as_str) {
+                        Some("string") => {
+                            args.insert(k.clone(), json!("x"));
+                        }
+                        // See the note in mcp_client's twin of this helper.
+                        Some("array") => {
+                            args.insert(k.clone(), json!([]));
+                        }
+                        _ => {}
                     }
                 }
             }

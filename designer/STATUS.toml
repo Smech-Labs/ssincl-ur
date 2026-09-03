@@ -2,8 +2,56 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-09-02"
+last_updated = "2026-09-03"
 notes = """
+2026-09-03 (candidate_submit takes content, not a path):
+
+`candidate_submit` was unusable by any caller that is not already
+the dispatch user, and the reason was structural rather than a
+misconfiguration. It named a directory that **designer-api**
+dereferences, and designer-api.service runs ProtectHome=yes,
+PrivateTmp=yes and ProtectSystem=strict -- so the caller's /home and
+/tmp are not in its mount namespace and a perfectly readable path
+came back "recipe.toml not found". Meanwhile designer.md *requires*
+that path to resolve outside the data root, naming "a git checkout,
+an export dir" as the cases (closure.rs's own test asserts
+/home/dev/external/clang is valid). Both rules are individually
+right and their intersection is empty: there is no directory an
+agent can write that designer-api can read. Several sessions burned
+turns hunting for one.
+
+So the recipe now travels as content. `files: [{name, text}]`, or
+`{name, b64}` for a sidecar that is not UTF-8, exactly the shape the
+editor's candidate-save endpoint already took. designer-mcp converts
+`recipe_path` into `files` on the *caller's* side, so callers keep
+the same spelling and a staging dir under $HOME finally works.
+Server-side the content lands in a fresh candidates/<name>/submit-<ulid>/
+-- the one location the data-root guard already exempts, for the same
+reason it exempts the web new-recipe stub -- and the existing submit
+path clones out of it unchanged. No new invariant: dedup, the name
+check, reopen and build_deps seeding are all untouched.
+
+Three things worth knowing:
+
+- This is the same fix `recipe_lint` got in 7f62358b, and its
+  `recipe_lint_body`/`sidecars` adapter is the model. The submit
+  adapter is deliberately *stricter*: an unreadable sidecar is an
+  error, never a skip. A dropped sidecar makes a lint less thorough;
+  a dropped .patch files a candidate that builds something else.
+- `route()` is no longer pure for this tool -- it reads the caller's
+  disk. Both `dummy_args` helpers now fill array properties so the
+  two generic routing tests exercise the pass-through branch instead
+  of stat-ing a path named "x".
+- Rollout is ordered: **designer-api first, then designer-mcp**. A new
+  api with an old mcp still works (the path branch is kept for
+  producers that genuinely run as dispatch, and the upstream-watcher
+  is one). A new mcp against an old api would send `files` to an
+  endpoint that demands `recipe_path`.
+
+`rust_plan`'s `app_dir` has the identical defect and is deliberately
+not fixed the same way -- it is a whole Cargo workspace, not a handful
+of text files. It stays producer-side and is now documented as such.
+
 2026-09-02 (a promotion is now a commit):
 Registries are git trees, and accepting a proposal writes the history.
 The promote path copies the candidate in as before, then commits

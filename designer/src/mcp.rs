@@ -570,18 +570,19 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "candidate_submit",
                 "description":
-                    "File an externally-produced candidate recipe as a build target (the upstream-watcher version-bump handoff). `recipe_path` is an absolute dir holding a complete recipe.toml whose [recipe].name matches `name`; it is cloned into a fresh candidate under data/designer/candidates/<name>/<ulid>/ verbatim -- no release bump, the producer already stamped the version/release it wants built. Files the clone into the named closure, which must already exist -- create it first with closure_create (paused by default); candidate_submit no longer auto-creates a missing closure and will error if you skip that step. A same-name target is reopened against the new candidate. Designer-side idempotency: if the closure's same-name target already carries a candidate with the same version+release, nothing is cloned or reopened and the existing target is returned with deduped=true -- safe for producers that re-submit after losing their own dedup state. `upstream` (optional) records free-text provenance on the target row. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. The submitted dir is read-only input; promotion into the canonical tree stays human-gated via proposal_decide. build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir.",
+                    "File an externally-produced candidate recipe as a build target (the upstream-watcher version-bump handoff). Give the recipe as EITHER `files` (recommended, and what designer-mcp sends) -- the recipe dir's contents as [{name, text}] or [{name, b64}] for non-UTF-8, relative names like \"patches/0001-x.patch\", and recipe.toml is required -- OR `recipe_path`, an absolute dir on THE SERVER'S filesystem. Exactly one. Prefer `files`: designer-api runs with ProtectHome/PrivateTmp/ProtectSystem=strict, so a `recipe_path` under /home or /tmp is invisible to it and fails as \"recipe.toml not found\" no matter how readable it is to you; only a producer running as the dispatch user can use it. designer-mcp reads `recipe_path` on the CALLER's side and converts it to `files` automatically, so callers keep passing `recipe_path`. Either way the recipe is cloned into a fresh candidate under data/designer/candidates/<name>/<ulid>/ verbatim -- no release bump, the producer already stamped the version/release it wants built. The [recipe].name must match `name`. Files the clone into the named closure, which must already exist -- create it first with closure_create (paused by default); candidate_submit no longer auto-creates a missing closure and will error if you skip that step. A same-name target is reopened against the new candidate. Designer-side idempotency: if the closure's same-name target already carries a candidate with the same version+release, nothing is cloned or reopened and the existing target is returned with deduped=true -- safe for producers that re-submit after losing their own dedup state. `upstream` (optional) records free-text provenance on the target row. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. The submitted dir is read-only input; promotion into the canonical tree stays human-gated via proposal_decide. build_deps.needed entries not already in the closure are auto-seeded as suggestions. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "closure":     { "type": "string" },
                         "name":        { "type": "string" },
                         "recipe_path": { "type": "string" },
+                        "files":       { "type": "array" },
                         "upstream":    { "type": "string" },
                         "origin":      { "type": "string" },
                         "cause":       { "type": "string" }
                     },
-                    "required": ["closure", "name", "recipe_path"],
+                    "required": ["closure", "name"],
                     "additionalProperties": false
                 }
             },
@@ -2274,31 +2275,149 @@ fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     }))
 }
 
+/// A directory that only exists to be cloned out of. Submitted content
+/// is written here, `submit_candidate_into_closure` copies it into the
+/// target's real candidate dir, and this goes away.
+struct ScratchCandidate(std::path::PathBuf);
+
+impl Drop for ScratchCandidate {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Write submitted recipe content into a fresh directory under
+/// designer's own candidate staging area. That location is the one
+/// `submit_candidate_into_closure`'s data-root guard exempts, and for
+/// the same reason it exempts the web new-recipe stub: a directory
+/// designer just wrote is by construction an isolated copy and cannot
+/// alias a recipe in the canonical tree.
+///
+/// Every rejection here is loud. Silently dropping a `.patch` would
+/// file a candidate that builds something other than what was
+/// submitted, which is worse than refusing the submit.
+fn stage_submitted_files(
+    dirs: &crate::layout::DataDirs,
+    name: &str,
+    files: &[Value],
+) -> Result<ScratchCandidate, String> {
+    use base64::Engine as _;
+    use std::path::{Component, Path};
+
+    let dir = dirs
+        .candidates
+        .join(name)
+        .join(format!("submit-{}", ulid::Ulid::new()));
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("candidate_submit: create {}: {e}", dir.display()))?;
+    // From here on the dir is owned by the guard, so an early return cleans up.
+    let guard = ScratchCandidate(dir.clone());
+
+    let mut saw_recipe = false;
+    for f in files {
+        let fname = f
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "candidate_submit: every files[] entry needs a name".to_string())?;
+        let rel = Path::new(fname);
+        if rel.is_absolute()
+            || rel.components().any(|c| {
+                matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
+        {
+            return Err(format!("candidate_submit: unsafe path {fname:?}"));
+        }
+        let text = f.get("text").and_then(Value::as_str);
+        let b64 = f.get("b64").and_then(Value::as_str);
+        let bytes = match (text, b64) {
+            (Some(t), None) => t.as_bytes().to_vec(),
+            (None, Some(b)) => base64::engine::general_purpose::STANDARD
+                .decode(b)
+                .map_err(|e| format!("candidate_submit: {fname} has invalid base64: {e}"))?,
+            (Some(_), Some(_)) => {
+                return Err(format!("candidate_submit: {fname} has both text and b64"));
+            }
+            (None, None) => {
+                return Err(format!("candidate_submit: {fname} has neither text nor b64"));
+            }
+        };
+        if rel == Path::new("recipe.toml") {
+            saw_recipe = true;
+        }
+        let dest = dir.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("candidate_submit: create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&dest, &bytes)
+            .map_err(|e| format!("candidate_submit: write {}: {e}", dest.display()))?;
+    }
+    if !saw_recipe {
+        return Err("candidate_submit: files[] must include recipe.toml".to_string());
+    }
+    Ok(guard)
+}
+
 pub(crate) fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let closure = arg_string(args, "closure")?;
     let name = arg_string(args, "name")?;
-    let recipe_path = arg_string(args, "recipe_path")?;
-    let upstream = args
-        .get("upstream")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("(candidate_submit of {recipe_path})"));
     let attribution = arg_attribution("candidate_submit", args)?;
 
     let dirs = ctx.data_dirs.as_ref().ok_or_else(|| {
         "candidate_submit: designer-mcp was started without a data dir".to_string()
     })?;
-    let src = std::path::Path::new(&recipe_path);
-    if !src.is_absolute() {
-        return Err(format!(
-            "candidate_submit: recipe_path {recipe_path:?} must be absolute (the server does not share the producer's cwd)"
-        ));
-    }
-    if !src.join("recipe.toml").is_file() {
-        return Err(format!(
-            "candidate_submit: {recipe_path}/recipe.toml not found"
-        ));
-    }
+
+    // The recipe arrives as content or as a server-side path, never both.
+    // Content is the agent-facing form: designer-api's sandbox hides the
+    // caller's filesystem, so a path only works for a producer already
+    // running as the dispatch user. See docs/components/designer.md.
+    let inline = args.get("files").and_then(Value::as_array);
+    let path_arg = args.get("recipe_path").and_then(Value::as_str);
+    // Held to the end of the call: dropping it deletes the staged dir.
+    let _scratch;
+    let (src, default_upstream) = match (inline, path_arg) {
+        (Some(_), Some(_)) => {
+            return Err(
+                "candidate_submit: pass files or recipe_path, not both".to_string()
+            );
+        }
+        (None, None) => {
+            return Err(
+                "candidate_submit: needs files (the recipe dir's contents) or recipe_path"
+                    .to_string(),
+            );
+        }
+        (Some(files), None) => {
+            _scratch = stage_submitted_files(dirs, &name, files)?;
+            (
+                _scratch.0.clone(),
+                format!("(candidate_submit of {name} content)"),
+            )
+        }
+        (None, Some(recipe_path)) => {
+            let src = std::path::PathBuf::from(recipe_path);
+            if !src.is_absolute() {
+                return Err(format!(
+                    "candidate_submit: recipe_path {recipe_path:?} must be absolute (the server does not share the producer's cwd)"
+                ));
+            }
+            if !src.join("recipe.toml").is_file() {
+                return Err(format!(
+                    "candidate_submit: {recipe_path}/recipe.toml not found -- designer-api reads this path in its own mount namespace, and /home and /tmp are not in it; submit the recipe as `files` instead"
+                ));
+            }
+            (src, format!("(candidate_submit of {recipe_path})"))
+        }
+    };
+    let src = src.as_path();
+    let upstream = args
+        .get("upstream")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or(default_upstream);
 
     let topology = ctx.topology();
     let stack =
@@ -5683,6 +5802,122 @@ host_only = []
         let cand_toml = std::fs::read_to_string(cand.join("recipe.toml")).unwrap();
         assert!(cand_toml.contains("version = \"2.0.0\""), "{cand_toml}");
         assert!(cand_toml.contains("release = 1"), "{cand_toml}");
+    }
+
+    /// The agent-facing shape: the recipe arrives as content, because
+    /// designer-api cannot open a path in the caller's filesystem
+    /// (ProtectHome/PrivateTmp/ProtectSystem=strict). Content lands in a
+    /// real candidate exactly as a path-submitted dir would.
+    #[test]
+    fn candidate_submit_files_a_target_from_inline_content() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        seed_closure(&j, "upstream-bumps");
+        let ctx = submit_ctx(&j, tmp.path());
+
+        let v = call_with_ctx(&ctx, "candidate_submit", json!({
+            "closure": "upstream-bumps",
+            "name": "widget",
+            "files": [
+                { "name": "recipe.toml",
+                  "text": "[recipe]\nname = \"widget\"\nversion = \"2.0.0\"\nrelease = 1\n" },
+                { "name": "patches/0001-x.patch", "text": "--- a\n+++ b\n" },
+                // 0xff 0xfe 0x00 -- not UTF-8, so it travels base64.
+                { "name": "key.gpg", "b64": "//4A" },
+            ],
+        }));
+        assert_eq!(v["result"]["isError"], json!(false), "{}", tool_text(&v));
+        let p = payload(&v);
+        assert_eq!(p["deduped"], json!(false));
+
+        let cand = std::path::PathBuf::from(p["candidate_dir"].as_str().unwrap());
+        assert!(cand.starts_with(tmp.path().join("designer")));
+        let toml = std::fs::read_to_string(cand.join("recipe.toml")).unwrap();
+        assert!(toml.contains("version = \"2.0.0\""), "{toml}");
+        // Nested sidecars and binary blobs survive the round trip.
+        assert_eq!(
+            std::fs::read_to_string(cand.join("patches/0001-x.patch")).unwrap(),
+            "--- a\n+++ b\n"
+        );
+        assert_eq!(std::fs::read(cand.join("key.gpg")).unwrap(), [0xff, 0xfe, 0x00]);
+
+        let closure = j.closure_by_name("upstream-bumps").unwrap().unwrap();
+        let target = j.target_by_name_in_closure(&closure.id, "widget").unwrap().unwrap();
+        assert_eq!(target.state, TargetState::Pending);
+
+        // The staging dir the content was written to is gone; only the
+        // clone survives.
+        let staged: Vec<_> = std::fs::read_dir(tmp.path().join("designer/candidates/widget"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("submit-"))
+            .collect();
+        assert!(staged.is_empty(), "staging dir left behind: {staged:?}");
+    }
+
+    /// Inline content dedups on the same (name, version, release) as a
+    /// path submit does -- which is why re-filing a fix for a candidate
+    /// that already failed has to bump `release`.
+    #[test]
+    fn candidate_submit_inline_content_dedups_on_nvr() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        seed_closure(&j, "upstream-bumps");
+        let ctx = submit_ctx(&j, tmp.path());
+        let args = |release: u32| json!({
+            "closure": "upstream-bumps",
+            "name": "widget",
+            "files": [{ "name": "recipe.toml", "text": format!(
+                "[recipe]\nname = \"widget\"\nversion = \"2.0.0\"\nrelease = {release}\n") }],
+        });
+
+        let first = payload(&call_with_ctx(&ctx, "candidate_submit", args(1)));
+        assert_eq!(first["deduped"], json!(false));
+        let same = payload(&call_with_ctx(&ctx, "candidate_submit", args(1)));
+        assert_eq!(same["deduped"], json!(true));
+        // A revved release is a different candidate, and reopens.
+        let revved = payload(&call_with_ctx(&ctx, "candidate_submit", args(2)));
+        assert_eq!(revved["deduped"], json!(false));
+        assert_eq!(revved["target_id"], first["target_id"]);
+        assert_ne!(revved["candidate_dir"], first["candidate_dir"]);
+    }
+
+    #[test]
+    fn candidate_submit_rejects_bad_content() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        seed_closure(&j, "upstream-bumps");
+        let ctx = submit_ctx(&j, tmp.path());
+        let recipe = json!({ "name": "recipe.toml", "text": "[recipe]\nname = \"widget\"\n" });
+        let call = |extra: Value| {
+            let mut a = json!({ "closure": "upstream-bumps", "name": "widget" });
+            let o = a.as_object_mut().unwrap();
+            for (k, v) in extra.as_object().unwrap() {
+                o.insert(k.clone(), v.clone());
+            }
+            tool_text(&call_with_ctx(&ctx, "candidate_submit", a))
+        };
+
+        // Neither form, and both forms, are equally refused.
+        assert!(call(json!({})).contains("needs files"), "{}", call(json!({})));
+        let both = call(json!({ "files": [recipe.clone()], "recipe_path": "/x" }));
+        assert!(both.contains("not both"), "{both}");
+        // Content with no recipe.toml is not a recipe.
+        let no_toml = call(json!({ "files": [{ "name": "patches/a.patch", "text": "x" }] }));
+        assert!(no_toml.contains("must include recipe.toml"), "{no_toml}");
+        // A name that would escape the staging dir.
+        let escape = call(json!({ "files": [recipe.clone(), { "name": "../evil", "text": "x" }] }));
+        assert!(escape.contains("unsafe path"), "{escape}");
+        // A blob that is neither text nor b64, and one that is both.
+        let empty = call(json!({ "files": [recipe.clone(), { "name": "a" }] }));
+        assert!(empty.contains("neither text nor b64"), "{empty}");
+        let ambiguous =
+            call(json!({ "files": [recipe, { "name": "a", "text": "x", "b64": "eA==" }] }));
+        assert!(ambiguous.contains("both text and b64"), "{ambiguous}");
+
+        // Nothing was filed by any of them.
+        let closure = j.closure_by_name("upstream-bumps").unwrap().unwrap();
+        assert!(j.target_by_name_in_closure(&closure.id, "widget").unwrap().is_none());
     }
 
     #[test]
