@@ -93,6 +93,10 @@ pub struct ApiState {
     /// a fresh walk of every stage repo in the stack. Entries are dropped as
     /// soon as their repos move; see [`crate::decision::GatePreviewCache`].
     pub gate_cache: Mutex<crate::decision::GatePreviewCache>,
+    /// This instance's commit identity: the committer every promotion
+    /// commit carries. The author comes from the approver's token, per
+    /// request. `Config::git.committer()` fills it.
+    pub committer: registry_git::Identity,
 }
 
 /// A live topology fetcher: resolves the dispatcher's current layout snapshot,
@@ -137,6 +141,29 @@ impl ApiState {
             scratch_stage_repo_root: self.scratch_stage_repo_root.clone(),
             topology: self.topology_fetch.as_ref().and_then(|f| f()),
             malware_journal_dir: self.malware_journal_dir.clone(),
+            // Only approve commits, and only it carries the caller's
+            // identity: see `decision_ctx_as`.
+            commit_as: None,
+        }
+    }
+
+    /// The decision context for a verb that may write a commit. The
+    /// approver is the request's own verified token, never anything
+    /// this process holds -- an author picked up from configuration
+    /// would be a claim about a person rather than a record of one.
+    fn decision_ctx_as<'a>(
+        &'a self,
+        journal: &'a Journal,
+        claims: &TokenClaims,
+    ) -> DecisionCtx<'a> {
+        let commit_as = claims.identity().map(|(name, email)| crate::decision::CommitAs {
+            approver: registry_git::Identity::new(name, email),
+            approver_sub: claims.sub.clone(),
+            committer: self.committer.clone(),
+        });
+        DecisionCtx {
+            commit_as,
+            ..self.decision_ctx(journal)
         }
     }
 
@@ -442,8 +469,8 @@ pub fn handle_request(
             })
         }
         ("POST", ["closures", name, "flush"]) => {
-            guarded(state, auth_header, Role::Curator, |_claims, st| {
-                closure_flush(st, name)
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                closure_flush(st, claims, name)
             })
         }
         ("POST", ["targets", id, "revert-accept"]) => {
@@ -679,7 +706,7 @@ fn target_revert_accept(state: &ApiState, claims: &TokenClaims, id: &str) -> Htt
 /// Flush a closure's staged batch to canonical as one all-or-nothing
 /// operation. Runs no promotion gates: each member cleared every gate
 /// at accept time against these same candidate bytes.
-fn closure_flush(state: &ApiState, name: &str) -> HttpResponse {
+fn closure_flush(state: &ApiState, claims: &TokenClaims, name: &str) -> HttpResponse {
     let journal = state.journal();
     let closure = match journal.closure_by_name(name) {
         Ok(Some(c)) => c,
@@ -699,7 +726,19 @@ fn closure_flush(state: &ApiState, name: &str) -> HttpResponse {
                 )
             }
         };
-    match crate::promote::flush_closure(&journal, &root, &closure.id) {
+    let mode = state.registry_set.git_mode_for(closure.registry.as_deref());
+    let approver = match approver_identity(claims, mode) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let git = approver.as_ref().map(|id| crate::promote::GitCommit {
+        mode,
+        registry: &registry,
+        approver: id,
+        approver_sub: &claims.sub,
+        committer: &state.committer,
+    });
+    match crate::promote::flush_closure(&journal, &root, &closure.id, git.as_ref()) {
         Ok(o) => {
             drop(journal);
             let woken = wake_after(state);
@@ -713,6 +752,7 @@ fn closure_flush(state: &ApiState, name: &str) -> HttpResponse {
                 })).collect::<Vec<_>>(),
                 "files_copied": o.files_copied,
                 "registry_updated": o.registry_updated,
+                "commit": o.commit.as_ref().map(|c| c.to_string()),
                 "rebuild_requests": o.rebuild_requests.iter().map(|r| json!({
                     "suggester_name": r.suggester_name,
                     "reason": r.reason,
@@ -722,6 +762,50 @@ fn closure_flush(state: &ApiState, name: &str) -> HttpResponse {
         }
         Err(e) => HttpResponse::err(409, e.to_string()),
     }
+}
+
+/// The commit author for this request, or `None` when this registry
+/// does not commit.
+///
+/// A registry that commits requires a token carrying both `name` and
+/// `email`: `sub` names an account, and a commit that cannot name a
+/// person cannot be corrected after the fact. The refusal says which
+/// token to re-mint rather than failing somewhere deeper.
+fn approver_identity(
+    claims: &TokenClaims,
+    mode: crate::config::GitMode,
+) -> Result<Option<registry_git::Identity>, HttpResponse> {
+    if matches!(mode, crate::config::GitMode::Off) {
+        return Ok(None);
+    }
+    match claims.identity() {
+        Some((name, email)) => Ok(Some(registry_git::Identity::new(name, email))),
+        None => Err(HttpResponse::err(
+            403,
+            format!(
+                "this registry records promotions as git commits, and a commit needs an \
+                 author. Token '{}' carries no name/email: re-mint it with \
+                 `dispatch token-mint --name \"...\" --email \"...\"`.",
+                claims.sub
+            ),
+        )),
+    }
+}
+
+/// The commit mode of the registry a proposal would promote into.
+/// An unresolvable proposal answers `Off`: the decision path refuses it
+/// for its own reasons, and this must not pre-empt that message.
+fn proposal_git_mode(
+    state: &ApiState,
+    journal: &Journal,
+    id: &ProposalId,
+) -> crate::config::GitMode {
+    let registry = journal
+        .get_proposal(id)
+        .ok()
+        .flatten()
+        .and_then(|p| closure_registry_for_target(journal, &p.target_id));
+    state.registry_set.git_mode_for(registry.as_deref())
 }
 
 fn wake_after(state: &ApiState) -> bool {
@@ -1100,11 +1184,20 @@ fn proposal_decide(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
     let note = opt_str(body, "note");
     let id = ProposalId::from(id);
     let journal = state.journal();
+    // An approve into a committing registry authors a commit, so it
+    // needs the human behind the token before anything is written.
+    // Reject and withdraw touch no registry and need no identity.
+    if matches!(verb, decision::ProposalVerb::Approve) {
+        let mode = proposal_git_mode(state, &journal, &id);
+        if let Err(refusal) = approver_identity(claims, mode) {
+            return refusal;
+        }
+    }
     // Journal first, then the gate cache -- the order `proposal_gates` takes
     // them in, and the only two holders of both.
     let mut cache = state.gate_cache();
     let out = match decision::decide_proposal(
-        &state.decision_ctx(&journal),
+        &state.decision_ctx_as(&journal, claims),
         &id,
         verb,
         &claims.sub,
@@ -1134,6 +1227,7 @@ fn proposal_decide(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
     }
     if let Some(pr) = &out.promote {
         resp["promoted"] = json!({
+            "commit": pr.commit.as_ref().map(|c| c.to_string()),
             "name": pr.promoted_name,
             "dest_dir": pr.dest_dir.display().to_string(),
             "files_copied": pr.files_copied,
@@ -2435,7 +2529,22 @@ mod tests {
         SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
     }
 
+    /// An operator's token: identified, because a real one is. The
+    /// unidentified case is a specific test, not the baseline.
     fn token(role: Role, sub: &str, scope: Scope) -> String {
+        claims_token(role, sub, scope, Some(("Auke Kok", "sofar@foo-projects.org")))
+    }
+
+    fn anonymous_token(role: Role, sub: &str) -> String {
+        claims_token(role, sub, Scope::unrestricted(), None)
+    }
+
+    fn claims_token(
+        role: Role,
+        sub: &str,
+        scope: Scope,
+        identity: Option<(&str, &str)>,
+    ) -> String {
         let claims = TokenClaims {
             sub: sub.into(),
             role,
@@ -2443,8 +2552,8 @@ mod tests {
             iat: now() - 30,
             exp: now() + 3600,
             aud: TOKEN_AUDIENCE.into(),
-            name: None,
-            email: None,
+            name: identity.map(|(n, _)| n.to_string()),
+            email: identity.map(|(_, e)| e.to_string()),
         };
         dispatch_token::mint_with_claims(TEST_SEED_HEX, &claims).unwrap()
     }
@@ -2456,6 +2565,7 @@ mod tests {
         std::mem::forget(dir);
         ApiState {
             gate_cache: Mutex::default(),
+            committer: registry_git::Identity::new("test designer", "designer@test"),
             journal: Mutex::new(journal),
             verifier: verifier(),
             registry: registry.map(|s| s.to_string()),
@@ -2722,6 +2832,7 @@ mod tests {
         std::mem::forget(dir);
         ApiState {
             gate_cache: Mutex::default(),
+            committer: registry_git::Identity::new("test designer", "designer@test"),
             journal: Mutex::new(journal),
             verifier: verifier(),
             registry: registry.map(|s| s.to_string()),
@@ -2957,6 +3068,89 @@ mod tests {
             "body: {}",
             r.body
         );
+    }
+
+    fn committing_state(root: &std::path::Path) -> ApiState {
+        let mut st = state_with(Some("base"));
+        let mut cfg = crate::config::Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.registries = vec![crate::config::RegistryRoot {
+            name: "base".into(),
+            root: root.to_str().unwrap().into(),
+            stage_repo: Some("Base".into()),
+            git: Some(crate::config::GitMode::Required),
+        }];
+        st.registry_set = cfg.registry_set();
+        st
+    }
+
+    #[test]
+    fn a_flush_into_a_committing_registry_refuses_an_anonymous_token() {
+        // The refusal has to come before anything is written: a commit
+        // that cannot name its author cannot be fixed afterwards.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("recipes/base");
+        std::fs::create_dir_all(root.join("recipes")).unwrap();
+        let st = committing_state(&root);
+        seed_closure_row(&st, "stage1");
+
+        let tok = anonymous_token(Role::Curator, "c");
+        let r = handle_request(
+            &st,
+            "POST",
+            "/designer/v1/closures/stage1/flush",
+            Some(&format!("Bearer {tok}")),
+            "{}",
+        );
+        assert_eq!(r.status, 403, "body: {}", r.body);
+        let msg = r.body["error"].as_str().unwrap();
+        assert!(msg.contains("no name/email"), "{msg}");
+        assert!(msg.contains("token-mint"), "it must say how to fix it: {msg}");
+    }
+
+    #[test]
+    fn a_flush_into_a_committing_registry_accepts_an_identified_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("recipes/base");
+        std::fs::create_dir_all(root.join("recipes")).unwrap();
+        let st = committing_state(&root);
+        seed_closure_row(&st, "stage1");
+
+        let r = post(&st, "/designer/v1/closures/stage1/flush", Role::Curator, "{}");
+        // Nothing is staged, so this gets as far as an empty batch --
+        // past the identity gate, which is the point.
+        assert_eq!(r.status, 200, "body: {}", r.body);
+        assert_eq!(r.body["flushed"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn an_approve_into_a_non_committing_registry_needs_no_identity() {
+        // Only a registry that records history needs an author; the
+        // identity gate must not leak into every other deployment.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("recipes/base");
+        std::fs::create_dir_all(root.join("recipes")).unwrap();
+        let mut st = committing_state(&root);
+        let mut cfg = crate::config::Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.registries = vec![crate::config::RegistryRoot {
+            name: "base".into(),
+            root: root.to_str().unwrap().into(),
+            stage_repo: Some("Base".into()),
+            git: Some(crate::config::GitMode::Off),
+        }];
+        st.registry_set = cfg.registry_set();
+        seed_closure_row(&st, "stage1");
+
+        let tok = anonymous_token(Role::Curator, "c");
+        let r = handle_request(
+            &st,
+            "POST",
+            "/designer/v1/closures/stage1/flush",
+            Some(&format!("Bearer {tok}")),
+            "{}",
+        );
+        assert_eq!(r.status, 200, "body: {}", r.body);
     }
 
     #[test]
@@ -3649,6 +3843,7 @@ mod tests {
 
         ApiState {
             gate_cache: Mutex::default(),
+            committer: registry_git::Identity::new("test designer", "designer@test"),
             journal: Mutex::new(journal),
             verifier: verifier(),
             registry: Some(registry.to_string()),

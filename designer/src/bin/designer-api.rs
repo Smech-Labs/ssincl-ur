@@ -207,6 +207,11 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         stage_repo,
         data_dirs: Some(dirs.clone()),
         topology_fetch,
+        committer: {
+            let git = config.as_ref().map(|c| c.git.clone()).unwrap_or_default();
+            let (name, email) = git.committer();
+            registry_git::Identity::new(name, email)
+        },
     });
 
     // Under activation systemd owns the path and `socket` is only the

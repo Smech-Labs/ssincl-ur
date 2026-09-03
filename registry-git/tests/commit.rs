@@ -93,7 +93,7 @@ fn msg(subject: &str) -> Message {
 fn a_promotion_commits_only_its_own_paths_and_leaves_the_operators_work_alone() {
     let (_tmp, root) = fixture();
     add_unrelated_wip(&root);
-    let index_before = std::fs::read(root.join(".git/index")).unwrap();
+    let staged_before = git(&root, &["diff", "--cached", "--name-only"]);
 
     let repo = Repo::discover(&root).unwrap().unwrap();
     let paths = [Path::new("recipes/curl")];
@@ -113,9 +113,18 @@ fn a_promotion_commits_only_its_own_paths_and_leaves_the_operators_work_alone() 
     assert!(status.contains("recipes/zlib/notes.txt"), "{status}");
 
     assert_eq!(
-        index_before,
-        std::fs::read(root.join(".git/index")).unwrap(),
-        "the operator's index must not be touched"
+        git(&root, &["diff", "--cached", "--name-only"]),
+        staged_before,
+        "the operator's staged work must be exactly as they left it"
+    );
+    assert_eq!(
+        git(&root, &["show", ":sets/desktop.toml"]),
+        "hand edit",
+        "and still hold the content they staged, not the newer worktree copy"
+    );
+    assert!(
+        !git(&root, &["status", "--porcelain"]).contains("recipes/curl"),
+        "the committed paths are settled in the index, not reported as deleted"
     );
     assert!(
         std::fs::read_dir(root.join(".git"))
@@ -347,7 +356,7 @@ fn undo_moves_the_ref_back_and_touches_no_file() {
         .unwrap();
 
     let before = std::fs::read(root.join("recipes/curl/recipe.toml")).unwrap();
-    repo.undo_ref(&sha, &head).unwrap();
+    repo.undo_ref(&sha, &head, &paths).unwrap();
 
     assert_eq!(git(&root, &["rev-parse", "HEAD"]), head.sha.to_string());
     assert_eq!(

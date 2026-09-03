@@ -212,6 +212,9 @@ impl<'a> Context<'a> {
             scratch_stage_repo_root: None,
             topology: None,
             malware_journal_dir: None,
+            // Same reason again: no approve here, so nothing commits,
+            // and an MCP session has no token identity to author with.
+            commit_as: None,
         }
     }
 }

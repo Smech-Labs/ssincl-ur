@@ -23,6 +23,7 @@ pub mod abi_index;
 pub mod attestation_gaps;
 pub mod cli;
 pub mod closure;
+mod commit_msg;
 pub mod config;
 pub mod decision;
 pub mod dispatcher;

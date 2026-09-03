@@ -23,6 +23,9 @@ path = "src/bin/designer-api.rs"
 
 [dependencies]
 version-stamp = { path = "../version-stamp" }
+# The commit half of promotion: designer writes the canonical tree,
+# this turns the paths it wrote into one commit naming the approver.
+registry-git = { path = "../registry-git" }
 autobuilder-api = { path = "../autobuilder-api" }
 # Pure-metadata ABI-cascade detection (diff_abi / propagate /
 # ReverseDepIndex). No build-running code; designer provides the

@@ -39,7 +39,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::config::RegistrySet;
+use crate::commit_msg;
+use crate::config::{GitMode, RegistrySet};
 use crate::error::Error;
 use crate::id::{ClosureId, ProposalId, TargetId};
 use crate::journal::Journal;
@@ -195,6 +196,51 @@ impl Default for AbiGate<'_> {
     }
 }
 
+/// Everything the commit half of a promotion needs that the journal
+/// cannot supply: the mode this registry runs in, and the two
+/// identities a commit carries.
+///
+/// Designer-side rather than in `registry-git`, because the approver
+/// comes from a verified token and the mode from designer's config,
+/// and that crate is deliberately ignorant of both.
+#[derive(Clone, Copy)]
+pub struct GitCommit<'a> {
+    pub mode: GitMode,
+    /// Registry name, recorded on the promotion intent rows so a
+    /// recovery sweep knows which repository to look in.
+    pub registry: &'a str,
+    /// Commit author: the human who approved, from their token.
+    pub approver: &'a registry_git::Identity,
+    /// The token subject behind that name, recorded alongside it so the
+    /// audit trail does not depend on the name being unique.
+    pub approver_sub: &'a str,
+    /// Commit committer: this designer instance.
+    pub committer: &'a registry_git::Identity,
+}
+
+/// The two things every promotion entry point carries besides its
+/// proposal: the gate inputs, and whether this registry commits.
+///
+/// `From<AbiGate>` is what keeps the no-git call sites unchanged --
+/// they pass a gate and get `git: None`, which is the behaviour they
+/// had before commits existed.
+pub struct PromoteCtx<'a> {
+    pub gate: AbiGate<'a>,
+    pub git: Option<&'a GitCommit<'a>>,
+}
+
+impl<'a> From<AbiGate<'a>> for PromoteCtx<'a> {
+    fn from(gate: AbiGate<'a>) -> Self {
+        Self { gate, git: None }
+    }
+}
+
+impl<'a> From<(AbiGate<'a>, &'a GitCommit<'a>)> for PromoteCtx<'a> {
+    fn from((gate, git): (AbiGate<'a>, &'a GitCommit<'a>)) -> Self {
+        Self { gate, git: Some(git) }
+    }
+}
+
 /// What `promote_proposal` actually did. The TUI uses this to
 /// compose its flash line so the operator sees each side effect.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,6 +286,10 @@ pub struct PromoteOutcome {
     /// these into the stage repo in build-dep order, so the caller need
     /// not landing-dispatch each. Empty for a standalone promotion.
     pub also_flushed: Vec<String>,
+    /// The commit this promotion landed as, when the registry commits.
+    /// `None` for a staged accept (nothing was written) and for a
+    /// registry that does not commit.
+    pub commit: Option<registry_git::Sha>,
 }
 
 /// One suggester that needs a fresh scratch build now that the
@@ -270,15 +320,15 @@ pub struct RebuildRequest {
 /// every one of its in-closure dependents is already `Accepted`; once
 /// it is accepted last, the whole set flushes atomically. See
 /// docs/design/abi-rebuild.md "Promotion model".
-pub fn promote_proposal(
+pub fn promote_proposal<'a>(
     journal: &Journal,
     canonical_root: &Path,
     proposal_id: &ProposalId,
     decided_by: &str,
     note: Option<&str>,
-    gate: AbiGate,
+    ctx: impl Into<PromoteCtx<'a>>,
 ) -> Result<PromoteOutcome, Error> {
-    accept_or_flush(journal, canonical_root, proposal_id, decided_by, note, None, gate)
+    accept_or_flush(journal, canonical_root, proposal_id, decided_by, note, None, ctx)
 }
 
 /// Acceptance with an optional ABI-cascade override. `abi_override`
@@ -287,16 +337,17 @@ pub fn promote_proposal(
 /// soname-bumping dependency while some consumer stays on the old ABI
 /// (e.g. a consumer being removed, or one an operator vouches is
 /// compatible). The reason is recorded on the decision note.
-pub fn accept_or_flush(
+pub fn accept_or_flush<'a>(
     journal: &Journal,
     canonical_root: &Path,
     proposal_id: &ProposalId,
     decided_by: &str,
     note: Option<&str>,
     abi_override: Option<&str>,
-    gate: AbiGate,
+    ctx: impl Into<PromoteCtx<'a>>,
 ) -> Result<PromoteOutcome, Error> {
-    check_promotion_gates(journal, canonical_root, proposal_id, abi_override, gate)?;
+    let ctx = ctx.into();
+    check_promotion_gates(journal, canonical_root, proposal_id, abi_override, ctx.gate)?;
 
     // Phase one: approve this recipe and stage it. The note carries the
     // override reason when present so the bypass is auditable.
@@ -336,9 +387,10 @@ pub fn accept_or_flush(
                     .unwrap_or_default()
             )),
             also_flushed: Vec::new(),
+            commit: None,
         });
     }
-    match try_flush(journal, canonical_root, &target)? {
+    match try_flush(journal, canonical_root, &target, ctx.git)? {
         FlushResult::Staged(reason) => Ok(PromoteOutcome {
             promoted_name: target.name.clone(),
             dest_dir: PathBuf::new(),
@@ -350,6 +402,7 @@ pub fn accept_or_flush(
             staged: true,
             staged_reason: Some(reason),
             also_flushed: Vec::new(),
+            commit: None,
         }),
         FlushResult::Flushed { primary, also } => Ok(PromoteOutcome {
             also_flushed: also,
@@ -542,6 +595,8 @@ pub struct FlushOutcome {
     pub rebuild_requests: Vec<RebuildRequest>,
     pub registry_updated: bool,
     pub files_copied: usize,
+    /// The commit this flush landed as, when the registry commits.
+    pub commit: Option<registry_git::Sha>,
 }
 
 /// Flush every `Accepted` target in a stage-mode closure to canonical
@@ -562,6 +617,7 @@ pub fn flush_closure(
     journal: &Journal,
     canonical_root: &Path,
     closure_id: &ClosureId,
+    git: Option<&GitCommit>,
 ) -> Result<FlushOutcome, Error> {
     let all = journal.all_targets_in_closure(closure_id)?;
     let staged: Vec<Target> = all
@@ -581,14 +637,179 @@ pub fn flush_closure(
         });
     }
 
-    let written = write_and_promote(journal, canonical_root, &members)?;
+    let written = write_and_promote(journal, canonical_root, &members, git)?;
     Ok(FlushOutcome {
         flushed: written.members.iter().map(|m| m.name.clone()).collect(),
         held,
         rebuild_requests: written.rebuild_requests,
         registry_updated: written.members.iter().any(|m| m.registry_updated),
         files_copied: written.members.iter().map(|m| m.files_copied).sum(),
+        commit: written.commit,
     })
+}
+
+/// A promotion that is going to commit: the repository, the head it
+/// starts from, and the paths it will stage.
+struct OpenCommit<'a> {
+    repo: registry_git::Repo,
+    head: registry_git::Head,
+    /// Registry-root-relative, in a stable order so two runs over the
+    /// same set produce the same commit.
+    paths: Vec<PathBuf>,
+    git: &'a GitCommit<'a>,
+}
+
+/// Decide whether this promotion commits, and if so get the repository
+/// into a state where it can.
+///
+/// Returns `None` when the registry does not commit -- mode `off`, or
+/// `auto` with no repository under the root. `required` with no
+/// repository is an error, because a registry whose history must have
+/// no gaps cannot silently skip one.
+fn open_commit<'a>(
+    journal: &Journal,
+    canonical_root: &Path,
+    members: &[Target],
+    git: Option<&'a GitCommit<'a>>,
+) -> Result<Option<OpenCommit<'a>>, Error> {
+    let Some(git) = git.filter(|g| !matches!(g.mode, GitMode::Off)) else {
+        return Ok(None);
+    };
+    let repo = match registry_git::Repo::discover(canonical_root).map_err(git_err)? {
+        Some(r) => r,
+        None => {
+            if matches!(git.mode, GitMode::Required) {
+                return Err(Error::ConfigInvalid {
+                    field: "registry.git",
+                    reason: format!(
+                        "registry '{}' is git = \"required\" but {} is not inside a git \
+                         repository; init one, or set git = \"auto\"",
+                        git.registry,
+                        canonical_root.display()
+                    ),
+                });
+            }
+            return Ok(None);
+        }
+    };
+
+    let mut paths: Vec<PathBuf> = members
+        .iter()
+        .map(|t| PathBuf::from("recipes").join(&t.name))
+        .collect();
+    paths.sort();
+    paths.push(PathBuf::from("registry.toml"));
+
+    // A baseline recipe with no upstream tarball builds in place, in
+    // the canonical tree, so its destination is dirty by construction:
+    // that dirt is the content being promoted, not someone else's edit.
+    let exempt: Vec<PathBuf> = members
+        .iter()
+        .filter(|t| {
+            t.recipe_path
+                .as_deref()
+                .map(PathBuf::from)
+                .is_some_and(|c| same_dir(&c, &canonical_root.join("recipes").join(&t.name)))
+        })
+        .map(|t| PathBuf::from("recipes").join(&t.name))
+        .collect();
+
+    let head = repo
+        .preflight(&as_refs(&paths), &as_refs(&exempt))
+        .map_err(git_err)?;
+
+    // The intent row goes in before the commit, so a crash between the
+    // commit and the journal advance leaves evidence that a human
+    // decision was behind it. A commit's own trailer cannot carry that
+    // proof: anyone who can write to the repository can write one.
+    let intents = members
+        .iter()
+        .map(|t| {
+            let proposal = journal
+                .approved_proposal_for_target(&t.id)?
+                .ok_or_else(|| Error::ConfigInvalid {
+                    field: "proposals",
+                    reason: format!(
+                        "target '{}' is accepted but carries no approved proposal to commit",
+                        t.name
+                    ),
+                })?;
+            Ok((t.id.clone(), proposal.id))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    journal.begin_promotions(&intents, git.registry, head.sha.as_str())?;
+
+    Ok(Some(OpenCommit { repo, head, paths, git }))
+}
+
+impl OpenCommit<'_> {
+    /// Commit the written paths, then read the blobs back out and
+    /// compare them to what is on disk.
+    fn commit(
+        &self,
+        journal: &Journal,
+        canonical_root: &Path,
+        members: &[Target],
+    ) -> Result<registry_git::Sha, Error> {
+        let facts = members
+            .iter()
+            .map(|t| commit_msg::gather(journal, t, &canonical_root.join("recipes").join(&t.name)))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let approver = format!(
+            "{} <{}>",
+            self.git.approver.name, self.git.approver.email
+        );
+        let message = commit_msg::message(&facts, &approver, self.git.approver_sub);
+
+        // The commit's date is the decision's, not the clock's, so
+        // replaying a promotion from the same journal state reproduces
+        // the same commit object.
+        let when = registry_git::Timestamp::new(decided_at(journal, members))
+            .map_err(git_err)?;
+        let paths = as_refs(&self.paths);
+        let sha = self
+            .repo
+            .commit(
+                &paths,
+                &message,
+                self.git.approver,
+                self.git.committer,
+                &when,
+                &self.head,
+            )
+            .map_err(git_err)?;
+        self.repo.verify_tree(&sha, &paths).map_err(git_err)?;
+        Ok(sha)
+    }
+
+    fn undo(&self, sha: &registry_git::Sha) -> Result<(), Error> {
+        self.repo
+            .undo_ref(sha, &self.head, &as_refs(&self.paths))
+            .map_err(git_err)
+    }
+}
+
+/// When the decision behind this promotion was taken. The latest of the
+/// members' approvals: a batch lands at the moment its last member was
+/// decided, which is the instant the operator asked for the flush.
+fn decided_at(journal: &Journal, members: &[Target]) -> String {
+    members
+        .iter()
+        .filter_map(|t| journal.approved_proposal_for_target(&t.id).ok().flatten())
+        .filter_map(|p| p.decided_at)
+        .max()
+        .unwrap_or_else(crate::journal::now_rfc3339)
+}
+
+fn as_refs(paths: &[PathBuf]) -> Vec<&Path> {
+    paths.iter().map(PathBuf::as_path).collect()
+}
+
+fn git_err(e: registry_git::Error) -> Error {
+    Error::ConfigInvalid {
+        field: "registry.git",
+        reason: e.to_string(),
+    }
 }
 
 /// One member's share of a canonical write.
@@ -603,6 +824,7 @@ struct MemberWrite {
 struct Written {
     members: Vec<MemberWrite>,
     rebuild_requests: Vec<RebuildRequest>,
+    commit: Option<registry_git::Sha>,
 }
 
 /// Write every member to canonical and advance them all to `Promoted`,
@@ -632,6 +854,7 @@ fn write_and_promote(
     journal: &Journal,
     canonical_root: &Path,
     members: &[Target],
+    git: Option<&GitCommit>,
 ) -> Result<Written, Error> {
     if !canonical_root.is_dir() {
         return Err(Error::ConfigInvalid {
@@ -642,6 +865,12 @@ fn write_and_promote(
             ),
         });
     }
+
+    // Everything git, resolved before a byte is written: whether this
+    // registry commits, whether its working tree is in a state to take
+    // a commit, and the head the commit will be guarded against. A
+    // refusal here costs nothing, because nothing has happened yet.
+    let commit = open_commit(journal, canonical_root, members, git)?;
 
     let registry_path = canonical_root.join("registry.toml");
     let registry_before = match fs::read(&registry_path) {
@@ -676,8 +905,37 @@ fn write_and_promote(
         }
     }
 
+    // The commit is the atomic point: it either exists or it does not,
+    // and the journal advance below is what makes it official.
+    let sha = match commit.as_ref().map(|c| c.commit(journal, canonical_root, members)) {
+        Some(Ok(sha)) => Some(sha),
+        Some(Err(e)) => {
+            ledger.roll_back();
+            return Err(e);
+        }
+        None => None,
+    };
+
     let ids: Vec<TargetId> = members.iter().map(|t| t.id.clone()).collect();
-    if let Err(e) = journal.promote_targets_atomic(&ids) {
+    if let Err(e) = journal.finish_promotions(&ids, sha.as_ref().map(|s| s.as_str())) {
+        // A commit exists and the journal will not record it. Move the
+        // branch back -- guarded, so an operator commit that landed in
+        // between is reported instead of clobbered -- then restore the
+        // worktree from the ledger, which holds what git cannot.
+        if let (Some(open), Some(sha)) = (commit.as_ref(), sha.as_ref()) {
+            if let Err(undo) = open.undo(sha) {
+                ledger.discard();
+                return Err(Error::ConfigInvalid {
+                    field: "promotions",
+                    reason: format!(
+                        "commit {sha} landed but the journal advance failed ({e}), and the \
+                         commit could not be taken back ({undo}). The canonical tree is \
+                         AHEAD of the journal; restart resolves it from the promotion \
+                         intent rows."
+                    ),
+                });
+            }
+        }
         ledger.roll_back();
         return Err(e);
     }
@@ -700,6 +958,7 @@ fn write_and_promote(
     Ok(Written {
         members: written,
         rebuild_requests,
+        commit: sha,
     })
 }
 
@@ -926,6 +1185,7 @@ fn try_flush(
     journal: &Journal,
     canonical_root: &Path,
     target: &Target,
+    git: Option<&GitCommit>,
 ) -> Result<FlushResult, Error> {
     // A planned set always defers to the explicit atomic flush, complete or
     // not. Landing it here would mean writing members one at a time with no
@@ -953,7 +1213,7 @@ fn try_flush(
                 .filter(|c| matches!(c.state, TargetState::Accepted))
                 .cloned(),
         );
-        return flushed(journal, canonical_root, &members, target);
+        return flushed(journal, canonical_root, &members, target, git);
     }
     // `target` has no dependents: it is either a cascade consumer or a
     // standalone recipe.
@@ -973,7 +1233,7 @@ fn try_flush(
         // The dependency is already canonical (promoted, or absent from
         // this closure): no ordering hazard, flush the consumer alone.
     }
-    flushed(journal, canonical_root, std::slice::from_ref(target), target)
+    flushed(journal, canonical_root, std::slice::from_ref(target), target, git)
 }
 
 /// Write `members` and report it as the just-accepted `target`'s
@@ -983,8 +1243,9 @@ fn flushed(
     canonical_root: &Path,
     members: &[Target],
     target: &Target,
+    git: Option<&GitCommit>,
 ) -> Result<FlushResult, Error> {
-    let written = write_and_promote(journal, canonical_root, members)?;
+    let written = write_and_promote(journal, canonical_root, members, git)?;
     let primary = written
         .members
         .iter()
@@ -1008,6 +1269,7 @@ fn flushed(
             staged: false,
             staged_reason: None,
             also_flushed: Vec::new(),
+            commit: written.commit.clone(),
         },
         also,
     })
@@ -2388,6 +2650,292 @@ mod tests {
         fs::create_dir_all(canon.join("recipes")).unwrap();
         fs::write(canon.join("registry.toml"), "[registry]\nname = \"dev\"\n").unwrap();
         canon
+    }
+
+    /// A canonical root that is a git repository with its seed commit,
+    /// plus the `GitCommit` a promotion into it would carry.
+    fn setup_git_canonical_root(root: &Path) -> PathBuf {
+        let canon = setup_canonical_root(root);
+        run_git(&canon, &["init", "-q", "-b", "main"]);
+        run_git(&canon, &["add", "-A"]);
+        run_git(
+            &canon,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.org",
+                "commit",
+                "-qm",
+                "seed",
+            ],
+        );
+        canon
+    }
+
+    fn run_git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    struct GitFixture {
+        approver: registry_git::Identity,
+        committer: registry_git::Identity,
+    }
+
+    impl GitFixture {
+        fn new() -> Self {
+            Self {
+                approver: registry_git::Identity::new("Auke Kok", "sofar@foo-projects.org"),
+                committer: registry_git::Identity::new("designer", "designer@test"),
+            }
+        }
+
+        fn commit(&self, mode: GitMode) -> GitCommit<'_> {
+            GitCommit {
+                mode,
+                registry: "dev",
+                approver: &self.approver,
+                approver_sub: "auke",
+                committer: &self.committer,
+            }
+        }
+    }
+
+    #[test]
+    fn an_accept_into_a_git_registry_commits_what_it_wrote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_git_canonical_root(tmp.path());
+        let cand = write_candidate(tmp.path(), "zlib");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, _aid, _cid) = seed_journal(&j, "zlib", &cand);
+        let fx = GitFixture::new();
+
+        let out = promote_proposal(
+            &j,
+            &canon,
+            &pid,
+            "auke",
+            Some("deps unchanged"),
+            (AbiGate::default(), &fx.commit(GitMode::Auto)),
+        )
+        .unwrap();
+
+        let sha = out.commit.expect("a git registry records the promotion");
+        assert_eq!(
+            run_git(&canon, &["show", "--name-only", "--format=", sha.as_str()]),
+            "recipes/zlib/patches/fix-1.patch\nrecipes/zlib/recipe.toml\nregistry.toml"
+        );
+        assert_eq!(
+            run_git(&canon, &["show", "-s", "--format=%an <%ae>|%cn", sha.as_str()]),
+            "Auke Kok <sofar@foo-projects.org>|designer",
+            "the approver authors, the instance commits"
+        );
+        let message = run_git(&canon, &["show", "-s", "--format=%B", sha.as_str()]);
+        let trailers = registry_git::parse_trailers(&message);
+        let get = |k: &str| {
+            trailers
+                .iter()
+                .find(|(key, _)| key == k)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(get("Recipe").as_deref(), Some("zlib"));
+        assert_eq!(get("Proposal").as_deref(), Some(pid.as_str()));
+        assert_eq!(get("Target").as_deref(), Some(tid.as_str()));
+        assert_eq!(get("Approver-Sub").as_deref(), Some("auke"));
+        assert_eq!(get("Decision-Note").as_deref(), Some("deps unchanged"));
+
+        // The journal records which commit carried it, and the working
+        // tree is clean: the promotion committed everything it wrote.
+        let row = j.promotion_for_target(&tid).unwrap().unwrap();
+        assert_eq!(row.state, crate::model::PromotionState::Committed);
+        assert_eq!(row.commit_sha.as_deref(), Some(sha.as_str()));
+        assert_eq!(run_git(&canon, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn a_staged_flush_is_one_commit_for_the_whole_batch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_git_canonical_root(tmp.path());
+        let j = Journal::open_in_memory().unwrap();
+        let cid = j
+            .insert_closure(&NewClosure {
+                name: "batch".into(),
+                spec_path: "/s".into(),
+            })
+            .unwrap();
+        enable_stage_mode(&j, "batch");
+        let fx = GitFixture::new();
+        let git = fx.commit(GitMode::Auto);
+        for name in ["aaa", "bbb", "ccc"] {
+            let cand = write_candidate(tmp.path(), name);
+            let (pid, _) = seed_member(&j, &cid, name, &cand, "u");
+            let out =
+                promote_proposal(&j, &canon, &pid, "auke", None, (AbiGate::default(), &git))
+                    .unwrap();
+            assert!(out.staged, "stage mode defers the write");
+            assert!(out.commit.is_none(), "and therefore the commit");
+        }
+        let before = run_git(&canon, &["rev-parse", "HEAD"]);
+
+        let out = flush_closure(&j, &canon, &cid, Some(&git)).unwrap();
+
+        assert_eq!(
+            run_git(&canon, &["rev-list", "--count", &format!("{before}..HEAD")]),
+            "1",
+            "three members, one commit"
+        );
+        let sha = out.commit.expect("the flush committed");
+        let message = run_git(&canon, &["show", "-s", "--format=%B", sha.as_str()]);
+        assert!(message.starts_with("flush 3 members of closure batch"), "{message}");
+        let members: Vec<_> = registry_git::parse_trailers(&message)
+            .into_iter()
+            .filter(|(k, _)| k == "Member")
+            .collect();
+        assert_eq!(members.len(), 3);
+        assert_eq!(run_git(&canon, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn a_dirty_registry_refuses_the_promotion_before_writing_anything() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_git_canonical_root(tmp.path());
+        let cand = write_candidate(tmp.path(), "zlib");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, _aid, _cid) = seed_journal(&j, "zlib", &cand);
+        let fx = GitFixture::new();
+        fs::write(canon.join("registry.toml"), "# operator edit\n").unwrap();
+
+        let err = promote_proposal(
+            &j,
+            &canon,
+            &pid,
+            "auke",
+            None,
+            (AbiGate::default(), &fx.commit(GitMode::Auto)),
+        )
+        .unwrap_err();
+
+        assert!(format!("{err}").contains("registry.toml"), "{err}");
+        assert!(!canon.join("recipes/zlib").exists(), "nothing was written");
+        assert_eq!(
+            j.get_target(&tid).unwrap().unwrap().state,
+            TargetState::Accepted,
+            "the acceptance stands; the promotion can be retried"
+        );
+        assert!(j.promotion_for_target(&tid).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_registry_that_is_not_a_repository_commits_under_auto_and_refuses_under_required() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_canonical_root(tmp.path());
+        let fx = GitFixture::new();
+
+        let cand = write_candidate(tmp.path(), "zlib");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _, _, _) = seed_journal(&j, "zlib", &cand);
+        let out = promote_proposal(
+            &j,
+            &canon,
+            &pid,
+            "auke",
+            None,
+            (AbiGate::default(), &fx.commit(GitMode::Auto)),
+        )
+        .unwrap();
+        assert!(out.target_promoted, "auto writes the tree and moves on");
+        assert!(out.commit.is_none());
+
+        let cand2 = write_candidate(tmp.path(), "curl");
+        let j2 = Journal::open_in_memory().unwrap();
+        let (pid2, _, _, _) = seed_journal(&j2, "curl", &cand2);
+        let err = promote_proposal(
+            &j2,
+            &canon,
+            &pid2,
+            "auke",
+            None,
+            (AbiGate::default(), &fx.commit(GitMode::Required)),
+        )
+        .unwrap_err();
+        assert!(format!("{err}").contains("not inside a git repository"), "{err}");
+        assert!(!canon.join("recipes/curl").exists(), "nothing was written");
+    }
+
+    #[test]
+    fn mode_off_leaves_the_repository_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_git_canonical_root(tmp.path());
+        let cand = write_candidate(tmp.path(), "zlib");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, _aid, _cid) = seed_journal(&j, "zlib", &cand);
+        let before = run_git(&canon, &["rev-parse", "HEAD"]);
+        let fx = GitFixture::new();
+
+        let out = promote_proposal(
+            &j,
+            &canon,
+            &pid,
+            "auke",
+            None,
+            (AbiGate::default(), &fx.commit(GitMode::Off)),
+        )
+        .unwrap();
+
+        assert!(out.target_promoted);
+        assert!(out.commit.is_none());
+        assert_eq!(run_git(&canon, &["rev-parse", "HEAD"]), before);
+        assert!(j.promotion_for_target(&tid).unwrap().is_none());
+        assert!(canon.join("recipes/zlib/recipe.toml").is_file());
+    }
+
+    #[test]
+    fn the_commit_is_dated_by_the_decision_not_the_clock() {
+        // What makes a promotion replayable: the same journal state
+        // produces the same commit object. registry-git pins the
+        // determinism; this pins where the date comes from.
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_git_canonical_root(tmp.path());
+        let cand = write_candidate(tmp.path(), "zlib");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, _tid, _aid, _cid) = seed_journal(&j, "zlib", &cand);
+        let fx = GitFixture::new();
+
+        let out = promote_proposal(
+            &j,
+            &canon,
+            &pid,
+            "auke",
+            None,
+            (AbiGate::default(), &fx.commit(GitMode::Auto)),
+        )
+        .unwrap();
+
+        let decided = j.get_proposal(&pid).unwrap().unwrap().decided_at.unwrap();
+        let sha = out.commit.unwrap();
+        let dated = run_git(&canon, &["show", "-s", "--format=%aI", sha.as_str()]);
+        assert_eq!(
+            dated[..19],
+            decided[..19],
+            "author date {dated} should be the decision at {decided}"
+        );
+        assert_eq!(
+            run_git(&canon, &["show", "-s", "--format=%cI", sha.as_str()]),
+            dated,
+            "committer date is the same instant, so the object is reproducible"
+        );
     }
 
     // ---- ABI-cascade gate / two-phase accept ----
@@ -4145,7 +4693,7 @@ mod tests {
         );
 
         // And the batch flushes both.
-        let out = flush_closure(&j, &canon, &cid).unwrap();
+        let out = flush_closure(&j, &canon, &cid, None).unwrap();
         assert_eq!(out.flushed, vec!["ethtool", "libmnl"]);
     }
 
@@ -4326,7 +4874,7 @@ mod tests {
         // All staged, nothing canonical yet.
         assert!(!canon.join("recipes/m4").exists());
 
-        let out = flush_closure(&j, &canon, &cid).unwrap();
+        let out = flush_closure(&j, &canon, &cid, None).unwrap();
 
         assert_eq!(out.flushed, vec!["bzip2", "m4", "zlib"]);
         assert!(out.held.is_empty());
@@ -4359,7 +4907,7 @@ mod tests {
         let candidate = write_candidate(tmp.path(), "m4");
         let (_pid, _tid, _aid, cid) = seed_journal(&j, "m4", &candidate);
 
-        let out = flush_closure(&j, &canon, &cid).unwrap();
+        let out = flush_closure(&j, &canon, &cid, None).unwrap();
         assert_eq!(out, FlushOutcome::default());
     }
 
@@ -4388,7 +4936,7 @@ mod tests {
         promote_proposal(&j, &canon, &con_pid, "tui", None, AbiGate::default()).unwrap();
         promote_proposal(&j, &canon, &dep_pid, "tui", None, AbiGate::default()).unwrap();
 
-        let out = flush_closure(&j, &canon, &cid).unwrap();
+        let out = flush_closure(&j, &canon, &cid, None).unwrap();
         assert_eq!(out.flushed, vec!["libxcrypt", "perl"]);
         assert!(out.held.is_empty());
     }
@@ -4477,7 +5025,7 @@ mod tests {
             promote_proposal(&j, &canon, pid, "auke", None, AbiGate::default()).unwrap();
         }
 
-        let out = flush_closure(&j, &canon, &cid).unwrap();
+        let out = flush_closure(&j, &canon, &cid, None).unwrap();
         assert_eq!(out.flushed, vec!["filesystem", "zlib"]);
         assert!(
             fs::read_to_string(in_place.join("recipe.toml"))
@@ -4512,7 +5060,7 @@ mod tests {
         // Only the consumer is accepted; its dependency stays Proposed.
         promote_proposal(&j, &canon, &con_pid, "tui", None, AbiGate::default()).unwrap();
 
-        let out = flush_closure(&j, &canon, &cid).unwrap();
+        let out = flush_closure(&j, &canon, &cid, None).unwrap();
         assert!(out.flushed.is_empty());
         assert_eq!(out.held.len(), 1);
         assert_eq!(out.held[0].name, "perl");
@@ -4554,7 +5102,7 @@ mod tests {
         fs::write(dest_aaa.join("recipe.toml"), "# previous canonical\n").unwrap();
         let registry_before = fs::read_to_string(canon.join("registry.toml")).unwrap();
 
-        let err = flush_closure(&j, &canon, &cid).unwrap_err();
+        let err = flush_closure(&j, &canon, &cid, None).unwrap_err();
         assert!(format!("{err}").contains("zzz"), "{err}");
 
         // Canonical tree is exactly as it was.
@@ -5078,7 +5626,7 @@ mod tests {
             seed_plan(tmp.path(), &j, "rustplan:abc", &["rust-serde", "rust-toml", "rust-syn"]);
         promote_proposal(&j, &canon, &pids[0], "tui", None, AbiGate::default()).unwrap();
 
-        let out = flush_closure(&j, &canon, &cid).unwrap();
+        let out = flush_closure(&j, &canon, &cid, None).unwrap();
         assert!(out.flushed.is_empty(), "a partial plan must write nothing");
         assert_eq!(out.held.len(), 1);
         assert_eq!(out.held[0].name, "rust-serde");
@@ -5100,7 +5648,7 @@ mod tests {
         // Nothing has reached canonical while the set was assembling.
         assert!(!canon.join("recipes/rust-toml").exists());
 
-        let out = flush_closure(&j, &canon, &cid).unwrap();
+        let out = flush_closure(&j, &canon, &cid, None).unwrap();
         assert!(out.held.is_empty(), "{:?}", out.held);
         assert_eq!(out.flushed.len(), 3);
         for n in ["rust-serde", "rust-toml", "rust-syn"] {
@@ -5120,7 +5668,7 @@ mod tests {
         let toml_t = j.target_by_name_in_closure(&cid, "rust-toml").unwrap().unwrap();
         j.advance_target_state(&toml_t.id, TargetState::Abandoned).unwrap();
 
-        let out = flush_closure(&j, &canon, &cid).unwrap();
+        let out = flush_closure(&j, &canon, &cid, None).unwrap();
         assert_eq!(out.flushed, vec!["rust-serde".to_string()]);
         assert!(out.held.is_empty(), "{:?}", out.held);
     }
@@ -5150,7 +5698,7 @@ mod tests {
             promote_proposal(&j, &canon, &plain_pid, "tui", None, AbiGate::default()).unwrap();
         assert!(plain_out.target_promoted, "an unplanned target is unaffected");
 
-        let out = flush_closure(&j, &canon, &cid).unwrap();
+        let out = flush_closure(&j, &canon, &cid, None).unwrap();
         assert_eq!(out.flushed, vec!["rust-serde".to_string()], "plan aaa is complete");
         assert_eq!(out.held.len(), 1);
         assert_eq!(out.held[0].name, "rust-clap");

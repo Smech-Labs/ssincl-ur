@@ -64,6 +64,19 @@ pub struct DecisionCtx<'a> {
     /// test suite write to it. `None` -> the gate is skipped, matching
     /// how the abi gate no-ops without `data_dirs`.
     pub malware_journal_dir: Option<PathBuf>,
+    /// Who a promotion commit names, when the target registry commits.
+    /// `None` on a path that does not commit -- an MCP caller with no
+    /// token identity, or an instance with `[git] mode = "off"`.
+    pub commit_as: Option<CommitAs>,
+}
+
+/// The two identities a promotion commit carries: the approver, from
+/// the verified token, and this designer instance.
+#[derive(Debug, Clone)]
+pub struct CommitAs {
+    pub approver: registry_git::Identity,
+    pub approver_sub: String,
+    pub committer: registry_git::Identity,
 }
 
 /// A lightweight, deserialized slice of the dispatcher's `/api/v1/layout`
@@ -424,6 +437,9 @@ pub(crate) fn closure_stage_roots(
 /// their `AbiGate` from one resolution instead of two that can disagree.
 struct ApproveContext {
     root: PathBuf,
+    /// Name of the registry `root` belongs to: the commit's intent rows
+    /// record it, so a recovery sweep knows which repository to read.
+    registry: String,
     stage_roots: Vec<PathBuf>,
     /// The topology fetch failed, so `stage_roots` lost its floor chain.
     /// Carried to the gate so an unmet require blames the dispatcher, not
@@ -725,6 +741,7 @@ fn approve_context(
     );
     Ok(ApproveContext {
         root,
+        registry: registry_name.clone(),
         stage_roots,
         topology_unavailable: ctx.topology.is_none(),
         malware_enabled: malware_enabled_for_registry(ctx.topology.as_ref(), &registry_name),
@@ -859,9 +876,27 @@ pub fn decide_proposal(
                     .map(|(id, store, names)| (id, store.as_path(), names.as_slice())),
             );
             let gate = resolved.abi_gate_with_siblings(ctx, &inputs);
-            let promote =
-                crate::promote::promote_proposal(ctx.journal, &resolved.root, id, actor, note, gate)
-                    .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
+            let mode = ctx.registry_set.git_mode_for(Some(resolved.registry.as_str()));
+            let git = ctx.commit_as.as_ref().map(|c| crate::promote::GitCommit {
+                mode,
+                registry: &resolved.registry,
+                approver: &c.approver,
+                approver_sub: &c.approver_sub,
+                committer: &c.committer,
+            });
+            let ctx_promote = match git.as_ref() {
+                Some(g) => crate::promote::PromoteCtx { gate, git: Some(g) },
+                None => crate::promote::PromoteCtx::from(gate),
+            };
+            let promote = crate::promote::promote_proposal(
+                ctx.journal,
+                &resolved.root,
+                id,
+                actor,
+                note,
+                ctx_promote,
+            )
+            .map_err(|e| DecisionError::Internal(format!("promote: {e}")))?;
             let designer_woken = ctx.wake();
             let proposal = ctx
                 .journal
@@ -2135,6 +2170,7 @@ mod tests {
             scratch_stage_repo_root: None,
             topology: None,
             malware_journal_dir: None,
+            commit_as: None,
         }
     }
 

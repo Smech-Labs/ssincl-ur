@@ -2310,6 +2310,23 @@ impl Journal {
         Ok((id, superseded))
     }
 
+    /// The approved proposal behind an accepted target -- the decision
+    /// a promotion commit records. `None` for a target that reached
+    /// `accepted` by some path that filed none.
+    pub fn approved_proposal_for_target(
+        &self,
+        id: &TargetId,
+    ) -> Result<Option<Proposal>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, target_id, winning_attempt_id, rationale, state, created_at, \
+                    decided_at, decided_by, decision_note \
+             FROM proposals WHERE target_id = ?1 AND state = 'approved' \
+             ORDER BY decided_at DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map(params![id], row_to_proposal)?;
+        rows.next().transpose().map_err(Into::into)
+    }
+
     pub fn get_proposal(&self, id: &ProposalId) -> Result<Option<Proposal>, Error> {
         self.conn
             .query_row(
@@ -3662,7 +3679,7 @@ pub fn now_rfc3339_public() -> String {
     now_rfc3339()
 }
 
-fn now_rfc3339() -> String {
+pub(crate) fn now_rfc3339() -> String {
     format_rfc3339(time::OffsetDateTime::now_utc())
 }
 

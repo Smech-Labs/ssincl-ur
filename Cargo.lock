@@ -1319,6 +1319,7 @@ dependencies = [
  "pkg-resolve",
  "rand 0.8.6",
  "regex",
+ "registry-git",
  "repo-layout",
  "rusqlite",
  "serde",

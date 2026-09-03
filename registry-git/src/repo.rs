@@ -245,15 +245,40 @@ impl Repo {
         if !moved.ok {
             return Err(self.head_moved(&head.sha));
         }
-        Ok(Sha(new))
+        let new = Sha(new);
+        self.sync_index(&new, add)?;
+        Ok(new)
     }
 
-    /// Move the branch from `from` back to `back_to`.
+    /// Point the repository's own index at what the commit says, for
+    /// these paths only.
+    ///
+    /// The commit was built in a private index, so without this the
+    /// real one still describes the previous commit: `git status` would
+    /// report every file the promotion added as deleted-from-the-index,
+    /// with the working-tree copies alongside as untracked. Nothing
+    /// would be lost, but the operator's next `git status` would be a
+    /// wall of noise about work that landed correctly.
+    ///
+    /// `reset <sha> -- <paths>` sets index entries from a commit and
+    /// touches no file. It is path-scoped to what this promotion wrote,
+    /// where preflight already established the operator had nothing
+    /// staged, so it cannot discard their work.
+    fn sync_index(&self, sha: &Sha, paths: &[&Path]) -> Result<(), Error> {
+        let mut args = vec!["reset".to_string(), "-q".to_string(), sha.as_str().to_string(), "--".to_string()];
+        args.extend(self.repo_rels(paths)?);
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.git.run(&argv, &[], None)?;
+        Ok(())
+    }
+
+    /// Move the branch from `from` back to `back_to`, and point the
+    /// index at it for `paths`.
     ///
     /// The working tree is deliberately left exactly as it is: git
     /// cannot restore untracked content a promotion overwrote, so
     /// file-level undo belongs to the caller's own rollback record.
-    pub fn undo_ref(&self, from: &Sha, back_to: &Head) -> Result<(), Error> {
+    pub fn undo_ref(&self, from: &Sha, back_to: &Head, paths: &[&Path]) -> Result<(), Error> {
         let run = self.git.try_run(
             &["update-ref", &back_to.ref_name(), back_to.sha.as_str(), from.as_str()],
             &[],
@@ -262,7 +287,7 @@ impl Repo {
         if !run.ok {
             return Err(self.head_moved(from));
         }
-        Ok(())
+        self.sync_index(&back_to.sha, paths)
     }
 
     fn head_moved(&self, expected: &Sha) -> Error {

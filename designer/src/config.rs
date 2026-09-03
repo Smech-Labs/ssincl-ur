@@ -175,12 +175,13 @@ pub struct RegistryRoot {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum GitMode {
-    /// Write the tree and stop, as designer always has.
-    #[default]
+    /// Write the tree and stop, as designer did before commits existed.
     Off,
     /// Commit when the registry root is inside a repository, and write
-    /// the tree and stop when it is not. `buildroot` is not a
-    /// repository today; `auto` leaves it alone without an opt-out.
+    /// the tree and stop when it is not. The default: a registry that
+    /// is a checkout gets its history, and one that is not -- like
+    /// `buildroot` -- keeps working with no opt-out to remember.
+    #[default]
     Auto,
     /// Commit, and refuse the promotion when there is no repository to
     /// commit into. For a registry whose history must not have gaps.
@@ -881,7 +882,7 @@ probation_max_inflight   = 1
 # working tree is dirty at the paths it would write, including
 # registry.toml -- it cannot tell your edits from its own.
 [git]
-mode = "off"
+mode = "auto"
 # committer_name  = "Ur Project designer"
 # committer_email = "designer@ur-build.lan"
 "#;
@@ -1271,10 +1272,14 @@ mod tests {
     }
 
     #[test]
-    fn git_mode_defaults_to_off_so_nothing_starts_committing_on_upgrade() {
+    fn git_mode_defaults_to_auto_and_off_is_an_explicit_opt_out() {
         let cfg = Config::default_for_init();
-        assert_eq!(cfg.git.mode, GitMode::Off);
-        assert_eq!(cfg.registry_set().git_mode_for(None), GitMode::Off);
+        assert_eq!(cfg.git.mode, GitMode::Auto);
+        assert_eq!(cfg.registry_set().git_mode_for(None), GitMode::Auto);
+
+        let mut off = Config::default_for_init();
+        off.git.mode = GitMode::Off;
+        assert_eq!(off.registry_set().git_mode_for(None), GitMode::Off);
     }
 
     #[test]

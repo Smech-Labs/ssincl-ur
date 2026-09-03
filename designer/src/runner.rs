@@ -8529,6 +8529,7 @@ ar cru libbz2.a blocksort.o huffman.o
             scratch_stage_repo_root: None,
             topology: None,
             malware_journal_dir: None,
+            commit_as: None,
         };
         crate::decision::resolve_block(
             &ctx,
