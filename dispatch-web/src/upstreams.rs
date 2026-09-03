@@ -76,6 +76,7 @@ pub fn disable_upstream(db_path: &Path, name: &str, reason: &str) -> Result<bool
 /// (marks the row `manual`). Validates the body to exactly one backend;
 /// an index needs a pattern. `Ok(false)` when no such row (-> 404).
 pub fn assign_upstream(db_path: &Path, name: &str, body: &AssignBody) -> Result<bool, String> {
+    let conn = open_rw(db_path)?;
     let (backend, param, extra) = match (&body.github, &body.anitya, &body.index) {
         (Some(repo), None, None) => ("github", repo.clone(), None),
         (None, Some(pkg), None) => (
@@ -83,22 +84,75 @@ pub fn assign_upstream(db_path: &Path, name: &str, body: &AssignBody) -> Result<
             pkg.clone(),
             Some(body.distro.clone().unwrap_or_else(|| "Fedora".into())),
         ),
+        // A pattern-less index row is the norm, not an error: the CLI
+        // leaves version_regex empty and reconcile derives it from the
+        // recipe's primary-source filename. Rejecting that here made every
+        // such row uneditable from the web (422 on any field, including a
+        // track edit that never touches the pattern). Absent a supplied
+        // pattern, keep whatever the row already has -- clearing a derived
+        // or hand-set regex is not what "edit the track" asked for.
         (None, None, Some(url)) => {
-            let pattern = body
-                .pattern
-                .clone()
-                .ok_or_else(|| "index backend requires a pattern".to_string())?;
-            ("index", url.clone(), Some(pattern))
+            let pattern = match &body.pattern {
+                Some(p) => Some(p.clone()),
+                None => existing_extra(&conn, name)?,
+            };
+            ("index", url.clone(), pattern)
         }
         _ => return Err("exactly one of github / anitya / index is required".into()),
     };
-    let conn = open_rw(db_path)?;
     let n = conn
         .execute(
             "UPDATE upstreams SET backend = ?2, backend_param = ?3, backend_extra = ?4, \
              track = ?5, state = 'watched', source = 'manual', disable_reason = NULL \
              WHERE name = ?1",
             params![name, backend, param, extra, body.track],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(n > 0)
+}
+
+/// The row's current `backend_extra`, so an assign that does not supply
+/// one leaves it as it was. `None` for a missing row -- the UPDATE below
+/// then matches nothing and the caller reports 404.
+fn existing_extra(conn: &Connection, name: &str) -> Result<Option<String>, String> {
+    conn.query_row(
+        "SELECT backend_extra FROM upstreams WHERE name = ?1",
+        params![name],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .or_else(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+        other => Err(other.to_string()),
+    })
+}
+
+/// Body of the track-only edit: `null` clears the predicate (follow
+/// latest), a string sets it.
+#[derive(Debug, Deserialize)]
+pub struct TrackBody {
+    pub track: Option<String>,
+}
+
+/// Curator edit of the version-track predicate alone. Distinct from
+/// `assign_upstream` because a track has nothing to do with backend
+/// addressing: routing it through assign forced the caller to restate the
+/// backend, param and pattern to change one field, and got them a 422
+/// when the row had no pattern to restate. Validates the Lua before
+/// storing -- the watcher runs this per poll, and a broken snippet there
+/// is a wedged row rather than an error anyone sees.
+pub fn set_track(db_path: &Path, name: &str, track: Option<&str>) -> Result<bool, String> {
+    if let Some(src) = track {
+        let src = src.trim();
+        if src.is_empty() {
+            return Err("track predicate is empty; send null to clear it".into());
+        }
+        version_line::validate(src).map_err(|e| format!("track predicate {src:?}: {e}"))?;
+    }
+    let conn = open_rw(db_path)?;
+    let n = conn
+        .execute(
+            "UPDATE upstreams SET track = ?2 WHERE name = ?1",
+            params![name, track.map(str::trim)],
         )
         .map_err(|e| e.to_string())?;
     Ok(n > 0)
@@ -533,6 +587,116 @@ mod tests {
         conn
     }
 
+    fn db_file(root: &Path) -> PathBuf {
+        root.join("state/upstream-watcher/upstreams.db")
+    }
+
+    fn watched_index(conn: &Connection, name: &str, extra: Option<&str>) {
+        insert(
+            conn,
+            name,
+            "watched",
+            "index",
+            Some("u"),
+            extra,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+    }
+
+    fn index_body(track: Option<&str>, pattern: Option<&str>) -> AssignBody {
+        AssignBody {
+            github: None,
+            anitya: None,
+            index: Some("https://x/librsvg/2.58/".into()),
+            distro: None,
+            pattern: pattern.map(str::to_string),
+            track: track.map(str::to_string),
+        }
+    }
+
+    fn col(conn: &Connection, name: &str, col: &str) -> Option<String> {
+        let sql = format!("SELECT {col} FROM upstreams WHERE name = ?1");
+        conn.query_row(&sql, params![name], |r| r.get(0)).unwrap()
+    }
+
+    /// Regression: the CLI leaves an index row's version_regex empty and
+    /// lets reconcile derive it, so most index rows have none -- and this
+    /// path rejected exactly those, 422ing every edit, including a track
+    /// change that never touches the pattern.
+    #[test]
+    fn assign_accepts_a_pattern_less_index_row() {
+        let d = tempfile::tempdir().unwrap();
+        let conn = db(d.path());
+        watched_index(&conn, "librsvg", None);
+        let body = index_body(Some("return v.patch < 90"), None);
+        let r = assign_upstream(&db_file(d.path()), "librsvg", &body);
+        assert_eq!(r, Ok(true));
+        let extra = col(&conn, "librsvg", "backend_extra");
+        assert_eq!(extra, None, "no pattern must be invented");
+        let track = col(&conn, "librsvg", "track");
+        assert_eq!(track.as_deref(), Some("return v.patch < 90"));
+    }
+
+    #[test]
+    fn assign_keeps_an_existing_pattern_when_none_is_sent() {
+        let d = tempfile::tempdir().unwrap();
+        let conn = db(d.path());
+        let re = "librsvg-(.+)\\.tar";
+        watched_index(&conn, "librsvg", Some(re));
+        let body = index_body(Some("return true"), None);
+        let r = assign_upstream(&db_file(d.path()), "librsvg", &body);
+        assert_eq!(r, Ok(true));
+        let extra = col(&conn, "librsvg", "backend_extra");
+        assert_eq!(extra.as_deref(), Some(re), "regex must survive");
+    }
+
+    #[test]
+    fn set_track_sets_and_clears_without_touching_the_backend() {
+        let d = tempfile::tempdir().unwrap();
+        let conn = db(d.path());
+        watched_index(&conn, "librsvg", Some("re"));
+        let path = db_file(d.path());
+        let pred = "return v.minor % 2 == 0 and v.patch < 90";
+        assert_eq!(set_track(&path, "librsvg", Some(pred)), Ok(true));
+        assert_eq!(col(&conn, "librsvg", "track").as_deref(), Some(pred));
+        // Backend addressing is untouched -- that was the whole point.
+        let param = col(&conn, "librsvg", "backend_param");
+        assert_eq!(param.as_deref(), Some("u"));
+        let extra = col(&conn, "librsvg", "backend_extra");
+        assert_eq!(extra.as_deref(), Some("re"));
+        // null clears it back to follow-latest.
+        assert_eq!(set_track(&path, "librsvg", None), Ok(true));
+        assert_eq!(col(&conn, "librsvg", "track"), None);
+    }
+
+    /// The watcher evaluates this every poll; a snippet that does not
+    /// parse wedges the row silently. The API is the last place that can
+    /// still refuse it.
+    #[test]
+    fn set_track_refuses_a_predicate_that_does_not_parse() {
+        let d = tempfile::tempdir().unwrap();
+        let conn = db(d.path());
+        watched_index(&conn, "librsvg", None);
+        let path = db_file(d.path());
+        assert!(set_track(&path, "librsvg", Some("return v.patch <")).is_err());
+        assert!(set_track(&path, "librsvg", Some("   ")).is_err());
+        let track = col(&conn, "librsvg", "track");
+        assert_eq!(track, None, "a rejected predicate is not stored");
+    }
+
+    #[test]
+    fn set_track_on_an_unknown_row_is_not_found() {
+        let d = tempfile::tempdir().unwrap();
+        let _conn = db(d.path());
+        let r = set_track(&db_file(d.path()), "ghost", Some("return true"));
+        assert_eq!(r, Ok(false));
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn insert(
         conn: &Connection,
@@ -817,8 +981,11 @@ mod tests {
         let row = v.upstreams.iter().find(|u| u.name == "filesystem").unwrap();
         assert_eq!(row.backend, "anitya filesystem (Fedora)");
 
-        // index without a pattern is rejected.
-        let bad = AssignBody {
+        // An index without a pattern is accepted: the CLI leaves the
+        // version_regex empty and reconcile derives it from the recipe, so
+        // that is the normal shape of an index row. This used to be
+        // rejected, which made every such row uneditable from the web.
+        let no_pattern = AssignBody {
             github: None,
             anitya: None,
             index: Some("https://x/".into()),
@@ -826,7 +993,22 @@ mod tests {
             pattern: None,
             track: None,
         };
-        assert!(assign_upstream(&db_path, "filesystem", &bad).unwrap_err().contains("pattern"));
+        assert_eq!(assign_upstream(&db_path, "filesystem", &no_pattern), Ok(true));
+
+        // Still rejected: an ambiguous body naming more than one backend.
+        let two = AssignBody {
+            github: Some("o/r".into()),
+            anitya: Some("filesystem".into()),
+            index: None,
+            distro: None,
+            pattern: None,
+            track: None,
+        };
+        assert!(
+            assign_upstream(&db_path, "filesystem", &two)
+                .unwrap_err()
+                .contains("exactly one")
+        );
     }
 
     #[test]

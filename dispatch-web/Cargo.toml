@@ -31,6 +31,10 @@ autobuilder-api = { path = "../autobuilder-api" }
 # (URLINUX_DATA_ROOT / ~/.config/urlinux/deploy.env).
 deploy-env = { path = "../deploy-env" }
 dispatch-token = { path = "../dispatch-token" }
+# Used only to validate a curator's version-track predicate before it is
+# stored: an unparseable snippet wedges the watcher's next poll, and the
+# API is the last place that can still say 422 instead.
+version-line = { path = "../version-line" }
 # Used only by the local-catalog endpoint (`GET /local/catalog`):
 # validate + project the on-disk catalog under <data-dir>/catalog.
 # When dispatch-web runs without a data-dir (explicit-config form)

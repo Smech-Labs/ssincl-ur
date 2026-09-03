@@ -20,8 +20,8 @@ use crate::catalog::{LocalCatalog, load_view as load_catalog_view};
 use crate::config::Config;
 use crate::diskfree::{LocalDiskFree, load_diskfree};
 use crate::upstreams::{
-    AssignBody, DisableBody, LocalUpstreams, assign_upstream, disable_upstream, request_regenerate,
-    load_upstream_events, load_upstreams, now_unix as upstreams_now,
+    AssignBody, DisableBody, LocalUpstreams, TrackBody, assign_upstream, disable_upstream,
+    request_regenerate, set_track, load_upstream_events, load_upstreams, now_unix as upstreams_now,
 };
 use crate::designer::{
     LocalDesigner, load_candidates as load_designer_candidates,
@@ -518,6 +518,7 @@ fn router(
         .route("/local/upstreams/{name}/events", get(serve_upstream_events))
         .route("/local/upstreams/{name}/disable", post(serve_upstream_disable))
         .route("/local/upstreams/{name}/assign", post(serve_upstream_assign))
+        .route("/local/upstreams/{name}/track", post(serve_upstream_track))
         .route(
             "/local/upstreams/{name}/regenerate",
             post(serve_upstream_regenerate),
@@ -760,6 +761,27 @@ async fn serve_upstream_assign(
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => json_error(StatusCode::NOT_FOUND, "not found", &format!("no upstream named {name:?}")),
         Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "assign", &e),
+    }
+}
+
+async fn serve_upstream_track(
+    State(up): State<LocalUpstreams>,
+    headers: HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    axum::Json(body): axum::Json<TrackBody>,
+) -> Response {
+    let db_path = match curate_guard(&up, &headers) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match set_track(&db_path, &name, body.track.as_deref()) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => json_error(
+            StatusCode::NOT_FOUND,
+            "not found",
+            &format!("no upstream named {name:?}"),
+        ),
+        Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "track", &e),
     }
 }
 

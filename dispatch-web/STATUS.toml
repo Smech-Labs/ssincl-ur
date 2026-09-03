@@ -3,8 +3,32 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-08-31"
+last_updated = "2026-09-02"
 notes = """
+2026-09-02 (curation writes 422ed on the rows that needed them most):
+assign_upstream required a `pattern` for any index backend. The watcher
+CLI does not: it leaves version_regex empty and lets reconcile derive it
+from the recipe's primary-source filename, so an empty pattern is the
+NORMAL shape of an index row, not an error. The web path therefore
+refused every such row -- reported from the SPA as a 422 while trying to
+set a version track, a field that has nothing to do with the pattern.
+A pattern-less assign is now accepted, and an absent pattern preserves
+whatever the row already had rather than clearing a derived or hand-set
+regex.
+
+Added POST /local/upstreams/{name}/track: the track is orthogonal to
+backend addressing, and routing it through assign forced a caller to
+restate backend+param+pattern to change one field -- which is what
+produced the 422 in the first place. Null clears it. The predicate is
+validated with version_line::validate before storage (new dependency,
+one crate deep: pkg-lua): the watcher evaluates it once per poll, so an
+unparseable snippet is a silently wedged row, and the API is the last
+place that can still answer 422 to a human.
+
+A pre-existing test asserted "index without a pattern is rejected". It
+pinned the bug; rewritten to assert the new contract, keeping a case for
+what IS still rejected (a body naming more than one backend).
+
 2026-08-31 (status catch-up, reconstructed from git history; the file had
 been frozen at 2026-07-29 through twenty-five substantive commits, the
 most drift of any component in the workspace). progress_pct stays 98.
