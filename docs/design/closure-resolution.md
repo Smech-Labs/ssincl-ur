@@ -21,7 +21,7 @@ The `registry.toml` `version =` pin is *not* consulted here; it is only a
 load-time consistency assertion against the recipe's own `recipe.toml`
 (`autobuilder-deps/src/registry.rs`).
 
-This is the one thing [`downgrades.md`](downgrades.md) says urlinux never does:
+This is the one thing [`downgrades.md`](downgrades.md) says the Ur Project never does:
 
 > Current `foo` is a *named pointer*, not a computed maximum ... Clients read the
 > registry pointer, never the bare content store. Coexisting `foo-2.0.0-1` and

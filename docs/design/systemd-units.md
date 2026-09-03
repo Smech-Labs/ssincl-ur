@@ -2,7 +2,7 @@
 
 Each crate ships its own payload in a `contrib/` directory. `make
 install-aux` globs them, and the `dispatch` recipe calls that same target
-from `post_install`, so what you read here is what a urlinux machine
+from `post_install`, so what you read here is what an Ur Project machine
 gets. The layout contract is
 [`deployment-layout.md`](deployment-layout.md); `make install-manifest`
 prints the payload without staging it.

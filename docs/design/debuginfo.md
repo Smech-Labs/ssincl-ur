@@ -190,7 +190,7 @@ build_id = "abcdef0123...456"   # optional; present only on ELF with a build-id
 - **Already-stripped ELF** (no debug sections) -- no `.debug`
   produced; the binary is left as-is and stays in its normal
   subpackage. A no-op, not an error.
-- **ELF lacking a build-id** -- the urlinux toolchain defaults to
+- **ELF lacking a build-id** -- the Ur Project toolchain defaults to
   `--build-id`, so this should not occur for anything we compile;
   enforce it. For a prebuilt blob that slips through, fall back to
   debuglink-only (no `.build-id` symlink) and emit an autobuilder

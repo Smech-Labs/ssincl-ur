@@ -152,7 +152,7 @@ browser; it speaks the JSON+SSE wire protocol directly via `fetch` and
 
 ## Position in architecture
 
-Tier 5 (consumer of dispatcher's wire API; depends on no other urlinux
+Tier 5 (consumer of dispatcher's wire API; depends on no other Ur Project
 crates for runtime behavior).
 
 - **Depends on:**
@@ -175,7 +175,7 @@ crates for runtime behavior).
     a fresh checkout does not require Node. A `make-spa.sh` (or
     `xtask`-style) helper regenerates the bundle when sources under
     `dispatch-web/spa/` change.
-- **Depended on by:** browsers. No other urlinux crate.
+- **Depended on by:** browsers. No other Ur Project crate.
 
 The relationship to `dispatcher` remains one-way and runtime-only:
 at startup `dispatch-web` connects to the daemon's UDS. It does not

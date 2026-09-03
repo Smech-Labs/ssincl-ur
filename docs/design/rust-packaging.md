@@ -1,6 +1,6 @@
 # Rust crate packaging (compiled `.rlib` model)
 
-How urlinux builds, packages, and reuses Rust library crates -- and how a
+How the Ur Project builds, packages, and reuses Rust library crates -- and how a
 change to a crate propagates a rebuild to everything that links it.
 
 This document supersedes `cargo-vendoring.md`. That earlier design pinned
@@ -86,7 +86,7 @@ tokens (see [`format.md`](format.md)). Two consequences fall out for free:
 
 ## The build engine
 
-A crate build engine (a urlinux build-time tool) turns a `Cargo.lock` into
+A crate build engine (an Ur Project build-time tool) turns a `Cargo.lock` into
 compiled crate artifacts:
 
 1. **Resolve.** Parse `Cargo.lock` (and, in v0, `cargo metadata` for
@@ -148,9 +148,9 @@ binaries. The rebuild is large but mechanical and fully ordered by the
 pinned `Cargo.lock` graph. The cascade-depth cap that guards soname
 rebuilds must tolerate a full-graph epoch rebuild.
 
-## Consumers: urlinux Rust tools
+## Consumers: the Ur Project Rust tools
 
-A urlinux Rust *tool* (ca-trust's splitter, designer, the crate build
+An Ur Project Rust *tool* (ca-trust's splitter, designer, the crate build
 engine itself) is just the top crate of such a graph -- a `crate-type=bin`.
 It declares its dependency crate packages in `[build_deps]`, links their
 prebuilt `.rlib`s, ships its binary in the `bin` subpackage, and records
@@ -161,7 +161,7 @@ in its pkg-meta. Those requires drive the rebuild graph but never gate
 
 ### Internal crates: the workspace hub
 
-A urlinux tool is rarely one crate. `pkg` is the `pkg-cli` member of a
+An Ur Project tool is rarely one crate. `pkg` is the `pkg-cli` member of a
 48-crate workspace, and every sibling it links is a *path* dependency with
 no crates.io release behind it. The planner treats those as **internal**
 crates:

@@ -90,17 +90,17 @@ The image MUST:
 ## Suggested approach (advisory, not prescriptive)
 
 **Tooling**: prefer `mkosi` (systemd-native, no Python in the
-build runtime, aligns with the urlinux "no Python anywhere"
+build runtime, aligns with the Ur Project "no Python anywhere"
 ethos for products). `virt-builder` + libvirt is acceptable.
 `diskimage-builder` (Python-based) is OK for fixtures since this
 is host-side build infrastructure, not distro content -- but
-mkosi will pay off long-term as urlinux's own image-building
+mkosi will pay off long-term as the Ur Project's own image-building
 story matures.
 
 **Base distro**: Fedora Cloud (well-trodden, easy to get to
 working sshd) or Alpine (smaller, faster boot under TCG). Pick
 whichever lands the first milestone faster; document the choice
-in the fixture's README. urlinux's own composed images
+in the fixture's README. The Ur Project's own composed images
 (`compose-fhs`, `compose-disk`) are not the right base yet --
 those components are upstream of this work.
 
@@ -220,7 +220,7 @@ does not require a dual-arch fixture for the first cut.
 - Guest packages beyond what's required to run sshd and reach a
   shell. Per-test setup belongs in the per-test code, not in the
   base image.
-- urlinux-on-urlinux: using urlinux's own composed images as the
+- Ur Project-on-Ur Project: using the Ur Project's own composed images as the
   base image. The composition pipeline (`compose-fhs`,
   `compose-disk`) is upstream of this; bootstrapping from an
   existing distro is the right starting point.

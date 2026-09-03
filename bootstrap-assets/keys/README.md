@@ -8,7 +8,7 @@ The stage0 key is convenience, not a trust root. The canonical trust chain is:
 
 1. Fedora release key (upstream) signs the RPM.
 2. The maintainer running the conversion verifies that signature against the fingerprint pinned in `CLAUDE.md` and each recipe.
-3. The maintainer's stage0 ed25519 key signs the resulting urlinux manifest.
+3. The maintainer's stage0 ed25519 key signs the resulting Ur Project manifest.
 
 Re-running the conversion later with a freshly generated keypair produces a different signature on the same content. That is fine. The recipes are the canonical artifact; signatures are operational.
 
@@ -43,4 +43,4 @@ under the same filename does not silently shift trust.
 
 ## Trust scope
 
-Exactly "stage0 sysroots used during bootstrap." Never reused for project root signing, urlinux-native package signing, or anything else. Once self-hosting is achieved and stage0 imports are retired, this key is rotated out and its signatures stop being trusted.
+Exactly "stage0 sysroots used during bootstrap." Never reused for project root signing, Ur Project-native package signing, or anything else. Once self-hosting is achieved and stage0 imports are retired, this key is rotated out and its signatures stop being trusted.

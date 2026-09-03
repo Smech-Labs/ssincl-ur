@@ -2,8 +2,8 @@
 
 A **derivative distribution** is a downstream project that ships its own
 brand, its own trust root, and its own composition choices, while
-reusing most of upstream urlinux's signed bytes verbatim. A "GNOME-
-focused urlinux for laptops," "a hardened cloud variant," "a vendor
+reusing most of the upstream Ur Project's signed bytes verbatim. A "GNOME-
+focused the Ur Project for laptops," "a hardened cloud variant," "a vendor
 distro that swaps the kernel stream and the toolchain origin" are all
 derivatives.
 
@@ -245,7 +245,7 @@ key.
 
 Goal: a derivative distro `mydistro` that
 
-- consumes most of upstream urlinux verbatim,
+- consumes most of the upstream Ur Project verbatim,
 - swaps the kernel stream for one maintained by `kernel-org-fork`,
 - swaps the compiler toolchain (gcc + binutils + glibc) for builds by
   `toolchain-vendor`,
@@ -269,7 +269,7 @@ url             = "https://repo.mydistro.example/release"
 tuf_root_path   = "trust/mydistro-release.root.json"
 tuf_root_sha256 = "..."
 
-# Upstream urlinux: everything not overridden below.
+# The upstream Ur Project: everything not overridden below.
 [[upstream_repo]]
 name              = "ur-main"
 url               = "https://repo.ur.example/release"
@@ -517,7 +517,7 @@ How a derivative manages this in practice:
    the snapshot to delay exposure to upstream churn until they have
    tested the new closure.
 
-This is not a urlinux-specific weakness. RHEL + EPEL, Debian + third-
+This is not an Ur Project-specific weakness. RHEL + EPEL, Debian + third-
 party repos, NixOS overlays, Arch + AUR -- every system that allows
 mixed-provenance package consumption inherits the same problem. The
 architecture's job is to make the mechanics safe and the provenance

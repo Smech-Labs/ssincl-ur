@@ -172,7 +172,7 @@ nothing. Three reasons, none of them tunable away:
 The urgency that justifies auto-seeding for sonames is also absent.
 `rustlib:` is build-provenance only -- `pkg_resolve`'s
 `is_build_provenance_ns` makes the install resolver skip it, and every Rust
-binary urlinux ships is statically linked. A stale rustlib hash therefore
+binary the Ur Project ships is statically linked. A stale rustlib hash therefore
 cannot break an installed system; it blocks a future *build* of a consumer,
 and that build comes from a re-plan anyway. Soname drift is a runtime
 mislink hazard; rustlib drift is build-time bookkeeping.
@@ -418,9 +418,9 @@ Every propagated rebuild is visible end-to-end:
   the rebuild propagation is the *action* taken in response, not a
   separate notification surface.
 
-## Realization in urlinux (designer model)
+## Realization in the Ur Project (designer model)
 
-The policy above is provider-agnostic. urlinux realizes it in the
+The policy above is provider-agnostic. The Ur Project realizes it in the
 `designer` closure + convergence model, with two deliberate divergences
 from the abstract description; they are recorded here because the docs
 are authoritative.
@@ -464,7 +464,7 @@ only signal convergence acts on, and the closure build alone never touches
 the canonical stage repo. The atomic flush lands the dependency and its
 release-bumped consumers in the registry together; convergence then rebuilds
 them into the stage repo in build-dep order (dependency first). A same-N-V-R
-republish is also forbidden by urlinux's reproducibility-as-identity rule
+republish is also forbidden by the Ur Project's reproducibility-as-identity rule
 (a given N-V-R must be byte-reproducible), which independently forces the
 release bump. The closure is the validation + review surface; the
 release-bumped promotion + convergence is the repair.
@@ -483,7 +483,7 @@ properties above are unchanged: designer passes `None` for the
   queue and waste farm CPU. That's a recipe-review problem, not an
   autobuilder problem.
 - **Not** a way to keep two ABI versions of a library shipped
-  simultaneously. urlinux's policy is "one ABI per channel"; the
+  simultaneously. The Ur Project's policy is "one ABI per channel"; the
   rebuild is how that's maintained. Multi-ABI shipping (the
   "compat libs" pattern) is deliberately out of scope.
 
@@ -496,5 +496,5 @@ properties above are unchanged: designer passes `None` for the
 - Cross-channel propagation (stable channel never auto-rebuilds
   because a stage repo bumped; promotions cross channels under
   separate human review).
-- Inter-distro propagation (urlinux doesn't import binary packages
+- Inter-distro propagation (the Ur Project doesn't import binary packages
   from other distros).

@@ -39,7 +39,7 @@ protocol.
   is fully determined by the recipe registry; the orchestrator computes
   jobs, never accepts ad-hoc ones.
 - Replacing workspace `cargo test` CI. That is a separate concern; the
-  autobuilder pipeline operates on *recipes*, not on the urlinux source
+  autobuilder pipeline operates on *recipes*, not on the Ur Project source
   tree.
 
 ## Trigger model

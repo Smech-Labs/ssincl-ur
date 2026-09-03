@@ -3,7 +3,7 @@
 Future work. Not yet built. This document parks the design so the work is
 buildable when scheduled; nothing here ships today.
 
-urlinux already holds provenance at a *deeper* fidelity than any standard
+The Ur Project already holds provenance at a *deeper* fidelity than any standard
 SBOM format can express: a signed, content-addressed buildroot-attestation
 DAG (see [`buildroot-attestation.md`](buildroot-attestation.md)) that pins
 every build input by SHA-256 and lets a third party reproduce a package
@@ -29,7 +29,7 @@ Adjacent documents:
 
 ## What an SBOM describes: the product, i.e. the composition
 
-The CRA's SBOM subject is "the product placed on the market." In urlinux
+The CRA's SBOM subject is "the product placed on the market." In the Ur Project
 that is the composed image (compose-fhs / compose-slice / compose-oci /
 compose-disk), not an individual package. So the authoritative document is
 *per-composition*. But it must be *assembled* from per-package pieces, never
@@ -54,7 +54,7 @@ pending further standardization.
 Most of the additions are free here, because they are projections of data the
 attestation DAG already pins:
 
-| Required element | Source in urlinux |
+| Required element | Source in the Ur Project |
 |---|---|
 | supplier, component name, version | `pkg-meta` N-V-R plus subpkg |
 | other unique identifiers | the `pkg:` PURL (namespace TBD) and the payload sha256 |
@@ -72,7 +72,7 @@ Four of these need design that predates neither the format nor this baseline.
 ### Generation context
 
 The field exists to separate an SBOM authored by the build that produced the
-artifact from one reconstructed by scanning a finished binary. urlinux is the
+artifact from one reconstructed by scanning a finished binary. The Ur Project is the
 strong case and should say so unambiguously: every component entry projects
 from the signed attestation record emitted by the build that made those
 bytes. Nothing is inferred from a scan of the composed image. The escalation
@@ -123,7 +123,7 @@ reason, never be omitted and never be guessed. This bites in two live places:
 a license the corpus did not identify (the `resolve_unknown` queue is real,
 and an unidentified license must not silently vanish from the document), and
 a source with no determinable upstream supplier. "Withheld" is a distinct
-state from "unknown"; urlinux withholds nothing, so every unknown is a
+state from "unknown"; the Ur Project withholds nothing, so every unknown is a
 genuine unknown and the emitted document should assert that rather than leave
 it to inference.
 

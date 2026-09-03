@@ -1,6 +1,6 @@
 # test-corpus
 
-Conformance test vectors for the urlinux package format, signature, TUF, and
+Conformance test vectors for the Ur Project package format, signature, TUF, and
 payload code paths. Vectors are committed artifacts; tests are deterministic
 given the corpus.
 

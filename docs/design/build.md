@@ -121,7 +121,7 @@ Standardizing on lua-5.4 specifically (not 5.1, not 5.3, not luajit) sidesteps t
 Inputs:
 
 - Source tree (one or more upstream tarballs, unpacked).
-- Build dependencies, materialized into a buildroot. See [`buildroot.md`](buildroot.md) for the full model: `pkg-resolve` produces the closure, `compose-fhs` materializes it under a tmpdir target, `pkg-sandbox` pivot_roots into that tmpdir before landlock applies, `pkg-build` orchestrates. The very first buildroot (before urlinux-native packages exist) is produced by `bootstrap-assets`, which converts upstream RPMs into urlinux format.
+- Build dependencies, materialized into a buildroot. See [`buildroot.md`](buildroot.md) for the full model: `pkg-resolve` produces the closure, `compose-fhs` materializes it under a tmpdir target, `pkg-sandbox` pivot_roots into that tmpdir before landlock applies, `pkg-build` orchestrates. The very first buildroot (before Ur Project-native packages exist) is produced by `bootstrap-assets`, which converts upstream RPMs into the Ur Project format.
 - Build phase plan (from probe).
 
 Outputs:

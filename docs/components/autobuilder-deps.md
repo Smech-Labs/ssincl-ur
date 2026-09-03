@@ -67,7 +67,7 @@ pub enum Stage {
 /// recipe's own `[recipe]` block and primary `[[source]]`.
 /// Mismatch is a hard error.
 ///
-/// When `[registry].required_in_closure` is set (typical urlinux
+/// When `[registry].required_in_closure` is set (typical Ur Project
 /// value: `"filesystem"`), `load()` also asserts that every non-
 /// bootstrap recipe's transitive build_deps closure reaches the
 /// named recipe. Exempt: the named recipe itself (self-exclusion),

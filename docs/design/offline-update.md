@@ -73,7 +73,7 @@ release = 3
 sha256  = "9f2c..."
 ```
 
-**`sha256` is load-bearing, not documentation.** Convergence in urlinux is
+**`sha256` is load-bearing, not documentation.** Convergence in the Ur Project is
 identity against the pinned artifact's payload digest, never a version
 comparison ([`repo.md`](repo.md), and the doc comment on `pkg upgrade`). Two
 repos publish the same N-V-R built against different buildroots; a rebuild at an

@@ -41,7 +41,7 @@ Kept separate from `autobuilder-deps` because:
   a closure build drops a soname (`runner.rs::cascade_abi_rebuilds`),
   and enforces the promotion gate two-phase in `promote.rs`. See
   [`design/abi-rebuild.md`](../design/abi-rebuild.md) "Realization in
-  urlinux (designer model)".
+  the Ur Project (designer model)".
 
 ## Symbol-filter integration point
 

@@ -19,7 +19,7 @@ What does *not* count:
 
 Asset-producing components are **non-Cargo** siblings to toolchain crates inside this monorepo. They participate in the workspace's `STATUS.toml` protocol and follow the same conventions, but are not Cargo workspace members.
 
-Naming: `<consumer>-assets/`, where `<consumer>` is the toolchain component that primarily consumes the asset. First instance: `test-vm-assets/`. Second instance: `bootstrap-assets/` -- produces the stage0 set of urlinux-format packages by converting upstream RPMs, so that `pkg-build` has a buildroot before urlinux-native packages exist; see [`buildroot.md`](buildroot.md). Anticipated future instances: `pkg-sandbox-assets/`, `compose-disk-assets/`.
+Naming: `<consumer>-assets/`, where `<consumer>` is the toolchain component that primarily consumes the asset. First instance: `test-vm-assets/`. Second instance: `bootstrap-assets/` -- produces the stage0 set of Ur Project-format packages by converting upstream RPMs, so that `pkg-build` has a buildroot before Ur Project-native packages exist; see [`buildroot.md`](buildroot.md). Anticipated future instances: `pkg-sandbox-assets/`, `compose-disk-assets/`.
 
 Layout:
 

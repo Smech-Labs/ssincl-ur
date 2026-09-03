@@ -30,7 +30,7 @@ tiers with an MCP-driven curation loop:
 
 The model maps onto the clear-linux `clr-license` shape (2018):
 HTTP-submitted candidate files, LLM-classified headers, curated
-corpus, false-positive feedback loop. License-mcp is the urlinux
+corpus, false-positive feedback loop. License-mcp is the Ur Project
 rebuild of that pattern, expressed as an MCP server with a Claude
 agent (or any MCP client) as the inference partner.
 
@@ -98,7 +98,7 @@ These are policy, not deductions:
 - **Trust declared SPDX tags verbatim.** When a file carries a
   `SPDX-License-Identifier: <expr>` tag, the value is the answer.
   No askalono. No agent. No "verify against the LICENSE file."
-  Not urlinux's job to audit upstream's stated licenses.
+  Not the Ur Project's job to audit upstream's stated licenses.
 - **Send-style ingestion.** The caller submits file bytes in MCP
   tool args. license-mcp never opens files from caller-supplied
   paths; the process can be landlocked to its own data dir.

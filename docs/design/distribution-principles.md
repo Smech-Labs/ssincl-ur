@@ -1,13 +1,13 @@
 # Distribution principles
 
-The non-negotiable design commitments of urlinux. Every recipe,
+The non-negotiable design commitments of the Ur Project. Every recipe,
 every composition, every tool decision must be consistent with
 these. When designer is uncertain, default to the principle, not
 upstream's preference.
 
 Aesthetic preferences live in [`vision.md`](vision.md). This doc
 is for choices that propagate into every recipe -- the rules
-that make urlinux *urlinux* rather than a Yet Another Distro.
+that make the Ur Project *the Ur Project* rather than a Yet Another Distro.
 
 ## How to read this doc
 
@@ -29,7 +29,7 @@ permanent, surface it as a block.
 ### `init-systemd-only`. systemd is the only init system.
 
 **Why:** systemd's primitives (sysusers, tmpfiles, preset,
-factory, units, generators) are what make urlinux's
+factory, units, generators) are what make the Ur Project's
 no-scriptlets install model possible. There is no fallback to
 sysvinit, OpenRC, runit, or s6. Recipes that ship init scripts
 strip them at install-classify time.
@@ -119,7 +119,7 @@ liability (interpreter version pinning, pip/venv leakage, slow
 startup, ImportError-at-runtime debugging). Rust + a hand-bound
 Lua C API is sufficient and decisively bounded.
 
-**Applies to:** the urlinux toolchain itself (pkg-*,
+**Applies to:** the Ur Project toolchain itself (pkg-*,
 autobuilder-*, dispatch, designer) -- the code that *builds* the
 distribution. That code is Rust + lua-5.4, with minor
 shell/Makefile carve-outs; no Python interpreter is a build or
@@ -256,11 +256,11 @@ config verbatim -- no `make defconfig + patches` chain.
 ### `kernel-in-tree-modules-only`. Only in-tree modules ship.
 
 **Why:** out-of-tree modules are a licensing and maintenance
-liability category urlinux deliberately avoids. ZFS (CDDL/GPL
+liability category the Ur Project deliberately avoids. ZFS (CDDL/GPL
 conflict), NVIDIA (proprietary), DKMS-style stacks generally --
 they fight the signed-manifest, reproducible-build, declarative-
 install model on every axis. If the kernel doesn't ship it,
-urlinux doesn't ship it.
+The Ur Project doesn't ship it.
 
 **Applies to:** every kernel recipe. No `kmod-*` subpackages,
 no DKMS, no module signing exceptions for third-party blobs.
@@ -274,7 +274,7 @@ Hardware that requires a proprietary module is unsupported.
 
 **Why:** a distro-specific patch is technical debt that
 compounds every upstream release. A unifying patch is one that
-moves urlinux *closer* to upstream's idiom, or pushes upstream
+moves the Ur Project *closer* to upstream's idiom, or pushes upstream
 closer to ours. Forking patches create permanent maintenance
 liability.
 

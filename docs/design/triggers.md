@@ -112,7 +112,7 @@ that has never booted. Revisit once we have looked at what our shipped
 ### CA trust
 
 The original entry, `/etc/pki/ca-trust/source/** -> update-ca-trust`, was a
-Fedora placeholder: urlinux ships no `update-ca-trust`, and no package writes
+Fedora placeholder: the Ur Project ships no `update-ca-trust`, and no package writes
 under `/etc/pki/ca-trust/source`. The rule could never fire, and never did --
 `ca-trust generate` had to be run by hand on the first bootable VM to get a
 usable trust store, which is what surfaced it.

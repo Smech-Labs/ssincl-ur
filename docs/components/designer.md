@@ -1089,7 +1089,7 @@ terminal `Failed` like any other.
 
 ## License scan gate
 
-Package licenses must be KNOWN before urlinux compiles a single
+Package licenses must be KNOWN before the Ur Project compiles a single
 line of a package's source. The gate enforcing that has a precise
 trust boundary: **the agent or person who submits a recipe hands
 off an upstream URL and can only query status afterwards** -- it

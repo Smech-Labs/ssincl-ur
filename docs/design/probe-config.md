@@ -18,12 +18,12 @@ probe crates are pure template assemblers -- they decide *which* phases
 run and own build-system quirks (out-of-tree builds, install-var
 propagation), but they hold no flag strings.
 
-`probes.toml` is **not committed to the urlinux tree.** It is a
-per-distro artifact: the urlinux tree ships a *default*, `make` setup
+`probes.toml` is **not committed to the Ur Project tree.** It is a
+per-distro artifact: the Ur Project tree ships a *default*, `make` setup
 installs it once into `data/config/probes.toml` if absent, and from
-then on leaves it alone. A distro built on urlinux's machinery owns
+then on leaves it alone. A distro built on the Ur Project's machinery owns
 and edits its own copy -- the flag contract is the distro's to set,
-not urlinux's to impose. See "Default installation and ownership".
+not the Ur Project's to impose. See "Default installation and ownership".
 
 Authority split:
 
@@ -61,7 +61,7 @@ file that already exists. See "Default installation and ownership".
 
 The live file is gitignored (`data/.gitignore` gains
 `config/probes.toml`); the *default* the installer copies is what
-ships in the urlinux tree.
+ships in the Ur Project tree.
 
 ## Default installation and ownership
 
@@ -99,7 +99,7 @@ surface between "what ships" and "what the code defaults to." The live
 (`data/.gitignore` needs only that one line).
 
 Ownership consequence: a downstream distro forks the default, tunes
-its flag contract, and that file is theirs. urlinux ships a sane
+its flag contract, and that file is theirs. The Ur Project ships a sane
 reference (the buckets above, byte-for-byte today's behaviour during
 migration), and otherwise stays out of the way.
 
@@ -733,11 +733,11 @@ is a possible future refinement, deliberately not taken now to keep
 - **Probe crates that still hold flag strings after migration.** The
   end state is zero flag literals in any `build_plan()`. A literal
   that survives is either an un-migrated quirk (document it) or a bug.
-- **urlinux's reference default overriding `toolchain-flags.md`.** The
+- **The Ur Project's reference default overriding `toolchain-flags.md`.** The
   doc is authoritative for the flag *values* the shipped default
   materializes. Diverge in the doc first, then in the default. (A
   downstream distro's own `probes.toml` is theirs; the constraint is
-  on what urlinux ships.)
+  on what the Ur Project ships.)
 - **`make` setup clobbering an existing `probes.toml`.** The install
   step is install-once (`if [ ! -f ]`). Regenerating it the way
   `dispatch.toml` is regenerated would silently revert a distro's flag

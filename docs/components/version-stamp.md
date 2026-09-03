@@ -7,10 +7,10 @@ mechanism retired)
 
 ## Purpose
 
-One shared answer to "which build of urlinux is this?".
+One shared answer to "which build of the Ur Project is this?".
 
 The `version` field in the workspace `Cargo.toml` is a deliberate
-placeholder (`0.0.0`): urlinux is released by git tag, not by hand-edited
+placeholder (`0.0.0`): the Ur Project is released by git tag, not by hand-edited
 manifest fields, and 47 crates moving in lockstep per release is exactly
 the bookkeeping the tag exists to avoid. The consequence was that every
 binary built from `env!("CARGO_PKG_VERSION")` announced itself as

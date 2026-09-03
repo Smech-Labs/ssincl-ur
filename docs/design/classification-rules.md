@@ -4,7 +4,7 @@ Designer learns to spot dependency-relevant signals in build logs.
 The mechanism is an extension of the existing `knowledge_rules`
 table: a new rule **kind** that, when matched, emits a
 `seed_suggestion` instead of mutating the recipe in place. Over
-time, a corpus of these rules accumulates -- the urlinux
+time, a corpus of these rules accumulates -- the Ur Project
 equivalent of Clear Linux autospec's
 `failed_commands` / `configure_whitelist` data files -- authored
 organically by Claude during MCP review sessions. Rules prove
@@ -419,7 +419,7 @@ steps.
 
 ## How the corpus accrues
 
-A new urlinux operator working through their first few
+A new Ur Project operator working through their first few
 autotools-heavy recipes encounters:
 
 1. A `m4` attempt fails. `attempt.verdict = fail_configure`. Log

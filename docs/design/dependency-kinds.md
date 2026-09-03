@@ -59,7 +59,7 @@ is [`autobuilder-classify`](../components/autobuilder-classify.md).
 
 ## `needed` vs `host_only`: the four axes
 
-Both are `Vec<String>` of urlinux recipe names under `[build_deps]`
+Both are `Vec<String>` of Ur Project recipe names under `[build_deps]`
 (`autobuilder-core/src/recipe.rs`, `RawBuildDeps`). They differ on three axes
 and are identical on a fourth that surprises people.
 

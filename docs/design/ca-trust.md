@@ -343,10 +343,10 @@ in this doc:
 - **p11-kit reach:** compat symlinks from `ca-certs`, not a rebuilt
   `trust_paths`. Our layout stays canonical; p11-kit stays stock. See the
   compat-symlink section.
-- **`ca-trust` lives outside the urlinux workspace, in its own repo.** It
+- **`ca-trust` lives outside the Ur Project workspace, in its own repo.** It
   is shipped *content*, not build *tooling*: a binary that runs on deployed
   systems, packaged through a recipe like any other upstream. We are its
-  author, which makes urlinux its upstream -- not a reason to host it in
+  author, which makes the Ur Project its upstream -- not a reason to host it in
   the build-tooling workspace. Precedent: ClearLinux's `clrtrust` is its
   own project that Clear merely packages. Its own repo gives it independent
   versioning, its own audit/CI as a security-sensitive shipped artifact,

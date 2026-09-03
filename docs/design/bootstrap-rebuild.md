@@ -1,6 +1,6 @@
 # Bootstrap rebuild
 
-The bootstrap rebuild is the load-bearing proof that urlinux is
+The bootstrap rebuild is the load-bearing proof that the Ur Project is
 self-hosting: the same recipes, built twice in a row against the
 distro's own outputs, produce byte-identical artifacts.
 
@@ -95,7 +95,7 @@ Mechanics:
 
 - **`Seed`** is pure transformation: `rpm2cpio` + tar repack + manifest
   synthesis, no compilation. Produced by `bootstrap-assets` per
-  [`buildroot.md`](buildroot.md); a directory of urlinux-format packages
+  [`buildroot.md`](buildroot.md); a directory of Ur Project-format packages
   signed by a per-host seed key. Sufficient to build a Rust toolchain +
   glibc + binutils + autotools/cmake/meson + the buildroot subset.
 
@@ -188,12 +188,12 @@ or persistent seed leakage, and blocks on the diagnostic flow below.
 
 ## The buildroot subset
 
-The buildroot subset is the closure required to rebuild urlinux from
-source on a urlinux system. Roughly: `gcc`, `glibc`, `binutils`, `bash`,
+The buildroot subset is the closure required to rebuild the Ur Project from
+source on an Ur Project system. Roughly: `gcc`, `glibc`, `binutils`, `bash`,
 `coreutils`, `util-linux`, `findutils`, `grep`, `sed`, `gawk`,
 `tar`/`gzip`/`xz`/`zstd`, `make`, `m4`, `autoconf`, `automake`,
 `libtool`, `pkgconf`, `cmake`, `meson`, `ninja`, the kernel, `systemd`,
-the Rust toolchain (rustc + cargo), `git`, OpenSSL, and the urlinux
+the Rust toolchain (rustc + cargo), `git`, OpenSSL, and the Ur Project
 toolchain itself (`pkg-*`, `compose-*`, `autobuilder-*`, etc.).
 
 ~120 packages (the subset closed at 119). The exact list lives in the
@@ -443,7 +443,7 @@ weeks).
 ## Seed retirement (to cold-start only)
 
 `bootstrap-assets` / `Seed` is not retired wholesale; it remains the
-answer to the "fresh host has no urlinux artifacts" cold-start problem.
+answer to the "fresh host has no Ur Project artifacts" cold-start problem.
 What changes once the first generation (`Buildroot-1.5`) is blessed and
 `base` builds against it:
 
@@ -461,8 +461,8 @@ What changes once the first generation (`Buildroot-1.5`) is blessed and
   in a way the recipes didn't anticipate; fix and re-run.
 - Outside pin bumps, `Seed` is read-only.
 
-`Seed` never goes away because cold-starting urlinux on a host that has
-never seen urlinux requires *some* trusted byte-stream. Pinning it to a
+`Seed` never goes away because cold-starting the Ur Project on a host that has
+never seen the Ur Project requires *some* trusted byte-stream. Pinning it to a
 small, audited, deterministic RPM-conversion is the minimum-trust answer.
 
 ## Distro rounds vs the recipe pin vs intra-package multi-stage

@@ -21,7 +21,7 @@ Treating them as one materialization primitive with different target paths is de
 | Materialize a closure into a directory | `compose-fhs` (with `target_root` parameter) |
 | Overlay that closure and pivot to a canonical build path | `pkg-sandbox` (`sysroot` + `work_dir` options on `SandboxSpec`) |
 | Orchestrate the full lifecycle for one build | `pkg-build` |
-| Provide the first buildroot before urlinux-native packages exist | `bootstrap-assets` (a build-asset component) |
+| Provide the first buildroot before Ur Project-native packages exist | `bootstrap-assets` (a build-asset component) |
 
 There is no new `pkg-buildroot` Cargo crate. The orchestration is a small pipeline inside `pkg-build`.
 
@@ -98,21 +98,21 @@ If the closure resolves differently across runs (version drift), the buildroot d
 
 ## The `Seed`: literal RPMs (cold-start)
 
-The first urlinux-native buildroot cannot be built by `pkg-build` because `pkg-build` needs a buildroot to run. This is the standard distro bootstrap problem. The solution is a build-asset component, `bootstrap-assets/`, that produces the `Seed` repo: a set of urlinux-format packages by **converting upstream RPMs** from a pinned Fedora release.
+The first Ur Project-native buildroot cannot be built by `pkg-build` because `pkg-build` needs a buildroot to run. This is the standard distro bootstrap problem. The solution is a build-asset component, `bootstrap-assets/`, that produces the `Seed` repo: a set of Ur Project-format packages by **converting upstream RPMs** from a pinned Fedora release.
 
 Why RPMs specifically:
 
-- The conversion is purely transformational. `rpm2cpio` is deterministic; the cpio stream is repacked into a urlinux `tar.zst` and a manifest is synthesized from the rpm's file list and content hashes. No build is performed.
-- Fedora RPMs are signed by a well-known Fedora release key. Trust is rooted by the human who runs the conversion verifying that signature once, then signing the converted urlinux package with the `Seed` hot key.
+- The conversion is purely transformational. `rpm2cpio` is deterministic; the cpio stream is repacked into an Ur Project `tar.zst` and a manifest is synthesized from the rpm's file list and content hashes. No build is performed.
+- Fedora RPMs are signed by a well-known Fedora release key. Trust is rooted by the human who runs the conversion verifying that signature once, then signing the converted Ur Project package with the `Seed` hot key.
 - The set required to bootstrap a Rust toolchain + glibc + binutils + autotools + cmake + meson is small enough (~50-100 packages) to enumerate by hand.
 
-The output of `bootstrap-assets` is the `Seed` repo (`kind = seed`): a directory of urlinux-format packages that `compose-fhs` can materialize like any other closure. Because its package names are Fedora-named (`ncurses-libs`, not our `ncurses`), `Seed` is floored *wholesale* -- the whole repo becomes the build floor -- whereas a native repo floors on the curated `[floor].base`. From `Seed`, `pkg-build` forges the first native base (`Buildroot-1.x` wave); the rebuilt, urlinux-native versions of those same packages then *are* the native base, and `Seed` is demoted to cold-start only.
+The output of `bootstrap-assets` is the `Seed` repo (`kind = seed`): a directory of Ur Project-format packages that `compose-fhs` can materialize like any other closure. Because its package names are Fedora-named (`ncurses-libs`, not our `ncurses`), `Seed` is floored *wholesale* -- the whole repo becomes the build floor -- whereas a native repo floors on the curated `[floor].base`. From `Seed`, `pkg-build` forges the first native base (`Buildroot-1.x` wave); the rebuilt, Ur Project-native versions of those same packages then *are* the native base, and `Seed` is demoted to cold-start only.
 
 The conversion pipeline is reproducible (`rpm2cpio` + `tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@$SOURCE_DATE_EPOCH | zstd --long`). It is gated by the same N-times-byte-identical CI check as every other build-asset recipe per [`testing.md`](testing.md) -- no carve-out for the seed.
 
 `bootstrap-assets/` follows the standard build-asset shape from [`build-assets.md`](build-assets.md): `STATUS.toml`, `hashes.toml`, `recipes/<pkg>.toml` per converted RPM, `scripts/build.sh` and `scripts/verify.sh`, `keys/` for the `Seed` signing key, `out/` gitignored.
 
-The full `Seed -> Buildroot-N.M -> base` progression and the fixed-point check that proves urlinux is self-hosting live in [`bootstrap-rebuild.md`](bootstrap-rebuild.md). This document only specifies the seed and the buildroot mechanics; how the autobuilder pipeline chains the rounds and proves convergence is specified there.
+The full `Seed -> Buildroot-N.M -> base` progression and the fixed-point check that proves the Ur Project is self-hosting live in [`bootstrap-rebuild.md`](bootstrap-rebuild.md). This document only specifies the seed and the buildroot mechanics; how the autobuilder pipeline chains the rounds and proves convergence is specified there.
 
 ## Dependency-graph impact
 

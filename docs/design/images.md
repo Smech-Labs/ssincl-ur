@@ -122,7 +122,7 @@ labels         = { "org.opencontainers.image.source" = "..." }
 
 #### `[packages]`
 
-- `needed` is a flat list of urlinux package names. pkg-resolve walks
+- `needed` is a flat list of Ur Project package names. pkg-resolve walks
   the closure (manifest -> Requires -> manifests) against the repo
   snapshot pinned by the registry. Subpackage selection is automatic.
 - A `needed` entry may be a **set reference** `+name` instead of a
@@ -362,7 +362,7 @@ kind-specific table with the right defaults.
   `repo_snapshot` is the answer. Pinning at the image level fragments
   the dependency graph and prevents coherent recomposition when
   underlying packages bump.
-- **Images depending on recipes directly.** An image names urlinux
+- **Images depending on recipes directly.** An image names Ur Project
   package names, not recipe trees. The seam is the repo snapshot; the
   runner translates names -> manifests via pkg-resolve. An image must
   never need to know where a recipe's git tree lives.

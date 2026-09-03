@@ -276,7 +276,7 @@ shape.
       reference, sha-content drift.
 - [ ] Output `rsync`-able to a static-files HTTP server and
       (optionally) any S3-compatible object store; HTTPS-fetchable
-      via `pkg-fetch-blob`. urlinux does NOT depend on any
+      via `pkg-fetch-blob`. The Ur Project does NOT depend on any
       specific S3-compatible implementation -- the on-disk
       layout is the contract, transport is unconstrained.
 

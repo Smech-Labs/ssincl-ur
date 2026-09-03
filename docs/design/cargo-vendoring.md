@@ -8,7 +8,7 @@ assembled a throwaway cargo offline vendor tree so `cargo build --frozen`
 could compile the whole dependency graph from source inside the sandbox.
 Its enabling `cargo-lock` source kind was never implemented.
 
-That model is obsolete. urlinux now packages each crate once as a compiled
+That model is obsolete. The Ur Project now packages each crate once as a compiled
 `.rlib`/`.rmeta` library (`rustlib` subpackage), tracked by the `rustlib:`
 capability and rebuilt through the ABI-drift machinery. See
 [`rust-packaging.md`](rust-packaging.md) for the packaging model and

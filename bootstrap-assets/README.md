@@ -1,6 +1,6 @@
 # bootstrap-assets
 
-Produces the **stage0** set of urlinux-format packages by converting upstream Fedora RPMs. Consumed by `pkg-build` to provide a buildroot before urlinux-native packages exist (the classic distro bootstrap problem). See [`../docs/design/buildroot.md`](../docs/design/buildroot.md) for the full bootstrap model.
+Produces the **stage0** set of Ur Project-format packages by converting upstream Fedora RPMs. Consumed by `pkg-build` to provide a buildroot before Ur Project-native packages exist (the classic distro bootstrap problem). See [`../docs/design/buildroot.md`](../docs/design/buildroot.md) for the full bootstrap model.
 
 This is a **build-asset component**, not a Cargo crate. The generic shape and lifecycle live in [`../docs/design/build-assets.md`](../docs/design/build-assets.md).
 
@@ -12,7 +12,7 @@ The point of stage0 is to short-circuit the chicken-and-egg: `pkg-build` needs a
 - Fedora RPMs are signed by a known release key, providing a clear trust root.
 - The set required to bootstrap a Rust + glibc + binutils + autotools + cmake + meson toolchain is small enough (~50-100 packages) to enumerate by hand.
 
-Once stage0 is bootable, `pkg-build` rebuilds those same packages from upstream source as urlinux-native artifacts, and the stage0 imports are retired.
+Once stage0 is bootable, `pkg-build` rebuilds those same packages from upstream source as Ur Project-native artifacts, and the stage0 imports are retired.
 
 ## Layout
 
@@ -26,7 +26,7 @@ bootstrap-assets/
   recipes/             one .toml per converted RPM
   scripts/
     build.sh           entry point: ./scripts/build.sh <name>
-    convert-rpm.sh     rpm -> urlinux tar.zst + manifest
+    convert-rpm.sh     rpm -> Ur Project tar.zst + manifest
     verify.sh          check hash against hashes.toml
     materialize.sh     temporary: assemble a stage0 sysroot directly
                        (sunsets when compose-fhs.open_at is operational)
@@ -54,7 +54,7 @@ ur_arch       = "x86_64"
 
 `upstream_url` always points at `dl.fedoraproject.org` (sigul-signed mirror); kojipkgs.fedoraproject.org carries unsigned build outputs and is not used.
 
-The `stage0.<n>` suffix in `ur_release` distinguishes stage0 imports from rebuilt urlinux-native packages of the same version, and lets `pkg-resolve` prefer the native build once it exists.
+The `stage0.<n>` suffix in `ur_release` distinguishes stage0 imports from rebuilt Ur Project-native packages of the same version, and lets `pkg-resolve` prefer the native build once it exists.
 
 Recipes are not hand-written: `scripts/regen-closure.sh` materializes the full set from `bootstrap.toml` (Fedora release + fingerprint + seed list + mirror base). See "Regenerating recipes" below.
 
@@ -115,7 +115,7 @@ The seed list in `bootstrap.toml` is release-independent and should rarely chang
 1. Downloads the upstream RPM (or uses a local cache).
 2. Verifies its sha256 and GPG signature against the pinned upstream key.
 3. Runs `rpm2cpio` and re-archives the cpio stream as `tar.zst` with deterministic options.
-4. Synthesizes a urlinux-format manifest from the rpm's file list and per-file content hashes.
+4. Synthesizes an Ur Project-format manifest from the rpm's file list and per-file content hashes.
 5. Signs the manifest with the stage0 ed25519 key.
 
 Outputs land in `out/<name>-<version>-<release>.<arch>.tar.zst` alongside the manifest. The build must be deterministic: same recipe + same inputs -> byte-identical output.
@@ -131,7 +131,7 @@ Until `compose-fhs` is operational, `scripts/materialize.sh` provides a temporar
 
 ## Keys
 
-The ed25519 keypair under `keys/` is the **stage0 signing key**. Its trust scope is exactly "stage0 sysroots used during bootstrap"; it is not the project root key and never signs urlinux-native packages. Once self-hosting is achieved and stage0 imports are retired, the key is rotated out and its signatures stop being trusted.
+The ed25519 keypair under `keys/` is the **stage0 signing key**. Its trust scope is exactly "stage0 sysroots used during bootstrap"; it is not the project root key and never signs Ur Project-native packages. Once self-hosting is achieved and stage0 imports are retired, the key is rotated out and its signatures stop being trusted.
 
 The conversion can always be re-run from the committed recipes with a fresh key. The key itself is convenience, not a trust root.
 
@@ -140,8 +140,8 @@ The conversion can always be re-run from the committed recipes with a fresh key.
 Three signature layers:
 
 1. **Fedora release key** signs the upstream RPM. Verified by `scripts/build.sh` against a fingerprint pinned in this README and in the recipe.
-2. **Stage0 ed25519 key** (committed under `keys/`) signs the converted urlinux manifest. Establishes trust within the urlinux toolchain.
-3. **Project root signing key** is *not* used here. Stage0 packages are explicitly second-class; the root key only signs urlinux-native packages.
+2. **Stage0 ed25519 key** (committed under `keys/`) signs the converted Ur Project manifest. Establishes trust within the Ur Project toolchain.
+3. **Project root signing key** is *not* used here. Stage0 packages are explicitly second-class; the root key only signs Ur Project-native packages.
 
 The human running the conversion is the trust bridge between (1) and (2): they verify Fedora's signature, run the deterministic conversion, sign with the stage0 key. `scripts/build.sh` does not skip any of these steps.
 

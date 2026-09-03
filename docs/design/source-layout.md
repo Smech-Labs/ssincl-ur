@@ -23,7 +23,7 @@ The toolchain lives in this repository -- one git tree, one Cargo workspace, all
 
 ### What's in the toolchain monorepo
 
-Everything that ships *as* urlinux's tooling and core infrastructure:
+Everything that ships *as* the Ur Project's tooling and core infrastructure:
 
 - The format / install / build / autobuilder / composition / triggers crates.
 - The CLI binary (`pkg-cli`).
@@ -45,7 +45,7 @@ The same principle covers any shared-root file a scoped change touches as a side
 
 ## Upstream package recipes: polyrepo (no submodules)
 
-Each upstream software project being packaged for urlinux gets its own git repo. Naming convention: `ur-pkg-<name>` (e.g., `ur-pkg-glibc`, `ur-pkg-systemd`, `ur-pkg-cargo`). Per [`autobuilder.md`](autobuilder.md), each contains:
+Each upstream software project being packaged for the Ur Project gets its own git repo. Naming convention: `ur-pkg-<name>` (e.g., `ur-pkg-glibc`, `ur-pkg-systemd`, `ur-pkg-cargo`). Per [`autobuilder.md`](autobuilder.md), each contains:
 
 ```
 ur-pkg-<name>/
@@ -89,14 +89,14 @@ Loosely, by convention:
 - **Submodules.** Anywhere. The simplification is real: humans and tools never have to reason about submodule state.
 - **A `ur-monorepo-of-recipes` aggregator repo.** Tempting at small scale; at thousands of recipes it's unmanageable. The polyrepo registry pattern (a list of recipe repo URLs) scales better.
 - **Mirroring recipe repos into the toolchain.** Not done. Recipe repos are independently cloneable and don't need to be co-located.
-- **Per-component repos for the toolchain.** The toolchain crates stay as one repo for the reasons above. If a single component genuinely outgrows the workspace and needs independent release cadence (e.g., `pkg-lua` becomes a general-purpose Rust-Lua crate with its own users outside urlinux), it can be spun out then. That's a future migration, not a startup choice.
+- **Per-component repos for the toolchain.** The toolchain crates stay as one repo for the reasons above. If a single component genuinely outgrows the workspace and needs independent release cadence (e.g., `pkg-lua` becomes a general-purpose Rust-Lua crate with its own users outside the Ur Project), it can be spun out then. That's a future migration, not a startup choice.
 
 ## Future evolution
 
 If the toolchain monorepo grows uncomfortably large (>10k commits, >100 crates, slow CI), candidates for spinning out:
 
 - The frontends (`manifest-diff-ui`, `submission-ui`) -- different release cadence and skill set; natural seam.
-- `pkg-lua` -- if it gains adoption outside urlinux as a sandboxed-Lua-in-Rust binding.
+- `pkg-lua` -- if it gains adoption outside the Ur Project as a sandboxed-Lua-in-Rust binding.
 - `pkg-tuf` -- if it stabilizes and external projects want to depend on it.
 
 These are migrations to consider when there's real friction. Not preemptively.

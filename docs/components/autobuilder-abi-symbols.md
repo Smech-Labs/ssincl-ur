@@ -33,7 +33,7 @@ Tier 6 in the dependency graph: depends on autobuilder-rebuild
 
 ## Why pure-Rust ELF, not libabigail/abidiff
 
-- Supply-chain hygiene: urlinux is Rust-native; pulling
+- Supply-chain hygiene: the Ur Project is Rust-native; pulling
   `libabigail` adds a C++ binary dep + its libxml2 / libelf chain
   to the build farm.
 - Reproducibility: an external binary's version drift would silently

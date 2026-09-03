@@ -331,7 +331,7 @@ sonames, virtual names, and module exports are listed in `provides` -- the
 `interp` namespace has no `provides` side at all.
 
 dlopen priority and the closure model. The dlopen note's three-tier
-`priority` does not map onto the closure model today: urlinux has a
+`priority` does not map onto the closure model today: the Ur Project has a
 single hard-requires tier and no weak/optional edge. Collapsing all
 three to hard requires over-links the floor (every `suggested` codec
 becomes mandatory); dropping the non-`required` tiers under-links (the
@@ -380,7 +380,7 @@ string(s) with the caller doing the parse. `elf-read` stays JSON-free
 autodep pass owns the JSON parse and the capability emit, alongside its
 existing DT_NEEDED and shebang passes. This mirrors how the FDO tooling
 exposes it (`systemd-analyze dlopen-metadata <binary>`) without taking a
-runtime dependency on systemd. Emitting the note from urlinux's own
+runtime dependency on systemd. Emitting the note from the Ur Project's own
 builds (the producer side of the spec) is deferred: it matters only once
 we ship first-party binaries that `dlopen`, and is purely additive when
 we do -- a build flag and a macro in the affected sources, no change to

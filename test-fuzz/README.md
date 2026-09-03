@@ -1,6 +1,6 @@
 # test-fuzz
 
-`bolero` harnesses for parser entry points across the urlinux workspace.
+`bolero` harnesses for parser entry points across the Ur Project workspace.
 Stable rust for the harness source; coverage-guided fuzzing engines
 (AFL++, libfuzzer) need a rustup-managed toolchain on CI but no nightly.
 
@@ -28,7 +28,7 @@ test-fuzz/
 ```
 
 Each harness is its own cargo crate with an empty top-level `[workspace]`
-table; this keeps bolero out of the urlinux workspace.
+table; this keeps bolero out of the Ur Project workspace.
 
 ## Local: rng smoke test (no extra tooling)
 

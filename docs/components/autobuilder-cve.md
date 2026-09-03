@@ -28,7 +28,7 @@ produces a `NeedsReview` signal and blocks promotion until a human (via
 
 ## Matching strategy
 
-urlinux ships upstream versions without backporting. If upstream openssl 3.0.7
+The Ur Project ships upstream versions without backporting. If upstream openssl 3.0.7
 is vulnerable, so is our build. The CVE match key is therefore
 `(source_name, upstream_version)` -- the same tuple OSV and NVD file CVEs
 against. No CPE. No distro-specific EVR comparison. No OVAL.
@@ -283,7 +283,7 @@ Every rule above resolves ambiguity in that direction.
 - OVAL parsing. No OVAL dependency.
 - Fetching the OSV index. That is `cve-watcher`'s job.
 - LLM review. That is `cve-mcp`'s job.
-- Publishing urlinux security advisories. That is `cve-watcher`'s job.
+- Publishing Ur Project security advisories. That is `cve-watcher`'s job.
 
 ## References
 

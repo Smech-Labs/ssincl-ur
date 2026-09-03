@@ -2,7 +2,7 @@
 
 The build target a distribution commits to is a contract: the minimum
 CPU every package is allowed to assume, the optimization posture, and
-the hardening floor. urlinux is greenfield with no legacy install base,
+the hardening floor. The Ur Project is greenfield with no legacy install base,
 so the contract is chosen for 2026-era hardware, not 2003 compatibility.
 
 This document is authoritative for the flag policy. `pkg-build` and the
@@ -70,7 +70,7 @@ playbook applied selectively rather than blanket.
 - `-fno-semantic-interposition` is the one aggressive Clear Linux flag
   worth making global: it lets the compiler assume our own symbols are
   not interposed at runtime, a real codegen win with no semantic change
-  for the way urlinux links.
+  for the way the Ur Project links.
 
 ### Hardening floor (non-negotiable, global)
 
@@ -185,10 +185,10 @@ where that bias belongs.)
 
 ## Multilib: none
 
-urlinux is pure 64-bit LP64. No 32-bit (i686) toolchain, no
+The Ur Project is pure 64-bit LP64. No 32-bit (i686) toolchain, no
 `/usr/lib32`, no parallel 32-bit library tree.
 
-- It is nearly forced by the layout: urlinux is `/usr`-native with
+- It is nearly forced by the layout: the Ur Project is `/usr`-native with
   `/lib64` and `/sbin` as filesystem-package symlinks (see the usr-merge
   work). Multilib needs a parallel 32-bit `/usr/lib` tree that fights
   that directly.

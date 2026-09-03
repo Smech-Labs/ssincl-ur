@@ -107,7 +107,7 @@ A recipe's `[probes]` table overrides the global default for that one source tre
 - `preferred = "autotools"` -- force a specific probe to win if it applies. Use when the global precedence picks a green-but-wrong build system, e.g. an autotools-canonical C library that also ships a secondary `CMakeLists.txt`. (The `cmake > autotools` rung is where this override is expected to recur.)
 - `allow_multiple = true` -- opt out of best-probe-wins and run every applying probe. Reserved for packages that genuinely need more than one build system; the execution path is deferred until a real consumer exists. This is the only mode in which the cross-probe `owned_files()` overlap check applies.
 
-The **make** probe is the lowest-precedence catch-all: plain top-level `Makefile` with no more-specific marker. Primary customers in the urlinux dev registry are tiny installer-style recipes (`filesystem`, `sysusers`, `os-release`) that author the Makefile directly and just need DESTDIR-based file placement; upstream Makefile-only projects (rare but real) also match. Because make ranks last, any explicit back-off in its `applies()` is subsumed by precedence (harmless, but redundant once best-probe-wins lands).
+The **make** probe is the lowest-precedence catch-all: plain top-level `Makefile` with no more-specific marker. Primary customers in the Ur Project dev registry are tiny installer-style recipes (`filesystem`, `sysusers`, `os-release`) that author the Makefile directly and just need DESTDIR-based file placement; upstream Makefile-only projects (rare but real) also match. Because make ranks last, any explicit back-off in its `applies()` is subsumed by precedence (harmless, but redundant once best-probe-wins lands).
 
 ### Custom makefile (`[build] makefile`)
 

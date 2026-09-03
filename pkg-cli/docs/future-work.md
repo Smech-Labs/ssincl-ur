@@ -7,7 +7,7 @@ capture enough of the model to judge feasibility and avoid re-deriving it.
 
 Capture an installed system's state, move it, compare it, and reconstruct it.
 
-The installed system in urlinux is not a database; it is the tree of stripped
+The installed system in the Ur Project is not a database; it is the tree of stripped
 `.pkg-meta` manifests under the state root (default `/var/lib/pkg`, see
 `pkg-state`). Each manifest is byte-identical to what was published, carries a
 package-level `payload.sha256`, a per-file `sha256` over every regular file's

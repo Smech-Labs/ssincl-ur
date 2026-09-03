@@ -6,7 +6,7 @@
 
 ## Purpose
 
-Full-text search across the heterogeneous corpora a urlinux instance
+Full-text search across the heterogeneous corpora an Ur Project instance
 accumulates: installed file paths inside built packages, the
 capabilities those packages provide and require (sonames and the
 other capability namespaces), upstream source URLs, and recipe

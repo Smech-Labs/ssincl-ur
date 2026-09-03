@@ -1,6 +1,6 @@
 # Orchestration
 
-This document is the top-level narrative for how urlinux's orchestration
+This document is the top-level narrative for how the Ur Project's orchestration
 plane fits together. Where every other doc in `docs/design/` specifies
 one piece in depth, this one ties them into a single mental model:
 what feeds what, what owns what, what's trusted by what.
@@ -8,7 +8,7 @@ what feeds what, what owns what, what's trusted by what.
 It is deliberately a table-of-contents-with-prose. Detailed schemas,
 algorithms, and trust mechanics live in the per-piece docs and are not
 duplicated here. If you read only one design doc to understand the
-shape of urlinux's automation, this is it.
+shape of the Ur Project's automation, this is it.
 
 ## What orchestration is
 

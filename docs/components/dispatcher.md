@@ -39,7 +39,7 @@ What's deferred to post-MVP (catalog-driven reframing):
 
 ## Purpose
 
-The orchestrator daemon for both halves of the urlinux pipeline. At
+The orchestrator daemon for both halves of the Ur Project pipeline. At
 startup it loads a signed [catalog](../design/catalog.md) -- the
 single source of truth for every external input it consumes -- and
 then walks two parallel paths:
@@ -62,7 +62,7 @@ job kind (build vs compose) and the dispatch target differ. The
 HTTP+SSE API defined by [`autobuilder-api`](autobuilder-api.md) is
 exposed throughout.
 
-This component is the integration point of the urlinux orchestration
+This component is the integration point of the Ur Project orchestration
 plane: nearly every autobuilder-side and composition-side crate is
 consumed here. Authoritative orchestration spec lives in
 [`design/autobuilder-pipeline.md`](../design/autobuilder-pipeline.md);

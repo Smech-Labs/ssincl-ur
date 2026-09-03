@@ -15,7 +15,7 @@ real `1.0`).
 
 Epoch only matters if something **picks the newest version out of a pile by
 arithmetic**. That is the dnf/apt model: a repo holds many versions of `foo`,
-and the client runs `rpmvercmp` to choose. urlinux never does this. "Current
+and the client runs `rpmvercmp` to choose. The Ur Project never does this. "Current
 `foo`" is a *named pointer*, not a computed maximum:
 
 - The repo is two things: a **content store**
@@ -158,7 +158,7 @@ because each artifact self-describes, and explicitly not a chain. Until that
 scenario is named, we do not carry it.
 
 The crisp statement: epoch is a knob for picking the newest of many versions by
-arithmetic, and an override for when that arithmetic is wrong. urlinux never
+arithmetic, and an override for when that arithmetic is wrong. The Ur Project never
 picks by arithmetic -- current is named -- so there is nothing to override. The
 only genuine need, "which deployment is later," is a per-composition sequence,
 one level up from packages, where retention is already bounded.

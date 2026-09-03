@@ -231,7 +231,7 @@ free-form.
   recipe whose every source is in-tree: nothing is fetched, so the key
   verifies nothing.
 - **L9 -- homepage-missing (warning).** `[recipe].homepage` absent or
-  empty. Silent when every source is in-tree: a urlinux-own packaging
+  empty. Silent when every source is in-tree: an Ur Project-own packaging
   construct (`filesystem`, `os-release`, `sysusers`) has no upstream
   project to point at. Missing `summary` is deliberately not linted --
   it is genuinely optional. (Born at info severity during the
@@ -407,7 +407,7 @@ and probe tools, and the closure pin overlay that picks versions, see
 
 ```toml
 [build_deps]
-# urlinux package names installed in the sandbox rootfs before probes
+# Ur Project package names installed in the sandbox rootfs before probes
 # run. `needed` also surfaces as Requires on the produced manifests;
 # `host_only` does not (build-time tools that must not propagate --
 # e.g. autoreconf-generation tools). DAG edges are drawn from both.
@@ -510,7 +510,7 @@ autotools = ["--disable-multilib", "--enable-languages=c,c++"]
 #   Must be a relative path with no `..` components. The escape hatch for
 #   a workspace/monorepo tarball whose root is a virtual manifest: one
 #   shared source archive, one member crate per recipe (Model R packages
-#   every internal urlinux crate from the single ur-<ver>.tar.gz).
+#   every internal Ur Project crate from the single ur-<ver>.tar.gz).
 # seccomp ("fatal" | "softgap" | "errno"): per-recipe override of what a
 #   sandbox-blocked syscall does. Omitted defers to the dispatch.toml
 #   fleet default (seccomp_deny_action). "fatal" kills the child with
@@ -811,7 +811,7 @@ Two registry shapes:
 
 | Shape | Layout | Use |
 |---|---|---|
-| **Local** | One git repo containing both `registry.toml` and `recipes/` | Bootstrap work; small curated sets; this is what the urlinux bootstrap uses. |
+| **Local** | One git repo containing both `registry.toml` and `recipes/` | Bootstrap work; small curated sets; this is what the Ur Project bootstrap uses. |
 | **Federated** | `registry.toml` lives in one repo; each `[[recipe]]` points to a polyrepo URL + ref | Steady-state; scales to thousands of upstreams maintained independently. See [`source-layout.md`](source-layout.md). |
 
 The recipe directory shape is identical in both cases. The federated
@@ -930,7 +930,7 @@ no `[[patch]]`, no overrides, an empty or near-empty `[build_deps]`.
   `[build_deps]` onto one line -- all of it gets reverted by
   `designer fmt`. Run the formatter instead of fighting it; `designer
   lint` is the gate that catches a drifted recipe.
-- **Recipes referencing other recipes by path.** Recipes name urlinux
+- **Recipes referencing other recipes by path.** Recipes name Ur Project
   package names; the runner translates names -> manifests -> sandbox
   rootfs. A recipe must not need to know where another recipe's tree
   lives on disk.
@@ -952,7 +952,7 @@ no `[[patch]]`, no overrides, an empty or near-empty `[build_deps]`.
 
 `bootstrap-assets` produces the seed sysroot from fc43 RPMs. The
 recipe registry consumes that as the stage0 sandbox rootfs. Once
-stage1 closes the toolchain core and produces native urlinux manifests
+stage1 closes the toolchain core and produces native Ur Project manifests
 for binutils + gcc + glibc, the registry's `seed` field can pivot from
 `bootstrap-assets@<sha>` to `ur-stage1@<sha>` -- and from that
 point the fc43-derived seed is only needed to bisect old failures or

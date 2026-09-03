@@ -296,10 +296,10 @@ in the catalog itself):
 [catalog]
 url        = "https://example.com/ur-catalog.git"
 ref        = "refs/heads/main"
-local_path = "/var/lib/urlinux/catalog"      # checkout location
+local_path = "/var/lib/dispatcher/catalog"      # checkout location
 
 [hosts]
-stage_root = "/var/lib/urlinux/stage"        # base for stage repos
+stage_root = "/var/lib/dispatcher/stage"        # base for stage repos
 ```
 
 The orchestrator clones (or pulls) the catalog repo to `local_path`
