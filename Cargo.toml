@@ -64,6 +64,7 @@ members = [
     "pkg-tar",
     "pkg-tuf",
     "recipe-bundle",
+    "registry-git",
     "repo-layout",
     "repo-search",
     "repo-server",
