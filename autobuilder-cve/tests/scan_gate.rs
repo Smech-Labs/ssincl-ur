@@ -49,7 +49,7 @@ fn kev(conn: &Connection, cve: &str) {
 }
 
 fn purl(name: &str, version: &str) -> String {
-    format!("pkg:rpm/urlinux/{name}@{version}-1")
+    format!("pkg:rpm/ur/{name}@{version}-1")
 }
 
 #[test]
@@ -376,7 +376,7 @@ fn list_exposures_reads_watcher_rows() {
          (id, source_name, version, purl, osv_id, cve_aliases, severity, cvss_vector,
           cvss_score, epss_score, epss_percentile, kev, fixed_version, \"references\",
           detected_at, rebuild_proposed_at)
-         VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV','openssl','3.0.7','pkg:rpm/urlinux/openssl@3.0.7-1',
+         VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FAV','openssl','3.0.7','pkg:rpm/ur/openssl@3.0.7-1',
                  'OSV-9','CVE-2026-9999','Critical','CVSS:3.1',9.9,0.88,0.99,1,'3.0.8',
                  '[{\"type\":\"FIX\",\"url\":\"https://x/fix\"}]','2026-06-15T01:00:00.000Z',NULL)",
         [],
@@ -401,7 +401,7 @@ fn list_exposures_reads_watcher_rows() {
          (id, source_name, version, \"release\", purl, osv_id, cve_aliases, severity,
           cvss_vector, cvss_score, epss_score, epss_percentile, kev, fixed_version,
           \"references\", detected_at, rebuild_proposed_at)
-         VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FB0','bash','5.2',4,'pkg:rpm/urlinux/bash@5.2',
+         VALUES ('01ARZ3NDEKTSV4RRFFQ69G5FB0','bash','5.2',4,'pkg:rpm/ur/bash@5.2',
                  'OSV-10','CVE-2026-1000','High','CVSS:3.1',7.1,0.10,0.20,0,'5.3',
                  '[]','2026-06-15T02:00:00.000Z',NULL)",
         [],

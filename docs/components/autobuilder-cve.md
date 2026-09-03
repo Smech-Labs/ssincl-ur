@@ -70,7 +70,7 @@ pub fn scan(
     db: &Connection,
     source_name: &str,
     version: &str,
-    purl: &str,          // pkg:rpm/urlinux/<name>@<version>-<release>
+    purl: &str,          // pkg:rpm/ur/<name>@<version>-<release>
 ) -> Result<CveScanResult, Error>;
 
 pub struct CveScanResult {

@@ -202,8 +202,9 @@ graph.
 Emit both from the one model. SPDX is the more common regulatory /
 procurement ask (the CISA minimum elements above); CycloneDX pairs better with the CVE
 pipeline (autobuilder-cve / cve-mcp / cve-watcher) via VEX. Component
-identity is the same N-V-R + SHA-256 the attestation pins; a `pkg:` PURL
-namespace for urlinux packages needs to be chosen. Relationships come from
+identity is the same N-V-R + SHA-256 the attestation pins; the `pkg:` PURL
+namespace is `pkg:rpm/ur/<name>@<version>-<release>`, the same one the CVE
+pipeline already emits. Relationships come from
 the DAG (DESCRIBES / CONTAINS / GENERATED_FROM / build-tool), which is richer
 than a typical flat SBOM.
 

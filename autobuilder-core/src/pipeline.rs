@@ -2958,7 +2958,7 @@ fn license_warnings(license_hint: &str, licenses: &LicenseReport) -> Vec<Warning
 /// Scan the built package against the local OSV index and persist the
 /// result in the CVE journal (a hit becomes a `NeedsReview` group). The
 /// purl follows the journal's convention
-/// (`pkg:rpm/urlinux/<name>@<version>-<release>`). Returns the open group
+/// (`pkg:rpm/ur/<name>@<version>-<release>`). Returns the open group
 /// on a hit, `None` when clean. Informational at build time -- the hard
 /// block is the dispatcher's `autobuilder_cve::promotion_gate()`.
 fn cve_scan(
@@ -2967,7 +2967,7 @@ fn cve_scan(
 ) -> Result<Option<CveGroup>, autobuilder_cve::Error> {
     let conn = autobuilder_cve::open_or_init(journal_path)?;
     let purl = format!(
-        "pkg:rpm/urlinux/{}@{}-{}",
+        "pkg:rpm/ur/{}@{}-{}",
         identity.name, identity.version, identity.release
     );
     let result = autobuilder_cve::scan(&conn, &identity.name, &identity.version, &purl)?;
@@ -3046,7 +3046,7 @@ mod cve_scan_tests {
             .expect("in-range version is a hit");
         assert_eq!(group.cve_ids, vec!["CVE-2026-0001"]);
         assert_eq!(group.max_severity, autobuilder_cve::Severity::Critical);
-        assert_eq!(group.purl, "pkg:rpm/urlinux/openssl@3.0.7-1");
+        assert_eq!(group.purl, "pkg:rpm/ur/openssl@3.0.7-1");
 
         // The scan persisted the group, so the dispatcher's gate blocks.
         let conn = autobuilder_cve::open_or_init(&path).unwrap();
