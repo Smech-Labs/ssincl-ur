@@ -78,10 +78,20 @@
   // the bearer on /designer/v1 requests; dispatch-web forwards it
   // unchanged to designer-api, which stamps the decision actor from
   // its `sub`. Read endpoints don't need it. See docs/design/rbac.md.
-  const DESIGNER_TOKEN_KEY = "urlinux.designer.token";
+  const DESIGNER_TOKEN_KEY = "ur.designer.token";
+  // Pre-rename key. Read once and migrated on first access so an
+  // operator who pasted a token before the rename is not silently
+  // logged out; drop both this and the migration after a release.
+  const DESIGNER_TOKEN_KEY_LEGACY = "urlinux.designer.token";
   function getDesignerToken() {
     try {
-      return window.localStorage.getItem(DESIGNER_TOKEN_KEY) || "";
+      const t = window.localStorage.getItem(DESIGNER_TOKEN_KEY);
+      if (t) return t;
+      const legacy = window.localStorage.getItem(DESIGNER_TOKEN_KEY_LEGACY);
+      if (!legacy) return "";
+      window.localStorage.setItem(DESIGNER_TOKEN_KEY, legacy);
+      window.localStorage.removeItem(DESIGNER_TOKEN_KEY_LEGACY);
+      return legacy;
     } catch (_e) {
       return "";
     }
@@ -90,6 +100,7 @@
     try {
       if (t) window.localStorage.setItem(DESIGNER_TOKEN_KEY, t);
       else window.localStorage.removeItem(DESIGNER_TOKEN_KEY);
+      window.localStorage.removeItem(DESIGNER_TOKEN_KEY_LEGACY);
     } catch (_e) {
       /* localStorage unavailable (private mode) -- token just won't persist */
     }

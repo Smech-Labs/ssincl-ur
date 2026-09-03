@@ -529,7 +529,7 @@ now core, not future work:
 
 - **Browser auth.** A token box in the header: the operator pastes their
   per-user PASETO v4 public approval token, kept in `localStorage`
-  (`urlinux.designer.token`) and sent as the bearer on write calls. No
+  (`ur.designer.token`) and sent as the bearer on write calls. No
   cookie session; the signed token gates every decision, and a viewer
   token hitting a curator endpoint reads back the upstream 401/403 reason.
 - **Privileged actions.** Build cancel (DELETE through the dispatcher
