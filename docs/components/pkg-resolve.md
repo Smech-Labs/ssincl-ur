@@ -92,11 +92,21 @@ resolver treats those instances independently:
   check, never a comparison: the question is whether the installed
   artifact *is* the one the pin names, not whether it is newer. The move
   may therefore go up, down, or sideways. Switching to a different repo
-  in the consume stack at an identical N-V-R is a real convergence; a
-  release bump that reproduced byte-identical payloads is not. If any
-  installed instance already carries `sel.digest` the goal is already
-  satisfied and a hold on `sel.id` does not fire; otherwise a hold fails
-  the resolution. If no candidate in the repo carries that digest the
+  in the consume stack at an identical N-V-R is a real convergence. So
+  is a release bump that reproduced byte-identical payloads -- it moves
+  no bytes, but the installed manifest still has to end up carrying the
+  label the pin named, because that record is what the next resolution
+  matches a `=<version>` package require against. Such a move leaves the
+  resolver as an **upgrade pair whose two sides share a digest**, which
+  is the consumer's signal to rewrite the manifest and fetch nothing.
+  A goal is already satisfied -- and drops out of the closure -- only
+  when an installed instance matches `sel` on digest *and* on
+  `(version, release)`. Multi-installable ids are the exception and keep
+  the digest-only test: several instances live side by side, so an
+  identical payload under another label is a sibling that is
+  legitimately present, not a stale label to correct. A hold on
+  `sel.id` does not fire for an already-satisfied goal; otherwise a hold
+  fails the resolution. If no candidate in the repo carries that digest the
   resolver returns `NotFound`, because a pin naming an artifact the repo
   does not have is a producer-side error and must not be papered over by
   selecting a neighbouring version.
@@ -235,10 +245,20 @@ repo itself never overlays.
   the payload digest. Version comparison survives only inside candidate
   selection for a constraint (`Install` with a version range); it never
   decides whether an installed package is current.
+- **The closure records the artifact the resolver chose, label included.**
+  Identity selects; the label is then carried, not discarded. Dropping a
+  member because its bytes are already on disk under an older label
+  writes an installed set that contradicts the very `=<version>` requires
+  the closure was just proved against. Equality on `Selected` and any
+  lookup that means one specific published artifact (`RepoIndex::exact`)
+  therefore key on `(id, version, release, digest)`; `RepoIndex::by_digest`
+  is ambiguous by construction whenever a release bump reproduced bytes,
+  and is only for callers that genuinely mean "whichever build has these
+  bytes".
 
 ## Test requirements
 
-- **Unit:** every goal type, every constraint shape (Requires, Provides, Conflicts, version ranges). For `Converge`: the already-satisfied case, the downgrade case, the same-N-V-R cross-repo case, and the digest-not-in-repo `NotFound` case.
+- **Unit:** every goal type, every constraint shape (Requires, Provides, Conflicts, version ranges). For `Converge`: the already-satisfied case, the downgrade case, the same-N-V-R cross-repo case, the same-digest-new-label relabel case (and its multi-installable counterpart, which stays a no-op), and the digest-not-in-repo `NotFound` case.
 - **Property-based:** random package graphs; resolution either succeeds with a valid closure or fails with a failing constraint identified.
 - **Resolver-equivalence:** known-good resolvable scenarios from RPM produce equivalent closures.
 - **Performance:** resolve a 10,000-package goal in under 5 seconds.

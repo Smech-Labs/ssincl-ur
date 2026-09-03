@@ -149,13 +149,33 @@ two-phase-install contract.
   at apply time, not the stale planning-time set.
 - All fetches verified before any state mutation.
 - All payload extraction verified before commit.
+- **A same-digest upgrade pair is metadata-only.** The resolver emits one
+  when a pin moved a package to a label whose payload reproduced byte for
+  byte ([`pkg-resolve.md`](pkg-resolve.md)). No `FetchSpec` is derived for
+  it, so nothing downloads, extracts or promotes; it adds nothing to
+  `estimated_disk`; and its old side is excluded from the GC candidate set,
+  because no file is going away and a process holding one must not block a
+  manifest rewrite (the [`install.md`](../design/install.md) "replacement is
+  not removal" line, in its strongest form -- here the replacement is the
+  same bytes). It still travels the ordinary remove+add commit path, and the
+  post-commit unlink walk skips every file because the manifest committed a
+  moment earlier still owns it. What lands is the new label.
+- **The manifest written into installed state is the artifact the closure
+  named, label included.** A `ManifestSource` resolving a `Selected` must
+  match on `(id, version, release, digest)` before falling back to the
+  digest alone: two candidates sharing a payload is exactly the case that
+  produces these pairs, and answering with the other one silently re-records
+  the label the resolver rejected.
 - Triggers run after commit; trigger failures are surfaced as warnings but don't roll back.
 - `--force` (via `apply_with` + `ApplyOptions { force: true }`) is the only way to override GC blockers; overridden blockers are recorded on `TxResult.overridden_blockers`, never silenced.
 - **`--force` spans both phases.** It is one operator flag with one meaning (["The one override"](../design/install.md)), and the two phases refuse for different reasons: resolution refuses over the dependency graph, apply refuses over live GC state. A caller passing `ApplyOptions { force }` must pass the same `PlanOptions { force }`, or the operator gets a refusal their flag was supposed to cover. Both halves report what they overrode -- `Plan.relaxed` before the prompt, `TxResult.overridden_blockers` after the fact.
 
 ## Test requirements
 
-- **Unit:** plan generation across various goal shapes.
+- **Unit:** plan generation across various goal shapes, including a
+  same-digest upgrade pair: zero fetches, zero `estimated_disk`, no GC
+  candidate, and an apply against an empty payload store that still moves
+  the label and leaves the files untouched.
 - **VM integration:** real install/remove/upgrade on a Fedora VM with hand-rolled packages.
 - **Crash recovery:** SIGKILL at every transition point; verify state recovers to a coherent point.
 - **Property-based:** random goal sequences preserve invariants (no orphaned files, no dangling state).
