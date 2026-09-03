@@ -535,16 +535,16 @@ when there is a real multi-upstream derivative asking for it.
 
 ## Brand and identity
 
-Trademark on "Ur Linux" requires a derivative to rename
-([`governance.md`](governance.md)). The TUF root and catalog owner key
-are different by construction. Beyond that, the derivative is free:
+A derivative is asked, not required, to choose its own name. What
+separates it is cryptographic, not legal: the TUF root and catalog owner
+key are different by construction. Beyond that, the derivative is free:
 
 - Their own catalog is signed by their own key.
 - Their own release repo is signed by their own key.
 - Their own image registry can carry their own theming, defaults,
   branding.
 - Clients install from `repo.mydistro.example` and the install UX shows
-  "mydistro," not "urlinux."
+  "mydistro," not the upstream's name.
 
 Per-package provenance remains visible (verifiable) -- a `pkg
 provenance <name>` introspection would surface which delegation served

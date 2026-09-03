@@ -40,9 +40,3 @@ The "what comes next" model is documented but not committed: a Rust-Foundation-s
 ## Code of conduct
 
 Standard contributor covenant equivalent, scoped to project communications and contributions. Adoption deferred until first external contributor.
-
-## Trademarks
-
-GPL-3.0 doesn't grant trademark rights. The "Ur Linux" name is held by the BDFL until the project incorporates an entity to hold it. Forks must rename.
-
-For the **"Linux"** part of the name: register with the Linux Mark Institute (LMI) for sublicense before any public launch. Standard process; free for OSS use.
