@@ -45,6 +45,15 @@ impl Sha {
     }
 }
 
+impl From<&str> for Sha {
+    /// For a sha read back out of storage. Nothing validates it here:
+    /// git is the authority on whether an id resolves, and it says so
+    /// on the call that uses it.
+    fn from(s: &str) -> Self {
+        Sha(s.to_string())
+    }
+}
+
 impl std::fmt::Display for Sha {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)

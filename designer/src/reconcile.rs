@@ -74,6 +74,10 @@ pub struct ReconcileOutcome {
     /// candidate dir while the target stayed `Proposed`, so it can never
     /// advance). Each entry is `(name, target_id_str, reason)`.
     pub abandoned: Vec<(String, String, String)>,
+    /// Promotions found mid-commit and resolved. Each entry is
+    /// `(target_id_str, outcome)`, where the outcome is the commit that
+    /// carried it or the reason it was abandoned.
+    pub resumed: Vec<(String, String)>,
 }
 
 /// Walk `<canonical_root>/registry.toml`, and for each
@@ -101,6 +105,91 @@ pub fn reconcile_registry_with_targets(
     Ok(outcome)
 }
 
+/// Finish or abandon every promotion that was mid-commit when designer
+/// stopped.
+///
+/// A promotion writes its intent row, commits, then advances the
+/// journal. A crash in the middle leaves the commit in the repository
+/// and the targets still `accepted`, and nothing about the tree alone
+/// distinguishes that from a coincidence -- which is why this asks two
+/// questions, not one:
+///
+/// - the journal has an intent row, so a human decision was behind it;
+/// - the repository has a commit between that row's `head_before` and
+///   HEAD whose `Proposal:` trailer names it.
+///
+/// Both, and the advance finishes. Only the first, and the row is
+/// aborted: the target stays `accepted`, which is a state a human can
+/// promote again. The trailer alone is deliberately not enough -- a
+/// commit message is text anyone with repository access can write, and
+/// treating it as proof would make writing one a way to promote.
+///
+/// Never touches a `Proposed` target, so the "only a direct human
+/// interaction may set a target to promoted" invariant is intact: this
+/// resolves decisions already made, it does not make one.
+pub fn resume_committing_promotions(
+    journal: &Journal,
+    set: &RegistrySet,
+    outcome: &mut ReconcileOutcome,
+) -> Result<(), Error> {
+    for row in journal.committing_promotions()? {
+        let target = row.target_id.as_str().to_string();
+        let Some(root) = set.root_by_name(&row.registry) else {
+            // The registry is no longer configured, so the commit
+            // cannot be checked for. Leave the row alone rather than
+            // abandon a promotion that may well have landed.
+            outcome.resumed.push((
+                target,
+                format!(
+                    "left open: registry '{}' is not configured on this instance",
+                    row.registry
+                ),
+            ));
+            continue;
+        };
+        match landed(root, &row)? {
+            Some(sha) => {
+                journal.finish_promotions(&[row.target_id.clone()], Some(&sha))?;
+                outcome.resumed.push((target, format!("finished at commit {sha}")));
+            }
+            None => {
+                journal.abort_promotion(&row.target_id)?;
+                outcome.resumed.push((
+                    target,
+                    "aborted: no commit carries it, so the acceptance still stands".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The commit that carries `row`, if one exists.
+fn landed(root: &Path, row: &crate::rows::Promotion) -> Result<Option<String>, Error> {
+    let Some(repo) = registry_git::Repo::discover(root).map_err(git_err)? else {
+        return Ok(None);
+    };
+    let from = registry_git::Sha::from(row.head_before.as_str());
+    let found = repo
+        .trailers_between(&from)
+        .map_err(git_err)?
+        .into_iter()
+        .find(|(_, trailers)| {
+            trailers
+                .iter()
+                .any(|(k, v)| k == "Proposal" && v == row.proposal_id.as_str())
+        })
+        .map(|(sha, _)| sha.to_string());
+    Ok(found)
+}
+
+fn git_err(e: registry_git::Error) -> Error {
+    Error::ConfigInvalid {
+        field: "registry.git",
+        reason: e.to_string(),
+    }
+}
+
 /// Reconcile every configured registry against its proposed targets.
 /// Each registry's `registry.toml` is compared only against targets
 /// whose closure resolves to that registry (a `None` closure registry
@@ -117,6 +206,7 @@ pub fn reconcile_registry_set(
         advance_proposed_against_registry(journal, root, Some(registry), default, &mut outcome)?;
     }
     heal_promoted_targets(journal, &mut outcome)?;
+    resume_committing_promotions(journal, set, &mut outcome)?;
     Ok(outcome)
 }
 
@@ -333,6 +423,9 @@ pub fn reconcile_and_log(
                 eprintln!(
                     "{invocation_tag}: withdrew superseded proposal {pid} on target {name} ({tid})"
                 );
+            }
+            for (tid, what) in &out.resumed {
+                eprintln!("{invocation_tag}: promotion of target {tid} {what}");
             }
             out.abandoned.len()
         }
@@ -848,5 +941,188 @@ mod tests {
         let ids: Vec<&String> = outcome.abandoned.iter().map(|(_, id, _)| id).collect();
         assert!(ids.contains(&&t1));
         assert!(ids.contains(&&t2));
+    }
+
+    /// A registry repo with a seed commit, and a journal target that is
+    /// accepted with an intent row pointing at it.
+    fn committing_fixture(
+        dir: &Path,
+    ) -> (Journal, PathBuf, crate::id::TargetId, crate::id::ProposalId) {
+        let canon = dir.join("recipes/dev");
+        std::fs::create_dir_all(canon.join("recipes")).unwrap();
+        std::fs::write(canon.join("registry.toml"), "[registry]\n").unwrap();
+        for a in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["add", "-A"],
+            vec![
+                "-c",
+                "user.name=F",
+                "-c",
+                "user.email=f@x",
+                "commit",
+                "-qm",
+                "seed",
+            ],
+        ] {
+            let out = std::process::Command::new("git")
+                .current_dir(&canon)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(&a)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        let j = open_journal(dir);
+        let c = seed_closure(&j, "stage1");
+        let t = crate::id::TargetId::from(
+            seed_target(&j, &c, "zlib", TargetState::Pending).as_str(),
+        );
+        let a = j
+            .insert_attempt(&crate::rows::NewAttempt {
+                target_id: t.clone(),
+                parent_id: None,
+                recipe_path: "cand".into(),
+                mutation: "{}".into(),
+                rule_id: None,
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(&a, crate::model::AttemptVerdict::Pass, None, None)
+            .unwrap();
+        let p = j
+            .propose_promotion(&crate::rows::NewProposal {
+                target_id: t.clone(),
+                winning_attempt_id: a,
+                rationale: "r".into(),
+            })
+            .unwrap();
+        j.accept_proposal_advancing_target(&p, "auke", None).unwrap();
+        (j, canon, t, p)
+    }
+
+    fn head_of(canon: &Path) -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(canon)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn commit_with_trailer(canon: &Path, trailer: &str) {
+        // Each call adds a distinct file, so a test can make several
+        // commits without an empty one.
+        let marker = canon.join("recipes").join(format!("marker-{trailer:.12}"));
+        std::fs::write(&marker, "x\n").unwrap();
+        let message = format!("promotion\n\n{trailer}");
+        for args in [
+            vec!["add", "-A"],
+            vec![
+                "-c",
+                "user.name=F",
+                "-c",
+                "user.email=f@x",
+                "commit",
+                "-qm",
+                message.as_str(),
+            ],
+        ] {
+            let out = std::process::Command::new("git")
+                .current_dir(canon)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args(&args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+
+    #[test]
+    fn recovery_finishes_a_promotion_whose_commit_landed() {
+        let dir = tempdir().unwrap();
+        let (j, canon, t, p) = committing_fixture(dir.path());
+        let head = head_of(&canon);
+        j.begin_promotions(&[(t.clone(), p.clone())], "dev", &head).unwrap();
+        commit_with_trailer(&canon, &format!("Proposal: {}", p.as_str()));
+
+        let set = RegistrySet::single("dev", &canon);
+        let mut outcome = ReconcileOutcome::default();
+        resume_committing_promotions(&j, &set, &mut outcome).unwrap();
+
+        assert_eq!(outcome.resumed.len(), 1);
+        assert!(outcome.resumed[0].1.starts_with("finished at commit"), "{:?}", outcome.resumed);
+        assert_eq!(
+            j.get_target(&t).unwrap().unwrap().state,
+            crate::model::TargetState::Promoted
+        );
+        let row = j.promotion_for_target(&t).unwrap().unwrap();
+        assert_eq!(row.state, crate::model::PromotionState::Committed);
+        assert!(row.commit_sha.is_some());
+    }
+
+    #[test]
+    fn recovery_aborts_a_promotion_no_commit_carries() {
+        let dir = tempdir().unwrap();
+        let (j, canon, t, p) = committing_fixture(dir.path());
+        let head = head_of(&canon);
+        j.begin_promotions(&[(t.clone(), p)], "dev", &head).unwrap();
+        // Someone else committed on top, but not our promotion.
+        commit_with_trailer(&canon, "Some-Other: thing");
+
+        let set = RegistrySet::single("dev", &canon);
+        let mut outcome = ReconcileOutcome::default();
+        resume_committing_promotions(&j, &set, &mut outcome).unwrap();
+
+        assert!(outcome.resumed[0].1.starts_with("aborted"), "{:?}", outcome.resumed);
+        assert_eq!(
+            j.get_target(&t).unwrap().unwrap().state,
+            crate::model::TargetState::Accepted,
+            "the acceptance stands, so a human can promote it again"
+        );
+        assert_eq!(
+            j.promotion_for_target(&t).unwrap().unwrap().state,
+            crate::model::PromotionState::Aborted
+        );
+    }
+
+    #[test]
+    fn a_trailer_with_no_intent_row_promotes_nothing() {
+        // The invariant: a commit message is text anyone with write
+        // access can produce, so it is never on its own proof that a
+        // human accepted anything.
+        let dir = tempdir().unwrap();
+        let (j, canon, t, p) = committing_fixture(dir.path());
+        commit_with_trailer(&canon, &format!("Proposal: {}", p.as_str()));
+
+        let set = RegistrySet::single("dev", &canon);
+        let mut outcome = ReconcileOutcome::default();
+        resume_committing_promotions(&j, &set, &mut outcome).unwrap();
+
+        assert!(outcome.resumed.is_empty(), "nothing to resume: {:?}", outcome.resumed);
+        assert_eq!(
+            j.get_target(&t).unwrap().unwrap().state,
+            crate::model::TargetState::Accepted
+        );
+    }
+
+    #[test]
+    fn an_unconfigured_registry_leaves_the_promotion_open() {
+        // The commit cannot be checked for, and abandoning a promotion
+        // that may well have landed is worse than leaving it for a
+        // human.
+        let dir = tempdir().unwrap();
+        let (j, _canon, t, p) = committing_fixture(dir.path());
+        j.begin_promotions(&[(t.clone(), p)], "gone", "deadbeef").unwrap();
+
+        let mut outcome = ReconcileOutcome::default();
+        resume_committing_promotions(&j, &RegistrySet::default(), &mut outcome).unwrap();
+
+        assert!(outcome.resumed[0].1.contains("not configured"), "{:?}", outcome.resumed);
+        assert_eq!(
+            j.promotion_for_target(&t).unwrap().unwrap().state,
+            crate::model::PromotionState::Committing
+        );
     }
 }

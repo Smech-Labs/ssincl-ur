@@ -782,7 +782,20 @@ impl Journal {
     /// Same-N-V-R abuse is caught downstream by the stage repo's
     /// path-immutability check at publish, so no gate is enforced
     /// here -- a re-open is an explicit operator action.
-    pub fn reopen_target(&self, id: &TargetId, recipe_path: &str) -> Result<Target, Error> {
+    /// Return a target to `Pending` against `recipe_path`, withdrawing
+    /// any pending proposal.
+    ///
+    /// `edited_by` is who caused it: an operator who saved over the
+    /// candidate, or `system:reopen` for a re-iteration nobody asked
+    /// for by hand. A promotion commit renders it as `Edited-By`, so
+    /// history shows when the bytes that landed carry a human's edit
+    /// rather than only the loop's output.
+    pub fn reopen_target(
+        &self,
+        id: &TargetId,
+        recipe_path: &str,
+        edited_by: &str,
+    ) -> Result<Target, Error> {
         let now = now_rfc3339();
         let tx = self.conn.unchecked_transaction()?;
         let updated = tx.execute(
@@ -808,7 +821,7 @@ impl Journal {
             params![
                 ProposalState::Withdrawn.as_str(),
                 &now,
-                "system:reopen",
+                edited_by,
                 "superseded by recipe re-iteration",
                 id
             ],
@@ -2325,6 +2338,27 @@ impl Journal {
         )?;
         let mut rows = stmt.query_map(params![id], row_to_proposal)?;
         rows.next().transpose().map_err(Into::into)
+    }
+
+    /// Who last saved over this target's candidate, if anyone did.
+    ///
+    /// An editor save withdraws the pending proposal and stamps itself
+    /// as the decider, so the withdrawal record is where the edit is
+    /// written down. `system:reopen` means the loop re-iterated rather
+    /// than a person editing, and is not an operator edit.
+    pub fn last_candidate_editor(&self, id: &TargetId) -> Result<Option<String>, Error> {
+        self.conn
+            .query_row(
+                "SELECT decided_by FROM proposals \
+                 WHERE target_id = ?1 AND state = 'withdrawn' \
+                   AND decision_note = 'superseded by recipe re-iteration' \
+                   AND decided_by IS NOT NULL AND decided_by NOT LIKE 'system:%' \
+                 ORDER BY decided_at DESC LIMIT 1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
     }
 
     pub fn get_proposal(&self, id: &ProposalId) -> Result<Option<Proposal>, Error> {
@@ -3915,7 +3949,7 @@ mod tests {
         j.advance_target_state(&t, TargetState::Promoted).unwrap();
 
         let rerow = j
-            .reopen_target(&t, "data/designer/candidates/attr/NEWULID")
+            .reopen_target(&t, "data/designer/candidates/attr/NEWULID", "system:reopen")
             .unwrap();
         assert_eq!(rerow.id, t, "reuses the same row (no UNIQUE collision)");
         assert_eq!(rerow.state, TargetState::Pending);
@@ -3950,7 +3984,7 @@ mod tests {
         }).unwrap();
         j.advance_target_state(&t, TargetState::Proposed).unwrap();
 
-        j.reopen_target(&t, "data/designer/candidates/attr/NEWULID").unwrap();
+        j.reopen_target(&t, "data/designer/candidates/attr/NEWULID", "system:reopen").unwrap();
 
         let after = j.get_proposal(&p).unwrap().unwrap();
         assert_eq!(after.state, ProposalState::Withdrawn);
@@ -3970,7 +4004,7 @@ mod tests {
         j.advance_target_state(&t, TargetState::Promoted).unwrap();
         // No proposal exists; reopen must still succeed cleanly.
         let rerow = j
-            .reopen_target(&t, "data/designer/candidates/attr/NEWULID")
+            .reopen_target(&t, "data/designer/candidates/attr/NEWULID", "system:reopen")
             .unwrap();
         assert_eq!(rerow.state, TargetState::Pending);
         assert!(j.list_proposals_by_state(ProposalState::Withdrawn).unwrap().is_empty());
@@ -4556,7 +4590,7 @@ mod tests {
         j.promote_targets_atomic(std::slice::from_ref(&t)).unwrap();
 
         // A bump reopens it and it rebuilds to a fresh proposal.
-        j.reopen_target(&t, "p2").unwrap();
+        j.reopen_target(&t, "p2", "system:reopen").unwrap();
         let a = j.insert_attempt(&NewAttempt {
             target_id: t.clone(),
             parent_id: None,

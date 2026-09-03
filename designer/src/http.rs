@@ -548,8 +548,8 @@ pub fn handle_request(
             })
         }
         ("POST", ["candidates", closure, name, "save"]) => {
-            guarded(state, auth_header, Role::Curator, |_claims, st| {
-                candidate_save(st, closure, name, &body_json)
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                candidate_save(st, claims, closure, name, &body_json)
             })
         }
         // The producer handoff (upstream-watcher / cve-watcher): file an
@@ -2141,7 +2141,13 @@ fn candidate_files(state: &ApiState, closure: &str, name: &str) -> HttpResponse 
 /// changes onto the target's candidate dir (in place; designer owns the
 /// write), then re-lint. The body carries `files: [{name, text}]`
 /// including `recipe.toml`.
-fn candidate_save(state: &ApiState, closure: &str, name: &str, body: &Value) -> HttpResponse {
+fn candidate_save(
+    state: &ApiState,
+    claims: &TokenClaims,
+    closure: &str,
+    name: &str,
+    body: &Value,
+) -> HttpResponse {
     let files = lint_files(body);
     let remove: Vec<String> = body
         .get("remove")
@@ -2206,7 +2212,7 @@ fn candidate_save(state: &ApiState, closure: &str, name: &str, body: &Value) -> 
     let journal = state.journal();
     let reopened = match journal.get_target(&target_id) {
         Ok(Some(t)) if t.state == crate::model::TargetState::Proposed => {
-            match journal.reopen_target(&target_id, &dir.display().to_string()) {
+            match journal.reopen_target(&target_id, &dir.display().to_string(), &claims.sub) {
                 Ok(_) => true,
                 Err(e) => return HttpResponse::err(500, e.to_string()),
             }

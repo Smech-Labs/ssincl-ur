@@ -1062,7 +1062,7 @@ pub fn cascade_abandoned_dependents(
         };
         match t.state {
             TargetState::Proposed => {
-                journal.reopen_target(&t.id, rp)?;
+                journal.reopen_target(&t.id, rp, "system:reopen")?;
                 out.reopened.push(t.name.clone());
                 Ok(Propagation::Broke)
             }
@@ -1078,7 +1078,7 @@ pub fn cascade_abandoned_dependents(
                     "system:cascade",
                     Some(&format!("built against dropped option {abandoned_name}")),
                 )?;
-                journal.reopen_target(&t.id, rp)?;
+                journal.reopen_target(&t.id, rp, "system:reopen")?;
                 out.reverted.push(t.name.clone());
                 Ok(Propagation::Broke)
             }
@@ -1175,7 +1175,7 @@ pub fn redo_into_closure(
         match journal.target_by_name_in_closure(&closure_id, name)? {
             Some(t) => {
                 let prior = t.state.as_str().to_string();
-                let rerow = journal.reopen_target(&t.id, &recipe_path_str)?;
+                let rerow = journal.reopen_target(&t.id, &recipe_path_str, "system:reopen")?;
                 (rerow.id, true, Some(prior))
             }
             None => {

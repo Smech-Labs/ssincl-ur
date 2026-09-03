@@ -37,6 +37,10 @@ pub(crate) struct MemberFacts {
     pub license: Option<String>,
     pub license_scan: Option<String>,
     pub decision_note: Option<String>,
+    /// Who saved over the candidate mid-review, when someone did. The
+    /// bytes that landed then carry a human's edit and not only the
+    /// loop's output, which is worth saying in the history.
+    pub edited_by: Option<String>,
     pub closure: String,
     pub plan: Option<String>,
 }
@@ -84,6 +88,7 @@ pub(crate) fn gather(
         license: scan.as_ref().map(|s| s.aggregate.clone()),
         license_scan: scan.as_ref().map(|s| s.scan_id.clone()),
         decision_note: proposal.and_then(|p| p.decision_note),
+        edited_by: journal.last_candidate_editor(&target.id)?,
         closure,
         plan: target.plan_id.clone(),
     })
@@ -123,6 +128,7 @@ fn single(m: &MemberFacts, approver: &str, sub: &str) -> Message {
         .trailer_opt("Source-Shas", m.source_shas.as_deref())
         .trailer_opt("License", m.license.as_deref())
         .trailer_opt("License-Scan", m.license_scan.as_deref())
+        .trailer_opt("Edited-By", m.edited_by.as_deref())
         .trailer_opt("Decision-Note", m.decision_note.as_deref());
     with_approver(msg, approver, sub)
 }
@@ -215,6 +221,7 @@ mod tests {
             license: Some("Zlib".into()),
             license_scan: Some("01JB9".into()),
             decision_note: None,
+            edited_by: None,
             closure: "gnome-49".into(),
             plan: None,
         }
@@ -313,6 +320,14 @@ mod tests {
             f.cause = cause.map(str::to_string);
             assert!(prose(&f).starts_with(want), "{origin}: {}", prose(&f));
         }
+    }
+
+    #[test]
+    fn an_operator_edit_is_named_in_the_history() {
+        let mut f = facts("zlib");
+        f.edited_by = Some("auke".into());
+        let t = trailers(&message(&[f], "A B <a@b>", "a"));
+        assert_eq!(value(&t, "Edited-By"), Some("auke"));
     }
 
     #[test]
