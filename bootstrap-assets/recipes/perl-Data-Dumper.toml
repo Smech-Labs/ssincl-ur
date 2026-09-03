@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "1c355f9fab687ed77c100b344a6e1d8f5bcca1d65e5ce6c0730c5eb11659776e"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-Data-Dumper"
-urlinux_version    = "2.191"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "perl-Data-Dumper"
+ur_version         = "2.191"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

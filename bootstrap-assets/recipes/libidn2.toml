@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "162fdc035a7c92082d4d8d67fc5efdff95358faa2723c1fb69bfaac40641efea"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "libidn2"
-urlinux_version    = "2.3.8"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "libidn2"
+ur_version         = "2.3.8"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

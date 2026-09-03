@@ -32,21 +32,21 @@ if [[ ! -f "${recipe_path}" ]]; then
     exit 2
 fi
 
-# Pull urlinux_{name,version,release,arch} out of the recipe to
+# Pull ur_{name,version,release,arch} out of the recipe to
 # compute the artifact filename. Same minimal-awk parser as
 # elsewhere; we accept only the documented recipe schema.
 read -r r_name r_version r_release r_arch < <(
     awk '
-        /^urlinux_name[[:space:]]*=/     { gsub(/.*=[[:space:]]*"|".*/, ""); name = $0 }
-        /^urlinux_version[[:space:]]*=/  { gsub(/.*=[[:space:]]*"|".*/, ""); ver = $0 }
-        /^urlinux_release[[:space:]]*=/  { gsub(/.*=[[:space:]]*"|".*/, ""); rel = $0 }
-        /^urlinux_arch[[:space:]]*=/     { gsub(/.*=[[:space:]]*"|".*/, ""); arch = $0 }
+        /^ur_name[[:space:]]*=/     { gsub(/.*=[[:space:]]*"|".*/, ""); name = $0 }
+        /^ur_version[[:space:]]*=/  { gsub(/.*=[[:space:]]*"|".*/, ""); ver = $0 }
+        /^ur_release[[:space:]]*=/  { gsub(/.*=[[:space:]]*"|".*/, ""); rel = $0 }
+        /^ur_arch[[:space:]]*=/     { gsub(/.*=[[:space:]]*"|".*/, ""); arch = $0 }
         END { print name, ver, rel, arch }
     ' "${recipe_path}"
 )
 
 if [[ -z "${r_name}" || -z "${r_version}" || -z "${r_release}" || -z "${r_arch}" ]]; then
-    echo "error: recipe ${recipe_path} is missing one of urlinux_{name,version,release,arch}" >&2
+    echo "error: recipe ${recipe_path} is missing one of ur_{name,version,release,arch}" >&2
     exit 2
 fi
 

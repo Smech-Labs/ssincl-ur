@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "a74902763a8f1c3928fcd9b83fb04f50afb76afe922aec675d0389e4d223e062"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "pam-libs"
-urlinux_version    = "1.7.1"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "pam-libs"
+ur_version         = "1.7.1"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

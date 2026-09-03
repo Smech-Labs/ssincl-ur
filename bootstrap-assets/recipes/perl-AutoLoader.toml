@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "0c8d7ffd1033302a86a50c2f18be180a472a91753db6113debbe2b9676654c2e"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-AutoLoader"
-urlinux_version    = "5.74"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-AutoLoader"
+ur_version         = "5.74"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

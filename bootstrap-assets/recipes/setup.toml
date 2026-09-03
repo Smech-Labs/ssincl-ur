@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "bb26bf98322cc2e6df6e9bd543cd0f7a61a6e71f66cb0fde33fc3a3a6295acda"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "setup"
-urlinux_version    = "2.15.0"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "setup"
+ur_version         = "2.15.0"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

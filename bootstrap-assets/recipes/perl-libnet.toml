@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "ec13ac69ba31f0162412e1bb9a0887803abaae263cf56f9bb4a0ee81007490d6"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-libnet"
-urlinux_version    = "3.15"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-libnet"
+ur_version         = "3.15"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

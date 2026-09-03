@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "d73cd39dd55a47c4167f997f0ad8d1fcc4f8cac510e831f6b4497c0dfd6485ea"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "glibc-common"
-urlinux_version    = "2.42"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "glibc-common"
+ur_version         = "2.42"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

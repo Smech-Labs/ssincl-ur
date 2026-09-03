@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "b8b366c8e9b8a7e084e60346ce03b5305094ad9190df5dbe66f68c9458d0b8d3"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "flex"
-urlinux_version    = "2.6.4"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "flex"
+ur_version         = "2.6.4"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

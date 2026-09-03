@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "7ea12ec1eea5e42d4ead2fab1ec300922c06d57989ee7cf5bfbdfe540f24b617"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "json-c"
-urlinux_version    = "0.18"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "json-c"
+ur_version         = "0.18"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

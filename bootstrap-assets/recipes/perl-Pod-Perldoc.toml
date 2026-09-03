@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "491d9c1bec868ae83b49b817f009540f948bd34324ced0ed3556b7356bbbd9a6"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-Pod-Perldoc"
-urlinux_version    = "3.28.01"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-Pod-Perldoc"
+ur_version         = "3.28.01"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "6a95315add28de830715d894d06a9b01e0a7695f7461ef0aa441877442b608a0"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "libpsl"
-urlinux_version    = "0.21.5"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "libpsl"
+ur_version         = "0.21.5"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

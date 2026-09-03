@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "0e939f8c2f76c15fdf67bd734ea7d17cff8cb413964593021cedf2cf893cc650"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "libmpc"
-urlinux_version    = "1.3.1"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "libmpc"
+ur_version         = "1.3.1"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

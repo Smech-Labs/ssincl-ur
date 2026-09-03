@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "290c23f5ba1b09dbd621c544ffd7563187a3956a76ba4e17d2d092191228d49d"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-podlators"
-urlinux_version    = "6.0.2"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-podlators"
+ur_version         = "6.0.2"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

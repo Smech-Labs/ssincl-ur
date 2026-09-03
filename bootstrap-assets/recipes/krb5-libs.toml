@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "7ac237bbc4e629369aa5680118f186445958d9435509c5d3cfcac6d4e50f1888"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "krb5-libs"
-urlinux_version    = "1.22.2"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "krb5-libs"
+ur_version         = "1.22.2"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

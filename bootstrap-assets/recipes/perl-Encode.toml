@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "c79569dca0dedb28a9748ea107d58dcd84701e783de53be30b56ee81592debcf"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-Encode"
-urlinux_version    = "3.21"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "perl-Encode"
+ur_version         = "3.21"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

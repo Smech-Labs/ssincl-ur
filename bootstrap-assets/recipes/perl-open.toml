@@ -7,7 +7,7 @@ upstream_url       = "https://download-ib01.fedoraproject.org/pub/fedora/linux/u
 upstream_sha256    = "b6a6ab475d29829a6e891eed6c39da410e5a75996c1572ad52641a6eb22c6d70"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-open"
-urlinux_version    = "1.13"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-open"
+ur_version         = "1.13"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "f050c17cd86490d0ede0b22284d31fa707e92e93d538f397b406e51d7eba8f2b"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "libxcrypt"
-urlinux_version    = "4.5.2"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "libxcrypt"
+ur_version         = "4.5.2"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

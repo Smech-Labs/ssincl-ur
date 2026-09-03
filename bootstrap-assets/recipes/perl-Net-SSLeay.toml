@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "ba1d4bfec6d5625a005b47f105873cbce9467a9bdc55246589bb2f8e2f4c2671"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-Net-SSLeay"
-urlinux_version    = "1.94"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "perl-Net-SSLeay"
+ur_version         = "1.94"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

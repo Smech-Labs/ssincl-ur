@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "9d8db24e85241d430e69d5f4086e1319cf457f872624a47ab54a16e5421496b0"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "cyrus-sasl-lib"
-urlinux_version    = "2.1.28"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "cyrus-sasl-lib"
+ur_version         = "2.1.28"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

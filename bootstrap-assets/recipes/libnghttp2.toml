@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "9c04a6983729e2f043b64525d6f35f42da6db1ea78798ba83609cd2db1740f9e"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "libnghttp2"
-urlinux_version    = "1.66.0"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "libnghttp2"
+ur_version         = "1.66.0"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

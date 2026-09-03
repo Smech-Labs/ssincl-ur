@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "c010970d244e24645b1bcdd4db967a06fa098bd668dd7ad9679e60a12dba0793"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "cmake-data"
-urlinux_version    = "3.31.11"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "cmake-data"
+ur_version         = "3.31.11"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

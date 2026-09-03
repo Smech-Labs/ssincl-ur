@@ -100,12 +100,12 @@ for recipe in "${recipes[@]}"; do
         exit 1
     fi
 
-    urlinux_name=$(awk_get urlinux_name "${recipe_path}")
-    urlinux_version=$(awk_get urlinux_version "${recipe_path}")
-    urlinux_release=$(awk_get urlinux_release "${recipe_path}")
-    urlinux_arch=$(awk_get urlinux_arch "${recipe_path}")
+    ur_name=$(awk_get ur_name "${recipe_path}")
+    ur_version=$(awk_get ur_version "${recipe_path}")
+    ur_release=$(awk_get ur_release "${recipe_path}")
+    ur_arch=$(awk_get ur_arch "${recipe_path}")
 
-    artifact_base="${urlinux_name}-${urlinux_version}-${urlinux_release}.${urlinux_arch}"
+    artifact_base="${ur_name}-${ur_version}-${ur_release}.${ur_arch}"
     payload_path="${out_dir}/${artifact_base}.tar.zst"
 
     if [[ ! -f "${payload_path}" ]]; then

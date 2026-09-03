@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "67a71566a1a7bb4be2cea899e881d134de0d37305f1eec68afa2a4eaa0cc8ab7"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-threads-shared"
-urlinux_version    = "1.70"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "perl-threads-shared"
+ur_version         = "1.70"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

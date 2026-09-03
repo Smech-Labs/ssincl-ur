@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "9ff95b9acaf7e065ae72cd18f59340b7a230232fb705c18d7e68fb663686dc7e"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "automake"
-urlinux_version    = "1.18.1"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "automake"
+ur_version         = "1.18.1"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "8bfff87ff578210066e6c77c49dc282bff51a7a71bf08454b3815ba3597323c8"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "libcap-ng"
-urlinux_version    = "0.9.3"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "libcap-ng"
+ur_version         = "0.9.3"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

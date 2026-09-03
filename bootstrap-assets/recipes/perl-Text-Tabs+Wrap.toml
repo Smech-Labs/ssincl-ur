@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "c7252d531f726bd658ffd2615bf1990691385226e700b165bf11e64150f11ba0"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-Text-Tabs+Wrap"
-urlinux_version    = "2024.001"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-Text-Tabs+Wrap"
+ur_version         = "2024.001"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "425dd571cad6c1ed0349ab24141dfeb53e3e2446ea459c6629ed7d5764076b68"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "fedora-repos"
-urlinux_version    = "43"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "fedora-repos"
+ur_version         = "43"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

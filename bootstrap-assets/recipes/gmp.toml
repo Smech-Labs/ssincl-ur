@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "ecc121a45b8ced27da3f5a6faccaf9e789b7b6f2d2419d2f0b416ada93ea0cfd"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "gmp"
-urlinux_version    = "6.3.0"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "gmp"
+ur_version         = "6.3.0"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

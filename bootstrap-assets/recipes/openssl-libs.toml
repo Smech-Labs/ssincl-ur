@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "78998fbc8f86b8d9b184e90ae1ef9a43d33acab90543fb2105be61ce703330db"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "openssl-libs"
-urlinux_version    = "3.5.4"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "openssl-libs"
+ur_version         = "3.5.4"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

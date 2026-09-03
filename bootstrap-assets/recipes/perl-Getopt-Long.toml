@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "9d006fb2fd884058ea885de08e44470525dd899428821ac6af986a074f357a5b"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-Getopt-Long"
-urlinux_version    = "2.58"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-Getopt-Long"
+ur_version         = "2.58"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

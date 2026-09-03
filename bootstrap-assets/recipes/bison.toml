@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "c32ff7f7a1eef457b97489ddc268775ac1ae5cb25c98b9ff06d101fd935a9ab4"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "bison"
-urlinux_version    = "3.8.2"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "bison"
+ur_version         = "3.8.2"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

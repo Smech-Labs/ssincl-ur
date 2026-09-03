@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "7d3c775aafbe7bb450496be4958f2b07ebed44eb222e54d8cfdb6719438e72ba"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "elfutils-debuginfod-client"
-urlinux_version    = "0.195"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "elfutils-debuginfod-client"
+ur_version         = "0.195"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

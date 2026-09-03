@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "cc53f6517505f5ea7954b9ac839298d1bce2714bd4a49b7b1cf905fc39a6655d"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-Exporter"
-urlinux_version    = "5.79"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-Exporter"
+ur_version         = "5.79"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "0d7af1c6399820aaa5a38762ef77c9b9e710f0bc086bbe92a3ea91aecbbc36c2"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "libselinux"
-urlinux_version    = "3.9"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "libselinux"
+ur_version         = "3.9"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

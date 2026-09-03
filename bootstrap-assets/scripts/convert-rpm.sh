@@ -41,8 +41,8 @@
 #   - SOURCE_DATE_EPOCH is the RPM BuildTime header (set by caller).
 #
 # Output:
-#   <urlinux_name>-<urlinux_version>-<urlinux_release>.<urlinux_arch>.tar.zst
-#   <urlinux_name>-<urlinux_version>-<urlinux_release>.<urlinux_arch>.manifest
+#   <ur_name>-<ur_version>-<ur_release>.<ur_arch>.tar.zst
+#   <ur_name>-<ur_version>-<ur_release>.<ur_arch>.manifest
 #
 # The .manifest is a pkg-format-compatible TOML manifest signed in
 # place: the [signature] block carries a real 64-byte ed25519
@@ -89,30 +89,30 @@ awk_get() {
     ' "${file}"
 }
 
-urlinux_name=$(awk_get urlinux_name "${recipe_path}")
-urlinux_version=$(awk_get urlinux_version "${recipe_path}")
-urlinux_release=$(awk_get urlinux_release "${recipe_path}")
-urlinux_arch=$(awk_get urlinux_arch "${recipe_path}")
+ur_name=$(awk_get ur_name "${recipe_path}")
+ur_version=$(awk_get ur_version "${recipe_path}")
+ur_release=$(awk_get ur_release "${recipe_path}")
+ur_arch=$(awk_get ur_arch "${recipe_path}")
 
-for field in urlinux_name urlinux_version urlinux_release urlinux_arch; do
+for field in ur_name ur_version ur_release ur_arch; do
     if [[ -z "${!field}" ]]; then
         echo "error: recipe ${recipe_path} missing ${field}" >&2
         exit 1
     fi
 done
 
-release_int="${urlinux_release#stage0.}"
+release_int="${ur_release#stage0.}"
 if ! [[ "${release_int}" =~ ^[0-9]+$ ]]; then
-    echo "error: cannot map urlinux_release='${urlinux_release}' to integer" >&2
+    echo "error: cannot map ur_release='${ur_release}' to integer" >&2
     echo "       expected the form stage0.<N>" >&2
     exit 1
 fi
 
-artifact_base="${urlinux_name}-${urlinux_version}-${urlinux_release}.${urlinux_arch}"
+artifact_base="${ur_name}-${ur_version}-${ur_release}.${ur_arch}"
 payload_path="${out_dir}/${artifact_base}.tar.zst"
 manifest_path="${out_dir}/${artifact_base}.manifest"
 
-stage_dir=$(mktemp -d -p "${out_dir}" ".stage-${urlinux_name}.XXXXXX")
+stage_dir=$(mktemp -d -p "${out_dir}" ".stage-${ur_name}.XXXXXX")
 manifest_files=$(mktemp)
 fixup_override=$(mktemp)
 trap '
@@ -365,11 +365,11 @@ fi
 echo "==> manifest -> ${manifest_path}"
 {
     printf '[package]\n'
-    printf 'name    = "%s"\n' "${urlinux_name}"
+    printf 'name    = "%s"\n' "${ur_name}"
     printf 'subpkg  = "main"\n'
-    printf 'version = "%s"\n' "${urlinux_version}"
+    printf 'version = "%s"\n' "${ur_version}"
     printf 'release = %s\n' "${release_int}"
-    printf 'arch    = "%s"\n' "${urlinux_arch}"
+    printf 'arch    = "%s"\n' "${ur_arch}"
     printf '\n'
     printf '[payload]\n'
     printf 'sha256    = "%s"\n' "${payload_sha}"

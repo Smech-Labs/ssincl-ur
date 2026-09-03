@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "36f0ff590a182e45478c151d34e4dbe68a945c59855dc43609b14349f20bd59c"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "kernel-headers"
-urlinux_version    = "7.0.6"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "kernel-headers"
+ur_version         = "7.0.6"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

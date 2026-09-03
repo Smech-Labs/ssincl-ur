@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "81354ed553c989019b84a074a71a8893d91cda28b70480522c6bc214d4a842e5"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "autoconf"
-urlinux_version    = "2.72"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "autoconf"
+ur_version         = "2.72"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

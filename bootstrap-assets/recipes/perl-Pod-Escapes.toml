@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "62351597026d6fff763eb8720a4587b7ac552bf1e8b7556be0069ea89e924e88"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-Pod-Escapes"
-urlinux_version    = "1.07"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-Pod-Escapes"
+ur_version         = "1.07"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

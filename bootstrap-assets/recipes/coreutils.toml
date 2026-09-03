@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "d966e3209ef813400b494a9c998d3a9151f6d512d1dc2a3875d99b753efc1697"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "coreutils"
-urlinux_version    = "9.7"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "coreutils"
+ur_version         = "9.7"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

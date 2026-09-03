@@ -386,10 +386,10 @@ seed: $(SEED_STAMPS)
 	    printf '# Schema lives in ../docs/design/build-assets.md.\n\n'
 	    for name in "$${ok[@]}"; do
 	        recipe_path="$(BA_RECIPES)/$$name.toml"
-	        un=$$(awk_get urlinux_name "$$recipe_path")
-	        uv=$$(awk_get urlinux_version "$$recipe_path")
-	        ur=$$(awk_get urlinux_release "$$recipe_path")
-	        ua=$$(awk_get urlinux_arch "$$recipe_path")
+	        un=$$(awk_get ur_name "$$recipe_path")
+	        uv=$$(awk_get ur_version "$$recipe_path")
+	        ur=$$(awk_get ur_release "$$recipe_path")
+	        ua=$$(awk_get ur_arch "$$recipe_path")
 	        payload="$(BA_OUT)/$$un-$$uv-$$ur.$$ua.tar.zst"
 	        if [ ! -f "$$payload" ]; then
 	            echo "warning: $$name reported ok but $$payload is missing" >&2

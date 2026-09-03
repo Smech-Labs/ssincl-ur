@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "299949ed7e0d49c9f67fdd8e0af0d42edbba7fe381b861f2ca84408192d89c59"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "ninja-build"
-urlinux_version    = "1.13.1"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "ninja-build"
+ur_version         = "1.13.1"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

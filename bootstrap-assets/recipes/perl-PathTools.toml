@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "a716f1e6c8f2d29059590c91a13e7843b83bda356acc80dc4cd5a0cf0d8e9273"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-PathTools"
-urlinux_version    = "3.94"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "perl-PathTools"
+ur_version         = "3.94"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "b5e0424b32916d026b1ae4b726e57f299b5c5d42873495f029f48c8db4fa91ef"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "expat"
-urlinux_version    = "2.8.1"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "expat"
+ur_version         = "2.8.1"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

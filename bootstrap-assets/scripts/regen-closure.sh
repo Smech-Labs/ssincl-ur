@@ -260,10 +260,10 @@ while IFS= read -r url; do
         printf 'upstream_url       = "%s"\n' "${url}"
         printf 'upstream_sha256    = "%s"\n' "${sha256}"
         printf 'upstream_signed_by = "%s"\n\n' "${fedora_fingerprint}"
-        printf 'urlinux_name       = "%s"\n' "${name}"
-        printf 'urlinux_version    = "%s"\n' "${version}"
-        printf 'urlinux_release    = "stage0.1"\n'
-        printf 'urlinux_arch       = "%s"\n' "${arch}"
+        printf 'ur_name            = "%s"\n' "${name}"
+        printf 'ur_version         = "%s"\n' "${version}"
+        printf 'ur_release         = "stage0.1"\n'
+        printf 'ur_arch            = "%s"\n' "${arch}"
     } > "${recipe_path}.tmp"
 
     if [[ -f "${recipe_path}" ]] && cmp -s "${recipe_path}" "${recipe_path}.tmp"; then

@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "ce6492bdfdfef2adedd56c90c6552e87295bf94fceb60760b1f5fb22b57fc3ff"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-File-Copy"
-urlinux_version    = "2.41"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-File-Copy"
+ur_version         = "2.41"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

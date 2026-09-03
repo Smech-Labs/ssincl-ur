@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "2d2f7d40abf911ae1c65521ffe116f16bf02598f5679acc77451fd98d8e7eb8b"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "elfutils-libs"
-urlinux_version    = "0.195"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "elfutils-libs"
+ur_version         = "0.195"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

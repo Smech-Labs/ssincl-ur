@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "173e127eda45e0fd085df402ce2e4296c01e14021427c1bc33609d2c28a379ee"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-Errno"
-urlinux_version    = "1.38"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "perl-Errno"
+ur_version         = "1.38"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

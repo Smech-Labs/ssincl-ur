@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "5f3c609638c617f58778a4bd8df51103ef26f0b6267c14fe4b7c9c8594c7fc35"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "libgomp"
-urlinux_version    = "15.2.1"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "libgomp"
+ur_version         = "15.2.1"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

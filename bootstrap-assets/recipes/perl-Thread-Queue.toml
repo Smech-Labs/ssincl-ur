@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "52223d61371b26a3d5b3e116964d69dab96a702f5b02b9dbe5fb306bab383060"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-Thread-Queue"
-urlinux_version    = "3.14"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-Thread-Queue"
+ur_version         = "3.14"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "2e1f5f7bad27aa20cc6c6e66bd65e6f8f23a559c770f3db1ae9e3fdadecca1f3"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-File-Path"
-urlinux_version    = "2.18"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-File-Path"
+ur_version         = "2.18"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "66b6027707dc865c5efe950b91362c0e2f219f4043f9014521846fba49919673"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-HTTP-Tiny"
-urlinux_version    = "0.090"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-HTTP-Tiny"
+ur_version         = "0.090"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

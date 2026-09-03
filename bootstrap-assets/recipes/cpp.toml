@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "3d65e65c8353613bc0ba7df8269e123d437ac6f1c90f60242201f70cc523385f"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "cpp"
-urlinux_version    = "15.2.1"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "cpp"
+ur_version         = "15.2.1"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

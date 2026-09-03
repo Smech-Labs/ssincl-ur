@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "2ddf637368c68ca842c2dac485433655bf861d3dad23c73d329f187ca5d374ea"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "llvm-filesystem"
-urlinux_version    = "21.1.8"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "llvm-filesystem"
+ur_version         = "21.1.8"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

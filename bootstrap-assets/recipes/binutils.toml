@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "e735e10025c7e813dc8aa067331624808c0a26e1d60ec82bfaba332c61c7397a"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "binutils"
-urlinux_version    = "2.45.1"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "binutils"
+ur_version         = "2.45.1"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

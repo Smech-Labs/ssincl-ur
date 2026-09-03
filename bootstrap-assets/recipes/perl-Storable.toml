@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "f08a63546a639243ac8a7bd36067cb5418c4771491eda81d4738122d189ccb24"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-Storable"
-urlinux_version    = "3.37"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "perl-Storable"
+ur_version         = "3.37"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

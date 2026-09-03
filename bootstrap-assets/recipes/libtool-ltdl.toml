@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "77826202d31a040158c114e43aee30fd1bd99fbe6fe8ed3859ef4aad11815f0e"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "libtool-ltdl"
-urlinux_version    = "2.5.4"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "libtool-ltdl"
+ur_version         = "2.5.4"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "f01693bd1b93efa8aed8b7d7ac33f0703e075c1ea9e6a3813443a1465881bd39"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "patch"
-urlinux_version    = "2.8"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "patch"
+ur_version         = "2.8"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

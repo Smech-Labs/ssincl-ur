@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "d800119dea64cba7caec5b85c828e967d965b4e01ea5f323e642077054b2f1f0"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-parent"
-urlinux_version    = "0.244"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-parent"
+ur_version         = "0.244"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

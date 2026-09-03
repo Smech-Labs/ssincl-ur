@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "5a3d020224bac53572bce86ab0ed54d3bd0cc44beadcd6a4670da374c0eba199"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "groff-base"
-urlinux_version    = "1.23.0"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "groff-base"
+ur_version         = "1.23.0"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

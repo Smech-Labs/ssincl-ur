@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "1ec76a05cde0c6aa7dd2cb4dc30c4b56bf9fa4e96def2e7190db4d8ab4647ff1"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "pcre2-syntax"
-urlinux_version    = "10.47"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "pcre2-syntax"
+ur_version         = "10.47"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

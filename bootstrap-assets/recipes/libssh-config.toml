@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "1c8a8b394e6b7e2e4956551e96bc0452ae4d037851de3bb746d9614a22511dd5"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "libssh-config"
-urlinux_version    = "0.11.4"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "libssh-config"
+ur_version         = "0.11.4"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "1574a0bf04252d8354d363a2e00642729ad4e62dd25a4629eb3103ee7848b88d"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "python-pip-wheel"
-urlinux_version    = "25.1.1"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "python-pip-wheel"
+ur_version         = "25.1.1"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

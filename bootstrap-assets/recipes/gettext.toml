@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "b6214121016aa0a74bfa2b9264bd8d16314214390c41639a87dc070fdb0bcb7e"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "gettext"
-urlinux_version    = "0.25.1"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "gettext"
+ur_version         = "0.25.1"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

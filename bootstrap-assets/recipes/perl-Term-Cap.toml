@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "0824eba9dbd381b3b43a68f446b3658158e0855cafce167ae042263aa48b8cd7"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-Term-Cap"
-urlinux_version    = "1.18"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-Term-Cap"
+ur_version         = "1.18"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

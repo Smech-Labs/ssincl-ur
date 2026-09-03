@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "ed8e115950dace23374e973b60c5d9d9fa0d30d5e015ce38ad2c8a08bca9e11e"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-overloading"
-urlinux_version    = "0.02"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-overloading"
+ur_version         = "0.02"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

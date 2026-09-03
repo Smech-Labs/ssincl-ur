@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/E
 upstream_sha256    = "6aa57216ebc30ef1f1fdd67ff730f670042cc5e24361c0009100990a295ae735"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-libs"
-urlinux_version    = "5.42.2"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "perl-libs"
+ur_version         = "5.42.2"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

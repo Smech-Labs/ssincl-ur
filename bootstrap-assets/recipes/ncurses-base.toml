@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "3d91177f40ae6e713d41106585c2a5e2afd9cd8aa0da431a8852371866d3777b"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "ncurses-base"
-urlinux_version    = "6.5"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "ncurses-base"
+ur_version         = "6.5"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

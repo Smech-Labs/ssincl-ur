@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "ec2745769beaa0cf8ff62ad0d6daf65dde28306b9688fc8259d5a965f1152bd9"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-MIME-Base32"
-urlinux_version    = "1.303"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-MIME-Base32"
+ur_version         = "1.303"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"

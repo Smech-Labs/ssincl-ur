@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "9e313348d39f6e592fe4652426512cdfdcbf7bd35e180743312028ba6e46869d"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "pkgconf"
-urlinux_version    = "2.3.0"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name            = "pkgconf"
+ur_version         = "2.3.0"
+ur_release         = "stage0.1"
+ur_arch            = "x86_64"

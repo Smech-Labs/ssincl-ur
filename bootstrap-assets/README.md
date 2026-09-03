@@ -46,15 +46,15 @@ upstream_version   = "2.42-12.fc43"
 upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/x86_64/Packages/g/glibc-2.42-12.fc43.x86_64.rpm"
 upstream_sha256    = "<64-hex>"
 upstream_signed_by = "<Fedora release-key fingerprint>"
-urlinux_name       = "glibc"
-urlinux_version    = "2.42"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "x86_64"
+ur_name       = "glibc"
+ur_version    = "2.42"
+ur_release    = "stage0.1"
+ur_arch       = "x86_64"
 ```
 
 `upstream_url` always points at `dl.fedoraproject.org` (sigul-signed mirror); kojipkgs.fedoraproject.org carries unsigned build outputs and is not used.
 
-The `stage0.<n>` suffix in `urlinux_release` distinguishes stage0 imports from rebuilt urlinux-native packages of the same version, and lets `pkg-resolve` prefer the native build once it exists.
+The `stage0.<n>` suffix in `ur_release` distinguishes stage0 imports from rebuilt urlinux-native packages of the same version, and lets `pkg-resolve` prefer the native build once it exists.
 
 Recipes are not hand-written: `scripts/regen-closure.sh` materializes the full set from `bootstrap.toml` (Fedora release + fingerprint + seed list + mirror base). See "Regenerating recipes" below.
 

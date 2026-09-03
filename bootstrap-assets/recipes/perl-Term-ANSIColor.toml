@@ -7,7 +7,7 @@ upstream_url       = "https://dl.fedoraproject.org/pub/fedora/linux/releases/43/
 upstream_sha256    = "c64db2443f116e0ae36706181105d71a01416ef6d40c33d4356bce1f7acf7265"
 upstream_signed_by = "C6E7F081CF80E13146676E88829B606631645531"
 
-urlinux_name       = "perl-Term-ANSIColor"
-urlinux_version    = "5.01"
-urlinux_release    = "stage0.1"
-urlinux_arch       = "noarch"
+ur_name            = "perl-Term-ANSIColor"
+ur_version         = "5.01"
+ur_release         = "stage0.1"
+ur_arch            = "noarch"
