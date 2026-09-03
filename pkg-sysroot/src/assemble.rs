@@ -277,10 +277,10 @@ fn extract_one(
 // observed sweet spot for a 200-package stage0 on a desktop box:
 // enough to saturate decompression on multi-core, low enough that
 // concurrent small-file writes don't thrash a single disk). Set
-// URLINUX_SYSROOT_EXTRACT_THREADS to override; values < 1 are
+// UR_SYSROOT_EXTRACT_THREADS to override; values < 1 are
 // treated as 1.
 fn worker_count() -> usize {
-    std::env::var("URLINUX_SYSROOT_EXTRACT_THREADS")
+    std::env::var("UR_SYSROOT_EXTRACT_THREADS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .map(|n| n.max(1))
@@ -1137,7 +1137,7 @@ mod tests {
         // to kill the `worker_count -> 1` mutant (the default is 4, not 1).
         // Guarded so a developer box that exports the override does not see
         // a spurious failure.
-        if std::env::var_os("URLINUX_SYSROOT_EXTRACT_THREADS").is_none() {
+        if std::env::var_os("UR_SYSROOT_EXTRACT_THREADS").is_none() {
             assert_eq!(worker_count(), 4, "default must be 4, not 1");
         }
     }

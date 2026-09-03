@@ -791,7 +791,7 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
             if want_debugsrc { "a" } else { "no" },
         ),
     );
-    unsafe { std::env::set_var("URLINUX_DEBUGSRC", if want_debugsrc { "1" } else { "0" }) };
+    unsafe { std::env::set_var("UR_DEBUGSRC", if want_debugsrc { "1" } else { "0" }) };
 
     eprintln!("rebuild: re-running {} build in sandbox", record.recipe.name);
     let built = autobuilder_core::run(&tree, &autobuilder_probes::default_probes(), &config, Some(&sk))

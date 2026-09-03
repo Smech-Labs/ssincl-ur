@@ -5,7 +5,7 @@
 //! - `serve [<data-dir>] [--listen ADDR]`
 //!     Trivial-startup path: derives socket path + viewer token
 //!     from the dispatcher data tree. An omitted <data-dir>
-//!     resolves from $URLINUX_DATA_ROOT or
+//!     resolves from $UR_DATA_ROOT or
 //!     ~/.config/urlinux/deploy.env (unless --config/--socket
 //!     select the explicit mode).
 //! - `serve [--config PATH] [--listen ADDR] [--socket PATH]`
@@ -84,7 +84,7 @@ fn usage(exe: &str) -> String {
            serve [--config PATH] [--listen ADDR] [--socket PATH]\n  \
            check-config PATH\n  \
            version\n\
-         an omitted <data-dir> resolves from $URLINUX_DATA_ROOT or\n\
+         an omitted <data-dir> resolves from $UR_DATA_ROOT or\n\
          ~/.config/urlinux/deploy.env when neither --config nor --socket is given"
     )
 }

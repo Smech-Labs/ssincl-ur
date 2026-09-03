@@ -216,7 +216,7 @@ args = ["Makefile.PL", "INSTALLDIRS=vendor", "NO_PACKLIST=1", "NO_PERLLOCAL=1", 
 # $Config{optimize} -- and links the shared object with `$(LDDLFLAGS)
 # ... $(OTHERLDFLAGS)`. Both are makefile assignments, so only a make
 # COMMAND-LINE variable beats them, the same lever the make cohort needed
-# for its build-ids. The value goes through the URLINUX_* mirror rather
+# for its build-ids. The value goes through the UR_* mirror rather
 # than a literal flag list: `$$(` renders a literal `$(`, so *make*
 # expands it from the environment at use time and the floor is
 # referenced, never restated. CCFLAGS stays perl's own -- an XS object
@@ -224,7 +224,7 @@ args = ["Makefile.PL", "INSTALLDIRS=vendor", "NO_PACKLIST=1", "NO_PERLLOCAL=1", 
 # compile step and ignore both.
 [probe.perl.build]
 command = "/usr/bin/make"
-args = ["$jobs_flag", "OPTIMIZE=$$(URLINUX_CFLAGS)", "OTHERLDFLAGS=$$(URLINUX_LDFLAGS)"]
+args = ["$jobs_flag", "OPTIMIZE=$$(UR_CFLAGS)", "OTHERLDFLAGS=$$(UR_LDFLAGS)"]
 
 # Same two variables on install: the install target depends on the build
 # target, and a make invocation that dropped them would relink the .so
@@ -233,8 +233,8 @@ args = ["$jobs_flag", "OPTIMIZE=$$(URLINUX_CFLAGS)", "OTHERLDFLAGS=$$(URLINUX_LD
 command = "/usr/bin/make"
 args = [
     "DESTDIR=$staging",
-    "OPTIMIZE=$$(URLINUX_CFLAGS)",
-    "OTHERLDFLAGS=$$(URLINUX_LDFLAGS)",
+    "OPTIMIZE=$$(UR_CFLAGS)",
+    "OTHERLDFLAGS=$$(UR_LDFLAGS)",
     "install",
 ]
 

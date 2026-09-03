@@ -177,8 +177,8 @@ SEED_DEPS := $(BA_SCRIPTS)/build.sh $(BA_SCRIPTS)/convert-rpm.sh \
 
 # Built once by the `warmup` target; exported here so every per-recipe
 # conversion finds it and skips its own cargo build of dump_canonical
-# (sign-manifest.sh's URLINUX_DUMP_CANONICAL escape hatch).
-export URLINUX_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
+# (sign-manifest.sh's UR_DUMP_CANONICAL escape hatch).
+export UR_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
 
 .PHONY: help all seed warmup stage0-key designer-init prime-recipes \
         seed-recipes seed-suggest init import-stage0 mcp install install-bin install-aux \
@@ -330,7 +330,7 @@ stage0-key:
 # first and exactly once) primes the two shared-state pieces a cold
 # parallel run would otherwise race:
 #   - target/debug/examples/dump_canonical (cargo build once;
-#     URLINUX_DUMP_CANONICAL, exported above, then lets every
+#     UR_DUMP_CANONICAL, exported above, then lets every
 #     conversion skip it).
 #   - bootstrap-assets/.rpmdb (the private Fedora keyring; imported
 #     once, read-only and concurrency-safe thereafter).

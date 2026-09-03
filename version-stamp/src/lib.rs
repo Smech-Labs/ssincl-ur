@@ -11,7 +11,7 @@ pub use pick::pick;
 
 /// The version of this Ur Project build: the release tag in a `make pkg-dist`
 /// tarball, the `git describe` of the checkout in a dev build.
-pub const VERSION: &str = env!("URLINUX_VERSION");
+pub const VERSION: &str = env!("UR_VERSION");
 
 /// `<component>/<version>`, for HTTP User-Agent strings and MCP server info.
 pub fn stamp(component: &str) -> String {

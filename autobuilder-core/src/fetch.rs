@@ -147,13 +147,13 @@ pub fn fetch_all(
 /// floor is 1 GiB; the rarer upstream past that raises the env override.
 const DEFAULT_FETCH_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
-/// The fetch body cap, overridable via `URLINUX_FETCH_MAX_BYTES` for the
+/// The fetch body cap, overridable via `UR_FETCH_MAX_BYTES` for the
 /// rare upstream that ships a larger source drop. 99% of packages never
 /// need it; a malformed or zero value falls back to the default. Reading
 /// env here is safe for reproducibility -- the cap only gates failure,
 /// it never changes the output bytes.
 fn fetch_max_bytes() -> u64 {
-    parse_fetch_max(std::env::var("URLINUX_FETCH_MAX_BYTES").ok())
+    parse_fetch_max(std::env::var("UR_FETCH_MAX_BYTES").ok())
 }
 
 /// Pure cap resolution, split out from the env read so it is testable
@@ -274,7 +274,7 @@ mod tests {
     fn fetch_max_bytes_defaults_when_unset() {
         // Env is process-global; only assert the default when the knob
         // is absent so the test does not race a value another test set.
-        if std::env::var_os("URLINUX_FETCH_MAX_BYTES").is_none() {
+        if std::env::var_os("UR_FETCH_MAX_BYTES").is_none() {
             assert_eq!(super::fetch_max_bytes(), super::DEFAULT_FETCH_MAX_BYTES);
         }
     }

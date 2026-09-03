@@ -1946,10 +1946,10 @@ fn assemble_sysroot_if_needed(
 /// and output paths, so it reads the floor's own snippets and writes the
 /// floor's own tables. Idempotent and additive -- safe to run on a floor
 /// that already carries an `/etc/group`. Override the binary via
-/// `URLINUX_SYSUSERS_BIN`; absence is a hard host-setup error.
+/// `UR_SYSUSERS_BIN`; absence is a hard host-setup error.
 fn materialize_sysusers(sysroot: &Path) -> Result<(), Error> {
     let bin =
-        std::env::var("URLINUX_SYSUSERS_BIN").unwrap_or_else(|_| "systemd-sysusers".to_string());
+        std::env::var("UR_SYSUSERS_BIN").unwrap_or_else(|_| "systemd-sysusers".to_string());
     run_sysusers(&bin, sysroot)
 }
 

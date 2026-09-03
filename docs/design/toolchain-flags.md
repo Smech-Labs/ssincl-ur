@@ -109,7 +109,7 @@ Two residues fall to the recipe, and both are load-bearing:
 - **A Makefile that hard-assigns `CFLAGS`** (`CFLAGS =` or `:=`, as
   opposed to `?=`) beats the environment outright, so the floor never
   arrives. Those pass it as a make command-line variable, which does
-  win, routed through the `URLINUX_CFLAGS` mirror rather than by
+  win, routed through the `UR_CFLAGS` mirror rather than by
   hand-copying the flag list.
 
 Diagnose which case a package is in with `make -n` before writing

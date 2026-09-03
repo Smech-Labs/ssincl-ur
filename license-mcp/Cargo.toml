@@ -25,7 +25,7 @@ version-stamp = { path = "../version-stamp" }
 # Tier-2 whole-license templates: the bundled, reviewed SPDX corpus
 # lives in autobuilder-license; license-mcp builds its own store from it.
 autobuilder-license = { path = "../autobuilder-license" }
-# Omitted <data-dir> resolves like the systemd units (URLINUX_DATA_ROOT
+# Omitted <data-dir> resolves like the systemd units (UR_DATA_ROOT
 # / ~/.config/urlinux/deploy.env), suffixed /license.
 deploy-env = { path = "../deploy-env" }
 # RBAC review surface (license-api): UDS HTTP serve harness, PASETO

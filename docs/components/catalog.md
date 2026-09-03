@@ -277,6 +277,6 @@ enforce it.
   `signing-farm-controller` and its client are separate components.
 - **Rollback protection.** The orchestrator owns the last-seen-revision
   state.
-- **Per-host config (`URLINUX_CATALOG_URL`, stage_root, ...).** Spec'd
+- **Per-host config (`UR_CATALOG_URL`, stage_root, ...).** Spec'd
   in catalog.md as orchestrator config; parsed by the orchestrator
   binary, not by this crate.

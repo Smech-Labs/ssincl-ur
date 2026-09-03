@@ -59,10 +59,10 @@ fn build_runs_make_and_threads_the_floor_through_makemaker_knobs() {
     assert!(cmd.args.iter().any(|a| a.starts_with("-j")), "{:?}", cmd.args);
     // Literal `$(...)` for make to expand from the environment, not a
     // flag list baked in at render time.
-    assert!(cmd.args.contains(&"OPTIMIZE=$(URLINUX_CFLAGS)".to_string()));
+    assert!(cmd.args.contains(&"OPTIMIZE=$(UR_CFLAGS)".to_string()));
     assert!(cmd
         .args
-        .contains(&"OTHERLDFLAGS=$(URLINUX_LDFLAGS)".to_string()));
+        .contains(&"OTHERLDFLAGS=$(UR_LDFLAGS)".to_string()));
 }
 
 #[test]
@@ -77,8 +77,8 @@ fn install_runs_make_install_with_destdir_and_keeps_the_floor() {
         cmd.args,
         vec![
             "DESTDIR=/staging".to_string(),
-            "OPTIMIZE=$(URLINUX_CFLAGS)".to_string(),
-            "OTHERLDFLAGS=$(URLINUX_LDFLAGS)".to_string(),
+            "OPTIMIZE=$(UR_CFLAGS)".to_string(),
+            "OTHERLDFLAGS=$(UR_LDFLAGS)".to_string(),
             "install".to_string(),
         ]
     );
@@ -96,11 +96,11 @@ fn plan_env_exports_the_mirror_with_the_repro_and_hardening_flags() {
             .map(|(_, v)| v.clone())
             .unwrap_or_default()
     };
-    let cflags = get("URLINUX_CFLAGS");
+    let cflags = get("UR_CFLAGS");
     assert!(cflags.contains("-frandom-seed=0"), "{cflags}");
     assert!(cflags.contains("-fstack-protector-strong"), "{cflags}");
     assert_eq!(cflags, get("CFLAGS"));
-    let ldflags = get("URLINUX_LDFLAGS");
+    let ldflags = get("UR_LDFLAGS");
     assert!(ldflags.contains("--build-id=sha1"), "{ldflags}");
     assert_eq!(ldflags, get("LDFLAGS"));
 }

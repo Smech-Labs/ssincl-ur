@@ -427,8 +427,8 @@ pub fn run_with_progress(
     // on (it mines the .debug files strip separates). It was opt-in while the
     // -fmacro-prefix-map comp-dir pivot was undeployed; that ships in
     // probes.toml now, so the precondition it was waiting on is met.
-    // URLINUX_DEBUGSRC remains the off switch. See docs/design/debuginfo.md.
-    let debugsrc_on = parse_debugsrc_toggle(std::env::var("URLINUX_DEBUGSRC").ok().as_deref());
+    // UR_DEBUGSRC remains the off switch. See docs/design/debuginfo.md.
+    let debugsrc_on = parse_debugsrc_toggle(std::env::var("UR_DEBUGSRC").ok().as_deref());
     let debugsrc = debugsrc_request(&identity, config.strip, debugsrc_on);
     let outputs = execute_build_plans(
         plans,
@@ -2779,7 +2779,7 @@ fn apply_permission_overrides(
 /// before `pkg_build::run` runs, because pkg-build expects the
 /// directory to exist when it walks staging afterwards.
 /// Build a `debugsrc` request from the resolved identity, gated on the
-/// `URLINUX_DEBUGSRC` env toggle and on strip being on (debugsrc mines the
+/// `UR_DEBUGSRC` env toggle and on strip being on (debugsrc mines the
 /// `.debug` files strip separates). Always best-effort (`required: false`):
 /// debugsrc is an additive, opt-in subpackage, so a missing debugedit warns
 /// and ships no debug sources rather than failing the package build -- the

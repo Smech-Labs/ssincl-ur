@@ -21,7 +21,7 @@ autobuilder-core = { path = "../autobuilder-core" }
 pkg-build = { path = "../pkg-build" }
 dispatch-token = { path = "../dispatch-token" }
 # Omitted --config defaults to <data-root>/config/dispatch.toml, the
-# root resolving like the systemd units (URLINUX_DATA_ROOT /
+# root resolving like the systemd units (UR_DATA_ROOT /
 # ~/.config/urlinux/deploy.env).
 deploy-env = { path = "../deploy-env" }
 serde = { workspace = true }

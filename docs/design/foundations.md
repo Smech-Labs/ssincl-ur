@@ -126,7 +126,7 @@ The compiled-in FHS layout of the producer stack: `/etc/dispatcher`,
 them, so every binary and every systemd unit agrees by construction.
 Zero external dependencies, std only, pure path arithmetic.
 
-It resolved a `URLINUX_DATA_ROOT` from the environment until
+It resolved a `UR_DATA_ROOT` from the environment until
 2026-08-29. That relocatable root was the one obstacle to shipping
 the stack as a package; the variable, `~/.config/urlinux/deploy.env`,
 its EnvironmentFile parser, and every positional `<data-root>` are

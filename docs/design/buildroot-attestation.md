@@ -243,7 +243,7 @@ it does not survive contact.
 
 The rev that prompted this (`pkg-cli: rebuild reproduces the
 debugsrc/debugedit toggle`) changed the *replayer*, not the record. The
-original build ran with `URLINUX_DEBUGSRC` on, which drives debugedit's
+original build ran with `UR_DEBUGSRC` on, which drives debugedit's
 source-path rewrite; the replayer left it off, so `debug` kept the raw
 `/build` paths and diverged while `debugsrc` came out missing. Nothing about
 the record changed. Old replayer plus any record was simply wrong; new
@@ -327,7 +327,7 @@ content-addressing dedups it to a single blob instead.
 ### Stop inferring build configuration from build output
 
 The deeper fix the debugsrc case points at: the replayer currently recovers
-`URLINUX_DEBUGSRC` by observing that the record attests a `debugsrc` output.
+`UR_DEBUGSRC` by observing that the record attests a `debugsrc` output.
 That inference is sound today only because this toggle's observable effect
 co-occurs with the output it is read from. It is backwards -- build
 configuration recovered from build results -- and the next toggle will not be
@@ -337,11 +337,11 @@ Build-affecting environment toggles belong in the record, pinned like every
 other input. `env_fingerprint` covers `pkg-build`'s canonical base env and
 therefore misses exactly the per-build toggles that vary. Adding them makes
 replay contract-driven and lets the inference be deleted rather than
-extended. The toggle set needs triage first: of the current `URLINUX_*`
-variables, `URLINUX_DEBUGSRC` is known output-affecting, while
-`URLINUX_FETCH_MAX_BYTES`, `URLINUX_FLOOR_CP`, `URLINUX_FLOOR_RETENTION_S`,
-and `URLINUX_SYSUSERS_BIN` are host or policy configuration that must be
-confirmed inert before being left out. (`URLINUX_DATA_ROOT` was on this
+extended. The toggle set needs triage first: of the current `UR_*`
+variables, `UR_DEBUGSRC` is known output-affecting, while
+`UR_FETCH_MAX_BYTES`, `UR_FLOOR_CP`, `UR_FLOOR_RETENTION_S`,
+and `UR_SYSUSERS_BIN` are host or policy configuration that must be
+confirmed inert before being left out. (`UR_DATA_ROOT` was on this
 list until the paths became compiled-in constants; see
 [`deployment-layout.md`](deployment-layout.md).)
 

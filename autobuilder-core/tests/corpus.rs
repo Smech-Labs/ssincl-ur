@@ -512,10 +512,10 @@ fn corpus_hellocm_cmake_end_to_end() {
 /// absent" -- never fetch over the network from inside a test.
 ///
 /// Search order:
-///   1. $URLINUX_CORPUS_DIR/<filename> (CI / explicit overrides)
+///   1. $UR_CORPUS_DIR/<filename> (CI / explicit overrides)
 ///   2. ~/Downloads/<filename>          (BDFL dev workstation)
 fn find_real_tarball(filename: &str) -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("URLINUX_CORPUS_DIR") {
+    if let Some(dir) = std::env::var_os("UR_CORPUS_DIR") {
         let p = PathBuf::from(dir).join(filename);
         if p.is_file() {
             return Some(p);
@@ -543,7 +543,7 @@ fn corpus_real_m4_autotools_end_to_end() {
     }
     let Some(tarball_path) = find_real_tarball("m4-1.4.21.tar.xz") else {
         eprintln!(
-            "skipping: m4-1.4.21.tar.xz not found in $URLINUX_CORPUS_DIR or ~/Downloads; \
+            "skipping: m4-1.4.21.tar.xz not found in $UR_CORPUS_DIR or ~/Downloads; \
              fetch from https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz to enable"
         );
         return;

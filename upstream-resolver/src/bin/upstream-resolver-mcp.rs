@@ -70,7 +70,7 @@ usage:
     upstream-resolver-mcp serve [<data-dir>]  start the JSON-RPC 2.0 MCP server on stdio
     upstream-resolver-mcp version
 
-An omitted <data-dir> resolves from $URLINUX_DATA_ROOT or
+An omitted <data-dir> resolves from $UR_DATA_ROOT or
 ~/.config/urlinux/deploy.env (the file the systemd units read).
 
 <data-dir> is the workspace `data/` directory: the key cache lives at

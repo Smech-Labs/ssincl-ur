@@ -201,11 +201,16 @@ an `inject_link`-only probe exists to route around. The `inject_floor`
 probes are unaffected: with the baseline and repro tail always present,
 none of the three ever composes empty.
 
-### The `URLINUX_*` mirror
+### The `UR_*` mirror
 
 Whenever a flag variable is exported, it is **also exported under a
-`URLINUX_`-prefixed name**: `URLINUX_CFLAGS`, `URLINUX_CXXFLAGS`,
-`URLINUX_LDFLAGS`, each carrying the identical composed value.
+`UR_`-prefixed name**: `UR_CFLAGS`, `UR_CXXFLAGS`,
+`UR_LDFLAGS`, each carrying the identical composed value.
+
+The mirror was named `URLINUX_*` before the project was named. Both
+prefixes are exported for now so recipes still spelling the old name keep
+building; new recipes use `UR_*`, and the old prefix is dropped once the
+registry has been swept.
 
 The mirror exists for build systems that ignore the standard variable.
 A Makefile that hard-assigns `CFLAGS = ...` beats the environment, so
@@ -215,13 +220,13 @@ a makefile one. The recipe writes:
 
 ```toml
 [probe_args]
-make = ["OPT=$(URLINUX_CFLAGS)"]          # pciutils
-make = ["RPM_OPT_FLAGS=$(URLINUX_CFLAGS)"] # lshw
-make = ["EXTRA_CFLAGS=$(URLINUX_CFLAGS)"]  # perf, wpa_supplicant
+make = ["OPT=$(UR_CFLAGS)"]          # pciutils
+make = ["RPM_OPT_FLAGS=$(UR_CFLAGS)"] # lshw
+make = ["EXTRA_CFLAGS=$(UR_CFLAGS)"]  # perf, wpa_supplicant
 ```
 
 Recipe `probe_args` are spliced verbatim -- the engine performs no
-`$var` substitution on them -- so `$(URLINUX_CFLAGS)` arrives at `make`
+`$var` substitution on them -- so `$(UR_CFLAGS)` arrives at `make`
 literally and *make* expands it from the environment. A Makefile has no
 reason to assign these names, so unlike `CFLAGS` they survive to the
 command line.
@@ -299,7 +304,7 @@ args    = ["--install", "$build_dir"]
 # rather than extend it, but the functional flags almost always ride
 # `CFLAGS +=` sections that still append on top; the exceptions are
 # handled per recipe (an [env] CFLAGS.append op, or a make command-line
-# variable fed from the URLINUX_CFLAGS mirror).
+# variable fed from the UR_CFLAGS mirror).
 [probe.make]
 phases       = ["build", "install"]
 inject_repro = true
@@ -329,7 +334,7 @@ args = ["AR=ar -D", "RANLIB=ranlib -D", "$probe_args_vars",
 # The floor reaches an XS module only through MakeMaker's own knobs:
 # the generated Makefile compiles with `$(CCFLAGS) $(OPTIMIZE)` and links
 # with `$(LDDLFLAGS) ... $(OTHERLDFLAGS)`, both makefile assignments that
-# only a make command-line variable beats. Fed from the URLINUX_* mirror
+# only a make command-line variable beats. Fed from the UR_* mirror
 # so the floor is referenced, not restated ($$( renders a literal $( for
 # make to expand). CCFLAGS stays perl's own -- an XS object keeps the
 # interpreter's ABI flags.
@@ -345,13 +350,13 @@ args    = ["Makefile.PL", "INSTALLDIRS=vendor", "NO_PACKLIST=1",
 
 [probe.perl.build]
 command = "/usr/bin/make"
-args    = ["$jobs_flag", "OPTIMIZE=$$(URLINUX_CFLAGS)",
-           "OTHERLDFLAGS=$$(URLINUX_LDFLAGS)"]
+args    = ["$jobs_flag", "OPTIMIZE=$$(UR_CFLAGS)",
+           "OTHERLDFLAGS=$$(UR_LDFLAGS)"]
 
 [probe.perl.install]
 command = "/usr/bin/make"
-args    = ["DESTDIR=$staging", "OPTIMIZE=$$(URLINUX_CFLAGS)",
-           "OTHERLDFLAGS=$$(URLINUX_LDFLAGS)", "install"]
+args    = ["DESTDIR=$staging", "OPTIMIZE=$$(UR_CFLAGS)",
+           "OTHERLDFLAGS=$$(UR_LDFLAGS)", "install"]
 ```
 
 ```toml
@@ -485,8 +490,8 @@ CFLAGS-family special case):
    recipe value, hardening `ldflags`; the baseline has no LDFLAGS), and
    an `inject_link` probe takes that LDFLAGS shape while contributing
    nothing to CFLAGS/CXXFLAGS. Each variable exported here is also
-   exported as `URLINUX_<name>` with the identical value (see "The
-   `URLINUX_*` mirror").
+   exported as `UR_<name>` with the identical value (see "The
+   `UR_*` mirror").
 3. `[[probe.<name>.env]]` -- the probe's fixed env (`CGO_ENABLED=0`, ...).
 4. Recipe `[env]` -- two forms, per `recipes.md`. A **scalar** replaces
    (does not append to) any key above. An **ops table**

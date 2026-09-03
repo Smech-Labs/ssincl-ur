@@ -28,7 +28,7 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 # skip this.
 autobuilder-api = { path = "../autobuilder-api" }
 # Bare `serve` resolves the data root like the systemd unit does
-# (URLINUX_DATA_ROOT / ~/.config/urlinux/deploy.env).
+# (UR_DATA_ROOT / ~/.config/urlinux/deploy.env).
 deploy-env = { path = "../deploy-env" }
 dispatch-token = { path = "../dispatch-token" }
 # Used only to validate a curator's version-track predicate before it is

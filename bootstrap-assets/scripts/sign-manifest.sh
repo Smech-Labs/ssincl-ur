@@ -31,7 +31,7 @@
 #
 # Performance: dump_canonical is built once (incremental cargo
 # check is fast on warm trees) and the path is cached in
-# URLINUX_DUMP_CANONICAL so `make seed`'s ~200 calls
+# UR_DUMP_CANONICAL so `make seed`'s ~200 calls
 # do not pay the cargo overhead per invocation.
 
 set -euo pipefail
@@ -58,11 +58,11 @@ if [[ ! -f "${keys_dir}/id_ed25519" || ! -f "${keys_dir}/id_ed25519.pub" ]]; the
 fi
 
 # Build (or reuse a built) dump_canonical. Cargo's incremental
-# check is cheap when nothing changed; the URLINUX_DUMP_CANONICAL
+# check is cheap when nothing changed; the UR_DUMP_CANONICAL
 # escape hatch lets `make seed` build once and skip the per-call
 # overhead for the remaining 205 packages.
-if [[ -n "${URLINUX_DUMP_CANONICAL:-}" && -x "${URLINUX_DUMP_CANONICAL}" ]]; then
-    dump_canonical="${URLINUX_DUMP_CANONICAL}"
+if [[ -n "${UR_DUMP_CANONICAL:-}" && -x "${UR_DUMP_CANONICAL}" ]]; then
+    dump_canonical="${UR_DUMP_CANONICAL}"
 else
     cargo build --quiet --manifest-path "${workspace_root}/Cargo.toml" \
         -p pkg-format --example dump_canonical

@@ -13,7 +13,7 @@ construction.
 ## Why fixed paths
 
 The stack grew up running out of a git checkout as the invoking human, with
-every path derived from a single `URLINUX_DATA_ROOT` variable read from
+every path derived from a single `UR_DATA_ROOT` variable read from
 `~/.config/urlinux/deploy.env`. That worked for one developer and failed at
 everything else: the units carried an absolute checkout path that broke the
 moment the clone was named differently, unit files diverged from the repo copy
@@ -256,7 +256,7 @@ deployed system passes it.
 
 ## What this replaces
 
-- `URLINUX_DATA_ROOT` -- deleted.
+- `UR_DATA_ROOT` -- deleted.
 - `~/.config/urlinux/deploy.env` and its `EnvironmentFile` parser -- deleted.
 - The positional `<data-dir>` on every daemon, and `dispatch --config` -- deleted.
 - The eleven systemd *user* units running `cargo run --release` out of a

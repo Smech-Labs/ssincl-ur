@@ -631,11 +631,15 @@ impl ProbePolicy {
                     // Mirrored so a recipe can route the composed flags
                     // into a build system that ignores the standard
                     // variable -- `[probe_args] make =
-                    // ["EXTRA_CFLAGS=$(URLINUX_CFLAGS)"]`. Referencing the
+                    // ["EXTRA_CFLAGS=$(UR_CFLAGS)"]`. Referencing the
                     // mirror keeps the floor in one place (this policy)
                     // instead of hand-copied into every such recipe. A
                     // Makefile has no reason to assign these names, so
                     // unlike CFLAGS they survive to the command line.
+                    out.push((format!("UR_{key}"), value.clone()));
+                    // Deprecation window: recipes in the registry still
+                    // spell the mirror URLINUX_*. Emit both until they
+                    // have been swept, then drop this line.
                     out.push((format!("URLINUX_{key}"), value.clone()));
                     out.push((key.into(), value));
                 }
@@ -1543,9 +1547,9 @@ command = "/usr/bin/make"
         let env = make_env(&base_env());
         for key in ["CFLAGS", "CXXFLAGS", "LDFLAGS"] {
             assert_eq!(
-                lookup(&env, &format!("URLINUX_{key}")),
+                lookup(&env, &format!("UR_{key}")),
                 lookup(&env, key),
-                "URLINUX_{key} must mirror {key}: {env:?}"
+                "UR_{key} must mirror {key}: {env:?}"
             );
             assert!(lookup(&env, key).is_some(), "{key} absent: {env:?}");
         }
@@ -1572,9 +1576,9 @@ command = "/usr/bin/make"
         )
         .unwrap();
         let plan = policy.build_plan_for("linky", &std::path::PathBuf::from("/src"), &base_env());
-        assert_eq!(lookup(&plan.env, "URLINUX_CFLAGS"), None, "{:?}", plan.env);
+        assert_eq!(lookup(&plan.env, "UR_CFLAGS"), None, "{:?}", plan.env);
         assert_eq!(
-            lookup(&plan.env, "URLINUX_LDFLAGS").as_deref(),
+            lookup(&plan.env, "UR_LDFLAGS").as_deref(),
             Some("-Wl,--build-id=sha1"),
             "{:?}",
             plan.env

@@ -171,7 +171,7 @@ pub fn ensure_floor(
 /// (XFS with `reflink=1`, btrfs) and falls back to a byte copy
 /// elsewhere; `-dR --preserve=mode,timestamps,links` keeps the floor's
 /// modes, mtimes, symlinks, and intra-tree hardlinks intact. Override
-/// the binary via `URLINUX_FLOOR_CP`.
+/// the binary via `UR_FLOOR_CP`.
 ///
 /// The floor carries 0000 files (`/etc/shadow`, `/etc/gshadow` from the
 /// seed's filesystem package); an unprivileged owner cannot open a 0000
@@ -182,7 +182,7 @@ pub fn ensure_floor(
 /// `--preserve=mode` keeps the 0000 bits in the clone.
 pub fn clone_tree(tree: &Path, dest: &Path) -> Result<(), Error> {
     mkdir_p(dest)?;
-    let cp = std::env::var("URLINUX_FLOOR_CP").unwrap_or_else(|_| "cp".to_string());
+    let cp = std::env::var("UR_FLOOR_CP").unwrap_or_else(|_| "cp".to_string());
     let out = std::process::Command::new("unshare")
         .arg("--map-root-user")
         .arg(&cp)
@@ -282,10 +282,10 @@ fn collect_pkg_metas(base: &Path, out: &mut Vec<(String, u64, i64, i64)>) -> Res
 }
 
 /// Retention window (seconds) for stale floor templates. Override via
-/// `URLINUX_FLOOR_RETENTION_S`; defaults to 12h, far longer than any
+/// `UR_FLOOR_RETENTION_S`; defaults to 12h, far longer than any
 /// clone, so an in-use template is never a reap candidate.
 fn retention_secs() -> u64 {
-    std::env::var("URLINUX_FLOOR_RETENTION_S")
+    std::env::var("UR_FLOOR_RETENTION_S")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(12 * 3600)

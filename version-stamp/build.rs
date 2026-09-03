@@ -25,7 +25,7 @@ fn main() {
     let described = git_describe();
     let cargo = std::env::var("CARGO_PKG_VERSION").ok();
     let version = pick(substituted.as_deref(), described.as_deref(), cargo.as_deref());
-    println!("cargo:rustc-env=URLINUX_VERSION={version}");
+    println!("cargo:rustc-env=UR_VERSION={version}");
 }
 
 fn git_describe() -> Option<String> {

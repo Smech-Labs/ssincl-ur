@@ -41,9 +41,9 @@ pub const PKGDATADIR: &str = "/usr/share/dispatcher";
 /// Out-of-band sink for timing/performance lines. When set to a file path,
 /// `perf_log` appends there; when unset (the default), perf lines are
 /// dropped so the journal and build logs carry operational errors only.
-pub const PERF_LOG_VAR: &str = "URLINUX_PERF_LOG";
+pub const PERF_LOG_VAR: &str = "UR_PERF_LOG";
 
-/// Append a timing/performance line to the file named by `URLINUX_PERF_LOG`.
+/// Append a timing/performance line to the file named by `UR_PERF_LOG`.
 ///
 /// Unset (default) -> the line is dropped: timing never reaches stderr/the
 /// journal, leaving it for actual errors. Set to a path -> the line is

@@ -17,7 +17,7 @@ hand-joining a string. The contract this crate implements is
 
 ## What it replaced
 
-The crate used to resolve a `URLINUX_DATA_ROOT` from a precedence chain
+The crate used to resolve a `UR_DATA_ROOT` from a precedence chain
 (explicit `<data-root>` argument, then the process environment, then
 `~/.config/urlinux/deploy.env` written by `make install-units`). Every
 binary took a positional `<data-root>`, and the units spliced the
@@ -90,7 +90,7 @@ their own loops.
 
 ## Non-goals
 
-- Resolving anything from the environment. `URLINUX_PERF_LOG` is the one
+- Resolving anything from the environment. `UR_PERF_LOG` is the one
   environment variable this crate still reads, and it selects an
   optional timing sink, not a path the stack depends on.
 - Validating that a path exists. Callers that need a directory create it

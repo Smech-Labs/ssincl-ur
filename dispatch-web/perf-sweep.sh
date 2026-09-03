@@ -5,7 +5,7 @@
 #
 # Usage: ./perf-sweep.sh [base-url] [data-dir]
 #   base-url defaults to http://127.0.0.1:8081
-#   data-dir defaults to the URLINUX_DATA_ROOT the instance serves;
+#   data-dir defaults to the UR_DATA_ROOT the instance serves;
 #            used only for the scale-context block (pkg-meta counts).
 set -u
 B="${1:-http://127.0.0.1:8081}"

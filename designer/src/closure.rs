@@ -176,7 +176,7 @@ fn is_valid_name(s: &str) -> bool {
 
 /// Hard guard: a closure seed or operator-submitted candidate must
 /// point at a recipe OUTSIDE the data root. A path inside
-/// `URLINUX_DATA_ROOT` means the "candidate" is, or aliases, a recipe in
+/// `UR_DATA_ROOT` means the "candidate" is, or aliases, a recipe in
 /// the canonical tree (`data/recipes/.../recipes/<name>`), so designer
 /// would dispatch and reconcile the canonical recipe in place instead of
 /// an isolated copy -- exactly the footgun that let an unreviewed in-tree
@@ -204,7 +204,7 @@ pub fn reject_recipe_path_in_data_root(recipe_path: &str, data_root: &Path) -> R
             field: "seed.recipe_path",
             reason: format!(
                 "recipe path {recipe_path:?} is inside the data root {}; a closure seed or \
-                 submitted candidate must point at a recipe OUTSIDE URLINUX_DATA_ROOT -- \
+                 submitted candidate must point at a recipe OUTSIDE UR_DATA_ROOT -- \
                  designer works on an isolated copy, never the canonical tree in place",
                 root.display()
             ),
