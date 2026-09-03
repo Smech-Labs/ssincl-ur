@@ -195,6 +195,38 @@ candidate under `data/designer/candidates/` rather than pointing at the
 canonical tree. There is no exemption for a "test" or "verify" closure
 -- every closure is real.
 
+Every `recipe_path` is dereferenced by **designer-api**, not by the
+caller: the path is read in the service's own mount namespace. That
+service runs `ProtectHome=yes`, `PrivateTmp=yes` and
+`ProtectSystem=strict` with `ReadWritePaths=/var/lib/dispatcher`, so
+`/home` and `/tmp` do not exist for it -- a path there fails as "not
+found" however plainly the caller can read it. Combined with the
+outside-the-data-root rule above, the only satisfiable `recipe_path`
+values are world-readable system directories. `recipe_path` is
+therefore usable only by a producer already running as `dispatch`
+(the upstream-watcher, the CLI on the server); it is not an
+agent-facing door, and the "a git checkout, an export dir" cases named
+above are precisely the ones the sandbox hides.
+
+So `candidate_submit` also accepts the recipe as **content**:
+`files: [{name, text}]`, or `{name, b64}` for a sidecar that is not
+UTF-8 -- the same shape the editor's candidate-save endpoint takes.
+Exactly one of `files` or `recipe_path` may be given. Content is
+materialized into a fresh `data/designer/candidates/<name>/<ulid>/`,
+designer's own staging area and the one location the data-root rule
+exempts (a directory designer just wrote is by construction an
+isolated copy, not an alias of anything canonical), and the submit
+proceeds from there unchanged -- same NVR dedup, same name check, same
+reopen, same `build_deps` seeding. designer-mcp fills `files` in
+automatically when a caller passes `recipe_path`, reading the
+directory on the *caller's* side, so the agent-facing spelling stays
+`candidate_submit(closure, name, recipe_path)` and works from a home
+directory.
+
+`rust_plan`'s `app_dir` has the same namespace constraint and no
+equivalent fix -- it is a whole Cargo workspace, not a handful of text
+files -- so it stays producer-side.
+
 Designer's planner expands seeds into a full transitive closure by
 asking each candidate target for its `build_deps.needed` (which
 the recipe declares; for first-attempt recipes, designer infers

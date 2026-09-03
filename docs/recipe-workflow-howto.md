@@ -118,7 +118,14 @@ right choice for batch work.
 - **`candidate_submit(closure, name, recipe_path)`** -- file a recipe
   dir you produced elsewhere, cloned verbatim with **no** release bump
   (the producer already stamped version+release). This is the
-  version-bump handoff shape.
+  version-bump handoff shape. `recipe_path` is read on **your** side by
+  designer-mcp and sent as content, so a dir in your home directory
+  works; designer-api never opens the path itself (it could not -- see
+  the sandbox note in `docs/components/designer.md`). Re-filing the
+  same package needs a distinct version+release: submit dedups on
+  `(name, version, release)` and silently returns the existing target
+  otherwise, so bump `[recipe].release` when you re-file a fix for a
+  candidate that already failed.
 - **`seed_attach_upstream(target_id, upstream_url, decided_by, license_hint, ...)`**
   -- for a target that has no recipe yet (an open `upstream_url_missing`
   block): fetch + verify the tarball, write a stub candidate, and return
