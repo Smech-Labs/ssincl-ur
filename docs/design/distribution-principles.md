@@ -287,12 +287,12 @@ preference order:
 2. **Proposed upstream.** Submitted, awaiting merge. Note the
    upstream PR/MR URL in the patch header. Drop the patch when
    it lands.
-3. **urlinux-specific necessity.** Required by an urlinux design
+3. **Distribution-specific necessity.** Required by an Ur Project design
    choice that upstream will never accept (e.g., stripping
    sysvinit). Note the principle slug in the patch header
    (`Required by init-systemd-only`).
 4. **Workaround for an upstream bug we haven't reported yet.**
-   Treat as TODO. Patch header carries `URLINUX-TODO: report
+   Treat as TODO. Patch header carries `UR-TODO: report
    upstream`.
 
 Patches in class 4 should be rare. Designer surfaces a block
@@ -308,7 +308,7 @@ must include):
 
 ```
 Subject: <one-liner>
-Origin: <upstream-commit-sha | upstream-PR-url | urlinux>
+Origin: <upstream-commit-sha | upstream-PR-url | ur>
 Reason: <one paragraph; references a principle slug or upstream bug>
 Drop-when: <upstream-version | "<principle-slug> permanent" | "never">
 ```

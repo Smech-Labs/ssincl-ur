@@ -171,9 +171,12 @@ recount. GNU `patch` is run leniently
 that is not licence to guess at counts.
 
 Patch hygiene reminders: author identity is
-`Auke Kok <sofar@foo-projects.org>`; "urlinux" is an internal codename
-and must never appear in a patch filename, Subject/Origin header, or
-embedded build config; ASCII only.
+`Auke Kok <sofar@foo-projects.org>`; the distribution's own name must
+never appear in a patch filename or embedded build config -- neither
+the retired codename "urlinux" nor "Ur Project"/"ur". The one exception
+is the `Origin:` and `UR-TODO:` header tokens, which are specified in
+[design/distribution-principles.md](design/distribution-principles.md);
+ASCII only.
 
 ### 5. Lint every candidate
 
