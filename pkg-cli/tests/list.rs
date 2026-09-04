@@ -6,7 +6,14 @@ mod support;
 use support::{fixture_manifest, pkg_bin, write_manifest_canonical};
 
 fn run(args: &[&str]) -> std::process::Output {
-    Command::new(pkg_bin()).arg("--repos-dir").arg(support::empty_repos_dir()).args(args).output().expect("spawn pkg")
+    Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
+        .arg("--config")
+        .arg(support::empty_config())
+        .args(args)
+        .output()
+        .expect("spawn pkg")
 }
 
 /// A fixture manifest with an explicit subpkg + version-release.

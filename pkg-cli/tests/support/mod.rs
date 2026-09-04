@@ -48,6 +48,23 @@ pub fn empty_repos_dir() -> &'static Path {
     .as_path()
 }
 
+/// An empty client config, so a test's expectations do not depend on the
+/// machine's `/etc/pkg.toml`. `[install] include_subpkgs` there widens what a
+/// bare set member accounts for, which silently changes which rows `pkg list`
+/// collapses; a machine setting it to `["man", "doc"]` hid `openssl/man`.
+#[allow(dead_code)]
+pub fn empty_config() -> &'static Path {
+    static F: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    F.get_or_init(|| {
+        let d = std::env::temp_dir().join(format!("pkg-cli-tests-config-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("pkg.toml");
+        std::fs::write(&f, "").unwrap();
+        f
+    })
+    .as_path()
+}
+
 pub fn fixture_manifest(name: &str, version: &str) -> Manifest {
     Manifest {
         meta: Default::default(),

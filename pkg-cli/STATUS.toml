@@ -2,8 +2,29 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 88
-last_updated = "2026-09-01"
+last_updated = "2026-09-03"
 notes = """
+2026-09-03 (list: tests were reading the machine's own config).
+
+`list_sets_collapses_covered_rows_into_one_set_row` failed with `openssl/man`
+missing from the listing. Nothing wrong with the collapse: `run()` in
+tests/list.rs never passed `--config`, so every test inherited the real
+`/etc/pkg.toml`. This machine sets `[install] include_subpkgs = ["man", "doc"]`,
+which is exactly the knob `Cover::covers` consults to decide how much of a
+package a bare set member accounts for -- so `openssl/man` became covered,
+collapsed into the `+sys` row, and the assertion that it stays visible failed.
+The unit test `bare_member_covers_runtime_content_only` pins the empty-include
+behaviour and passed throughout; only the integration path picked up the host.
+
+Verified pre-existing rather than fallout from 6f260d1a: checked out
+`6f260d1a^` in a scratch worktree and got byte-identical output.
+
+New `support::empty_config()`, threaded through `run()`. Suite is 23/23,
+package is 297 unit + every integration binary green. The other 18 test files
+that spawn `pkg` still inherit `/etc/pkg.toml`; none of them assert on anything
+`include_subpkgs` moves today, so they pass, but the same trap is set. Test-only
+change, no source touched: `api_stable` unchanged.
+
 2026-09-02 (list: a subpkg-qualified root read as not installed):
 `pkg list` printed a duplicate "(not installed)" row for every
 selection root that names a subpkg -- glibc/dev, glibc/staticdev,
