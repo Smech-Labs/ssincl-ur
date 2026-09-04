@@ -111,8 +111,17 @@ fn build_payload(mut m: Manifest, files: &[(&str, &[u8], u32)]) -> (Manifest, Ve
     (m, buf)
 }
 
+/// A FIXED key, not `pkg_sign::generate()`.
+///
+/// The recorded package database carries each manifest verbatim, signature
+/// included, and that database is inside the layer -- so a fresh keypair per
+/// call would put fresh signature bytes in the image and the determinism tests
+/// below would compare two genuinely different closures and rightly fail.
+/// A real repo's published manifest carries one stable signature; this models
+/// that.
 fn sign(m: &mut Manifest) -> pkg_sign::PublicKey {
-    let (pk, sk) = pkg_sign::generate();
+    let sk = pkg_sign::PrivateKey::from_bytes([7u8; 32]);
+    let pk = sk.public_key();
     m.signature.public_key = pkg_sign::encode_pubkey(&pk);
     m.signature.value = pkg_sign::sign(&sk, m).to_hex();
     pk
@@ -398,5 +407,34 @@ fn an_output_inside_the_staging_tree_is_refused() {
     assert!(
         matches!(err, compose_oci::Error::OutputInsideStaging { .. }),
         "got {err}"
+    );
+}
+
+#[test]
+fn the_layer_carries_the_package_database() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (layout, _) = compose_fixture(tmp.path());
+    let digest = compose_oci::read_layer_digest(&layout).unwrap();
+
+    let f = std::fs::File::open(blob(&layout, &digest)).unwrap();
+    let mut archive = tar::Archive::new(f);
+    let names: Vec<String> = archive
+        .entries()
+        .unwrap()
+        .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+        .collect();
+
+    // Files alone are not packages. Without the recorded database the
+    // container's own `pkg list` answers "(no packages)" for a system that
+    // has every one of them on disk.
+    assert!(
+        names
+            .iter()
+            .any(|n| n.starts_with("var/lib/pkg/installed/")),
+        "no package database in the layer; got {:?}",
+        names
+            .iter()
+            .filter(|n| n.starts_with("var/"))
+            .collect::<Vec<_>>()
     );
 }

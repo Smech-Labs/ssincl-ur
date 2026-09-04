@@ -186,7 +186,12 @@ impl OciComposer<'_, '_> {
 impl Composer for OciComposer<'_, '_> {
     fn write_files(&mut self, closure: &Closure) -> Result<(), compose_core::Error> {
         let seam = self.seam().map_err(Error::into_compose_core)?;
-        compose_core::extract_closure(closure, seam.repo, seam.store, &self.staging_dir)
+        compose_core::extract_closure(closure, seam.repo, seam.store, &self.staging_dir)?;
+        // Files alone are not packages. Without this the container's own `pkg`
+        // sees an empty system: `list` shows nothing and `upgrade` has no
+        // baseline. Recorded here, before the prebake pass, so the database is
+        // inside the layer tar rather than beside it.
+        compose_core::record_installed(&self.staging_dir, closure, seam.repo)
     }
 
     fn apply_drops(&mut self, _closure: &Closure) -> Result<(), compose_core::Error> {

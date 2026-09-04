@@ -1,9 +1,53 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-oci.md"
-progress_pct = 75
+progress_pct = 80
 last_updated = "2026-09-04"
 notes = """
+2026-09-04 (the composed image had no package database). Found by the
+maintainer inside a running container: `pkg list` answered
+"(no packages)" for a system carrying all 31 of them.
+
+Extraction puts files in place; recording is what makes them packages.
+Without it the container reports an empty system to its own pkg -- list
+shows nothing, info and verify find nothing, and upgrade has no baseline
+to diff against, so the image cannot update itself, which is most of
+what a package-managed distribution is for. compose-disk had already hit
+and fixed this; compose-oci inherited the identical hole from the
+identical lift (the bring-up path went through pkg_install::Engine,
+which records inside its own transaction; the assembly was lifted out
+and the recording was not).
+
+Fixed by lifting compose-disk's private state module into compose-core
+(maintainer-approved cross-lane edit) and calling
+compose_core::record_installed at the end of write_files -- before the
+prebake pass, so the database is inside the layer tar rather than beside
+it. tests/oci.rs asserts var/lib/pkg/installed/ entries are present in
+the layer. Verified in a real container: `pkg list` now answers with all
+20 packages.
+
+The determinism tests failed on the first attempt, and were RIGHT to.
+The recorded database carries each manifest verbatim, signature
+included, so the fixture's per-call pkg_sign::generate() was putting
+fresh signature bytes inside the layer and the two runs really were
+different closures. The fixture now signs with a fixed key, which is
+what a published repo does. Confirmed independently that pkg-state
+itself is deterministic: two `pkg compose root` runs over one closure
+produce a byte-identical var/lib/pkg.
+
+Two things this surfaced, both other lanes, neither touched:
+  - The image is 343M and 218M of that is /usr/libexec/gcc --
+    cc1, cc1plus, cc1obj, lto1 and f951, the compiler proper, classified
+    into gcc/lib. pkg and ca-trust are Rust binaries linking
+    libgcc_s.so.1; that soname resolves to gcc/lib and drags the whole
+    compiler in, plus libgfortran, libasan and libisl. Reclassifying the
+    backends out of `lib` takes the image to roughly 125M. Splitting
+    libgcc from the rest would take a libgcc_s.so.1 consumer down to
+    about 150KB.
+  - The image ships no /etc/pkg, so pkg inside has no repo until one is
+    copied in. Same drift composition/generic-cloud/STATUS.toml already
+    records for the disk backend against pkg-repos.d(5).
+
 2026-09-04 (the loop is closed: a composed image runs a shell and pkg).
 Two changes and a real artifact.
 
