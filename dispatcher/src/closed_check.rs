@@ -499,7 +499,7 @@ mod tests {
             retention_days: 7,
             kind: crate::config::StageRepoKind::Native,
             signing_key_seed_hex: None,
-            realizes: None, primary: false,        buildroot_repo: None,        }
+            realizes: None, primary: false,        buildroot_repo: None,         ..Default::default() }
     }
 
     /// A one-recipe registry whose build-dep `bar` has no provider in

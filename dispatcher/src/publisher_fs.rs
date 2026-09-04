@@ -42,7 +42,14 @@ pub struct FilesystemPublisher {
     /// the repo's own pins pointer so a client can order its chain from the
     /// repos themselves rather than being told the layering out of band.
     /// Empty for a root repo.
+    ///
+    /// Filtered to the publishing repo's own stream. See
+    /// [`Self::with_floor_chain_edges`].
     consumes: BTreeMap<String, Vec<String>>,
+    /// Per-stage-repo product line, published beside the edge so a consumer
+    /// reads the repo's identity from a signature-verified file instead of
+    /// inferring it from a URL path. Absent for a repo in no stream.
+    streams: BTreeMap<String, String>,
     /// One global lock serialises every disk-touching method
     /// across all repos. v0 acceptable; revisit when write
     /// contention shows up in real traffic.
@@ -64,19 +71,43 @@ impl FilesystemPublisher {
             roots: roots.into_iter().collect(),
             tuf_signers: BTreeMap::new(),
             consumes: BTreeMap::new(),
+            streams: BTreeMap::new(),
             write_lock: Mutex::new(()),
         }
     }
 
     /// Record each stage repo's chain order -- its transitive floor chain, as
-    /// repo names nearest-first -- published into the repo's pins pointer so a
-    /// client can order its own layering from the repos. A floorless foundation
-    /// repo contributes nothing.
+    /// repo names nearest-first -- and its stream, published into the repo's
+    /// pins pointer so a client can order its own layering from the repos and
+    /// tell which product line it is talking to. A floorless foundation repo
+    /// contributes no edge.
+    ///
+    /// The edge is filtered to floors sharing the publishing repo's stream.
+    /// Two things fall out. A stream-less floor -- the buildroot generation a
+    /// fork stays rooted at -- stops being published as an edge no client
+    /// could ever fetch, which it is today. And the edge can no longer carry a
+    /// cross-stream layering claim, which matters because a client prefers an
+    /// attested edge over its own configuration. `validate_topology` refuses
+    /// to draw such a chain in the first place; this is the second gate.
+    ///
+    /// A repo in no stream keeps exactly today's behaviour: its floors are
+    /// stream-less too, so `None == None` and nothing is filtered out.
     pub fn with_floor_chain_edges(mut self, stage_repos: &[StageRepoConfig]) -> Self {
         for cfg in stage_repos {
-            let chain = crate::config::floor_chain_names(stage_repos, &cfg.name);
+            let chain: Vec<String> = crate::config::floor_chain_names(stage_repos, &cfg.name)
+                .into_iter()
+                .filter(|floor| {
+                    stage_repos
+                        .iter()
+                        .find(|o| &o.name == floor)
+                        .is_some_and(|o| o.stream == cfg.stream)
+                })
+                .collect();
             if !chain.is_empty() {
                 self.consumes.insert(cfg.name.clone(), chain);
+            }
+            if let Some(stream) = &cfg.stream {
+                self.streams.insert(cfg.name.clone(), stream.clone());
             }
         }
         self
@@ -362,6 +393,17 @@ impl StageRepoPublisher for FilesystemPublisher {
         // preserve whatever is on disk, which is right for a repo we have no
         // configured edge for but wrong for one whose edge just changed.
         pinset.consumes = self.consumes.get(stage_repo.as_str()).cloned();
+        // Identity is restated on every roll for the same reason the edge is:
+        // leaving it None preserves whatever is on disk, which is wrong for a
+        // repo whose stream just changed. A repo in no stream restates the
+        // empty string, which clears the key rather than preserving a stale one.
+        pinset.stream = Some(
+            self.streams
+                .get(stage_repo.as_str())
+                .cloned()
+                .unwrap_or_default(),
+        );
+        pinset.name = Some(stage_repo.as_str().to_string());
         let repo = Repo::open(root).map_err(repo_server_err)?;
         // Empty-layer publish: writes provisional_pins.json + rolls TUF to
         // hash-pin it, without touching pkgs/ or data/ (the reconcile path).
@@ -564,6 +606,7 @@ mod tests {
             watch_cve: true,
             watch_bump: true,
             watch_malware: true, scratch_floor: false,
+                ..Default::default()
             }
     }
 

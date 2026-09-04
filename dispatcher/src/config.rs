@@ -740,6 +740,40 @@ pub fn validate_topology(
         }
     }
 
+    // A floor chain may not cross between two different streams. Crossing into
+    // a STREAM-LESS repo is normal and permanent: a fork stays rooted at
+    // whatever buildroot generation was active when it forked, and buildroot
+    // repos belong to no stream. Crossing between two streams is not, for two
+    // reasons that compound. One product line's reproducibility would ride on
+    // another's churn, so a GC in the rolling stream breaks an LTS rebuild.
+    // And the floor chain is what `with_floor_chain_edges` publishes as the
+    // consume edge, so the mistake would ship as a SIGNED cross-stream
+    // layering claim -- which clients obey in preference to their own
+    // configuration. Refusing here is the last point where a human is present.
+    for s in stage_repos {
+        let Some(stream) = s.stream.as_deref() else {
+            continue;
+        };
+        for floor in floor_chain_names(stage_repos, &s.name) {
+            let other = stage_repos.iter().find(|o| o.name == floor);
+            let Some(other_stream) = other.and_then(|o| o.stream.as_deref()) else {
+                continue;
+            };
+            if other_stream != stream {
+                return Err(Error::ConfigInvalid {
+                    message: format!(
+                        "stage repo '{}' (stream '{stream}') floors on '{floor}' \
+                         (stream '{other_stream}'): a floor chain must not cross \
+                         between two streams. Fork the floor into '{stream}' and \
+                         repoint `buildroot_repo`, or clear the stream on one of them \
+                         if it is meant to be shared infrastructure.",
+                        s.name
+                    ),
+                });
+            }
+        }
+    }
+
     // Registry names are unique. (The consume-graph gate used to catch this;
     // with the graph gone, check it directly.)
     let mut seen_reg: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
@@ -979,6 +1013,19 @@ pub struct StageRepoConfig {
     /// single-leg case). See [`crate::worker_pipeline`] `resolve_buildroot`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buildroot_repo: Option<String>,
+    /// The product line this repo belongs to (`Sandcastle`, `Khufu`). `None`
+    /// is shared infrastructure -- a buildroot generation, the imported seed,
+    /// a scratch repo -- and is neutral: it never conflicts with any stream.
+    ///
+    /// Routing, not trust, so it lives in the live topology store. What it
+    /// gates is which repos may share a floor chain, and which of them reach
+    /// a client in the published consume edge. Repo names stay globally
+    /// unique (`Sandcastle-Base`, not `Base`) because the topology is a flat
+    /// map keyed by name; this field is the fact a consumer checks a chain
+    /// against, and is not derived from the name -- `Buildroot-3.2` is not a
+    /// repo in a stream called `Buildroot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
     /// Per-watcher opt-out flags. Default `true`: the repo is watched
     /// (subject to each watcher's own eligibility -- these AND onto it, so
     /// a seed/floor repo that a watcher already skips stays skipped). Set a
@@ -1010,6 +1057,33 @@ pub struct StageRepoConfig {
     /// docs/design/topology-store.md.
     #[serde(default, skip_serializing_if = "is_false")]
     pub scratch_floor: bool,
+}
+
+/// Hand-written rather than derived so `..Default::default()` means what a
+/// config file omitting those keys means. A derived `Default` would give
+/// `retention_days = 0` and every `watch_*` false, silently disagreeing with
+/// the `serde(default = ..)` on the same fields.
+impl Default for StageRepoConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            root: PathBuf::new(),
+            url: None,
+            trust_root_path: PathBuf::new(),
+            retention_days: default_retention_days(),
+            kind: StageRepoKind::default(),
+            signing_key_seed_hex: None,
+            realizes: None,
+            primary: false,
+            buildroot_repo: None,
+            stream: None,
+            watch_upstream: true,
+            watch_cve: true,
+            watch_bump: true,
+            watch_malware: true,
+            scratch_floor: false,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -1238,6 +1312,7 @@ mod tests {
             realizes: None,
             primary: false,
             buildroot_repo: None,
+            ..Default::default()
         }
     }
 
@@ -1607,6 +1682,66 @@ mod tests {
         assert!(format!("{err:?}").contains("cyclic floor chain"), "{err:?}");
     }
 
+
+    // Two product lines must not share a floor chain: one stream's GC would
+    // break the other's rebuild, and the mistake would ship as a signed
+    // cross-stream consume edge that clients obey over their own config.
+    #[test]
+    fn validate_rejects_a_floor_chain_that_crosses_two_streams() {
+        let mut khufu = stage("Khufu-Common", "/data/repo/Khufu-Common");
+        khufu.stream = Some("Khufu".into());
+        khufu.buildroot_repo = Some("Sandcastle-Base".into());
+        let mut sandcastle = stage("Sandcastle-Base", "/data/repo/Sandcastle-Base");
+        sandcastle.stream = Some("Sandcastle".into());
+
+        let err = validate_topology(&[], &[khufu, sandcastle])
+            .expect_err("a floor chain across two streams must be rejected");
+        let msg = format!("{err:?}");
+        assert!(msg.contains("must not cross"), "{msg}");
+        assert!(msg.contains("Khufu") && msg.contains("Sandcastle"), "{msg}");
+    }
+
+    // A fork stays rooted at whatever buildroot generation was active when it
+    // forked, and buildroot repos belong to no stream. That crossing is the
+    // normal, permanent shape -- rejecting it would make a fork unexpressible.
+    #[test]
+    fn validate_allows_a_streamed_repo_to_floor_on_a_streamless_one() {
+        let mut base = stage("Khufu-Base", "/data/repo/Khufu-Base");
+        base.stream = Some("Khufu".into());
+        base.buildroot_repo = Some("Buildroot-3.2".into());
+        let buildroot = stage("Buildroot-3.2", "/data/repo/Buildroot-3.2");
+        assert!(buildroot.stream.is_none());
+
+        validate_topology(&[], &[base, buildroot]).expect("a stream-less floor is shared infra");
+    }
+
+    // The guard walks the TRANSITIVE chain, not just the immediate floor --
+    // otherwise one intermediate hop hides the crossing.
+    #[test]
+    fn validate_rejects_a_cross_stream_floor_two_hops_down() {
+        let mut top = stage("Khufu-Common", "/data/repo/Khufu-Common");
+        top.stream = Some("Khufu".into());
+        top.buildroot_repo = Some("Khufu-Base".into());
+        let mut mid = stage("Khufu-Base", "/data/repo/Khufu-Base");
+        mid.stream = Some("Khufu".into());
+        mid.buildroot_repo = Some("Sandcastle-Base".into());
+        let mut far = stage("Sandcastle-Base", "/data/repo/Sandcastle-Base");
+        far.stream = Some("Sandcastle".into());
+
+        let err = validate_topology(&[], &[top, mid, far])
+            .expect_err("a crossing two hops down must still be rejected");
+        assert!(format!("{err:?}").contains("must not cross"), "{err:?}");
+    }
+
+    // Every topology in existence today sets no stream anywhere. It must keep
+    // validating exactly as it did.
+    #[test]
+    fn validate_is_unchanged_for_a_topology_with_no_streams() {
+        let c = layered_config();
+        assert!(c.stage_repos.iter().all(|s| s.stream.is_none()));
+        c.validate()
+            .expect("a stream-less topology validates as before");
+    }
 
     #[test]
     fn validate_rejects_duplicate_registry() {

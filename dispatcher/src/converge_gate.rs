@@ -186,6 +186,7 @@ mod tests {
             watch_cve: true,
             watch_bump: true,
             watch_malware: true, scratch_floor: false,
+                ..Default::default()
             }
     }
 

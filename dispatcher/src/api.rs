@@ -1444,6 +1444,7 @@ mod tests {
             realizes: Some("common".into()),
             primary: true,
             buildroot_repo: None,
+            ..Default::default()
         }];
 
         let snap = build_layout_snapshot(&registries, &repos, Some(std::path::Path::new("/t/keys")));
@@ -2425,6 +2426,7 @@ async fn create_repo(
         watch_cve: new.watch_cve,
         watch_bump: new.watch_bump,
         scratch_floor: false,
+        ..Default::default()
     });
     apply_topology(&app, candidate, &claims, "layout-create-repo", &format!("repo/{}", new.name), gate.force).await
 }

@@ -29,6 +29,7 @@ fn test_stage_repo(name: &str, realizes: &str, primary: bool) -> StageRepoConfig
         realizes: Some(realizes.into()),
         primary,
         buildroot_repo: None,
+        ..Default::default()
     }
 }
 

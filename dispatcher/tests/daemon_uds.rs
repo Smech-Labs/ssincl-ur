@@ -37,7 +37,7 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
             retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: None,
-        realizes: None, primary: false,        buildroot_repo: None,        }],
+        realizes: None, primary: false,        buildroot_repo: None,         ..Default::default() }],
         scratch_buildroot_repo: "stage0".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,

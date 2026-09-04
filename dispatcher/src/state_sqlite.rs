@@ -238,6 +238,11 @@ const MIGRATIONS: &[&str] = &[
     // silently applied itself on upgrade would be the wrong direction for a
     // security gate. See docs/design/malware.md.
     "ALTER TABLE topology_repos ADD COLUMN watch_malware INTEGER NOT NULL DEFAULT 1;",
+    // v18: the product line a repo belongs to. Nullable, defaulting to NULL,
+    // because every repo that exists today predates streams and belongs to
+    // none -- and a stream-less repo is neutral, never in conflict with one
+    // that has a stream. An operator names the stream deliberately.
+    "ALTER TABLE topology_repos ADD COLUMN stream TEXT;",
 ];
 
 impl SqliteStateStore {
@@ -1182,7 +1187,8 @@ impl StateStore for SqliteStateStore {
             .collect::<rusqlite::Result<_>>()?;
         let mut sstmt = conn.prepare(
             "SELECT name, root, url, trust_root_path, retention_days, kind, signing_key_seed_hex, \
-             realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump, scratch_floor, watch_malware \
+             realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump, scratch_floor, watch_malware, \
+             stream \
              FROM topology_repos ORDER BY ord",
         )?;
         let stage_repos: Vec<StageRepoConfig> = sstmt
@@ -1203,6 +1209,7 @@ impl StateStore for SqliteStateStore {
                     watch_bump: row.get::<_, i64>(12)? != 0,
                     scratch_floor: row.get::<_, i64>(13)? != 0,
                     watch_malware: row.get::<_, i64>(14)? != 0,
+                    stream: row.get(15)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1237,8 +1244,8 @@ impl StateStore for SqliteStateStore {
                 "INSERT INTO topology_repos \
                  (name, root, url, trust_root_path, retention_days, kind, signing_key_seed_hex, \
                   realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump, watch_malware, \
-                  scratch_floor, ord) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+                  scratch_floor, stream, ord) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
                 params![
                     s.name,
                     s.root.to_string_lossy(),
@@ -1255,6 +1262,7 @@ impl StateStore for SqliteStateStore {
                     s.watch_bump as i64,
                     s.watch_malware as i64,
                     s.scratch_floor as i64,
+                    s.stream,
                     i as i64,
                 ],
             )?;
@@ -1357,6 +1365,7 @@ mod tests {
                 realizes: Some("common".into()),
                 primary: true,
                 buildroot_repo: None,
+                stream: Some("Sandcastle".into()),
                 watch_upstream: true,
                 watch_cve: false,
                 watch_bump: true,
@@ -1373,6 +1382,31 @@ mod tests {
         let loaded = store.load_topology().unwrap().unwrap();
         assert!(loaded.registries.is_empty());
         assert_eq!(loaded.stage_repos, topo.stage_repos);
+    }
+
+    // Every row written before the v18 migration has stream NULL, and must
+    // load as a stream-less repo rather than failing the column read. That is
+    // also the correct semantic: a repo predating streams belongs to none.
+    #[test]
+    fn a_row_predating_streams_loads_as_stream_less() {
+        use crate::config::{StageRepoConfig, Topology};
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        let topo = Topology {
+            registries: Vec::new(),
+            stage_repos: vec![StageRepoConfig {
+                name: "Base".into(),
+                root: "/repo/Base".into(),
+                ..Default::default()
+            }],
+        };
+        store.save_topology(&topo).unwrap();
+        {
+            let conn = store.lock_conn().unwrap();
+            conn.execute("UPDATE topology_repos SET stream = NULL", [])
+                .unwrap();
+        }
+        let loaded = store.load_topology().unwrap().unwrap();
+        assert!(loaded.stage_repos[0].stream.is_none());
     }
 
     #[test]

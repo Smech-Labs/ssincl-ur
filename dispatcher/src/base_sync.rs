@@ -514,6 +514,7 @@ mod tests {
             watch_bump: false,
             watch_malware: true,
             scratch_floor: false,
+            ..Default::default()
         }
     }
 

@@ -194,7 +194,7 @@ fn stage_cfg(name: &str, root: PathBuf) -> dispatcher::StageRepoConfig {
         retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: None,
-        realizes: None, primary: false,    buildroot_repo: None,    }
+        realizes: None, primary: false,    buildroot_repo: None,     ..Default::default() }
 }
 
 #[test]

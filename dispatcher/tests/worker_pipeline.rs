@@ -149,7 +149,7 @@ fn build_fixture() -> Fixture {
             // need the no-key path build their own Config inline.
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("33".repeat(32)),
-            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) },
+            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) , ..Default::default() },
             // The floor the target names must exist: assembly fails closed
             // now rather than silently skipping and letting the build fall
             // through to the host toolchain. An empty repo is a valid (and
@@ -162,7 +162,7 @@ fn build_fixture() -> Fixture {
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: None,
-            realizes: None, primary: false, buildroot_repo: None }],
+            realizes: None, primary: false, buildroot_repo: None , ..Default::default() }],
             scratch_buildroot_repo: "Buildroot-1.5".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,
@@ -328,6 +328,7 @@ fn demo_worker_rejects_missing_signing_key() {
             signing_key_seed_hex: None, // <-- the test condition
             realizes: Some("test".into()), primary: true,
             buildroot_repo: Some("Buildroot-1.5".into()),
+            ..Default::default()
         }],
         scratch_buildroot_repo: "stage0".into(),
         attestation_key_seed_hex: None,
@@ -486,7 +487,7 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("42".repeat(32)),
-            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) },
+            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) , ..Default::default() },
             // The floor the target names must exist: assembly fails closed
             // now rather than silently skipping and letting the build fall
             // through to the host toolchain. An empty repo is a valid (and
@@ -499,7 +500,7 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: None,
-            realizes: None, primary: false, buildroot_repo: None }],
+            realizes: None, primary: false, buildroot_repo: None , ..Default::default() }],
             scratch_buildroot_repo: "Buildroot-1.5".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,
@@ -591,7 +592,7 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("33".repeat(32)),
-            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) },
+            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) , ..Default::default() },
             // The floor the target names must exist: assembly fails closed
             // now rather than silently skipping and letting the build fall
             // through to the host toolchain. An empty repo is a valid (and
@@ -604,7 +605,7 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: None,
-            realizes: None, primary: false, buildroot_repo: None }],
+            realizes: None, primary: false, buildroot_repo: None , ..Default::default() }],
             scratch_buildroot_repo: "Buildroot-1.5".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,
@@ -667,7 +668,7 @@ fn demo_worker_real_pipeline_requires_signing_key() {
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: None,
-            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) },
+            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) , ..Default::default() },
             // The floor the target names must exist: assembly fails closed
             // now rather than silently skipping and letting the build fall
             // through to the host toolchain. An empty repo is a valid (and
@@ -680,7 +681,7 @@ fn demo_worker_real_pipeline_requires_signing_key() {
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: None,
-            realizes: None, primary: false, buildroot_repo: None }],
+            realizes: None, primary: false, buildroot_repo: None , ..Default::default() }],
             scratch_buildroot_repo: "Buildroot-1.5".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,
@@ -869,7 +870,7 @@ needed = []
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("55".repeat(32)),
-            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) },
+            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) , ..Default::default() },
             // The floor the target names must exist: assembly fails closed
             // now rather than silently skipping and letting the build fall
             // through to the host toolchain. An empty repo is a valid (and
@@ -882,7 +883,7 @@ needed = []
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: None,
-            realizes: None, primary: false, buildroot_repo: None }],
+            realizes: None, primary: false, buildroot_repo: None , ..Default::default() }],
             scratch_buildroot_repo: "Buildroot-1.5".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,
@@ -1168,7 +1169,7 @@ needed = []
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("77".repeat(32)),
-            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) },
+            realizes: Some("test".into()), primary: true, buildroot_repo: Some("Buildroot-1.5".into()) , ..Default::default() },
             // The floor the target names must exist: assembly fails closed
             // now rather than silently skipping and letting the build fall
             // through to the host toolchain. An empty repo is a valid (and
@@ -1181,7 +1182,7 @@ needed = []
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: None,
-            realizes: None, primary: false, buildroot_repo: None }],
+            realizes: None, primary: false, buildroot_repo: None , ..Default::default() }],
             scratch_buildroot_repo: "Buildroot-1.5".into(),
         attestation_key_seed_hex: None,
         scratch_repo_root: None,

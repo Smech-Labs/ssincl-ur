@@ -258,7 +258,7 @@ fn from_stage_repo_configs_builds_publisher() {
         retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: None,
-        realizes: None, primary: false,    buildroot_repo: None,    }];
+        realizes: None, primary: false,    buildroot_repo: None,     ..Default::default() }];
     let p = FilesystemPublisher::from_stage_repo_configs(&cfg);
     let err = p
         .publish_layer(
@@ -679,7 +679,7 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: Some("11".repeat(32)),
-            realizes: None, primary: false,        buildroot_repo: None,        },
+            realizes: None, primary: false,        buildroot_repo: None,         ..Default::default() },
             StageRepoConfig { watch_upstream: true, watch_cve: true, watch_bump: true, watch_malware: true, scratch_floor: false, 
             name: "without-key".into(),
             root: root.join("without-key"),
@@ -688,7 +688,7 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
             retention_days: 30,
             kind: dispatcher::StageRepoKind::Native,
             signing_key_seed_hex: None,
-            realizes: None, primary: false,        buildroot_repo: None,        },
+            realizes: None, primary: false,        buildroot_repo: None,         ..Default::default() },
             ];
     let p = FilesystemPublisher::new(
         configs
@@ -733,7 +733,7 @@ fn with_tuf_signers_from_configs_rejects_invalid_seed() {
         retention_days: 30,
         kind: dispatcher::StageRepoKind::Native,
         signing_key_seed_hex: Some("not-hex".into()),
-        realizes: None, primary: false,    buildroot_repo: None,    }];
+        realizes: None, primary: false,    buildroot_repo: None,     ..Default::default() }];
     let err = FilesystemPublisher::new([("bad".to_string(), dir.path().to_path_buf())])
         .with_tuf_signers_from_configs(&configs)
         .expect_err("bad hex");
@@ -967,6 +967,141 @@ fn publish_provisional_pins_writes_pointer_and_targets_it() {
             .get(repo_server::PROVISIONAL_PINS_FILE)
             .is_some()
     );
+}
+
+/// A repo node with an optional stream, floored on `floor`.
+fn streamed(name: &str, root: &std::path::Path, stream: Option<&str>, floor: Option<&str>)
+-> dispatcher::StageRepoConfig {
+    dispatcher::StageRepoConfig {
+        name: name.into(),
+        root: root.join(name),
+        trust_root_path: root.join(name).join("metadata/1.root.json"),
+        stream: stream.map(Into::into),
+        buildroot_repo: floor.map(Into::into),
+        ..Default::default()
+    }
+}
+
+fn edges_of(cfgs: &[dispatcher::StageRepoConfig], repo: &str) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([(repo.to_string(), root.clone())])
+        .with_floor_chain_edges(cfgs)
+        .with_tuf_signer(repo, make_signer(9));
+    p.publish_layer(
+        &StageRepoName::from(repo),
+        &[item("acl", "bin", "2.3.2", 7, b"acl-manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    p.publish_provisional_pins(&StageRepoName::from(repo), &pin_map(&[("acl", "2.3.2", 7)]))
+        .unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap())
+            .unwrap();
+    doc.get("consumes")
+        .and_then(|c| c.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default()
+}
+
+// The buildroot generation a stream is rooted at is shared infrastructure with
+// no stream of its own, and no client can fetch it. Publishing it as an edge
+// hands every consumer a name it must then discard -- which is what happens
+// today.
+#[test]
+fn a_streamless_floor_is_not_published_as_an_edge() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfgs = vec![
+        streamed("Sandcastle-Common", dir.path(), Some("Sandcastle"), Some("Sandcastle-Base")),
+        streamed("Sandcastle-Base", dir.path(), Some("Sandcastle"), Some("Buildroot-3.2")),
+        streamed("Buildroot-3.2", dir.path(), None, None),
+    ];
+    assert_eq!(edges_of(&cfgs, "Sandcastle-Common"), vec!["Sandcastle-Base".to_string()]);
+    assert!(edges_of(&cfgs, "Sandcastle-Base").is_empty());
+}
+
+// Every topology in existence today sets no stream, so every floor is
+// stream-less and matches its consumer. The published edge must be exactly
+// what it was.
+#[test]
+fn a_topology_with_no_streams_publishes_the_whole_chain_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfgs = vec![
+        streamed("Common", dir.path(), None, Some("Base")),
+        streamed("Base", dir.path(), None, Some("Buildroot-3.2")),
+        streamed("Buildroot-3.2", dir.path(), None, None),
+    ];
+    assert_eq!(
+        edges_of(&cfgs, "Common"),
+        vec!["Base".to_string(), "Buildroot-3.2".to_string()]
+    );
+}
+
+// The second gate behind validate_topology. Even handed a chain that should
+// never have been drawn, the publisher must not sign a cross-stream edge --
+// a client prefers an attested edge over its own configuration.
+#[test]
+fn a_cross_stream_floor_is_never_published_as_an_edge() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfgs = vec![
+        streamed("Khufu-Common", dir.path(), Some("Khufu"), Some("Sandcastle-Base")),
+        streamed("Sandcastle-Base", dir.path(), Some("Sandcastle"), None),
+    ];
+    assert!(edges_of(&cfgs, "Khufu-Common").is_empty());
+}
+
+// Identity comes from a signature-verified file, so a consumer never has to
+// infer it from a URL path segment.
+#[test]
+fn the_repo_publishes_its_own_stream_and_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let cfgs = vec![streamed("Sandcastle-Base", dir.path(), Some("Sandcastle"), None)];
+    let p = FilesystemPublisher::new([("Sandcastle-Base".to_string(), root.clone())])
+        .with_floor_chain_edges(&cfgs)
+        .with_tuf_signer("Sandcastle-Base", make_signer(9));
+    p.publish_layer(
+        &StageRepoName::from("Sandcastle-Base"),
+        &[item("acl", "bin", "2.3.2", 7, b"acl-manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    p.publish_provisional_pins(
+        &StageRepoName::from("Sandcastle-Base"),
+        &pin_map(&[("acl", "2.3.2", 7)]),
+    )
+    .unwrap();
+
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap())
+            .unwrap();
+    assert_eq!(doc["stream"].as_str(), Some("Sandcastle"));
+    assert_eq!(doc["name"].as_str(), Some("Sandcastle-Base"));
+}
+
+// A repo in no stream restates the empty string rather than None, so a repo
+// whose stream was CLEARED does not keep advertising the old one from disk.
+#[test]
+fn a_repo_in_no_stream_publishes_no_stream_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let p = FilesystemPublisher::new([("Base".to_string(), root.clone())])
+        .with_tuf_signer("Base", make_signer(9));
+    p.publish_layer(
+        &StageRepoName::from("Base"),
+        &[item("acl", "bin", "2.3.2", 7, b"acl-manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    p.publish_provisional_pins(&StageRepoName::from("Base"), &pin_map(&[("acl", "2.3.2", 7)]))
+        .unwrap();
+
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap())
+            .unwrap();
+    assert!(doc.get("stream").is_none());
+    assert_eq!(doc["name"].as_str(), Some("Base"));
 }
 
 #[test]

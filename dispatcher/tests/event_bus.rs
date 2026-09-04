@@ -95,6 +95,7 @@ fn build_state_and_scheduler() -> (Arc<SqliteStateStore>, LocalScheduler, tempfi
             realizes: Some("test".into()),
             primary: true,
             buildroot_repo: None,
+            ..Default::default()
         }],
         store.clone() as Arc<dyn StateStore>,
     );

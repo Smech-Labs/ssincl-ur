@@ -132,6 +132,7 @@ fn build_fixture() -> Fixture {
         realizes: Some("test".into()),
         primary: true,
         buildroot_repo: None,
+        ..Default::default()
     }];
     let scheduler =
         LocalScheduler::new(registries, stage_repos, state.clone() as Arc<dyn StateStore>);

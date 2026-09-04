@@ -1639,6 +1639,7 @@ mod tests {
             realizes: Some("bootstrap".into()),
             primary: true,
             buildroot_repo: None,
+            ..Default::default()
         }
     }
 

@@ -2,8 +2,73 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-09-02"
+last_updated = "2026-09-04"
 notes = """
+2026-09-04 (streams: a repo belongs to a product line): StageRepoConfig
+gains `stream: Option<String>`, topology store column v18 (nullable, so every
+existing row loads as stream-less -- which is the correct semantic, not just a
+convenient default). Routing, not trust, so it lives in the live store per
+docs/design/topology-store.md.
+
+WHY A FIELD AND NOT A NAME PREFIX. A stream is a parallel set of repos
+(Sandcastle rolling, Khufu LTS), each forked from the rolling registry at a
+point in time. Repo names stay globally unique (`Sandcastle-Base`) because the
+topology is a flat map keyed by name, and the stream is NOT parsed back out of
+that name -- `Buildroot-3.2` is not a repo in a stream called `Buildroot`.
+
+TWO GATES, BOTH LOAD-BEARING.
+
+(1) validate_topology refuses a floor chain that crosses between two DIFFERENT
+streams. Crossing into a stream-less repo stays legal and is the normal shape:
+a fork stays rooted at whatever Buildroot-X.Y was active when it forked, and
+buildroot generations belong to no stream. The guard walks the transitive
+chain, not just the immediate floor.
+
+(2) with_floor_chain_edges filters the published edge to floors sharing the
+publishing repo's stream. This is the one that matters, because the published
+`consumes` is DERIVED from the topology floor chain and a client prefers an
+attested edge over its own configuration -- so a buildroot_repo left pointing
+at the parent stream after a fork would otherwise ship as a signed cross-stream
+layering claim that every consumer obeys. Refusing at load is where a human is
+present; filtering at publish is the backstop.
+
+The filter also fixes a leak that predates streams: floor_chain_names walks
+buildroot_repo unfiltered, so a producer-private repo (Buildroot-3.2) is
+published today as an attested consume entry no client can fetch. It has been
+degrading gracefully on the client (attested_among_configured drops
+unconfigured names), but a signed public file should not carry producer
+topology names. A stream-less repo keeps exactly today's behaviour -- its
+floors are stream-less too, so None == None and nothing is filtered.
+
+IDENTITY IS PUBLISHED. The publisher now restates `stream` and `name` into the
+PinSet on every roll (repo-server, 94e3f633), so a consumer reads what repo it
+is talking to from a signature-verified file instead of splitting a URL path
+segment. Restated rather than left None for the same reason the edge is: None
+preserves whatever is on disk, which is wrong for a repo whose stream just
+changed. A repo in no stream restates "" -- clearing the key rather than
+leaving a stale one.
+
+A hand-written Default for StageRepoConfig, because a derived one would give
+retention_days = 0 and every watch_* false, silently disagreeing with the
+serde(default = ..) on those same fields. The 51 exhaustive literals across
+the crate took `..Default::default()` so the next field addition does not
+churn them; the two that now name `stream` explicitly dropped the redundant
+spread (clippy).
+
++11 tests: 4 on the validate guard (cross-stream rejected, stream-less floor
+allowed, a crossing two hops down still rejected, a stream-less topology
+unchanged), 5 on the publisher (stream-less floor not published, no-stream
+topology publishes the whole chain as before, cross-stream never published,
+identity published, no-stream repo omits the key), 2 on the store (round-trip
+via the existing equality assertion, NULL column loads as None). 713 green,
+workspace green.
+
+NOT SET ANYWHERE YET. No topology names a stream, so every gate is inert and
+every published byte is unchanged. Setting one is a deliberate operator act,
+and the live Base/Common move under `Sandcastle` before the first public image
+ships. Client half (pkg-cli reads the attested stream, refuses a mixed chain
+at `repo add`, warns at resolve) is the next slice. Design: STREAMS-PLAN.md.
+
 2026-09-02: sysusers.d completes the set -- cve-client and
 malware-client alongside designer-client and license-client. One group
 per service rather than a shared MCP group, so an account can be given

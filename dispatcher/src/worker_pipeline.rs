@@ -3641,6 +3641,7 @@ mod tests {
             watch_cve: true,
             watch_bump: true,
             watch_malware: true, scratch_floor: false,
+                ..Default::default()
             }
     }
 
@@ -3703,7 +3704,7 @@ mod tests {
             retention_days: 30,
             kind: crate::config::StageRepoKind::Native,
             signing_key_seed_hex: Some(seed.to_string()),
-            realizes: None, primary: false,        buildroot_repo: None,        }
+            realizes: None, primary: false,        buildroot_repo: None,         ..Default::default() }
     }
 
     const DIR_META: &str =

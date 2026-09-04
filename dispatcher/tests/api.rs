@@ -240,6 +240,7 @@ fn api_stage_repo(name: &str, root: std::path::PathBuf, realizes: &str, primary:
         realizes: Some(realizes.into()),
         primary,
         buildroot_repo: Some("Buildroot-1.5".into()),
+        ..Default::default()
     }
 }
 
@@ -603,6 +604,7 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
                 realizes: Some("base".into()),
                 primary: true,
                 buildroot_repo: Some("Buildroot-1.5".into()),
+                ..Default::default()
             }],
         })),
         layout: Arc::new(LayoutControl::new(None)),
@@ -710,6 +712,7 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
                 realizes: Some("base".into()),
                 primary: true,
                 buildroot_repo: Some("Buildroot-1.5".into()),
+                ..Default::default()
             }],
         })),
         layout: Arc::new(LayoutControl::new(None)),
@@ -823,6 +826,7 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
         realizes: realizes.map(Into::into),
         primary,
         buildroot_repo: Some("Buildroot-1.5".into()),
+        ..Default::default()
     };
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
@@ -975,6 +979,7 @@ async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
         realizes: Some("base".into()),
         primary: true,
         buildroot_repo: Some("Buildroot-1.5".into()),
+        ..Default::default()
     };
 
     // A Running job targeting Base, via its run.
@@ -1325,6 +1330,7 @@ async fn create_registry_standalone_then_realize_it() {
                 realizes: Some("base".into()),
                 primary: true,
                 buildroot_repo: Some("Buildroot-1.5".into()),
+                ..Default::default()
             }],
         })),
         layout: Arc::new(LayoutControl::new(None)),
@@ -1417,6 +1423,7 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
         realizes: Some("buildroot".into()),
         primary,
         buildroot_repo: floor.map(|s| s.to_string()),
+        ..Default::default()
     };
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
@@ -1549,6 +1556,7 @@ async fn create_repo_set_primary_then_move_the_scratch_floor() {
                 realizes: Some("buildroot".into()),
                 primary: true,
                 buildroot_repo: Some("Buildroot-1.5".into()),
+                ..Default::default()
             }],
         })),
         layout: Arc::new(LayoutControl::new(None)),
@@ -1756,6 +1764,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
                 realizes: Some("test".into()),
                 primary: true,
                 buildroot_repo: Some("Buildroot-1.5".into()),
+                ..Default::default()
             }],
         })),
             layout: Arc::new(LayoutControl::new(None)),
@@ -1841,6 +1850,7 @@ async fn converge_status_flags_a_keyless_repo_instead_of_planning_work() {
                 realizes: Some("test".into()),
                 primary: true,
                 buildroot_repo: Some("Buildroot-1.5".into()),
+                ..Default::default()
             }],
         })),
         layout: Arc::new(LayoutControl::new(None)),
@@ -2009,6 +2019,7 @@ async fn converge_status_reports_built_buildable_blocked() {
                 realizes: Some("test".into()),
                 primary: true,
                 buildroot_repo: Some("Buildroot-1.5".into()),
+                ..Default::default()
             }],
         })),
             layout: Arc::new(LayoutControl::new(None)),
@@ -2108,6 +2119,7 @@ async fn converge_realizes_two_repos_independently() {
         realizes: Some("test".to_string()),
         primary,
         buildroot_repo: Some("Buildroot-1.5".into()),
+        ..Default::default()
     };
     let app_state = AppState {
         store: store.clone() as Arc<dyn StateStore>,
@@ -3827,6 +3839,7 @@ fn federated_fixture(base_url: &str) -> (Fixture, std::path::PathBuf) {
             realizes: None,
             primary: false,
             buildroot_repo: None,
+            ..Default::default()
         });
     }
     (fx, anchor)
