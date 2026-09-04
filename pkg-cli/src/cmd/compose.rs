@@ -135,6 +135,13 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
 }
 
 pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
+    oci_with(ctx, args, compose_oci::ImageSpec::default())
+}
+
+/// The OCI backend with an explicit image spec, so a composition.toml's
+/// `[oci]` table reaches compose-oci instead of every knob being a built-in
+/// default. Same split as [`image_with`] for the disk backend.
+pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -> Result<(), Error> {
     let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
@@ -147,7 +154,18 @@ pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
         "per-slice" | "perslice" => compose_oci::OciLayout::PerSlice,
         other => return Err(Error::InvalidArg(format!("unknown oci layout '{}'", other))),
     };
-    let composer = compose_oci::open(layout);
+    // Through the shared seam, not a bare FilesystemStore: that is what spans
+    // every repo in a chain (a closure resolved across Base+Common has
+    // payloads in both) and what consults the staged-blob cache.
+    let store = payload_store_for(ctx)?;
+    crate::common::progress::expect_closure(&repo_idx, closure.install.iter());
+    // The layout directory is the artifact, so the tree it is built from
+    // cannot be the output path -- the same split the disk backend makes.
+    let staging = args.output.with_extension("staging");
+    std::fs::create_dir_all(&staging).map_err(|e| Error::Compose(e.to_string()))?;
+    let mut composer = compose_oci::open_at(&staging, &args.output, layout, &repo_idx, &*store)
+        .map_err(|e| Error::Compose(e.to_string()))?;
+    composer.spec = spec;
     let p = verbose::phase("materialize");
     let _out = compose_core::compose(
         composer,
@@ -158,6 +176,9 @@ pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
     )
     .map_err(|e| Error::Compose(e.to_string()))?;
     p.done_with(args.output.display().to_string());
+    if !ctx.json {
+        println!("composed oci image: {}", args.output.display());
+    }
     Ok(())
 }
 
@@ -455,7 +476,23 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 .map(|o| o.layer_strategy.clone())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "merged".to_string());
-            oci(
+            // The descriptor's own words, not defaults. [oci].labels was
+            // parsed and then dropped on the floor before this; an image
+            // whose author wrote labels and got none is the silent-ignore
+            // failure the schema validator exists to prevent.
+            let mut spec = compose_oci::ImageSpec::default();
+            if let Some(arch) = doc.meta.arch.as_deref() {
+                spec.architecture = compose_oci::oci_arch(arch).to_string();
+            }
+            if let Some(o) = doc.oci.as_ref() {
+                spec.labels = o.labels.clone();
+            }
+            // The tag a runtime shows. A composition that states a version
+            // means that version; "latest" is only the fallback.
+            if let Some(v) = doc.meta.version.as_deref() {
+                spec.ref_name = v.to_string();
+            }
+            oci_with(
                 ctx,
                 crate::cli::ComposeOciArgs {
                     output,
@@ -464,6 +501,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                     layout,
                     dry_run: args.dry_run,
                 },
+                spec,
             )
         }
         Kind::Fhs => root(
