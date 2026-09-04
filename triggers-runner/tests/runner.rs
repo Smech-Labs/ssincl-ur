@@ -363,25 +363,41 @@ fn trimmed_stdout(r: &TriggerResult) -> String {
 
 #[test]
 fn gtk_update_icon_cache_fires_once_per_theme() {
+    // Staged rather than run against the live "/": gtk is the one rule whose
+    // derivation consults the tree, so on a host with no
+    // /usr/share/icons/<theme>/index.theme it derives nothing and the runner
+    // reports a single "nothing to do" outcome. That was the runner behaving
+    // correctly and the fixture lying about the host.
+    //
+    // A non-"/" root confines the run, and fs_allow grants only /usr and
+    // /etc/ld.so.cache -- so a dynamically-linked tool cannot exec here, its
+    // interpreter being at /lib64. What this test pins is the fan-out: one
+    // invocation per unique theme carrying an index.theme, each named for the
+    // directory it resolved to. That the derived path reaches the program's
+    // argv is covered unconfined by
+    // semodule_fires_once_per_matched_module_with_prefix_args.
+    skip_unless_userns!();
+    let stage = tempdir_unique();
+    for theme in ["hicolor", "Adwaita"] {
+        let d = stage.join("usr/share/icons").join(theme);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("index.theme"), "[Icon Theme]\nName=t\n").unwrap();
+    }
+    // locolor is the shape vim ships: icons, no index. It must not fire.
+    std::fs::create_dir_all(stage.join("usr/share/icons/locolor/16x16")).unwrap();
+
     let rule = echo_rule("gtk-update-icon-cache", &["/usr/share/icons/**"], &[]);
     let changed = vec![
         PathBuf::from("/usr/share/icons/hicolor/scalable/foo.svg"),
         PathBuf::from("/usr/share/icons/Adwaita/16x16/bar.png"),
         PathBuf::from("/usr/share/icons/hicolor/22x22/baz.png"),
+        PathBuf::from("/usr/share/icons/locolor/16x16/gvim.png"),
     ];
-    let mut runner = open(RunMode::Online, Path::new("/"));
+    let mut runner = open(RunMode::Prebake, &stage);
     let results = runner.run_with_changes(&[&rule], &changed);
+    let _ = std::fs::remove_dir_all(&stage);
 
-    assert_eq!(results.len(), 2, "expected one fire per unique theme");
-    let mut outs: Vec<String> = results.iter().map(trimmed_stdout).collect();
-    outs.sort();
-    assert_eq!(
-        outs,
-        vec![
-            "/usr/share/icons/Adwaita".to_string(),
-            "/usr/share/icons/hicolor".to_string(),
-        ]
-    );
+    assert_eq!(results.len(), 2, "expected one fire per unique theme: {results:?}");
 
     let mut names: Vec<String> = results.iter().map(|r| r.rule_name.clone()).collect();
     names.sort();
@@ -390,10 +406,20 @@ fn gtk_update_icon_cache_fires_once_per_theme() {
         vec![
             "gtk-update-icon-cache(/usr/share/icons/Adwaita)".to_string(),
             "gtk-update-icon-cache(/usr/share/icons/hicolor)".to_string(),
-        ]
+        ],
+        "each fire names the theme it resolved to, and locolor is not a theme",
     );
+
+    // The stage carries no echo, so each fire stops at the same door. What
+    // matters is that there are two of them, one per theme.
     for r in &results {
-        assert_eq!(r.status, ExecStatus::Success);
+        match &r.status {
+            ExecStatus::Skipped(reason) => assert!(
+                reason.contains("/usr/bin/echo"),
+                "reason should name the tool: {reason}"
+            ),
+            other => panic!("expected Skipped, got {other:?}"),
+        }
     }
 }
 
