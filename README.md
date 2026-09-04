@@ -26,7 +26,7 @@ sudo make init              # account, /var tree, daemon-reload + preset, then k
                             #   catalog, dev registry, Dev repo
 sudo make enable            # start the services
 
-sudo -u dispatch dispatch token-mint --role admin --sub "$NAME"
+sudo -u dispatch dispatch token-mint --role admin --sub "$NAME" --name "Your Full Name" --email "user@domain.com"
 ```
 
 This should provision the system ready for use from git. If you've installed
