@@ -73,7 +73,7 @@ This decouples the manifest's `subpkg` field (logical, POSIX-locale-friendly) fr
 A **pin** is the single current `N-V-R` for a package name `N` within one repo. It is authoritative -- a named pointer set by the producer, *not* derived by max-over-repo. The current version *is* the pin; older versions still exist (in the archive) but are never "current". Consequences:
 
 - **Downgrade and upgrade are one operation: "move to current".** A client follows the pin wherever it points, up or down. A pin that resolves below an installed version is a legitimate move, never refused.
-- **One pin per (name, repo).** No "latest stable / latest dev" fan-out; a repo has exactly one current `N-V-R` per name. Stream/channel semantics, if ever wanted, are a higher composition-layer concern, not a repo concept.
+- **One pin per (name, repo).** No "latest stable / latest dev" fan-out; a repo has exactly one current `N-V-R` per name. Parallel release lines -- a rolling stream and an LTS stream -- are separate *repos*, each with its own single pin, never two pins inside one.
 - **Pins never cross repos.** A repo's pin *map* describes only its own contents; it never contains a lower repo's packages, and the repo floor chain is never resolved into it. Cross-repo layering (a stack where one repo overlays another) is resolved by the *consumer* reading each configured repo's pins, not baked into any single repo's pin map.
 - **A repo does declare its own position, though.** The pins file carries a top-level `consumes` array naming the repos this one sits on top of, by repo name, highest-precedence consumed repo first. Declaring the edge is not resolving it: the map stays repo-local, and the consumer still does the layering. Without it a client cannot order its chain at all, and has to be told the layering out of band -- per machine, by hand, and silently wrong the moment the server's graph changes. The key is omitted entirely for a root repo, so its bytes (and TUF hash) are unchanged. See "Declaring the consume edge" below.
 - **Convergence is identity, not comparison.** A client follows the pin by asking "is this the artifact the pin names?", never "is this newer than what I have?". Identity is the payload digest, because the N-V-R label is not unique: two repos in a stack publish genuinely different builds under one N-V-R (Base and Common both ship `expect 5.45.4-8`, differing in `bin`, `lib` and `debug`), and a rebuild often reproduces byte-identical payloads across a release bump. So moving between repos at an identical N-V-R is real work, and a downgrade needs no special case.
@@ -180,7 +180,7 @@ The motivation for a per-subpkg `versions.json` ("is there a newer version?" wit
 
 - No per-arch index pages or HTML. The repo is data; humans use the browse tools.
 - No download stats endpoint. Stats live in CDN/origin logs.
-- No "latest stable / latest dev" stream concepts. Just versions; "stable" is a curation decision at the slice composition layer, not a repo concept.
+- No channel selector inside a repo. Just versions, one current `N-V-R` per name. A stream is a whole parallel set of repos with its own trust roots, not a switch inside one repo; which stream a machine follows is its configured repo chain.
 
 ## Promotion from stage to release
 
