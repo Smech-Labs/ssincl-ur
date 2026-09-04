@@ -12,7 +12,7 @@ use pkg_sign::{PrivateKey, PublicKey, Signature};
 use crate::Error;
 use crate::envelope::{Sig, Signed};
 use crate::keyid::keyid_for;
-use crate::role::{Key, Role, RoleName, Root};
+use crate::role::{Key, Role, RoleEntry, RoleName, Root};
 
 pub struct Signer {
     privkey: PrivateKey,
@@ -174,16 +174,27 @@ pub fn verify_root_rotation(
     verify_role::<Root>(previous, new_envelope)
 }
 
-/// Convenience: place the signer's own Key into root.keys and add its keyid to
-/// the named role's keyids list. Used when bootstrapping a fresh Root.
-pub fn enroll(root: &mut Root, role: RoleName, signer: &Signer) -> Result<(), Error> {
-    let key = signer.key();
-    let kid = signer.keyid().to_string();
-    root.keys.entry(kid.clone()).or_insert(key);
+/// Authorize a public key for `role`: place it in `root.keys` and add its
+/// keyid to the role's keyids list.
+///
+/// The ceremony path. Unlike [`enroll`] this needs no private key, so an
+/// offline root signer can authorize a clerk key it has only ever seen the
+/// public half of -- which is the whole point of keeping the root key on a
+/// machine the clerk key never touches.
+///
+/// The key is validated rather than trusted: these bytes are operator input,
+/// typically transcribed, and a dropped character would otherwise reach a
+/// signed root and only surface as an unverifiable role later.
+///
+/// Idempotent. Enrolling a key already listed for the role is a no-op.
+pub fn enroll_key(root: &mut Root, role: RoleName, key: &Key) -> Result<(), Error> {
+    key.check_ed25519()?;
+    let kid = keyid_for(key)?;
+    root.keys.entry(kid.clone()).or_insert_with(|| key.clone());
     let entry = root
         .roles
         .entry(role.as_str().to_string())
-        .or_insert(crate::role::RoleEntry {
+        .or_insert(RoleEntry {
             keyids: Vec::new(),
             threshold: 1,
         });
@@ -191,4 +202,52 @@ pub fn enroll(root: &mut Root, role: RoleName, signer: &Signer) -> Result<(), Er
         entry.keyids.push(kid);
     }
     Ok(())
+}
+
+/// Convenience over [`enroll_key`] for a signer whose private half is at hand.
+/// Used when bootstrapping a fresh Root.
+pub fn enroll(root: &mut Root, role: RoleName, signer: &Signer) -> Result<(), Error> {
+    enroll_key(root, role, &signer.key())
+}
+
+/// Withdraw `keyid`'s authorization for `role`.
+///
+/// Returns whether the keyid was actually listed. A ceremony wants that
+/// answer: a mistyped keyid that silently revokes nothing leaves the key the
+/// operator believes they retired still signing.
+///
+/// Refuses to leave a role that can never meet its own threshold. Dropping
+/// below `threshold` keyids yields a structurally unverifiable root -- a
+/// bricked repo, discovered when a client next refreshes rather than here.
+/// So at threshold 1 the order is enroll-then-revoke, never the reverse.
+///
+/// The key leaves `root.keys` once no role still references it. A key
+/// enrolled for several roles (the single-key bootstrap shape) survives there
+/// until the last of them lets it go, because a role naming a keyid absent
+/// from `keys` is itself a verification failure.
+pub fn revoke(root: &mut Root, role: RoleName, keyid: &str) -> Result<bool, Error> {
+    let entry = root
+        .roles
+        .get_mut(role.as_str())
+        .ok_or(Error::MissingRole(role.as_str()))?;
+    let Some(pos) = entry.keyids.iter().position(|k| k == keyid) else {
+        return Ok(false);
+    };
+    let remaining = (entry.keyids.len() - 1) as u32;
+    if remaining < entry.threshold {
+        return Err(Error::ThresholdExceedsKeyids {
+            role: role.as_str(),
+            threshold: entry.threshold,
+            keyids: remaining,
+        });
+    }
+    entry.keyids.remove(pos);
+    let still_used = root
+        .roles
+        .values()
+        .any(|e| e.keyids.iter().any(|k| k == keyid));
+    if !still_used {
+        root.keys.remove(keyid);
+    }
+    Ok(true)
 }

@@ -13,6 +13,7 @@
 //! Root, Targets, Snapshot, Timestamp -- typed role bodies
 //! Signed<T>                          -- envelope = body + signatures
 //! Signer                             -- one private key, signs role bodies
+//! enroll_key / revoke                -- authorize or withdraw a key for a role
 //! verify_role::<T>(&Root, &Signed<T>) -> Result<u32, Error>
 //! verify_root(&[u8], previous: Option<&Root>) -> Result<Root, Error>
 //! verify_chain(&Root, ts: &[u8], ss: &[u8], tg: &[u8]) -> Result<Verified, Error>
@@ -50,7 +51,9 @@ pub use role::{
     SPEC_VERSION, Snapshot, TargetFile, Targets, Timestamp,
 };
 pub use rollback::check_no_rollback;
-pub use sign::{Signer, enroll, verify_role, verify_root_rotation, verify_root_self};
+pub use sign::{
+    Signer, enroll, enroll_key, revoke, verify_role, verify_root_rotation, verify_root_self,
+};
 pub use snapshot::validate_snapshot;
 pub use target::verify_target;
 

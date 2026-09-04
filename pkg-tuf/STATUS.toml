@@ -1,9 +1,36 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tuf.md"
-progress_pct = 95
-last_updated = "2026-09-02"
+progress_pct = 96
+last_updated = "2026-09-04"
 notes = """
+2026-09-04: enroll_key + revoke -- the write half of the rotation
+ceremony (TRUST-GO-LIVE-PLAN.md). `enroll_key` authorizes a public key
+for a role, so an offline root signer can enroll a clerk key it holds
+only the public half of; `enroll` required a Signer, i.e. a private
+key, which made the offline ceremony impossible as written. `enroll`
+now delegates to it. Operator input is validated rather than trusted:
+a transcribed pubkey a byte short is rejected here instead of reaching
+a signed root and surfacing later as an unverifiable role.
+`revoke` withdraws a keyid, reports whether it was actually listed (a
+mistyped keyid that silently revokes nothing leaves the key the
+operator believes retired still signing), refuses to leave a role
+below its threshold, and drops the key from root.keys once no role
+still names it. At threshold 1 the order is enroll-then-revoke; the
+reverse is refused rather than producing a structurally unverifiable
+root.
+Tests: new tests/enroll.rs (13) plus 4 ceremony tests in
+tests/rotation.rs -- clerk swap fires the old key while it stays valid
+under the still-trusted prior root, the stage-repo.md grace-period
+shape, a three-hop v1 -> v3 catch-up walk, and a root-key rotation
+that cannot be skipped. That last one is what actually makes
+metadata/*.root.json append-only: while the root key holds steady a
+client could jump straight to the newest root, but a root-key change
+puts the only linking signature in the intermediate. Crate total 147.
+No set_threshold: revoke's guard blocks a 2-of-2 -> 1-key retirement,
+which would need one. Unreachable at threshold 1, so left until
+multi-signer lands.
+
 2026-09-02 (mutation run, cargo-mutants 27.1.0):
 244 mutants: 216 caught, 3 missed, 25 unviable. 98.6% kill rate --
 the strongest result of the sweep, on the crate anchoring the trust

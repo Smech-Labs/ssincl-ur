@@ -8,9 +8,10 @@
 
 mod common;
 
-use common::{fresh_root_single_signer, future_expires, signer_from_seed};
+use common::{fresh_root_single_signer, future_expires, sample_targets, signer_from_seed};
 use pkg_tuf::{
-    Error, RoleEntry, RoleName, Root, enroll, verify_root, verify_root_rotation, verify_root_self,
+    Error, RoleEntry, RoleName, Root, Signer, Targets, enroll, enroll_key, revoke, verify_role,
+    verify_root, verify_root_rotation, verify_root_self,
 };
 
 /// Build a Root v2 that swaps in `new_root_signer` for the root role and
@@ -202,5 +203,190 @@ fn verify_root_rejects_zero_version() {
     match err {
         Error::InvalidVersion(0) => {}
         other => panic!("expected InvalidVersion(0), got {other:?}"),
+    }
+}
+
+// --- the clerk rotation ceremony (TRUST-GO-LIVE-PLAN.md) --------------------
+//
+// The shape the plan specifies: an offline root key that signs nothing but
+// root.json, and one online clerk key covering the three roles that actually
+// publish. Rotating the clerk is then a root-key-only operation -- the clerk's
+// private half is never present at the ceremony, which is the entire reason
+// for keeping the two apart.
+
+const CLERK_ROLES: [RoleName; 3] = [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp];
+
+fn offline_root_shape(root_key: &Signer, clerk: &Signer) -> Root {
+    let mut r = Root::new(1, future_expires());
+    enroll(&mut r, RoleName::Root, root_key).unwrap();
+    for role in CLERK_ROLES {
+        enroll(&mut r, role, clerk).unwrap();
+    }
+    r
+}
+
+/// Enroll the incoming clerk, then withdraw the outgoing one. The order is
+/// load-bearing at threshold 1: revoking first would momentarily leave the
+/// role with no keys, and `revoke` refuses to produce that.
+fn swap_clerk(root: &mut Root, outgoing: &Signer, incoming: &Signer) {
+    for role in CLERK_ROLES {
+        enroll_key(root, role, &incoming.key()).unwrap();
+        assert!(
+            revoke(root, role, outgoing.keyid()).unwrap(),
+            "outgoing clerk was not listed for {}",
+            role.as_str()
+        );
+    }
+}
+
+#[test]
+fn clerk_rotation_fires_the_old_key_and_authorizes_the_new() {
+    let root_key = signer_from_seed(50);
+    let old_clerk = signer_from_seed(51);
+    let new_clerk = signer_from_seed(52);
+
+    let v1 = offline_root_shape(&root_key, &old_clerk);
+
+    let mut v2 = v1.clone();
+    v2.version = 2;
+    swap_clerk(&mut v2, &old_clerk, &new_clerk);
+
+    // The root role is untouched, so the offline key alone authorizes this:
+    // one signature satisfies v1's root role (rotation) and v2's own (self).
+    let v2_env = root_key.sign_role(v2).unwrap();
+    verify_root_self(&v2_env).unwrap();
+    verify_root_rotation(&v1, &v2_env).unwrap();
+    let v2 = &v2_env.signed;
+
+    let by_old = old_clerk.sign_role(sample_targets()).unwrap();
+    let by_new = new_clerk.sign_role(sample_targets()).unwrap();
+
+    verify_role::<Targets>(v2, &by_new).unwrap();
+    match verify_role::<Targets>(v2, &by_old).unwrap_err() {
+        Error::ThresholdNotMet {
+            role: "targets",
+            got: 0,
+            threshold: 1,
+        } => {}
+        other => panic!("fired clerk must not verify under v2: {other:?}"),
+    }
+
+    // Under v1 the old clerk still verifies. Revocation binds only once a
+    // client has walked to v2, which is why publishing v2 is not by itself
+    // the end of a rotation -- the walk is.
+    verify_role::<Targets>(&v1, &by_old).unwrap();
+    verify_role::<Targets>(&v1, &by_new).unwrap_err();
+}
+
+#[test]
+fn clerk_rotation_grace_period_keeps_both_clerks_valid_for_one_cycle() {
+    // docs/design/stage-repo.md: "old hot key continues verifying for a grace
+    // period until the next rotation", so a client refreshing mid-ceremony is
+    // not stranded. v2 enrolls without revoking; v3 retires the outgoing key.
+    let root_key = signer_from_seed(60);
+    let old_clerk = signer_from_seed(61);
+    let new_clerk = signer_from_seed(62);
+
+    let v1 = offline_root_shape(&root_key, &old_clerk);
+
+    let mut b2 = v1.clone();
+    b2.version = 2;
+    for role in CLERK_ROLES {
+        enroll_key(&mut b2, role, &new_clerk.key()).unwrap();
+    }
+    let v2 = root_key.sign_role(b2).unwrap();
+    verify_root_rotation(&v1, &v2).unwrap();
+
+    let by_old = old_clerk.sign_role(sample_targets()).unwrap();
+    let by_new = new_clerk.sign_role(sample_targets()).unwrap();
+    verify_role::<Targets>(&v2.signed, &by_old).unwrap();
+    verify_role::<Targets>(&v2.signed, &by_new).unwrap();
+
+    let mut b3 = v2.signed.clone();
+    b3.version = 3;
+    for role in CLERK_ROLES {
+        assert!(revoke(&mut b3, role, old_clerk.keyid()).unwrap());
+    }
+    let v3 = root_key.sign_role(b3).unwrap();
+    verify_root_rotation(&v2.signed, &v3).unwrap();
+
+    verify_role::<Targets>(&v3.signed, &by_new).unwrap();
+    verify_role::<Targets>(&v3.signed, &by_old).unwrap_err();
+}
+
+#[test]
+fn client_walks_a_three_hop_chain_of_clerk_rotations() {
+    // A machine anchored at v1 that missed two rotations catches up the way
+    // the client fetch loop will: trusted = verify_root(next, Some(&trusted)),
+    // one hop at a time.
+    let root_key = signer_from_seed(70);
+    let c1 = signer_from_seed(71);
+    let c2 = signer_from_seed(72);
+    let c3 = signer_from_seed(73);
+
+    let v1 = offline_root_shape(&root_key, &c1);
+
+    let mut b2 = v1.clone();
+    b2.version = 2;
+    swap_clerk(&mut b2, &c1, &c2);
+    let v2_bytes = root_key.sign_role(b2).unwrap().to_json_bytes().unwrap();
+
+    let mut b3 = verify_root(&v2_bytes, Some(&v1)).unwrap();
+    b3.version = 3;
+    swap_clerk(&mut b3, &c2, &c3);
+    let v3_bytes = root_key.sign_role(b3).unwrap().to_json_bytes().unwrap();
+
+    let mut trusted = v1;
+    for bytes in [&v2_bytes, &v3_bytes] {
+        trusted = verify_root(bytes, Some(&trusted)).unwrap();
+    }
+    assert_eq!(trusted.version, 3);
+
+    verify_role::<Targets>(&trusted, &c3.sign_role(sample_targets()).unwrap()).unwrap();
+    verify_role::<Targets>(&trusted, &c1.sign_role(sample_targets()).unwrap()).unwrap_err();
+}
+
+#[test]
+fn a_root_key_rotation_cannot_be_skipped() {
+    // Why metadata/*.root.json is append-only. While the root key holds
+    // steady a client could in principle jump straight to the newest root,
+    // but the moment the root key itself rotates, the intermediate carries
+    // the only signature linking the outgoing key to the incoming one. Lose
+    // that file and every client anchored before the rotation is stranded
+    // behind it for good.
+    let r1 = signer_from_seed(80);
+    let r2 = signer_from_seed(81);
+    let clerk = signer_from_seed(82);
+    let next_clerk = signer_from_seed(83);
+
+    let v1 = offline_root_shape(&r1, &clerk);
+
+    // v2 swaps the root key, dual-signed: r1 authorizes the rotation, r2
+    // satisfies v2's own root role.
+    let mut b2 = v1.clone();
+    b2.version = 2;
+    enroll_key(&mut b2, RoleName::Root, &r2.key()).unwrap();
+    assert!(revoke(&mut b2, RoleName::Root, r1.keyid()).unwrap());
+    let v2_bytes = r2
+        .cosign(r1.sign_role(b2).unwrap())
+        .unwrap()
+        .to_json_bytes()
+        .unwrap();
+    let v2 = verify_root(&v2_bytes, Some(&v1)).unwrap();
+
+    // v3 is ordinary clerk work under the new root key.
+    let mut b3 = v2.clone();
+    b3.version = 3;
+    swap_clerk(&mut b3, &clerk, &next_clerk);
+    let v3_bytes = r2.sign_role(b3).unwrap().to_json_bytes().unwrap();
+    verify_root(&v3_bytes, Some(&v2)).unwrap();
+
+    match verify_root(&v3_bytes, Some(&v1)) {
+        Err(Error::ThresholdNotMet {
+            role: "root",
+            got: 0,
+            threshold: 1,
+        }) => {}
+        other => panic!("v1 -> v3 must not verify across a root key change: {other:?}"),
     }
 }
