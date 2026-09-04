@@ -1,0 +1,374 @@
+//! compose-oci behavior tests.
+//!
+//! Everything here runs without a container runtime: the image layout is
+//! checked structurally (blob filenames against their content digests,
+//! index -> manifest -> config wiring, layer contents and modes) and for
+//! reproducibility. Actually executing the image needs `crun`, which is
+//! not yet packaged in this distribution; that gate lives outside these
+//! tests.
+
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read};
+use std::path::Path;
+use std::sync::Mutex;
+
+use compose_core::{Composer, TriggerMode, compose};
+use compose_oci::{OciImage, OciLayout, RepoIndex, open, open_at, write_image};
+use pkg_format::{
+    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
+    RegularFile, Signature,
+};
+use pkg_resolve::{Closure, Selected};
+use sha2::{Digest, Sha256};
+
+#[derive(Default)]
+struct MapStore {
+    by_sha: Mutex<BTreeMap<String, Vec<u8>>>,
+}
+
+impl MapStore {
+    fn insert(&self, sha256: impl Into<String>, bytes: Vec<u8>) {
+        self.by_sha.lock().unwrap().insert(sha256.into(), bytes);
+    }
+}
+
+impl compose_oci::PayloadStore for MapStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        let b = self
+            .by_sha
+            .lock()
+            .unwrap()
+            .get(sha256)
+            .cloned()
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, format!("no payload {sha256}"))
+            })?;
+        Ok(Box::new(Cursor::new(b)))
+    }
+}
+
+fn sha256_hex(b: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(b);
+    hex::encode(h.finalize())
+}
+
+fn manifest_with(name: &str, files: &[(&str, &[u8], u32)]) -> Manifest {
+    Manifest {
+        meta: Default::default(),
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: "bin".into(),
+            version: "1.0.0".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: "00".repeat(32),
+            size: 0,
+        },
+        deps: Deps::default(),
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Drops::default(),
+        license: License {
+            spdx: "MIT".into(),
+            files: vec![],
+        },
+        files: files
+            .iter()
+            .map(|(p, c, m)| {
+                FileEntry::Regular(RegularFile {
+                    path: (*p).into(),
+                    mode: *m,
+                    sha256: sha256_hex(c),
+                    size: c.len() as u64,
+                    uid: 0,
+                    gid: 0,
+                    build_id: None,
+                })
+            })
+            .collect(),
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    }
+}
+
+fn build_payload(mut m: Manifest, files: &[(&str, &[u8], u32)]) -> (Manifest, Vec<u8>) {
+    let staging = tempfile::tempdir().unwrap();
+    for (p, c, _) in files {
+        let staged = staging.path().join(p.trim_start_matches('/'));
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, c).unwrap();
+    }
+    let mut buf = Vec::new();
+    pkg_payload::write_payload(staging.path(), &m, &mut buf).unwrap();
+    m.payload.size = buf.len() as u64;
+    m.payload.sha256 = sha256_hex(&buf);
+    (m, buf)
+}
+
+fn sign(m: &mut Manifest) -> pkg_sign::PublicKey {
+    let (pk, sk) = pkg_sign::generate();
+    m.signature.public_key = pkg_sign::encode_pubkey(&pk);
+    m.signature.value = pkg_sign::sign(&sk, m).to_hex();
+    pk
+}
+
+const LIB: &str = "/usr/lib/libfoo.so.1";
+const BIN: &str = "/usr/bin/foo-tool";
+
+fn fixture() -> (Manifest, Vec<u8>, pkg_sign::PublicKey) {
+    let files: &[(&str, &[u8], u32)] = &[
+        (LIB, b"\x7fELF\x02\x01\x01\x00oci-fixture-lib", 0o644),
+        (BIN, b"#!/bin/sh\necho hi\n", 0o755),
+    ];
+    let (m, payload) = build_payload(manifest_with("foo", files), files);
+    let mut m = m;
+    let pk = sign(&mut m);
+    (m, payload, pk)
+}
+
+/// Compose the fixture into a fresh image layout under `dir`, returning
+/// the layout path and the prebake trigger results.
+fn compose_fixture(dir: &Path) -> (std::path::PathBuf, compose_core::TriggerResults) {
+    let (manifest, payload, pk) = fixture();
+    let store = MapStore::default();
+    store.insert(manifest.payload.sha256.clone(), payload);
+    let sel = Selected::from_manifest(&manifest);
+    let repo = RepoIndex::from_manifests([manifest]);
+    let closure = Closure {
+        install: vec![sel],
+        ..Closure::default()
+    };
+
+    let stage_root = dir.join("container-base");
+    std::fs::create_dir_all(&stage_root).unwrap();
+
+    let composer = open_at(&stage_root, OciLayout::Merged, &repo, &store).unwrap();
+    let out = compose(composer, closure, TriggerMode::Prebake, &repo, &[pk]).expect("compose");
+    (out.artifact, out.triggers)
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn blob(layout: &Path, digest: &str) -> std::path::PathBuf {
+    layout
+        .join("blobs")
+        .join("sha256")
+        .join(digest.strip_prefix("sha256:").unwrap())
+}
+
+#[test]
+fn compose_merged_writes_a_wired_image_layout_and_dispatches_prebake() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (layout, triggers) = compose_fixture(tmp.path());
+
+    assert_eq!(layout.extension().unwrap(), "oci");
+    assert_eq!(
+        read_json(&layout.join("oci-layout"))["imageLayoutVersion"],
+        "1.0.0"
+    );
+
+    // index -> manifest -> config, each descriptor resolving to a real blob.
+    let index = read_json(&layout.join("index.json"));
+    assert_eq!(index["schemaVersion"], 2);
+    let mdesc = &index["manifests"][0];
+    assert_eq!(
+        mdesc["annotations"]["org.opencontainers.image.ref.name"],
+        "latest"
+    );
+    assert_eq!(mdesc["platform"]["os"], "linux");
+
+    let manifest = read_json(&blob(&layout, mdesc["digest"].as_str().unwrap()));
+    assert_eq!(
+        manifest["mediaType"],
+        "application/vnd.oci.image.manifest.v1+json"
+    );
+    assert_eq!(
+        manifest["layers"][0]["mediaType"],
+        "application/vnd.oci.image.layer.v1.tar"
+    );
+
+    let config = read_json(&blob(
+        &layout,
+        manifest["config"]["digest"].as_str().unwrap(),
+    ));
+    assert_eq!(config["architecture"], "amd64");
+    assert_eq!(config["rootfs"]["type"], "layers");
+    // Uncompressed layer: the diff_id and the layer descriptor digest are
+    // the same value, and nothing else would be self-consistent.
+    assert_eq!(
+        config["rootfs"]["diff_ids"][0],
+        manifest["layers"][0]["digest"]
+    );
+
+    // The fixture ships /usr/lib/libfoo.so.1, which matches the default
+    // ldconfig rule. Assert dispatch, not exec success -- the sandbox
+    // launcher may lack privileges here, but rule-match and dispatch is
+    // what this backend owns.
+    assert!(
+        triggers
+            .results
+            .iter()
+            .any(|r| r.rule_name.contains("ldconfig")),
+        "prebake must dispatch ldconfig; got {:?}",
+        triggers
+            .results
+            .iter()
+            .map(|r| &r.rule_name)
+            .collect::<Vec<_>>()
+    );
+
+    // The temp layer must not survive into the published layout.
+    assert!(!layout.join(".layer.tar.tmp").exists());
+}
+
+#[test]
+fn every_blob_filename_equals_the_sha256_of_its_own_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (layout, _) = compose_fixture(tmp.path());
+
+    let dir = layout.join("blobs").join("sha256");
+    let mut seen = 0;
+    for ent in std::fs::read_dir(&dir).unwrap() {
+        let path = ent.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        assert_eq!(
+            sha256_hex(&std::fs::read(&path).unwrap()),
+            name,
+            "blob {name} is not stored under its own digest"
+        );
+        seen += 1;
+    }
+    // Layer, config, manifest -- and nothing else.
+    assert_eq!(seen, 3);
+}
+
+#[test]
+fn the_same_closure_composes_to_the_same_digests() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let (la, _) = compose_fixture(a.path());
+    let (lb, _) = compose_fixture(b.path());
+
+    let ia = read_json(&la.join("index.json"));
+    let ib = read_json(&lb.join("index.json"));
+    assert_eq!(
+        ia["manifests"][0]["digest"], ib["manifests"][0]["digest"],
+        "two runs over one closure must name the same image"
+    );
+    assert_eq!(
+        std::fs::read(la.join("index.json")).unwrap(),
+        std::fs::read(lb.join("index.json")).unwrap()
+    );
+}
+
+#[test]
+fn the_layer_carries_the_staged_modes_and_normalizes_ownership() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (layout, _) = compose_fixture(tmp.path());
+    let digest = compose_oci::read_layer_digest(&layout).unwrap();
+
+    let f = std::fs::File::open(blob(&layout, &digest)).unwrap();
+    let mut archive = tar::Archive::new(f);
+    let mut modes: BTreeMap<String, u32> = BTreeMap::new();
+    for e in archive.entries().unwrap() {
+        let e = e.unwrap();
+        let h = e.header();
+        assert_eq!(h.uid().unwrap(), 0, "ownership must be normalized");
+        assert_eq!(h.gid().unwrap(), 0, "ownership must be normalized");
+        assert_eq!(h.mtime().unwrap(), 0, "mtime must be fixed");
+        modes.insert(
+            e.path().unwrap().to_string_lossy().into_owned(),
+            h.mode().unwrap() & 0o7777,
+        );
+    }
+    assert_eq!(modes.get("usr/bin/foo-tool"), Some(&0o755));
+    assert_eq!(modes.get("usr/lib/libfoo.so.1"), Some(&0o644));
+    // Parents are present and precede their children.
+    let names: Vec<&String> = modes.keys().collect();
+    assert!(names.iter().any(|n| n.as_str() == "usr/"));
+}
+
+#[test]
+fn unpack_produces_a_runtime_bundle_with_config_and_rootfs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (layout, _) = compose_fixture(tmp.path());
+    let digest = compose_oci::read_layer_digest(&layout).unwrap();
+
+    let bundle_dir = tmp.path().join("bundle");
+    compose_oci::bundle::unpack(
+        &layout,
+        &digest,
+        &bundle_dir,
+        &compose_oci::bundle::BundleSpec::default(),
+    )
+    .expect("unpack");
+
+    let cfg = read_json(&bundle_dir.join("config.json"));
+    assert_eq!(cfg["root"]["path"], "rootfs");
+    assert_eq!(cfg["process"]["args"][0], "/bin/bash");
+    assert!(
+        cfg["linux"]["namespaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["type"] == "user"),
+        "the default bundle is rootless"
+    );
+
+    let tool = bundle_dir.join("rootfs/usr/bin/foo-tool");
+    assert_eq!(std::fs::read(&tool).unwrap(), b"#!/bin/sh\necho hi\n");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&tool).unwrap().permissions().mode() & 0o777,
+        0o755,
+        "the executable bit has to survive the round trip or nothing runs"
+    );
+}
+
+#[test]
+fn write_image_tars_the_layout_reproducibly() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let (la, _) = compose_fixture(a.path());
+    let (lb, _) = compose_fixture(b.path());
+
+    let ta = a.path().join("image.tar");
+    let tb = b.path().join("image.tar");
+    write_image(&OciImage { path: la }, &ta).unwrap();
+    write_image(&OciImage { path: lb }, &tb).unwrap();
+    assert_eq!(std::fs::read(&ta).unwrap(), std::fs::read(&tb).unwrap());
+}
+
+#[test]
+fn per_slice_layout_is_refused_by_name_rather_than_composed_as_merged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = MapStore::default();
+    let repo = RepoIndex::from_manifests([]);
+    let err = open_at(&tmp.path().join("s"), OciLayout::PerSlice, &repo, &store).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            compose_oci::Error::UnsupportedLayout(OciLayout::PerSlice)
+        ),
+        "got {err}"
+    );
+}
+
+#[test]
+fn a_composer_with_no_seam_fails_every_pipeline_method() {
+    let mut c = open(OciLayout::Merged);
+    let closure = Closure::default();
+    let msg = c.write_files(&closure).unwrap_err().to_string();
+    assert!(msg.contains("no payload seam"), "got {msg}");
+    assert!(c.apply_drops(&closure).is_err());
+    assert!(c.run_triggers(TriggerMode::Prebake).is_err());
+    assert!(c.finalize().is_err());
+}

@@ -1,9 +1,109 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-oci.md"
-progress_pct = 10
-last_updated = "2026-06-14"
+progress_pct = 55
+last_updated = "2026-09-03"
 notes = """
+2026-09-03 (Merged mode implemented; scaffolded -> implementing). The
+backend composes a real OCI image-layout directory from a closure. Four
+modules where there was one:
+
+  - layer.rs: the staged tree as one deterministic tar, hashed by the
+    same pass that writes it (HashWriter). Fixed mtime, uid/gid 0, empty
+    owner names, zeroed device numbers, entries sorted by relative path
+    -- which also emits every parent before its children, so no
+    extractor has to invent a directory. Permission bits are the one
+    thing carried over from the staged tree, because they are content:
+    an executable that loses its x bit is a broken image, not a
+    non-reproducible one. Device nodes, fifos and sockets are skipped;
+    a runtime supplies /dev.
+  - image.rs: oci-layout, index.json, and a blobs/sha256 store holding
+    layer, config and manifest. JSON is emitted compact from structs so
+    field order is declaration order, and the optional `created`
+    timestamp is deliberately omitted -- the digest is the image name,
+    so a clock in it would mean the same closure composes to a
+    different image every run.
+  - bundle.rs: image layout -> OCI runtime bundle (config.json +
+    rootfs/). See the runtime note below for why this is in the crate.
+  - lib.rs: the Composer impl.
+
+Design questions from 2026-05-15, answered:
+
+  (1) open() signature. RESOLVED as open_at(staging_dir, layout, repo,
+      store), the compose-slice seam, with the output at
+      <parent>/<name>.oci so the layout is never nested inside the tree
+      it is built from. The old open(layout) is RETAINED, returning a
+      composer with no seam whose every pipeline method fails with
+      Error::NoSeam. That is not politeness: pkg-cli calls open(layout)
+      today, and changing the signature outright would turn the
+      workspace red for every other agent. Wiring pkg-cli to open_at is
+      a ~15-line change in another lane and is NOT done -- it needs
+      maintainer approval, and until it lands `pkg compose
+      --composition` cannot drive this backend.
+  (2) Output shape. RESOLVED as the image-layout directory, the
+      recommendation as written. write_image tars that directory
+      (oci-archive transport) and reuses layer.rs, so the archive is
+      reproducible for free.
+  (4) Triggers. RESOLVED for Merged: one prebake pass over the merged
+      staged tree via compose_core::run_prebake_triggers, so ldconfig /
+      sysusers / tmpfiles caches are inside the layer and hashed into
+      its digest. PerSlice is untouched.
+
+Still open: (3) PerSlice layer hashing, (5) push scope, (6) the unread
+registry_target field. PerSlice is now refused BY NAME at open_at
+(Error::UnsupportedLayout) rather than silently composing as Merged.
+
+Layer media type is application/vnd.oci.image.layer.v1.tar --
+UNCOMPRESSED, and chosen rather than defaulted. It is spec-valid and
+every runtime reads it; it needs no new dependency (tar is a workspace
+dep, flate2 is not, and the anti-patterns list says to weigh a new one);
+and it makes the layer digest and the config diff_id the same value, so
+there is one hash to reason about instead of two. Compression is a
+change to one function in layer.rs when someone wants it.
+
+Dropped the compose-slice dependency: it was declared and never used.
+Merged needs nothing from it. PerSlice will bring it back.
+
+RUNTIME VALIDATION IS THE REAL GAP, and it is not a coding problem.
+The spec's MVP acceptance is "podman run succeeds" and its
+spec-validation suggestion is skopeo. Confirmed 2026-09-03: this tree
+has NO Go toolchain (no go, golang, gccgo, tinygo anywhere in Base or
+Common), and podman, skopeo, umoci, runc, buildah and containerd are
+all Go. None of them is packageable without first bootstrapping a
+language. crun is C, and every build dependency it asks for is already
+packaged -- json-c 0.19 (crun migrated off yajl; yajl is NOT needed),
+libseccomp 2.6.1, libcap 2.78, systemd 261.2, glibc/staticdev,
+protobuf-c 1.5.2, and the +build set. A crun recipe is out with an
+agent as of this entry. That is why bundle.rs is in the crate rather
+than in tests/: converting an image layout into something a runtime can
+execute is normally podman's or umoci's job, and neither can exist
+here, so the shortest path from "compose-oci produced an image" to "a
+shell ran inside it" has to be in-tree. crun is also what podman itself
+shells out to, so this exercises the same runtime.
+
+Tests: 15 (7 unit, 8 integration), all green, clippy clean at
+--all-targets. The integration set checks what a runtime would
+otherwise check for us: every blob filename equals the sha256 of its
+own bytes; index -> manifest -> config resolve to real blobs; the
+config diff_id equals the layer descriptor digest; two runs over one
+closure produce the same manifest digest and byte-identical index.json;
+tar ownership and mtime are normalized while modes survive; the
+executable bit survives the unpack round trip; PerSlice is refused by
+name; a seam-less composer fails every pipeline method.
+
+progress_pct 10 -> 55. NOT higher, and the reason is specific: no real
+closure has been composed yet. Every test above runs against a
+hand-built two-file fixture. Composing container-base against the live
+repos needs the pkg-cli wiring (above), because the repos here are HTTP
++ TUF (http://ur-build.lan/Base, /Common) and pkg-cli owns that client
+path -- compose-disk's repo.rs is filesystem-only and belongs to
+another lane. Coverage is UNMEASURED: llvm-tools-preview is not
+installed on this box, so `cargo llvm-cov` cannot run and no number is
+claimed here.
+
+api_stable stays false: open_at is new, ImageSpec is new, and PerSlice
+plus push are unanswered.
+
 2026-06-14 (mutation pass): cargo-mutants 8 mutants, 5 caught / 0 missed / 3 unviable = 100% kill
 rate; no new tests needed.
 
@@ -91,5 +191,5 @@ inputs in PerSlice mode (compose-slice api_stable = false).
 """
 
 [blockers]
-internal = ["compose-slice (api_stable = false; PerSlice layer input)"]
-external = []
+internal = ["compose-slice (api_stable = false; PerSlice layer input)", "pkg-cli (oci() calls the seam-less open(); wiring it to open_at needs maintainer approval)"]
+external = ["no OCI runtime packaged; crun recipe in progress (podman/skopeo are Go and this tree has no Go toolchain)"]
