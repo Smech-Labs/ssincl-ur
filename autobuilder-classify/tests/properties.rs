@@ -155,7 +155,14 @@ proptest! {
         let c = from_overrides(&base, &overrides);
         let out = c.classify(&files);
 
-        let opt_inputs: Vec<&FileEntry> = files.iter().filter(|f| f.path().starts_with("/opt/")).collect();
+        // A trailing `**` segment matches zero or more segments, so `/opt/**`
+        // claims the bare `/opt` as well as everything under it -- see
+        // glob.rs, which pins that for `/usr/include`. Modelling the rule as
+        // `starts_with("/opt/")` alone made a lone `/opt` entry look like a
+        // leak when the classifier was doing exactly what the glob says.
+        let under_opt = |p: &str| p == "/opt" || p.starts_with("/opt/");
+
+        let opt_inputs: Vec<&FileEntry> = files.iter().filter(|f| under_opt(f.path())).collect();
         let in_extras = out.get("extras").map(|v| v.len()).unwrap_or(0);
         prop_assert_eq!(in_extras, opt_inputs.len());
 
@@ -165,7 +172,7 @@ proptest! {
             }
             for e in entries {
                 prop_assert!(
-                    !e.path().starts_with("/opt/"),
+                    !under_opt(e.path()),
                     "/opt path {} leaked into bucket {}", e.path(), bucket
                 );
             }

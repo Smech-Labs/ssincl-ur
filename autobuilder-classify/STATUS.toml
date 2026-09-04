@@ -2,8 +2,22 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-classify.md"
 progress_pct = 100
-last_updated = "2026-08-25"
+last_updated = "2026-09-03"
 notes = """
+2026-09-03: proptest model corrected, not the glob.
+
+`prepended_rule_wins_for_any_matching_path` carried a stored counterexample
+that shrank to a single entry at the bare path `/opt`. The property modelled
+the prepended rule `/opt/**` as a `starts_with("/opt/")` test, but a trailing
+`**` segment matches zero or more segments, so the glob claims `/opt` itself
+too -- `glob.rs` pins exactly that for `/usr/include`. The classifier put
+`/opt` in the `extras` bucket, which is right, and the property called it a
+leak.
+
+Corrected the model and checked in `tests/properties.proptest-regressions`, so
+the `/opt` case re-runs ahead of any novel one from here on. Suite is 5/5.
+Test-only change, no source touched: `api_stable` unchanged.
+
 2026-08-25: `arch_specific`, the converse declaration.
 
 The kernel ships as one self-contained erofs (`/usr/lib/kernels/<kver>.erofs`

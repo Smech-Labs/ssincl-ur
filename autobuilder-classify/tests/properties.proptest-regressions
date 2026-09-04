@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc bde6df2b6a4f70e5990cf2f4019ba90333eb8019970b293d9daf577c95fdddae # shrinks to files = [Regular(RegularFile { path: "/opt", mode: 420, sha256: "0000000000000000000000000000000000000000000000000000000000000000", size: 0, uid: 0, gid: 0, build_id: None })]
