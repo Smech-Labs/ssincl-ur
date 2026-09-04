@@ -562,6 +562,17 @@ const MINIMAL: &[&str] = &[
     "getpid", "getppid", "gettid",
     "getuid", "geteuid", "getgid", "getegid",
     "getresuid", "getresgid",
+    // socket(2) alone, for name lookups rather than networking. glibc routes
+    // getpwuid / getgrgid through NSS, which opens a socket to try nscd or
+    // systemd-userdb before it ever falls back to files -- so bash dies with
+    // SIGSYS in initialize_shell_variables during startup, and MINIMAL is
+    // documented to run /bin/sh. connect has to come along or the probe traps
+    // one call later; both must be allowed to *fail* for NSS to fall back to
+    // files. Neither grants reach on its own: bind / listen stay in
+    // BUILD_EXTRA, and NetMode::None puts the child in an empty netns where
+    // even localhost is unreachable (see
+    // netmode_none_blocks_localhost_even_with_socket_allowed).
+    "socket", "connect",
     #[cfg(target_arch = "x86_64")] "getpgrp",
     "getpgid", "getsid",
     "getcwd",
@@ -756,8 +767,9 @@ const BUILD_EXTRA: &[&str] = &[
     // socket family. Defense-in-depth still applies: NetMode::None blocks
     // even localhost; NetMode::Loopback exposes only lo; only NetMode::Full
     // grants the host network. Build needs this for distcc, ccache, sccache,
-    // and other compiler-driver IPC.
-    "socket", "socketpair", "connect", "bind", "listen",
+    // and other compiler-driver IPC. socket / connect themselves live in
+    // MINIMAL -- glibc NSS reaches for them long before any of this.
+    "socketpair", "bind", "listen",
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))] "accept",
     "accept4",
     "getsockname", "getpeername", "getsockopt", "setsockopt", "shutdown",

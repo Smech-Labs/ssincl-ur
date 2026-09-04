@@ -327,6 +327,59 @@ fn build_profile_allows_pwritev_so_erofs_mkfs_can_format() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn minimal_profile_allows_socket_so_a_shell_can_start() {
+    // MINIMAL is documented to run /bin/sh, but glibc routes the getpwuid()
+    // that bash issues in initialize_shell_variables through NSS, which opens
+    // a socket to try nscd / systemd-userdb before falling back to files. With
+    // socket(2) unlisted the shell took SIGSYS before running a single command.
+    // Creating the fd grants nothing by itself: connect / bind / listen stay in
+    // BUILD_EXTRA, and netmode_none_blocks_localhost_even_with_socket_allowed
+    // pins that an empty netns still blocks localhost.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = launchable(SyscallProfile::Minimal);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg("socket")).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+
+    assert!(
+        stdout.contains("probe_returned"),
+        "Minimal must let socket through; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert_ne!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "socket must not be killed by seccomp under Minimal; status={:?}",
+        o.status,
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn minimal_profile_still_runs_a_shell_end_to_end() {
+    // The regression this actually guards: not "is socket allowlisted" but
+    // "does MINIMAL keep the promise in its own doc comment". A shell that
+    // cannot finish startup fails here whatever the cause.
+    skip_unless_userns!();
+    let cmd = Command::new("/bin/sh").arg("-c").arg("exit 42");
+    let o = spawn_command(launchable(SyscallProfile::Minimal), cmd).unwrap();
+    assert_eq!(
+        o.status.code,
+        Some(42),
+        "MINIMAL is documented to run /bin/sh; got {:?} stderr={}",
+        o.status,
+        String::from_utf8_lossy(&o.stderr),
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn build_profile_allows_vmsplice_so_yes_can_feed_a_pipe() {
     // splice was allowlisted but vmsplice was not, though coreutils yes(1)
     // fills a pipe with it. That made `yes . | head -c N` -- the standard way
