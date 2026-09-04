@@ -56,6 +56,7 @@
 #![allow(unsafe_code)]
 
 use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
@@ -274,11 +275,24 @@ where
         let (proceed_rd, proceed_wr) = create_pipe()?;
         let pid_wr_for_child = pid_wr;
         let proceed_rd_for_child = proceed_rd;
+        // The fork hands the child a copy of *both* ends of both pipes. Its
+        // own copy of proceed_wr would keep the proceed pipe from ever
+        // reaching EOF -- the child would be holding open the end it is
+        // waiting on, so a failed helper wedges it forever. Close the two
+        // ends the child has no use for before it blocks.
+        let child_closes = [pid_rd, proceed_wr];
         parent_unused_child_fds.push(pid_wr);
         parent_unused_child_fds.push(proceed_rd);
         let uid_ranges = spec.uid_map.uid_ranges.clone();
         let gid_ranges = spec.uid_map.gid_ranges.clone();
         let helper = thread::spawn(move || -> Result<(), Error> {
+            // proceed_wr must close on every exit path, panics included. The
+            // child reads EOF as "the helper failed" and bails; leaving the fd
+            // open on an error path wedges it forever, and with it the parent's
+            // own spawn(), which is still waiting for that child to reach exec.
+            // Nothing times that pair out -- a refusing newuidmap hangs the
+            // process for good.
+            let proceed = unsafe { OwnedFd::from_raw_fd(proceed_wr) };
             // read_child_pid consumes and closes pid_rd. The child's copy
             // of pid_wr closes at exec (CLOEXEC); the parent's own copies
             // of pid_wr / proceed_rd are closed post-spawn (see above), so
@@ -286,8 +300,7 @@ where
             let pid = read_child_pid(pid_rd)?;
             invoke_idmap_helper("/usr/bin/newuidmap", pid, &uid_ranges, false)?;
             invoke_idmap_helper("/usr/bin/newgidmap", pid, &gid_ranges, true)?;
-            // Wake the child.
-            write_byte_to_fd(proceed_wr, 1u8)?;
+            wake_child(proceed.as_raw_fd())?;
             Ok(())
         });
         // pre_exec captures child-side pipe ends.
@@ -295,6 +308,9 @@ where
             let wd_after_pivot = working_dir_for_pivot.clone();
             let hn = hostname_bytes.clone();
             std_cmd.pre_exec(move || {
+                for fd in child_closes {
+                    libc::close(fd);
+                }
                 new_process_group()?;
                 multi_range_setup_namespaces(
                     pid_wr_for_child,
@@ -1267,16 +1283,13 @@ fn read_child_pid(rd: i32) -> Result<libc::pid_t, Error> {
         .map_err(|e| Error::IdmapSyncPipe(std::io::Error::other(e.to_string())))
 }
 
-/// Write one byte to a fd, then close. Used to signal the child
-/// that uid_map / gid_map have been written by the helper.
-fn write_byte_to_fd(fd: i32, byte: u8) -> Result<(), Error> {
-    let b = [byte];
+/// Signal the child that uid_map / gid_map are in place. The fd stays
+/// open; its owning `OwnedFd` closes it, so the child sees EOF instead
+/// of hanging when the helper leaves by an error path instead.
+fn wake_child(fd: i32) -> Result<(), Error> {
+    let b = [1u8];
     let r = unsafe { libc::write(fd, b.as_ptr() as *const libc::c_void, 1) };
-    let close_err = unsafe { libc::close(fd) };
     if r != 1 {
-        return Err(Error::IdmapSyncPipe(std::io::Error::last_os_error()));
-    }
-    if close_err != 0 {
         return Err(Error::IdmapSyncPipe(std::io::Error::last_os_error()));
     }
     Ok(())

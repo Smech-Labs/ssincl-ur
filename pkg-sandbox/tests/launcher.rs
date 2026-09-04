@@ -235,6 +235,42 @@ macro_rules! skip_unless_subuid {
 }
 
 #[test]
+fn a_refusing_idmap_helper_errors_instead_of_hanging() {
+    // Regression: newuidmap failing used to wedge the process forever. The
+    // helper thread returned Err without closing proceed_wr, and the child
+    // held its own inherited copy of that same write end, so its read could
+    // never see EOF. The child blocked in pre_exec, spawn() blocked waiting
+    // for it to reach exec, and the join() that would have surfaced the
+    // helper's error sat behind spawn(). Nothing timed the pair out: the
+    // process outlived the harness that started it.
+    //
+    // Ask for a subuid range no unprivileged caller owns, so newuidmap
+    // refuses on every host, and require an answer within the deadline.
+    skip_unless_userns!();
+    if !newuidmap_present() {
+        eprintln!("skipping: /usr/bin/newuidmap or newgidmap missing");
+        return;
+    }
+    let uid = unsafe { libc::getuid() };
+    let gid = unsafe { libc::getgid() };
+    let unowned = IdRange { inside: 1, outside: 4_000_000_000, count: 1000 };
+    let mut spec = launchable("/tmp");
+    spec.uid_map.uid_ranges =
+        vec![IdRange { inside: 0, outside: uid, count: 1 }, unowned];
+    spec.uid_map.gid_ranges =
+        vec![IdRange { inside: 0, outside: gid, count: 1 }, unowned];
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(spawn_command(spec, Command::new("/bin/true")).is_err());
+    });
+    match rx.recv_timeout(Duration::from_secs(30)) {
+        Ok(is_err) => assert!(is_err, "a refused idmap helper must surface as an error"),
+        Err(_) => panic!("spawn_command did not return within 30s: the idmap handshake deadlocked"),
+    }
+}
+
+#[test]
 fn multi_range_uid_map_succeeds_via_newuidmap() {
     skip_unless_subuid!();
     let (sub_start, sub_count) = read_subuid_for_self().unwrap();
