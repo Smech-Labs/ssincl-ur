@@ -155,23 +155,7 @@ pub fn load_view(repo_root: &Path) -> Result<ReposView, String> {
     }
     let mut repos = Vec::new();
     let mut skipped = Vec::new();
-    let entries = std::fs::read_dir(repo_root)
-        .map_err(|e| format!("read_dir {}: {e}", repo_root.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("dirent under {}: {e}", repo_root.display()))?;
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
-            continue;
-        };
-        // `scratch/` is structurally a sibling of stage repos under
-        // <data-dir>/repo/ but has no TUF metadata -- it is served by
-        // /local/scratch, not here.
-        if name == "scratch" {
-            continue;
-        }
+    for (name, path) in repo_dirs(repo_root)? {
         let metadata_dir = path.join("metadata");
         let targets_path = metadata_dir.join("targets.json");
         // A federated mirror has no signed metadata of its own and must not
@@ -244,7 +228,71 @@ pub fn load_detail(repo_root: &Path, name: &str) -> Result<RepoDetailView, Strin
     })
 }
 
-/// Cross-repo runs timeline. Walks every immediate child of
+/// Every repo directory under `repo_root`, as `(display name, path)`.
+///
+/// A repo sits at `<root>/<name>` when it belongs to no stream and at
+/// `<root>/<stream>/<name>` when it does, so both depths are walked. The
+/// display name of a streamed repo is qualified (`Sandcastle/Base`) so two
+/// streams each carrying a `Base` stay distinguishable -- which is the whole
+/// reason the directory nests.
+///
+/// A directory is a repo if it carries `metadata/` or `pkgs/`: a federated
+/// mirror has no signed metadata of its own, and a wired-but-unbuilt repo has
+/// no metadata yet, and both must still be listed. Anything else is descended
+/// into once and contributes the repos found inside, so a stream directory
+/// yields its repos. A directory that yields none is returned as itself, so a
+/// stray directory in the repo root still reaches the caller and is reported
+/// in `skipped` rather than vanishing -- silence there would hide exactly the
+/// misplacement an operator needs to see.
+///
+/// `scratch/` is a sibling of the repos with no TUF metadata; it is served by
+/// `/local/scratch` and skipped at both depths.
+fn repo_dirs(repo_root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    fn is_repo(p: &Path) -> bool {
+        p.join("metadata").is_dir() || p.join("pkgs").is_dir()
+    }
+    fn subdirs(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+        let mut out = Vec::new();
+        let entries = std::fs::read_dir(dir)
+            .map_err(|e| format!("read_dir {}: {e}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("dirent under {}: {e}", dir.display()))?;
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if name == "scratch" {
+                continue;
+            }
+            out.push((name.to_string(), path));
+        }
+        Ok(out)
+    }
+    let mut out = Vec::new();
+    for (name, path) in subdirs(repo_root)? {
+        if is_repo(&path) {
+            out.push((name, path));
+            continue;
+        }
+        let nested: Vec<(String, PathBuf)> = subdirs(&path)?
+            .into_iter()
+            .filter(|(_, c)| is_repo(c))
+            .map(|(child, c)| (format!("{name}/{child}"), c))
+            .collect();
+        if nested.is_empty() {
+            out.push((name, path));
+        } else {
+            out.extend(nested);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Cross-repo runs timeline. Walks every repo under
 /// `repo_root` (skipping scratch/), collects `runs/<run-id>/` from
 /// each, flattens, sorts newest first. Repos without a runs/
 /// subdirectory contribute nothing -- they're not an error.
@@ -256,20 +304,7 @@ pub fn load_runs_view(repo_root: &Path) -> Result<RunsView, String> {
         ));
     }
     let mut runs: Vec<RunSummaryView> = Vec::new();
-    let entries = std::fs::read_dir(repo_root)
-        .map_err(|e| format!("read_dir {}: {e}", repo_root.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("dirent under {}: {e}", repo_root.display()))?;
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
-            continue;
-        };
-        if name == "scratch" {
-            continue;
-        }
+    for (name, path) in repo_dirs(repo_root)? {
         runs.extend(load_recent_runs(&name, &path));
     }
     runs.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms).then(b.run_id.cmp(&a.run_id)));
@@ -465,6 +500,97 @@ fn tally(targets: &BTreeMap<String, serde_json::Value>) -> (u64, u64, u64) {
 
 #[cfg(test)]
 mod tests {
+
+    // A bare directory is not a repo and must not be descended into as if it
+    // were a stream -- the mirror case proved the cost of getting this wrong:
+    // descending unconditionally reported "Common/pkgs" as a repo.
+    #[test]
+    fn repo_dirs_returns_a_bare_directory_so_it_can_be_reported_skipped() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("junk")).unwrap();
+        with_targets(d.path(), "Sandcastle/Base");
+        let names: Vec<String> =
+            repo_dirs(d.path()).unwrap().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, vec!["Sandcastle/Base".to_string(), "junk".to_string()]);
+    }
+
+    // A federated mirror carries pkgs/ but no metadata/ of its own, and a
+    // wired-but-unbuilt repo carries pkgs/ and nothing else. Both are repos.
+    #[test]
+    fn repo_dirs_counts_a_pkgs_only_repo_at_either_depth() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("Mirror/pkgs")).unwrap();
+        std::fs::create_dir_all(d.path().join("Sandcastle/Common/pkgs")).unwrap();
+        let names: Vec<String> =
+            repo_dirs(d.path()).unwrap().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(
+            names,
+            vec!["Mirror".to_string(), "Sandcastle/Common".to_string()]
+        );
+    }
+
+    fn with_targets(root: &std::path::Path, rel: &str) {
+        let meta = root.join(rel).join("metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("targets.json"), "{}").unwrap();
+    }
+
+    // A streamed repo lives one level deeper. Walking only the first level
+    // saw the stream directory, found no metadata in it, and dropped both
+    // repos from /local/repos entirely -- the two most important repos on the
+    // node, invisible.
+    #[test]
+    fn repo_dirs_finds_repos_at_both_depths() {
+        let d = tempfile::tempdir().unwrap();
+        with_targets(d.path(), "Buildroot-4.5");
+        with_targets(d.path(), "Sandcastle/Base");
+        with_targets(d.path(), "Sandcastle/Common");
+        let names: Vec<String> =
+            repo_dirs(d.path()).unwrap().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Buildroot-4.5".to_string(),
+                "Sandcastle/Base".to_string(),
+                "Sandcastle/Common".to_string(),
+            ]
+        );
+    }
+
+    // The stream directory itself is not a repo -- it carries no metadata and
+    // must never appear as an entry, only be descended into.
+    #[test]
+    fn repo_dirs_never_reports_the_stream_directory_itself() {
+        let d = tempfile::tempdir().unwrap();
+        with_targets(d.path(), "Sandcastle/Base");
+        let names: Vec<String> =
+            repo_dirs(d.path()).unwrap().into_iter().map(|(n, _)| n).collect();
+        assert!(!names.contains(&"Sandcastle".to_string()), "{names:?}");
+    }
+
+    // Two streams each carry a Base. The listing must keep them apart, which
+    // is the whole reason the qualified name is used rather than the leaf.
+    #[test]
+    fn repo_dirs_keeps_same_named_repos_in_two_streams_apart() {
+        let d = tempfile::tempdir().unwrap();
+        with_targets(d.path(), "Sandcastle/Base");
+        with_targets(d.path(), "Khufu/Base");
+        let names: Vec<String> =
+            repo_dirs(d.path()).unwrap().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, vec!["Khufu/Base".to_string(), "Sandcastle/Base".to_string()]);
+    }
+
+    // scratch has no TUF metadata and is served elsewhere; it must be skipped
+    // at the top level and never descended into as if it were a stream.
+    #[test]
+    fn repo_dirs_skips_the_scratch_tree() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("scratch/J1/metadata")).unwrap();
+        with_targets(d.path(), "Sandcastle/Base");
+        let names: Vec<String> =
+            repo_dirs(d.path()).unwrap().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, vec!["Sandcastle/Base".to_string()]);
+    }
     use super::*;
     use std::fs;
 
