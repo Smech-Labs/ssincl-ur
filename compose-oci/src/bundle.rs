@@ -42,7 +42,7 @@ impl Default for BundleSpec {
                 "TERM=xterm".into(),
             ],
             cwd: "/".into(),
-            hostname: "urlinux".into(),
+            hostname: "ur-container".into(),
             terminal: true,
             rootless: true,
         }
