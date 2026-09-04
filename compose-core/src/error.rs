@@ -56,4 +56,12 @@ pub enum Error {
     /// verification signal.
     #[error("payload extract: {0}")]
     PayloadExtract(#[source] pkg_payload::Error),
+
+    /// Writing the composed tree's package database failed during
+    /// [`crate::record_installed`].
+    #[error("package state at {path}: {detail}")]
+    State {
+        path: std::path::PathBuf,
+        detail: String,
+    },
 }

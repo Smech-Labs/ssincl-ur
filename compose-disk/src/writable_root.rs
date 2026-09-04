@@ -96,7 +96,7 @@ impl<'r, 's> WritableRootComposer<'r, 's> {
 impl<'r, 's> Composer for WritableRootComposer<'r, 's> {
     fn write_files(&mut self, closure: &Closure) -> Result<(), compose_core::Error> {
         compose_core::extract_closure(closure, self.repo, self.store, &self.staging_dir)?;
-        crate::state::record(&self.staging_dir, closure, self.repo).map_err(Error::into_compose_core)
+        compose_core::record_installed(&self.staging_dir, closure, self.repo)
     }
 
     fn apply_drops(&mut self, _closure: &Closure) -> Result<(), compose_core::Error> {

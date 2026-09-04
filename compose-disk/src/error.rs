@@ -47,19 +47,6 @@ pub enum Error {
     #[error("compose-disk: selection {spec:?}: {detail}")]
     Selection { spec: String, detail: String },
 
-    /// The package database could not be written into the staged tree. Fatal
-    /// rather than skipped: an image whose files are present and whose record
-    /// of them is missing looks empty to its own `pkg`, and the failure would
-    /// only show up on the guest.
-    #[error("compose-disk: package database at {path}: {detail}")]
-    State { path: PathBuf, detail: String },
-
-    /// The closure names a package the repo index has no manifest for. The
-    /// same condition `extract_closure` refuses on; repeated here because
-    /// recording walks the closure a second time.
-    #[error("compose-disk: no manifest in the repo for {0}")]
-    ManifestMissing(String),
-
     /// A repo file exists but does not parse as what it claims to be.
     #[error("compose-disk: parse {path}: {detail}")]
     RepoParse { path: PathBuf, detail: String },

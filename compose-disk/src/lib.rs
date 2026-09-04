@@ -41,7 +41,6 @@ mod error;
 mod guest;
 mod selection;
 mod repo;
-mod state;
 mod gpt;
 mod seed;
 mod writable_root;
@@ -278,7 +277,7 @@ impl Composer for DiskImageComposer<'_, '_> {
         compose_core::extract_closure(closure, self.repo, self.store, &self.staging_dir)?;
         // Files alone are not packages. Without this the guest's own `pkg` sees
         // an empty system and has no baseline to upgrade from.
-        crate::state::record(&self.staging_dir, closure, self.repo).map_err(Error::into_compose_core)
+        compose_core::record_installed(&self.staging_dir, closure, self.repo)
     }
 
     fn apply_drops(&mut self, _closure: &Closure) -> Result<(), compose_core::Error> {

@@ -9,15 +9,22 @@
 //! This was not a design decision so much as a gap. The bring-up builder that
 //! produced the first bootable VM materialized through `compose_fhs` (and so
 //! through `pkg_install::Engine`, which records as part of its transaction);
-//! when that builder was lifted into this library, the assembly came along and
-//! the recording did not.
+//! when that builder was lifted into a library, the assembly came along and the
+//! recording did not.
+//!
+//! It lived in compose-disk until compose-oci turned out to have inherited the
+//! identical hole from the identical lift -- a composed OCI image answered
+//! `pkg list` with nothing. Two backends needing the same step is what
+//! compose-core is for, and a private copy in each is the "almost the same"
+//! anti-pattern by name, so it moved up a layer to sit beside
+//! `extract_closure` and `run_prebake_triggers`. compose-fhs does not call it:
+//! it materializes through `pkg_install::Engine`, which records for itself.
 
 use std::path::Path;
 
-use compose_core::{Closure, RepoIndex, Selected};
 use pkg_format::Manifest;
 
-use crate::error::Error;
+use crate::{Closure, Error, RepoIndex, Selected};
 
 /// Where the guest's own `pkg` looks for its package database.
 ///
@@ -40,9 +47,12 @@ pub const STATE_DIR: &str = "var/lib/pkg";
 /// the same thing. The consequence is bounded and safe: `pkg autoremove`
 /// refuses to act on an empty roots file rather than treating everything as an
 /// orphan. Threading roots through needs a descriptor-level change.
-pub(crate) fn record(staging: &Path, closure: &Closure, repo: &RepoIndex) -> Result<(), Error> {
+pub fn record_installed(staging: &Path, closure: &Closure, repo: &RepoIndex) -> Result<(), Error> {
     let root = staging.join(STATE_DIR);
-    std::fs::create_dir_all(&root).map_err(|e| Error::io(&root, e))?;
+    std::fs::create_dir_all(&root).map_err(|e| Error::State {
+        path: root.clone(),
+        detail: e.to_string(),
+    })?;
     let state_err = |e: pkg_state::Error| Error::State {
         path: root.clone(),
         detail: e.to_string(),
@@ -50,9 +60,8 @@ pub(crate) fn record(staging: &Path, closure: &Closure, repo: &RepoIndex) -> Res
     let mut state = pkg_state::open(&root).map_err(state_err)?;
     let mut txn = state.begin_transaction().map_err(state_err)?;
     for sel in installed_set(closure) {
-        let manifest = manifest_for(repo, sel).ok_or_else(|| {
-            Error::ManifestMissing(format!("{}/{} {}", sel.id.name, sel.id.subpkg, sel.version))
-        })?;
+        let manifest =
+            manifest_for(repo, sel).ok_or_else(|| Error::ManifestMissing(sel.clone()))?;
         txn.add(manifest.clone()).map_err(state_err)?;
     }
     txn.commit().map_err(state_err)

@@ -25,6 +25,7 @@ mod error;
 mod extract;
 mod pipeline;
 mod process;
+mod state;
 mod triggers;
 mod verify;
 
@@ -32,6 +33,7 @@ pub use error::Error;
 pub use extract::extract_closure;
 pub use pipeline::compose;
 pub use process::{exit_code, spawn_missing};
+pub use state::{STATE_DIR, record_installed};
 pub use triggers::run_prebake_triggers;
 
 pub use pkg_resolve::{Closure, RepoIndex, Selected};

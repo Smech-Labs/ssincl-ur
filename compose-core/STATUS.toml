@@ -2,8 +2,41 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/compose-core.md"
 progress_pct = 70
-last_updated = "2026-06-24"
+last_updated = "2026-09-04"
 notes = """
+2026-09-04 (record_installed lifted up from compose-disk). A fourth
+shared step joins extract / process / triggers: recording the composed
+tree's package database at var/lib/pkg.
+
+It lived in compose-disk as a private module. compose-oci turned out to
+have inherited the identical hole from the identical lift -- a composed
+OCI image answered `pkg list` with "(no packages)" for a system with
+every one of them on disk -- and two backends needing the same step with
+a private copy each is the "cross-crate logic that is almost the same"
+anti-pattern by name. Moved here with maintainer approval for the
+cross-lane edit; compose-disk now calls compose_core::record_installed
+and has shed its state module, its State and ManifestMissing error
+variants, and its pkg-state dependency.
+
+Error mapping changed on the way up: the moved code raised
+compose-disk's own String-shaped ManifestMissing and now raises
+compose-core's ManifestMissing(Selected), which is the same condition
+extract_closure already refuses on. New Error::State carries the
+state-dir path and a detail string.
+
+compose-fhs deliberately does NOT call it: it materializes through
+pkg_install::Engine, which records as part of its own transaction. That
+is where the recording lived originally, and where the two offline
+backends lost it.
+
+Backends implementing the trait for real is now 4/4 -- compose-oci
+stopped being a stub this session -- which is the spec's first MVP
+acceptance criterion. Leaving phase and progress_pct alone rather than
+claiming it: "correctly" in that criterion is not something this crate
+can assert on its dependants' behalf, compose-oci is 75% and
+compose-slice 65%, and coverage here is still unmeasured
+(llvm-tools-preview is not installed on this box).
+
 2026-06-24: compose-core absorbed the shared backend orchestration
 that compose-slice and compose-disk had each carried byte-identical
 copies of. Three new modules, each backend now a one-line call:

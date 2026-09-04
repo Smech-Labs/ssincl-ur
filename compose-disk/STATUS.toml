@@ -2,8 +2,22 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-disk.md"
 progress_pct = 75
-last_updated = "2026-08-31"
+last_updated = "2026-09-04"
 notes = """
+2026-09-04 (state recording moved to compose-core; no behaviour change).
+src/state.rs is gone; both composers call compose_core::record_installed
+instead. compose-oci had inherited the same missing-database hole from
+the same lift, and a private copy in each backend is the "almost the
+same" anti-pattern, so the module moved up a layer beside
+extract_closure and run_prebake_triggers. Maintainer-approved cross-lane
+edit.
+
+Shed with it: the State and ManifestMissing error variants (both were
+used only by that module) and the pkg-state dependency. The recorded
+bytes are unchanged -- same transaction shape, same var/lib/pkg path,
+same installed-set rule -- so a composed image records exactly what it
+did before.
+
 2026-08-31 (phase correction only; no code change). phase "scaffolded" ->
 "implementing".
 

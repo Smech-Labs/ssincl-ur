@@ -15,6 +15,7 @@ pkg-resolve = { path = "../pkg-resolve" }
 pkg-sign = { path = "../pkg-sign" }
 pkg-install = { path = "../pkg-install" }
 pkg-payload = { path = "../pkg-payload" }
+pkg-state = { path = "../pkg-state" }
 triggers-core = { path = "../triggers-core" }
 triggers-runner = { path = "../triggers-runner" }
 thiserror = { workspace = true }
