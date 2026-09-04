@@ -132,7 +132,7 @@ fn publish_current(repo_root: &Path, item: &PublishItem, signer: &pkg_tuf::Signe
             release: item.release,
         },
     );
-    repo.publish_layer(&[], Some(&PinSet { current, consumes: None }), Some(signer))
+    repo.publish_layer(&[], Some(&PinSet { current, ..Default::default() }), Some(signer))
         .unwrap();
 }
 
@@ -585,7 +585,7 @@ fn install_explicit_version_resolves_a_superseded_pkg_via_archive() {
         "libcurrent".to_string(),
         Nvr { version: "1.0.0".into(), release: 1 },
     );
-    repo.publish_layer(&[], Some(&PinSet { current, consumes: None }), Some(&signer))
+    repo.publish_layer(&[], Some(&PinSet { current, ..Default::default() }), Some(&signer))
         .unwrap();
 
     let root_path = repo_root.join("metadata/1.root.json");

@@ -113,7 +113,7 @@ fn pins(names: &[(&str, &str)]) -> PinSet {
                 (n.to_string(), Nvr { version: v.to_string(), release: 1 })
             })
             .collect(),
-        consumes: None,
+        ..Default::default()
     }
 }
 

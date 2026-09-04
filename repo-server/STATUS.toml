@@ -1,9 +1,56 @@
 phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
-progress_pct = 78
-last_updated = "2026-08-24"
+progress_pct = 79
+last_updated = "2026-09-04"
 notes = """
+2026-09-04 (repos attest their own identity): PinSet gains `stream` and
+`name`, serialized as top-level "stream"/"name" keys in provisional_pins.json
+beside the pin map and the consume edge. Same three-way as consumes -- None
+preserves the last roll, Some sets, Some("") clears -- and the same rationale:
+the file is already a hash-pinned target in targets.json, so identity inherits
+the targets signature and the snapshot/timestamp chain with no new file, no
+new target entry and no TUF schema change.
+
+WHY. A stream (Sandcastle rolling, Khufu LTS) is a parallel set of repos, so a
+repo NAME is unique only within a stream -- two streams each have a `Base`. The
+identity a consumer keys on is therefore the (stream, name) pair, and today a
+client derives the name by splitting the last segment off a URL. Attesting both
+halves lets `pkg repo add` read identity from a signature-verified file instead
+of parsing a path, which is the difference between a heuristic and a fact.
+
+It also makes `consumes` unambiguous. An edge names a repo within the attesting
+repo's own stream, so a cross-stream layering edge has no encoding at all --
+the hazard is removed rather than validated against. That matters because the
+dispatcher derives the published edge from the topology floor chain, so a
+mis-drawn buildroot_repo after a stream fork would otherwise ship as a SIGNED
+cross-stream edge that clients prefer over their own config.
+
+BYTES UNCHANGED FOR EVERY EXISTING REPO. Each key is omitted when empty, so a
+repo in no stream reproduces its previous bytes exactly and its TUF hash does
+not churn. Pinned by a byte-equality assertion, not just a key-absence one --
+adding a field must not re-hash every repo in the world.
+
+read_disk_consumes became resolve_facts, which parses the on-disk pointer ONCE
+and resolves all three facts against it (it read and reparsed the file per
+fact otherwise). New private RepoFacts carries the resolved trio.
+
+Callers: the 13 exhaustive `PinSet { .. }` literals across repo-server,
+dispatcher, pkg-cli and pkg-fetch-blob tests were converted to
+`..Default::default()` rather than gaining two more None fields, so the next
+field addition does not churn them again. No behavior change at any of them.
+
++4 tests (published+hash-pinned; survives a pins-only reconcile; a stream-less
+repo omits both keys and is byte-identical; Some("") clears). repo-server 79
+green, workspace check green. Design: STREAMS-PLAN.md, and docs/design/repo.md
+lines 76/183 which were corrected the same day (a stream is a parallel set of
+repos with its own trust roots, not a channel selector inside one repo).
+
+NOT WIRED YET: nothing supplies stream/name. The dispatcher half (a `stream`
+field on StageRepoConfig, the cross-stream floor-chain guard in
+validate_topology, and publishing same-stream edges as bare tier names) is the
+next slice; the client half after that.
+
 2026-08-24 (validate re-derives the resolution index): ValidateReport gains
 `resolve_index: Option<ResolveIndexCheck>` -- entries, current, and three
 disagreement lists (missing, mismatched, unexpected).

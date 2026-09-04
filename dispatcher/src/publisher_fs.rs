@@ -486,7 +486,7 @@ fn pins_to_pinset(pins: &BTreeMap<String, (String, u32)>) -> repo_server::PinSet
                 )
             })
             .collect(),
-        consumes: None,
+        ..Default::default()
     }
 }
 

@@ -209,7 +209,7 @@ fn pin_all_in_archive(root: &Path) -> repo_server::PinSet {
             }
         }
     }
-    repo_server::PinSet { current, consumes: None }
+    repo_server::PinSet { current, ..Default::default() }
 }
 
 #[test]
@@ -453,7 +453,7 @@ fn archived_non_current_target_is_fetchable_via_archive_json() {
         "libbar".to_string(),
         repo_server::Nvr { version: "1.0.0".into(), release: 1 },
     );
-    repo.publish_layer(&[], Some(&repo_server::PinSet { current, consumes: None }), Some(&signer))
+    repo.publish_layer(&[], Some(&repo_server::PinSet { current, ..Default::default() }), Some(&signer))
         .unwrap();
 
     let root_bytes = std::fs::read(root.join("metadata/1.root.json")).unwrap();

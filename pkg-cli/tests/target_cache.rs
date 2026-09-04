@@ -92,7 +92,7 @@ fn publish_current(
         &[],
         Some(&PinSet {
             current,
-            consumes: None,
+            ..Default::default()
         }),
         Some(signer),
     )

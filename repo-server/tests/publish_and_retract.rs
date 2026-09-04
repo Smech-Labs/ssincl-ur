@@ -493,7 +493,7 @@ fn pins(entries: &[(&str, &str, u64)]) -> PinSet {
                 )
             })
             .collect(),
-        consumes: None,
+        ..Default::default()
     }
 }
 
@@ -592,6 +592,100 @@ fn repo_with_no_edge_omits_the_key_entirely() {
 
     let doc = read_json(&tmp.path().join(PROVISIONAL_PINS_FILE));
     assert!(doc.get("consumes").is_none());
+}
+
+// A consumer must learn what repo it is talking to from a signature-verified
+// file, not by splitting a URL path. Both halves ride the same target.
+#[test]
+fn stream_and_name_are_published_and_hash_pinned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    let mut pinset = pins(&[("acl", "2.3.2", 7)]);
+    pinset.stream = Some("Sandcastle".to_string());
+    pinset.name = Some("Common".to_string());
+    pinset.consumes = Some(vec!["Base".to_string()]);
+    repo.publish_layer(&[], Some(&pinset), Some(&signer)).unwrap();
+
+    let doc = read_json(&tmp.path().join(PROVISIONAL_PINS_FILE));
+    assert_eq!(doc["stream"].as_str(), Some("Sandcastle"));
+    assert_eq!(doc["name"].as_str(), Some("Common"));
+    // The edge names a repo inside this repo's own stream: "Base" here can
+    // only mean Sandcastle/Base, so a cross-stream edge has no encoding.
+    assert_eq!(doc["consumes"][0].as_str(), Some("Base"));
+
+    let targets = read_json(&tmp.path().join("metadata/targets.json"));
+    let on_disk = std::fs::read(tmp.path().join(PROVISIONAL_PINS_FILE)).unwrap();
+    assert_eq!(
+        targets["signed"]["targets"][PROVISIONAL_PINS_FILE]["hashes"]["sha256"]
+            .as_str()
+            .unwrap(),
+        sha256_hex(&on_disk)
+    );
+}
+
+// A pins-only reconcile must not drop the repo out of its stream, for the same
+// reason it must not drop it out of its stack.
+#[test]
+fn stream_and_name_survive_a_pins_roll_that_omits_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    let mut first = pins(&[("acl", "2.3.2", 7)]);
+    first.stream = Some("Sandcastle".to_string());
+    first.name = Some("Base".to_string());
+    repo.publish_layer(&[], Some(&first), Some(&signer)).unwrap();
+
+    let second = pins(&[("acl", "2.3.2", 8)]);
+    assert!(second.stream.is_none() && second.name.is_none());
+    repo.publish_layer(&[], Some(&second), Some(&signer)).unwrap();
+
+    let doc = read_json(&tmp.path().join(PROVISIONAL_PINS_FILE));
+    assert_eq!(doc["pins"]["acl"]["release"].as_u64(), Some(8));
+    assert_eq!(doc["stream"].as_str(), Some("Sandcastle"));
+    assert_eq!(doc["name"].as_str(), Some("Base"));
+}
+
+// Every already-published repo states no stream. Its bytes -- and so its TUF
+// hash -- must be exactly what they were before the keys existed, or adding
+// the field alone would re-hash every repo in the world.
+#[test]
+fn a_repo_in_no_stream_omits_both_keys_entirely() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    repo.publish_layer(&[], Some(&pins(&[("acl", "2.3.2", 7)])), Some(&signer))
+        .unwrap();
+
+    let doc = read_json(&tmp.path().join(PROVISIONAL_PINS_FILE));
+    assert!(doc.get("stream").is_none());
+    assert!(doc.get("name").is_none());
+    assert_eq!(
+        std::fs::read(tmp.path().join(PROVISIONAL_PINS_FILE)).unwrap(),
+        br#"{"pins":{"acl":{"release":7,"version":"2.3.2"}},"schema":1}"#.to_vec()
+    );
+}
+
+// Some("") is an explicit clear, matching Some(vec![]) for the edge.
+#[test]
+fn an_empty_stream_clears_a_previously_published_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    let mut first = pins(&[("acl", "2.3.2", 7)]);
+    first.stream = Some("Sandcastle".to_string());
+    repo.publish_layer(&[], Some(&first), Some(&signer)).unwrap();
+
+    let mut second = pins(&[("acl", "2.3.2", 7)]);
+    second.stream = Some(String::new());
+    repo.publish_layer(&[], Some(&second), Some(&signer)).unwrap();
+
+    let doc = read_json(&tmp.path().join(PROVISIONAL_PINS_FILE));
+    assert!(doc.get("stream").is_none());
 }
 
 // Some(vec![]) is an explicit clear, distinct from None (preserve).

@@ -82,7 +82,7 @@ fn publish(repo_root: &Path, items: &[(PublishItem, Manifest)], consumes: Option
     for (p, _) in items {
         current.insert(p.name.clone(), Nvr { version: p.version.clone(), release: p.release });
     }
-    repo.publish_layer(&[], Some(&PinSet { current, consumes }), Some(&signer))
+    repo.publish_layer(&[], Some(&PinSet { current, consumes, ..Default::default() }), Some(&signer))
         .unwrap();
 }
 

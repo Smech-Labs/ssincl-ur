@@ -168,7 +168,7 @@ fn fixture_named(names: Vec<String>) -> Fixture {
         &[],
         Some(&PinSet {
             current,
-            consumes: None,
+            ..Default::default()
         }),
         Some(&signer),
     )
@@ -254,7 +254,7 @@ impl Fixture {
             &[],
             Some(&PinSet {
                 current,
-                consumes: None,
+                ..Default::default()
             }),
             Some(&self.signer),
         )

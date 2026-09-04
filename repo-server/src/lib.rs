@@ -329,6 +329,23 @@ pub struct PinSet {
     /// need the edge to resolve a name across the stack, and it is the one
     /// thing they cannot derive from any repo's contents.
     pub consumes: Option<Vec<String>>,
+    /// The product line this repo belongs to (`Sandcastle`, `Khufu`), or empty
+    /// for a repo in none. `None` preserves the last roll's value, `Some` sets
+    /// it, `Some("")` clears it -- the same three-way as [`Self::consumes`].
+    ///
+    /// Published so a consumer learns the repo's identity from a
+    /// signature-verified file rather than guessing it from a URL path segment.
+    /// It is also what makes [`Self::consumes`] unambiguous: an edge names a
+    /// repo within the attesting repo's own stream, so a cross-stream layering
+    /// edge has no encoding here.
+    pub stream: Option<String>,
+    /// This repo's own name (`Base`, `Common`), or empty when it states none.
+    /// Same three-way as [`Self::stream`].
+    ///
+    /// A name is unique only within a stream -- two streams each have a `Base`
+    /// -- so the identity a consumer keys on is the `(stream, name)` pair, and
+    /// both halves have to be attested for the pair to be trustworthy.
+    pub name: Option<String>,
 }
 
 /// A version-release pair -- the value side of a [`PinSet`] entry.
@@ -1388,21 +1405,30 @@ fn target_payload_custom(manifest_bytes: &[u8]) -> Option<serde_json::Value> {
     Some(serde_json::Value::Object(obj))
 }
 
+/// The repo-level facts published beside the pin map, each already resolved
+/// against what the last roll wrote. See [`resolve_facts`].
+#[derive(Default)]
+struct RepoFacts {
+    stream: String,
+    name: String,
+    consumes: Vec<String>,
+}
+
 /// Serialize a [`PinSet`] to the on-disk `provisional_pins.json` bytes:
-/// `{"schema":1,"pins":{"<name>":{"version":"..","release":N}, ..}}`, plus a
-/// top-level `"consumes":[..]` when this repo declares one.
+/// `{"schema":1,"pins":{"<name>":{"version":"..","release":N}, ..}}`, plus the
+/// top-level `"stream"`, `"name"` and `"consumes"` keys this repo declares.
 ///
-/// `consumes` is added as a sibling key rather than a new file because both
+/// The repo-level facts are sibling keys rather than new files because both
 /// readers ignore unknown top-level keys, so an existing client sees no
 /// change: the file is already a hash-pinned target inside `targets.json` and
-/// so already arrives signature-verified. The key is omitted entirely when
+/// so already arrives signature-verified. Each key is omitted entirely when
 /// empty, keeping the bytes (and therefore the TUF hash) identical to before
-/// for a repo that consumes nothing.
+/// for a repo that declares none of them.
 ///
 /// Deterministic (`serde_json::Map` keeps a stable order) so the TUF hash is
 /// stable for a given pin map. Built as a `serde_json::Value` to avoid a
 /// serde-derive dependency, matching `target_payload_custom`.
-fn provisional_pins_bytes(pins: &PinSet, consumes: &[String]) -> Vec<u8> {
+fn provisional_pins_bytes(pins: &PinSet, facts: &RepoFacts) -> Vec<u8> {
     let mut map = serde_json::Map::new();
     for (name, nvr) in &pins.current {
         let mut entry = serde_json::Map::new();
@@ -1413,10 +1439,22 @@ fn provisional_pins_bytes(pins: &PinSet, consumes: &[String]) -> Vec<u8> {
     let mut doc = serde_json::Map::new();
     doc.insert("schema".to_string(), serde_json::Value::from(1u32));
     doc.insert("pins".to_string(), serde_json::Value::Object(map));
-    if !consumes.is_empty() {
+    if !facts.stream.is_empty() {
+        doc.insert(
+            "stream".to_string(),
+            serde_json::Value::from(facts.stream.clone()),
+        );
+    }
+    if !facts.name.is_empty() {
+        doc.insert(
+            "name".to_string(),
+            serde_json::Value::from(facts.name.clone()),
+        );
+    }
+    if !facts.consumes.is_empty() {
         doc.insert(
             "consumes".to_string(),
-            serde_json::Value::from(consumes.to_vec()),
+            serde_json::Value::from(facts.consumes.clone()),
         );
     }
     serde_json::to_vec(&serde_json::Value::Object(doc))
@@ -1440,19 +1478,35 @@ fn sets_bytes(sets: &pkg_set::SetsJson) -> Vec<u8> {
         .expect("serde_json::to_vec of an owned Value map is infallible")
 }
 
-/// The consume edge the last roll published, so a pins reconcile that does not
-/// restate it keeps it rather than silently dropping the repo out of its stack.
-fn read_disk_consumes(root: &Path) -> Vec<String> {
-    let Ok(bytes) = std::fs::read(root.join(PROVISIONAL_PINS_FILE)) else {
-        return Vec::new();
+/// Resolve each repo-level fact for this roll: what the caller restated, else
+/// what the last roll published. A reconcile carrying only pins must not
+/// silently drop the repo out of its stack, or out of its stream.
+fn resolve_facts(root: &Path, pins: &PinSet) -> RepoFacts {
+    let disk = std::fs::read(root.join(PROVISIONAL_PINS_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let disk_str = |key: &str| {
+        disk.as_ref()
+            .and_then(|d| d.get(key))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
     };
-    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Vec::new();
-    };
-    doc.get("consumes")
-        .and_then(|c| c.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-        .unwrap_or_default()
+    RepoFacts {
+        stream: pins.stream.clone().unwrap_or_else(|| disk_str("stream")),
+        name: pins.name.clone().unwrap_or_else(|| disk_str("name")),
+        consumes: pins.consumes.clone().unwrap_or_else(|| {
+            disk.as_ref()
+                .and_then(|d| d.get("consumes"))
+                .and_then(|c| c.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default()
+        }),
+    }
 }
 
 /// Load the cold history index (`archive.json`) as a target map. Absent -> an
@@ -1834,11 +1888,7 @@ fn roll_tuf_metadata(
 
     // Record the current-version pointer as a hash-pinned target when supplied.
     if let Some(pins) = pins {
-        let consumes = match &pins.consumes {
-            Some(c) => c.clone(),
-            None => read_disk_consumes(root),
-        };
-        let bytes = provisional_pins_bytes(pins, &consumes);
+        let bytes = provisional_pins_bytes(pins, &resolve_facts(root, pins));
         let pins_path = root.join(PROVISIONAL_PINS_FILE);
         repo_layout::atomic_write(&pins_path, &bytes).map_err(|source| Error::Io {
             path: pins_path.clone(),

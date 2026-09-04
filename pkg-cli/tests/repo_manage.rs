@@ -75,7 +75,7 @@ fn publish_repo(repo_root: &Path, name: &str, consumes: Option<Vec<String>>) {
         item.name.clone(),
         Nvr { version: item.version.clone(), release: item.release },
     );
-    repo.publish_layer(&[], Some(&PinSet { current, consumes }), Some(&signer))
+    repo.publish_layer(&[], Some(&PinSet { current, consumes, ..Default::default() }), Some(&signer))
         .unwrap();
 }
 

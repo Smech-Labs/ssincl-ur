@@ -116,7 +116,7 @@ fn served_repo() -> (String, PathBuf, PathBuf, StaticServer, tempfile::TempDir) 
         item.name.clone(),
         Nvr { version: item.version.clone(), release: item.release },
     );
-    repo.publish_layer(&[], Some(&PinSet { current, consumes: None }), Some(&signer)).unwrap();
+    repo.publish_layer(&[], Some(&PinSet { current, ..Default::default() }), Some(&signer)).unwrap();
 
     let mut state = pkg_state::open(&state_root).unwrap();
     {
