@@ -327,6 +327,45 @@ fn build_profile_allows_pwritev_so_erofs_mkfs_can_format() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn build_profile_allows_vmsplice_so_yes_can_feed_a_pipe() {
+    // splice was allowlisted but vmsplice was not, though coreutils yes(1)
+    // fills a pipe with it. That made `yes . | head -c N` -- the standard way
+    // to feed a bounded stream to a tool under test -- die on SIGSYS mid-run,
+    // delivering a truncated 2 bytes instead of the requested count. The probe
+    // invokes the syscall with zeroed args; what matters is that seccomp lets
+    // it reach the kernel rather than trapping.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = launchable(SyscallProfile::Build);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg("vmsplice")).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+
+    assert!(
+        stdout.contains("probe_start=vmsplice"),
+        "probe never reached the syscall; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert!(
+        stdout.contains("probe_returned"),
+        "Build must let vmsplice through; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert_ne!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "vmsplice must not be killed by seccomp under Build; status={:?}",
+        o.status,
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn build_profile_allows_io_uring_setup_so_cmake_can_run() {
     // cmake 3.31 calls io_uring_setup directly during configure/build/install
     // and has no clean fallback when it fails -- without this, cmake --version

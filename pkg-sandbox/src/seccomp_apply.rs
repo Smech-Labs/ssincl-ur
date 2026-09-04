@@ -367,6 +367,8 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
         "sendfile" => libc::SYS_sendfile,
         "splice" => libc::SYS_splice,
+        "vmsplice" => libc::SYS_vmsplice,
+        "tee" => libc::SYS_tee,
         "io_uring_setup" => libc::SYS_io_uring_setup,
         "io_uring_enter" => libc::SYS_io_uring_enter,
         "io_uring_register" => libc::SYS_io_uring_register,
@@ -738,6 +740,10 @@ const BUILD_EXTRA: &[&str] = &[
     "copy_file_range",
     #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))] "sendfile",
     "splice",
+    // vmsplice and tee are the rest of that family. coreutils yes(1) gorges a
+    // pipe with vmsplice, so `yes . | head -c N` -- the shape every build uses
+    // to feed a bounded stream to a tool -- dies on SIGSYS with splice alone.
+    "vmsplice", "tee",
 
     // xattr family. coreutils install(1) preserves xattrs by default
     // (calling fsetxattr after the data copy); tar/cp/rsync used in
