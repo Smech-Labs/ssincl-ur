@@ -977,7 +977,7 @@ async fn serve_local_search(
 #[derive(Debug, Deserialize)]
 struct PackagesQuery {
     /// Narrow the multi-repo aggregate to this single repo by name
-    /// (matches the directory under `<data-dir>/repo/`). Ignored in
+    /// (matches the directory under `<data-dir>/repos/`). Ignored in
     /// the legacy `--stage-repo` override flow, which already pins
     /// to a single repo.
     repo: Option<String>,
@@ -1026,7 +1026,7 @@ async fn serve_local_packages(
         return json_error_static(
             StatusCode::NOT_FOUND,
             "local packages not configured",
-            "dispatch-web was launched without a data-dir and no --stage-repo override, or no targets.json at <data-dir>/repo/<name>/metadata/ (has any stage repo been populated?)",
+            "dispatch-web was launched without a data-dir and no --stage-repo override, or no targets.json at <data-dir>/repos/<name>/metadata/ (has any stage repo been populated?)",
         );
     };
     let repo_name = name_from_metadata_dir(metadata_dir);
@@ -1200,7 +1200,7 @@ async fn serve_local_package_contents(
             return json_error_static(
                 StatusCode::NOT_FOUND,
                 "local scratch not configured",
-                "dispatch-web was launched without a data-dir, or no scratch directory at <data-dir>/repo/scratch/ (have any designer/scratch builds published yet?)",
+                "dispatch-web was launched without a data-dir, or no scratch directory at <data-dir>/repos/scratch/ (have any designer/scratch builds published yet?)",
             );
         }
         // A closure member's output is keyed by N-V-R in its per-closure
@@ -1355,7 +1355,7 @@ async fn serve_local_scratch(
             return json_error_static(
                 StatusCode::NOT_FOUND,
                 "local scratch not configured",
-                "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at <data-dir>/repo/scratch/ (have any designer/scratch builds published yet?)",
+                "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at <data-dir>/repos/scratch/ (have any designer/scratch builds published yet?)",
             );
         };
         return match load_scratch_view(root) {
@@ -1422,7 +1422,7 @@ async fn serve_local_scratch(
         None => json_error_static(
             StatusCode::NOT_FOUND,
             "local scratch not configured",
-            "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at <data-dir>/repo/scratch/ (have any designer/scratch builds published yet?)",
+            "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at <data-dir>/repos/scratch/ (have any designer/scratch builds published yet?)",
         ),
     }
 }
@@ -1547,7 +1547,7 @@ async fn serve_local_repos(State(lr): State<LocalRepos>) -> Response {
         return json_error_static(
             StatusCode::NOT_FOUND,
             "local repos not configured",
-            "dispatch-web was launched without a data-dir, or <data-dir>/repo/ does not exist (has the dispatcher published any stage repos yet?)",
+            "dispatch-web was launched without a data-dir, or <data-dir>/repos/ does not exist (has the dispatcher published any stage repos yet?)",
         );
     };
     match load_repos_view(repo_root) {
@@ -1564,7 +1564,7 @@ async fn serve_local_repo_detail(
         return json_error_static(
             StatusCode::NOT_FOUND,
             "local repos not configured",
-            "dispatch-web was launched without a data-dir, or <data-dir>/repo/ does not exist (has the dispatcher published any stage repos yet?)",
+            "dispatch-web was launched without a data-dir, or <data-dir>/repos/ does not exist (has the dispatcher published any stage repos yet?)",
         );
     };
     match load_repo_detail(repo_root, &name) {
@@ -1581,7 +1581,7 @@ async fn serve_local_runs(State(lr): State<LocalRepos>) -> Response {
         return json_error_static(
             StatusCode::NOT_FOUND,
             "local repos not configured",
-            "dispatch-web was launched without a data-dir, or <data-dir>/repo/ does not exist (has the dispatcher published any stage repos yet?)",
+            "dispatch-web was launched without a data-dir, or <data-dir>/repos/ does not exist (has the dispatcher published any stage repos yet?)",
         );
     };
     match load_runs_view(repo_root) {

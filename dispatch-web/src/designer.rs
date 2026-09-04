@@ -735,16 +735,22 @@ pub fn load_target_detail(
         .map_err(|e| format!("pending proposal: {e}"))?;
     let decided_proposals = load_decided_proposals_for_target(&conn, target_id)
         .map_err(|e| format!("decided proposals: {e}"))?;
-    let recipe_kind = classify_recipe_kind(journal_path, &target.name);
+    let test_registry = baseline_registry(&conn, journal_path, &closure_id);
+    let recipe_kind = classify_recipe_kind(journal_path, &target.name, test_registry.as_deref());
     let license_scans =
         load_license_scans_for_recipe(&conn, &target.name, target.recipe_path.as_deref())
             .map_err(|e| format!("license scans: {e}"))?;
     let source_diffs =
-        resolve_source_diffs(journal_path, &target.name, target.recipe_path.as_deref());
+        resolve_source_diffs(
+            journal_path,
+            &target.name,
+            target.recipe_path.as_deref(),
+            test_registry.as_deref(),
+        );
     let candidate_check = load_candidate_build_metric(&conn, &closure_id, &target.name)
         .map_err(|e| format!("candidate check: {e}"))?;
-    let canonical_test_nvr = canonical_recipe_nvr(journal_path, &target.name);
-    let test_registry = baseline_registry(&conn, journal_path, &closure_id);
+    let canonical_test_nvr =
+        canonical_recipe_nvr(journal_path, &target.name, test_registry.as_deref());
     let test_verdict = load_test_verdict_for_target(&conn, &target.id)
         .map_err(|e| format!("test verdict: {e}"))?;
 
@@ -843,8 +849,12 @@ fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
 /// N-V-R for the test diff. Mirrors designer `proposal_diff::read_recipe_nvr`
 /// against `<canonical_recipes_root>/recipes/<name>/recipe.toml`. `None`
 /// for a new recipe (no canonical dir) or unresolvable config.
-fn canonical_recipe_nvr(journal_path: &Path, target_name: &str) -> Option<CanonicalNvr> {
-    let recipe = canonical_recipes_root(journal_path)?
+fn canonical_recipe_nvr(
+    journal_path: &Path,
+    target_name: &str,
+    registry: Option<&str>,
+) -> Option<CanonicalNvr> {
+    let recipe = canonical_recipes_root(journal_path, registry)?
         .join("recipes")
         .join(target_name)
         .join("recipe.toml");
@@ -982,10 +992,35 @@ fn current_source_sha_set(recipe_path: &str) -> Option<String> {
 /// The canonical recipe registry root from the designer `config.toml`
 /// sitting next to the journal. `None` when that file or the key is
 /// absent.
-fn canonical_recipes_root(journal_path: &Path) -> Option<PathBuf> {
+/// The canonical recipe root for `registry`, else the single-registry
+/// fallback.
+///
+/// `canonical_recipes_root` is the pre-multi-registry key and is unset on any
+/// instance that has moved to `[[registries]]` -- which is every instance with
+/// more than one registry. Reading only that key therefore resolved to `None`,
+/// and every consumer treats `None` as "no canonical recipe", so a target with
+/// a perfectly good canonical rendered as a brand-new package with no baseline
+/// to diff against.
+///
+/// A registry name is required to answer correctly once there is more than one
+/// root, and required *twice over* once streams exist: two streams fork the
+/// same registry, so `common` and a later stream's `common` are different
+/// trees whose recipes share every name. Resolving without the registry would
+/// silently diff a candidate against the other product line's canonical.
+fn canonical_recipes_root(journal_path: &Path, registry: Option<&str>) -> Option<PathBuf> {
     let config_path = journal_path.parent()?.join("config.toml");
     let text = std::fs::read_to_string(config_path).ok()?;
     let doc: toml::Value = text.parse().ok()?;
+    if let Some(name) = registry
+        && let Some(entries) = doc.get("registries").and_then(|r| r.as_array())
+    {
+        let hit = entries.iter().find(|e| {
+            e.get("name").and_then(|n| n.as_str()) == Some(name)
+        });
+        if let Some(root) = hit.and_then(|e| e.get("root")).and_then(|r| r.as_str()) {
+            return Some(PathBuf::from(root));
+        }
+    }
     Some(PathBuf::from(doc.get("canonical_recipes_root")?.as_str()?))
 }
 
@@ -993,8 +1028,12 @@ fn canonical_recipes_root(journal_path: &Path) -> Option<PathBuf> {
 /// `"update"` iff `<canonical_recipes_root>/recipes/<name>` is a
 /// directory. `None` (unknown) when the canonical root is unresolvable
 /// rather than defaulting either way.
-fn classify_recipe_kind(journal_path: &Path, target_name: &str) -> Option<String> {
-    let dir = canonical_recipes_root(journal_path)?
+fn classify_recipe_kind(
+    journal_path: &Path,
+    target_name: &str,
+    registry: Option<&str>,
+) -> Option<String> {
+    let dir = canonical_recipes_root(journal_path, registry)?
         .join("recipes")
         .join(target_name);
     Some(if dir.is_dir() { "update".into() } else { "new".into() })
@@ -1039,6 +1078,7 @@ fn resolve_source_diffs(
     journal_path: &Path,
     target_name: &str,
     recipe_path: Option<&str>,
+    registry: Option<&str>,
 ) -> Vec<SourceDiffRef> {
     let Some(recipe_path) = recipe_path else {
         return Vec::new();
@@ -1047,7 +1087,7 @@ fn resolve_source_diffs(
     if new_sources.is_empty() {
         return Vec::new();
     }
-    let Some(root) = canonical_recipes_root(journal_path) else {
+    let Some(root) = canonical_recipes_root(journal_path, registry) else {
         return Vec::new();
     };
     let canonical_dir = root.join("recipes").join(target_name);
@@ -2601,6 +2641,100 @@ release = 1
         assert!(v.canonical_test_nvr.is_none());
         assert!(v.test_registry.is_none());
         assert!(v.test_verdict.is_none());
+    }
+
+    /// A config that has moved to `[[registries]]` sets no
+    /// `canonical_recipes_root`, so reading only that key resolved to None and
+    /// every target rendered as a brand-new package with no baseline.
+    #[test]
+    fn canonical_root_resolves_through_the_multi_registry_form() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("config.toml"),
+            r#"
+[[registries]]
+name = "base"
+root = "/srv/recipes/base"
+[[registries]]
+name = "common"
+root = "/srv/recipes/common"
+"#,
+        )
+        .unwrap();
+        let journal = d.path().join("journal.sqlite");
+        assert_eq!(
+            canonical_recipes_root(&journal, Some("common")),
+            Some(PathBuf::from("/srv/recipes/common"))
+        );
+        assert_eq!(
+            canonical_recipes_root(&journal, Some("base")),
+            Some(PathBuf::from("/srv/recipes/base"))
+        );
+    }
+
+    /// Two streams fork one registry, so their recipe trees share every name.
+    /// Resolving without the registry would diff a candidate against the other
+    /// product line's canonical -- silently, and in the direction that looks
+    /// plausible.
+    #[test]
+    fn canonical_root_keeps_two_streams_apart() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("config.toml"),
+            r#"
+[[registries]]
+name = "sandcastle-common"
+root = "/srv/recipes/sandcastle-common"
+[[registries]]
+name = "khufu-common"
+root = "/srv/recipes/khufu-common"
+"#,
+        )
+        .unwrap();
+        let journal = d.path().join("journal.sqlite");
+        assert_eq!(
+            canonical_recipes_root(&journal, Some("khufu-common")),
+            Some(PathBuf::from("/srv/recipes/khufu-common"))
+        );
+        assert_ne!(
+            canonical_recipes_root(&journal, Some("khufu-common")),
+            canonical_recipes_root(&journal, Some("sandcastle-common"))
+        );
+    }
+
+    /// An unknown registry must not silently fall back to some other stream's
+    /// tree. With no single-registry key set there is no answer, and None is
+    /// the honest one.
+    #[test]
+    fn canonical_root_has_no_answer_for_an_unknown_registry() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("config.toml"),
+            "[[registries]]\nname = \"base\"\nroot = \"/srv/recipes/base\"\n",
+        )
+        .unwrap();
+        let journal = d.path().join("journal.sqlite");
+        assert_eq!(canonical_recipes_root(&journal, Some("nope")), None);
+    }
+
+    /// The single-registry key still answers when it is the only thing set.
+    #[test]
+    fn canonical_root_still_honours_the_single_registry_key() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("config.toml"),
+            "canonical_recipes_root = \"/srv/recipes/base\"\n",
+        )
+        .unwrap();
+        let journal = d.path().join("journal.sqlite");
+        assert_eq!(
+            canonical_recipes_root(&journal, None),
+            Some(PathBuf::from("/srv/recipes/base"))
+        );
+        assert_eq!(
+            canonical_recipes_root(&journal, Some("base")),
+            Some(PathBuf::from("/srv/recipes/base"))
+        );
     }
 
     /// build_metrics per migration 0015, pared to the columns

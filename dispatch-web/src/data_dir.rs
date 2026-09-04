@@ -69,12 +69,12 @@ pub struct ResolvedDataDir {
     pub malware_api_socket: PathBuf,
     /// Stage repo TUF metadata dir for the legacy single-repo trust /
     /// packages pins: `Base` (the published distribution) if populated,
-    /// else the first name-sorted repo under `<data-dir>/repo/` carrying
+    /// else the first name-sorted repo under `<data-dir>/repos/` carrying
     /// TUF metadata. The `--stage-repo` flag overrides this in main.rs
     /// (it points at the stage repo root, and `metadata/` is appended).
     pub stage_repo_metadata_dir: Option<PathBuf>,
     /// Scratch-publish root under the conventional location
-    /// `<data-dir>/repo/scratch/`. Designer / scratch dispatches
+    /// `<data-dir>/repos/scratch/`. Designer / scratch dispatches
     /// drop per-attempt pkg-meta files into
     /// `<scratch_root>/<job-id>/pkgs/...`. `None` if the directory
     /// does not exist (no scratch attempts have been published
@@ -90,9 +90,9 @@ pub struct ResolvedDataDir {
     /// absent (no closures created against this data tree).
     pub closures_root: Option<PathBuf>,
     /// Parent of every per-repo directory:
-    /// `<data-dir>/repo/`. Each immediate child carrying a
+    /// `<data-dir>/repos/`. Each immediate child carrying a
     /// `metadata/targets.json` is a stage / release repo and shows
-    /// up in `/local/repos`. `None` if `<data-dir>/repo/` is
+    /// up in `/local/repos`. `None` if `<data-dir>/repos/` is
     /// absent. Independent of the single-repo
     /// `stage_repo_metadata_dir` pin (which `--stage-repo` can
     /// override); the multi-repo enumeration runs off `repo_root`.

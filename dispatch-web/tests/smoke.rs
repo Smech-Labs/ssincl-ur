@@ -346,7 +346,7 @@ fn serve_data_dir_local_package_contents_renders_pkg_meta() {
     // deserialize. It exists so the stage repo counts as "populated"
     // and LocalPackages gets wired.
     let tmp = make_tree();
-    let metadata = statedir(tmp.path()).join("repo").join("stage-dev").join("metadata");
+    let metadata = statedir(tmp.path()).join("repos").join("stage-dev").join("metadata");
     std::fs::create_dir_all(&metadata).unwrap();
     std::fs::write(
         metadata.join("targets.json"),
@@ -354,7 +354,7 @@ fn serve_data_dir_local_package_contents_renders_pkg_meta() {
     )
     .unwrap();
     let pkg_dir = statedir(tmp.path())
-        .join("repo")
+        .join("repos")
         .join("stage-dev")
         .join("pkgs")
         .join("hello")
@@ -389,7 +389,7 @@ fn serve_data_dir_local_scratch_job_filter_scopes_to_one_attempt() {
     let tmp = make_tree();
     for job in ["01KSJOBA", "01KSJOBB"] {
         let pkg_dir = statedir(tmp.path())
-            .join("repo")
+            .join("repos")
             .join("scratch")
             .join(job)
             .join("pkgs")
@@ -509,7 +509,7 @@ fn serve_data_dir_local_repos_enumerates_stage_repos() {
     let tmp = make_tree();
     for repo in ["stage-dev", "stage-baseos"] {
         let meta = statedir(tmp.path())
-            .join("repo")
+            .join("repos")
             .join(repo)
             .join("metadata");
         std::fs::create_dir_all(&meta).unwrap();
@@ -555,7 +555,7 @@ fn serve_data_dir_local_stages_derives_chain_from_repo_root() {
     // per the seed/buildroot/base rework. Seed floors on the upstream RPMs
     // (no repo buildroot); Buildroot-1.1 floors on Seed.
     for repo in ["Seed", "Buildroot-1.1"] {
-        let meta = statedir(tmp.path()).join("repo").join(repo).join("metadata");
+        let meta = statedir(tmp.path()).join("repos").join(repo).join("metadata");
         std::fs::create_dir_all(&meta).unwrap();
         std::fs::write(
             meta.join("targets.json"),

@@ -398,7 +398,7 @@ mod tests {
                 r#"
                 [[stage_repos]]
                 name = "Buildroot-3.4"
-                root = "{}/repo/Buildroot-3.4"
+                root = "{}/repos/Buildroot-3.4"
                 url = "http://peer:8082/Buildroot-3.4/"
                 trust_root_path = "{}/trust/buildroot-3.4.root.json"
                 [[stage_repos]]
@@ -439,7 +439,7 @@ mod tests {
                 r#"
                 [[stage_repos]]
                 name = "Buildroot-3.4"
-                root = "{}/repo/Buildroot-3.4"
+                root = "{}/repos/Buildroot-3.4"
                 url = "http://peer:8082/Buildroot-3.4/"
                 trust_root_path = "{}"
                 "#,
@@ -452,7 +452,7 @@ mod tests {
         let view = load_view(Some(&up), None, Some(&cfg_path));
         let b = &view.bases[0];
         assert!(b.blocked.contains("never synced"), "blocked = {}", b.blocked);
-        assert!(b.blocked.contains("repo/Buildroot-3.4"), "blocked = {}", b.blocked);
+        assert!(b.blocked.contains("repos/Buildroot-3.4"), "blocked = {}", b.blocked);
     }
 
     /// A view dir whose sync never completed (the marker is written last) is
