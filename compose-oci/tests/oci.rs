@@ -145,10 +145,11 @@ fn compose_fixture(dir: &Path) -> (std::path::PathBuf, compose_core::TriggerResu
         ..Closure::default()
     };
 
-    let stage_root = dir.join("container-base");
+    let stage_root = dir.join("container-base.staging");
     std::fs::create_dir_all(&stage_root).unwrap();
+    let layout_dir = dir.join("container-base.oci");
 
-    let composer = open_at(&stage_root, OciLayout::Merged, &repo, &store).unwrap();
+    let composer = open_at(&stage_root, &layout_dir, OciLayout::Merged, &repo, &store).unwrap();
     let out = compose(composer, closure, TriggerMode::Prebake, &repo, &[pk]).expect("compose");
     (out.artifact, out.triggers)
 }
@@ -352,7 +353,14 @@ fn per_slice_layout_is_refused_by_name_rather_than_composed_as_merged() {
     let tmp = tempfile::tempdir().unwrap();
     let store = MapStore::default();
     let repo = RepoIndex::from_manifests([]);
-    let err = open_at(&tmp.path().join("s"), OciLayout::PerSlice, &repo, &store).unwrap_err();
+    let err = open_at(
+        &tmp.path().join("s"),
+        &tmp.path().join("s.oci"),
+        OciLayout::PerSlice,
+        &repo,
+        &store,
+    )
+    .unwrap_err();
     assert!(
         matches!(
             err,
@@ -371,4 +379,24 @@ fn a_composer_with_no_seam_fails_every_pipeline_method() {
     assert!(c.apply_drops(&closure).is_err());
     assert!(c.run_triggers(TriggerMode::Prebake).is_err());
     assert!(c.finalize().is_err());
+}
+
+#[test]
+fn an_output_inside_the_staging_tree_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = MapStore::default();
+    let repo = RepoIndex::from_manifests([]);
+    let staging = tmp.path().join("stage");
+    let err = open_at(
+        &staging,
+        &staging.join("nested.oci"),
+        OciLayout::Merged,
+        &repo,
+        &store,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, compose_oci::Error::OutputInsideStaging { .. }),
+        "got {err}"
+    );
 }

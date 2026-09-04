@@ -41,6 +41,10 @@ pub enum Error {
         source: serde_json::Error,
     },
 
+    /// The image layout would live inside the tree it images.
+    #[error("compose-oci: output {output} is inside the staging tree {staging}")]
+    OutputInsideStaging { output: PathBuf, staging: PathBuf },
+
     /// A staged path could not be represented as a tar entry name.
     /// Tar entry names are bytes, but the OCI layer has to round-trip
     /// through the runtime's own extractor, so a non-UTF-8 name is

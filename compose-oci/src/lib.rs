@@ -117,14 +117,21 @@ pub fn open(layout: OciLayout) -> OciComposer<'static, 'static> {
     }
 }
 
-/// Construct an OCI composer over a staging directory.
+/// Construct an OCI composer.
 ///
-/// `staging_dir` must have a parent and a final component: the image
-/// layout is written to `<parent>/<name>.oci` so it is never nested
-/// inside the tree it is built from -- compose-slice's rule, for the same
-/// reason.
+/// `staging_dir` is the tree payloads extract into and triggers run
+/// against; `output` is the image-layout directory `finalize` writes.
+/// Both are explicit because they are different kinds of thing -- one is
+/// scratch, one is the artifact -- and deriving the second from the first
+/// forces a caller who names the artifact (every descriptor does) to work
+/// backwards to a staging path.
+///
+/// `output` must not be inside `staging_dir`: the layer tar is a tar of
+/// the staging tree, so a layout nested in it would be an image
+/// containing a partial copy of itself.
 pub fn open_at<'r, 's>(
     staging_dir: &Path,
+    output: &Path,
     layout: OciLayout,
     repo: &'r RepoIndex,
     store: &'s dyn PayloadStore,
@@ -132,26 +139,18 @@ pub fn open_at<'r, 's>(
     if layout != OciLayout::Merged {
         return Err(Error::UnsupportedLayout(layout));
     }
-    let name = staging_dir.file_name().ok_or_else(|| {
-        Error::io(
-            staging_dir,
-            std::io::Error::other("staging_dir has no final component"),
-        )
-    })?;
-    let parent = staging_dir.parent().ok_or_else(|| {
-        Error::io(
-            staging_dir,
-            std::io::Error::other("staging_dir has no parent"),
-        )
-    })?;
-    let mut out_name = name.to_os_string();
-    out_name.push(".oci");
+    if output.starts_with(staging_dir) {
+        return Err(Error::OutputInsideStaging {
+            output: output.into(),
+            staging: staging_dir.into(),
+        });
+    }
     Ok(OciComposer {
         layout,
         registry_target: None,
         spec: ImageSpec::default(),
         staging_dir: staging_dir.to_path_buf(),
-        output: parent.join(out_name),
+        output: output.to_path_buf(),
         seam: Some(Seam { repo, store }),
     })
 }

@@ -1,9 +1,79 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-oci.md"
-progress_pct = 55
-last_updated = "2026-09-03"
+progress_pct = 75
+last_updated = "2026-09-04"
 notes = """
+2026-09-04 (the loop is closed: a composed image runs a shell and pkg).
+Two changes and a real artifact.
+
+open_at now takes `output` explicitly rather than deriving it as
+<staging>.oci. compose-slice derives, and copying that here was wrong:
+every descriptor names the artifact, so derivation forced a caller to
+work backwards to a staging path, and the descriptor route would have
+produced container-base.oci.oci. Staging and output are different kinds
+of thing -- one is scratch, one is the artifact -- and both are now
+stated. A new guard refuses an output inside the staging tree, because
+the layer is a tar OF the staging tree and a nested layout would be an
+image containing a partial copy of itself.
+
+pkg-cli is wired (maintainer-approved, separate commit in that lane):
+oci() now splits into oci_with(ctx, args, ImageSpec) the way image_with
+already does for disk, threads the payload_store_for seam, stages at
+<output>.staging, and passes the descriptor's own words through --
+[oci].labels, [composition].arch through oci_arch, and
+[composition].version as the ref_name tag. Those were parsed and then
+dropped on the floor before; an image whose author wrote labels and got
+none is exactly the silent-ignore failure composition_toml's validator
+exists to prevent.
+
+FIRST REAL IMAGE. `pkg compose --composition` built container-base --
+filesystem, glibc, bash, coreutils, os-release, sysusers, ca-certs,
+ca-trust, iana-etc and pkg -- against the live Base+Common over
+TUF-over-HTTP in 15.7s. Verified in the artifact, not the log:
+  - 3 blobs, and each filename equals the sha256 of its own bytes.
+  - index.json -> manifest -> config all resolve; mediaTypes correct.
+  - config diff_id == the layer descriptor digest (uncompressed layer).
+  - architecture "amd64", not "x86_64" -- oci_arch did its job.
+  - ref.name "2026.09" from [composition].version, and the [oci] label
+    landed in config.Labels. The descriptor reached the backend.
+  - Layer 351047680 bytes uncompressed; extracts to a full FHS tree.
+
+RUNTIME GATE PASSES. tests/runtime.rs unpacks a bundle and runs it under
+crun 1.29.1-1 -- built from our own recipe this session, reporting
++SECCOMP +CAP +JSON_C and no CRIU, as configured:
+
+    [container] it-lives          (/bin/bash -c ...)
+    [container] pkg 0.0.19        (/usr/bin/pkg --version)
+
+That is the spec's first MVP criterion met in substance. The spec says
+"podman run succeeds"; podman is Go and unpackageable here, and crun is
+what podman shells out to anyway, so the runtime path under test is the
+same one. The doc should be reconciled rather than quietly reinterpreted
+-- flagging, not editing.
+
+The gate is env-gated (COMPOSE_OCI_IMAGE, COMPOSE_OCI_CRUN) and skips
+cleanly without them, the same way compose-slice skips without
+mkfs.erofs. Neither input can be built inside the test: the image wants
+a real repo chain and crun is a package.
+
+progress_pct 55 -> 75. Remaining to mvp: PerSlice (still unanswered --
+slice digests are over erofs bytes, OCI layer digests over tar bytes,
+and the spec's "layer hashes match slice hashes" invariant cannot hold
+unless the layer IS the erofs blob under a custom mediaType); push and
+the unread registry_target; and coverage, still UNMEASURED because
+llvm-tools-preview is not installed here. Spec conformance is checked
+structurally and by a real runtime accepting the output, but no
+independent validator (skopeo, oci-image-tool) exists in this tree to
+check it against -- both are Go.
+
+Not done and worth stating: no composition descriptor is committed. The
+container-base used above lives in a scratch dir, because the maintainer
+is adding a +sys-oci set and a descriptor written against explicit
+package names now would be rewritten around the set immediately.
+
+api_stable still false: open_at changed shape once already this session.
+
 2026-09-03 (Merged mode implemented; scaffolded -> implementing). The
 backend composes a real OCI image-layout directory from a closure. Four
 modules where there was one:
@@ -191,5 +261,5 @@ inputs in PerSlice mode (compose-slice api_stable = false).
 """
 
 [blockers]
-internal = ["compose-slice (api_stable = false; PerSlice layer input)", "pkg-cli (oci() calls the seam-less open(); wiring it to open_at needs maintainer approval)"]
-external = ["no OCI runtime packaged; crun recipe in progress (podman/skopeo are Go and this tree has no Go toolchain)"]
+internal = ["compose-slice (api_stable = false; PerSlice layer input)"]
+external = ["no OCI spec validator in the tree (skopeo, oci-image-tool are Go); conformance is structural plus a real crun accepting the output"]
