@@ -198,7 +198,20 @@ pub(crate) fn reconcile_repo(
     stage_root: &Path,
     desired: &PinMap,
 ) -> Result<ReconcileAction, Error> {
-    if &observed_pins(stage_root) == desired {
+    // Pins are not the only thing in that pointer. A repo rename, a re-parent,
+    // or joining a stream changes no pin at all, so comparing pins alone left
+    // the repo advertising a stale identity and a stale edge until some
+    // unrelated build happened to roll -- which for a renamed repo means
+    // publishing, signed, the name of a repo that no longer exists.
+    //
+    // Only when there are pins to publish and a pointer already exists: a repo
+    // with nothing built must stay untouched rather than gain a pointer that
+    // advertises nothing but its own name, and an emptied one is handled by
+    // the clear path below, which drops the stale facts with the stale pins.
+    let facts_owed = !desired.is_empty()
+        && stage_root.join(repo_server::PROVISIONAL_PINS_FILE).exists()
+        && observed_facts(stage_root) != published_facts_of(publisher, stage_repo);
+    if !facts_owed && &observed_pins(stage_root) == desired {
         return Ok(ReconcileAction::Unchanged);
     }
     if desired.is_empty() {
@@ -331,6 +344,41 @@ pub(crate) fn built_nvrs(stage_root: &Path) -> Result<BuiltSet, Error> {
 /// Read the pins a repo currently advertises in `provisional_pins.json`.
 /// Absent or unreadable/malformed -> an empty map, which forces a re-roll
 /// (self-healing: the reconcile rewrites a corrupt or missing pointer).
+/// The repo-level facts the pointer on disk currently advertises:
+/// `(stream, name, consumes)`. Absent or malformed -> all empty, which is what
+/// a repo that has never rolled advertises.
+pub(crate) fn observed_facts(stage_root: &Path) -> (String, String, Vec<String>) {
+    let empty = (String::new(), String::new(), Vec::new());
+    let Ok(bytes) = std::fs::read(stage_root.join(repo_server::PROVISIONAL_PINS_FILE)) else {
+        return empty;
+    };
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return empty;
+    };
+    let s = |k: &str| {
+        doc.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let consumes = doc
+        .get("consumes")
+        .and_then(|c| c.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    (s("stream"), s("name"), consumes)
+}
+
+/// What the next roll would advertise, in the same shape as [`observed_facts`].
+/// The name is the repo's own, which is why it is not on the publisher seam.
+fn published_facts_of(
+    publisher: &dyn StageRepoPublisher,
+    stage_repo: &StageRepoName,
+) -> (String, String, Vec<String>) {
+    let (stream, consumes) = publisher.published_facts(stage_repo);
+    (stream, stage_repo.as_str().to_string(), consumes)
+}
+
 pub(crate) fn observed_pins(stage_root: &Path) -> PinMap {
     let bytes = match std::fs::read(stage_root.join(repo_server::PROVISIONAL_PINS_FILE)) {
         Ok(b) => b,
@@ -376,6 +424,9 @@ mod tests {
     struct FakePublisher {
         pins_calls: Mutex<Vec<(String, PinMap)>>,
         clear_calls: Mutex<Vec<String>>,
+        /// `(stream, consumes)` this publisher would attach. `None` keeps the
+        /// trait default, so every pre-existing test sees the old behaviour.
+        facts: Option<(String, Vec<String>)>,
     }
 
     impl StageRepoPublisher for FakePublisher {
@@ -386,6 +437,9 @@ mod tests {
             _run_id: &RunId,
         ) -> Result<PublishOutcome, Error> {
             unreachable!("reconcile never publishes a layer")
+        }
+        fn published_facts(&self, _stage_repo: &StageRepoName) -> (String, Vec<String>) {
+            self.facts.clone().unwrap_or_default()
         }
         fn publish_provisional_pins(
             &self,
@@ -428,6 +482,52 @@ mod tests {
         std::fs::write(path, serde_json::to_vec(&doc).unwrap()).unwrap();
     }
 
+    fn write_pins_with_facts(
+        root: &Path,
+        entries: &[(&str, &str, u32)],
+        stream: &str,
+        name: &str,
+        consumes: &[&str],
+    ) {
+        let mut pins = serde_json::Map::new();
+        for (n, v, r) in entries {
+            pins.insert(
+                (*n).to_string(),
+                serde_json::json!({ "version": v, "release": r }),
+            );
+        }
+        let doc = serde_json::json!({
+            "schema": 1, "pins": pins,
+            "stream": stream, "name": name, "consumes": consumes,
+        });
+        let path = root.join(repo_server::PROVISIONAL_PINS_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn observed_facts_absent_file_is_all_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            observed_facts(tmp.path()),
+            (String::new(), String::new(), Vec::new())
+        );
+    }
+
+    #[test]
+    fn observed_facts_round_trips() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_pins_with_facts(tmp.path(), &[], "Sandcastle", "Sandcastle-Base", &["X"]);
+        assert_eq!(
+            observed_facts(tmp.path()),
+            (
+                "Sandcastle".to_string(),
+                "Sandcastle-Base".to_string(),
+                vec!["X".to_string()]
+            )
+        );
+    }
+
     #[test]
     fn observed_pins_absent_file_is_empty() {
         let tmp = tempfile::tempdir().unwrap();
@@ -451,6 +551,113 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"{not json").unwrap();
         assert!(observed_pins(tmp.path()).is_empty());
+    }
+
+    // A rename or a re-parent moves no pin, so pins-only comparison left the
+    // repo advertising -- signed -- the name of a repo that no longer exists.
+    #[test]
+    fn reconcile_repo_rerolls_when_only_the_edge_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_pins(tmp.path(), &[("acl", "2.3.2", 7)]);
+        let pub_ = FakePublisher {
+            facts: Some((String::new(), vec!["Sandcastle-Base".to_string()])),
+            ..Default::default()
+        };
+        let action = reconcile_repo(
+            &pub_,
+            &StageRepoName::from("Sandcastle-Common"),
+            tmp.path(),
+            &pin_map(&[("acl", "2.3.2", 7)]),
+        )
+        .unwrap();
+        assert_eq!(action, ReconcileAction::Rerolled);
+        assert_eq!(pub_.pins_calls.lock().unwrap().len(), 1);
+    }
+
+    // Joining a stream changes no pin either.
+    #[test]
+    fn reconcile_repo_rerolls_when_only_the_stream_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_pins(tmp.path(), &[("acl", "2.3.2", 7)]);
+        let pub_ = FakePublisher {
+            facts: Some(("Sandcastle".to_string(), Vec::new())),
+            ..Default::default()
+        };
+        let action = reconcile_repo(
+            &pub_,
+            &StageRepoName::from("Base"),
+            tmp.path(),
+            &pin_map(&[("acl", "2.3.2", 7)]),
+        )
+        .unwrap();
+        assert_eq!(action, ReconcileAction::Rerolled);
+    }
+
+    // Steady state must stay quiet: a repo already advertising its own facts
+    // and pins must not re-roll on every sweep, or the TUF version and every
+    // client's cache churn forever.
+    #[test]
+    fn reconcile_repo_is_unchanged_once_the_facts_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_pins_with_facts(
+            tmp.path(),
+            &[("acl", "2.3.2", 7)],
+            "Sandcastle",
+            "Sandcastle-Common",
+            &["Sandcastle-Base"],
+        );
+        let pub_ = FakePublisher {
+            facts: Some((
+                "Sandcastle".to_string(),
+                vec!["Sandcastle-Base".to_string()],
+            )),
+            ..Default::default()
+        };
+        let action = reconcile_repo(
+            &pub_,
+            &StageRepoName::from("Sandcastle-Common"),
+            tmp.path(),
+            &pin_map(&[("acl", "2.3.2", 7)]),
+        )
+        .unwrap();
+        assert_eq!(action, ReconcileAction::Unchanged);
+        assert!(pub_.pins_calls.lock().unwrap().is_empty());
+    }
+
+    // An emptied registry clears the pointer even when facts are owed:
+    // clearing drops the stale facts along with the stale pins, so re-rolling
+    // first to publish an identity that is about to be discarded is wasted
+    // work and an extra TUF version for every client to fetch.
+    #[test]
+    fn reconcile_repo_clears_an_emptied_pointer_even_when_facts_are_owed() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_pins(tmp.path(), &[("acl", "2.3.2", 7)]);
+        let pub_ = FakePublisher {
+            facts: Some(("Sandcastle".to_string(), Vec::new())),
+            ..Default::default()
+        };
+        let action =
+            reconcile_repo(&pub_, &StageRepoName::from("Base"), tmp.path(), &PinMap::new())
+                .unwrap();
+        assert_eq!(action, ReconcileAction::Cleared);
+        assert!(pub_.pins_calls.lock().unwrap().is_empty());
+    }
+
+    // A repo with nothing built must not gain a pointer that advertises
+    // nothing but its own name, which is what an unguarded facts check did.
+    #[test]
+    fn reconcile_repo_leaves_a_repo_with_no_pointer_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pub_ = FakePublisher {
+            facts: Some(("Sandcastle".to_string(), Vec::new())),
+            ..Default::default()
+        };
+        let action =
+            reconcile_repo(&pub_, &StageRepoName::from("Base"), tmp.path(), &PinMap::new())
+                .unwrap();
+        assert_eq!(action, ReconcileAction::Unchanged);
+        assert!(pub_.pins_calls.lock().unwrap().is_empty());
+        assert!(pub_.clear_calls.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -491,8 +698,10 @@ mod tests {
 
     #[test]
     fn reconcile_repo_matching_pointer_is_unchanged() {
+        // The fixture states the repo's own name because every live pointer
+        // now carries it; without it the pointer is genuinely out of date.
         let tmp = tempfile::tempdir().unwrap();
-        write_pins(tmp.path(), &[("acl", "2.3.2", 7)]);
+        write_pins_with_facts(tmp.path(), &[("acl", "2.3.2", 7)], "", "Base", &[]);
         let pub_ = FakePublisher::default();
         let action = reconcile_repo(
             &pub_,

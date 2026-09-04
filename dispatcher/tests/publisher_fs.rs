@@ -1021,6 +1021,56 @@ fn a_streamless_floor_is_not_published_as_an_edge() {
     assert!(edges_of(&cfgs, "Sandcastle-Base").is_empty());
 }
 
+// A repo whose only floor is filtered out must CLEAR its edge, not keep the
+// one on disk. An empty chain and an unknown repo are different answers: the
+// pins file preserves the on-disk edge when told None, so recording only
+// non-empty chains left a filtered floor advertised forever.
+#[test]
+fn a_repo_whose_only_floor_is_filtered_clears_its_stale_edge() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let cfgs = vec![
+        streamed("Sandcastle-Base", dir.path(), Some("Sandcastle"), Some("Buildroot-4.5")),
+        streamed("Buildroot-4.5", dir.path(), None, None),
+    ];
+    let p = FilesystemPublisher::new([("Sandcastle-Base".to_string(), root.clone())])
+        .with_floor_chain_edges(&cfgs)
+        .with_tuf_signer("Sandcastle-Base", make_signer(9));
+    p.publish_layer(
+        &StageRepoName::from("Sandcastle-Base"),
+        &[item("acl", "bin", "2.3.2", 7, b"acl-manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+
+    // Roll once with a stale edge already on disk, as a pre-migration repo has.
+    let repo = repo_server::Repo::open(&root).unwrap();
+    let mut stale = repo_server::PinSet {
+        consumes: Some(vec!["Buildroot-4.5".to_string()]),
+        ..Default::default()
+    };
+    stale.current.insert(
+        "acl".to_string(),
+        repo_server::Nvr { version: "2.3.2".into(), release: 7 },
+    );
+    repo.publish_layer(&[], Some(&stale), Some(&make_signer(9))).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap())
+            .unwrap();
+    assert_eq!(doc["consumes"][0].as_str(), Some("Buildroot-4.5"), "stale edge staged");
+
+    // The publisher's roll must drop it, not preserve it.
+    p.publish_provisional_pins(
+        &StageRepoName::from("Sandcastle-Base"),
+        &pin_map(&[("acl", "2.3.2", 7)]),
+    )
+    .unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap())
+            .unwrap();
+    assert!(doc.get("consumes").is_none(), "stale edge must be cleared, got {doc}");
+}
+
 // Every topology in existence today sets no stream, so every floor is
 // stream-less and matches its consumer. The published edge must be exactly
 // what it was.

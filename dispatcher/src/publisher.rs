@@ -83,6 +83,20 @@ pub trait StageRepoPublisher: Send + Sync {
         Ok(())
     }
 
+    /// The repo-level facts the next roll would attach to `stage_repo`'s
+    /// pointer: its stream (empty for a repo in none) and its consume edge.
+    ///
+    /// The reconciler needs these to decide whether a roll is owed. Pins are
+    /// not the only thing published into that file, so comparing pins alone
+    /// leaves a repo advertising a stale stream or a stale edge indefinitely
+    /// -- a rename or a re-parent changes no pin, and would therefore never
+    /// reach a client until some unrelated build happened to roll.
+    ///
+    /// Default: no stream and no edge, matching the other pins defaults.
+    fn published_facts(&self, _stage_repo: &StageRepoName) -> (String, Vec<String>) {
+        (String::new(), Vec::new())
+    }
+
     /// Publish a registry's package sets to the repo's `metadata/sets.json`,
     /// stage-key-signed as a TUF target. Ungated -- a set makes no claim about
     /// built artifacts, so the bytes are a near-verbatim copy of the registry's

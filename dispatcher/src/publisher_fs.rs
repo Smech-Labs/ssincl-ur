@@ -92,6 +92,14 @@ impl FilesystemPublisher {
     ///
     /// A repo in no stream keeps exactly today's behaviour: its floors are
     /// stream-less too, so `None == None` and nothing is filtered out.
+    ///
+    /// Every repo in `stage_repos` is recorded, INCLUDING one whose chain
+    /// comes out empty. An absent entry and an empty one are different
+    /// answers downstream: absent means "this publisher knows nothing about
+    /// that repo, leave its edge alone", empty means "it has no edge, clear
+    /// whatever is on disk". Recording only non-empty chains conflated the
+    /// two, so a repo whose only floor was filtered out kept advertising that
+    /// floor forever -- the exact stale edge the filter exists to remove.
     pub fn with_floor_chain_edges(mut self, stage_repos: &[StageRepoConfig]) -> Self {
         for cfg in stage_repos {
             let chain: Vec<String> = crate::config::floor_chain_names(stage_repos, &cfg.name)
@@ -103,9 +111,7 @@ impl FilesystemPublisher {
                         .is_some_and(|o| o.stream == cfg.stream)
                 })
                 .collect();
-            if !chain.is_empty() {
-                self.consumes.insert(cfg.name.clone(), chain);
-            }
+            self.consumes.insert(cfg.name.clone(), chain);
             if let Some(stream) = &cfg.stream {
                 self.streams.insert(cfg.name.clone(), stream.clone());
             }
@@ -410,6 +416,13 @@ impl StageRepoPublisher for FilesystemPublisher {
         repo.publish_layer(&[], Some(&pinset), Some(signer))
             .map_err(repo_server_err)?;
         Ok(())
+    }
+
+    fn published_facts(&self, stage_repo: &StageRepoName) -> (String, Vec<String>) {
+        (
+            self.streams.get(stage_repo.as_str()).cloned().unwrap_or_default(),
+            self.consumes.get(stage_repo.as_str()).cloned().unwrap_or_default(),
+        )
     }
 
     fn clear_provisional_pins(&self, stage_repo: &StageRepoName) -> Result<(), Error> {
