@@ -1344,7 +1344,7 @@ fn scratch_dispatch_publishes_per_attempt_and_skips_canonical_stage_repo() {
 
     // Scratch root: <state_dir>/../repo/scratch/<job-id>/, which under the
     // deployment layout is /var/lib/dispatcher/repo/scratch/<job-id>/.
-    let scratch_root = fx.layout.repo().join("scratch").join("JS");
+    let scratch_root = fx.layout.repos().join("scratch").join("JS");
     assert!(
         scratch_root.exists(),
         "scratch publish target missing at {scratch_root:?}",

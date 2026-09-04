@@ -511,7 +511,7 @@ impl Config {
         }
         self.state_dir
             .parent()
-            .map(|p| p.join("repo").join("scratch"))
+            .map(|p| p.join("repos").join("scratch"))
             .unwrap_or_else(|| self.state_dir.join("scratch-repo"))
     }
 
@@ -1265,7 +1265,7 @@ mod tests {
         let cfg = cfg_with(PathBuf::from("/var/lib/dispatcher/state"), None);
         assert_eq!(
             cfg.resolved_scratch_repo_root(),
-            PathBuf::from("/var/lib/dispatcher/repo/scratch"),
+            PathBuf::from("/var/lib/dispatcher/repos/scratch"),
         );
     }
 

@@ -217,16 +217,16 @@ pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, 
     let cve_api_socket = layout.client_socket("cve-api");
     let malware_api_socket = layout.client_socket("malware-api");
 
-    let stage_repo_metadata_dir = default_stage_metadata_dir(&layout.repo());
+    let stage_repo_metadata_dir = default_stage_metadata_dir(&layout.repos());
 
-    let scratch_candidate = layout.repo().join("scratch");
+    let scratch_candidate = layout.repos().join("scratch");
     let scratch_root = if scratch_candidate.is_dir() {
         Some(scratch_candidate)
     } else {
         None
     };
 
-    let repo_root_candidate = layout.repo();
+    let repo_root_candidate = layout.repos();
     let repo_root = if repo_root_candidate.is_dir() {
         Some(repo_root_candidate)
     } else {
@@ -320,21 +320,40 @@ fn first_existing(paths: &[PathBuf]) -> Option<PathBuf> {
 /// repo at all, and pinning `None` there left the trust view 404 until
 /// someone restarted the server.
 pub fn default_stage_metadata_dir(repo_root: &Path) -> Option<PathBuf> {
-    let populated = |name: &str| -> Option<PathBuf> {
-        let meta = repo_root.join(name).join("metadata");
+    let populated = |dir: &Path| -> Option<PathBuf> {
+        let meta = dir.join("metadata");
         meta.join("targets.json").is_file().then_some(meta)
     };
-    if let Some(meta) = populated("Base") {
-        return Some(meta);
+    // Both depths, because a repo sits at `<root>/<name>` when it belongs to
+    // no stream and at `<root>/<stream>/<name>` when it does. Searching only
+    // the first level found the stream directory, saw no metadata in it, and
+    // reported that the node had published nothing at all.
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for dir in sorted_subdirs(repo_root) {
+        candidates.extend(sorted_subdirs(&dir));
+        candidates.push(dir);
     }
-    let mut names: Vec<String> = std::fs::read_dir(repo_root)
-        .ok()?
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| e.file_name().to_str().map(|s| s.to_string()))
-        .collect();
-    names.sort();
-    names.into_iter().find_map(|n| populated(&n))
+    // `Base` first wherever it sits -- it is the foundation repo on every
+    // topology that has one -- then name order, then path for determinism
+    // when two streams both carry a repo of the same name.
+    candidates.sort_by_key(|p| {
+        let name = p.file_name().unwrap_or_default().to_owned();
+        (name != "Base", name, p.clone())
+    });
+    candidates.iter().find_map(|d| populated(d))
+}
+
+fn sorted_subdirs(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    out.sort();
+    out
 }
 
 #[cfg(test)]
@@ -461,6 +480,40 @@ mod tests {
         write_targets(d.path(), "Buildroot-1.1");
         let got = default_stage_metadata_dir(d.path()).unwrap();
         assert_eq!(got, d.path().join("Buildroot-1.1").join("metadata"));
+    }
+
+    // A streamed repo lives one level deeper. Searching only the first level
+    // saw `Sandcastle` (a directory with no metadata of its own) and reported
+    // the node as having published nothing.
+    #[test]
+    fn default_stage_metadata_finds_a_repo_inside_a_stream() {
+        let d = tempfile::tempdir().unwrap();
+        write_targets(d.path(), "Sandcastle/Base");
+        let got = default_stage_metadata_dir(d.path()).unwrap();
+        assert_eq!(got, d.path().join("Sandcastle/Base").join("metadata"));
+    }
+
+    // A stream-less buildroot at depth 1 and a streamed repo at depth 2 coexist,
+    // which is the shape right after a migration. Base still wins.
+    #[test]
+    fn default_stage_metadata_prefers_base_across_depths() {
+        let d = tempfile::tempdir().unwrap();
+        write_targets(d.path(), "Buildroot-3.2");
+        write_targets(d.path(), "Sandcastle/Common");
+        write_targets(d.path(), "Sandcastle/Base");
+        let got = default_stage_metadata_dir(d.path()).unwrap();
+        assert_eq!(got, d.path().join("Sandcastle/Base").join("metadata"));
+    }
+
+    // The scratch tree sits beside the repos and its per-job roots carry no
+    // TUF metadata, so it must never be mistaken for a published repo.
+    #[test]
+    fn default_stage_metadata_ignores_the_scratch_tree() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("scratch").join("J1").join("metadata")).unwrap();
+        write_targets(d.path(), "Sandcastle/Base");
+        let got = default_stage_metadata_dir(d.path()).unwrap();
+        assert_eq!(got, d.path().join("Sandcastle/Base").join("metadata"));
     }
 
     #[test]

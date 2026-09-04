@@ -698,7 +698,7 @@ impl Config {
                 "@RECIPES_STAGING@",
                 &l.recipes().join("staging").display().to_string(),
             )
-            .replace("@REPO_DEV@", &l.repo().join("Dev").display().to_string())
+            .replace("@REPO_DEV@", &l.repos().join("Dev").display().to_string())
             .replace(
                 "@DESIGNER_TOKEN@",
                 &l.key_file("designer.token").display().to_string(),

@@ -46,7 +46,10 @@ single obstacle to all of it, so it is gone.
 /var/lib/dispatcher/             dispatch:dispatch 0750
   topology.toml                  0600   machine-written
   keys/                          0700   signing seeds, verify keys, tokens
-  catalog/ recipes/ repo/ state/
+  catalog/ recipes/ repos/ state/
+                                 repos/<stream>/<name>  a repo in a stream
+                                 repos/<name>           a repo in none
+                                 repos/scratch/<job-id> per-job scratch repos
   designer/ cve/ license/ malware/
   bootstrap/ images/
 

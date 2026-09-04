@@ -177,10 +177,15 @@ impl Layout {
         self.statedir().join(name)
     }
 
-    /// Canonical repo root: `/var/lib/dispatcher/repo` (the layout *within*
+    /// Canonical repo root: `/var/lib/dispatcher/repos` (the layout *within*
     /// it is `repo-layout`'s concern, not this crate's).
-    pub fn repo(&self) -> PathBuf {
-        self.statedir().join("repo")
+    ///
+    /// A repo sits at `<root>/<name>` when it belongs to no stream and at
+    /// `<root>/<stream>/<name>` when it does, so nothing may assume a fixed
+    /// depth below this point. The authoritative path for a given repo is the
+    /// topology's `root`; derive from this only when discovering repos.
+    pub fn repos(&self) -> PathBuf {
+        self.statedir().join("repos")
     }
 
     /// Recipe registries root: `/var/lib/dispatcher/recipes`.
@@ -266,7 +271,7 @@ mod tests {
         assert_eq!(l.topology(), PathBuf::from("/var/lib/dispatcher/topology.toml"));
         assert_eq!(l.key_file("stage.seed"), PathBuf::from("/var/lib/dispatcher/keys/stage.seed"));
         assert_eq!(l.component("designer"), PathBuf::from("/var/lib/dispatcher/designer"));
-        assert_eq!(l.repo(), PathBuf::from("/var/lib/dispatcher/repo"));
+        assert_eq!(l.repos(), PathBuf::from("/var/lib/dispatcher/repos"));
         assert_eq!(l.state(), PathBuf::from("/var/lib/dispatcher/state"));
         assert_eq!(l.socket("api"), PathBuf::from("/run/dispatcher/api.sock"));
         assert_eq!(l.logs(), PathBuf::from("/var/log/dispatcher/jobs"));
@@ -290,7 +295,7 @@ mod tests {
         let l = Layout::system();
         assert!(!l.cache().starts_with(l.statedir()));
         assert!(!l.statedir().starts_with(l.cache()));
-        for durable in [l.repo(), l.catalog(), l.recipes(), l.keys(), l.state()] {
+        for durable in [l.repos(), l.catalog(), l.recipes(), l.keys(), l.state()] {
             assert!(durable.starts_with(l.statedir()), "{durable:?} must be durable");
             assert!(!durable.starts_with(l.cache()), "{durable:?} must not be cache");
         }

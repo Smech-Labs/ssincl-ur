@@ -212,7 +212,7 @@ pub fn resolve(
             .into_iter()
             .map(|l| Layer {
                 registry_root: layout.recipes().join(&l.registry),
-                repo: layout.repo().join(&l.repo),
+                repo: layout.repos().join(&l.repo),
                 // Default to the per-target <name>-bumps, matching discovery
                 // and the other watchers; an explicit `closure` still wins.
                 closure: l.closure.unwrap_or_else(|| format!("{}-bumps", l.registry)),
@@ -221,7 +221,7 @@ pub fn resolve(
             .collect()
     };
 
-    let floor = file.floor.map(|name| layout.repo().join(name));
+    let floor = file.floor.map(|name| layout.repos().join(name));
     let designer_bin = file.designer_mcp.as_deref().unwrap_or(designer_mcp_bin);
     // designer-mcp takes no path: its tree is the deployment layout.
     let designer_command = vec![designer_bin.to_string(), "serve".to_string()];
@@ -393,7 +393,7 @@ mod tests {
         let layout = Layout::under(root.path());
         let r = resolve(&layout, Some(&cfg), "fallback").unwrap();
         assert_eq!(r.interval, Duration::from_secs(120));
-        assert_eq!(r.reconciler.floor, Some(Layout::under(root.path()).repo().join("Buildroot-1.5")));
+        assert_eq!(r.reconciler.floor, Some(Layout::under(root.path()).repos().join("Buildroot-1.5")));
         assert_eq!(r.designer_command[0], "/opt/designer-mcp");
         assert_eq!(r.reconciler.layers[0].closure, "base-bumps"); // default <name>-bumps
         assert_eq!(r.reconciler.layers[1].closure, "custom"); // explicit override
