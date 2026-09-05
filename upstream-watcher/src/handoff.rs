@@ -141,6 +141,20 @@ impl McpHandoff {
         }
         Ok(Self { command })
     }
+
+    fn call(&self, tool: &str, args: serde_json::Value) -> Result<serde_json::Value, Error> {
+        let mut cmd = Command::new(&self.command[0]);
+        cmd.args(&self.command[1..]);
+        let mut server = mcp_stdio::SpawnedClient::spawn(&mut cmd)
+            .map_err(|e| handoff_err(format!("spawn {:?}: {e}", self.command[0])))?;
+        let client = server.client();
+        client
+            .initialize("upstream-watcher", version_stamp::VERSION)
+            .map_err(|e| handoff_err(format!("initialize: {e}")))?;
+        client
+            .tool_call(tool, args)
+            .map_err(|e| handoff_err(format!("{tool}: {e}")))
+    }
 }
 
 impl DesignerHandoff for McpHandoff {
@@ -151,45 +165,25 @@ impl DesignerHandoff for McpHandoff {
                 submission.recipe_dir.display()
             )));
         }
-        let mut cmd = Command::new(&self.command[0]);
-        cmd.args(&self.command[1..]);
-        let mut server = mcp_stdio::SpawnedClient::spawn(&mut cmd)
-            .map_err(|e| handoff_err(format!("spawn {:?}: {e}", self.command[0])))?;
-        let client = server.client();
-        client
-            .initialize("upstream-watcher", version_stamp::VERSION)
-            .map_err(|e| handoff_err(format!("initialize: {e}")))?;
-        let receipt = client
-            .tool_call(
-                "candidate_submit",
-                json!({
-                    "closure": submission.closure,
-                    "name": submission.name,
-                    "recipe_path": submission.recipe_dir.display().to_string(),
-                    "upstream": submission.upstream,
-                    // Self-identify so the designer attributes the candidate
-                    // (watcher bump vs cve-watcher vs hand-seeded operator
-                    // recipe) on the review surface.
-                    "origin": submission.origin,
-                    "cause": submission.cause,
-                }),
-            )
-            .map_err(|e| handoff_err(format!("candidate_submit: {e}")))?;
+        let receipt = self.call(
+            "candidate_submit",
+            json!({
+                "closure": submission.closure,
+                "name": submission.name,
+                "recipe_path": submission.recipe_dir.display().to_string(),
+                "upstream": submission.upstream,
+                // Self-identify so the designer attributes the candidate
+                // (watcher bump vs cve-watcher vs hand-seeded operator
+                // recipe) on the review surface.
+                "origin": submission.origin,
+                "cause": submission.cause,
+            }),
+        )?;
         parse_receipt(&receipt)
     }
 
     fn target_info(&self, target_id: &str) -> Result<Option<TargetInfo>, Error> {
-        let mut cmd = Command::new(&self.command[0]);
-        cmd.args(&self.command[1..]);
-        let mut server = mcp_stdio::SpawnedClient::spawn(&mut cmd)
-            .map_err(|e| handoff_err(format!("spawn {:?}: {e}", self.command[0])))?;
-        let client = server.client();
-        client
-            .initialize("upstream-watcher", version_stamp::VERSION)
-            .map_err(|e| handoff_err(format!("initialize: {e}")))?;
-        let row = client
-            .tool_call("target_inspect", json!({ "id": target_id }))
-            .map_err(|e| handoff_err(format!("target_inspect: {e}")))?;
+        let row = self.call("target_inspect", json!({ "id": target_id }))?;
         Ok(target_info_from(&row))
     }
 
@@ -200,30 +194,12 @@ impl DesignerHandoff for McpHandoff {
                 submission.app_dir.display()
             )));
         }
-        let mut cmd = Command::new(&self.command[0]);
-        cmd.args(&self.command[1..]);
-        let mut server = mcp_stdio::SpawnedClient::spawn(&mut cmd)
-            .map_err(|e| handoff_err(format!("spawn {:?}: {e}", self.command[0])))?;
-        let client = server.client();
-        client
-            .initialize("upstream-watcher", version_stamp::VERSION)
-            .map_err(|e| handoff_err(format!("initialize: {e}")))?;
-        let receipt = client
-            .tool_call("rust_plan", rust_plan_args(submission))
-            .map_err(|e| handoff_err(format!("rust_plan: {e}")))?;
+        let receipt = self.call("rust_plan", rust_plan_args(submission))?;
         parse_plan_receipt(&receipt)
     }
 
     fn resume_closure(&self, closure: &str) -> Result<(), Error> {
-        let mut cmd = Command::new(&self.command[0]);
-        cmd.args(&self.command[1..]);
-        let mut server = mcp_stdio::SpawnedClient::spawn(&mut cmd)
-            .map_err(|e| handoff_err(format!("spawn {:?}: {e}", self.command[0])))?;
-        let client = server.client();
-        client
-            .initialize("upstream-watcher", version_stamp::VERSION)
-            .map_err(|e| handoff_err(format!("initialize: {e}")))?;
-        match client.tool_call("closure_resume", json!({ "name": closure })) {
+        match self.call("closure_resume", json!({ "name": closure })) {
             Ok(_) => Ok(()),
             // Resume is a "leave nothing paused" guarantee, not a state
             // transition we need to own: designer rejects resuming a
@@ -231,7 +207,7 @@ impl DesignerHandoff for McpHandoff {
             // wanted. Treating that as failure parked the whole rust-root
             // lane on a red row every pass.
             Err(e) if already_running(&e.to_string()) => Ok(()),
-            Err(e) => Err(handoff_err(format!("closure_resume: {e}"))),
+            Err(e) => Err(e),
         }
     }
 }
