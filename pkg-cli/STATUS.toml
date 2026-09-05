@@ -38,6 +38,19 @@ were checked to fail with the load call disabled -- otherwise they would have
 been passing on the metadata cache's own weaker check. Two of them wipe the
 cache first, which is the case that motivated the location choice.
 
+Verified against the live repos: a first run records Sandcastle-Base at 1479
+and Sandcastle-Common at 6925; raising Common's stored floor by hand makes the
+next run refuse with "went backwards" and exit 1, the refused run leaves the
+floor where it was, and restoring it resolves again.
+
+OPEN, operator-facing. A floor that is legitimately ahead of the repo -- a
+machine restored from backup, or a repo rebuilt from version 1 -- refuses
+every command with no remedy in the message, and the fix (delete the file
+under <state-root>/trust/, named by a digest) is undiscoverable. Deliberately
+not solved by a --reset-floor flag in this pass: a flag that clears rollback
+state is also the flag an attacker most wants an operator talked into using,
+so what it should look like is a real design question and not a quick add.
+
 2026-09-05 (streams reach the client): `stream` is recorded in the drop-in,
 a chain spanning two product lines is refused at add, and `repo list` shows it.
 
