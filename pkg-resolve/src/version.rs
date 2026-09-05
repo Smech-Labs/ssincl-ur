@@ -30,14 +30,13 @@ impl VersionConstraint {
         if trimmed.is_empty() || trimmed == "*" {
             return Ok(VersionConstraint::Any);
         }
-        let mut atoms = Vec::new();
-        for piece in trimmed.split(',') {
-            let piece = piece.trim();
-            if piece.is_empty() {
-                return Err(ResolutionError::BadConstraint(s.to_string()));
-            }
-            atoms.push(Atom::parse(piece)?);
-        }
+        let atoms = trimmed
+            .split(',')
+            .map(|piece| match piece.trim() {
+                "" => Err(ResolutionError::BadConstraint(s.to_string())),
+                piece => Atom::parse(piece),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(VersionConstraint::All(atoms))
     }
 
@@ -71,8 +70,7 @@ impl std::fmt::Display for VersionConstraint {
 
 impl Atom {
     fn parse(s: &str) -> Result<Self, ResolutionError> {
-        let bad = || ResolutionError::BadConstraint(s.to_string());
-        let bytes = s.as_bytes();
+        // Two-character operators first: ">=" must not be read as ">".
         let (op, rest) = if let Some(rest) = s.strip_prefix(">=") {
             (Op::Ge, rest)
         } else if let Some(rest) = s.strip_prefix("<=") {
@@ -81,18 +79,18 @@ impl Atom {
             (Op::Eq, rest)
         } else if let Some(rest) = s.strip_prefix("!=") {
             (Op::Ne, rest)
-        } else if !bytes.is_empty() && bytes[0] == b'>' {
-            (Op::Gt, &s[1..])
-        } else if !bytes.is_empty() && bytes[0] == b'<' {
-            (Op::Lt, &s[1..])
-        } else if !bytes.is_empty() && bytes[0] == b'=' {
-            (Op::Eq, &s[1..])
+        } else if let Some(rest) = s.strip_prefix('>') {
+            (Op::Gt, rest)
+        } else if let Some(rest) = s.strip_prefix('<') {
+            (Op::Lt, rest)
+        } else if let Some(rest) = s.strip_prefix('=') {
+            (Op::Eq, rest)
         } else {
             (Op::Eq, s)
         };
         let version = rest.trim();
         if version.is_empty() {
-            return Err(bad());
+            return Err(ResolutionError::BadConstraint(s.to_string()));
         }
         Ok(Atom { op, version: version.to_string() })
     }
