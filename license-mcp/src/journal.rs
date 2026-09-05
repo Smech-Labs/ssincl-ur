@@ -710,9 +710,6 @@ impl Journal {
             .map_err(Into::into)
     }
 
-    /// Every unknown that hasn't been resolved yet, oldest
-    /// first. Powers the curation UI "things waiting for me to
-    /// classify" pane.
     /// Every unknown attached to one scan, oldest first. Powers
     /// the scan-detail review endpoint (the human-facing "what did
     /// this scan fail to identify" view).
@@ -809,6 +806,9 @@ impl Journal {
         Ok((pattern_id, spdx))
     }
 
+    /// Every unknown that hasn't been resolved yet, oldest first.
+    /// The curation queue in raw per-row form; the review surfaces
+    /// use [`Self::list_unresolved_groups`] instead.
     pub fn list_unresolved_unknowns(&self) -> Result<Vec<UnknownRow>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, scan_id, label, snippet, created_at, \
