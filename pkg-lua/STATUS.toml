@@ -2,8 +2,69 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/pkg-lua.md"
 progress_pct = 100
-last_updated = "2026-07-27"
+last_updated = "2026-09-04"
 notes = """
+2026-09-04 (simplify sweep, quality only -- no behaviour change).
+phase stays "stable" and api_stable stays true, both reaffirmed
+deliberately: the public surface is byte-identical before and after
+(`rg '^\\s*pub ' src/` diffs empty once file order is normalised), and
+so is every `unsafe` line in `src/` (same proof, empty). The four
+dependents -- autobuilder-core, pkg-build, version-line,
+upstream-watcher -- check clean.
+
+The pass ran under a deliberate restriction: nothing inside an unsafe
+block, and nothing in the functions that build or tear down the lua
+state, seal the globals, register host functions, or implement the two
+caps. That is most of this crate, so the permitted region was small and
+the pass is correspondingly short. Four commits:
+
+  f9ccfe64  three module-header doc claims that had gone stale. lib.rs
+            named `sys` and `sandbox` as the only modules re-allowing
+            unsafe -- `host_api` does too, across ten call sites, and an
+            audit run against the old wording would have skipped them.
+            sandbox.rs still called the host-function API "forthcoming".
+            sys.rs justified its `allow(dead_code)` by pointing at a
+            `mod sys_smoke` that does not exist anywhere in the crate.
+  9a212b9c  `require_deps` spelled the package-namespace mapping out
+            three times; one generic helper now names it once.
+  73c10dae  the two `source_tree` marshalling tests shared a 24-line
+            FileEntry fixture by copy; now by name.
+  68917b2c  four claims the crate stated in prose and nowhere else.
+
+Test totals: 72 tests before, 76 after (27 sandbox unit, 9 escape,
+21 host_api, 4 perf, 15 safe_stdlib). The four additions:
+
+  - memory_charges_persist_across_runs -- the module doc says the cap
+    is sandbox-wide. Adding `live_bytes.set(0)` to `run` fails this
+    test and no other.
+  - every_registration_of_a_name_drops_at_teardown -- `register`'s doc
+    says a shadowed closure lives until teardown. The existing drop
+    test registers one closure, so a Drop reclaiming only the last
+    entry would leak every shadowed one and still pass; swapping the
+    drain for a `pop` fails this test and no other.
+  - re_registering_a_name_dispatches_to_the_newest_closure -- the
+    overwrite half of that same sentence.
+  - register_rejects_a_name_containing_a_nul_byte -- the crate's only
+    untested CString::new failure path.
+
+Two findings are recorded outside this file because acting on them was
+out of scope. First, `require_deps` builds `Capability::package(k)`
+straight from a lua table key with no emptiness check, while
+pkg-format's own TOML path runs every key through
+`validate::check_capability_name` -- which is `pub(crate)`, so pkg-lua
+cannot call it today. A recipe writing `requires = {[""] = "1"}` gets a
+Capability that the parse path would refuse. Cross-crate; maintainer
+call. Second, the three lua table-walk loops in host_api.rs
+(require_path_list, read_string_map_field, read_provide_map_field) are
+the same skeleton three times, each wholly inside its own unsafe block
+-- the leak fix in 0e0fa6f0 had to be applied to all three. A safe
+`LuaContext` iteration primitive would collapse them and let host_api
+drop `allow(unsafe_code)` entirely. Both belong to a careful pass
+inside the restricted region, not to a quality sweep.
+
+Also carried forward, unchanged from the 2026-07-27 entry: the spec doc
+`docs/components/pkg-lua.md` still lags (docs/ is a shared file).
+
 2026-07-27 (review sweep, BLOCKER -- BREAKING API CHANGE despite
 api_stable = true; see the last paragraph): host functions now return
 Result<i32, String> and only the trampoline raises a lua error.
