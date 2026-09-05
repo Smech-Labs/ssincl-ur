@@ -17,6 +17,7 @@ pub mod sets;
 pub mod store;
 pub mod subpkg;
 pub mod triggers;
+pub mod trust_state;
 pub mod units;
 pub mod userns;
 pub mod verbose;
@@ -1054,17 +1055,48 @@ fn tuf_client(
         path: root_path.to_path_buf(),
         source,
     })?;
-    let client = std::sync::Arc::new(
-        pkg_fetch_blob::TufClient::with_root_bytes(url.to_string(), &root_bytes)
-            .map_err(|e| Error::InvalidArg(e.to_string()))?
-            // targets.json is the last per-command cost that grows with the
-            // repo: 4.0 MiB against Common, and every command re-downloaded
-            // it. It only changes when the repo rolls, and the timestamp says
-            // whether it has.
-            .with_metadata_cache(pkg_fetch_blob::MetadataCache::new(cache::metadata_dir())),
-    );
+    let mut client = pkg_fetch_blob::TufClient::with_root_bytes(url.to_string(), &root_bytes)
+        .map_err(|e| Error::InvalidArg(e.to_string()))?
+        // targets.json is the last per-command cost that grows with the
+        // repo: 4.0 MiB against Common, and every command re-downloaded
+        // it. It only changes when the repo rolls, and the timestamp says
+        // whether it has.
+        .with_metadata_cache(pkg_fetch_blob::MetadataCache::new(cache::metadata_dir()));
+    // What this machine has already trusted for this repo, so a replayed older
+    // set is refused rather than installed. Absent means first contact, which
+    // is not something to refuse.
+    if let Some(floor) = trust_state::load(url, root_path) {
+        client = client.with_trusted_versions(floor);
+    }
+    let client = std::sync::Arc::new(client);
     map.insert(key, client.clone());
     Ok(client)
+}
+
+/// Persist what every client this command built ended up trusting.
+///
+/// Once at the end of the command rather than after each refresh: a command
+/// reads a repo several times through one client, the versions cannot move
+/// while it does, and the floor is only useful to the NEXT command. Doing it
+/// here also means one place has to be right about not recording a client
+/// that verified nothing.
+pub fn record_trusted_versions() {
+    let Some(registry) = CLIENTS.get() else {
+        return;
+    };
+    let Ok(map) = registry.lock() else {
+        return;
+    };
+    for ((url, root_path), client) in map.iter() {
+        let seen = client.observed_versions();
+        // All zeroes is "this client never verified anything" -- it was built
+        // and then the command failed, or took a path that asks nothing.
+        // Writing it would erase the floor instead of raising it.
+        if seen == pkg_fetch_blob::TrustedVersions::default() {
+            continue;
+        }
+        trust_state::record(url, root_path, seen);
+    }
 }
 
 /// Is this a repo we could not reach, rather than one that answered wrongly?

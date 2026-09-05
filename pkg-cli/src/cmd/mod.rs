@@ -135,6 +135,10 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
         Vec::new()
     };
     let config = crate::common::config::load(&cli.config).map_err(Error::InvalidArg)?;
+    // Published once rather than threaded through: the readers that build TUF
+    // clients sit several frames down, a process is one command, and one
+    // command is one state root.
+    crate::common::trust_state::set_root(&cli.state_root);
     let ctx = Ctx {
         state_root: cli.state_root,
         repo_dir: cli.repo,
@@ -156,6 +160,10 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
         Command::CheckUpdate(a) => check_update::run(&ctx, a),
         other => dispatch_unit(other, &ctx).map(|()| ExitCode::SUCCESS),
     };
+    // Raise this machine's rollback floor by whatever the command verified.
+    // After the command, including a failed one: a set that was verified was
+    // verified, and the reason the command failed is usually not the repo.
+    crate::common::record_trusted_versions();
     // Whatever happened, the terminal goes back to the operator with no
     // half-drawn line on it.
     crate::common::progress::clear();

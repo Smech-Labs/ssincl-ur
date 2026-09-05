@@ -4,6 +4,40 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 88
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (the rollback floor is wired, and now actually protects a run):
+
+`pkg` remembers, per repo, the metadata versions it has already trusted, and
+refuses a set that has gone backwards from them. The mechanism landed inert
+last commit -- nothing called with_trusted_versions, so no deployed client
+detected a replay. It is live now: tuf_client() loads the floor when it builds
+a client, and dispatch() raises it once, after the command.
+
+The state lives under --state-root, deliberately NOT beside the metadata cache
+in $HOME. Two reasons, and both are load-bearing rather than tidy. A cache is
+something an operator is entitled to delete, and deleting this one would
+silently switch the protection off. And $HOME differs between the operator who
+runs `pkg check-update` and the root that runs `pkg upgrade`, so the two would
+keep separate, weaker floors for the same machine. What a machine has trusted
+is a property of the machine. Same argument as staged blobs; see cache.rs.
+
+Advisory, never fatal. A read-only state root, a missing directory, a
+truncated file: all read as "no floor recorded", which is the first-contact
+case. A hardening measure that can fail a command is a way to break every
+command.
+
+Recorded field-wise max, not overwrite. The cached path reports a timestamp
+and leaves snapshot/targets at zero, and those must keep the values they had;
+and two overlapping commands must not let the one that started earlier lower
+the floor. All-zeroes means "verified nothing" and is never written.
+
+The floor is raised after a FAILED command too. A set that was verified was
+verified, and the reason a command failed is usually not the repo.
+
++11 tests. The five end-to-end ones play two commands against one server and
+were checked to fail with the load call disabled -- otherwise they would have
+been passing on the metadata cache's own weaker check. Two of them wipe the
+cache first, which is the case that motivated the location choice.
+
 2026-09-05 (streams reach the client): `stream` is recorded in the drop-in,
 a chain spanning two product lines is refused at add, and `repo list` shows it.
 
