@@ -901,4 +901,99 @@ mod tests {
         sb.run("if inc() ~= 3 then (nil)() end").unwrap();
         assert_eq!(counter.get(), 3, "host-side counter mismatched");
     }
+
+    #[test]
+    fn register_rejects_a_name_containing_a_nul_byte() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        let err = sb.register("bad\0name", |_ctx| Ok(0)).unwrap_err();
+        assert!(matches!(err, Error::SourceContainsNul), "got {err:?}");
+        // The rejection is local: nothing was handed to lua, so the
+        // sandbox is untouched and still usable.
+        sb.register("good", |ctx| {
+            ctx.push_integer(1);
+            Ok(1)
+        })
+        .expect("register after a rejected name");
+        sb.run("if good() ~= 1 then (nil)() end").unwrap();
+    }
+
+    #[test]
+    fn re_registering_a_name_dispatches_to_the_newest_closure() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.register("which", |ctx| {
+            ctx.push_integer(1);
+            Ok(1)
+        })
+        .unwrap();
+        sb.run("if which() ~= 1 then (nil)() end").unwrap();
+        sb.register("which", |ctx| {
+            ctx.push_integer(2);
+            Ok(1)
+        })
+        .unwrap();
+        sb.run("if which() ~= 2 then (nil)() end").unwrap();
+    }
+
+    #[test]
+    fn every_registration_of_a_name_drops_at_teardown() {
+        use std::rc::Rc;
+        struct DropCount(Rc<Cell<usize>>);
+        impl Drop for DropCount {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+
+        let count = Rc::new(Cell::new(0usize));
+        {
+            let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+            for _ in 0..3 {
+                let held = DropCount(count.clone());
+                sb.register("shadowed", move |_ctx| {
+                    let _ = &held;
+                    Ok(0)
+                })
+                .unwrap();
+            }
+            assert_eq!(
+                count.get(),
+                0,
+                "a shadowed closure must stay alive until the sandbox drops",
+            );
+        }
+        assert_eq!(
+            count.get(),
+            3,
+            "every registration under a name must drop, not just the last",
+        );
+    }
+
+    #[test]
+    fn memory_charges_persist_across_runs() {
+        // The cap is sandbox-wide, not per-run: globals a run leaves
+        // behind still count against the next one. A `live_bytes` reset
+        // in `run` would make the loop below never refuse.
+        const CAP: usize = 256 * 1024;
+        let keep = |n: usize| {
+            format!("local t = {{}}\nfor i = 1, 2000 do t[i] = i end\n_ENV.keep{n} = t")
+        };
+
+        let mut sb = LuaSandbox::create(CAP, ONE_BILLION).expect("create");
+        let mut refused_at = None;
+        for n in 0..64 {
+            if let Err(e) = sb.run(&keep(n)) {
+                assert!(matches!(e, Error::MemoryDuringRun), "got {e:?}");
+                refused_at = Some(n);
+                break;
+            }
+        }
+        let refused_at = refused_at.expect("accumulated globals must eventually hit the cap");
+        assert!(refused_at > 0, "one table alone should fit under the cap");
+
+        // Same first script, fresh sandbox, same cap: the refusal above
+        // came from what earlier runs left alive, not from one script
+        // being too big on its own.
+        let mut fresh = LuaSandbox::create(CAP, ONE_BILLION).expect("create");
+        fresh.run(&keep(0)).expect("one table fits in a fresh sandbox");
+    }
 }
