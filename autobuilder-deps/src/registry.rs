@@ -468,43 +468,8 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
         );
     }
 
-    // An empty registry has nothing to validate: required_in_closure
-    // constrains the closures of the recipes present, and with none
-    // present there are no closures and no offenders. Demanding the named
-    // recipe exist before any recipe exists is a chicken-and-egg that
-    // makes a freshly initialised registry fail to load -- the convergence
-    // page reported it as a broken registry rather than an empty one.
-    if let Some(required_str) = manifest
-        .registry
-        .required_in_closure
-        .as_deref()
-        .filter(|_| !recipes.is_empty())
-    {
-        let required = RecipeName::from(required_str);
-        if !recipes.contains_key(&required) {
-            return Err(Error::RequiredInClosureNotInRegistry {
-                required: required_str.to_string(),
-            });
-        }
-        let mut offenders: Vec<String> = Vec::new();
-        for r in recipes.values() {
-            if r.name == required {
-                continue;
-            }
-            if r.stage_max == Stage::Stage0 {
-                continue;
-            }
-            if !recipe_closure_contains(&recipes, &r.name, &required) {
-                offenders.push(r.name.0.clone());
-            }
-        }
-        if !offenders.is_empty() {
-            offenders.sort();
-            return Err(Error::RequiredInClosureMissing {
-                required: required_str.to_string(),
-                offenders: offenders.join(", "),
-            });
-        }
+    if let Some(required) = manifest.registry.required_in_closure.as_deref() {
+        check_required_in_closure(&recipes, required)?;
     }
 
     Ok(Registry {
@@ -658,38 +623,65 @@ fn direct_deps(r: &RecipeRef) -> impl Iterator<Item = &RecipeName> {
         .chain(r.build_deps_host_only.iter())
 }
 
-/// Returns true iff `target` is reachable from `start` by walking
-/// build-dep edges transitively through the registry. Deps that name a
-/// recipe not in the registry are silently skipped here -- they surface
-/// as `UnknownDep` when [`order`] runs, which is the right layer for
-/// that error.
-fn recipe_closure_contains(
+/// Assert that every non-bootstrap recipe's build-dep closure reaches
+/// `required`. Exempt: `required` itself (it cannot depend on itself),
+/// and recipes that build only against the seed.
+///
+/// "Which recipes reach `required`" is one property of the whole graph,
+/// so this is a single reverse-reachability pass out from `required`
+/// rather than a forward walk per recipe. Deps naming a recipe not in
+/// the registry contribute no edge -- they surface as `UnknownDep` when
+/// [`order`] runs, which is the right layer for that error.
+fn check_required_in_closure(
     recipes: &BTreeMap<RecipeName, RecipeRef>,
-    start: &RecipeName,
-    target: &RecipeName,
-) -> bool {
-    let mut visited: BTreeSet<&RecipeName> = BTreeSet::new();
-    let mut queue: VecDeque<&RecipeName> = VecDeque::new();
-    if let Some(r) = recipes.get(start) {
-        for d in direct_deps(r) {
-            if visited.insert(d) {
+    required: &str,
+) -> Result<(), Error> {
+    // An empty registry has nothing to validate, and demanding the named
+    // recipe exist before any recipe exists is a chicken-and-egg that
+    // makes a freshly initialised registry fail to load -- the
+    // convergence page reported it as a broken registry rather than an
+    // empty one.
+    if recipes.is_empty() {
+        return Ok(());
+    }
+    let required = RecipeName::from(required);
+    let Some(required_ref) = recipes.get_key_value(&required).map(|(k, _)| k) else {
+        return Err(Error::RequiredInClosureNotInRegistry {
+            required: required.0,
+        });
+    };
+
+    let mut dependents: BTreeMap<&RecipeName, Vec<&RecipeName>> = BTreeMap::new();
+    for r in recipes.values() {
+        for dep in direct_deps(r) {
+            dependents.entry(dep).or_default().push(&r.name);
+        }
+    }
+
+    let mut reaches: BTreeSet<&RecipeName> = BTreeSet::new();
+    let mut queue: VecDeque<&RecipeName> = VecDeque::from([required_ref]);
+    while let Some(n) = queue.pop_front() {
+        for &d in dependents.get(n).into_iter().flatten() {
+            if reaches.insert(d) {
                 queue.push_back(d);
             }
         }
     }
-    while let Some(name) = queue.pop_front() {
-        if name == target {
-            return true;
-        }
-        if let Some(r) = recipes.get(name) {
-            for d in direct_deps(r) {
-                if visited.insert(d) {
-                    queue.push_back(d);
-                }
-            }
-        }
+
+    let mut offenders: Vec<&str> = recipes
+        .values()
+        .filter(|r| r.name != required && !builds_only_against_seed(r))
+        .filter(|r| !reaches.contains(&r.name))
+        .map(|r| r.name.0.as_str())
+        .collect();
+    if !offenders.is_empty() {
+        offenders.sort();
+        return Err(Error::RequiredInClosureMissing {
+            required: required.0,
+            offenders: offenders.join(", "),
+        });
     }
-    false
+    Ok(())
 }
 
 /// Parse an optional `[stage]` bound, defaulting when absent. Builds
