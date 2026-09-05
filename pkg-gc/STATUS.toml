@@ -2,8 +2,52 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-gc.md"
 progress_pct = 90
-last_updated = "2026-09-02"
+last_updated = "2026-09-04"
 notes = """
+2026-09-04 (simplification pass, /simplify -- no behavior change
+intended): every live-state source is now read once per
+check_removable_set instead of once per candidate. process_blocker
+called proc_maps::scan itself and module_blocker called
+proc_modules::loaded itself; both now share a LazyScan<T> memo built in
+check_removable_set. Measured with temporary instrumentation: a
+two-candidate set went from 2 /proc walks to 1, a three-module set from
+3 reads of /proc/modules to 1.
+
+Both stay lazy, which is the part worth guarding. The walk happens on
+the first candidate that actually has regular files, the read on the
+first that actually ships a .ko, so a set settled by DT_NEEDED evidence
+alone, or one whose candidates ship nothing mappable, still touches
+neither file. Two new tests pin that
+(a_candidate_with_no_regular_files_never_walks_proc,
+a_candidate_with_no_kernel_module_never_reads_proc_modules); each was
+confirmed to fail with its emptiness check removed.
+
+One semantic change worth naming: candidates in a set are now judged
+against a single /proc snapshot rather than a fresh walk apiece, so a
+process that starts or exits mid-loop is no longer visible to some
+candidates and not others. More self-consistent, but different.
+
+Same pass, smaller: the five copies of "walk manifest.files, keep
+FileEntry::Regular" collapsed into crate::regular_files (check.rs x4 plus
+restart.rs); parse_maps' dedup-by-rescan became a set, since a maps file
+carries one line per segment and the rescan was quadratic in them; the
+loaded-module membership test became a BTreeSet lookup; the /proc parsers
+lost three Err-to-skip matches, five commented iter.next() lines and a
+dead is_empty guard; and the test helpers stopped carrying two copies
+each of `install` and of the pid-maps writer. 67 tests green.
+
+Corrections to the 2026-07-27 open list below. The component doc no
+longer omits ScanUnavailable/Scanner -- docs/components/pkg-gc.md carries
+both, so that item is closed. The proc_maps.rs per-entry swallow and the
+needs_restart pid = -1 sentinel are both still open, re-confirmed from
+inside the lane this pass and filed in SIMPLIFY-OPENS.md with the
+downstream evidence: nothing in pkg-install or pkg-cli tests for
+pid == -1, so the sentinel reaches pkg-cli's JSON as a real-looking
+process. The elf-dispatch dedup with pkg-strip is now a third copy, not
+a second -- autobuilder-core/src/elf.rs carries the same no-slurp
+open-and-read idiom, with an EISDIR guard pkg-gc lacks. That wrapper
+belongs in elf-read; out of this lane.
+
 2026-09-02 (mutation run, cargo-mutants 27.1.0):
 68 mutants: 58 caught, 0 missed, 10 unviable. 100% kill rate. The
 fail-open ELF liveness scan repaired on 2026-07-27 (the sweep's most
