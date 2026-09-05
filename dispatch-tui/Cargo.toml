@@ -1,0 +1,39 @@
+[package]
+name = "dispatch-tui"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+rust-version = "1.85"
+description = "Terminal console for the privileged operator ceremonies the dispatch API deliberately cannot perform: signing-key provisioning against the gated trust key directory, with unit status and log views to follow. Resolves every path through deploy-env and every topology fact through the layout API."
+
+[lib]
+
+[[bin]]
+name = "dispatch-tui"
+path = "src/main.rs"
+
+[dependencies]
+# Every path this tool touches is resolved here. The scripts it replaces
+# hardcoded a data root that has since moved twice.
+deploy-env = { path = "../deploy-env" }
+# Topology is read and reloaded over the daemon's UDS API; key material
+# never is. See docs/design/topology-store.md, "Trust material -- gated".
+uds-http = { path = "../uds-http" }
+dispatch-token = { path = "../dispatch-token" }
+autobuilder-api = { path = "../autobuilder-api" }
+# Seeds are minted here rather than shelling to `openssl rand`, so the
+# secret is a Zeroizing buffer that never reaches argv, a pipe or a log.
+pkg-sign = { path = "../pkg-sign" }
+version-stamp = { path = "../version-stamp" }
+hex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# Raw-mode termios and fchmod. No terminal toolkit: this binary runs as
+# root against key material, so its dependency graph stays inside the
+# workspace. Revisit if the UI outgrows a list and a confirm dialog.
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

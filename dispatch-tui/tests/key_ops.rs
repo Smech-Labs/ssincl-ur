@@ -1,0 +1,263 @@
+//! The provisioning ceremony, against a fake daemon that behaves like the
+//! real one: `reload-trust` re-reads the key directory off disk, exactly as
+//! `overlay_trust_keys` does, so these exercise the real apply path.
+
+use dispatch_tui::client::{LayoutApi, Snapshot};
+use dispatch_tui::error::Error;
+use dispatch_tui::ops::key::{self, Need};
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+
+struct Fake {
+    json: String,
+    /// Reload re-reads the disk, like the daemon. Off means the endpoint
+    /// answers without noticing a newly installed seed, which is how a
+    /// silent half-provisioned repo is modelled.
+    honest_reload: bool,
+    reloads: Cell<u32>,
+}
+
+impl Fake {
+    fn new(json: impl Into<String>) -> Fake {
+        Fake {
+            json: json.into(),
+            honest_reload: true,
+            reloads: Cell::new(0),
+        }
+    }
+
+    fn deaf(mut self) -> Fake {
+        self.honest_reload = false;
+        self
+    }
+
+    fn parse(&self) -> Snapshot {
+        serde_json::from_str(&self.json).expect("fixture parses")
+    }
+}
+
+impl LayoutApi for Fake {
+    fn snapshot(&self) -> Result<Snapshot, Error> {
+        Ok(self.parse())
+    }
+
+    fn reload_trust(&self) -> Result<Snapshot, Error> {
+        self.reloads.set(self.reloads.get() + 1);
+        let mut snap = self.parse();
+        if self.honest_reload {
+            for r in &mut snap.repos {
+                if r.url.is_none() {
+                    if let Some(p) = &r.trust.signing_key_path {
+                        r.trust.has_signing_key = Path::new(p).exists();
+                    }
+                }
+            }
+        }
+        Ok(snap)
+    }
+}
+
+/// One local repo, unkeyed, whose seed belongs in `dir`.
+fn local(dir: &Path, name: &str) -> String {
+    format!(
+        r#"{{"registries":[],"repos":[{{
+            "name":"{name}","root":"/repos/{name}","kind":"native",
+            "realizes":"buildroot","primary":true,"scratch_floor":false,
+            "buildroot_repo":"Buildroot-4.5",
+            "watch":{{"upstream":true,"cve":true,"bump":true,"malware":true}},
+            "trust":{{"trust_root_path":"/trust/{name}.root.json",
+                     "has_signing_key":false,"trust_root_present":false,
+                     "signing_key_path":"{}/{name}.seed"}}}}]}}"#,
+        dir.display()
+    )
+}
+
+#[test]
+fn an_unknown_repo_is_refused_with_the_names_that_do_exist() {
+    let d = tempfile::tempdir().unwrap();
+    let api = Fake::new(local(d.path(), "Buildroot-5.1"));
+    let err = key::plan(&api.snapshot().unwrap(), "Buildroot-5.2").unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("not in the topology"), "{msg}");
+    assert!(msg.contains("Buildroot-5.1"), "{msg}");
+}
+
+#[test]
+fn a_federated_mirror_is_refused_because_its_seed_would_be_inert() {
+    let json = r#"{"registries":[],"repos":[{
+        "name":"Peer","root":"/repos/Peer","kind":"native",
+        "url":"http://peer.example/Peer","primary":false,"scratch_floor":false,
+        "watch":{"upstream":false,"cve":false,"bump":false,"malware":false},
+        "trust":{"trust_root_path":"/trust/peer.root.json",
+                 "has_signing_key":false,"trust_root_present":true,
+                 "signing_key_path":"/keys/Peer.seed"}}]}"#;
+    let api = Fake::new(json);
+    let snap = api.snapshot().unwrap();
+    assert_eq!(key::survey(&snap)[0].need(), Need::Mirror);
+    let msg = key::plan(&snap, "Peer").unwrap_err().to_string();
+    assert!(msg.contains("read-only"), "{msg}");
+    assert!(msg.contains("inert"), "{msg}");
+}
+
+#[test]
+fn a_repo_that_already_has_a_key_is_refused_rather_than_rekeyed() {
+    let d = tempfile::tempdir().unwrap();
+    let json =
+        local(d.path(), "Base").replace("\"has_signing_key\":false", "\"has_signing_key\":true");
+    let api = Fake::new(json);
+    let snap = api.snapshot().unwrap();
+    assert_eq!(key::survey(&snap)[0].need(), Need::Ready);
+    let msg = key::plan(&snap, "Base").unwrap_err().to_string();
+    assert!(msg.contains("already has a signing key"), "{msg}");
+    assert!(msg.contains("enroll"), "{msg}");
+}
+
+#[test]
+fn a_seed_the_daemon_has_not_loaded_asks_for_a_reload_not_a_second_key() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("Buildroot-5.1.seed"), "00".repeat(32)).unwrap();
+    let api = Fake::new(local(d.path(), "Buildroot-5.1"));
+    let snap = api.snapshot().unwrap();
+    assert_eq!(key::survey(&snap)[0].need(), Need::Unloaded);
+    let msg = key::plan(&snap, "Buildroot-5.1").unwrap_err().to_string();
+    assert!(msg.contains("reload trust instead"), "{msg}");
+    // The existing seed is still there: a refusal never touches key material.
+    assert!(d.path().join("Buildroot-5.1.seed").exists());
+}
+
+#[test]
+fn a_deployment_with_no_gated_key_dir_has_nowhere_to_write() {
+    let json = r#"{"registries":[],"repos":[{
+        "name":"Base","root":"/repos/Base","kind":"native",
+        "primary":true,"scratch_floor":false,
+        "watch":{"upstream":true,"cve":true,"bump":true,"malware":true},
+        "trust":{"trust_root_path":"/trust/base.root.json",
+                 "has_signing_key":false,"trust_root_present":true}}]}"#;
+    let api = Fake::new(json);
+    let snap = api.snapshot().unwrap();
+    assert_eq!(key::survey(&snap)[0].need(), Need::Ungated);
+    let msg = key::plan(&snap, "Base").unwrap_err().to_string();
+    assert!(msg.contains("gates no trust key directory"), "{msg}");
+}
+
+#[test]
+fn provisioning_writes_a_private_seed_and_reports_the_public_half() {
+    let d = tempfile::tempdir().unwrap();
+    let api = Fake::new(local(d.path(), "Buildroot-5.1"));
+    let plan = key::plan(&api.snapshot().unwrap(), "Buildroot-5.1").unwrap();
+    let out = key::apply(&plan, &api).unwrap();
+
+    assert!(out.loaded, "the daemon should report the key after reload");
+    assert_eq!(api.reloads.get(), 1);
+
+    let seed = std::fs::read_to_string(&out.seed_path).unwrap();
+    assert_eq!(seed.len(), 65, "64 hex + newline");
+    assert!(seed.trim().bytes().all(|b| b.is_ascii_hexdigit()));
+
+    // The reported identity is the public half of the seed that landed --
+    // not a digest of the secret, which is what the shell script printed.
+    let derived = pkg_sign::PrivateKey::from_seed_hex(seed.trim())
+        .unwrap()
+        .public_key();
+    assert_eq!(out.public_key, pkg_sign::encode_pubkey(&derived));
+    assert_ne!(
+        out.public_key,
+        seed.trim(),
+        "the secret is not the identity"
+    );
+}
+
+#[test]
+fn the_installed_seed_is_readable_only_by_its_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let api = Fake::new(local(d.path(), "Buildroot-5.1"));
+    let plan = key::plan(&api.snapshot().unwrap(), "Buildroot-5.1").unwrap();
+    let out = key::apply(&plan, &api).unwrap();
+    let mode = std::fs::metadata(&out.seed_path)
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "mode was {:o}", mode & 0o777);
+}
+
+#[test]
+fn provisioning_leaves_no_temp_file_behind() {
+    let d = tempfile::tempdir().unwrap();
+    let api = Fake::new(local(d.path(), "Buildroot-5.1"));
+    let plan = key::plan(&api.snapshot().unwrap(), "Buildroot-5.1").unwrap();
+    key::apply(&plan, &api).unwrap();
+    let left: Vec<PathBuf> = std::fs::read_dir(d.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.to_string_lossy().contains(".tmp."))
+        .collect();
+    assert!(left.is_empty(), "temp files left: {left:?}");
+}
+
+#[test]
+fn a_seed_that_appears_between_plan_and_apply_is_not_overwritten() {
+    let d = tempfile::tempdir().unwrap();
+    let api = Fake::new(local(d.path(), "Buildroot-5.1"));
+    let plan = key::plan(&api.snapshot().unwrap(), "Buildroot-5.1").unwrap();
+
+    // Someone else installs a key in the window the plan was open.
+    let existing = "ab".repeat(32);
+    std::fs::write(&plan.seed_path, format!("{existing}\n")).unwrap();
+
+    let err = key::apply(&plan, &api).unwrap_err().to_string();
+    assert!(err.contains("Nothing was overwritten"), "{err}");
+    let now = std::fs::read_to_string(&plan.seed_path).unwrap();
+    assert_eq!(now.trim(), existing, "an existing key was clobbered");
+}
+
+#[test]
+fn a_write_the_daemon_does_not_pick_up_is_not_reported_as_success() {
+    let d = tempfile::tempdir().unwrap();
+    let api = Fake::new(local(d.path(), "Buildroot-5.1")).deaf();
+    let plan = key::plan(&api.snapshot().unwrap(), "Buildroot-5.1").unwrap();
+    let out = key::apply(&plan, &api).unwrap();
+    assert!(plan.seed_path.exists(), "the seed did land");
+    assert!(
+        !out.loaded,
+        "the daemon reported no key; that is not success"
+    );
+}
+
+#[test]
+fn the_owner_comes_from_the_key_directory_not_from_this_process() {
+    use std::os::unix::fs::MetadataExt;
+    let d = tempfile::tempdir().unwrap();
+    let api = Fake::new(local(d.path(), "Buildroot-5.1"));
+    let plan = key::plan(&api.snapshot().unwrap(), "Buildroot-5.1").unwrap();
+    let dir = std::fs::metadata(d.path()).unwrap();
+    assert_eq!(plan.owner, (dir.uid(), dir.gid()));
+
+    key::apply(&plan, &api).unwrap();
+    let seed = std::fs::metadata(&plan.seed_path).unwrap();
+    assert_eq!((seed.uid(), seed.gid()), (dir.uid(), dir.gid()));
+}
+
+#[test]
+fn an_unknown_field_in_the_layout_response_is_not_a_parse_failure() {
+    let json = r#"{"registries":[],"repos":[{
+        "name":"Base","root":"/repos/Base","kind":"native",
+        "primary":true,"scratch_floor":false,"something_new":42,
+        "watch":{"upstream":true,"cve":true,"bump":true,"malware":true},
+        "trust":{"trust_root_path":"/t.json","has_signing_key":true,
+                 "trust_root_present":true,"future_field":"x"}}],
+        "a_whole_new_section":[]}"#;
+    let snap: Snapshot = serde_json::from_str(json).unwrap();
+    assert_eq!(key::survey(&snap)[0].need(), Need::Ready);
+}
+
+#[test]
+fn reload_alone_reports_what_the_daemon_now_holds() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("Buildroot-5.1.seed"), "cd".repeat(32)).unwrap();
+    let api = Fake::new(local(d.path(), "Buildroot-5.1"));
+    let rows = key::reload(&api).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].need(), Need::Ready);
+}
