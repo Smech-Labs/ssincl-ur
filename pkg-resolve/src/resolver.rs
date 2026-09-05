@@ -182,6 +182,9 @@ impl<'a> Resolver<'a> {
 
     pub fn explain_failure(&self, err: &ResolutionError) -> String {
         match err {
+            // Render the Conflict itself, not the enum: the variant's Display
+            // prefixes "constraint conflict:", which reads as a second header
+            // after "resolution failed:".
             ResolutionError::Conflict(c) => format!("resolution failed: {}", c),
             other => format!("resolution failed: {}", other),
         }
@@ -777,11 +780,11 @@ impl<'a> Session<'a> {
                     let other_id = PackageId::new(name, sub);
                     final_set
                         .iter()
-                        .find(|other| {
+                        .any(|other| {
                             PackageId::from_manifest(other) == other_id
                                 && constraint_obj.matches(&other.package.version)
                         })
-                        .map(|_| other_id)
+                        .then_some(other_id)
                 } else {
                     final_set
                         .iter()
