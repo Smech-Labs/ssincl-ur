@@ -426,16 +426,16 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
             }
         }
 
-        let stage_min = match recipe_toml.stage.min.as_deref() {
-            Some(s) => Stage::from_str(s)
-                .map_err(|e| stage_with_recipe(e, &recipe_toml.recipe.name))?,
-            None => Stage::MIN_DEFAULT,
-        };
-        let stage_max = match recipe_toml.stage.max.as_deref() {
-            Some(s) => Stage::from_str(s)
-                .map_err(|e| stage_with_recipe(e, &recipe_toml.recipe.name))?,
-            None => Stage::MAX_DEFAULT,
-        };
+        let stage_min = parse_stage(
+            recipe_toml.stage.min.as_deref(),
+            Stage::MIN_DEFAULT,
+            &recipe_toml.recipe.name,
+        )?;
+        let stage_max = parse_stage(
+            recipe_toml.stage.max.as_deref(),
+            Stage::MAX_DEFAULT,
+            &recipe_toml.recipe.name,
+        )?;
 
         let build_deps_needed = recipe_toml
             .build_deps
@@ -652,13 +652,16 @@ fn recipe_closure_contains(
     false
 }
 
-fn stage_with_recipe(err: Error, recipe: &str) -> Error {
-    match err {
-        Error::StageUnknown { value, .. } => Error::StageUnknown {
+/// Parse an optional `[stage]` bound, defaulting when absent. Builds
+/// `StageUnknown` with the recipe name already in it; `Stage::from_str`
+/// alone cannot know which recipe it is parsing for.
+fn parse_stage(value: Option<&str>, default: Stage, recipe: &str) -> Result<Stage, Error> {
+    match value {
+        Some(s) => Stage::from_str(s).map_err(|_| Error::StageUnknown {
             recipe: recipe.to_string(),
-            value,
-        },
-        other => other,
+            value: s.to_string(),
+        }),
+        None => Ok(default),
     }
 }
 
