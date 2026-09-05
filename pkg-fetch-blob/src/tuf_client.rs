@@ -465,8 +465,18 @@ impl TufClient {
         self
     }
 
-    /// The versions this refresh settled on, for the caller to persist as the
-    /// next run's floor. Zeroes before a successful refresh.
+    /// The versions this client verified, for the caller to persist as the
+    /// next run's floor.
+    ///
+    /// A client that only took the cached path never builds a view, but it did
+    /// verify a timestamp -- signature, expiry and the floor itself -- and
+    /// that is the role a replay has to move backwards. Reporting it with the
+    /// other three left at zero lets a caller raise the floor per role and
+    /// keep what it already had for the rest; a machine whose cache stays warm
+    /// would otherwise never advance past its last full refresh.
+    ///
+    /// All zeroes means nothing was verified at all, and must not be persisted
+    /// over an existing floor.
     pub fn observed_versions(&self) -> TrustedVersions {
         match self.view.get() {
             Some(v) => TrustedVersions {
@@ -475,7 +485,14 @@ impl TufClient {
                 snapshot: v.verified.snapshot.version,
                 targets: v.verified.targets.version,
             },
-            None => TrustedVersions::default(),
+            None => match self.timestamp.get() {
+                Some((_, ts)) => TrustedVersions {
+                    root: self.trusted_root().version,
+                    timestamp: ts.version,
+                    ..TrustedVersions::default()
+                },
+                None => TrustedVersions::default(),
+            },
         }
     }
 

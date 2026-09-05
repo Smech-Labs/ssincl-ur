@@ -1124,3 +1124,53 @@ fn cached_fetch_follows_a_rotation_that_retires_the_role_key() {
         "{err}"
     );
 }
+
+// A machine whose metadata cache stays warm takes the cheap path every time
+// and never builds a view. It still verified a timestamp, and if that is not
+// reported the persisted floor never moves past the last full refresh.
+#[test]
+fn the_cached_path_still_reports_the_timestamp_it_verified() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+    TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .fetch_target_cached(&cache, PINS_KEY)
+        .unwrap()
+        .unwrap();
+
+    let warm = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let hit = warm.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    assert_eq!(hit.source, pkg_fetch_blob::TargetSource::Cache);
+
+    let seen = warm.observed_versions();
+    assert_eq!(seen.root, 1);
+    assert_eq!(seen.timestamp, hit.timestamp_version);
+    assert_eq!(
+        (seen.snapshot, seen.targets),
+        (0, 0),
+        "roles this path never fetched are left for the caller to keep"
+    );
+}
+
+// Nothing verified is not a floor of zero -- it is no floor at all, and a
+// caller must be able to tell the difference before it overwrites one.
+#[test]
+fn a_client_that_did_nothing_reports_no_versions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+
+    let idle = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    assert_eq!(
+        idle.observed_versions(),
+        pkg_fetch_blob::TrustedVersions::default()
+    );
+}
