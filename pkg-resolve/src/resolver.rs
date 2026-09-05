@@ -308,10 +308,9 @@ struct Session<'a> {
     /// version so two builds sharing an N-V-R (the same package from two
     /// repos in a consume stack) do not collide onto one entry.
     chosen: BTreeMap<PackageId, BTreeMap<String, &'a Manifest>>,
-    /// State at session start. Vec lets multi-installable packages hold
-    /// several manifests per id; for single-installable the Vec has at
-    /// most one entry.
-    initial_installed: BTreeMap<PackageId, Vec<&'a Manifest>>,
+    /// State at session start. Read straight from the caller's view: it
+    /// already groups by id, and a session never mutates it.
+    state: Option<&'a StateView>,
     /// Specific instances slated for removal. `Goal::Remove(id)` expands
     /// to one Selected per installed instance; `Goal::RemoveOne(sel)`
     /// adds just that one. The set is keyed by Selected so the
@@ -340,20 +339,11 @@ impl<'a> Session<'a> {
         mode: ResolveMode,
         relax: bool,
     ) -> Self {
-        let mut initial_installed: BTreeMap<PackageId, Vec<&Manifest>> = BTreeMap::new();
-        if let Some(s) = state {
-            for m in s.manifests() {
-                initial_installed
-                    .entry(PackageId::from_manifest(m))
-                    .or_default()
-                    .push(m);
-            }
-        }
         Self {
             repo,
             holds: BTreeSet::new(),
             chosen: BTreeMap::new(),
-            initial_installed,
+            state,
             explicit_remove: BTreeSet::new(),
             queue: VecDeque::new(),
             mode,
@@ -374,11 +364,12 @@ impl<'a> Session<'a> {
         Err(err)
     }
 
-    fn installed_versions(&self, id: &PackageId) -> Vec<&'a Manifest> {
-        self.initial_installed
-            .get(id)
-            .map(|v| v.to_vec())
-            .unwrap_or_default()
+    fn installed_versions(&self, id: &PackageId) -> &'a [Manifest] {
+        self.state.map(|s| s.versions(id)).unwrap_or(&[])
+    }
+
+    fn initial_manifests(&self) -> impl Iterator<Item = &'a Manifest> {
+        self.state.into_iter().flat_map(StateView::manifests)
     }
 
     fn chosen_for_id(&self, id: &PackageId) -> Vec<&'a Manifest> {
@@ -663,7 +654,6 @@ impl<'a> Session<'a> {
             // candidates, so the two sides agree on policy.
             let best_installed = installed
                 .iter()
-                .copied()
                 .filter(|m| !self.is_removed(m) && constraint.matches(&m.package.version))
                 .max_by(|a, b| nvr_cmp(a, b));
             if let Some(m) = best_installed {
@@ -674,7 +664,7 @@ impl<'a> Session<'a> {
                 }
                 return Ok(());
             }
-            if let Some(any) = installed.first().copied() {
+            if let Some(any) = installed.first() {
                 if !any.multi_installable.enabled && self.holds.contains(&id) {
                     return Err(ResolutionError::HoldViolated {
                         id,
@@ -714,15 +704,11 @@ impl<'a> Session<'a> {
         // keeps the two satisfy paths consistent in their choice
         // semantics.
         let candidate_from_state: Option<&'a Manifest> = self
-            .initial_installed
-            .values()
-            .flat_map(|ms| ms.iter().copied())
+            .initial_manifests()
             .filter(|m| {
-                if self.is_removed(m) {
-                    return false;
-                }
-                let sel = Selected::from_manifest(m);
-                !self.chosen_contains(&sel) && provides(m, &w.key, constraint)
+                provides(m, &w.key, constraint)
+                    && !self.is_removed(m)
+                    && !self.chosen_contains(&Selected::from_manifest(m))
             })
             .max_by(|a, b| nvr_cmp(a, b));
         if let Some(m) = candidate_from_state {
@@ -754,7 +740,7 @@ impl<'a> Session<'a> {
     /// side by side.
     fn final_manifests(&self) -> Vec<&'a Manifest> {
         let mut out: Vec<&'a Manifest> = Vec::new();
-        for (id, installed) in &self.initial_installed {
+        for (id, installed) in self.state.into_iter().flat_map(StateView::buckets) {
             for m in installed {
                 if self.is_removed(m) {
                     continue;
@@ -770,12 +756,12 @@ impl<'a> Session<'a> {
                     // version of the same id: drop the initial entry.
                     continue;
                 }
-                out.push(*m);
+                out.push(m);
             }
         }
         for inner in self.chosen.values() {
             for m in inner.values() {
-                out.push(*m);
+                out.push(m);
             }
         }
         out
@@ -828,11 +814,7 @@ impl<'a> Session<'a> {
         if self.explicit_remove.is_empty() {
             return Ok(());
         }
-        let initial_set: Vec<&Manifest> = self
-            .initial_installed
-            .values()
-            .flat_map(|v| v.iter().copied())
-            .collect();
+        let initial_set: Vec<&Manifest> = self.initial_manifests().collect();
         let final_set = self.final_manifests();
         for m in &final_set {
             let dependent = PackageId::from_manifest(m);
@@ -938,8 +920,7 @@ impl<'a> Session<'a> {
                     install.push(sel);
                     continue;
                 }
-                let prev = installed[0];
-                let from = Selected::from_manifest(prev);
+                let from = Selected::from_manifest(&installed[0]);
                 upgrade.push((from, sel));
             }
         }

@@ -201,6 +201,10 @@ impl StateView {
         self.by_id.get(id).map(|v| v.as_slice()).unwrap_or(&[])
     }
 
+    pub(crate) fn buckets(&self) -> impl Iterator<Item = (&PackageId, &[Manifest])> {
+        self.by_id.iter().map(|(id, v)| (id, v.as_slice()))
+    }
+
     pub fn ids(&self) -> impl Iterator<Item = &PackageId> {
         self.by_id.keys()
     }
