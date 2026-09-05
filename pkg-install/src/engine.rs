@@ -266,11 +266,9 @@ impl<'r, 's> Engine<'r, 's> {
         // pkg-tar carry; resolving it needs OS-specific tricks
         // (overlayfs / btrfs subvolume swap) that don't belong here.
         let staging = self.rootfs.join(".pkg-install-staging");
-        let _staging_guard = StagingGuard::arm(&staging);
-        // Wipe any leftover from a previously-crashed apply: pre-fix
-        // there might be partial state from a failed extract that
-        // shipped real files onto rootfs; we cannot recover those, but
-        // we can at least start clean.
+        let _staging_guard = StagingGuard(staging.clone());
+        // Whatever a previously-crashed apply left behind is not ours to
+        // promote.
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging).map_err(|source| Error::Staging {
             path: staging.clone(),
@@ -298,10 +296,6 @@ impl<'r, 's> Engine<'r, 's> {
         // All payloads extracted and hashed against their manifests.
         // Promote staged files into rootfs.
         promote_staging_to_rootfs(&staging, &self.rootfs)?;
-        // Successful promote: disarm the guard so we don't wipe the
-        // (now-empty) staging dir during normal return -- the dir is
-        // gone anyway because the walk removed it.
-        _staging_guard.disarm();
 
         maybe_crash_at("after-extract-before-commit");
 
@@ -443,9 +437,8 @@ impl<'r, 's> Engine<'r, 's> {
             // unlink walk must not trust that: validate independently so
             // a path that escaped rootfs can never reach remove_file /
             // remove_dir. Skip (do not unlink) on rejection.
-            let abs = match safe_rootfs_join(&self.rootfs, fe.path()) {
-                Some(abs) => abs,
-                None => continue,
+            let Some(abs) = safe_rootfs_join(&self.rootfs, fe.path()) else {
+                continue;
             };
             match fe {
                 FileEntry::Regular(_) | FileEntry::Symlink(_) => {
@@ -703,32 +696,17 @@ fn canonical_sha256_hex(manifest: &pkg_format::Manifest) -> String {
     hex::encode(digest)
 }
 
-/// RAII guard that wipes the staging directory on Drop unless
-/// `disarm` is called first. Used during `apply_with` so that any
-/// early return from the extract or promote phases leaves rootfs in
-/// its pre-apply shape and not littered with half-extracted files.
-struct StagingGuard {
-    path: PathBuf,
-    armed: bool,
-}
-
-impl StagingGuard {
-    fn arm(path: &Path) -> Self {
-        Self {
-            path: path.to_path_buf(),
-            armed: true,
-        }
-    }
-    fn disarm(mut self) {
-        self.armed = false;
-    }
-}
+/// Wipes the staging directory on Drop, so an early return from the extract
+/// or promote phases leaves rootfs in its pre-apply shape rather than
+/// littered with half-extracted files. A successful promote has already
+/// drained and removed the directory, which makes the drop a no-op -- except
+/// where the walk's own final `remove_dir` failed, and there the wipe is what
+/// we wanted anyway.
+struct StagingGuard(PathBuf);
 
 impl Drop for StagingGuard {
     fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -736,9 +714,11 @@ impl Drop for StagingGuard {
 /// would not stay confined under it. Manifest paths are absolute; after
 /// stripping leading slashes every component must be `Normal` -- a `..`
 /// (`ParentDir`), a `.` (`CurDir`), a residual `RootDir`, or an empty
-/// path returns `None`. This mirrors pkg-payload's `manifest_to_relative`
-/// traversal rejection so the unlink walk cannot dereference an
-/// out-of-rootfs path independently of the extract path that produced it.
+/// path returns `None`. Deliberately independent of pkg-payload's own
+/// `manifest_to_relative` -- that one is private, and the point is that the
+/// unlink walk cannot dereference an out-of-rootfs path on the strength of a
+/// check some other crate is believed to have made. The two are not identical:
+/// an interior `.` normalizes away here and is a hard error there.
 fn safe_rootfs_join(rootfs: &Path, manifest_path: &str) -> Option<PathBuf> {
     let rel = Path::new(manifest_path.trim_start_matches('/'));
     let mut any = false;
@@ -825,14 +805,11 @@ fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error>
     /// the property the promote step exists to provide.
     fn promote_across_devices(src: &Path, dst: &Path, ft: &std::fs::FileType) -> Result<(), Error> {
         use std::os::unix::fs::PermissionsExt;
-        let (dir, name) = match (dst.parent(), dst.file_name()) {
-            (Some(d), Some(n)) => (d, n),
-            _ => {
-                return Err(Error::Promote {
-                    path: dst.to_path_buf(),
-                    source: std::io::Error::other("no parent directory to promote into"),
-                });
-            }
+        let (Some(dir), Some(name)) = (dst.parent(), dst.file_name()) else {
+            return Err(Error::Promote {
+                path: dst.to_path_buf(),
+                source: std::io::Error::other("no parent directory to promote into"),
+            });
         };
         let tmp = dir.join(format!(".pkg-install.{}.tmp", name.to_string_lossy()));
         let _ = std::fs::remove_file(&tmp);
@@ -906,9 +883,7 @@ fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error>
                 // File or symlink: atomic rename. Auto-replaces if a
                 // file is already at the dest path (upgrade case).
                 if let Some(parent) = rootfs_path.parent() {
-                    if !parent.exists() {
-                        std::fs::create_dir_all(parent).map_err(at(parent))?;
-                    }
+                    std::fs::create_dir_all(parent).map_err(at(parent))?;
                 }
                 match std::fs::rename(&staging_path, &rootfs_path) {
                     Ok(()) => {}

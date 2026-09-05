@@ -119,7 +119,7 @@ impl std::fmt::Display for RemoveBlocker {
 /// How many blockers a refusal spells out before summarizing. Enough to act
 /// on, not a wall of text: a transaction touching a shared library can block
 /// on hundreds of consumers, and the first few are representative.
-pub const NAMED_BLOCKERS: usize = 10;
+const NAMED_BLOCKERS: usize = 10;
 
 /// The blockers as indented lines, named and explained, for a refusal or a
 /// bypass report.
@@ -134,7 +134,8 @@ pub fn describe_blockers(blockers: &[RemoveBlocker]) -> String {
     for b in blockers.iter().take(NAMED_BLOCKERS) {
         out.push_str(&format!("\n  {b}"));
     }
-    if let Some(rest) = blockers.len().checked_sub(NAMED_BLOCKERS).filter(|n| *n > 0) {
+    let rest = blockers.len().saturating_sub(NAMED_BLOCKERS);
+    if rest > 0 {
         out.push_str(&format!("\n  ... and {rest} more"));
     }
     out
