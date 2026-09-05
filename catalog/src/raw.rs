@@ -172,7 +172,7 @@ pub(crate) fn convert(
             retention_runs: sr.retention_runs,
             retention_days: sr.retention_days,
         };
-        if stage_repos.insert(name.clone(), decl).is_some() {
+        if stage_repos.insert(name, decl).is_some() {
             return Err(Error::DuplicateName {
                 kind: "stage_repo",
                 name: sr.name,
@@ -192,7 +192,7 @@ pub(crate) fn convert(
             url: rr.url,
             tuf_root,
         };
-        if release_repos.insert(name.clone(), decl).is_some() {
+        if release_repos.insert(name, decl).is_some() {
             return Err(Error::DuplicateName {
                 kind: "release_repo",
                 name: rr.name,
@@ -223,7 +223,7 @@ pub(crate) fn convert(
             publishes_to,
             stage_max: rr.stage_max,
         };
-        if recipe_registries.insert(name.clone(), decl).is_some() {
+        if recipe_registries.insert(name, decl).is_some() {
             return Err(Error::DuplicateName {
                 kind: "recipe_registry",
                 name: rr.name,
@@ -276,7 +276,7 @@ pub(crate) fn convert(
             shape: ir.shape,
             consumes,
         };
-        if image_registries.insert(name.clone(), decl).is_some() {
+        if image_registries.insert(name, decl).is_some() {
             return Err(Error::DuplicateName {
                 kind: "image_registry",
                 name: ir.name,
