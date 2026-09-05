@@ -2,8 +2,62 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-state.md"
 progress_pct = 95
-last_updated = "2026-09-02"
+last_updated = "2026-09-04"
 notes = """
+2026-09-04 (simplify pass, quality only): 8 commits, ef6c3ba5..b6bb5f9d.
+75 tests green before, 76 after. Public API frozen for the pass (four
+dependents, two being committed to the same day): every `pub` line in
+src/ is byte-identical before and after, 48 items. The durability
+surface -- StoreLock::acquire, Transaction begin/add/commit/rollback/
+Drop/fsync_dir/maybe_crash_at, Plan write_durably/read/validate,
+write_applied_marker, State::open, recover_orphan_txns, recover_one,
+roll_back_per_plan, write_roots, Roots::load -- was not touched at all;
+transaction.rs, lock.rs, roots.rs, error.rs, id.rs and lib.rs are
+unmodified. What changed: PathIndex now uses a HashMap rather than a
+BTreeMap (it is point-queried only, and the ordered inserts were the
+largest cost in State::open after the walk); PathIndex::build uses
+pkg_format::FileEntry::path instead of a local variant match;
+walk_subpkgs lost its dead name_root parameter, clearing the crate's
+one clippy warning; check_same_filesystem's a/b parameters became
+installed/staging; and the test suite grew shared fixtures
+(wait_for_marker, HELPER_BIN, assert_staging_empty, sole_txn_dir, and a
+Scenario/spawn_parked pair replacing five hand-rolled helper spawns).
+One test was added: a contested path claimed by two packages resolves
+to the greatest PackageId, which nothing covered and which the index
+rewrite rests on.
+
+Three findings from that pass are defects rather than style, filed in
+SIMPLIFY-OPENS.md and NOT acted on here:
+  * A subpkg deeper than MAX_SUBPKG_SEGMENTS (4) is accepted by
+    pkg_format::check_subpkg, which has no segment cap, so Transaction
+    ::add commits it -- but Plan::read then rejects its own plan and
+    State::open fails permanently after any interrupted commit over
+    that package. Verified. Latent (shipped subpkgs are 1-2 segments),
+    but it fails in the worst direction.
+  * open_readonly takes no lock, so a reader inside a live commit's
+    rename window observes removes that have not committed and may be
+    rolled back. Verified deterministically via the after-removes-
+    before-adds fail point. Contradicts the "no partial state visible
+    to other readers" invariant in docs/components/pkg-state.md:61.
+    A shared flock on a read-only fd would restore the invariant and
+    keep the unprivileged-reader property the 2026-07-27 change bought.
+  * check_no_mode_conflict consults the pre-state, never self.removes,
+    so removing single-instance kernel/bin and adding multi-installable
+    kernel/bin in ONE transaction is rejected while the same pair split
+    across two succeeds. pkg-install builds the one-transaction shape.
+    Verified.
+
+Corrections to the notes below: the 2026-07-27 "Not done here"
+paragraph is stale (both doc gaps are fixed in
+docs/components/pkg-state.md); the 2026-07-25 claim that the
+walk_subpkgs clippy warning is untouched no longer applies (the
+parameter is gone); and the 2026-06-04 claim that pkg-format is the
+blocker for sharing the path-component rule is wrong twice over --
+pkg_format::check_name accepts "..", and repo_layout::
+is_safe_path_component is public, already a dependency, and named by
+docs/design/foundations.md as the predicate this mirror should
+collapse onto.
+
 2026-09-02 (mutation run, cargo-mutants 27.1.0):
 122 mutants: 96 caught, 0 missed, 26 unviable. 100% kill rate. Slowest
 run of the sweep at 2h20m for 122 mutants -- the flock and two-process
