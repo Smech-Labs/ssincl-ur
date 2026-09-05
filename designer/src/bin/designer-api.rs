@@ -82,14 +82,19 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         .map(PathBuf::from)
         .or_else(|| {
             let name = stage_repo.as_deref().unwrap_or("stage-dev");
-            dirs.root.parent().map(|d| d.join("repo").join(name))
+            dirs.root.parent().map(|d| d.join("repos").join(name))
         });
-    // The dispatcher publishes per-job scratch builds to the `scratch`
-    // sibling of the stage repo (repo/scratch next to repo/stage-dev).
-    let scratch_root = scratch_stage_repo_root
-        .as_deref()
-        .and_then(|p| p.parent())
-        .map(|p| p.join("scratch"));
+    // The dispatcher publishes per-job scratch builds to `repos/scratch`,
+    // which is a child of the REPOS ROOT, not a sibling of the stage repo.
+    // Those coincide only in a flat layout: once repos are grouped, a stage
+    // repo at repos/<stream>/<name> has repos/<stream>/scratch as its
+    // sibling, which nothing ever creates -- so the per-attempt build
+    // outputs silently vanish from the review diff.
+    let scratch_root = dirs
+        .root
+        .parent()
+        .map(|d| d.join("repos").join("scratch"))
+        .filter(|p| p.is_dir());
     // Per-registry stage repo roots for the review-diff baseline: each
     // registry's declared stage repo lives beside the default one
     // (repo/Base, repo/Common, ...). Without this a common proposal's

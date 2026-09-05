@@ -1278,17 +1278,59 @@ fn merge_dir(src: &Path, dst: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Resolve the on-disk root for an input's repo. Repos are siblings under a
-/// common parent (`/data/repo/<name>`); an input tagged with the target's
-/// own repo resolves to `root` itself.
+/// Resolve the on-disk root for an input's repo.
+///
+/// A provenance record names its inputs by repo NAME, and a name is not a
+/// path: repos sit at `<base>/<name>` when they belong to no stream and at
+/// `<base>/<stream>/<name>` when they do, where the directory leaf is the
+/// bare name and the repo's own name carries the stream. Assuming the leaf
+/// equals the name -- `root.parent().join(repo_name)` -- resolves
+/// `Sandcastle-Base` to `<base>/Sandcastle/Sandcastle-Base`, which does not
+/// exist, and every input from that repo is then reported missing when it is
+/// sitting right there.
+///
+/// So the name is matched against what each candidate repo attests about
+/// itself in `metadata/provisional_pins.json`, which is signed into
+/// `targets.json`. The directory leaf is only a fallback for a repo old
+/// enough not to state a name.
 fn repo_root_for(root: &Path, repo_name: &str) -> PathBuf {
-    if root.file_name().and_then(|n| n.to_str()) == Some(repo_name) {
+    if repo_identity(root).as_deref() == Some(repo_name)
+        || root.file_name().and_then(|n| n.to_str()) == Some(repo_name)
+    {
         return root.to_path_buf();
     }
+    // Siblings of `root`, then siblings of its parent -- covering a flat
+    // layout, a grouped one, and an input from a repo in neither.
+    let levels = [root.parent(), root.parent().and_then(Path::parent)];
+    for base in levels.into_iter().flatten() {
+        let Ok(entries) = std::fs::read_dir(base) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if repo_identity(&path).as_deref() == Some(repo_name)
+                || path.file_name().and_then(|n| n.to_str()) == Some(repo_name)
+            {
+                return path;
+            }
+        }
+    }
+    // Nothing matched: name the conventional location so the error that
+    // follows points somewhere an operator can act on.
     match root.parent() {
         Some(parent) => parent.join(repo_name),
         None => root.join(repo_name),
     }
+}
+
+/// The name a repo states for itself in its pins pointer, if it states one.
+fn repo_identity(repo_root: &Path) -> Option<String> {
+    let bytes = std::fs::read(repo_root.join("metadata/provisional_pins.json")).ok()?;
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    doc.get("name")?.as_str().map(str::to_string)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1522,6 +1564,68 @@ fn read_manifest(path: &Path) -> Result<pkg_format::Manifest, Error> {
 
 #[cfg(test)]
 mod tests {
+
+    fn repo_at(base: &std::path::Path, rel: &str, attests: Option<&str>) -> PathBuf {
+        let dir = base.join(rel);
+        std::fs::create_dir_all(dir.join("metadata")).unwrap();
+        if let Some(name) = attests {
+            std::fs::write(
+                dir.join("metadata/provisional_pins.json"),
+                format!(r#"{{"schema":1,"name":"{name}","pins":{{}}}}"#),
+            )
+            .unwrap();
+        }
+        dir
+    }
+
+    // The leaf is `Base` but the repo is `Sandcastle-Base`. The old sibling
+    // guess produced <base>/Sandcastle/Sandcastle-Base and every input from
+    // that repo was reported missing while sitting right there.
+    #[test]
+    fn repo_root_for_finds_a_grouped_sibling_by_its_attested_name() {
+        let d = tempfile::tempdir().unwrap();
+        let common = repo_at(d.path(), "Sandcastle/Common", Some("Sandcastle-Common"));
+        let base = repo_at(d.path(), "Sandcastle/Base", Some("Sandcastle-Base"));
+        assert_eq!(repo_root_for(&common, "Sandcastle-Base"), base);
+    }
+
+    // A repo outside the stream (a buildroot at depth 1) is one level further.
+    #[test]
+    fn repo_root_for_finds_a_repo_one_level_above_the_stream() {
+        let d = tempfile::tempdir().unwrap();
+        let common = repo_at(d.path(), "Sandcastle/Common", Some("Sandcastle-Common"));
+        let br = repo_at(d.path(), "Buildroot-4.5", None);
+        assert_eq!(repo_root_for(&common, "Buildroot-4.5"), br);
+    }
+
+    // A flat layout still resolves by leaf, with no pins file needed.
+    #[test]
+    fn repo_root_for_still_resolves_a_flat_sibling_by_leaf() {
+        let d = tempfile::tempdir().unwrap();
+        let common = repo_at(d.path(), "Common", None);
+        let base = repo_at(d.path(), "Base", None);
+        assert_eq!(repo_root_for(&common, "Base"), base);
+    }
+
+    // An input tagged with the target's own repo resolves to the target.
+    #[test]
+    fn repo_root_for_resolves_the_targets_own_repo_to_itself() {
+        let d = tempfile::tempdir().unwrap();
+        let common = repo_at(d.path(), "Sandcastle/Common", Some("Sandcastle-Common"));
+        assert_eq!(repo_root_for(&common, "Sandcastle-Common"), common);
+    }
+
+    // Nothing matches: name the conventional sibling so the error points
+    // somewhere actionable rather than at an empty string.
+    #[test]
+    fn repo_root_for_falls_back_to_the_conventional_sibling() {
+        let d = tempfile::tempdir().unwrap();
+        let common = repo_at(d.path(), "Sandcastle/Common", Some("Sandcastle-Common"));
+        assert_eq!(
+            repo_root_for(&common, "Nope"),
+            d.path().join("Sandcastle").join("Nope")
+        );
+    }
     use super::*;
     use pkg_format::provenance::{
         Header, InputRef, KIND, OutputRef, Record, RecipeSection, SCHEMA, Signature, stub_bytes,

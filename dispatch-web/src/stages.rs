@@ -171,6 +171,12 @@ enum Role {
 /// is not part of the native-base chain (e.g. `scratch`, or a
 /// pre-rename `stage-dev`).
 fn classify(name: &str) -> Option<Role> {
+    // A repo in a stream is reported as `<stream>/<name>`; the role is a
+    // property of the repo, not of the stream it belongs to, so classify the
+    // last segment. Without this every streamed repo classified as None and
+    // dropped out of the chain view entirely -- Sandcastle/Base simply was
+    // not there, which reads as "the base repo does not exist".
+    let name = name.rsplit('/').next().unwrap_or(name);
     match name {
         "Seed" => Some(Role::Seed),
         "Base" => Some(Role::Base),
@@ -435,22 +441,88 @@ fn pick_newest(candidates: Vec<(u64, PathBuf)>) -> Option<PathBuf> {
         .map(|(_, p)| p)
 }
 
-/// Immediate child directories of `repo_root` that classify as chain
-/// repos. `scratch/` and any non-chain directory are excluded.
+/// Directories under `repo_root` that classify as chain repos, at both
+/// depths: a repo in no stream sits at `<root>/<name>`, one in a stream at
+/// `<root>/<stream>/<name>` and is reported qualified. `scratch/` and any
+/// non-chain directory are excluded.
 fn scan_stage_dirs(repo_root: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(repo_root) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| e.file_name().to_str().map(|s| s.to_string()))
-        .filter(|name| classify(name).is_some())
-        .collect()
+    fn dirs(at: &Path) -> Vec<(String, PathBuf)> {
+        let Ok(entries) = std::fs::read_dir(at) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| {
+                e.file_name()
+                    .to_str()
+                    .map(|s| (s.to_string(), e.path()))
+                    .filter(|(n, _)| n != "scratch")
+            })
+            .collect()
+    }
+    let mut out = Vec::new();
+    for (name, path) in dirs(repo_root) {
+        if classify(&name).is_some() {
+            out.push(name);
+            continue;
+        }
+        // Not a chain repo itself: possibly a stream directory. Descend once.
+        for (child, _) in dirs(&path) {
+            let qualified = format!("{name}/{child}");
+            if classify(&qualified).is_some() {
+                out.push(qualified);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
+
+    // A streamed repo classifies by its role, not by the stream it is in.
+    // Without this Sandcastle/Base classified as None and vanished from the
+    // chain view -- which reads as "the base repo does not exist".
+    #[test]
+    fn classify_reads_the_role_from_a_stream_qualified_name() {
+        assert_eq!(classify("Sandcastle/Base"), classify("Base"));
+        assert_eq!(classify("Sandcastle/Common"), classify("Common"));
+        assert_eq!(classify("Khufu/Base"), classify("Base"));
+        // A stream directory is not itself a role.
+        assert_eq!(classify("Sandcastle"), None);
+    }
+
+    #[test]
+    fn scan_stage_dirs_finds_repos_at_both_depths() {
+        let d = tempfile::tempdir().unwrap();
+        for rel in ["Seed", "Buildroot-4.5", "Sandcastle/Base", "Sandcastle/Common"] {
+            fs::create_dir_all(d.path().join(rel)).unwrap();
+        }
+        // scratch is excluded at the top level, and never descended into.
+        fs::create_dir_all(d.path().join("scratch/J1")).unwrap();
+        let mut got = scan_stage_dirs(d.path());
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                "Buildroot-4.5".to_string(),
+                "Sandcastle/Base".to_string(),
+                "Sandcastle/Common".to_string(),
+                "Seed".to_string(),
+            ]
+        );
+    }
+
+    // A directory that is neither a chain repo nor a stream holding one
+    // contributes nothing rather than being reported as a repo.
+    #[test]
+    fn scan_stage_dirs_ignores_unrelated_directories() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("dist")).unwrap();
+        fs::create_dir_all(d.path().join("Sandcastle/Base")).unwrap();
+        assert_eq!(scan_stage_dirs(d.path()), vec!["Sandcastle/Base".to_string()]);
+    }
     use super::*;
     use std::fs;
 

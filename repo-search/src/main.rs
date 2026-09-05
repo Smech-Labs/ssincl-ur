@@ -14,7 +14,7 @@
 //!
 //! See docs/components/repo-search.md.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -250,20 +250,19 @@ fn cmd_reindex(args: &[String]) -> ExitCode {
         Ok(c) => c,
         Err(e) => return fail(&format!("open {}: {e}", db_path.display())),
     };
-    // <repo-root> is the parent of per-repo roots (repo/stage0, repo/stage-dev,
-    // ...); reconcile each child directory as its own named repo.
+    // <repo-root> is the parent of per-repo roots. A repo sits at
+    // <root>/<name> when it belongs to no stream and at <root>/<stream>/<name>
+    // when it does, so both depths are reconciled and a streamed repo is named
+    // <stream>/<name> -- two streams each carrying a Base would otherwise
+    // collide under one label, and walking one level found neither.
     let mut pub_stats = repo_search::SweepStats::default();
-    match std::fs::read_dir(&repo_root) {
+    match repo_dirs(&repo_root) {
         Ok(entries) => {
-            for entry in entries.flatten() {
-                if !entry.path().is_dir() {
-                    continue;
-                }
-                let name = entry.file_name().to_string_lossy().into_owned();
+            for (name, path) in entries {
                 let r = if full {
-                    repo_search::reconcile_forced(&db, &name, &entry.path())
+                    repo_search::reconcile_forced(&db, &name, &path)
                 } else {
-                    repo_search::reconcile(&db, &name, &entry.path())
+                    repo_search::reconcile(&db, &name, &path)
                 };
                 match r {
                     Ok(s) => {
@@ -361,6 +360,61 @@ fn age(indexed_at: i64) -> String {
     } else {
         format!("{}d", secs / 86400)
     }
+}
+
+/// Every repo directory under `root`, as `(name, path)`.
+///
+/// Two depths: a repo in no stream sits at `<root>/<name>`, one in a stream at
+/// `<root>/<stream>/<name>` and is named `<stream>/<name>` so two streams each
+/// carrying a `Base` stay distinct in the index. A directory is a repo if it
+/// carries `metadata/` or `pkgs/` -- a federated mirror has no metadata of its
+/// own -- and anything else is descended into once. `scratch/` is unsigned and
+/// in-flight, and is skipped at both depths.
+fn repo_dirs(root: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+    fn is_repo(p: &Path) -> bool {
+        p.join("metadata").is_dir() || p.join("pkgs").is_dir()
+    }
+    fn children(at: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(at)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == "scratch" {
+                continue;
+            }
+            out.push((name, path));
+        }
+        Ok(out)
+    }
+    let mut out = Vec::new();
+    for (name, path) in children(root)? {
+        if is_repo(&path) {
+            out.push((name, path));
+            continue;
+        }
+        let nested: Vec<(String, PathBuf)> = children(&path)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, c)| is_repo(c))
+            .map(|(child, c)| (format!("{name}/{child}"), c))
+            .collect();
+        if nested.is_empty() {
+            // Neither a repo nor a stream holding one. Reconcile it anyway:
+            // this root is also pointed at trees that are not the canonical
+            // layout at all (a bare repo directory, a hand-assembled tree),
+            // and the walk has always tolerated those. Contributing nothing
+            // is the honest outcome when there is nothing to find.
+            out.push((name, path));
+        } else {
+            out.extend(nested);
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 fn fail(msg: &str) -> ExitCode {
