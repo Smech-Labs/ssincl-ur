@@ -3,8 +3,46 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-09-03"
+last_updated = "2026-09-05"
 notes = """
+2026-09-05 (the new-repo form suggested a path that has not existed for
+months, in grey, where it could not be clicked or copied):
+
+The topology editor's create forms derived root / trust root / registry
+path only when EVERY existing node agreed on the directory, and otherwise
+fell back to a hard-coded literal shown as a placeholder. Both halves
+failed here. This deployment has repos in two dirs (a stream and a
+stream-less repo -- the normal shape after the stream migration), so the
+agreement test never held; and the literal named `/data`, a data root the
+project moved off. What the operator saw was a grey `/data/repo/<name>`
+that vanished on the first keystroke.
+
+Suggestions are now chips: one per directory the existing nodes actually
+use, most-used first, each carrying the full path with the name already
+in it. Click to fill, then edit -- the value is in the box, visible,
+selectable, and it keeps tracking the rest of the form until it is typed
+into by hand. New `GET /local/paths` serves the deployment's canonical
+dirs from `deploy_env::Layout` so the last-resort suggestion is the
+compiled-in constant rather than a literal in the SPA that ages.
+
+The forms also asked for the union of the federated and local shapes and
+left the operator to work out which half applied. A `kind` knob (local /
+federated) now leads the repo form: it spells out what each class is,
+`url` appears only for a federated mirror, and root / trust root carry
+the meaning the picked class gives them (base-sync's mirror dir and the
+peer's pinned anchor, versus the publisher's dir and a field nothing
+reads for a local repo).
+
+modalForm grew what that needed: `kind: "choice"` knobs, `when` to drop a
+field the picked shape does not use (hidden fields are absent from the
+result, not blank), function-valued `canned` and `hint`, and `autofill`.
+`derive` is unchanged and still owns the read-only display fields (the
+trust-anchor pin dialog).
+
+Not verified in a browser: this box has no JS runtime and no browser, and
+the running service serves the installed bundle. Rust side is tested;
+the SPA changes are review-only until deployed.
+
 2026-09-03 (the token badge said nothing about why a token failed):
 designer-api now records a promotion as a git commit, so a decision needs
 a token carrying name + email. A token without them mints cleanly, passes
