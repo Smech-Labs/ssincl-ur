@@ -4,6 +4,42 @@ spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (expiry is enforced): every refresh checks all four verified
+roles against the wall clock and refuses metadata that has expired.
+
+WHY. A signature says the producer meant these bytes; it says nothing about
+WHEN. Without this a repo that stopped publishing -- key pulled, host dead, or
+an attacker replaying a captured snapshot -- serves its last good metadata
+forever and every client accepts it. Expiry is the only thing bounding how
+stale a replay can be, and check_not_expired had no production caller at all.
+
+ALL FOUR ROLES, not just timestamp. Timestamp carries the short TTL and so
+normally trips first, but a chain is only as fresh as its least fresh link.
+
+FAIL CLOSED, no skew tolerance, on two grounds. A clock far enough ahead to
+expire live metadata has already broken TLS, so that machine cannot reach the
+repo at all and this adds no new failure mode. A clock far behind cannot occur
+on a booted system: systemd clamps it forward to its compiled epoch floor --
+the mechanism behind the 2026-07 incident where every DNSSEC and TLS check
+failed `signature-expired` (SYSTEMD-EPOCH-CLOCK-BUG.md). A tolerance would
+weaken the bound without addressing either case.
+
++3 tests. One of them started life asserting something FALSE: that an expired
+snapshot behind a fresh timestamp is refused for being expired. It is refused,
+but by the hash the timestamp pins -- changing `expires` forces a re-sign and
+the re-signed bytes no longer match. Staling one role in isolation is not
+available to an attacker; the test now pins that layering instead, and says
+what expiry actually answers: a replay of an entire consistent OLD set, where
+every hash agrees and only the clock disputes it.
+
+NOT YET BITING. repo-server still writes 2099-01-01 for every role, so the
+check passes trivially on a live repo -- verified against ur-build.lan after
+the change. Shortening the TTL is the other half and is an OPERATIONAL
+decision, not a code one: at a 3-day timestamp TTL a repo that stops rolling
+breaks every client three days later, so the monitoring that notices a stalled
+roll should exist first. The settled policy is 3 days re-signed every ~3h,
+which leaves a ~69h runway.
+
 2026-09-05 (the client follows a root rotation): TufClient::refresh walks
 N+1.root.json forward from the pinned version before verifying any other role,
 adopting each hop only when pkg_tuf::verify_root accepts it against the one

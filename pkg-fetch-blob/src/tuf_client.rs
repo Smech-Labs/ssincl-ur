@@ -15,25 +15,24 @@
 //! surfaces on the EOF read, matching [`crate::VerifyingReader`]'s
 //! contract.
 //!
+//! ### What a refresh guarantees
+//!
+//! - **Root rotation is followed.** [`TufClient::refresh`] walks
+//!   `N+1.root.json` forward from the pinned version before verifying
+//!   any other role, adopting each hop only if it is both self-signed
+//!   and signed by the root before it. The pinned anchor is kept
+//!   separately from where the chain led, so what the operator chose
+//!   stays answerable. The walk is in-memory: persisting the newer
+//!   root over the pinned file is a decision for the caller, not
+//!   something a fetch should do behind an operator's back.
+//! - **Expiry is enforced.** Every refresh checks all four verified
+//!   roles against the wall clock and refuses metadata that has
+//!   expired -- the only bound on how stale a replayed snapshot can
+//!   be. Producer-side TTLs are what make it bite: a role expiring in
+//!   2099 passes trivially, so shortening them is the other half, and
+//!   an operational decision rather than a code one.
+//!
 //! ### What's not in here (yet)
-//!
-//! - **Freshness / expiry checks.** [`pkg_tuf::check_not_expired`]
-//!   exists for this and has NO production caller anywhere in the
-//!   workspace; the chain check only validates self-consistency.
-//!   Wiring it in buys nothing until the server side moves: repo-server
-//!   stamps every role -- root, targets, snapshot AND timestamp -- with
-//!   one constant, `2099-01-01T00:00:00Z`. That is not merely "expiry
-//!   off", it removes the freshness *hierarchy* TUF is built on, where
-//!   timestamp.json expires in hours precisely so it can be the signal.
-//!   `docs/design/stage-repo.md` specifies a 1-hour timestamp TTL, so
-//!   this is code diverging from an authoritative doc. Real TTLs also
-//!   need an operational commitment -- something must re-sign on that
-//!   cadence -- which is why it is not a client-side change.
-//!
-//!   Until then the timestamp-version comparison in
-//!   [`TufClient::fetch_target_cached`] is the only working freshness
-//!   protection in the system, and it only fires when the caller
-//!   already holds a cache entry.
 //!
 //! - **One snapshot per client.** [`TufClient::fetch_timestamp`]
 //!   memoizes, so every read a client serves comes from the same
@@ -45,14 +44,6 @@
 //! - **Rollback resistance.** [`pkg_tuf::check_no_rollback`] takes
 //!   a previously-trusted state. Persisting that state is the
 //!   caller's job (pkg-cli could checkpoint per `--state-root`).
-//! Root rotation IS handled: [`TufClient::refresh`] walks
-//! `N+1.root.json` forward from the pinned version before verifying
-//! any other role, adopting each hop only if it is both self-signed
-//! and signed by the root before it. The pinned anchor is kept
-//! separately from where the chain led, so what the operator chose
-//! stays answerable. The walk is in-memory -- persisting the newer
-//! root back over the pinned file is a decision for the caller, not
-//! something a fetch should do behind an operator's back.
 //! - **Conditional GET.** [`TufClient::fetch_target_cached`] avoids
 //!   re-fetching by comparing the snapshot hash a verified
 //!   `timestamp.json` pins (see [`crate::meta_cache`]), which is
@@ -358,7 +349,40 @@ impl TufClient {
             &targets_bytes,
         )
         .map_err(|e| Error::TufChain(e.to_string()))?;
+        self.check_freshness(&verified)?;
         Ok(TufView { verified })
+    }
+
+    /// Refuse metadata that has expired.
+    ///
+    /// A signature says the producer meant these bytes; it says nothing about
+    /// WHEN. Without this a repo that stopped publishing -- because its
+    /// signing key was pulled, or because an attacker is replaying a captured
+    /// snapshot -- keeps serving its last good metadata forever and every
+    /// client keeps accepting it. Expiry is the only thing that bounds how
+    /// stale a replay can be.
+    ///
+    /// All four roles, not just timestamp. Timestamp is the one with a short
+    /// TTL and so the one that normally trips first, but a chain is only as
+    /// fresh as its least fresh link, and a root that expired is a repo
+    /// nobody has re-signed in a very long time.
+    ///
+    /// Fail closed, with no tolerance for clock skew, on two grounds. A clock
+    /// far enough ahead to expire live metadata has already broken TLS, so
+    /// such a machine cannot reach the repo at all and this adds no new
+    /// failure. And a clock far behind cannot occur on a booted system:
+    /// systemd clamps it forward to its compiled epoch floor, which is the
+    /// mechanism behind the 2026-07 incident where every DNSSEC and TLS check
+    /// failed `signature-expired` (see SYSTEMD-EPOCH-CLOCK-BUG.md). Adding a
+    /// tolerance here would weaken the bound without addressing either case.
+    fn check_freshness(&self, verified: &pkg_tuf::Verified) -> Result<(), Error> {
+        let now = std::time::SystemTime::now();
+        let expired = |e: pkg_tuf::Error| Error::TufChain(e.to_string());
+        pkg_tuf::check_not_expired(&verified.root, now).map_err(expired)?;
+        pkg_tuf::check_not_expired(&verified.timestamp, now).map_err(expired)?;
+        pkg_tuf::check_not_expired(&verified.snapshot, now).map_err(expired)?;
+        pkg_tuf::check_not_expired(&verified.targets, now).map_err(expired)?;
+        Ok(())
     }
 
     /// The root every other role is verified against: where the rotation walk

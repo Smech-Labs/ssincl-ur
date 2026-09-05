@@ -335,6 +335,87 @@ fn a_repo_that_never_rotated_still_refreshes() {
     assert_eq!(client.trusted_root_version(), 1);
 }
 
+/// Re-sign one role file with a different `expires`, leaving everything else
+/// byte-identical. The signature covers the body, so the role has to be
+/// re-signed for the file to stay verifiable -- which is the point: an
+/// expired role is a correctly signed one that has simply gone stale.
+fn respin_expiry(repo: &Path, role: &str, signer: &pkg_tuf::Signer, expires: &str) {
+    let path = repo.join(format!("metadata/{role}.json"));
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    doc["signed"]["expires"] = serde_json::Value::from(expires);
+    let body = doc["signed"].clone();
+    let env = match role {
+        "timestamp" => {
+            let b: pkg_tuf::Timestamp = serde_json::from_value(body).unwrap();
+            serde_json::to_vec(&signer.sign_role(b).unwrap()).unwrap()
+        }
+        "snapshot" => {
+            let b: pkg_tuf::Snapshot = serde_json::from_value(body).unwrap();
+            serde_json::to_vec(&signer.sign_role(b).unwrap()).unwrap()
+        }
+        "targets" => {
+            let b: pkg_tuf::Targets = serde_json::from_value(body).unwrap();
+            serde_json::to_vec(&signer.sign_role(b).unwrap()).unwrap()
+        }
+        other => panic!("unsupported role {other}"),
+    };
+    std::fs::write(&path, env).unwrap();
+}
+
+// A signature says the producer meant these bytes; it says nothing about when.
+// Without the expiry check a repo that stopped publishing -- or an attacker
+// replaying a captured snapshot -- serves its last good metadata forever.
+#[test]
+fn refresh_refuses_an_expired_timestamp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    respin_expiry(tmp.path(), "timestamp", &signer, "2020-01-01T00:00:00Z");
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let err = client.refresh().expect_err("expired metadata must be refused");
+    assert!(format!("{err}").contains("expired"), "{err}");
+}
+
+// Staling one role in isolation is not something an attacker can do: the
+// signature covers the body, so changing `expires` forces a re-sign, and the
+// re-signed bytes no longer match the hash the role above pins. The two
+// checks layer -- the hash binds the set together, expiry bounds how old the
+// whole set may be -- and this pins that the inner one fires first.
+//
+// The attack expiry actually answers is replaying an entire consistent OLD
+// set, where every hash agrees and only the clock disputes it.
+#[test]
+fn a_single_role_cannot_be_staled_without_breaking_the_hash_chain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    respin_expiry(tmp.path(), "snapshot", &signer, "2020-01-01T00:00:00Z");
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let err = client.refresh().expect_err("a re-signed snapshot breaks the hash");
+    assert!(format!("{err}").contains("hash mismatch"), "{err}");
+}
+
+// The producer still writes far-future expiries, so a live repo must keep
+// refreshing. This is what says the check is not simply refusing everything.
+#[test]
+fn refresh_accepts_metadata_that_has_not_expired() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    client.refresh().expect("unexpired metadata refreshes");
+}
+
 #[test]
 fn refresh_returns_verified_chain_and_lists_published_target() {
     let tmp = tempfile::tempdir().unwrap();
