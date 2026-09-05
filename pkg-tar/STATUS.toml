@@ -2,8 +2,72 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tar.md"
 progress_pct = 80
-last_updated = "2026-06-14"
+last_updated = "2026-09-05"
 notes = """
+2026-09-05 (simplify pass): quality-only sweep over the committed
+source; no diff to review, so the criteria were applied to the crate
+as it stands. Four commits, 66 tests green before and after, public
+surface byte-identical (rg '^\\s*pub ' content-compared pre/post).
+
+  - collect_entries/emit_tar_zst now thread Cow<[u8]> instead of
+    owned Vec<u8>. write_bundle used to hold a second full copy of
+    every payload blob and all three role envelopes from the start
+    of the sort until the emit finished; at MAX_TOTAL_BYTES that is
+    64 GiB of avoidable copy. Manifest bytes stay Owned (they are
+    genuinely produced by canonical_bytes); blobs and role JSON are
+    borrowed from the caller's Closure/TufSnapshot. Both fns are
+    private. Output verified byte-identical against a bundle written
+    before the change, and the extracted tree hashes identically.
+  - decode_payload_sha256 uses hex::decode_to_slice into the array
+    rather than hex::decode into a Vec plus a copy (matches what
+    read.rs already did). The lowercase-hex shape check ahead of it
+    is untouched, so what it rejects is unchanged.
+  - validate_closure's referenced set: BTreeSet -> HashSet. Nothing
+    consumed the ordering.
+  - CleanupGuard::commit_all walks one owning iterator instead of
+    reverse/pop/reverse. Same order, same committed_count, same
+    remainder left in self.staged for the armed Drop; the four
+    cleanup_guard_tests pin all of it and pass untouched.
+  - Two comments corrected rather than trimmed: closure()'s rustdoc
+    claimed to borrow when it deep-clones (STATUS has said "heavy
+    clone" since 2026-05-12; only the rustdoc was wrong), and the
+    cumulative-cap comment credited checked_add where the code uses
+    saturating_add.
+
+Archive path safety was treated as off limits and NO validation code
+was modified. reject_unsafe_rel, parse_blob_path, categorize_entry's
+prefix routing and the four DoS cap checks are byte-identical to
+their pre-pass form; the only edit anywhere near them is the
+saturating_add comment above. Three reviewers traced the boundary
+independently and none found a traversal or validation hole.
+
+Deferred items are filed in the workspace-root SIMPLIFY-OPENS.md
+under "pkg-tar -- 2026-09-05" and are NOT acted on here. Two are
+worth naming in this file:
+
+  - write_bundle cannot emit a bundle whose pkgs/ key exceeds 100
+    bytes. header.set_path on a GNU header errors above that and the
+    call is not routed through builder.append_data, which is what
+    emits a long-name entry. Verified: a 113-byte key fails with
+    Error::Io("provided value is too long"). pkg-payload hit this
+    and fixed it; pkg-tar and recipe-bundle did not. Reachable with
+    a long package name plus an escaped subpkg. Not fixed here --
+    the fix changes the on-disk archive format, which this pass
+    froze.
+  - The reader accepts a pkgs/ entry on the "/pkg-meta" suffix alone
+    and never checks the tar path against manifest_key of the
+    manifest inside. Two entries at different tar paths carrying the
+    same NVRA both verify, both appear in manifests(), and both
+    stage to one destination on extract; last rename wins. Not a
+    traversal issue (extract_to_repo re-derives every path and gates
+    it through reject_unsafe_rel) but an integrity gap, and a
+    /code-review matter rather than a cleanup.
+
+api_stable stays false, but note the path recorded on 2026-06-14 is
+complete: the surface has not shifted in three months and both named
+upstream gates are clear. Flipping it is a maintainer call, recorded
+in SIMPLIFY-OPENS.md.
+
 2026-06-14 (mutation pass): re-ran cargo mutants -p pkg-tar. 98
 mutants: 84 caught, 0 missed, 14 unviable -- 100% kill rate. Killed the
 one residual left below (read.rs:465 stage_file `+=` -> `*=`). The
