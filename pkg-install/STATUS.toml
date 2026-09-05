@@ -2,8 +2,65 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-09-02"
+last_updated = "2026-09-04"
 notes = """
+2026-09-04: quality pass over the crate (no behavior asked for; one
+behavior change landed because a reuse finding turned out to be
+load-bearing).
+
+The one that mattered: `scan_remove_blockers` built its post-state
+`incoming` set by hand-inlining `ManifestSource::full`'s lookup
+against `self.repo`. Every mutating pkg-cli command resolves against
+a `Facet::Resolve` index, which keeps only /usr/bin and /usr/sbin
+file entries, so `post_paths` carried no .so and no .ko for anything
+incoming -- and the two path-keyed arms of `still_supplied`
+(RunningProcessHolds, KernelModuleHolds) could only ever be satisfied
+by an already-installed package. The kernel-rebuild case this crate
+documents did not hold in production: same-path kvm-intel.ko blocked,
+and needs_reboot came back empty. Every test built a full RepoIndex,
+a facet no production caller uses, which is why nothing caught it.
+Now reads `self.manifests`; `post_state_suppression_survives_a_head_only_index`
+in tests/manifest_source.rs wires it the way pkg-cli does and fails
+without the fix. The whole post-state is now built only when the scan
+actually returned blockers -- it exists solely to explain them away,
+and incoming manifests may each be a fresh read and parse.
+
+Other changes, all behavior-preserving: estimated_disk is summed off
+the FetchSpec list instead of re-walking the closure through a second,
+by_digest-only lookup (`sum_install_bytes` and `repo_manifest` are
+gone -- the latter skipped the `exact` precedence added to
+disambiguate same-digest candidates); dispatch_triggers collects
+changed paths through a set, so an upgrade stops naming each of its
+paths twice; StagingGuard lost its armed/disarm pair; three
+match/nesting sites flattened; the crash helper's two apply modes
+share a driver. derive_fetches got its doc comment back -- the
+relabel commit had glued it onto is_relabel. Comment volume in
+engine.rs is down from 346 lines to ~250, cutting incident reports
+and before/after narratives while keeping the WHY.
+
+NOT done, needs a maintainer call: the `replaced_not_removed`
+allowlist in scan_remove_blockers forgives an upgrade-old both
+userspace blocker kinds outright, whatever the post-state says.
+docs/design/install.md:89 says the opposite -- "The line is drawn by
+path, not by 'is this an upgrade'" -- and the comment justifying it
+cited a spec TODO that does not exist. It hides two real breakages
+(an upgrade that drops a soname a retained binary still DT_NEEDs, and
+one that stops shipping a path a live process has mapped). Now that
+`still_supplied` reads full manifests it should be deletable, and the
+suite stays green without it, but removing it widens what refuses on
+a live system. Left in place with the divergence spelled out in the
+comment.
+
+Also surfaced, not touched: pkg-gc's `check_removable_set` walks all
+of /proc once per candidate rather than once per set, and derives the
+candidate's sonames from on-disk DT_SONAME while pkg-install's
+post-state filter answers from `manifest.deps.provides` -- two
+notions of "provides this soname" on either side of one filter. The
+Error enum is 184 bytes and draws 19 `result_large_err` warnings that
+sibling crates do not; boxing a variant is a public change on a crate
+7 others depend on. FetchSpec.meta_sha256 canonicalizes and hashes
+every manifest at plan time and has no production reader.
+
 2026-09-02 (fixed, same day): the elision described below now keeps
 the member as an upgrade pair whose two sides share a digest, and
 this crate applies it metadata-only.
