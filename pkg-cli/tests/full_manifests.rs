@@ -39,6 +39,7 @@ fn soak_ctx(roots: &[std::path::PathBuf]) -> Ctx {
                 } else {
                     Vec::new()
                 },
+                stream: None,
             })
             .collect(),
         include_subpkgs: Vec::new(),

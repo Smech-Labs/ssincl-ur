@@ -72,6 +72,15 @@ pub struct RepoConfig {
     /// Repos this one sits on top of. Operator-asserted here; the repo's own
     /// signed metadata is authoritative when it carries the edge.
     pub consumes: Vec<String>,
+    /// The product line this repo belongs to, as it attested at add time.
+    /// Recorded so `repo list` and the mixed-chain check work without a
+    /// fetch; the repo's own signed pin file stays authoritative.
+    ///
+    /// `RawRepo` denies unknown fields, so a drop-in carrying this key is
+    /// rejected outright by a `pkg` that predates it. Writing it therefore
+    /// requires the client to be updated before the config is -- which is the
+    /// order an image gives you for free, since both ship together.
+    pub stream: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -103,6 +112,8 @@ struct RawRepo {
     enabled: bool,
     #[serde(default)]
     consumes: Vec<String>,
+    #[serde(default)]
+    stream: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -146,6 +157,7 @@ pub fn render(cfg: &RepoConfig) -> Result<String, Error> {
         priority: cfg.priority,
         enabled: cfg.enabled,
         consumes: &cfg.consumes,
+        stream: cfg.stream.as_deref(),
     };
     toml::to_string(&out).map_err(|e| Error::Invalid {
         path: PathBuf::from(&cfg.name),
@@ -166,6 +178,11 @@ struct OutRepo<'a> {
     enabled: bool,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     consumes: &'a [String],
+    /// Omitted when absent, so a stream-less repo's drop-in is byte-identical
+    /// to what an older `pkg` wrote -- and still parses under that older
+    /// binary, which denies unknown fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream: Option<&'a str>,
 }
 
 fn toml_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
@@ -233,6 +250,7 @@ fn validate(raw: RawRepo, path: &Path) -> Result<RepoConfig, Error> {
         priority: raw.priority,
         enabled: raw.enabled,
         consumes: raw.consumes,
+        stream: raw.stream,
     })
 }
 
@@ -335,6 +353,7 @@ mod tests {
             priority,
             enabled: true,
             consumes: consumes.iter().map(|s| (*s).to_string()).collect(),
+            stream: None,
         }
     }
 

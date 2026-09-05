@@ -465,6 +465,7 @@ impl CompositionToml {
                 priority: r.priority.unwrap_or(i as i64),
                 enabled: true,
                 consumes: r.consumes.clone(),
+                stream: None,
             })
             .collect()
     }

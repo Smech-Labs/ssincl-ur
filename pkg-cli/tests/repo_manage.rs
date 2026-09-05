@@ -319,6 +319,92 @@ fn re_adding_with_the_same_anchor_bytes_is_allowed() {
     assert_eq!(std::fs::read(&anchor).unwrap(), before);
 }
 
+// Two product lines in one chain resolves packages across builds that were
+// never tested together. Refused where a human is standing, not at resolve
+// time, which would brick a machine mid-migration.
+#[test]
+fn adding_a_second_stream_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let serve_root = tmp.path().join("srv");
+    publish_repo_as(
+        &serve_root.join("Sandcastle/Base"),
+        "hi-s",
+        None,
+        Some("Sandcastle-Base"),
+        Some("Sandcastle"),
+    );
+    publish_repo_as(
+        &serve_root.join("Khufu/Base"),
+        "hi-k",
+        None,
+        Some("Khufu-Base"),
+        Some("Khufu"),
+    );
+    let repos_dir = tmp.path().join("etc/pkg/repos.d");
+    std::fs::create_dir_all(&repos_dir).unwrap();
+    let server = StaticServer::new(serve_root.clone());
+    let fx = Fixture { _tmp: tmp, server, repos_dir, serve_root };
+
+    let s = fx.anchor_sha("Sandcastle/Base");
+    assert!(
+        fx.pkg(&["repo", "add", &fx.url("Sandcastle/Base"), "--fingerprint", &s])
+            .status
+            .success()
+    );
+
+    let k = fx.anchor_sha("Khufu/Base");
+    let out = fx.pkg(&["repo", "add", &fx.url("Khufu/Base"), "--fingerprint", &k]);
+    assert!(!out.status.success(), "must refuse: {}", stdout(&out));
+    assert!(stderr(&out).contains("Sandcastle"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("Khufu"), "{}", stderr(&out));
+
+    // The migration window is the one legitimate case, and is opt-in.
+    let out = fx.pkg(&[
+        "repo", "add", &fx.url("Khufu/Base"), "--fingerprint", &k, "--allow-mixed-stream",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+// Two repos of the same stream are not a mixed chain.
+#[test]
+fn adding_a_second_repo_of_the_same_stream_is_fine() {
+    let fx = streamed();
+    let b = fx.anchor_sha("Sandcastle/Base");
+    let c = fx.anchor_sha("Sandcastle/Common");
+    assert!(
+        fx.pkg(&["repo", "add", &fx.url("Sandcastle/Base"), "--fingerprint", &b])
+            .status
+            .success()
+    );
+    let out = fx.pkg(&["repo", "add", &fx.url("Sandcastle/Common"), "--fingerprint", &c]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+// Every repo shipped before streams existed states none, and a stream-less
+// repo is neutral -- it must never trip the check in either direction.
+#[test]
+fn a_stream_less_repo_never_conflicts() {
+    let fx = base_and_common();
+    assert!(fx.add("Base").status.success());
+    let out = fx.add("Common");
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+// The stream is written into the drop-in, so it survives without a fetch.
+#[test]
+fn the_attested_stream_is_recorded_and_listed() {
+    let fx = streamed();
+    let b = fx.anchor_sha("Sandcastle/Base");
+    assert!(
+        fx.pkg(&["repo", "add", &fx.url("Sandcastle/Base"), "--fingerprint", &b])
+            .status
+            .success()
+    );
+    let toml = std::fs::read_to_string(fx.repos_dir.join("10-sandcastle-base.toml")).unwrap();
+    assert!(toml.contains(r#"stream = "Sandcastle""#), "{toml}");
+    assert!(stdout(&fx.pkg(&["repo", "list"])).contains("stream Sandcastle"));
+}
+
 /// A server with Base, and a Common that attests it consumes Base.
 fn base_and_common() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();

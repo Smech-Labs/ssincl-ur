@@ -338,6 +338,16 @@ pub struct RepoAddArgs {
 
     #[arg(
         long,
+        help = "Add this repo even though it belongs to a different product \
+                line than the repos already configured. Mixing two streams \
+                resolves packages across product lines that were never built \
+                or tested together; the one time it is legitimate is the \
+                window while migrating from one to the other."
+    )]
+    pub allow_mixed_stream: bool,
+
+    #[arg(
+        long,
         help = "Run every check and print what would be written, including the \
                 anchor's sha256, without writing anything. This is how to get \
                 the fingerprint to compare out-of-band."

@@ -4,6 +4,34 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 88
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (streams reach the client): `stream` is recorded in the drop-in,
+a chain spanning two product lines is refused at add, and `repo list` shows it.
+
+CORRECTION to an earlier claim in this session: `RawRepo` DOES carry
+`#[serde(deny_unknown_fields)]`. A drop-in holding `stream` is therefore
+rejected outright -- the whole file, not just the key -- by a `pkg` that
+predates it. So the client must be updated before the config is. An image
+gives that ordering for free because both ship together; a hand-copied
+repos.d onto an older system does not. The key is omitted when absent, so a
+stream-less repo's drop-in is byte-identical to what an older pkg wrote and
+still parses under it.
+
+The mixed-stream refusal fires at `repo add`, not at resolve: a human is
+standing there and nothing is broken yet, whereas refusing at resolve would
+brick a machine mid-migration at the moment it needs pkg to work.
+`--allow-mixed-stream` is the opt-in for that window. A repo in no stream is
+neutral and never conflicts, which is every repo shipped before streams.
+
++5 tests (a second stream refused then allowed with the flag, same-stream
+fine, stream-less never conflicts, the stream is written to the drop-in and
+listed). One clap help snapshot regenerated for the new flag.
+
+WATCH: validate() rebuilds RepoConfig from RawRepo field by field, and a
+mechanical fill of the new field there wrote `stream: None` -- the drop-in
+parsed, the value was dropped on the floor, and the refusal silently never
+fired. Caught by the test; worth remembering that this struct has a parse
+site that looks like every other literal.
+
 2026-09-05 (a repo names itself; an anchor is never silently replaced):
 
 `repo add` now takes the repo's identity from its own signed pin file rather

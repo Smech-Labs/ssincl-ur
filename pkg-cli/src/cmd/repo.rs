@@ -86,6 +86,28 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
 
     let configured: Vec<&repos::RepoConfig> =
         existing.iter().filter(|d| d.config.enabled).map(|d| &d.config).collect();
+
+    // Refuse a chain that spans two product lines. Here, not at resolve time:
+    // a human is standing in front of this command and nothing is broken yet,
+    // whereas refusing later would brick a machine mid-migration at exactly
+    // the moment it needs pkg to work. A repo in no stream is neutral and
+    // never conflicts -- that is every repo shipped before streams existed.
+    if !args.allow_mixed_stream
+        && let Some(mine) = live.attested_stream.as_deref()
+        && let Some(other) = configured
+            .iter()
+            .find(|c| c.stream.as_deref().is_some_and(|s| s != mine))
+    {
+        return Err(Error::Repo(format!(
+            "{name} is in stream {mine}, but {} is already configured in \
+             stream {}. Mixing product lines resolves packages across \
+             builds that were never tested together. Remove the other \
+             stream's repos first, or pass --allow-mixed-stream if this is \
+             a migration window.",
+            other.name,
+            other.stream.as_deref().unwrap_or("?"),
+        )));
+    }
     let consumes = resolve_consumes(&args.consumes, &live.attested, &configured)?;
     let priority = match args.priority {
         Some(p) if p < 0 => {
@@ -132,6 +154,7 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
         priority,
         enabled: !args.disabled,
         consumes: consumes.clone(),
+        stream: live.attested_stream.clone(),
     };
     let body = repos::render(&cfg).map_err(|e| Error::Repo(e.to_string()))?;
 
@@ -463,6 +486,7 @@ pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
                 "path": r.path.as_ref().map(|p| p.display().to_string()),
                 "tuf_root": r.tuf_root.as_ref().map(|p| p.display().to_string()),
                 "consumes": r.consumes,
+                "stream": r.stream,
                 "config_path": path,
             })).collect::<Vec<_>>(),
         });
@@ -495,6 +519,9 @@ pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
             source,
             w = w
         );
+        if let Some(st) = &r.stream {
+            println!("{:<w$}  {:>4}  {:<7}  stream {st}", "", "", "", w = w);
+        }
         if !r.consumes.is_empty() {
             println!("{:<w$}  {:>4}  {:<7}  consumes {}", "", "", "", r.consumes.join(", "), w = w);
         }
@@ -795,6 +822,7 @@ mod tests {
             priority,
             enabled: true,
             consumes: Vec::new(),
+            stream: None,
         }
     }
 
