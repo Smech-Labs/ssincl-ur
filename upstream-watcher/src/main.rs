@@ -905,8 +905,8 @@ fn state_root_flag(args: &[String]) -> Result<(PathBuf, Vec<String>), Failure> {
             }
             _ => {
                 rest.push(flag.clone());
-                if it.peek().is_some_and(|v| !v.starts_with("--")) {
-                    rest.push(it.next().cloned().unwrap_or_default());
+                if let Some(v) = it.next_if(|v| !v.starts_with("--")) {
+                    rest.push(v.clone());
                 }
             }
         }
@@ -1088,7 +1088,7 @@ fn list_cmd(args: &[String]) -> Result<(), Failure> {
     };
     let now = upstream_watcher::status::now_unix();
     let db = open_db(&state_root)?;
-    let rows = db.list().map_err(runtime)?;
+    let mut rows = db.list().map_err(runtime)?;
     let mut shown = 0;
     // Unwatchable and disabled first -- the rows wanting a decision.
     let order = |s: WatchState| match s {
@@ -1097,7 +1097,6 @@ fn list_cmd(args: &[String]) -> Result<(), Failure> {
         WatchState::Watched => 2,
         WatchState::RustManaged => 3,
     };
-    let mut rows = rows;
     if let Some(days) = stale_days {
         let cutoff = now.saturating_sub(days.saturating_mul(86_400));
         rows.retain(|r| {
