@@ -57,11 +57,13 @@ struct Pattern(String);
 
 impl Pattern {
     fn matches(&self, label: &str) -> bool {
-        if let Some(suffix) = self.0.strip_prefix("*.") {
+        if self.0.starts_with("*.") {
             // `*.pb.go` -- suffix match on the dot-prefixed
             // extension, e.g. "src/foo.pb.go" ends with ".pb.go".
-            let needle = format!(".{suffix}");
-            label.ends_with(&needle)
+            // Slicing past the `*` is the needle; building it with
+            // `format!` allocated once per (file x pattern), which on
+            // a gcc-class tree is millions of throwaway Strings.
+            label.ends_with(&self.0[1..])
         } else if let Some(base) = self.0.strip_prefix('/') {
             // `/configure` -- exact final-path-component match, so
             // the autotools `configure`/`compile`/`missing` scripts
