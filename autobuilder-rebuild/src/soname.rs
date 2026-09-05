@@ -1,41 +1,11 @@
-use serde::{Deserialize, Serialize};
-
 use pkg_format::Manifest;
 
-/// A shared-library soname as it appears in `Deps::provides` /
-/// `Deps::requires` keys. The wire form is just a string
-/// (`"libfoo.so.1"`); this newtype prevents accidental mixing
-/// with package names or arbitrary dep keys.
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-)]
-#[serde(transparent)]
-pub struct Soname(pub String);
-
-impl Soname {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<String> for Soname {
-    fn from(s: String) -> Self {
-        Soname(s)
-    }
-}
-
-impl From<&str> for Soname {
-    fn from(s: &str) -> Self {
-        Soname(s.to_string())
-    }
+str_newtype! {
+    /// A shared-library soname as it appears in `Deps::provides` /
+    /// `Deps::requires` keys. The wire form is just a string
+    /// (`"libfoo.so.1"`); this newtype prevents accidental mixing
+    /// with package names or arbitrary dep keys.
+    Soname,
 }
 
 /// Classifier: is this dep-key shaped like an ELF soname?
