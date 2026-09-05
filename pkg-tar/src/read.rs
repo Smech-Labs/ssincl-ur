@@ -184,8 +184,9 @@ pub fn read_bundle_with<R: Read>(
         }
 
         // Pre-flight the cumulative cap: even individually-OK
-        // entries cannot sum to an OOM. checked_add catches the
-        // u64 wraparound shape too.
+        // entries cannot sum to an OOM. saturating_add pins a
+        // wraparound attempt at u64::MAX, which is above any
+        // max_total_bytes and so rejects rather than wrapping.
         let next_total = total_declared.saturating_add(declared);
         if next_total > options.max_total_bytes {
             return Err(Error::TotalBytesExceeded {
@@ -433,9 +434,14 @@ impl<R: Read> BundleReader<R> {
         Ok(())
     }
 
-    /// Borrow the parsed-and-verified closure as
-    /// [`crate::Closure`]-shaped data. The borrow is read-only; the
-    /// reader retains ownership of the underlying blob bytes.
+    /// The parsed-and-verified closure as [`crate::Closure`]-shaped
+    /// data.
+    ///
+    /// This clones: both the manifests and every payload blob are
+    /// copied, so the call costs O(bundle size) in time and memory and
+    /// the reader keeps its own copy alive alongside the result. On a
+    /// bundle sized anywhere near [`MAX_TOTAL_BYTES`] that is the
+    /// dominant cost of holding both.
     pub fn closure(&self) -> Closure {
         Closure {
             manifests: self.manifests.clone(),
