@@ -76,13 +76,11 @@ mod tests {
 
     #[test]
     fn parses_include_subpkgs() {
-        let dir = std::env::temp_dir().join(format!("pkgcfg-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("pkg.toml");
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("pkg.toml");
         std::fs::write(&p, "[install]\ninclude_subpkgs = [\"man\", \"lang/zh_CN\"]\n").unwrap();
         let c = load(&p).unwrap();
         assert_eq!(c.install.include_subpkgs, ["man", "lang/zh_CN"]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -117,11 +115,9 @@ mod tests {
 
     #[test]
     fn unknown_key_is_rejected() {
-        let dir = std::env::temp_dir().join(format!("pkgcfg-bad-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("pkg.toml");
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("pkg.toml");
         std::fs::write(&p, "[install]\nbogus = 1\n").unwrap();
         assert!(load(&p).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

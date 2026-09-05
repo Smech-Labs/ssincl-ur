@@ -47,10 +47,7 @@ fn build_item(name: &str) -> PublishItem {
 
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let payload_path = std::env::temp_dir().join(format!(
-        "ur-pkgcli-resolveidx-{}-{seq}-{name}.pkg-data",
-        std::process::id()
-    ));
+    let payload_path = support::scratch().join(format!("resolveidx-{seq}-{name}.pkg-data"));
     std::fs::write(&payload_path, &payload_bytes).unwrap();
     PublishItem {
         name: manifest.package.name.clone(),

@@ -96,10 +96,7 @@ fn build_item(name: &str, abs_path: &str, content: &[u8]) -> PublishItem {
     // overwrite another's between publish and fetch.
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let payload_path = std::env::temp_dir().join(format!(
-        "ur-pkgcli-remote-{}-{seq}-{name}.pkg-data",
-        std::process::id()
-    ));
+    let payload_path = support::scratch().join(format!("remote-{seq}-{name}.pkg-data"));
     std::fs::write(&payload_path, &payload_bytes).unwrap();
     PublishItem {
         name: manifest.package.name.clone(),

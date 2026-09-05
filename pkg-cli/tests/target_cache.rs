@@ -48,10 +48,7 @@ fn build_item(name: &str, abs_path: &str, content: &[u8]) -> PublishItem {
     let manifest_bytes = pkg_format::canonical_bytes(&manifest);
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let payload_path = std::env::temp_dir().join(format!(
-        "ur-pkgcli-targetcache-{}-{seq}-{name}.pkg-data",
-        std::process::id()
-    ));
+    let payload_path = support::scratch().join(format!("targetcache-{seq}-{name}.pkg-data"));
     std::fs::write(&payload_path, &payload_bytes).unwrap();
     PublishItem {
         name: manifest.package.name.clone(),

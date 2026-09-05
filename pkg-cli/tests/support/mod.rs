@@ -10,6 +10,53 @@ pub fn pkg_bin() -> &'static str {
     env!("CARGO_BIN_EXE_pkg")
 }
 
+/// One scratch directory per test process, under a single parent, reaped by
+/// whichever run comes next.
+///
+/// Some test data has to outlive the call that builds it -- repo_server reads
+/// `PublishItem::payload_path` when the layer is published, not when the item
+/// is constructed -- so it cannot live in a `TempDir` the builder drops, and a
+/// test binary has no exit hook to drop one at either. The previous answer was
+/// to write those files loose into the system temp dir and never remove them,
+/// which put 602,608 files in this machine's 1M-inode /tmp and started failing
+/// unrelated work with ENOSPC while 30G was free.
+///
+/// Under one parent keyed by pid, a starting run can clear what dead runs left
+/// behind. The litter is then bounded by the number of test binaries running
+/// at once instead of by how many times the suite has ever been run. A pid
+/// still listed in /proc is left alone, so a concurrent binary is never swept
+/// out from under; at worst a reused pid delays a reap by one run.
+#[allow(dead_code)]
+pub fn scratch() -> &'static Path {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let parent = std::env::temp_dir().join("ur-pkgcli-tests");
+        std::fs::create_dir_all(&parent).unwrap();
+        reap_dead_runs(&parent);
+        let mine = parent.join(std::process::id().to_string());
+        std::fs::create_dir_all(&mine).unwrap();
+        mine
+    })
+    .as_path()
+}
+
+fn reap_dead_runs(parent: &Path) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str() else { continue };
+        if !pid.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if Path::new("/proc").join(pid).exists() {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(entry.path());
+    }
+}
+
 #[allow(dead_code)]
 #[allow(dead_code)]
 pub fn placeholder_digest(name: &str, version: &str) -> String {
@@ -41,7 +88,7 @@ pub fn placeholder_digest(name: &str, version: &str) -> String {
 pub fn empty_repos_dir() -> &'static Path {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let d = std::env::temp_dir().join(format!("pkg-cli-tests-empty-repos-{}", std::process::id()));
+        let d = scratch().join("empty-repos");
         std::fs::create_dir_all(&d).unwrap();
         d
     })
@@ -56,7 +103,7 @@ pub fn empty_repos_dir() -> &'static Path {
 pub fn empty_config() -> &'static Path {
     static F: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     F.get_or_init(|| {
-        let d = std::env::temp_dir().join(format!("pkg-cli-tests-config-{}", std::process::id()));
+        let d = scratch().join("empty-config");
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("pkg.toml");
         std::fs::write(&f, "").unwrap();
