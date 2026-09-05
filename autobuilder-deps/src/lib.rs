@@ -6,11 +6,6 @@
 //! computation: never invokes the build pipeline, never reads tarballs,
 //! never spawns sandboxes.
 //!
-//! Status: scaffold. The public surface is pinned so the runner
-//! (`dispatcher`) can compile against it; `load()`,
-//! `order()`, and `closure()` return `Error::NotImplemented` until the
-//! parser + DAG land.
-//!
 //! Authoritative spec: `docs/components/autobuilder-deps.md`.
 
 mod error;
