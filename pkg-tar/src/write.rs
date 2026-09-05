@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::Write;
 
 use tar::{EntryType, Header};
@@ -117,26 +118,41 @@ fn decode_payload_sha256(hex_str: &str) -> Result<Sha256, Error> {
     Ok(out)
 }
 
-fn collect_entries(closure: &Closure, snap: &TufSnapshot) -> Vec<(String, Vec<u8>)> {
-    let mut entries: Vec<(String, Vec<u8>)> =
+// Blob and role bytes are borrowed, not copied: a whole-distro closure
+// runs to gigabytes and owning a second copy just to sort by path would
+// double peak RSS for the length of the emit.
+fn collect_entries<'a>(
+    closure: &'a Closure,
+    snap: &'a TufSnapshot,
+) -> Vec<(String, Cow<'a, [u8]>)> {
+    let mut entries: Vec<(String, Cow<'a, [u8]>)> =
         Vec::with_capacity(closure.manifests.len() + closure.data_blobs.len() + 3);
     for m in &closure.manifests {
-        entries.push((manifest_key(m), pkg_format::canonical_bytes(m)));
+        entries.push((manifest_key(m), Cow::Owned(pkg_format::canonical_bytes(m))));
     }
     for (key, bytes) in &closure.data_blobs {
-        entries.push((repo_layout::data_target_key_for(key), bytes.clone()));
+        entries.push((
+            repo_layout::data_target_key_for(key),
+            Cow::Borrowed(bytes.as_slice()),
+        ));
     }
-    entries.push(("metadata/targets.json".to_string(), snap.targets.clone()));
-    entries.push(("metadata/snapshot.json".to_string(), snap.snapshot.clone()));
+    entries.push((
+        "metadata/targets.json".to_string(),
+        Cow::Borrowed(snap.targets.as_slice()),
+    ));
+    entries.push((
+        "metadata/snapshot.json".to_string(),
+        Cow::Borrowed(snap.snapshot.as_slice()),
+    ));
     entries.push((
         "metadata/timestamp.json".to_string(),
-        snap.timestamp.clone(),
+        Cow::Borrowed(snap.timestamp.as_slice()),
     ));
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     entries
 }
 
-fn emit_tar_zst<W: Write>(entries: &[(String, Vec<u8>)], out: W) -> Result<(), Error> {
+fn emit_tar_zst<W: Write>(entries: &[(String, Cow<'_, [u8]>)], out: W) -> Result<(), Error> {
     let encoder = zstd::stream::write::Encoder::new(out, 0)?;
     let mut builder = tar::Builder::new(encoder);
     for (path, bytes) in entries {
