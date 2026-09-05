@@ -39,6 +39,7 @@ members = [
     "cve-watcher",
     "dispatch-cli",
     "dispatch-token",
+    "dispatch-tui",
     "dispatch-web",
     "elf-read",
     "license-mcp",
