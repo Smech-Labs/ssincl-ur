@@ -30,7 +30,7 @@
 // std::process::Child::kill once it observes the ready marker.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pkg_format::{
@@ -99,7 +99,7 @@ fn manifest(name: &str, file_path: &str, content: &[u8]) -> Manifest {
     }
 }
 
-fn build_install_repo(rootfs: &PathBuf, store_dir: &PathBuf) -> RepoIndex {
+fn build_install_repo(rootfs: &Path, store_dir: &Path) -> RepoIndex {
     // Build the crash-test package's payload, drop it in the store
     // dir keyed by its sha256, return a RepoIndex containing the
     // finalized manifest.
@@ -146,7 +146,6 @@ fn main() {
             // the crash-test manifest, write marker, park. Tests that
             // SIGKILL with adds staged but not committed leaves the
             // state at pre-state on reopen.
-            let _repo_unused = build_install_repo(&rootfs, &store_dir);
             let mut state = pkg_state::open(&state_root).expect("open state");
             let mut txn = state.begin_transaction().expect("begin txn");
             let m = manifest("crash-test", "/usr/bin/crash-test", b"placeholder");
@@ -156,49 +155,48 @@ fn main() {
                 std::thread::sleep(Duration::from_secs(60));
             }
         }
-        "install-via-apply" => {
-            // The in-apply hook (PKG_INSTALL_CRASH_AT) is what parks.
-            let repo = build_install_repo(&rootfs, &store_dir);
-            let mut engine = pkg_install::Engine::open_with(
-                &state_root,
-                &repo,
-                &store,
-                rootfs.clone(),
-                proc_dir,
-            )
-            .expect("open engine");
-            let plan = engine
-                .plan(&[pkg_resolve::Goal::Install(PackageSpec::any(PackageId::new(
-                    "crash-test",
-                    "bin",
-                )))])
-                .expect("plan");
-            let _ = engine.apply(plan); // hook never returns; ignore Ok / Err
-        }
-        "install-and-remove-via-apply" => {
-            // The test pre-installs `legacy/main` before invoking; we
-            // plan + apply both the install of crash-test and the
-            // remove of legacy. Hook parks at the configured point.
-            let repo = build_install_repo(&rootfs, &store_dir);
-            let mut engine = pkg_install::Engine::open_with(
-                &state_root,
-                &repo,
-                &store,
-                rootfs.clone(),
-                proc_dir,
-            )
-            .expect("open engine");
-            let plan = engine
-                .plan(&[
-                    pkg_resolve::Goal::Install(PackageSpec::any(PackageId::new(
-                        "crash-test",
-                        "bin",
-                    ))),
-                    pkg_resolve::Goal::Remove(PackageId::new("legacy", "bin")),
-                ])
-                .expect("plan");
-            let _ = engine.apply(plan);
-        }
+        // Both apply modes park inside apply via the PKG_INSTALL_CRASH_AT
+        // hook, so the apply result is never observed. The remove mode
+        // additionally expects the test to have pre-installed `legacy/bin`.
+        "install-via-apply" => drive_apply(
+            &state_root,
+            &rootfs,
+            proc_dir,
+            &store_dir,
+            &store,
+            vec![install_crash_test()],
+        ),
+        "install-and-remove-via-apply" => drive_apply(
+            &state_root,
+            &rootfs,
+            proc_dir,
+            &store_dir,
+            &store,
+            vec![
+                install_crash_test(),
+                pkg_resolve::Goal::Remove(PackageId::new("legacy", "bin")),
+            ],
+        ),
         other => panic!("unknown mode: {other}"),
     }
+}
+
+fn install_crash_test() -> pkg_resolve::Goal {
+    pkg_resolve::Goal::Install(PackageSpec::any(PackageId::new("crash-test", "bin")))
+}
+
+fn drive_apply(
+    state_root: &Path,
+    rootfs: &Path,
+    proc_dir: PathBuf,
+    store_dir: &Path,
+    store: &FilesystemStore,
+    goals: Vec<pkg_resolve::Goal>,
+) {
+    let repo = build_install_repo(rootfs, store_dir);
+    let mut engine =
+        pkg_install::Engine::open_with(state_root, &repo, store, rootfs.to_path_buf(), proc_dir)
+            .expect("open engine");
+    let plan = engine.plan(&goals).expect("plan");
+    let _ = engine.apply(plan);
 }
