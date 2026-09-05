@@ -585,12 +585,31 @@ fn build_chain_inner(
             .iter()
             .filter_map(|c| by_name.remove(&c.name))
             .collect();
+        warn_on_mixed_streams(&repos);
         return Ok(chain::RepoChain::new(repos));
     }
 
     Ok(chain::RepoChain::new(vec![
         local_chain_repo("local".to_string(), &ctx.repo_dir, provisional, facet)?.0,
     ]))
+}
+
+/// Say so when the chain spans two product lines.
+///
+/// `pkg repo add` refuses to create this, so reaching it means a hand-edited
+/// `repos.d` or the deliberate `--allow-mixed-stream` migration window. It
+/// warns rather than refuses on purpose: a machine part-way between streams
+/// still needs pkg to work, and that is exactly when it is in this state.
+fn warn_on_mixed_streams(repos: &[chain::ChainRepo]) {
+    if let Some(streams) = chain::mixed_streams(repos) {
+        eprintln!(
+            "warning: this repo chain spans {} product lines ({}). Packages \
+             will resolve across builds that were never made or tested \
+             together. Expected only while migrating between streams.",
+            streams.len(),
+            streams.join(", "),
+        );
+    }
 }
 
 /// Returns the repo plus the consume edge it attests to (empty when it
@@ -616,9 +635,12 @@ fn local_chain_repo(
     let pins = pins
         .or_else(|| read_pins(&meta.join("provisional_pins.json")))
         .unwrap_or_else(|| chain::pins_from_index(&index));
-    let consumes = std::fs::read(meta.join("provisional_pins.json"))
-        .map(|b| chain::parse_consumes(&b))
+    let pins_bytes = std::fs::read(meta.join("provisional_pins.json")).ok();
+    let consumes = pins_bytes
+        .as_deref()
+        .map(chain::parse_consumes)
         .unwrap_or_default();
+    let stream = pins_bytes.as_deref().and_then(chain::parse_stream);
     let sets = read_sets(&meta.join("sets.json"));
     Ok((
         chain::ChainRepo {
@@ -626,6 +648,7 @@ fn local_chain_repo(
             index,
             pins,
             sets,
+            stream,
         },
         consumes,
     ))
@@ -892,6 +915,7 @@ fn remote_chain_repo(
         .as_deref()
         .map(chain::parse_consumes)
         .unwrap_or_default();
+    let stream = raw.as_deref().and_then(chain::parse_stream);
     let sets = remote_sets_bytes(url, root_path)
         .ok()
         .flatten()
@@ -903,6 +927,7 @@ fn remote_chain_repo(
             index,
             pins,
             sets,
+            stream,
         },
         consumes,
     ))

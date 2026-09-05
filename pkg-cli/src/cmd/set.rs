@@ -435,6 +435,7 @@ mod tests {
                         .map(|(n, v, r)| ((*n).to_string(), ((*v).to_string(), *r)))
                         .collect(),
                     sets: pkg_set::SetsJson::default(),
+                    stream: None,
                 })
                 .collect(),
         )

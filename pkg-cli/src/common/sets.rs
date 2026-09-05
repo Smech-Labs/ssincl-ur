@@ -128,6 +128,7 @@ mod tests {
             index: RepoIndex::from_manifests(ids.iter().map(|(n, s)| manifest(n, s))),
             pins: pins.iter().map(|n| ((*n).to_string(), ("1.0".to_string(), 1))).collect::<Pins>(),
             sets: sj,
+            stream: None,
         }
     }
 

@@ -28,6 +28,29 @@ pub struct ChainRepo {
     /// Unlike pins, sets are ungated -- a near-verbatim copy of the registry's
     /// membership statement. See docs/design/package-sets.md.
     pub sets: pkg_set::SetsJson,
+    /// The product line the repo attests, straight from the pin file that
+    /// carried the pins above -- not the local drop-in, which can drift.
+    /// `None` for a repo in no stream, which is every repo predating them.
+    pub stream: Option<String>,
+}
+
+/// Names a chain spans more than one product line, if it does.
+///
+/// Two streams in one chain resolves packages across builds that were never
+/// made or tested together. `pkg repo add` refuses to create that, but a chain
+/// can still reach it -- an operator editing `repos.d` by hand, or the
+/// deliberate `--allow-mixed-stream` window while migrating between streams.
+/// So this reports rather than refuses: failing here would brick a machine
+/// mid-migration at the moment it needs pkg to work. Stream-less repos are
+/// neutral and never contribute.
+pub fn mixed_streams(repos: &[ChainRepo]) -> Option<Vec<String>> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for r in repos {
+        if let Some(s) = r.stream.as_deref() {
+            seen.insert(s);
+        }
+    }
+    (seen.len() > 1).then(|| seen.into_iter().map(str::to_string).collect())
 }
 
 /// Repos in precedence order, highest first.
@@ -216,6 +239,56 @@ pub fn pins_from_index(index: &RepoIndex) -> Pins {
 
 #[cfg(test)]
 mod tests {
+
+    fn streamed_repo(name: &str, stream: Option<&str>) -> ChainRepo {
+        ChainRepo {
+            name: name.into(),
+            index: RepoIndex::new(),
+            pins: Pins::new(),
+            sets: pkg_set::SetsJson::default(),
+            stream: stream.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn one_stream_is_not_mixed() {
+        let repos = vec![
+            streamed_repo("Sandcastle-Common", Some("Sandcastle")),
+            streamed_repo("Sandcastle-Base", Some("Sandcastle")),
+        ];
+        assert_eq!(mixed_streams(&repos), None);
+    }
+
+    // Every repo shipped before streams existed states none. A chain of them
+    // is the normal case and must never warn.
+    #[test]
+    fn a_chain_of_stream_less_repos_is_not_mixed() {
+        let repos = vec![streamed_repo("Common", None), streamed_repo("Base", None)];
+        assert_eq!(mixed_streams(&repos), None);
+    }
+
+    // A buildroot or a third-party overlay carries no stream and is neutral:
+    // it must not turn a single-stream chain into a mixed one.
+    #[test]
+    fn a_stream_less_repo_does_not_make_a_chain_mixed() {
+        let repos = vec![
+            streamed_repo("Sandcastle-Base", Some("Sandcastle")),
+            streamed_repo("Overlay", None),
+        ];
+        assert_eq!(mixed_streams(&repos), None);
+    }
+
+    #[test]
+    fn two_streams_are_reported_by_name() {
+        let repos = vec![
+            streamed_repo("Sandcastle-Base", Some("Sandcastle")),
+            streamed_repo("Khufu-Base", Some("Khufu")),
+        ];
+        assert_eq!(
+            mixed_streams(&repos),
+            Some(vec!["Khufu".to_string(), "Sandcastle".to_string()])
+        );
+    }
     use super::*;
 
     const BASE_BUILD: &str = "e765865c4cf4b16f94b8c6bc260e422ffb3db11a3ccb8d2243df2170a9ed375d";
@@ -252,6 +325,7 @@ mod tests {
 
     fn repo(name: &str, ms: Vec<Manifest>, pins: &[(&str, &str, u32)]) -> ChainRepo {
         ChainRepo {
+            stream: None,
             name: name.into(),
             index: RepoIndex::from_manifests(ms),
             pins: pins
@@ -385,8 +459,8 @@ mod tests {
             pkg_set::SetEntry { description: Some("base desc".into()), members: vec!["gcc".into()] },
         );
         let chain = RepoChain::new(vec![
-            ChainRepo { name: "Common".into(), index: RepoIndex::new(), pins: Pins::new(), sets: common },
-            ChainRepo { name: "Base".into(), index: RepoIndex::new(), pins: Pins::new(), sets: base },
+            ChainRepo { name: "Common".into(), index: RepoIndex::new(), pins: Pins::new(), sets: common, stream: None },
+            ChainRepo { name: "Base".into(), index: RepoIndex::new(), pins: Pins::new(), sets: base, stream: None },
         ]);
         let merged = chain.merged_sets();
         // Union of members, highest-precedence-first order; description from the

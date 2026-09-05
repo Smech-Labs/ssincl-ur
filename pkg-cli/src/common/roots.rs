@@ -157,6 +157,7 @@ mod tests {
             index: RepoIndex::new(),
             pins: Pins::new(),
             sets: sj,
+            stream: None,
         }])
     }
 
