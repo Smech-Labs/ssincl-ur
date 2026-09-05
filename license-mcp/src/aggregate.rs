@@ -219,7 +219,7 @@ pub const DEFAULT_SKIP_PATTERNS: &[&str] = &[
 ///    - else if its label matches any default-skip or
 ///      `extra_skip` pattern: exclude it.
 ///    - else: include it.
-///    For included entries, collect their SPDX strings.
+///      For included entries, collect their SPDX strings.
 /// 3. The aggregate is the conservative AND-join of the
 ///    distinct collected SPDX strings, sorted lexicographically
 ///    for byte-stable output, via the shared
@@ -381,8 +381,10 @@ mod tests {
     }
 
     fn report(per_file: Vec<PerFile>) -> ScanReport {
-        let mut stats = ScanStats::default();
-        stats.submitted = per_file.len();
+        let stats = ScanStats {
+            submitted: per_file.len(),
+            ..ScanStats::default()
+        };
         ScanReport {
             per_file,
             unknowns: Vec::new(),

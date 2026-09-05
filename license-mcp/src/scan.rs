@@ -352,8 +352,10 @@ pub fn scan_submissions(
 
     let mut per_file = Vec::with_capacity(submissions.len());
     let mut unknowns = Vec::new();
-    let mut stats = ScanStats::default();
-    stats.submitted = submissions.len();
+    let mut stats = ScanStats {
+        submitted: submissions.len(),
+        ..ScanStats::default()
+    };
     for (entry, maybe_unknown) in results {
         match entry.source {
             DetectionSource::SpdxTag => stats.spdx_tag += 1,

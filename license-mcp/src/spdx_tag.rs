@@ -130,8 +130,7 @@ fn extract_spdx_expression_from_line(line: &[u8]) -> Option<String> {
 fn strip_comment_terminators(s: &str) -> &str {
     let s = s.trim();
     let s = s.strip_suffix("*/").unwrap_or(s).trim_end();
-    
-    (s.strip_suffix("-->").unwrap_or(s).trim_end()) as _
+    s.strip_suffix("-->").unwrap_or(s).trim_end()
 }
 
 /// `slice::windows`-based subslice search. License-mcp caps
