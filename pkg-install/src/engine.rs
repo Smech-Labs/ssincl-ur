@@ -620,31 +620,21 @@ fn state_view_from(state: &State) -> StateView {
     StateView::from_manifests(manifests)
 }
 
-/// Walk the closure and emit one `FetchSpec` per Selected that needs
-/// bytes (installs and the new side of upgrades). Removals don't fetch.
-///
-/// Errors with `Error::ManifestMissing(sel)` if the resolver picked a
-/// Selected that has no corresponding manifest in `repo`. Pre-fix this
-/// was a silent `None` skip, so `Plan.fetches` could under-report what
-/// a dry-run would actually need to fetch -- apply_with's own
-/// repo_manifest call still surfaced the same condition, so apply
-/// caught it, but plan-only callers (dry-run, audit) saw "no bytes
-/// needed" when the truth was "this package cannot be fetched at all."
-/// Two stories for one condition. Now plan and apply agree.
-/// An upgrade pair whose two sides are the same bytes under different labels.
-///
-/// The resolver emits one when a pin moved a package to an N-V-R whose payload
-/// reproduced byte-for-byte -- routine for a small `data` subpkg. There is
-/// nothing to fetch, nothing to extract and nothing to unlink; the whole
-/// transaction is rewriting the manifest in installed state so the label the
-/// resolver chose is the label later resolutions read back. Treating it as an
-/// ordinary upgrade would re-download and re-extract a full payload (glibc,
-/// gcc) to change two lines of TOML, and would put the old side through the
-/// GC blocker scan as though its files were going away.
+/// An upgrade pair whose two sides are the same bytes under different labels:
+/// a pin moved the package to an N-V-R whose payload reproduced byte-for-byte.
+/// Nothing to fetch, extract or unlink -- the transaction only rewrites the
+/// label in installed state so later resolutions read back what the resolver
+/// chose. Treating it as an ordinary upgrade would re-download a full payload
+/// to change two lines of TOML, and would put the old side through the GC
+/// blocker scan as though its files were going away.
 pub(crate) fn is_relabel(old: &Selected, new: &Selected) -> bool {
     old.digest == new.digest
 }
 
+/// One `FetchSpec` per Selected that needs bytes (installs and the new side of
+/// non-relabel upgrades). A Selected with no manifest is
+/// `Error::ManifestMissing` rather than a silent skip, so a plan-only caller
+/// (dry-run, audit) sees the same failure `apply` would hit.
 pub(crate) fn derive_fetches(
     manifests: &dyn ManifestSource,
     closure: &Closure,
