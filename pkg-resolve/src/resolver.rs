@@ -23,6 +23,13 @@ fn nvr_cmp(a: &Manifest, b: &Manifest) -> std::cmp::Ordering {
     )
 }
 
+/// Highest by [`nvr_cmp`], earliest-seen winning an exact tie. `max_by`
+/// would hand back the LAST of an equal run instead, and equal runs are
+/// routine: a consume stack publishes one N-V-R from several repos.
+fn highest<'m>(it: impl Iterator<Item = &'m Manifest>) -> Option<&'m Manifest> {
+    it.reduce(|best, m| if nvr_cmp(m, best).is_gt() { m } else { best })
+}
+
 #[derive(Debug, Clone)]
 pub enum Goal {
     Install(PackageSpec),
@@ -546,27 +553,17 @@ impl<'a> Session<'a> {
         constraint: &VersionConstraint,
     ) -> Result<&'a Manifest, ResolutionError> {
         let candidates = self.repo.map(|r| r.candidates(id)).unwrap_or(&[]);
-        let mut available_versions: Vec<String> = Vec::new();
-        let mut best: Option<&Manifest> = None;
-        for c in candidates {
-            available_versions.push(c.package.version.clone());
-            if !constraint.matches(&c.package.version) {
-                continue;
-            }
-            if let Some(b) = best {
-                if nvr_cmp(c, b) == std::cmp::Ordering::Greater {
-                    best = Some(c);
-                }
-            } else {
-                best = Some(c);
-            }
-        }
+        let best = highest(
+            candidates
+                .iter()
+                .filter(|c| constraint.matches(&c.package.version)),
+        );
         best.ok_or_else(|| ResolutionError::Conflict(Box::new(Conflict {
             requirer: id.clone(),
             requirement: constraint.to_string(),
             conflicting: id.clone(),
             reason: ConflictReason::NoVersionMatches {
-                available: available_versions,
+                available: candidates.iter().map(|c| c.package.version.clone()).collect(),
                 constraint: constraint.to_string(),
             },
         })))
@@ -735,20 +732,7 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         if let Some(repo) = self.repo {
-            let mut best: Option<&Manifest> = None;
-            for m in repo.manifests() {
-                if !provides(m, &w.key, constraint) {
-                    continue;
-                }
-                if let Some(b) = best {
-                    if nvr_cmp(m, b) == std::cmp::Ordering::Greater {
-                        best = Some(m);
-                    }
-                } else {
-                    best = Some(m);
-                }
-            }
-            if let Some(m) = best {
+            if let Some(m) = highest(repo.manifests().filter(|m| provides(m, &w.key, constraint))) {
                 let sel = Selected::from_manifest(m);
                 self.chosen_insert(sel, m);
                 self.enqueue_requires(m);
