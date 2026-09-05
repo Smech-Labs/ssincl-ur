@@ -17,11 +17,11 @@
 #![allow(non_camel_case_types)]
 #![allow(non_snake_case)]
 #![allow(non_upper_case_globals)]
-// FFI items are used from `#[cfg(test)] mod sys_smoke` in the crate root
-// and (soon) from safe wrappers in higher-level modules; both consumers
-// are crate-internal, so the lint defaults flag them as dead during the
-// non-test lib build. Audit hygiene is preserved by keeping this module
-// strictly to symbols some caller actually uses -- no speculative entries.
+// FFI items are consumed by the safe wrappers in `sandbox` and
+// `host_api`, both crate-internal, so the lint defaults flag as dead
+// anything only some builds reach. Audit hygiene is preserved by keeping
+// this module strictly to symbols some caller actually uses -- no
+// speculative entries.
 #![allow(dead_code)]
 
 use std::ffi::{c_char, c_int, c_longlong, c_void};

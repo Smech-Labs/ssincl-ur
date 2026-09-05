@@ -19,11 +19,13 @@
 //! their `luaopen_*` entry points are not even linkable.
 //!
 //! Crate-level safety policy: unsafe is `deny`'d everywhere except
-//! the `sys` module, which holds the hand-written `extern "C"`
-//! declarations against the vendored lua-5.4 ABI, and the `sandbox`
-//! module, which calls into `sys` from a small, audited surface
-//! (the allocator, the instruction hook, and `Drop` for the state
-//! handle).
+//! three modules. `sys` holds the hand-written `extern "C"`
+//! declarations against the vendored lua-5.4 ABI. `sandbox` calls
+//! into `sys` from a small, audited surface (the allocator, the
+//! instruction hook, the trampoline, and `Drop` for the state
+//! handle). `host_api` calls into `sys` from its marshalling
+//! helpers, which read argument tables off the lua stack directly
+//! rather than through the safe `LuaContext` accessors.
 //!
 //! Status: complete. Both caps are enforced, `open_safe_stdlib`,
 //! `register` and `install_host_api` ship, and the sandbox-escape

@@ -4,8 +4,8 @@
 //! resource caps and an empty global environment. No standard library
 //! is opened; lua scripts see an empty `_G` and can rely only on the
 //! lua language itself (numbers, strings, tables, control flow) plus
-//! whatever host functions the caller will register in a later API
-//! (forthcoming).
+//! whatever host functions the caller wires in through
+//! [`LuaSandbox::register`] or [`LuaSandbox::install_host_api`].
 //!
 //! Caps are enforced empirically at runtime:
 //!
