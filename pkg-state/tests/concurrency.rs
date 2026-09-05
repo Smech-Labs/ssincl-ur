@@ -11,11 +11,10 @@
 
 mod common;
 
-use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use common::{HELPER_BIN, manifest, regular, wait_for_marker};
+use common::{manifest, regular, scenario};
 
 fn lock_is_free(state_root: &std::path::Path) -> bool {
     let f = std::fs::OpenOptions::new()
@@ -117,18 +116,10 @@ fn open_does_not_destroy_another_processs_live_transaction() {
     // The blocker itself: process B is parked mid-transaction, process A
     // calls State::open() for entirely unrelated reasons. Pre-fix, A's
     // recovery scan saw B's txn dir as an orphan and deleted it.
-    let workdir = tempfile::tempdir().unwrap();
-    let state_root = workdir.path().join("state");
-    let ready = workdir.path().join("ready");
-    std::fs::create_dir_all(&state_root).unwrap();
+    let sc = scenario();
+    let state_root = &sc.state_root;
 
-    let mut child = Command::new(HELPER_BIN)
-        .arg(&state_root)
-        .arg(&ready)
-        .arg("park-after-add")
-        .spawn()
-        .expect("spawn helper");
-    wait_for_marker(&ready, Duration::from_secs(10));
+    let mut child = sc.spawn_parked("park-after-add", None);
 
     let staging = state_root.join("installed.staging");
     let txn_dirs: Vec<_> = staging
@@ -170,7 +161,7 @@ fn open_does_not_destroy_another_processs_live_transaction() {
         .expect("opener thread")
         .expect("open succeeds once the lock is free");
 
-    let s = pkg_state::open(&state_root).unwrap();
+    let s = pkg_state::open(state_root).unwrap();
     assert_eq!(s.list().count(), 0, "the parked add was never committed");
     assert!(
         staging.read_dir().unwrap().next().is_none(),

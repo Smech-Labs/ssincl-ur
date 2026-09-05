@@ -16,37 +16,25 @@
 
 mod common;
 
-use std::process::Command;
-use std::time::Duration;
-
-use common::{HELPER_BIN, assert_staging_empty, manifest, regular, wait_for_marker};
+use common::{assert_staging_empty, manifest, regular, scenario};
 use pkg_state::PackageId;
 
 #[test]
 fn sigkill_before_commit_leaves_pre_state() {
-    let workdir = tempfile::tempdir().expect("tempdir");
-    let state_root = workdir.path().join("state");
-    let ready = workdir.path().join("ready");
-    std::fs::create_dir_all(&state_root).unwrap();
+    let sc = scenario();
+    let state_root = &sc.state_root;
 
     {
-        let s = pkg_state::open(&state_root).expect("seed open");
+        let s = pkg_state::open(state_root).expect("seed open");
         assert_eq!(s.list().count(), 0, "state must start empty");
     }
 
-    let mut child = Command::new(HELPER_BIN)
-        .arg(&state_root)
-        .arg(&ready)
-        .arg("park-after-add")
-        .spawn()
-        .expect("spawn helper");
-
-    wait_for_marker(&ready, Duration::from_secs(10));
+    let mut child = sc.spawn_parked("park-after-add", None);
 
     child.kill().expect("SIGKILL helper");
     let _ = child.wait();
 
-    let s = pkg_state::open(&state_root).expect("reopen after crash");
+    let s = pkg_state::open(state_root).expect("reopen after crash");
     assert_eq!(
         s.list().count(),
         0,
@@ -60,31 +48,21 @@ fn sigkill_after_fsync_pure_add_rolls_back() {
     // applied marker is written. plan.toml exists, marker doesn't,
     // installed/ may have the new package. Recovery rolls back per
     // plan: removes installed/<add>/, leaves state empty.
-    let workdir = tempfile::tempdir().expect("tempdir");
-    let state_root = workdir.path().join("state");
-    let ready = workdir.path().join("ready");
-    std::fs::create_dir_all(&state_root).unwrap();
+    let sc = scenario();
+    let state_root = &sc.state_root;
 
-    let mut child = Command::new(HELPER_BIN)
-        .arg(&state_root)
-        .arg(&ready)
-        .arg("add-then-commit")
-        .env("PKG_STATE_CRASH_AT", "after-fsync-before-marker")
-        .env("PKG_STATE_CRASH_READY", &ready)
-        .spawn()
-        .expect("spawn helper");
+    let mut child = sc.spawn_parked("add-then-commit", Some("after-fsync-before-marker"));
 
-    wait_for_marker(&ready, Duration::from_secs(10));
     child.kill().expect("SIGKILL helper");
     let _ = child.wait();
 
-    let s = pkg_state::open(&state_root).expect("reopen after crash");
+    let s = pkg_state::open(state_root).expect("reopen after crash");
     assert_eq!(
         s.list().count(),
         0,
         "pure-add crash before applied marker must roll back"
     );
-    assert_staging_empty(&state_root, "recovery must clean up the orphan txn dir");
+    assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
 }
 
 #[test]
@@ -92,25 +70,15 @@ fn sigkill_after_marker_keeps_post_state() {
     // Marker is written and durable; commit succeeded fully. Crash
     // here is just before the best-effort txn dir cleanup. Recovery
     // sees the marker and cleans up without rolling back.
-    let workdir = tempfile::tempdir().expect("tempdir");
-    let state_root = workdir.path().join("state");
-    let ready = workdir.path().join("ready");
-    std::fs::create_dir_all(&state_root).unwrap();
+    let sc = scenario();
+    let state_root = &sc.state_root;
 
-    let mut child = Command::new(HELPER_BIN)
-        .arg(&state_root)
-        .arg(&ready)
-        .arg("add-then-commit")
-        .env("PKG_STATE_CRASH_AT", "after-marker")
-        .env("PKG_STATE_CRASH_READY", &ready)
-        .spawn()
-        .expect("spawn helper");
+    let mut child = sc.spawn_parked("add-then-commit", Some("after-marker"));
 
-    wait_for_marker(&ready, Duration::from_secs(10));
     child.kill().expect("SIGKILL helper");
     let _ = child.wait();
 
-    let s = pkg_state::open(&state_root).expect("reopen after crash");
+    let s = pkg_state::open(state_root).expect("reopen after crash");
     assert_eq!(
         s.list().count(),
         1,
@@ -121,21 +89,19 @@ fn sigkill_after_marker_keeps_post_state() {
         "the committed package must be visible"
     );
     assert_staging_empty(
-        &state_root,
+        state_root,
         "recovery must clean up the orphan txn dir even when the marker is present",
     );
 }
 
 #[test]
 fn sigkill_after_removes_restores_pre_state() {
-    let workdir = tempfile::tempdir().expect("tempdir");
-    let state_root = workdir.path().join("state");
-    let ready = workdir.path().join("ready");
-    std::fs::create_dir_all(&state_root).unwrap();
+    let sc = scenario();
+    let state_root = &sc.state_root;
 
     let id = PackageId::new("preinstalled", "bin");
     {
-        let mut state = pkg_state::open(&state_root).expect("seed open");
+        let mut state = pkg_state::open(state_root).expect("seed open");
         let mut txn = state.begin_transaction().unwrap();
         txn.add(manifest(
             "preinstalled",
@@ -147,21 +113,12 @@ fn sigkill_after_removes_restores_pre_state() {
         assert!(state.get(&id).is_some());
     }
 
-    let mut child = Command::new(HELPER_BIN)
-        .arg(&state_root)
-        .arg(&ready)
-        .arg("remove-then-commit")
-        .env("PKG_STATE_CRASH_AT", "after-removes-before-adds")
-        .env("PKG_STATE_CRASH_READY", &ready)
-        .spawn()
-        .expect("spawn helper");
-
-    wait_for_marker(&ready, Duration::from_secs(10));
+    let mut child = sc.spawn_parked("remove-then-commit", Some("after-removes-before-adds"));
 
     child.kill().expect("SIGKILL helper");
     let _ = child.wait();
 
-    let s = pkg_state::open(&state_root).expect("reopen after crash");
+    let s = pkg_state::open(state_root).expect("reopen after crash");
     assert_eq!(
         s.list().count(),
         1,
@@ -171,5 +128,5 @@ fn sigkill_after_removes_restores_pre_state() {
         s.get(&id).is_some(),
         "recovery must restore the original package id"
     );
-    assert_staging_empty(&state_root, "recovery must clean up the orphan txn dir");
+    assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
 }

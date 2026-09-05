@@ -113,3 +113,39 @@ pub fn assert_staging_empty(state_root: &std::path::Path, why: &str) {
     let staging = state_root.join("installed.staging");
     assert!(staging.read_dir().unwrap().next().is_none(), "{why}");
 }
+
+/// A crash-helper scenario: a temp state root plus the marker path the
+/// helper signals through. Owns the TempDir, so it must outlive the test.
+pub struct Scenario {
+    _workdir: tempfile::TempDir,
+    pub state_root: std::path::PathBuf,
+    pub ready: std::path::PathBuf,
+}
+
+pub fn scenario() -> Scenario {
+    let workdir = tempfile::tempdir().expect("tempdir");
+    let state_root = workdir.path().join("state");
+    let ready = workdir.path().join("ready");
+    std::fs::create_dir_all(&state_root).unwrap();
+    Scenario {
+        _workdir: workdir,
+        state_root,
+        ready,
+    }
+}
+
+impl Scenario {
+    /// Spawn the helper in `mode`, optionally parking it at an in-commit
+    /// fail point, and return once it signals it has got there.
+    pub fn spawn_parked(&self, mode: &str, crash_at: Option<&str>) -> std::process::Child {
+        let mut cmd = std::process::Command::new(HELPER_BIN);
+        cmd.arg(&self.state_root).arg(&self.ready).arg(mode);
+        if let Some(point) = crash_at {
+            cmd.env("PKG_STATE_CRASH_AT", point)
+                .env("PKG_STATE_CRASH_READY", &self.ready);
+        }
+        let child = cmd.spawn().expect("spawn helper");
+        wait_for_marker(&self.ready, std::time::Duration::from_secs(10));
+        child
+    }
+}
