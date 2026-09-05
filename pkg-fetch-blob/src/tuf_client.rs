@@ -92,6 +92,22 @@ pub struct TrustedVersions {
     pub targets: u64,
 }
 
+/// One role's version must not go backwards from what a previous run trusted.
+///
+/// Equal is allowed, and has to be: the common case is a client polling a repo
+/// that has not rolled since, and refusing that would break every second
+/// command.
+fn forward_only(role: &str, was: u64, now: u64) -> Result<(), Error> {
+    if now < was {
+        return Err(Error::TufChain(format!(
+            "{role}.json went backwards: this client already trusted version \
+             {was}, the repo is now serving {now}. That is a rollback -- an \
+             older, validly signed set replayed in place of the current one."
+        )));
+    }
+    Ok(())
+}
+
 /// Ceiling on how far a rotation walk will follow the chain in one run.
 ///
 /// The walk's length is dictated by a remote server, so it needs a bound that
@@ -292,8 +308,8 @@ impl TufClient {
     }
 
     /// Keep `snapshot.json` and `targets.json` in `cache` between runs, so a
-    /// repo that has not rolled costs one 475-byte timestamp fetch instead of
-    /// re-downloading the whole target list. Opt-in: a caller with nowhere to
+    /// repo that has not rolled costs the rotation probe and a 475-byte
+    /// timestamp fetch instead of re-downloading the whole target list. Opt-in: a caller with nowhere to
     /// put them, or one that wants every byte off the wire, just does not
     /// call this.
     pub fn with_metadata_cache(mut self, cache: MetadataCache) -> Self {
@@ -393,20 +409,10 @@ impl TufClient {
         let Some(trusted) = self.trusted_versions else {
             return Ok(());
         };
-        let check = |role: &str, was: u64, now: u64| -> Result<(), Error> {
-            if now < was {
-                return Err(Error::TufChain(format!(
-                    "{role}.json went backwards: this client already trusted version \
-                     {was}, the repo is now serving {now}. That is a rollback -- an \
-                     older, validly signed set replayed in place of the current one."
-                )));
-            }
-            Ok(())
-        };
-        check("root", trusted.root, self.trusted_root().version)?;
-        check("timestamp", trusted.timestamp, verified.timestamp.version)?;
-        check("snapshot", trusted.snapshot, verified.snapshot.version)?;
-        check("targets", trusted.targets, verified.targets.version)?;
+        forward_only("root", trusted.root, self.trusted_root().version)?;
+        forward_only("timestamp", trusted.timestamp, verified.timestamp.version)?;
+        forward_only("snapshot", trusted.snapshot, verified.snapshot.version)?;
+        forward_only("targets", trusted.targets, verified.targets.version)?;
         Ok(())
     }
 
@@ -542,9 +548,13 @@ impl TufClient {
             trusted = Some(root);
             version = next;
         }
-        if let Some(root) = trusted {
-            let _ = self.rotated_root.set(root);
-        }
+        // Set even when the walk found nothing, so it runs once per client.
+        // An unrotated repo answers 404 at the first hop and leaves `trusted`
+        // None; without this the walk would repeat for every metadata read a
+        // command makes, rather than once.
+        let _ = self
+            .rotated_root
+            .set(trusted.unwrap_or_else(|| self.root.clone()));
         Ok(())
     }
 
@@ -556,7 +566,8 @@ impl TufClient {
     /// the hash has not moved, neither has `targets.json` -- 4.0 MiB against
     /// Common and linear in the number of published manifests, re-downloaded
     /// on every command because nothing here remembered it. A repo that has
-    /// not rolled now costs the timestamp and nothing else.
+    /// not rolled now costs the rotation probe and the timestamp, nothing
+    /// else.
     ///
     /// A saving, not a shortcut. The bytes still go through
     /// [`pkg_tuf::verify_chain`] exactly as a fetched copy does, and
@@ -613,10 +624,16 @@ impl TufClient {
         if let Some((bytes, ts)) = self.timestamp.get() {
             return Ok((bytes.clone(), ts.clone()));
         }
+        // Against the root the chain leads to, not the pinned anchor. A
+        // rotation exists to retire keys, so verifying a timestamp against a
+        // superseded root would go on accepting signatures from the key the
+        // rotation revoked. Memoized, so the paths that already updated the
+        // root pay nothing for asking again.
+        self.update_root()?;
         let bytes = self.fetch_metadata("timestamp.json")?;
         let envelope: pkg_tuf::Signed<pkg_tuf::Timestamp> =
             pkg_tuf::Signed::parse(&bytes).map_err(|e| Error::TufChain(e.to_string()))?;
-        pkg_tuf::verify_role::<pkg_tuf::Timestamp>(&self.root, &envelope)
+        pkg_tuf::verify_role::<pkg_tuf::Timestamp>(self.trusted_root(), &envelope)
             .map_err(|e| Error::TufChain(e.to_string()))?;
         // A racing thread may have won; its value is equally verified and
         // equally this client's snapshot, so take whichever landed.
@@ -631,7 +648,8 @@ impl TufClient {
     ///
     /// Cheap path: verify `timestamp.json`, compare the snapshot hash it pins
     /// against the one recorded with the cached entry, and on a match return
-    /// the cached bytes. One GET. Otherwise the full chain is fetched, the
+    /// the cached bytes. Two small GETs: the `N+1.root.json` probe that would
+    /// catch a rotation, and the timestamp itself. Otherwise the full chain is fetched, the
     /// target with it, and the cache rewritten.
     pub fn fetch_target_cached(
         &self,
@@ -639,6 +657,19 @@ impl TufClient {
         key: &str,
     ) -> Result<Option<CachedFetch>, Error> {
         let (_, timestamp) = self.fetch_timestamp()?;
+        // This path can return without ever building a view, so the checks
+        // refresh() runs have to happen here too -- otherwise the command an
+        // operator runs most is the one that skips them. Both hang off
+        // timestamp.json: it carries the short TTL, and it is the role a
+        // replay has to move backwards. Snapshot and targets are not fetched
+        // here at all, so their expiry is only checked on a cache miss; with
+        // the timestamp fresh and its snapshot hash unmoved, they are the
+        // bodies the fresh timestamp points at.
+        pkg_tuf::check_not_expired(&timestamp, std::time::SystemTime::now())
+            .map_err(|e| Error::TufChain(e.to_string()))?;
+        if let Some(trusted) = self.trusted_versions {
+            forward_only("timestamp", trusted.timestamp, timestamp.version)?;
+        }
         let cached = cache.load(&self.base_url, key);
 
         // Rollback resistance, which only exists because something is now

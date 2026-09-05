@@ -819,12 +819,22 @@ fn cached_fetch_reuses_bytes_after_one_small_get() {
     assert!(server.take_hits().is_empty(), "one snapshot per client");
 
     // The next command builds its own client. Nothing has moved, so it costs
-    // exactly one GET of timestamp.json and returns byte-identical content.
+    // two small GETs and returns byte-identical content: the rotation probe,
+    // which 404s because the chain ends at 1.root.json, and timestamp.json.
+    // The probe is the one fetch that must never be served from cache -- a
+    // rotation is how a repo revokes a key, and a client that skipped it would
+    // go on trusting the retired one for as long as the cache held.
     let next = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
     let second = next.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
     assert_eq!(second.source, pkg_fetch_blob::TargetSource::Cache);
     assert_eq!(second.bytes, first.bytes);
-    assert_eq!(server.take_hits(), vec!["/metadata/timestamp.json".to_string()]);
+    assert_eq!(
+        server.take_hits(),
+        vec![
+            "/metadata/2.root.json".to_string(),
+            "/metadata/timestamp.json".to_string()
+        ]
+    );
 }
 
 #[test]
@@ -865,7 +875,13 @@ fn cached_fetch_goes_back_to_the_network_once_the_repo_rolls() {
     let third = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
     assert_eq!(third.source, pkg_fetch_blob::TargetSource::Cache);
     assert_eq!(third.bytes, after.bytes);
-    assert_eq!(server.take_hits(), vec!["/metadata/timestamp.json".to_string()]);
+    assert_eq!(
+        server.take_hits(),
+        vec![
+            "/metadata/2.root.json".to_string(),
+            "/metadata/timestamp.json".to_string()
+        ]
+    );
 }
 
 // A repo that publishes no such target is not an error -- an older repo simply
@@ -976,4 +992,135 @@ fn corrupt_cache_entry_falls_back_to_the_network() {
     let again = client.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
     assert_eq!(again.source, pkg_fetch_blob::TargetSource::Network);
     assert_eq!(again.bytes, first.bytes);
+}
+
+// The metadata cache and the trusted-version state are scoped differently on
+// purpose -- the cache follows $HOME, the state follows the machine -- so they
+// routinely disagree. An operator warms their own cache at v1; root refreshes
+// and records v2; an attacker then replays v1. The cache hits, so its own
+// rollback check compares v1 against v1 and sees nothing wrong. Only the state
+// the client was handed knows the repo has moved past that.
+#[test]
+fn cached_fetch_refuses_a_replay_the_warm_cache_cannot_see() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let captured = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(captured.path().join("metadata")).unwrap();
+    for f in ["timestamp.json", "snapshot.json", "targets.json"] {
+        std::fs::copy(
+            tmp.path().join("metadata").join(f),
+            captured.path().join("metadata").join(f),
+        )
+        .unwrap();
+    }
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let user_cache_dir = tempfile::tempdir().unwrap();
+    let user_cache = pkg_fetch_blob::MetadataCache::new(user_cache_dir.path());
+    TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .fetch_target_cached(&user_cache, PINS_KEY)
+        .unwrap()
+        .unwrap();
+
+    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+    let root_run = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    root_run.refresh().expect("the rolled repo refreshes");
+    let seen = root_run.observed_versions();
+    assert!(seen.timestamp > 1, "the repo should have rolled past 1");
+
+    // The replay: the same URL, serving the metadata captured before the roll.
+    for f in ["timestamp.json", "snapshot.json", "targets.json"] {
+        std::fs::copy(
+            captured.path().join("metadata").join(f),
+            tmp.path().join("metadata").join(f),
+        )
+        .unwrap();
+    }
+
+    let unaware = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    assert_eq!(
+        unaware
+            .fetch_target_cached(&user_cache, PINS_KEY)
+            .unwrap()
+            .unwrap()
+            .source,
+        pkg_fetch_blob::TargetSource::Cache,
+        "the warm cache serves the replay without complaint"
+    );
+
+    let victim = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_trusted_versions(seen);
+    let err = victim
+        .fetch_target_cached(&user_cache, PINS_KEY)
+        .expect_err("a replay must be refused on the cheap path too");
+    assert!(format!("{err}").contains("went backwards"), "{err}");
+}
+
+// Expiry has to bind the cached path or it binds almost nothing: a repo whose
+// producer stopped signing keeps every client that already has warm metadata
+// on its last good set forever, and warm is the normal state.
+#[test]
+fn cached_fetch_refuses_an_expired_timestamp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+    TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .fetch_target_cached(&cache, PINS_KEY)
+        .unwrap()
+        .unwrap();
+
+    // Only `expires` moves, so the snapshot hash is unchanged and the cache
+    // still hits -- which is precisely the case that used to go unchecked.
+    respin_expiry(tmp.path(), "timestamp", &signer, "2020-01-01T00:00:00Z");
+
+    let err = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .fetch_target_cached(&cache, PINS_KEY)
+        .expect_err("expired metadata must be refused on the cheap path too");
+    assert!(format!("{err}").contains("expired"), "{err}");
+}
+
+// A rotation is how a repo revokes a key. Following it only on a cache miss
+// would leave the retired key good for as long as a client's cache stayed
+// warm, which is the opposite of what revoking it was for.
+#[test]
+fn cached_fetch_follows_a_rotation_that_retires_the_role_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+    TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .fetch_target_cached(&cache, PINS_KEY)
+        .unwrap()
+        .unwrap();
+
+    // Same root key, new role keys: the published timestamp is still signed by
+    // the key 2.root.json just retired.
+    let successor = fresh_signer();
+    write_rotated_root(tmp.path(), 2, &signer, &signer, &successor);
+
+    let err = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .fetch_target_cached(&cache, PINS_KEY)
+        .expect_err("a retired key must not still verify the timestamp");
+    assert!(
+        format!("{err}").contains("threshold not met for role timestamp"),
+        "{err}"
+    );
 }
