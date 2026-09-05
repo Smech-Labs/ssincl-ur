@@ -11,6 +11,15 @@ pub use restart::{NeedsRestart, needs_restart};
 
 use std::path::{Path, PathBuf};
 
+use pkg_format::{FileEntry, Manifest, RegularFile};
+
+pub(crate) fn regular_files(manifest: &Manifest) -> impl Iterator<Item = &RegularFile> {
+    manifest.files.iter().filter_map(|f| match f {
+        FileEntry::Regular(r) => Some(r),
+        _ => None,
+    })
+}
+
 /// Filesystem and /proc sources used by the scanner. Defaults to a real
 /// system view; tests inject fake roots.
 #[derive(Debug, Clone)]

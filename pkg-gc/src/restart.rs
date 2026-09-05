@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use pkg_format::FileEntry;
 use pkg_state::Transaction;
 
 use crate::Scanner;
@@ -81,10 +80,6 @@ impl Scanner {
 }
 
 fn collect_regular_paths(m: &pkg_format::Manifest, out: &mut BTreeSet<PathBuf>) {
-    for fe in &m.files {
-        if let FileEntry::Regular(r) = fe {
-            out.insert(PathBuf::from(&r.path));
-        }
-    }
+    out.extend(crate::regular_files(m).map(|r| PathBuf::from(&r.path)));
 }
 

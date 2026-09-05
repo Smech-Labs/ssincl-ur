@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use pkg_format::{FileEntry, Manifest};
+use pkg_format::Manifest;
 use pkg_state::{PackageId, State};
 
 use crate::Scanner;
@@ -140,8 +140,7 @@ impl Scanner {
             if candidates.contains(other_id) {
                 continue;
             }
-            for fe in &other_manifest.files {
-                let FileEntry::Regular(r) = fe else { continue };
+            for r in crate::regular_files(other_manifest) {
                 let on_disk = self.resolve(Path::new(&r.path));
                 let deps = match elf::read_deps(&on_disk) {
                     Ok(Some(d)) => d,
@@ -173,17 +172,13 @@ impl Scanner {
         manifest: &Manifest,
         scan: &mut LazyScan<BTreeSet<String>>,
     ) -> Option<RemoveBlocker> {
-        let modules: Vec<(String, PathBuf)> = manifest
-            .files
-            .iter()
-            .filter_map(|f| match f {
-                FileEntry::Regular(r) if r.path.ends_with(".ko") || r.path.contains(".ko.") => {
-                    Path::new(&r.path)
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .map(|stem| (sanitize_modname(stem), PathBuf::from(&r.path)))
-                }
-                _ => None,
+        let modules: Vec<(String, PathBuf)> = crate::regular_files(manifest)
+            .filter(|r| r.path.ends_with(".ko") || r.path.contains(".ko."))
+            .filter_map(|r| {
+                Path::new(&r.path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|stem| (sanitize_modname(stem), PathBuf::from(&r.path)))
             })
             .collect();
         if modules.is_empty() {
@@ -223,14 +218,8 @@ impl Scanner {
         manifest: &Manifest,
         scan: &mut LazyScan<Vec<proc_maps::ProcEntry>>,
     ) -> Option<RemoveBlocker> {
-        let candidate_paths: BTreeSet<PathBuf> = manifest
-            .files
-            .iter()
-            .filter_map(|f| match f {
-                FileEntry::Regular(r) => Some(PathBuf::from(&r.path)),
-                _ => None,
-            })
-            .collect();
+        let candidate_paths: BTreeSet<PathBuf> =
+            crate::regular_files(manifest).map(|r| PathBuf::from(&r.path)).collect();
         if candidate_paths.is_empty() {
             return None;
         }
@@ -330,11 +319,7 @@ fn sonames_provided(
     manifest: &Manifest,
 ) -> Result<BTreeSet<String>, RemoveBlocker> {
     let mut out = BTreeSet::new();
-    for fe in &manifest.files {
-        let FileEntry::Regular(r) = fe else { continue };
-        if !is_library_path(&r.path) {
-            continue;
-        }
+    for r in crate::regular_files(manifest).filter(|r| is_library_path(&r.path)) {
         let on_disk = scanner.resolve(Path::new(&r.path));
         match elf::read_deps(&on_disk) {
             Ok(Some(ElfDeps { soname: Some(soname), .. })) => {
