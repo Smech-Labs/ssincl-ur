@@ -39,7 +39,12 @@ impl Raw {
         }
         let original = unsafe { original.assume_init() };
         let mut raw = original;
-        raw.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG);
+        // ISIG stays ON deliberately, so Ctrl-C always kills this. The cost
+        // is a terminal left in raw mode on the alt screen, recoverable with
+        // `reset`; the alternative costs the operator their only way out of
+        // a wedged input loop, on a tool that holds a confirm dialog over
+        // live key material.
+        raw.c_lflag &= !(libc::ICANON | libc::ECHO);
         raw.c_iflag &= !(libc::IXON | libc::ICRNL);
         raw.c_cc[libc::VMIN] = 1;
         raw.c_cc[libc::VTIME] = 0;
