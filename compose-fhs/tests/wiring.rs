@@ -100,11 +100,10 @@ fn finalize_without_write_files_errors() {
 
 #[test]
 fn empty_closure_against_buildroot_target_still_succeeds() {
-    // Buildroot target_root (not "/") with empty closure: pkg-install's
-    // dispatch_triggers returns empty when changed_paths is empty, so
-    // there's no live-command misfire risk even though we're in the
-    // pre-skip_triggers world. This pins the contract that the empty-
-    // closure path is buildroot-safe today.
+    // Buildroot target_root (not "/") with empty closure. finalize
+    // passes skip_triggers, and pkg-install's dispatch_triggers returns
+    // empty when changed_paths is empty, so this pins buildroot safety
+    // from both directions.
     let state_root = tempfile::tempdir().unwrap();
     let buildroot = tempfile::tempdir().unwrap();
     let repo = RepoIndex::new();

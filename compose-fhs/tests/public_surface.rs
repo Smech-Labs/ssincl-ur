@@ -17,8 +17,11 @@ use compose_fhs::{DEFAULT_MODE, Error, FhsComposer, PayloadStore, RepoIndex};
 const _DEFAULT_MODE: TriggerMode = DEFAULT_MODE;
 
 fn pin_inherent_signatures<'a, 'r: 'a, 's: 'a>(_witness: &'a FhsComposer<'r, 's>) {
-    let _open: fn(&Path, &'r RepoIndex, &'s dyn PayloadStore) -> Result<FhsComposer<'r, 's>, Error> =
-        FhsComposer::open;
+    let _open: fn(
+        &Path,
+        &'r RepoIndex,
+        &'s dyn PayloadStore,
+    ) -> Result<FhsComposer<'r, 's>, Error> = FhsComposer::open;
     let _open_at: fn(
         &Path,
         &Path,

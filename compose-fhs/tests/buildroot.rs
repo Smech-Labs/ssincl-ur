@@ -27,10 +27,6 @@ struct MapStore {
 }
 
 impl MapStore {
-    fn new() -> Self {
-        Self::default()
-    }
-
     fn insert(&self, sha256: impl Into<String>, bytes: Vec<u8>) {
         self.by_sha.lock().unwrap().insert(sha256.into(), bytes);
     }
@@ -61,10 +57,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn lib_manifest(abs_path: &str, content: &[u8]) -> Manifest {
-    named_manifest("foo", "1.0.0", abs_path, content)
+    named_manifest("foo", "1.0.0", &[(abs_path, content)])
 }
 
-fn named_manifest(name: &str, version: &str, abs_path: &str, content: &[u8]) -> Manifest {
+fn named_manifest(name: &str, version: &str, files: &[(&str, &[u8])]) -> Manifest {
     Manifest {
         meta: Default::default(),
         package: PackageHeader {
@@ -86,15 +82,20 @@ fn named_manifest(name: &str, version: &str, abs_path: &str, content: &[u8]) -> 
             spdx: "MIT".into(),
             files: vec![],
         },
-        files: vec![FileEntry::Regular(RegularFile {
-            path: abs_path.into(),
-            mode: 0o644,
-            sha256: sha256_hex(content),
-            size: content.len() as u64,
-            uid: 0,
-            gid: 0,
-            build_id: None,
-        })],
+        files: files
+            .iter()
+            .map(|(path, content)| {
+                FileEntry::Regular(RegularFile {
+                    path: (*path).into(),
+                    mode: 0o644,
+                    sha256: sha256_hex(content),
+                    size: content.len() as u64,
+                    uid: 0,
+                    gid: 0,
+                    build_id: None,
+                })
+            })
+            .collect(),
         signature: Signature {
             algorithm: "ed25519".into(),
             public_key: "00".repeat(32),
@@ -103,12 +104,13 @@ fn named_manifest(name: &str, version: &str, abs_path: &str, content: &[u8]) -> 
     }
 }
 
-fn build_payload(mut manifest: Manifest, abs_path: &str, content: &[u8]) -> (Manifest, Vec<u8>) {
+fn build_payload(mut manifest: Manifest, files: &[(&str, &[u8])]) -> (Manifest, Vec<u8>) {
     let staging = tempfile::tempdir().unwrap();
-    let rel = abs_path.trim_start_matches('/');
-    let staged = staging.path().join(rel);
-    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-    std::fs::write(&staged, content).unwrap();
+    for (path, bytes) in files {
+        let staged = staging.path().join(path.trim_start_matches('/'));
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, bytes).unwrap();
+    }
 
     let mut buf: Vec<u8> = Vec::new();
     pkg_payload::write_payload(staging.path(), &manifest, &mut buf).unwrap();
@@ -127,9 +129,10 @@ fn buildroot_with_triggering_install_produces_no_triggers() {
     // entirely; CompositionOutput.triggers comes back empty.
     let lib_bytes = b"\x7fELF\x02\x01\x01\x00mock";
     let lib_path = "/usr/lib/libfoo.so.1";
-    let (manifest, payload_bytes) = build_payload(lib_manifest(lib_path, lib_bytes), lib_path, lib_bytes);
+    let (manifest, payload_bytes) =
+        build_payload(lib_manifest(lib_path, lib_bytes), &[(lib_path, lib_bytes)]);
 
-    let store = MapStore::new();
+    let store = MapStore::default();
     store.insert(manifest.payload.sha256.clone(), payload_bytes);
 
     let state_root = tempfile::tempdir().unwrap();
@@ -253,9 +256,9 @@ fn path_prefix_invariance_two_buildroots_hash_identically() {
     let lib_bytes = b"\x7fELF\x02\x01\x01\x00mock-libfoo";
     let lib_path = "/usr/lib/libfoo.so.1";
     let (manifest, payload_bytes) =
-        build_payload(lib_manifest(lib_path, lib_bytes), lib_path, lib_bytes);
+        build_payload(lib_manifest(lib_path, lib_bytes), &[(lib_path, lib_bytes)]);
 
-    let store = MapStore::new();
+    let store = MapStore::default();
     store.insert(manifest.payload.sha256.clone(), payload_bytes);
     let selected = Selected::from_manifest(&manifest);
     let repo = RepoIndex::from_manifests([manifest]);
@@ -300,10 +303,16 @@ fn multi_package_install_extracts_all_files() {
     let b_bytes = b"package-B-content-different\n";
     let a_path = "/usr/bin/aa";
     let b_path = "/usr/bin/bb";
-    let (m_a, p_a) = build_payload(named_manifest("aa", "1.0.0", a_path, a_bytes), a_path, a_bytes);
-    let (m_b, p_b) = build_payload(named_manifest("bb", "1.0.0", b_path, b_bytes), b_path, b_bytes);
+    let (m_a, p_a) = build_payload(
+        named_manifest("aa", "1.0.0", &[(a_path, a_bytes)]),
+        &[(a_path, a_bytes)],
+    );
+    let (m_b, p_b) = build_payload(
+        named_manifest("bb", "1.0.0", &[(b_path, b_bytes)]),
+        &[(b_path, b_bytes)],
+    );
 
-    let store = MapStore::new();
+    let store = MapStore::default();
     store.insert(m_a.payload.sha256.clone(), p_a);
     store.insert(m_b.payload.sha256.clone(), p_b);
 
@@ -352,21 +361,15 @@ fn upgrade_replaces_payload_and_removes_orphaned_files() {
     let v1_data = b"v1 datafile\n";
     let v2_data = b"v2 datafile\n";
 
-    let m_v1 = two_file_manifest(
-        "foo", "1.0.0", "/usr/bin/foo", foo_v1, "/usr/share/foo/v1.dat", v1_data,
-    );
-    let m_v2 = two_file_manifest(
-        "foo", "2.0.0", "/usr/bin/foo", foo_v2, "/usr/share/foo/v2.dat", v2_data,
-    );
+    let v1_files: &[(&str, &[u8])] =
+        &[("/usr/bin/foo", foo_v1), ("/usr/share/foo/v1.dat", v1_data)];
+    let v2_files: &[(&str, &[u8])] =
+        &[("/usr/bin/foo", foo_v2), ("/usr/share/foo/v2.dat", v2_data)];
 
-    let (m_v1, p_v1) = build_two_file_payload(
-        m_v1, "/usr/bin/foo", foo_v1, "/usr/share/foo/v1.dat", v1_data,
-    );
-    let (m_v2, p_v2) = build_two_file_payload(
-        m_v2, "/usr/bin/foo", foo_v2, "/usr/share/foo/v2.dat", v2_data,
-    );
+    let (m_v1, p_v1) = build_payload(named_manifest("foo", "1.0.0", v1_files), v1_files);
+    let (m_v2, p_v2) = build_payload(named_manifest("foo", "2.0.0", v2_files), v2_files);
 
-    let store = MapStore::new();
+    let store = MapStore::default();
     store.insert(m_v1.payload.sha256.clone(), p_v1);
     store.insert(m_v2.payload.sha256.clone(), p_v2);
 
@@ -419,44 +422,3 @@ fn upgrade_replaces_payload_and_removes_orphaned_files() {
     );
 }
 
-fn two_file_manifest(
-    name: &str,
-    version: &str,
-    p1: &str,
-    c1: &[u8],
-    p2: &str,
-    c2: &[u8],
-) -> Manifest {
-    let mut m = named_manifest(name, version, p1, c1);
-    m.files.push(FileEntry::Regular(RegularFile {
-        path: p2.into(),
-        mode: 0o644,
-        sha256: sha256_hex(c2),
-        size: c2.len() as u64,
-        uid: 0,
-        gid: 0,
-        build_id: None,
-    }));
-    m
-}
-
-fn build_two_file_payload(
-    mut manifest: Manifest,
-    p1: &str,
-    c1: &[u8],
-    p2: &str,
-    c2: &[u8],
-) -> (Manifest, Vec<u8>) {
-    let staging = tempfile::tempdir().unwrap();
-    for (path, bytes) in [(p1, c1), (p2, c2)] {
-        let rel = path.trim_start_matches('/');
-        let staged = staging.path().join(rel);
-        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-        std::fs::write(&staged, bytes).unwrap();
-    }
-    let mut buf: Vec<u8> = Vec::new();
-    pkg_payload::write_payload(staging.path(), &manifest, &mut buf).unwrap();
-    manifest.payload.size = buf.len() as u64;
-    manifest.payload.sha256 = sha256_hex(&buf);
-    (manifest, buf)
-}

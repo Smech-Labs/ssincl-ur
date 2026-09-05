@@ -177,7 +177,7 @@ fn run_ok(vm: &mut Vm, cmd: &str) -> String {
 fn push_tree(vm: &mut Vm, host_root: &Path, guest_root: &Path) {
     use std::os::unix::fs::PermissionsExt;
 
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let mut ents: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -187,16 +187,15 @@ fn push_tree(vm: &mut Vm, host_root: &Path, guest_root: &Path) {
             let meta = std::fs::symlink_metadata(&p).unwrap();
             if meta.is_dir() && !meta.file_type().is_symlink() {
                 out.push(p.clone());
-                walk(root, &p, out);
+                walk(&p, out);
             } else {
                 out.push(p);
             }
         }
-        let _ = root;
     }
 
     let mut entries = Vec::new();
-    walk(host_root, host_root, &mut entries);
+    walk(host_root, &mut entries);
 
     for path in entries {
         let rel = path.strip_prefix(host_root).unwrap();
