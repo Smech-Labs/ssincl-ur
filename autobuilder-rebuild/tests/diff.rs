@@ -2,7 +2,7 @@ mod common;
 use common::mk_manifest;
 
 use autobuilder_rebuild::{
-    AbiDiff, Error, RecipeName, AbiCap, diff_abi, is_abi_break,
+    Error, RecipeName, AbiCap, diff_abi, is_abi_break,
 };
 
 #[test]
@@ -169,6 +169,3 @@ fn diff_is_deterministic() {
     assert_eq!(removed, ["libA.so.1", "libB.so.1", "libC.so.1"]);
     assert_eq!(added, ["libA.so.2", "libQ.so.1"]);
 }
-
-#[allow(dead_code)]
-fn _unused_diff_type_assertion(_d: AbiDiff) {}
