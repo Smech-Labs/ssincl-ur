@@ -34,8 +34,4 @@ impl Error {
     pub(crate) fn into_compose_core(self) -> compose_core::Error {
         compose_core::Error::Backend(Box::new(self))
     }
-
-    pub(crate) fn into_compose_core_owned(self) -> compose_core::Error {
-        self.into_compose_core()
-    }
 }

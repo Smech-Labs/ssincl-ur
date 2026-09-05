@@ -171,7 +171,7 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
         let closure = self
             .pending_closure
             .take()
-            .ok_or_else(|| Error::WriteFilesSkipped.into_compose_core_owned())?;
+            .ok_or_else(|| Error::WriteFilesSkipped.into_compose_core())?;
 
         // Hardcoding /proc here is correct ONLY for online installs
         // (target_root == "/"). For buildroots / slices / OCI / disk
