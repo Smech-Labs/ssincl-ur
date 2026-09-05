@@ -99,7 +99,8 @@ impl Scanner {
         // packages being removed in this set never count as blockers, so
         // skip them at build time.
         let binary_scan = self.collect_binary_needs(state, candidates);
-        let mut proc_scan = ProcScan::default();
+        let mut module_scan = LazyScan::default();
+        let mut proc_scan = LazyScan::default();
         let mut out = BTreeMap::new();
         for id in candidates {
             let Some(manifest) = state.get(id) else { continue };
@@ -108,7 +109,7 @@ impl Scanner {
             // fallback for "we could not prove this is unheld", so they must
             // never displace a blocker that can actually name the holder.
             let blocker = self
-                .module_blocker(manifest)
+                .module_blocker(manifest, &mut module_scan)
                 .or_else(|| {
                     sonames
                         .as_ref()
@@ -167,7 +168,11 @@ impl Scanner {
         scan
     }
 
-    fn module_blocker(&self, manifest: &Manifest) -> Option<RemoveBlocker> {
+    fn module_blocker(
+        &self,
+        manifest: &Manifest,
+        scan: &mut LazyScan<BTreeSet<String>>,
+    ) -> Option<RemoveBlocker> {
         let modules: Vec<(String, PathBuf)> = manifest
             .files
             .iter()
@@ -184,16 +189,12 @@ impl Scanner {
         if modules.is_empty() {
             return None;
         }
-        let loaded = match proc_modules::loaded(&self.proc_dir) {
+        let loaded = match scan.get_or_run(|| self.loaded_modules()) {
             Ok(l) => l,
-            Err(e) => {
-                return Some(RemoveBlocker::ScanUnavailable {
-                    what: format!("reading {}: {e}", self.proc_dir.join("modules").display()),
-                });
-            }
+            Err(blocker) => return Some(blocker.clone()),
         };
         for (name, path) in &modules {
-            if loaded.iter().any(|m| m == name) {
+            if loaded.contains(name) {
                 return Some(RemoveBlocker::KernelModuleHolds {
                     module: name.clone(),
                     path: path.clone(),
@@ -203,7 +204,25 @@ impl Scanner {
         None
     }
 
-    fn process_blocker(&self, manifest: &Manifest, scan: &mut ProcScan) -> Option<RemoveBlocker> {
+    fn walk_proc(&self) -> Result<Vec<proc_maps::ProcEntry>, RemoveBlocker> {
+        proc_maps::scan(&self.proc_dir).map_err(|e| RemoveBlocker::ScanUnavailable {
+            what: format!("scanning {}: {e}", self.proc_dir.display()),
+        })
+    }
+
+    fn loaded_modules(&self) -> Result<BTreeSet<String>, RemoveBlocker> {
+        proc_modules::loaded(&self.proc_dir)
+            .map(BTreeSet::from_iter)
+            .map_err(|e| RemoveBlocker::ScanUnavailable {
+                what: format!("reading {}: {e}", self.proc_dir.join("modules").display()),
+            })
+    }
+
+    fn process_blocker(
+        &self,
+        manifest: &Manifest,
+        scan: &mut LazyScan<Vec<proc_maps::ProcEntry>>,
+    ) -> Option<RemoveBlocker> {
         let candidate_paths: BTreeSet<PathBuf> = manifest
             .files
             .iter()
@@ -215,7 +234,7 @@ impl Scanner {
         if candidate_paths.is_empty() {
             return None;
         }
-        let entries = match scan.get_or_walk(self) {
+        let entries = match scan.get_or_run(|| self.walk_proc()) {
             Ok(e) => e,
             Err(blocker) => return Some(blocker.clone()),
         };
@@ -233,22 +252,23 @@ impl Scanner {
     }
 }
 
-/// The /proc snapshot shared across one `check_removable_set`. Walked at
-/// most once, and only if some candidate gets as far as needing it -- a set
-/// settled entirely by module or DT_NEEDED evidence never touches /proc.
-#[derive(Default)]
-struct ProcScan(Option<Result<Vec<proc_maps::ProcEntry>, RemoveBlocker>>);
+/// A live-kernel-state read shared across one `check_removable_set`. Taken
+/// at most once, and only if some candidate gets as far as needing it -- a
+/// set settled entirely by DT_NEEDED evidence never touches /proc at all.
+struct LazyScan<T>(Option<Result<T, RemoveBlocker>>);
 
-impl ProcScan {
-    fn get_or_walk(
+impl<T> Default for LazyScan<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> LazyScan<T> {
+    fn get_or_run(
         &mut self,
-        scanner: &Scanner,
-    ) -> &Result<Vec<proc_maps::ProcEntry>, RemoveBlocker> {
-        self.0.get_or_insert_with(|| {
-            proc_maps::scan(&scanner.proc_dir).map_err(|e| RemoveBlocker::ScanUnavailable {
-                what: format!("scanning {}: {e}", scanner.proc_dir.display()),
-            })
-        })
+        take: impl FnOnce() -> Result<T, RemoveBlocker>,
+    ) -> &Result<T, RemoveBlocker> {
+        self.0.get_or_insert_with(take)
     }
 }
 

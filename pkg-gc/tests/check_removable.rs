@@ -711,3 +711,28 @@ fn a_candidate_with_no_regular_files_never_walks_proc() {
             .is_ok()
     );
 }
+
+#[test]
+fn a_candidate_with_no_kernel_module_never_reads_proc_modules() {
+    // /proc/modules is only read for a candidate that actually ships a .ko,
+    // so an unreadable one must not fail an ordinary package closed. Here
+    // proc_dir/modules is a directory: any read of it errors.
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_dir = tempdir().unwrap();
+    std::fs::create_dir(proc_dir.path().join("modules")).unwrap();
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    place_file(rootfs.path(), "/usr/bin/foo", b"not elf");
+    install(
+        &mut state,
+        manifest("foo", "bin", "1.0", vec![regular("/usr/bin/foo")]),
+    );
+
+    let scanner = Scanner::new(rootfs.path(), proc_dir.path());
+    assert!(
+        scanner
+            .check_removable(&state, &PackageId::new("foo", "bin"))
+            .is_ok()
+    );
+}
