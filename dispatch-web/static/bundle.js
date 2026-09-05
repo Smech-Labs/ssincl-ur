@@ -370,110 +370,210 @@
 
   // modalForm({title, submitLabel, danger, fields}) resolves to a
   // {key: value} object on submit, or null on cancel. Field spec:
-  // {key, label, kind: "text"|"textarea", required, placeholder,
-  // value, mono, rows, canned, derive}. `canned` entries render as chips that
-  // fill the input -- pick one verbatim or edit it before submitting.
+  // {key, label, hint, kind: "text"|"textarea"|"choice", required,
+  // placeholder, value, mono, rows, options, canned, autofill, when,
+  // derive}. `hint` is a node, or a function of the values when what the
+  // field means depends on a knob above it.
+  //
+  // `kind: "choice"` is a knob: `options` is [[value, label, hint]] and the
+  // pick reads back like any other value, so `when` / `canned` / `derive`
+  // can branch on it. One form then carries two shapes instead of asking
+  // for the union of both and leaving the operator to work out which half
+  // applies.
+  // `when(values)` drops a field the picked shape does not use. A hidden
+  // field is not validated and is absent from the result -- not blank.
+  // `canned` entries render as chips that fill the input -- pick one
+  // verbatim or edit it before submitting. As a function `(values) =>
+  // entries` they are recomputed as the form is filled in, so a suggestion
+  // can name what was just typed into another field.
+  // `autofill` keeps the field on its chip (the first, or the last one
+  // clicked) until it is typed into by hand. A suggestion you can read,
+  // copy and edit beats a placeholder, which is invisible the moment there
+  // is anything in the box and cannot be copied at all.
   // `derive(values)` makes a field read-only and recomputed from the other
-  // fields on every keystroke: for a value that is pure convention, showing
-  // it live beats asking for it and beats hiding it.
+  // fields on every keystroke: for a value that is not the operator's to
+  // choose, showing it live beats asking for it and beats hiding it.
   // Enter submits from a text input; required fields block submit
   // until non-blank.
   function modalForm(opts) {
     return new Promise((resolve) => {
       const shell = dialogShell(opts.title, () => resolve(null));
-      const inputs = [];
-      // Refresh every derived field from the current values of the rest.
-      // Each result feeds forward, so a field may derive from another derived
-      // field as long as it is declared after it.
+      const entries = [];
+      const chipText = (item) => (typeof item === "string" ? item : item.text);
+      // Refresh visibility, chips and derived values from the current values
+      // of the rest. Each result feeds forward, so a field may build on
+      // another as long as it is declared after it.
       const recompute = () => {
         const values = {};
-        inputs.forEach(({ field, input }) => (values[field.key] = input.value));
-        inputs.forEach((entry) => {
-          const { field, input } = entry;
-          if (!field.derive) return;
-          const next = field.derive(values);
-          // `null` means no convention covers the shape the other fields
-          // describe -- hand the field back to the user rather than locking
-          // them out behind a read-only box we cannot fill. A derive may
-          // switch between the two as the form is filled in; losing ownership
-          // also CLEARS the box, since a value derived under the old shape is
-          // stale and would otherwise read as the user's own answer.
-          const owned = next !== null;
-          if (owned) input.value = next;
-          else if (entry.owned) input.value = "";
-          entry.owned = owned;
-          input.readOnly = owned;
-          input.classList.toggle("derived", owned);
-          values[field.key] = input.value;
+        entries.forEach((e) => (values[e.field.key] = e.get()));
+        // Visibility first, and in its own pass: a field the picked shape
+        // dropped is not part of the answer, so nothing below may suggest
+        // from it or validate it.
+        entries.forEach((e) => {
+          e.shown = !e.field.when || !!e.field.when(values);
+          e.wrap.hidden = !e.shown;
+        });
+        entries.forEach((e) => {
+          const { field } = e;
+          if (e.hintEl) e.hintEl.textContent = field.hint(values);
+          if (e.chipRow) {
+            const list =
+              (typeof field.canned === "function" ? field.canned(values) : field.canned) || [];
+            e.paintChips(list);
+            // The suggestion follows the rest of the form until the operator
+            // types their own answer -- and once they pick a different chip,
+            // it follows THAT one rather than snapping back to the first.
+            if (field.autofill && !e.touched && list.length) {
+              e.set(chipText(list[Math.min(e.choice, list.length - 1)]));
+            }
+          }
+          if (field.derive) {
+            const next = field.derive(values);
+            // `null` means no convention covers the shape the other fields
+            // describe -- hand the field back to the user rather than locking
+            // them out behind a read-only box we cannot fill. A derive may
+            // switch between the two as the form is filled in; losing ownership
+            // also CLEARS the box, since a value derived under the old shape is
+            // stale and would otherwise read as the user's own answer.
+            const owned = next !== null;
+            if (owned) e.set(next);
+            else if (e.owned) e.set("");
+            e.owned = owned;
+            e.input.readOnly = owned;
+            e.input.classList.toggle("derived", owned);
+          }
+          values[field.key] = e.get();
         });
       };
       const submit = () => {
         const values = {};
-        for (const { field, input } of inputs) {
-          if (field.required && !input.value.trim()) {
-            input.classList.add("invalid");
-            input.focus();
+        for (const e of entries) {
+          if (!e.shown) continue;
+          if (e.field.required && !e.get().trim()) {
+            if (e.input) {
+              e.input.classList.add("invalid");
+              e.input.focus();
+            }
             return;
           }
-          input.classList.remove("invalid");
-          values[field.key] = input.value;
+          if (e.input) e.input.classList.remove("invalid");
+          values[e.field.key] = e.get();
         }
         if (shell.finish()) resolve(values);
       };
       for (const field of opts.fields) {
-        const input =
-          field.kind === "textarea"
-            ? h("textarea", {
-                rows: String(field.rows || 6),
-                placeholder: field.placeholder || "",
-                class: field.mono ? "mono" : null,
-              })
-            : h("input", {
-                type: "text",
-                placeholder: field.placeholder || "",
-                class: field.mono ? "mono" : null,
-                onkeydown: (ev) => {
-                  if (ev.key === "Enter") {
-                    ev.preventDefault();
-                    submit();
-                  }
-                },
-              });
-        if (field.value) input.value = field.value;
         const wrap = h("div", { class: "modal-field" });
+        const entry = { field, shown: true, wrap, owned: false, touched: false, choice: 0 };
         if (field.label) wrap.appendChild(h("label", null, field.label));
-        if (field.hint) wrap.appendChild(field.hint);
-        if (field.canned && field.canned.length) {
-          wrap.appendChild(
-            h(
-              "div",
-              { class: "canned" },
-              field.canned.map((entry) => {
-                const text = typeof entry === "string" ? entry : entry.text;
-                const face = typeof entry === "string" ? entry : entry.node;
-                return h(
+        // A hint may be a fixed node or, when what the field means depends on
+        // a knob above it, a function of the form's values.
+        if (typeof field.hint === "function") {
+          entry.hintEl = h("div", { class: "field-hint" });
+          wrap.appendChild(entry.hintEl);
+        } else if (field.hint) {
+          wrap.appendChild(field.hint);
+        }
+        if (field.kind === "choice") {
+          // A knob, not a dropdown: both answers stay on screen with the
+          // consequence of each spelled out, because the pick is the thing
+          // the operator is least sure about.
+          let picked = field.value || (field.options[0] && field.options[0][0]) || "";
+          const why = h("div", { class: "field-hint" });
+          const row = h("div", { class: "choice" });
+          const paint = () => {
+            clear(row);
+            field.options.forEach(([val, label]) => {
+              row.appendChild(
+                h(
                   "button",
                   {
                     type: "button",
-                    class: "chip",
+                    class: val === picked ? "on" : null,
+                    "aria-pressed": val === picked ? "true" : "false",
                     onclick: () => {
-                      input.value = text;
-                      input.classList.remove("invalid");
-                      input.focus();
+                      picked = val;
+                      paint();
+                      recompute();
                     },
                   },
-                  face,
+                  label,
+                ),
+              );
+            });
+            const opt = field.options.find(([val]) => val === picked);
+            why.textContent = (opt && opt[2]) || "";
+          };
+          wrap.appendChild(row);
+          wrap.appendChild(why);
+          entry.get = () => picked;
+          entry.set = (v) => {
+            picked = v;
+            paint();
+          };
+          paint();
+        } else {
+          const input =
+            field.kind === "textarea"
+              ? h("textarea", {
+                  rows: String(field.rows || 6),
+                  placeholder: field.placeholder || "",
+                  class: field.mono ? "mono" : null,
+                })
+              : h("input", {
+                  type: "text",
+                  placeholder: field.placeholder || "",
+                  class: field.mono ? "mono" : null,
+                  onkeydown: (ev) => {
+                    if (ev.key === "Enter") {
+                      ev.preventDefault();
+                      submit();
+                    }
+                  },
+                });
+          if (field.value) input.value = field.value;
+          entry.input = input;
+          entry.get = () => input.value;
+          entry.set = (v) => {
+            input.value = v;
+          };
+          if (field.canned) {
+            const chipRow = h("div", { class: "canned" });
+            entry.chipRow = chipRow;
+            entry.paintChips = (list) => {
+              clear(chipRow);
+              list.forEach((item, i) => {
+                chipRow.appendChild(
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: field.mono ? "chip mono" : "chip",
+                      onclick: () => {
+                        // A chip is a choice, not a keystroke: it leaves the
+                        // field free to keep tracking the rest of the form.
+                        entry.choice = i;
+                        input.value = chipText(item);
+                        input.classList.remove("invalid");
+                        input.focus();
+                        recompute();
+                      },
+                    },
+                    typeof item === "string" ? item : item.node,
+                  ),
                 );
-              }),
-            ),
-          );
+              });
+            };
+            wrap.appendChild(chipRow);
+          }
+          // Typing is what ends a suggestion's ownership of the box -- only a
+          // real edit fires this, never a programmatic fill from recompute.
+          input.addEventListener("input", () => {
+            entry.touched = true;
+            recompute();
+          });
+          wrap.appendChild(input);
         }
-        // Derived fields listen too: a derive that returns null hands the box
-        // back to the user, and what they type there still has to feed the
-        // fields derived from it. `recompute` owns readOnly/.derived.
-        input.addEventListener("input", () => recompute());
-        wrap.appendChild(input);
-        inputs.push({ field, input, owned: false });
+        entries.push(entry);
         shell.body.appendChild(wrap);
       }
       recompute();
@@ -489,7 +589,8 @@
           ),
         ),
       );
-      if (inputs.length) inputs[0].input.focus();
+      const first = entries.find((e) => e.shown && e.input);
+      if (first) first.input.focus();
     });
   }
 
@@ -5359,6 +5460,20 @@
       return { set: new Set(d.blessed || []), current: d.current || null };
     } catch (e) {
       return { set: new Set(), current: null };
+    }
+  }
+
+  // The deployment's canonical directories, from the compiled-in layout
+  // (docs/design/deployment-layout.md) rather than guessed from what happens
+  // to be on disk. Absent on an instance launched without a data-dir, which
+  // costs a create form one suggestion and nothing else.
+  async function fetchPaths() {
+    try {
+      const r = await fetch("/local/paths", { headers: { Accept: "application/json" } });
+      if (!r.ok) return {};
+      return await r.json();
+    } catch (e) {
+      return {};
     }
   }
 
@@ -15388,6 +15503,7 @@
     // record of what a wave proved, not a routing field -- so the badge
     // comes from the local read and is merged in by name.
     const blessed = await fetchBlessed();
+    const paths = await fetchPaths();
     const repos = d.repos || [];
     const regs = d.registries || [];
     const rowH = 111; // vertical pitch (one node per row): TOPO_NH + 57 of gap
@@ -16265,93 +16381,111 @@
         label,
       );
 
-    // Root and trust-root are pure convention: every repo lives at
-    // <dir>/<name> with its anchor at <dir>/<name>.root.json, and every
-    // registry at <dir>/<name> served over file://. Learn those directories
-    // from the existing nodes rather than hard-coding a deployment's paths.
-    //
-    // Root is TWO conventions, not one. A federated base -- a repo carrying a
-    // `url` -- is a mirror view base-sync maintains under
-    // <state_dir>/upstream/<name>; a repo this node builds into lives under
-    // the local repo dir. Any tree that consumes a federated base has both
-    // dirs BY DESIGN, so learning one dir across all repos always failed
-    // there and fell back to a hard-coded local-looking default -- the one
-    // answer a federated base can never take (base-sync would mirror a peer
-    // into the tree this node publishes, and /local/federation, which scans
-    // state/upstream/, would never see it). Learn a dir per class instead and
-    // pick by whether `url` is filled.
-    const dirOf = (p) => p.slice(0, p.lastIndexOf("/"));
-    // The directory every item agrees on, or null when they disagree.
-    const commonDir = (items, pathOf) => {
-      if (!items.length) return null;
-      const dirs = new Set(items.map((n) => dirOf(pathOf(n))));
-      return dirs.size === 1 ? [...dirs][0] : null;
+    // Every path below is a convention, not a rule, so the form SUGGESTS
+    // them and the operator stays free to type anything. What it suggests is
+    // what the existing nodes actually do -- each distinct directory they
+    // live in, most-used first -- with the deployment's own canonical dir
+    // from /local/paths on the end. The old form derived one directory only
+    // when every node agreed on it and otherwise fell back to a hard-coded
+    // literal, which is the worst of both: a tree with two repo dirs (a
+    // stream and a stream-less repo -- the normal shape) got no suggestion
+    // at all, and the literal it fell back to named a data root this
+    // deployment moved off long ago.
+    const dirOf = (p) => String(p || "").slice(0, String(p || "").lastIndexOf("/"));
+    // Distinct dirs the items live in, most-used first, ties by name.
+    const dirsOf = (items, pathOf) => {
+      const count = new Map();
+      items.forEach((n) => {
+        const d = dirOf(pathOf(n));
+        if (d) count.set(d, (count.get(d) || 0) + 1);
+      });
+      return [...count.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .map(([d]) => d);
     };
-    // The naming half of the convention: every item sits at
-    // <dir>/<name><suffix>. Kept separate from the directory so a tree that
-    // agrees on where things live but not on how they are spelled (anchor
-    // files lowercased against a capitalised repo name) still gets a correct
-    // placeholder; only the read-only auto-fill is withheld.
-    const namesHold = (items, pathOf, dir, suffix) =>
-      dir !== null && items.every((n) => pathOf(n) === `${dir}/${n.name}${suffix || ""}`);
-    const fedRepos = repos.filter((r) => !!r.url);
-    const localRepos = repos.filter((r) => !r.url);
-    const fedRootDir = commonDir(fedRepos, (r) => r.root);
-    const localRootDir = commonDir(localRepos, (r) => r.root);
-    const rootDirHolds = {
-      fed: namesHold(fedRepos, (r) => r.root, fedRootDir, ""),
-      local: namesHold(localRepos, (r) => r.root, localRootDir, ""),
-    };
-    const trustDir = commonDir(repos, (r) => r.trust.trust_root_path);
-    const trustHolds = namesHold(repos, (r) => r.trust.trust_root_path, trustDir, ".root.json");
-    const recipeDir = commonDir(regs, (g) => g.local_path);
-    const recipeHolds = namesHold(regs, (g) => g.local_path, recipeDir, "");
-    const gitHolds = regs.every((g) => g.git_url === `file://${g.local_path}`);
+    const uniq = (list) => [...new Set(list.filter(Boolean))];
+    // A chip per candidate dir, each already carrying the leaf the rest of
+    // the form implies -- the whole path, ready to click, copy or edit.
+    const leafIn = (dirs, leaf) => dirs.map((d) => `${d}/${leaf}`);
 
     const newRepo = createBtn(
       "+ repo",
       canEdit ? "create a draft stage repo" : "set a token in the header to create",
       async () => {
-        // `url` is asked FIRST: it decides which class the repo is, and the
-        // root convention differs per class. Filling it re-derives root live.
+        // The class knob comes FIRST because it decides what the rest of the
+        // form even means: a federated mirror needs a peer url and a pinned
+        // anchor, a local repo needs neither, and asking for the union of
+        // both left the operator to work out which half applied.
+        const rootChips = (vals) => {
+          const fed = vals.class === "federated";
+          const mine = repos.filter((r) => !!r.url === fed);
+          return leafIn(
+            uniq([...dirsOf(mine, (r) => r.root), ...dirsOf(repos, (r) => r.root), paths.repos]),
+            vals.name.trim(),
+          );
+        };
+        const trustChips = (vals) => {
+          const name = vals.name.trim();
+          return leafIn(
+            uniq([...dirsOf(repos, (r) => r.trust.trust_root_path), paths.trust]),
+            name ? `${name}.root.json` : "",
+          );
+        };
         const v = await modalForm({
           title: "new stage repo",
           submitLabel: "create",
           fields: [
+            {
+              key: "class",
+              label: "kind",
+              kind: "choice",
+              options: [
+                [
+                  "local",
+                  "local",
+                  "a repo this node builds into and signs. It can realize a registry, become its primary, and is watched for upstream / cve / bump.",
+                ],
+                [
+                  "federated",
+                  "federated",
+                  "a mirror of a peer's signed repo, maintained by base-sync. Floors-only: it realizes nothing, is never a primary, and is never watched -- so it needs the peer's url and the anchor that verifies it.",
+                ],
+              ],
+            },
             { key: "name", label: "name", placeholder: "Buildroot-2.6", required: true },
             {
               key: "url",
-              label: "url (federated)",
-              placeholder: "http://peer:8082/Buildroot-2.6/ -- blank = local repo",
+              label: "peer url",
+              when: (vals) => vals.class === "federated",
+              hint: () =>
+                "the peer's served repo. base-sync TUF-verifies it against the anchor below and copies the signed bytes verbatim.",
+              placeholder: "http://peer:8082/Buildroot-2.6/",
+              required: true,
               mono: true,
             },
             {
               key: "root",
               label: "root",
-              hint: h(
-                "div",
-                { class: "field-hint" },
-                "a federated base is mirrored under the upstream-view dir; a repo this node builds into lives in the local repo dir",
-              ),
-              placeholder: `${fedRootDir || localRootDir || "/data/repo"}/Buildroot-2.6`,
+              hint: (vals) =>
+                vals.class === "federated"
+                  ? "where base-sync writes the mirrored view. It is repo-shaped and this node never publishes into it."
+                  : "where the publisher writes this repo. A repo in a stream lives one level deeper, under the stream's own dir.",
               required: true,
               mono: true,
-              derive: (vals) => {
-                const fed = !!(vals.url && vals.url.trim());
-                if (!rootDirHolds[fed ? "fed" : "local"]) return null;
-                const dir = fed ? fedRootDir : localRootDir;
-                return vals.name ? `${dir}/${vals.name}` : "";
-              },
+              autofill: true,
+              canned: rootChips,
             },
             {
               key: "trust_root_path",
               label: "trust root",
-              placeholder: `${trustDir || "/data/catalog/trust"}/Buildroot-2.6.root.json`,
+              hint: (vals) =>
+                vals.class === "federated"
+                  ? "the peer's pinned 1.root.json. base-sync reads it FIRST and refuses to sync until it is installed -- pin it from the node inspector once the repo exists."
+                  : "inert for a local repo (only a federated mirror's anchor is ever read), but recorded, so keep it on the convention.",
               required: true,
               mono: true,
-              derive: trustHolds
-                ? (vals) => (vals.name ? `${trustDir}/${vals.name}.root.json` : "")
-                : null,
+              autofill: true,
+              canned: trustChips,
             },
           ],
         });
@@ -16373,7 +16507,6 @@
       "+ registry",
       canEdit ? "create a draft registry" : "set a token in the header to create",
       async () => {
-        const derived = recipeHolds && gitHolds;
         const v = await modalForm({
           title: "new registry",
           submitLabel: "create",
@@ -16382,20 +16515,24 @@
             {
               key: "local_path",
               label: "local path",
-              placeholder: `${recipeDir || "/data/recipes"}/extras`,
               required: true,
               mono: true,
-              derive: recipeHolds ? (vals) => (vals.name ? `${recipeDir}/${vals.name}` : "") : null,
+              autofill: true,
+              canned: (vals) =>
+                leafIn(
+                  uniq([...dirsOf(regs, (g) => g.local_path), paths.recipes]),
+                  vals.name.trim(),
+                ),
             },
             {
               key: "git_url",
               label: "git url",
-              placeholder: `file://${recipeDir || "/data/recipes"}/extras`,
+              hint: () =>
+                "a registry on this box is its own remote; point it elsewhere only if the recipes really live in another clone.",
               required: true,
               mono: true,
-              derive: derived
-                ? (vals) => (vals.local_path ? `file://${vals.local_path}` : "")
-                : null,
+              autofill: true,
+              canned: (vals) => (vals.local_path.trim() ? [`file://${vals.local_path.trim()}`] : []),
             },
           ],
         });

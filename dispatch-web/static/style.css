@@ -412,6 +412,35 @@ nav a:hover { text-decoration: underline; }
   cursor: default;
 }
 
+/* A form knob: the pick decides which of the remaining fields apply, so both
+   answers stay on screen with the consequence of each spelled out under
+   them. Not a <select>, whose closed state hides the alternative -- which is
+   exactly what the operator is trying to compare. */
+.modal-field .choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3em;
+}
+.modal-field .choice button {
+  font: inherit;
+  font-size: 0.9em;
+  padding: 0.15em 0.9em;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-panel);
+  color: var(--fg-mute);
+  cursor: pointer;
+}
+.modal-field .choice button:hover { border-color: var(--fg-mute); color: var(--fg); }
+.modal-field .choice button.on {
+  border-color: var(--link);
+  box-shadow: inset 0 0 0 1px var(--link);
+  color: var(--fg);
+}
+/* The knob's own hint sits under it, so it reads as the consequence of the
+   pick rather than as a label for the field below. */
+.modal-field .choice + .field-hint { margin: 0.3em 0 0; }
+
 /* Explains a field whose right answer depends on the other fields, so the
    convention is legible even when the form cannot derive it. */
 .modal-field .field-hint {
@@ -1803,6 +1832,14 @@ button.chip {
   cursor: pointer;
 }
 button.chip:hover { border-color: var(--fg-mute); color: var(--fg); }
+/* A path suggestion is long and has no spaces to wrap at, so let it break
+   inside the chip rather than push the dialog sideways. */
+button.chip.mono {
+  font-family: var(--mono);
+  max-width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
 .modal-action .modal-msg {
   margin: 0;
   white-space: pre-wrap;
