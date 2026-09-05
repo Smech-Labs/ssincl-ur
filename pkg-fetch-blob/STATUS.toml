@@ -4,6 +4,41 @@ spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (rollback resistance, mechanism only): TufClient gains
+with_trusted_versions / observed_versions and refuses a set whose role versions
+went backwards from what a previous run settled on.
+
+THE ATTACK. Capture a repo's metadata at version N, let the repo move on, then
+serve the captured set back. Every signature checks out and every hash agrees,
+because it was all genuine once. The client simply never moves -- enough to
+hold a machine on a package set with a known hole in it. Expiry bounds this in
+time but does not stop it: a replay stays accepted for the whole TTL. Only a
+comparison against what this client already saw distinguishes a fresh publish
+from an old one, which is why it needs state the fetch layer cannot supply
+itself.
+
+Versions, not role bodies: a rollback check compares one integer per role, and
+keeping bodies would mean storing megabytes of targets.json to answer a
+question about a number. Equal is allowed and has to be -- the common case is
+polling a repo that has not rolled, and refusing that breaks every second
+command. The root is checked too: the rotation walk only protects one run,
+this protects the gap between runs.
+
++4 tests including the replay end to end (capture, roll forward, serve the
+capture back to a client that remembers) and its mirror -- the same replay
+accepted by a client with no state, which is what makes persisting the
+caller's job rather than an optional nicety.
+
+INERT UNTIL WIRED. Nothing calls with_trusted_versions yet, so no deployed
+client detects a replay today. The wiring belongs in pkg-cli: load per-repo
+versions before building the client, persist after a successful refresh.
+Deliberately NOT under cache::base() (~/.cache/pkg) -- wiping a cache would
+silently disable the protection, and it is per-user rather than per-machine.
+It belongs under --state-root. The three tuf_client() call sites and the
+memoized CLIENTS registry (keyed on url+root_path, which would need the state
+root folded in) are the plumbing; that is hot-path code for every command and
+wants its own focused pass rather than a hurried one.
+
 2026-09-05 (expiry is enforced): every refresh checks all four verified
 roles against the wall clock and refuses metadata that has expired.
 

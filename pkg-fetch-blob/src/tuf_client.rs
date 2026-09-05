@@ -31,6 +31,12 @@
 //!   be. Producer-side TTLs are what make it bite: a role expiring in
 //!   2099 passes trivially, so shortening them is the other half, and
 //!   an operational decision rather than a code one.
+//! - **Rollback resistance is enforced when the caller keeps state.**
+//!   [`TufClient::with_trusted_versions`] takes what a previous run
+//!   settled on and refuses a set whose versions went backwards;
+//!   [`TufClient::observed_versions`] hands back what to store. A
+//!   client given nothing cannot detect a replay, so persisting is
+//!   what turns the check on -- see pkg-cli's `--state-root`.
 //!
 //! ### What's not in here (yet)
 //!
@@ -41,9 +47,6 @@
 //!   goes on serving the snapshot it pinned, which is exactly why the
 //!   expiry note above matters. Callers holding one for longer than a
 //!   command should build a new one.
-//! - **Rollback resistance.** [`pkg_tuf::check_no_rollback`] takes
-//!   a previously-trusted state. Persisting that state is the
-//!   caller's job (pkg-cli could checkpoint per `--state-root`).
 //! - **Conditional GET.** [`TufClient::fetch_target_cached`] avoids
 //!   re-fetching by comparing the snapshot hash a verified
 //!   `timestamp.json` pins (see [`crate::meta_cache`]), which is
@@ -73,6 +76,21 @@ use crate::{
     DEFAULT_RETRY_BACKOFF,
 };
 use pkg_tuf::{Root, TargetFile, Targets, Verified};
+
+/// The role versions a client last trusted for one repo, as persisted between
+/// runs.
+///
+/// Versions rather than whole role bodies: a rollback check compares one
+/// integer per role, and keeping the bodies would mean storing (and keeping
+/// verified) several megabytes of `targets.json` to answer a question about a
+/// single number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrustedVersions {
+    pub root: u64,
+    pub timestamp: u64,
+    pub snapshot: u64,
+    pub targets: u64,
+}
 
 /// Ceiling on how far a rotation walk will follow the chain in one run.
 ///
@@ -180,6 +198,10 @@ pub struct TufClient {
     /// This is NOT a freshness mechanism and does not stand in for one. See
     /// the expiry note in the module docs.
     timestamp: OnceLock<(Vec<u8>, pkg_tuf::Timestamp)>,
+    /// What this client last trusted for this repo, when the caller kept it.
+    /// `None` means no previous run to compare against -- a first contact,
+    /// which cannot be a rollback of anything.
+    trusted_versions: Option<TrustedVersions>,
     /// The root the rotation walk arrived at, when it has run and moved.
     ///
     /// [`Self::root`] stays exactly what the operator pinned; this is where
@@ -256,6 +278,7 @@ impl TufClient {
             retries: DEFAULT_RETRIES,
             retry_backoff: DEFAULT_RETRY_BACKOFF,
             role_cache: None,
+            trusted_versions: None,
             rotated_root: OnceLock::new(),
             timestamp: OnceLock::new(),
             view: OnceLock::new(),
@@ -350,7 +373,41 @@ impl TufClient {
         )
         .map_err(|e| Error::TufChain(e.to_string()))?;
         self.check_freshness(&verified)?;
+        self.check_no_rollback(&verified)?;
         Ok(TufView { verified })
+    }
+
+    /// Refuse a set whose versions went backwards from what this client last
+    /// trusted for this repo.
+    ///
+    /// Equal is allowed, and has to be: the common case is a client polling a
+    /// repo that has not rolled since, and refusing that would break every
+    /// second command. TUF treats an equal-version refetch as a no-op when
+    /// the bytes match, and the hash chain already binds the bytes.
+    ///
+    /// The root is checked too, even though the rotation walk only ever moves
+    /// forward: what the walk protects is one run, while this protects the
+    /// gap between runs, where a server could serve an older pinned root than
+    /// the one this client already followed a chain to.
+    fn check_no_rollback(&self, verified: &pkg_tuf::Verified) -> Result<(), Error> {
+        let Some(trusted) = self.trusted_versions else {
+            return Ok(());
+        };
+        let check = |role: &str, was: u64, now: u64| -> Result<(), Error> {
+            if now < was {
+                return Err(Error::TufChain(format!(
+                    "{role}.json went backwards: this client already trusted version \
+                     {was}, the repo is now serving {now}. That is a rollback -- an \
+                     older, validly signed set replayed in place of the current one."
+                )));
+            }
+            Ok(())
+        };
+        check("root", trusted.root, self.trusted_root().version)?;
+        check("timestamp", trusted.timestamp, verified.timestamp.version)?;
+        check("snapshot", trusted.snapshot, verified.snapshot.version)?;
+        check("targets", trusted.targets, verified.targets.version)?;
+        Ok(())
     }
 
     /// Refuse metadata that has expired.
@@ -383,6 +440,37 @@ impl TufClient {
         pkg_tuf::check_not_expired(&verified.snapshot, now).map_err(expired)?;
         pkg_tuf::check_not_expired(&verified.targets, now).map_err(expired)?;
         Ok(())
+    }
+
+    /// Supply what a previous run trusted, so this one can refuse a downgrade.
+    ///
+    /// Without it a signature is all a client has, and an attacker who can
+    /// serve bytes -- a mirror, a cache, anyone on the path of a plain-HTTP
+    /// fetch -- can replay an OLDER validly signed set indefinitely. Every
+    /// signature checks out and every hash agrees, because it was all genuine
+    /// once. The client simply never moves, which is enough to hold a machine
+    /// on a package set with a known hole in it.
+    ///
+    /// Expiry bounds that attack in time but does not stop it: a replay stays
+    /// accepted for the whole TTL. Only a comparison against what this client
+    /// already saw can tell a fresh publish from an old one.
+    pub fn with_trusted_versions(mut self, versions: TrustedVersions) -> Self {
+        self.trusted_versions = Some(versions);
+        self
+    }
+
+    /// The versions this refresh settled on, for the caller to persist as the
+    /// next run's floor. Zeroes before a successful refresh.
+    pub fn observed_versions(&self) -> TrustedVersions {
+        match self.view.get() {
+            Some(v) => TrustedVersions {
+                root: self.trusted_root().version,
+                timestamp: v.verified.timestamp.version,
+                snapshot: v.verified.snapshot.version,
+                targets: v.verified.targets.version,
+            },
+            None => TrustedVersions::default(),
+        }
     }
 
     /// The root every other role is verified against: where the rotation walk

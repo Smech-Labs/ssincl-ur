@@ -416,6 +416,102 @@ fn refresh_accepts_metadata_that_has_not_expired() {
     client.refresh().expect("unexpired metadata refreshes");
 }
 
+// The replay attack in full: capture a repo's metadata at version N, let the
+// repo move on, then serve the captured set back. Every signature checks out
+// and every hash agrees, because it was all genuine once. Only a comparison
+// against what this client already saw can tell the two apart.
+#[test]
+fn a_replayed_older_set_is_refused_once_the_client_has_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    // Capture the metadata as it stands now.
+    let captured = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(captured.path().join("metadata")).unwrap();
+    for f in ["1.root.json", "timestamp.json", "snapshot.json", "targets.json"] {
+        std::fs::copy(
+            tmp.path().join("metadata").join(f),
+            captured.path().join("metadata").join(f),
+        )
+        .unwrap();
+    }
+
+    // The repo rolls forward.
+    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    client.refresh().expect("current metadata refreshes");
+    let seen = client.observed_versions();
+    assert!(seen.timestamp > 1, "the repo should have rolled past 1");
+
+    // Now serve the captured older set, to a client that remembers.
+    let replay = StaticServer::new(captured.path().to_path_buf());
+    let victim = TufClient::with_root_bytes(&replay.base_url, &root_bytes)
+        .unwrap()
+        .with_trusted_versions(seen);
+    let err = victim.refresh().expect_err("a replayed older set must be refused");
+    assert!(format!("{err}").contains("went backwards"), "{err}");
+}
+
+// Without persisted state the same replay is undetectable -- which is what
+// makes persisting it the caller's job and not an optional nicety.
+#[test]
+fn the_same_replay_is_accepted_by_a_client_with_no_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    client.refresh().expect("first contact cannot be a rollback of anything");
+}
+
+// A repo that has not rolled since the last run serves the same versions
+// again. Refusing that would break every second command.
+#[test]
+fn an_unchanged_repo_is_not_a_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let first = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    first.refresh().unwrap();
+    let seen = first.observed_versions();
+
+    let second = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_trusted_versions(seen);
+    second.refresh().expect("equal versions are a no-op, not a rollback");
+    assert_eq!(second.observed_versions(), seen);
+}
+
+// Moving forward is the ordinary case and must stay allowed.
+#[test]
+fn a_repo_that_rolled_forward_is_accepted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let first = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    first.refresh().unwrap();
+    let seen = first.observed_versions();
+
+    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+    let second = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_trusted_versions(seen);
+    second.refresh().expect("a forward roll is not a rollback");
+    assert!(second.observed_versions().timestamp > seen.timestamp);
+}
+
 #[test]
 fn refresh_returns_verified_chain_and_lists_published_target() {
     let tmp = tempfile::tempdir().unwrap();
