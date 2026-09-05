@@ -33,7 +33,12 @@ fn env_lock() -> MutexGuard<'static, ()> {
 
 const ROLES: [&str; 3] = ["timestamp.json", "snapshot.json", "targets.json"];
 
-fn build_item(name: &str, content: &[u8]) -> PublishItem {
+/// `payloads` is the caller's scratch directory, not `std::env::temp_dir()`.
+/// `PublishItem` holds a path that `publish_layer` reads later, so the file has
+/// to outlive this call -- but a test that parks it in the system temp dir
+/// leaks one file per published item, forever, and this workspace's suites have
+/// already put 600k of them in a 1M-inode tmpfs.
+fn build_item(payloads: &Path, name: &str, content: &[u8]) -> PublishItem {
     let staging = tempfile::tempdir().unwrap();
     let abs_path = format!("/usr/bin/{name}");
     let staged = staging.path().join(abs_path.trim_start_matches('/'));
@@ -47,10 +52,8 @@ fn build_item(name: &str, content: &[u8]) -> PublishItem {
     manifest.payload.sha256 = hex::encode(Sha256::digest(&payload_bytes));
 
     let manifest_bytes = pkg_format::canonical_bytes(&manifest);
-    let payload_path = std::env::temp_dir().join(format!(
-        "ur-pkgcli-rollback-{}-{name}.pkg-data",
-        std::process::id()
-    ));
+    let payload_path = payloads.join(format!("{name}.pkg-data"));
+    std::fs::create_dir_all(payloads).unwrap();
     std::fs::write(&payload_path, &payload_bytes).unwrap();
     PublishItem {
         name: manifest.package.name.clone(),
@@ -153,7 +156,12 @@ impl Fixture {
         std::fs::create_dir_all(&state_root).unwrap();
         let (_, priv_key) = pkg_sign::generate();
         let signer = pkg_tuf::Signer::new(priv_key).expect("tuf signer");
-        publish_current(&repo_root, &[build_item("alpha", b"alpha")], &signer);
+        let payloads = tmp.path().join("payloads");
+        publish_current(
+            &repo_root,
+            &[build_item(&payloads, "alpha", b"alpha")],
+            &signer,
+        );
         let server = StaticServer::new(repo_root.clone());
         unsafe { std::env::set_var("XDG_CACHE_HOME", &cache_home) };
         trust_state::set_root(&state_root);
@@ -165,6 +173,12 @@ impl Fixture {
             server,
             signer,
         }
+    }
+
+    /// Scratch for payload files, inside the fixture's own tempdir so they go
+    /// away with it.
+    fn payloads(&self) -> PathBuf {
+        self._tmp.path().join("payloads")
     }
 
     fn anchor(&self) -> PathBuf {
@@ -258,7 +272,10 @@ fn a_replayed_older_set_is_refused_by_the_next_run() {
 
     publish_current(
         &f.repo_root,
-        &[build_item("alpha", b"alpha"), build_item("beta", b"beta")],
+        &[
+            build_item(&f.payloads(), "alpha", b"alpha"),
+            build_item(&f.payloads(), "beta", b"beta"),
+        ],
         &f.signer,
     );
     f.run().expect("the rolled repo resolves");
@@ -305,7 +322,10 @@ fn wiping_the_metadata_cache_does_not_disarm_the_floor() {
     f.run().expect("first run");
     publish_current(
         &f.repo_root,
-        &[build_item("alpha", b"alpha"), build_item("beta", b"beta")],
+        &[
+            build_item(&f.payloads(), "alpha", b"alpha"),
+            build_item(&f.payloads(), "beta", b"beta"),
+        ],
         &f.signer,
     );
     f.run().expect("the rolled repo resolves");
@@ -326,7 +346,10 @@ fn a_machine_with_no_state_accepts_the_same_older_set() {
     f.run().expect("first run");
     publish_current(
         &f.repo_root,
-        &[build_item("alpha", b"alpha"), build_item("beta", b"beta")],
+        &[
+            build_item(&f.payloads(), "alpha", b"alpha"),
+            build_item(&f.payloads(), "beta", b"beta"),
+        ],
         &f.signer,
     );
     f.run().expect("the rolled repo resolves");
