@@ -33,6 +33,7 @@ use crate::package_tests::{LocalTests, load_tests_view};
 use crate::packages::{
     LocalPackages, RepoSpec, load_view as load_packages_view, name_from_metadata_dir,
 };
+use crate::paths::{LocalPaths, load_view as load_paths_view};
 use crate::proxy::{self, ProxyTarget};
 use crate::recipe_nvr::{load_nvr as load_recipe_nvr, load_recipe_bundle, load_recipe_toml};
 use crate::repos::{
@@ -74,6 +75,7 @@ pub struct Server {
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
+    local_paths: LocalPaths,
     local_repos: LocalRepos,
     local_scratch: LocalScratch,
     local_stages: LocalStages,
@@ -107,6 +109,7 @@ impl Server {
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
+            local_paths: LocalPaths::default(),
             local_repos: LocalRepos::default(),
             local_scratch: LocalScratch::default(),
             local_stages: LocalStages::default(),
@@ -135,6 +138,7 @@ impl Server {
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
+            local_paths: LocalPaths::default(),
             local_repos: LocalRepos::default(),
             local_scratch: LocalScratch::default(),
             local_stages: LocalStages::default(),
@@ -288,6 +292,14 @@ impl Server {
         self
     }
 
+    /// Attach the deployment layout. When `Some`, `GET /local/paths`
+    /// reports the conventional repo / recipes / trust directories the
+    /// topology editor suggests into; otherwise 404.
+    pub fn with_local_paths(mut self, lp: LocalPaths) -> Self {
+        self.local_paths = lp;
+        self
+    }
+
     pub fn with_local_sets(mut self, ls: LocalSets) -> Self {
         self.local_sets = ls;
         self
@@ -367,6 +379,7 @@ impl Server {
             self.local_catalog,
             self.local_designer,
             self.local_packages,
+            self.local_paths,
             self.local_repos,
             self.local_scratch,
             self.local_stages,
@@ -448,6 +461,7 @@ fn router(
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
+    local_paths: LocalPaths,
     local_repos: LocalRepos,
     local_scratch: LocalScratch,
     local_stages: LocalStages,
@@ -530,6 +544,9 @@ fn router(
     let local_set = Router::new()
         .route("/local/sets", get(serve_local_sets))
         .with_state(local_sets);
+    let local_pth = Router::new()
+        .route("/local/paths", get(serve_local_paths))
+        .with_state(local_paths);
     let local_tst2 = Router::new()
         .route("/local/tests", get(serve_local_tests))
         .with_state(local_tests);
@@ -584,6 +601,7 @@ fn router(
         .merge(local_ups)
         .merge(local_srch)
         .merge(local_set)
+        .merge(local_pth)
         .merge(local_tst2);
     if let Some(designer_diff_api) = designer_diff_api {
         app = app.merge(designer_diff_api);
@@ -1464,6 +1482,20 @@ async fn serve_local_sets(State(ls): State<LocalSets>) -> Response {
     };
     let view = load_sets_view(root.as_path());
     json_ok(&view)
+}
+
+/// GET /local/paths -- where a repo, a trust anchor and a registry belong on
+/// this deployment. Compiled-in constants, so no disk read and no existence
+/// check: a create form needs the convention, not the inventory.
+async fn serve_local_paths(State(lp): State<LocalPaths>) -> Response {
+    let Some(layout) = lp.layout.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local paths not configured",
+            "dispatch-web was launched without a data-dir, so it has no layout to report",
+        );
+    };
+    json_ok(&load_paths_view(layout))
 }
 
 async fn serve_local_federation(State(lf): State<LocalFederation>) -> Response {

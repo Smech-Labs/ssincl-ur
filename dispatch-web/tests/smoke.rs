@@ -258,6 +258,38 @@ fn serve_data_dir_local_designer_404_when_absent() {
 }
 
 #[test]
+fn serve_data_dir_local_paths_reports_the_re_rooted_dirs() {
+    // /local/paths is convention, not inventory: the tree here holds no
+    // repos/ or recipes/ dir at all and the endpoint still answers, because
+    // a create form needs to know where a repo BELONGS. `--root` re-roots
+    // every constant, so the answer proves the layout is being read rather
+    // than a literal echoed back.
+    let tmp = make_tree();
+    let mut cmd = Command::new(bin());
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
+
+    let result = wait_for_get(&listen, "/local/paths", Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let body = result.expect("/local/paths");
+    let root = tmp.path().display().to_string();
+    assert!(
+        body.contains(&format!("{root}/var/lib/dispatcher/repos")),
+        "repos dir missing from {body}"
+    );
+    assert!(
+        body.contains(&format!("{root}/var/lib/dispatcher/recipes")),
+        "recipes dir missing from {body}"
+    );
+    assert!(
+        body.contains(&format!("{root}/var/lib/dispatcher/catalog/trust")),
+        "trust dir missing from {body}"
+    );
+}
+
+#[test]
 fn serve_data_dir_local_search_404_when_index_absent() {
     let tmp = make_tree();
     let mut cmd = Command::new(bin());

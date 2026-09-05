@@ -21,8 +21,8 @@ use std::process::ExitCode;
 
 use dispatch_web::{
     Config, Error, LocalCatalog, LocalDesigner, LocalDiskFree, LocalFederation, LocalPackages,
-    LocalBlessed, LocalRepos, LocalScratch, LocalSearch, LocalSets, LocalStages, LocalTests,
-    LocalTrust, LocalUpstreams,
+    LocalBlessed, LocalPaths, LocalRepos, LocalScratch, LocalSearch, LocalSets,
+    LocalStages, LocalTests, LocalTrust, LocalUpstreams,
     Server,
     TokenSource,
     load_config, resolve_data_dir,
@@ -346,6 +346,14 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
         topology: resolved.topology_path.clone().map(Arc::new),
     };
 
+    // Where things BELONG on this deployment (compiled-in constants, not a
+    // disk walk): /local/paths reports them so the topology editor's create
+    // forms can suggest a repo root / trust anchor / registry path instead of
+    // guessing one from the existing nodes.
+    let local_paths = LocalPaths {
+        layout: Some(Arc::new(layout.clone())),
+    };
+
     // repo-search index: the dispatcher writes <data-dir>/state/search.sqlite.
     // None until the dispatcher has built it against this data tree.
     let local_search = LocalSearch {
@@ -398,6 +406,7 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
         .with_local_scratch(local_scratch)
         .with_local_stages(local_stages)
         .with_local_blessed(local_blessed)
+        .with_local_paths(local_paths)
         .with_local_federation(local_federation)
         .with_local_trust(local_trust)
         .with_local_diskfree(LocalDiskFree {
