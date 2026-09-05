@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use pkg_format::{FileEntry, Manifest};
+use pkg_format::Manifest;
 
 use crate::PackageId;
 
@@ -14,12 +14,7 @@ impl PathIndex {
         let mut map = BTreeMap::new();
         for (id, m) in manifests {
             for f in &m.files {
-                let path = match f {
-                    FileEntry::Regular(r) => &r.path,
-                    FileEntry::Symlink(s) => &s.path,
-                    FileEntry::Directory(d) => &d.path,
-                };
-                map.insert(PathBuf::from(path), id.clone());
+                map.insert(PathBuf::from(f.path()), id.clone());
             }
         }
         Self { map }

@@ -147,14 +147,14 @@ fn ensure_dir(path: &Path) -> Result<(), Error> {
     fs::create_dir_all(path).map_err(|e| Error::io(path, e))
 }
 
-fn check_same_filesystem(a: &Path, b: &Path) -> Result<(), Error> {
+fn check_same_filesystem(installed: &Path, staging: &Path) -> Result<(), Error> {
     use std::os::unix::fs::MetadataExt;
-    let am = fs::metadata(a).map_err(|e| Error::io(a, e))?;
-    let bm = fs::metadata(b).map_err(|e| Error::io(b, e))?;
-    if am.dev() != bm.dev() {
+    let im = fs::metadata(installed).map_err(|e| Error::io(installed, e))?;
+    let sm = fs::metadata(staging).map_err(|e| Error::io(staging, e))?;
+    if im.dev() != sm.dev() {
         return Err(Error::CrossFilesystem {
-            staging: b.to_path_buf(),
-            target: a.to_path_buf(),
+            staging: staging.to_path_buf(),
+            target: installed.to_path_buf(),
         });
     }
     Ok(())
