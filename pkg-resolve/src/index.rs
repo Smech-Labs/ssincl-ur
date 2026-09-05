@@ -149,7 +149,7 @@ impl Selected {
 
 impl std::fmt::Display for Selected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}@{}-{}", self.id, self.version, self.release)
+        write!(f, "{}@{}", self.id, self.nvr())
     }
 }
 
@@ -218,6 +218,6 @@ impl StateView {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.by_id.values().all(|v| v.is_empty())
+        self.by_id.is_empty()
     }
 }
