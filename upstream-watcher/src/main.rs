@@ -1057,13 +1057,6 @@ fn import_curation_cmd(args: &[String]) -> Result<(), Failure> {
 /// is a hard error rather than a slow one.
 const STALE_DAYS: u64 = 30;
 
-fn now_unix() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 /// "3w" / "5d" / "never" -- how long since this row last learned
 /// anything about its upstream.
 fn success_age(now: u64, last_success: Option<u64>) -> String {
@@ -1093,7 +1086,7 @@ fn list_cmd(args: &[String]) -> Result<(), Failure> {
             None => Some(STALE_DAYS),
         },
     };
-    let now = now_unix();
+    let now = upstream_watcher::status::now_unix();
     let db = open_db(&state_root)?;
     let rows = db.list().map_err(runtime)?;
     let mut shown = 0;
