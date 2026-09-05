@@ -4,17 +4,12 @@ use std::fs;
 use std::path::PathBuf;
 
 use common::{
-    build_elf_with_needed, manifest, place_file, regular, symlink, write_proc_modules,
+    build_elf_with_needed, install, manifest, place_file, regular, symlink,
+    write_proc_modules,
 };
 use pkg_gc::{RemoveBlocker, Scanner};
 use pkg_state::{PackageId, State};
 use tempfile::tempdir;
-
-fn install(state: &mut State, m: pkg_format::Manifest) {
-    let mut txn = state.begin_transaction().unwrap();
-    txn.add(m).unwrap();
-    txn.commit().unwrap();
-}
 
 #[test]
 fn remove_blocker_display_for_each_variant() {

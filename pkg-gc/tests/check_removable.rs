@@ -1,7 +1,7 @@
 mod common;
 
 use common::{
-    build_elf_with_needed, directory, manifest, place_file, regular, write_proc_modules,
+    build_elf_with_needed, directory, install, manifest, place_file, regular, write_proc_modules,
     write_proc_pid, write_proc_pid_deleted,
 };
 use std::collections::BTreeSet;
@@ -9,12 +9,6 @@ use std::collections::BTreeSet;
 use pkg_gc::{RemoveBlocker, Scanner};
 use pkg_state::{PackageId, State};
 use tempfile::tempdir;
-
-fn install(state: &mut State, m: pkg_format::Manifest) {
-    let mut txn = state.begin_transaction().unwrap();
-    txn.add(m).unwrap();
-    txn.commit().unwrap();
-}
 
 #[test]
 fn fails_closed_when_proc_maps_scan_errors() {

@@ -9,6 +9,12 @@ use pkg_format::{
     PayloadRef, RegularFile, Signature, SymlinkEntry,
 };
 
+pub fn install(state: &mut pkg_state::State, m: Manifest) {
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(m).unwrap();
+    txn.commit().unwrap();
+}
+
 pub fn manifest(name: &str, sub: &str, version: &str, files: Vec<FileEntry>) -> Manifest {
     Manifest {
         meta: Default::default(),
@@ -92,41 +98,41 @@ pub fn write_proc_modules(proc_dir: &Path, modules: &[&str]) {
 }
 
 pub fn write_proc_pid(proc_dir: &Path, pid: i32, command: &str, mapped: &[&str]) {
-    let dir = proc_dir.join(pid.to_string());
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("comm"), format!("{}\n", command)).unwrap();
-    let mut maps = String::new();
-    for (i, path) in mapped.iter().enumerate() {
-        // realistic-shape line
-        maps.push_str(&format!(
-            "7f0c{:08x}-7f0c{:08x} r-xp 00000000 fd:00 {}     {}\n",
-            i * 0x1000,
-            i * 0x1000 + 0x1000,
-            1000 + i,
-            path
-        ));
-    }
-    // anonymous mapping (should be ignored)
-    maps.push_str("7ffe00000000-7ffe00021000 rw-p 00000000 00:00 0     [stack]\n");
-    fs::write(dir.join("maps"), maps).unwrap();
+    // Trailing anonymous mapping: parse_line must ignore it.
+    write_pid_maps(proc_dir, pid, command, mapped, "", true);
 }
 
 /// Like `write_proc_pid` but appends " (deleted)" to each mapped
 /// path -- the form Linux uses for mappings whose backing file has
 /// been unlinked or replaced (the upgrade-pinned-process case).
 pub fn write_proc_pid_deleted(proc_dir: &Path, pid: i32, command: &str, mapped: &[&str]) {
+    write_pid_maps(proc_dir, pid, command, mapped, " (deleted)", false);
+}
+
+fn write_pid_maps(
+    proc_dir: &Path,
+    pid: i32,
+    command: &str,
+    mapped: &[&str],
+    suffix: &str,
+    with_anon: bool,
+) {
     let dir = proc_dir.join(pid.to_string());
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("comm"), format!("{}\n", command)).unwrap();
     let mut maps = String::new();
     for (i, path) in mapped.iter().enumerate() {
         maps.push_str(&format!(
-            "7f0c{:08x}-7f0c{:08x} r-xp 00000000 fd:00 {}     {} (deleted)\n",
+            "7f0c{:08x}-7f0c{:08x} r-xp 00000000 fd:00 {}     {}{}\n",
             i * 0x1000,
             i * 0x1000 + 0x1000,
             1000 + i,
-            path
+            path,
+            suffix
         ));
+    }
+    if with_anon {
+        maps.push_str("7ffe00000000-7ffe00021000 rw-p 00000000 00:00 0     [stack]\n");
     }
     fs::write(dir.join("maps"), maps).unwrap();
 }
