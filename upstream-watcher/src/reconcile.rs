@@ -184,7 +184,10 @@ pub fn watch_disabled_roots(dispatch_path: &Path, roots: &[PathBuf]) -> Vec<Path
         .collect();
     roots
         .iter()
-        .filter(|root| disabled.iter().any(|p| *p == canon(root)))
+        .filter(|root| {
+            let root = canon(root);
+            disabled.iter().any(|p| *p == root)
+        })
         .cloned()
         .collect()
 }
