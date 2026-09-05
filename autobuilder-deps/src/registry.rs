@@ -830,28 +830,15 @@ pub fn closure(
             name: recipe.0.clone(),
         })?;
 
-    let mut seen: BTreeSet<(String, String, String, u64)> = BTreeSet::new();
+    // One level deep on purpose: the resolver expands each direct dep to
+    // its own runtime closure, so this fans out rather than walking.
+    let mut visited_deps: BTreeSet<&RecipeName> = BTreeSet::new();
     let mut out: Vec<ManifestRef> = Vec::new();
-    let mut visited_deps: BTreeSet<RecipeName> = BTreeSet::new();
-    let mut queue: VecDeque<RecipeName> = VecDeque::new();
-    for d in direct_deps(r) {
-        if visited_deps.insert(d.clone()) {
-            queue.push_back(d.clone());
+    for dep in direct_deps(r) {
+        if !visited_deps.insert(dep) {
+            continue;
         }
-    }
-    while let Some(name) = queue.pop_front() {
-        let manifests = resolver.resolve(&name)?;
-        for m in manifests {
-            let key = (
-                m.name.clone(),
-                m.subpackage.clone(),
-                m.version.clone(),
-                m.release,
-            );
-            if seen.insert(key) {
-                out.push(m);
-            }
-        }
+        out.extend(resolver.resolve(dep)?);
     }
     out.sort_by(|a, b| {
         (&a.name, &a.subpackage, &a.version, a.release).cmp(&(
@@ -861,6 +848,9 @@ pub fn closure(
             b.release,
         ))
     });
+    // ManifestRef's Eq is exactly the sort key, so equal neighbours are
+    // wholly equal and dropping either is indistinguishable.
+    out.dedup();
     Ok(out)
 }
 
