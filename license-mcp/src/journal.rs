@@ -213,6 +213,20 @@ impl Journal {
         Ok(out)
     }
 
+    /// How many patterns hold `status`. The counting half of
+    /// [`Self::list_patterns_by_status`] -- corpus_stats wants the
+    /// number, not the rows, and the rows carry the full snippet
+    /// text (kilobytes each, tens of thousands of them).
+    pub fn count_patterns_by_status(&self, status: PatternStatus) -> Result<i64, Error> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM patterns WHERE status = ?1",
+                params![status.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+    }
+
     /// List every pattern in the journal, ordered by `created_at`
     /// (oldest first). The unfiltered variant of
     /// [`Self::list_patterns_by_status`]; used by the

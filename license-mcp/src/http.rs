@@ -1030,8 +1030,8 @@ fn corpus_stats(state: &ApiState) -> HttpResponse {
         PatternStatus::Curated,
         PatternStatus::Retired,
     ] {
-        let n = match j.list_patterns_by_status(status) {
-            Ok(v) => v.len() as i64,
+        let n = match j.count_patterns_by_status(status) {
+            Ok(n) => n,
             Err(e) => return HttpResponse::err(500, format!("sqlite: {e}")),
         };
         by_status.insert(status.as_str().to_string(), json!(n));

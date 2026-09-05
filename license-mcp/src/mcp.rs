@@ -618,13 +618,8 @@ fn tool_corpus_stats(journal: &Journal) -> Result<Value, String> {
         PatternStatus::Curated,
         PatternStatus::Retired,
     ] {
-        let n: i64 = journal
-            .conn()
-            .query_row(
-                "SELECT COUNT(*) FROM patterns WHERE status = ?1",
-                rusqlite::params![status.as_str()],
-                |row| row.get(0),
-            )
+        let n = journal
+            .count_patterns_by_status(status)
             .map_err(|e| format!("sqlite: {e}"))?;
         by_status.insert(status.as_str().to_string(), json!(n));
         total += n;
