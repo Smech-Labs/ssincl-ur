@@ -219,15 +219,19 @@ fn require_deps(ctx: &LuaContext<'_>, idx: i32) -> Result<Deps, String> {
     // automatic generators, not hand-written Lua).
     let mut deps = Deps::default();
     if let Some(map) = read_string_map_field(ctx, idx, c"requires")? {
-        deps.requires = map.into_iter().map(|(k, v)| (Capability::package(k), v)).collect();
+        deps.requires = in_package_namespace(map);
     }
     if let Some(map) = read_string_map_field(ctx, idx, c"conflicts")? {
-        deps.conflicts = map.into_iter().map(|(k, v)| (Capability::package(k), v)).collect();
+        deps.conflicts = in_package_namespace(map);
     }
     if let Some(map) = read_provide_map_field(ctx, idx, c"provides")? {
-        deps.provides = map.into_iter().map(|(k, v)| (Capability::package(k), v)).collect();
+        deps.provides = in_package_namespace(map);
     }
     Ok(deps)
+}
+
+fn in_package_namespace<V>(map: BTreeMap<String, V>) -> BTreeMap<Capability, V> {
+    map.into_iter().map(|(k, v)| (Capability::package(k), v)).collect()
 }
 
 /// Read `table[field]` if present and a table, returning a
