@@ -175,6 +175,22 @@ pub struct ScanStats {
     pub excluded: usize,
 }
 
+impl ScanStats {
+    /// Files the ladder gave a verdict for: every tier that produced
+    /// an SPDX. Low-confidence, residue and curator exclusions are
+    /// not matches. Both scan surfaces write this into the `scans`
+    /// row's `matched_count`, so the set of counted tiers is defined
+    /// here once rather than restated per surface.
+    pub fn matched(&self) -> usize {
+        self.spdx_tag
+            + self.spdx_tag_conflict
+            + self.gnu_notice
+            + self.askalono_builtin
+            + self.askalono_custom
+            + self.askalono_contained
+    }
+}
+
 /// Output of [`scan_submissions`]: per-file verdicts, the
 /// unknowns that need resolution, and a stats summary.
 #[derive(Debug, Clone, Serialize)]
