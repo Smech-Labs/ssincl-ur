@@ -232,3 +232,25 @@ fn resolver_error_propagates() {
         other => panic!("expected RecipeUnknown, got {other:?}"),
     }
 }
+
+#[test]
+fn a_shared_dep_is_resolved_once_per_sweep() {
+    // Three consumers all build against m4. A real resolver runs a full
+    // install-closure per call, so check_closed must ask once, not once
+    // per consumer.
+    let r = registry(vec![
+        recipe("a", &["m4"], &[]),
+        recipe("b", &["m4"], &[]),
+        recipe("c", &["m4"], &[]),
+        recipe("m4", &[], &[]),
+    ]);
+    let resolver = StubResolver::new(vec![("m4", vec![manifest("m4", "bin", "1.4.21", 1)])]);
+    assert!(check_closed(&r, &resolver).is_ok());
+    let m4_calls = resolver
+        .calls
+        .borrow()
+        .iter()
+        .filter(|n| n.as_str() == "m4")
+        .count();
+    assert_eq!(m4_calls, 1, "m4 resolved {m4_calls} times, expected 1");
+}

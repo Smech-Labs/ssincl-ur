@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -609,6 +610,45 @@ pub fn load_sets(registry: &Registry) -> Result<LoadedSets, Error> {
     Ok(LoadedSets { sets: defs, warnings })
 }
 
+/// A recipe pinned to `stage_max == stage0` builds only against the seed
+/// sysroot, never against the registry's own outputs. Both closure
+/// assertions exempt such recipes, for that one reason.
+fn builds_only_against_seed(r: &RecipeRef) -> bool {
+    r.stage_max == Stage::Stage0
+}
+
+/// Caches resolver results for the length of one [`check_closed`] sweep.
+/// Every recipe's closure re-asks for the same popular deps, and a real
+/// resolver runs a full install-closure per call.
+struct MemoResolver<'a> {
+    inner: &'a dyn ClosureResolver,
+    cache: RefCell<BTreeMap<RecipeName, Vec<ManifestRef>>>,
+}
+
+impl<'a> MemoResolver<'a> {
+    fn new(inner: &'a dyn ClosureResolver) -> Self {
+        MemoResolver {
+            inner,
+            cache: RefCell::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl ClosureResolver for MemoResolver<'_> {
+    fn resolve(&self, name: &RecipeName) -> Result<Vec<ManifestRef>, Error> {
+        if let Some(hit) = self.cache.borrow().get(name) {
+            return Ok(hit.clone());
+        }
+        // Only successes are cached; the first Err aborts the sweep, so a
+        // failed resolve is never asked for twice anyway.
+        let fresh = self.inner.resolve(name)?;
+        self.cache
+            .borrow_mut()
+            .insert(name.clone(), fresh.clone());
+        Ok(fresh)
+    }
+}
+
 /// A recipe's build-dep edges. `needed` and `host_only` differ in
 /// Requires emission, not in build ordering, so every graph walk in
 /// this crate treats them as one edge set.
@@ -888,13 +928,15 @@ pub fn closure(
 /// manifest` pair, sorted and deduplicated for deterministic output.
 /// Resolver errors propagate unchanged.
 pub fn check_closed(registry: &Registry, resolver: &dyn ClosureResolver) -> Result<(), Error> {
+    let memo = MemoResolver::new(resolver);
+    let produced: BTreeSet<&str> = registry.recipes.keys().map(|n| n.0.as_str()).collect();
     let mut escapes: Vec<String> = Vec::new();
     for r in registry.recipes.values() {
-        if r.stage_max == Stage::Stage0 {
+        if builds_only_against_seed(r) {
             continue;
         }
-        for m in closure(registry, &r.name, resolver)? {
-            if !registry.recipes.contains_key(&RecipeName::from(m.name.as_str())) {
+        for m in closure(registry, &r.name, &memo)? {
+            if !produced.contains(m.name.as_str()) {
                 escapes.push(format!(
                     "{} -> {}/{} {}-{}",
                     r.name.0, m.name, m.subpackage, m.version, m.release
