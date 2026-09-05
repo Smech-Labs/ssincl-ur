@@ -99,6 +99,7 @@ impl Scanner {
         // packages being removed in this set never count as blockers, so
         // skip them at build time.
         let binary_scan = self.collect_binary_needs(state, candidates);
+        let mut proc_scan = ProcScan::default();
         let mut out = BTreeMap::new();
         for id in candidates {
             let Some(manifest) = state.get(id) else { continue };
@@ -114,7 +115,7 @@ impl Scanner {
                         .ok()
                         .and_then(|s| binary_blocker(s, &binary_scan))
                 })
-                .or_else(|| self.process_blocker(manifest))
+                .or_else(|| self.process_blocker(manifest, &mut proc_scan))
                 .or_else(|| scan_gap(&sonames, &binary_scan));
             if let Some(b) = blocker {
                 out.insert(id.clone(), b);
@@ -202,7 +203,7 @@ impl Scanner {
         None
     }
 
-    fn process_blocker(&self, manifest: &Manifest) -> Option<RemoveBlocker> {
+    fn process_blocker(&self, manifest: &Manifest, scan: &mut ProcScan) -> Option<RemoveBlocker> {
         let candidate_paths: BTreeSet<PathBuf> = manifest
             .files
             .iter()
@@ -214,13 +215,9 @@ impl Scanner {
         if candidate_paths.is_empty() {
             return None;
         }
-        let entries = match proc_maps::scan(&self.proc_dir) {
+        let entries = match scan.get_or_walk(self) {
             Ok(e) => e,
-            Err(e) => {
-                return Some(RemoveBlocker::ScanUnavailable {
-                    what: format!("scanning {}: {e}", self.proc_dir.display()),
-                });
-            }
+            Err(blocker) => return Some(blocker.clone()),
         };
         for entry in entries {
             for mapped in &entry.mapped_paths {
@@ -233,6 +230,25 @@ impl Scanner {
             }
         }
         None
+    }
+}
+
+/// The /proc snapshot shared across one `check_removable_set`. Walked at
+/// most once, and only if some candidate gets as far as needing it -- a set
+/// settled entirely by module or DT_NEEDED evidence never touches /proc.
+#[derive(Default)]
+struct ProcScan(Option<Result<Vec<proc_maps::ProcEntry>, RemoveBlocker>>);
+
+impl ProcScan {
+    fn get_or_walk(
+        &mut self,
+        scanner: &Scanner,
+    ) -> &Result<Vec<proc_maps::ProcEntry>, RemoveBlocker> {
+        self.0.get_or_insert_with(|| {
+            proc_maps::scan(&scanner.proc_dir).map_err(|e| RemoveBlocker::ScanUnavailable {
+                what: format!("scanning {}: {e}", scanner.proc_dir.display()),
+            })
+        })
     }
 }
 

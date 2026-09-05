@@ -1,8 +1,8 @@
 mod common;
 
 use common::{
-    build_elf_with_needed, manifest, place_file, regular, write_proc_modules, write_proc_pid,
-    write_proc_pid_deleted,
+    build_elf_with_needed, directory, manifest, place_file, regular, write_proc_modules,
+    write_proc_pid, write_proc_pid_deleted,
 };
 use std::collections::BTreeSet;
 
@@ -685,4 +685,29 @@ fn a_concrete_binary_blocker_wins_over_an_incomplete_scan() {
         }
         other => panic!("expected InstalledBinaryNeeds, got {other:?}"),
     }
+}
+
+#[test]
+fn a_candidate_with_no_regular_files_never_walks_proc() {
+    // /proc is only walked once a candidate has paths worth matching, so a
+    // candidate shipping nothing mappable must not turn a broken /proc into
+    // ScanUnavailable. proc_dir is a regular file here: any walk errors.
+    let pkg_root = tempdir().unwrap();
+    let rootfs = tempdir().unwrap();
+    let proc_file = tempdir().unwrap();
+    let proc_path = proc_file.path().join("not-a-dir");
+    std::fs::write(&proc_path, b"x").unwrap();
+    let mut state = State::open(pkg_root.path()).unwrap();
+
+    install(
+        &mut state,
+        manifest("foo", "data", "1.0", vec![directory("/usr/share/foo")]),
+    );
+
+    let scanner = Scanner::new(rootfs.path(), &proc_path);
+    assert!(
+        scanner
+            .check_removable(&state, &PackageId::new("foo", "data"))
+            .is_ok()
+    );
 }
