@@ -2,8 +2,42 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 88
-last_updated = "2026-09-03"
+last_updated = "2026-09-05"
 notes = """
+2026-09-05 (a repo names itself; an anchor is never silently replaced):
+
+`repo add` now takes the repo's identity from its own signed pin file rather
+than from the URL. A URL cannot name a repo: the last segment is `Base` for
+both `/Sandcastle/Base` and a flat `/Base`, and once streams exist those are
+different repos with different keys. The wrong name then picks the wrong
+anchor filename and drops the attested consume edge, so the mis-naming does
+not stay cosmetic. `--name` still wins, and a repo stating no name falls back
+to the URL exactly as before.
+
+The URL shape is still checked before any network, but only to reject one
+that could never yield a name -- the derived value is discarded. Failing fast
+on `pkg repo add http://host` beats a 404 from a host that was never a repo.
+
+ANCHOR OVERWRITE IS NOW REFUSED. The anchor write was an unconditional
+atomic_write while only the config path was guarded, so an add whose derived
+filename collided replaced the trust root another repo was still verifying
+against -- the exact move an attacker wants, performed by a routine command,
+and the TOFU confirmation asks about pinning a NEW anchor, not replacing one.
+Byte-identical is a re-add and stays allowed, so remove --keep-anchor then
+re-add still works. This is a live bug independent of streams: the filename is
+the lowercased name, so two names differing only in case collide while passing
+the duplicate-name check.
+
+chain::parse_name / parse_stream mirror parse_consumes: same file, same
+hash-pinned target, same signature chain. The stream is read and surfaced in
+the add plan and JSON but does not yet gate anything -- the mixed-chain
+refusal is the next slice.
+
++6 integration tests (name from the repo not the URL, the attested name drives
+the anchor filename, explicit --name wins, no-name falls back, a colliding add
+is refused with the existing anchor byte-untouched, re-add with identical
+bytes allowed). Workspace green.
+
 2026-09-03 (list: tests were reading the machine's own config).
 
 `list_sets_collapses_covered_rows_into_one_set_row` failed with `openssl/man`

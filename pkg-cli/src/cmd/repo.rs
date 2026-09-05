@@ -21,6 +21,10 @@ struct LiveCheck {
     sets: bool,
     /// The `consumes` edge the repo attests in its pin file, unfiltered.
     attested: Vec<String>,
+    /// The name the repo states for itself, if it states one.
+    attested_name: Option<String>,
+    /// The product line it states, if any.
+    attested_stream: Option<String>,
 }
 
 /// How the anchor came to be trusted.
@@ -33,18 +37,15 @@ enum Pin {
 
 pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
     let url = normalize_url(&args.url)?;
-    let name = match &args.name {
-        Some(n) => validate_name(n)?,
-        None => name_from_url(&url)?,
-    };
-
     let existing = repos::scan_dir(&ctx.repos_dir).map_err(|e| Error::Repo(e.to_string()))?;
-    if let Some(d) = existing.iter().find(|d| d.config.name == name) {
-        return Err(Error::Repo(format!(
-            "repo {name} is already configured at {}; remove it first, or pass \
-             --name to add this URL under a different name",
-            d.path.display()
-        )));
+
+    // Shape check only, before any network: a URL with no path segment cannot
+    // name a repo if the repo turns out to state no name of its own, and
+    // saying so now is more use than a 404 from a host that was never a repo.
+    // The derived name is deliberately discarded -- identity comes from the
+    // pin file below, and this only rules out a URL that could never work.
+    if args.name.is_none() {
+        name_from_url(&url)?;
     }
 
     let p = verbose::phase(format!("fetch trust anchor from {url}/metadata/1.root.json"));
@@ -63,6 +64,25 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
     // anything: a confirmation spent on a repo that could not have worked is a
     // confirmation wasted, and it teaches the habit of clicking through.
     let live = live_check(&url, &root_bytes)?;
+
+    // Identity comes from the repo's own signed pin file, not from the URL.
+    // The last path segment is `Base` for both `/Sandcastle/Base` and a flat
+    // `/Base`, so deriving the name from the URL silently mis-names a repo the
+    // moment streams exist -- and the wrong name then picks the wrong anchor
+    // filename and drops the attested consume edge. An explicit --name still
+    // wins, and a repo that states nothing falls back to the URL as before.
+    let name = match (&args.name, &live.attested_name) {
+        (Some(n), _) => validate_name(n)?,
+        (None, Some(n)) => validate_name(n)?,
+        (None, None) => name_from_url(&url)?,
+    };
+    if let Some(d) = existing.iter().find(|d| d.config.name == name) {
+        return Err(Error::Repo(format!(
+            "repo {name} is already configured at {}; remove it first, or pass \
+             --name to add this URL under a different name",
+            d.path.display()
+        )));
+    }
 
     let configured: Vec<&repos::RepoConfig> =
         existing.iter().filter(|d| d.config.enabled).map(|d| &d.config).collect();
@@ -83,6 +103,24 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
         return Err(Error::Repo(format!(
             "{} already exists; pass --priority to pick a different slot",
             config_path.display()
+        )));
+    }
+    // Replacing an existing anchor is a different act from pinning a first
+    // one, and only the second is what the confirmation below asks about. The
+    // anchor write is an unconditional overwrite, so without this an add whose
+    // derived filename collides silently swaps out the trust root another repo
+    // is still verifying against -- the exact move an attacker wants, executed
+    // by a routine command. Byte-identical is a no-op re-add and is allowed.
+    if let Ok(existing_anchor) = std::fs::read(&anchor_path)
+        && existing_anchor != root_bytes
+    {
+        return Err(Error::Repo(format!(
+            "{} already holds a DIFFERENT trust anchor (sha256 {}); this add \
+             would replace it, which is a re-pin, not an add. Remove the repo \
+             that owns it first (`pkg repo remove <name>`), or pass --name to \
+             add this one under a different name.",
+            anchor_path.display(),
+            hex::encode(Sha256::digest(&existing_anchor)),
         )));
     }
 
@@ -512,8 +550,17 @@ fn live_check(url: &str, root_bytes: &[u8]) -> Result<LiveCheck, Error> {
     let pins = client.fetch_target_bytes(&view, "metadata/provisional_pins.json").ok();
     let sets = client.fetch_target_bytes(&view, "metadata/sets.json").is_ok();
     let attested = pins.as_deref().map(chain::parse_consumes).unwrap_or_default();
+    let attested_name = pins.as_deref().and_then(chain::parse_name);
+    let attested_stream = pins.as_deref().and_then(chain::parse_stream);
     p.done_with(format!("{packages} package manifest(s)"));
-    Ok(LiveCheck { packages, pins: pins.is_some(), sets, attested })
+    Ok(LiveCheck {
+        packages,
+        pins: pins.is_some(),
+        sets,
+        attested,
+        attested_name,
+        attested_stream,
+    })
 }
 
 /// The edge to write. Operator override wins over what the repo attests; both
@@ -633,6 +680,10 @@ fn print_add_plan(
     config_path: &Path,
 ) {
     println!("Repo:      {}", cfg.name);
+    if live.attested_name.is_none() {
+        // Say so plainly: the name was taken from the URL, which is a guess.
+        println!("           (name taken from the URL -- this repo states none)");
+    }
     println!("Base URL:  {url}");
     println!(
         "Reachable: yes -- {} package manifest(s), pins {}, sets {}",
@@ -640,8 +691,18 @@ fn print_add_plan(
         if live.pins { "present" } else { "absent" },
         if live.sets { "present" } else { "absent" }
     );
+    let mut attests: Vec<String> = Vec::new();
+    if let Some(n) = &live.attested_name {
+        attests.push(format!("name {n}"));
+    }
+    if let Some(st) = &live.attested_stream {
+        attests.push(format!("stream {st}"));
+    }
     if !live.attested.is_empty() {
-        println!("Attests:   consumes {}", live.attested.join(", "));
+        attests.push(format!("consumes {}", live.attested.join(", ")));
+    }
+    if !attests.is_empty() {
+        println!("Attests:   {}", attests.join("; "));
     }
 
     println!("\nTrust anchor  {url}/metadata/1.root.json");
@@ -707,6 +768,8 @@ fn emit_add_json(
         "enabled": cfg.enabled,
         "consumes": cfg.consumes,
         "attested_consumes": live.attested,
+        "attested_name": live.attested_name,
+        "attested_stream": live.attested_stream,
         "config_path": config_path.display().to_string(),
         "tuf_root": cfg.tuf_root.as_ref().map(|p| p.display().to_string()),
         "fingerprint": fingerprint,

@@ -30,6 +30,18 @@ fn fresh_signer() -> pkg_tuf::Signer {
 /// Publish one package and pin it current, so the repo has a real signed
 /// metadata chain with a non-empty targets set.
 fn publish_repo(repo_root: &Path, name: &str, consumes: Option<Vec<String>>) {
+    publish_repo_as(repo_root, name, consumes, None, None)
+}
+
+/// As [`publish_repo`], with the repo also attesting a name and stream --
+/// what a producer publishes once repos belong to product lines.
+fn publish_repo_as(
+    repo_root: &Path,
+    name: &str,
+    consumes: Option<Vec<String>>,
+    attest_name: Option<&str>,
+    attest_stream: Option<&str>,
+) {
     std::fs::create_dir_all(repo_root).unwrap();
     let signer = fresh_signer();
     let content = b"#!/bin/sh\necho hi\n";
@@ -75,8 +87,17 @@ fn publish_repo(repo_root: &Path, name: &str, consumes: Option<Vec<String>>) {
         item.name.clone(),
         Nvr { version: item.version.clone(), release: item.release },
     );
-    repo.publish_layer(&[], Some(&PinSet { current, consumes, ..Default::default() }), Some(&signer))
-        .unwrap();
+    repo.publish_layer(
+        &[],
+        Some(&PinSet {
+            current,
+            consumes,
+            name: attest_name.map(str::to_string),
+            stream: attest_stream.map(str::to_string),
+        }),
+        Some(&signer),
+    )
+    .unwrap();
 }
 
 struct StaticServer {
@@ -165,6 +186,137 @@ impl Fixture {
         let sha = self.anchor_sha(repo);
         self.pkg(&["repo", "add", &self.url(repo), "--fingerprint", &sha])
     }
+}
+
+/// A server serving repos nested under a stream directory, each attesting its
+/// own stream-qualified name -- the shape a real deployment publishes.
+fn streamed() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let serve_root = tmp.path().join("srv");
+    publish_repo_as(
+        &serve_root.join("Sandcastle/Base"),
+        "hi-base",
+        None,
+        Some("Sandcastle-Base"),
+        Some("Sandcastle"),
+    );
+    publish_repo_as(
+        &serve_root.join("Sandcastle/Common"),
+        "hi-common",
+        Some(vec!["Sandcastle-Base".into()]),
+        Some("Sandcastle-Common"),
+        Some("Sandcastle"),
+    );
+    let repos_dir = tmp.path().join("etc/pkg/repos.d");
+    std::fs::create_dir_all(&repos_dir).unwrap();
+    let server = StaticServer::new(serve_root.clone());
+    Fixture { _tmp: tmp, server, repos_dir, serve_root }
+}
+
+// The URL's last segment is `Base` for both /Sandcastle/Base and a flat
+// /Base, so naming from the URL silently mis-names the repo -- and the wrong
+// name then picks the wrong anchor filename and drops the attested edge.
+#[test]
+fn the_name_comes_from_the_repo_not_the_url() {
+    let fx = streamed();
+    let sha = fx.anchor_sha("Sandcastle/Base");
+    let out = fx.pkg(&["repo", "add", &fx.url("Sandcastle/Base"), "--fingerprint", &sha]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let listed = fx.pkg(&["repo", "list"]);
+    assert!(
+        stdout(&listed).contains("Sandcastle-Base"),
+        "expected the attested name, got: {}",
+        stdout(&listed)
+    );
+    assert!(
+        !stdout(&listed).contains("\nBase "),
+        "must not fall back to the URL segment: {}",
+        stdout(&listed)
+    );
+}
+
+// The attested name drives the anchor filename too, so a second stream's Base
+// does not collide with the first.
+#[test]
+fn the_attested_name_drives_the_anchor_filename() {
+    let fx = streamed();
+    let sha = fx.anchor_sha("Sandcastle/Base");
+    assert!(
+        fx.pkg(&["repo", "add", &fx.url("Sandcastle/Base"), "--fingerprint", &sha])
+            .status
+            .success()
+    );
+    let anchor = fx.repos_dir.parent().unwrap().join("sandcastle-base.root.json");
+    assert!(anchor.is_file(), "expected {}", anchor.display());
+}
+
+// An explicit --name still wins over what the repo says about itself.
+#[test]
+fn an_explicit_name_overrides_the_attested_one() {
+    let fx = streamed();
+    let sha = fx.anchor_sha("Sandcastle/Base");
+    let out = fx.pkg(&[
+        "repo", "add", &fx.url("Sandcastle/Base"), "--fingerprint", &sha, "--name", "Mine",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&fx.pkg(&["repo", "list"])).contains("Mine"));
+}
+
+// A repo that states no name keeps the old behaviour: the URL segment.
+#[test]
+fn a_repo_stating_no_name_still_falls_back_to_the_url() {
+    let fx = Fixture::with_repos(&["Common"]);
+    assert!(fx.add("Common").status.success());
+    assert!(stdout(&fx.pkg(&["repo", "list"])).contains("Common"));
+}
+
+// Replacing an existing anchor is a re-pin, not an add. The anchor write is an
+// unconditional overwrite and only the config path was guarded, so an add
+// whose derived filename collided silently swapped out the trust root another
+// repo was still verifying against. The filename is the lowercased name, so
+// two names differing only in case collide while passing the duplicate check.
+#[test]
+fn an_add_refuses_to_overwrite_a_different_anchor() {
+    let fx = base_and_common();
+    assert!(fx.add("Base").status.success());
+    let anchor = fx.repos_dir.parent().unwrap().join("base.root.json");
+    let before = std::fs::read(&anchor).unwrap();
+
+    let sha = fx.anchor_sha("Common");
+    let out = fx.pkg(&[
+        "repo", "add", &fx.url("Common"), "--fingerprint", &sha, "--name", "base",
+    ]);
+    assert!(!out.status.success(), "must refuse: {}", stdout(&out));
+    assert!(
+        stderr(&out).contains("DIFFERENT trust anchor"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(
+        std::fs::read(&anchor).unwrap(),
+        before,
+        "the existing anchor must be byte-untouched"
+    );
+}
+
+// A repo whose anchor is already on disk byte-for-byte is a re-add, not a
+// re-pin, and must not be refused -- otherwise removing and re-adding a repo
+// with --keep-anchor becomes impossible.
+#[test]
+fn re_adding_with_the_same_anchor_bytes_is_allowed() {
+    let fx = base_and_common();
+    assert!(fx.add("Base").status.success());
+    let anchor = fx.repos_dir.parent().unwrap().join("base.root.json");
+    let before = std::fs::read(&anchor).unwrap();
+
+    let out = fx.pkg(&["repo", "remove", "Base", "--yes", "--keep-anchor"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(anchor.is_file(), "anchor kept");
+
+    let out = fx.add("Base");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(std::fs::read(&anchor).unwrap(), before);
 }
 
 /// A server with Base, and a Common that attests it consumes Base.

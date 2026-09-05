@@ -168,6 +168,31 @@ pub fn parse_consumes(bytes: &[u8]) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The name a repo states for itself in its pin file, if it states one.
+///
+/// A repo's name is not derivable from its URL: the last path segment is
+/// `Base` for both `/Sandcastle/Base` and a flat `/Base`, and the two are
+/// different repos once streams exist. The producer publishes the answer into
+/// the same hash-pinned target that carries the pins and the consume edge, so
+/// it arrives through the same signature chain rather than being guessed.
+pub fn parse_name(bytes: &[u8]) -> Option<String> {
+    parse_str_field(bytes, "name")
+}
+
+/// The product line a repo belongs to, if it belongs to one. Same shape and
+/// same provenance as [`parse_name`].
+pub fn parse_stream(bytes: &[u8]) -> Option<String> {
+    parse_str_field(bytes, "stream")
+}
+
+fn parse_str_field(bytes: &[u8], key: &str) -> Option<String> {
+    let doc: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    doc.get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// Derive a pin map from a current-only index, for a repo that ships no pin
 /// file. A name carried at more than one N-V-R is left unpinned rather than
 /// resolved by comparison.
