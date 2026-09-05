@@ -314,12 +314,25 @@ pub fn load_runs_view(repo_root: &Path) -> Result<RunsView, String> {
     })
 }
 
-/// Repo names map 1:1 to filesystem directory names under
-/// `<data-dir>/repo/`. Thin wrapper over the shared traversal
-/// predicate: rejects traversal, absolute paths, hidden /
-/// system-ish names.
+/// Repo names map to a path under `<data-dir>/repos/`: one component for a
+/// repo in no stream, two for one in a stream (`Sandcastle/Base`).
+///
+/// Every component goes through the shared traversal predicate, so `..`, an
+/// absolute path, and hidden or system-ish names are rejected exactly as
+/// before -- a two-segment name is two safe components, never an escape
+/// hatch. At most two: the layout has one grouping level, and accepting more
+/// would let a caller walk arbitrarily deep under the repos root.
 fn is_valid_repo_name(name: &str) -> bool {
-    repo_layout::is_safe_path_component(name)
+    let mut parts = name.split('/');
+    let ok = parts
+        .next()
+        .is_some_and(repo_layout::is_safe_path_component);
+    match parts.next() {
+        None => ok,
+        Some(second) => {
+            ok && repo_layout::is_safe_path_component(second) && parts.next().is_none()
+        }
+    }
 }
 
 fn load_recent_runs(repo: &str, stage_root: &Path) -> Vec<RunSummaryView> {
@@ -501,6 +514,29 @@ fn tally(targets: &BTreeMap<String, serde_json::Value>) -> (u64, u64, u64) {
 #[cfg(test)]
 mod tests {
 
+    // A streamed repo is addressed as <stream>/<name>. Rejecting it made the
+    // chain view report Sandcastle/Base as absent with zero packages while it
+    // sat on disk with 133.
+    #[test]
+    fn a_stream_qualified_name_is_valid() {
+        assert!(is_valid_repo_name("Sandcastle/Base"));
+        assert!(is_valid_repo_name("Base"));
+    }
+
+    // Two safe components are still two safe components: the traversal
+    // predicate runs on each, and depth is capped at the one grouping level
+    // the layout actually has.
+    #[test]
+    fn a_qualified_name_is_no_escape_hatch() {
+        assert!(!is_valid_repo_name("../etc"));
+        assert!(!is_valid_repo_name("Sandcastle/.."));
+        assert!(!is_valid_repo_name("../Sandcastle/Base"));
+        assert!(!is_valid_repo_name("/etc/passwd"));
+        assert!(!is_valid_repo_name("Sandcastle/Base/deeper"));
+        assert!(!is_valid_repo_name("Sandcastle/.hidden"));
+        assert!(!is_valid_repo_name(""));
+    }
+
     // A bare directory is not a repo and must not be descended into as if it
     // were a stream -- the mirror case proved the cost of getting this wrong:
     // descending unconditionally reported "Common/pkgs" as a repo.
@@ -634,7 +670,10 @@ mod tests {
         assert!(is_valid_repo_name("repo-1"));
         assert!(is_valid_repo_name("foo.bar")); // dot allowed mid-name
         assert!(!is_valid_repo_name(""));
-        assert!(!is_valid_repo_name("a/b"));
+        // `a/b` was rejected while a repo name was exactly one directory
+        // component. A repo in a stream is addressed as two, each still held
+        // to the same predicate -- see `a_qualified_name_is_no_escape_hatch`.
+        assert!(is_valid_repo_name("a/b"));
         assert!(!is_valid_repo_name("a\\b"));
         assert!(!is_valid_repo_name(".."));
         assert!(!is_valid_repo_name(".hidden"));
