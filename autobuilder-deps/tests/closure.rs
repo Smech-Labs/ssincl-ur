@@ -1,88 +1,10 @@
 //! `closure()` tests: direct-dep expansion via the stub resolver,
 //! dedup across deps, deterministic sort, error propagation.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
-use autobuilder_deps::{
-    ClosureResolver, Error, ManifestRef, RecipeName, RecipeRef, Registry, RegistryHeader,
-    RegistryToml, Stage, closure,
-};
+use autobuilder_deps::{Error, closure};
 
 mod common;
-use common::stub_tree;
-
-struct StubResolver {
-    table: BTreeMap<RecipeName, Vec<ManifestRef>>,
-    calls: RefCell<Vec<RecipeName>>,
-}
-
-impl StubResolver {
-    fn new(table: Vec<(&str, Vec<ManifestRef>)>) -> Self {
-        let mut map: BTreeMap<RecipeName, Vec<ManifestRef>> = BTreeMap::new();
-        for (k, v) in table {
-            map.insert(k.into(), v);
-        }
-        Self { table: map, calls: RefCell::new(Vec::new()) }
-    }
-}
-
-impl ClosureResolver for StubResolver {
-    fn resolve(&self, name: &RecipeName) -> Result<Vec<ManifestRef>, Error> {
-        self.calls.borrow_mut().push(name.clone());
-        match self.table.get(name) {
-            Some(v) => Ok(v.clone()),
-            None => Err(Error::RecipeUnknown { name: name.as_str().to_string() }),
-        }
-    }
-}
-
-fn manifest(name: &str, sub: &str, version: &str, release: u64) -> ManifestRef {
-    ManifestRef {
-        name: name.into(),
-        subpackage: sub.into(),
-        version: version.into(),
-        release,
-    }
-}
-
-fn recipe(name: &str, needed: &[&str], host: &[&str]) -> RecipeRef {
-    RecipeRef {
-        name: name.into(),
-        version: "1.0".into(),
-        release: 0,
-        sha256: "0".repeat(64),
-        tree: stub_tree(&format!("/tmp/{name}"), name),
-        build_deps_needed: needed.iter().map(|s| (*s).into()).collect(),
-        build_deps_host_only: host.iter().map(|s| (*s).into()).collect(),
-        stage_min: Stage::MIN_DEFAULT,
-        stage_max: Stage::MAX_DEFAULT,
-        abi: Default::default(),
-    }
-}
-
-fn registry(recipes: Vec<RecipeRef>) -> Registry {
-    let mut map = BTreeMap::new();
-    for r in recipes {
-        map.insert(r.name.clone(), r);
-    }
-    Registry {
-        root: PathBuf::from("/tmp/reg"),
-        manifest: RegistryToml {
-            registry: RegistryHeader {
-                name: "test".into(),
-                description: String::new(),
-                seed: "stub".into(),
-                stage_max: None,
-                require_pins: false,
-                required_in_closure: None,
-            },
-            recipes: Vec::new(),
-        },
-        recipes: map,
-    }
-}
+use common::{StubResolver, manifest, recipe, registry};
 
 #[test]
 fn no_build_deps_yields_empty_closure() {

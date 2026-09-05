@@ -1,62 +1,10 @@
 //! DAG tests for `order()`: linear chains, diamonds, multi-source,
 //! cycle detection, unknown deps, stage compat, deterministic layering.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
-use autobuilder_deps::{
-    BuildOrder, Error, RecipeName, RecipeRef, Registry, RegistryHeader, RegistryToml, Stage, order,
-};
+use autobuilder_deps::{BuildOrder, Error, Stage, order};
 
 mod common;
-use common::stub_tree;
-
-fn recipe(name: &str, build_needed: &[&str], build_host: &[&str]) -> RecipeRef {
-    recipe_staged(name, build_needed, build_host, Stage::MIN_DEFAULT, Stage::MAX_DEFAULT)
-}
-
-fn recipe_staged(
-    name: &str,
-    build_needed: &[&str],
-    build_host: &[&str],
-    stage_min: Stage,
-    stage_max: Stage,
-) -> RecipeRef {
-    RecipeRef {
-        name: name.into(),
-        version: "1.0".into(),
-        release: 0,
-        sha256: "0".repeat(64),
-        tree: stub_tree(&format!("/tmp/{name}"), name),
-        build_deps_needed: build_needed.iter().map(|s| (*s).into()).collect(),
-        build_deps_host_only: build_host.iter().map(|s| (*s).into()).collect(),
-        stage_min,
-        stage_max,
-        abi: Default::default(),
-    }
-}
-
-fn registry(recipes: Vec<RecipeRef>) -> Registry {
-    let mut map: BTreeMap<RecipeName, RecipeRef> = BTreeMap::new();
-    for r in recipes {
-        map.insert(r.name.clone(), r);
-    }
-    Registry {
-        root: PathBuf::from("/tmp/reg"),
-        manifest: RegistryToml {
-            registry: RegistryHeader {
-                name: "test".into(),
-                description: String::new(),
-                seed: "bootstrap-assets@stub".into(),
-                stage_max: None,
-                require_pins: false,
-                required_in_closure: None,
-            },
-            recipes: Vec::new(),
-        },
-        recipes: map,
-    }
-}
+use common::{recipe, recipe_staged, registry};
 
 fn layers(order: &BuildOrder) -> Vec<Vec<String>> {
     order

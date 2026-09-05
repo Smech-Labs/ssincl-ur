@@ -14,30 +14,17 @@
 //!      byte-identical BuildOrder.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
-use autobuilder_deps::{
-    RecipeName, RecipeRef, Registry, RegistryHeader, RegistryToml, Stage, order,
-};
+use autobuilder_deps::{RecipeName, RecipeRef, Registry, Stage, order};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
 mod common;
-use common::stub_tree;
+use common::registry;
 
 fn recipe(name: String, deps: Vec<String>) -> RecipeRef {
-    RecipeRef {
-        name: RecipeName::from(name.as_str()),
-        version: "1.0".into(),
-        release: 0,
-        sha256: "0".repeat(64),
-        tree: stub_tree(&format!("/tmp/{name}"), &name),
-        build_deps_needed: deps.iter().map(|s| RecipeName::from(s.as_str())).collect(),
-        build_deps_host_only: Vec::new(),
-        stage_min: Stage::MIN_DEFAULT,
-        stage_max: Stage::MAX_DEFAULT,
-        abi: Default::default(),
-    }
+    let dep_refs: Vec<&str> = deps.iter().map(|s| s.as_str()).collect();
+    common::recipe(&name, &dep_refs, &[])
 }
 
 /// Strategy: pick N in 1..=12, then for each node i pick a subset of
@@ -75,21 +62,7 @@ fn build_registry(edges: &[Vec<usize>]) -> Registry {
         let r = recipe(names[i].clone(), dep_names);
         map.insert(r.name.clone(), r);
     }
-    Registry {
-        root: PathBuf::from("/tmp/reg"),
-        manifest: RegistryToml {
-            registry: RegistryHeader {
-                name: "prop".into(),
-                description: String::new(),
-                seed: "stub".into(),
-                stage_max: None,
-                require_pins: false,
-                required_in_closure: None,
-            },
-            recipes: Vec::new(),
-        },
-        recipes: map,
-    }
+    registry(map.into_values().collect())
 }
 
 proptest! {

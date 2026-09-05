@@ -5,51 +5,13 @@
 //! and `serde(transparent)` recipe names, TOML output is a function
 //! of layers only and has no source of nondeterminism.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
-use autobuilder_deps::{
-    BuildOrder, RecipeName, RecipeRef, Registry, RegistryHeader, RegistryToml, Stage, order,
-};
+use autobuilder_deps::{BuildOrder, RecipeRef, Stage, order};
 
 mod common;
-use common::stub_tree;
+use common::registry;
 
 fn recipe(name: &str, needed: &[&str]) -> RecipeRef {
-    RecipeRef {
-        name: name.into(),
-        version: "1.0".into(),
-        release: 0,
-        sha256: "0".repeat(64),
-        tree: stub_tree(&format!("/tmp/{name}"), name),
-        build_deps_needed: needed.iter().map(|s| (*s).into()).collect(),
-        build_deps_host_only: Vec::new(),
-        stage_min: Stage::MIN_DEFAULT,
-        stage_max: Stage::MAX_DEFAULT,
-        abi: Default::default(),
-    }
-}
-
-fn registry(rs: Vec<RecipeRef>) -> Registry {
-    let mut map: BTreeMap<RecipeName, RecipeRef> = BTreeMap::new();
-    for r in rs {
-        map.insert(r.name.clone(), r);
-    }
-    Registry {
-        root: PathBuf::from("/tmp/reg"),
-        manifest: RegistryToml {
-            registry: RegistryHeader {
-                name: "t".into(),
-                description: String::new(),
-                seed: "stub".into(),
-                stage_max: None,
-                require_pins: false,
-                required_in_closure: None,
-            },
-            recipes: Vec::new(),
-        },
-        recipes: map,
-    }
+    common::recipe(name, needed, &[])
 }
 
 #[test]
