@@ -4497,12 +4497,14 @@ mod tests {
                 root: "/data/recipes/base".into(),
                 stage_repo: Some("Base".into()),
                 git: None,
+                ..Default::default()
             },
             crate::config::RegistryRoot {
                 name: "common".into(),
                 root: "/data/recipes/common".into(),
                 stage_repo: Some("Common".into()),
                 git: None,
+                ..Default::default()
             },
         ];
         let ctx = Context::read_only(&j)

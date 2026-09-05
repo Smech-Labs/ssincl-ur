@@ -4487,12 +4487,14 @@ recipe_path = "/abs/libxcrypt"
                 root: common_canon.to_string_lossy().into(),
                 stage_repo: Some("Common".into()),
                 git: None,
+                ..Default::default()
             },
             crate::config::RegistryRoot {
                 name: "base".into(),
                 root: base_canon.to_string_lossy().into(),
                 stage_repo: Some("Base".into()),
                 git: None,
+                ..Default::default()
             },
         ];
 

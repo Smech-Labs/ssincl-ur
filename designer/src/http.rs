@@ -2596,12 +2596,14 @@ mod tests {
                 root: "/data/recipes/base".into(),
                 stage_repo: Some("Base".into()),
                 git: None,
+                ..Default::default()
             },
             crate::config::RegistryRoot {
                 name: "common".into(),
                 root: "/data/recipes/common".into(),
                 stage_repo: Some("Common".into()),
                 git: None,
+                ..Default::default()
             },
         ];
         cfg.registry_set()
@@ -3085,6 +3087,7 @@ mod tests {
             root: root.to_str().unwrap().into(),
             stage_repo: Some("Base".into()),
             git: Some(crate::config::GitMode::Required),
+            ..Default::default()
         }];
         st.registry_set = cfg.registry_set();
         st
@@ -3144,6 +3147,7 @@ mod tests {
             root: root.to_str().unwrap().into(),
             stage_repo: Some("Base".into()),
             git: Some(crate::config::GitMode::Off),
+            ..Default::default()
         }];
         st.registry_set = cfg.registry_set();
         seed_closure_row(&st, "stage1");
@@ -3171,6 +3175,7 @@ mod tests {
             root: root.to_str().unwrap().into(),
             stage_repo: Some("Base".into()),
             git: None,
+            ..Default::default()
         }];
         st.registry_set = cfg.registry_set();
         seed_closure_row(&st, "stage1");

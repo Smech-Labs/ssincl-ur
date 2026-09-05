@@ -165,6 +165,19 @@ pub struct RegistryRoot {
     /// Falls back to the global when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage_repo: Option<String>,
+    /// On-disk root of [`Self::stage_repo`], for the review diff's baseline.
+    ///
+    /// Without it the root is guessed as a sibling of the default stage repo
+    /// -- `<scratch_stage_repo_root>/../<stage_repo>` -- which holds only
+    /// while a repo's directory leaf equals its dispatcher name. It stops
+    /// holding the moment repos are grouped: a repo named `Sandcastle-Common`
+    /// living at `repos/Sandcastle/Common` guesses
+    /// `repos/Sandcastle/Sandcastle-Common`, finds nothing, and every diff in
+    /// that registry renders as a brand-new package with every file added.
+    ///
+    /// Unset keeps the sibling guess, which is correct for a flat layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_repo_root: Option<String>,
     /// Commit mode for this registry alone. Unset means the instance
     /// `[git] mode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,6 +243,10 @@ pub struct RegistrySet {
     /// the registries that declare one. Empty means every registry falls
     /// back to the global `scratch_stage_repo`.
     stage_repos: Vec<(String, String)>,
+    /// Per-registry on-disk stage repo root, for the registries that state
+    /// one. A registry absent here falls back to the sibling guess; see
+    /// [`RegistryRoot::stage_repo_root`].
+    stage_repo_roots: Vec<(String, String)>,
     /// Per-registry commit mode, already folded with the instance
     /// default. A name missing here is [`GitMode::Off`], which is also
     /// what an unconfigured set answers.
@@ -245,6 +262,7 @@ impl RegistrySet {
             entries: vec![(name.clone(), root.into())],
             default: Some(name),
             stage_repos: Vec::new(),
+            stage_repo_roots: Vec::new(),
             git_modes: Vec::new(),
         }
     }
@@ -258,6 +276,16 @@ impl RegistrySet {
             .iter()
             .find(|(n, _)| n == name)
             .map(|(_, s)| s.as_str())
+    }
+
+    /// The explicit on-disk stage repo root this registry states, if any.
+    /// `None` leaves the caller to guess it as a sibling of the default,
+    /// which is only correct while a repo's directory leaf equals its name.
+    pub fn stage_repo_root_for(&self, registry: &str) -> Option<&str> {
+        self.stage_repo_roots
+            .iter()
+            .find(|(n, _)| n == registry)
+            .map(|(_, p)| p.as_str())
     }
 
     /// Whether promotions into this closure's registry also commit.
@@ -589,12 +617,23 @@ impl Config {
                 .iter()
                 .filter_map(|r| r.stage_repo.clone().map(|s| (r.name.clone(), s)))
                 .collect();
+            let stage_repo_roots = self
+                .registries
+                .iter()
+                .filter_map(|r| r.stage_repo_root.clone().map(|p| (r.name.clone(), p)))
+                .collect();
             let git_modes = self
                 .registries
                 .iter()
                 .map(|r| (r.name.clone(), r.git.unwrap_or(self.git.mode)))
                 .collect();
-            return RegistrySet { entries, default, stage_repos, git_modes };
+            return RegistrySet {
+                entries,
+                default,
+                stage_repos,
+                stage_repo_roots,
+                git_modes,
+            };
         }
         match (
             self.effective_canonical_registry_name(),
@@ -605,6 +644,7 @@ impl Config {
                 git_modes: vec![(name.clone(), self.git.mode)],
                 default: Some(name),
                 stage_repos: Vec::new(),
+                stage_repo_roots: Vec::new(),
             },
             _ => RegistrySet::default(),
         }
@@ -962,6 +1002,51 @@ mode = "auto"
 
 #[cfg(test)]
 mod tests {
+
+    /// A repo's directory leaf stops equalling its dispatcher name once repos
+    /// are grouped: `Sandcastle-Common` lives at `repos/Sandcastle/Common`.
+    /// The sibling guess then lands on `repos/Sandcastle/Sandcastle-Common`,
+    /// which does not exist, and a missing baseline reads downstream as "new
+    /// package" -- every file in every diff shown as added.
+    #[test]
+    fn an_explicit_stage_repo_root_survives_a_grouped_layout() {
+        let mut cfg = Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.canonical_registry_name = None;
+        cfg.registries = vec![RegistryRoot {
+            name: "common".into(),
+            root: "/srv/recipes/common".into(),
+            stage_repo: Some("Sandcastle-Common".into()),
+            stage_repo_root: Some("/var/lib/dispatcher/repos/Sandcastle/Common".into()),
+            ..Default::default()
+        }];
+        let set = cfg.registry_set();
+        assert_eq!(
+            set.stage_repo_root_for("common"),
+            Some("/var/lib/dispatcher/repos/Sandcastle/Common")
+        );
+        // The name is still the dispatcher's, which is what the publish target
+        // and the recipe-root lookup match on.
+        assert_eq!(set.stage_repo_for(Some("common")), Some("Sandcastle-Common"));
+    }
+
+    /// A flat layout states no root and keeps the sibling guess, which is
+    /// correct there. Answering `None` is what selects that fallback.
+    #[test]
+    fn a_registry_without_an_explicit_root_falls_back_to_the_guess() {
+        let mut cfg = Config::default_for_init();
+        cfg.canonical_recipes_root = None;
+        cfg.canonical_registry_name = None;
+        cfg.registries = vec![RegistryRoot {
+            name: "common".into(),
+            root: "/srv/recipes/common".into(),
+            stage_repo: Some("Common".into()),
+            ..Default::default()
+        }];
+        let set = cfg.registry_set();
+        assert_eq!(set.stage_repo_root_for("common"), None);
+        assert_eq!(set.stage_repo_for(Some("common")), Some("Common"));
+    }
     use super::*;
     use tempfile::tempdir;
 

@@ -1816,6 +1816,7 @@ mod tests {
                 root: "/data/recipes/common".into(),
                 stage_repo: Some("Common".into()),
                 git: None,
+                ..Default::default()
             },
         ];
         let set = cfg.registry_set();
@@ -1847,6 +1848,7 @@ mod tests {
                 root: "/data/recipes/common".into(),
                 stage_repo: Some("Common".into()),
                 git: None,
+                ..Default::default()
             },
         ];
         let set = cfg.registry_set();
@@ -1982,6 +1984,7 @@ mod tests {
                 root: "/data/recipes/common".into(),
                 stage_repo: Some("Common".into()),
                 git: None,
+                ..Default::default()
             },
         ];
         let set = cfg.registry_set();
@@ -2068,6 +2071,7 @@ mod tests {
                 root: "/data/recipes/common".into(),
                 stage_repo: Some("Common".into()),
                 git: None,
+                ..Default::default()
             },
         ];
         let set = cfg.registry_set();
@@ -2133,6 +2137,7 @@ mod tests {
             root: "/data/recipes/common".into(),
             stage_repo: Some("Common".into()),
             git: None,
+            ..Default::default()
         }];
         assert_eq!(
             closure_stage_roots(&cfg.registry_set(), Some("common"), None, Some(&view)),

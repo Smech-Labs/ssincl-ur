@@ -96,20 +96,24 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // baseline is read from the default (base) stage repo. Empty for a
     // single-registry instance -- the diff falls back to
     // `scratch_stage_repo_root`.
-    let stage_repo_roots: Vec<(String, PathBuf)> = scratch_stage_repo_root
-        .as_deref()
-        .and_then(|p| p.parent())
-        .map(|repo_dir| {
-            registry_set
-                .roots()
-                .filter_map(|(name, _)| {
-                    registry_set
-                        .stage_repo_for(Some(name))
-                        .map(|sr| (name.to_string(), repo_dir.join(sr)))
-                })
-                .collect()
+    let sibling_dir = scratch_stage_repo_root.as_deref().and_then(|p| p.parent());
+    let stage_repo_roots: Vec<(String, PathBuf)> = registry_set
+        .roots()
+        .map(|(name, _)| name.to_string())
+        .filter_map(|name| {
+            // An explicit root wins. The sibling guess is only correct while a
+            // repo's directory leaf equals its dispatcher name; once repos are
+            // grouped (repos/<stream>/<name>) the two diverge and the guess
+            // lands on a path that does not exist, which reads downstream as
+            // "no baseline" -- every diff in that registry a brand-new package.
+            if let Some(root) = registry_set.stage_repo_root_for(&name) {
+                return Some((name, PathBuf::from(root)));
+            }
+            let sr = registry_set.stage_repo_for(Some(&name))?;
+            let root = sibling_dir?.join(sr);
+            Some((name, root))
         })
-        .unwrap_or_default();
+        .collect();
 
     // Malware journal for the fourth ingest criterion's promotion gate.
     // Explicit config wins; otherwise fall back to the deploy-env

@@ -2111,12 +2111,14 @@ recipe_path = "{}"
                 root: common_root.to_str().unwrap().into(),
                 stage_repo: Some("Common".into()),
                 git: None,
+                ..Default::default()
             },
             crate::config::RegistryRoot {
                 name: "base".into(),
                 root: base_root.to_str().unwrap().into(),
                 stage_repo: Some("Base".into()),
                 git: None,
+                ..Default::default()
             },
         ];
         let registry_set = cfg.registry_set();
