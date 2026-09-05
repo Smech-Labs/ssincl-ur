@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -57,12 +58,16 @@ fn read_command(pid_dir: &Path) -> String {
 }
 
 fn parse_maps(text: &str) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
+    // format: addr perms offset dev inode  pathname
+    // example: 7f0c2cf6e000-7f0c2cf73000 r--p 00000000 fd:00 1234  /usr/lib/libfoo.so.1
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
     for line in text.lines() {
-        // format: addr perms offset dev inode  pathname
-        // example: 7f0c2cf6e000-7f0c2cf73000 r--p 00000000 fd:00 1234  /usr/lib/libfoo.so.1
         if let Some(path) = parse_line(line) {
-            if !out.contains(&path) {
+            // A busy process maps the same library dozens of times, one line
+            // per segment; a linear rescan of the kept list per line makes
+            // this quadratic in a maps file that runs to thousands of lines.
+            if seen.insert(path.clone()) {
                 out.push(path);
             }
         }
