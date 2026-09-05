@@ -515,23 +515,14 @@ impl CleanupGuard {
     }
     fn commit_all(mut self) -> Result<(), Error> {
         let mut committed_count: usize = 0;
-        // Pop from the back so the entries we haven't tried yet
-        // remain in self.staged in the order they were queued.
-        // On a mid-commit failure we surface a typed error AND
-        // leave the unstarted tmps in self.staged so Drop's
-        // cleanup phase (guard stays armed) can unlink them.
-        // Reverse the queue so we can pop from the back and
-        // commit in the original order.
-        self.staged.reverse();
-        while let Some(s) = self.staged.pop() {
+        let mut rest = std::mem::take(&mut self.staged).into_iter();
+        while let Some(s) = rest.next() {
             if let Err(source) = std::fs::rename(&s.tmp, &s.final_path) {
-                // The failing entry is consumed (its tmp may or may
-                // not still exist on disk depending on what kind of
-                // failure rename(2) is reporting); the entries
-                // remaining in self.staged are the unstarted ones.
-                // Un-reverse so Drop unlinks them in queue order
-                // (cosmetic, but easier to read in a strace).
-                self.staged.reverse();
+                // The untried entries go back into self.staged so the
+                // still-armed Drop unlinks their tmps. The failing
+                // entry is not among them: its tmp may or may not
+                // survive, depending on what rename(2) is reporting.
+                self.staged = rest.collect();
                 return Err(Error::ExtractCommitFailed {
                     target: s.final_path,
                     committed_count,
