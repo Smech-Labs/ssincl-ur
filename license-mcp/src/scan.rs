@@ -858,17 +858,19 @@ fn is_hash_comment(body: &str) -> bool {
 /// "corrupted snippet."
 fn first_utf8_snippet(bytes: &[u8], max_bytes: usize) -> String {
     let take = bytes.len().min(max_bytes);
-    // Try to decode up to `take` bytes as UTF-8; if the byte at
-    // index `take` straddles a UTF-8 codepoint, shrink the
-    // window until it doesn't.
-    let mut end = take;
-    while end > 0 {
-        if let Ok(s) = std::str::from_utf8(&bytes[..end]) {
-            return s.to_string();
-        }
-        end -= 1;
+    // `valid_up_to` IS the longest valid prefix, so one decode
+    // attempt answers both cases -- a window that cut a codepoint in
+    // half, and bytes that were never text. Shrinking the window a
+    // byte at a time and re-decoding gave the same answer, but a
+    // binary file (no valid prefix at all) walked the whole 8 KiB
+    // window once per byte, and every binary file in a tree lands
+    // here.
+    match std::str::from_utf8(&bytes[..take]) {
+        Ok(s) => s.to_string(),
+        Err(e) => std::str::from_utf8(&bytes[..e.valid_up_to()])
+            .unwrap_or_default()
+            .to_string(),
     }
-    String::new()
 }
 
 #[cfg(test)]
