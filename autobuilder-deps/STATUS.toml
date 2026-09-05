@@ -2,8 +2,79 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
-last_updated = "2026-07-29"
+last_updated = "2026-09-04"
 notes = """
+2026-09-04 (simplification pass, quality only): internal refactor of
+registry.rs; NO public API change. api_stable = true is reaffirmed
+deliberately, not by silence -- the pub surface was captured before and
+after (rg over src/) and the diff is empty, and `cargo check -p
+dispatcher` / `-p dispatch-web` both stay green. 87 tests before, 88
+after (the one addition is a guard, below).
+
+What changed:
+  - load() parsed every recipe.toml TWICE. read_recipe_toml() and
+    UpstreamTree::load() both run autobuilder_core::parse_recipe on the
+    same dir; the tree already carried the parse. Now loaded once and
+    projected from tree.recipe. Measured with strace -e openat:
+    recipe.toml opens per load() go 2N -> N. This also stops
+    build_sources re-running intree_content_digest, which SHA-256s
+    every file of an in-tree source dir, on a second pass.
+  - check_closed() re-resolved the same dep once per consumer. A local
+    MemoResolver (RefCell cache, private, does not cross the API
+    boundary) makes it once per sweep. On `common` that is 27832
+    resolver calls against 1057 distinct names; zlib alone was resolved
+    353 times, and dispatcher's real resolver runs a full
+    install-closure per call. New test
+    a_shared_dep_is_resolved_once_per_sweep, confirmed to fail
+    pre-fix with "m4 resolved 3 times, expected 1".
+  - required_in_closure ran an independent forward BFS per recipe,
+    O(N*(N+E)) -- 1178 walks / 675367 edge traversals on `common` -- to
+    answer one global reachability question. Now one reverse pass out
+    from `required`. recipe_closure_contains had this single caller and
+    is deleted. The assertion also moved out of load()'s body into
+    check_required_in_closure(), a function of the data it constrains,
+    next to the other graph assertions.
+  - closure() wore VecDeque + visited BFS scaffolding for a walk that
+    is structurally one level deep (the resolver owns transitivity).
+    Collapsed to a fan-out; the manifest dedup dropped its
+    (String,String,String,u64) key set for sort-then-dedup, which is
+    exact because ManifestRef's Eq IS the sort key.
+  - direct_deps() names "an edge is needed + host_only" once instead of
+    four open-codings; builds_only_against_seed() names the stage0
+    exemption once instead of two, which is the symmetry the notes
+    below have claimed since 2026-06-13 but nothing enforced.
+  - parse_stage() builds StageUnknown with the recipe name already in
+    it. Stage::from_str fabricated recipe: String::new() and
+    stage_with_recipe() patched it one frame up; that helper and its
+    unreachable `other => other` arm are gone. impl FromStr for Stage
+    is untouched (public, and dispatcher parses through it).
+  - order() dedup'd build-dep edges twice (a local_deps BTreeSet, then
+    adj's own insert-returns-bool). Dropped the first.
+  - dropped the unused pkg-format dependency.
+  - tests/common/mod.rs now owns the RecipeRef and RegistryHeader
+    literals, StubResolver and manifest(), which were copied across
+    five and two test files respectively. Net -163 lines. This is the
+    duplication the 2026-05-18 and 2026-05-21 notes below record paying
+    for twice.
+  - the crate module doc still said "Status: scaffold ... return
+    Error::NotImplemented until the parser + DAG land". Removed.
+
+Correction to an older note: the 2026-05-21 entry below lists "docs/
+components/autobuilder-deps.md needs a section on required_in_closure"
+as an unlanded follow-up. It DID land, same day, in commit 58a17d7f;
+the doc covers it at lines 70-78, 126-133, 147-151 and 167. The entry
+has survived two rewrites of this file uncorrected.
+
+Filed, not applied (see SIMPLIFY-OPENS.md, autobuilder-deps section):
+Error::NotImplemented is dead but is a public enum variant; the
+RecipeBuildDeps/RecipeStage/RecipeAbi projection layer restates
+autobuilder-core field-for-field; result_large_err (7 -> 9 warnings,
+same pre-existing lint, more private fns returning Result) wants a
+boxed Error; docs/components/autobuilder-deps.md still says "Status:
+Not started" and omits check_closed, load_sets and LoadedSets
+entirely; and the empty-registry guard on required_in_closure covers
+N=0 only, so the same chicken-and-egg returns at N=1.
+
 2026-07-29 (cross-lane, maintainer-sanctioned): a set member may be a
 `name/subpkg` coordinate now (package-sets.md), so load_sets checks built-ness
 against the package name -- which subpkgs a recipe yields is a repo fact, not
