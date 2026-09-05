@@ -206,11 +206,7 @@ impl Journal {
              FROM patterns WHERE status = ?1 ORDER BY created_at ASC, id ASC",
         )?;
         let rows = stmt.query_map(params![status.as_str()], row_to_pattern)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// How many patterns hold `status`. The counting half of
@@ -239,11 +235,7 @@ impl Journal {
              FROM patterns ORDER BY created_at ASC, id ASC",
         )?;
         let rows = stmt.query_map([], row_to_pattern)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Advance a pattern through the lifecycle:
@@ -686,11 +678,7 @@ impl Journal {
                 suggested_spdx: r.get(7)?,
             })
         })?;
-        let mut out = Vec::new();
-        for row in mapped {
-            out.push(row?);
-        }
-        Ok(out)
+        Ok(mapped.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Look up one unknown by id. Returns `Ok(None)` when
@@ -722,11 +710,7 @@ impl Journal {
              ORDER BY created_at ASC, rowid ASC",
         )?;
         let rows = stmt.query_map(params![scan_id], row_to_unknown)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// The full resolve-an-unknown curation step, shared by the
@@ -818,11 +802,7 @@ impl Journal {
              ORDER BY created_at ASC, rowid ASC",
         )?;
         let rows = stmt.query_map([], row_to_unknown)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Add a new blacklist token. The token is matched
@@ -913,11 +893,7 @@ impl Journal {
         };
         let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map([], row_to_blacklist)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// `true` when `token` is an active blacklist entry.
@@ -1019,11 +995,7 @@ impl Journal {
         };
         let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map([], row_to_translation)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// If an active translation maps `from_string` to a
@@ -1155,11 +1127,7 @@ impl Journal {
         };
         let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map([], row_to_excluded)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Retire an exclusion (the snippet may surface again on the
@@ -1224,11 +1192,7 @@ impl Journal {
              FROM pattern_events WHERE pattern_id = ?1 ORDER BY decided_at ASC, rowid ASC",
         )?;
         let rows = stmt.query_map(params![pattern_id], row_to_pattern_event)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 }
 
