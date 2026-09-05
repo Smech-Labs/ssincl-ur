@@ -43,24 +43,35 @@ impl<'a> App<'a> {
         }
     }
 
+    /// Re-read the list without touching the status line.
+    ///
+    /// Kept separate from [`App::refresh`] because an action's outcome is
+    /// the only thing on screen that says what just happened: a provision
+    /// that reports the public key, or one that reports the daemon did not
+    /// pick the seed up. Refreshing the rows must not overwrite either with
+    /// a summary count.
+    fn reload_rows(&mut self) -> Result<(), Error> {
+        let snap = self.api.snapshot()?;
+        self.rows = key::survey(&snap);
+        self.rows.sort_by(|a, b| a.name.cmp(&b.name));
+        self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+        Ok(())
+    }
+
     pub fn refresh(&mut self) {
-        match self.api.snapshot() {
-            Ok(snap) => {
-                self.rows = key::survey(&snap);
-                self.rows.sort_by(|a, b| a.name.cmp(&b.name));
-                self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+        match self.reload_rows() {
+            Ok(()) => {
                 let unkeyed = self
                     .rows
                     .iter()
                     .filter(|r| r.need() == Need::Unkeyed)
                     .count();
+                let n = self.rows.len();
+                let repos = if n == 1 { "repo" } else { "repos" };
                 self.status = if unkeyed == 0 {
-                    Status::Note(format!("{} repos, all keyed", self.rows.len()))
+                    Status::Note(format!("{n} {repos}, all keyed"))
                 } else {
-                    Status::Note(format!(
-                        "{} repos, {unkeyed} awaiting a signing key",
-                        self.rows.len()
-                    ))
+                    Status::Note(format!("{n} {repos}, {unkeyed} awaiting a signing key"))
                 };
             }
             Err(e) => self.status = Status::Bad(e.to_string()),
@@ -117,39 +128,49 @@ impl<'a> App<'a> {
         let Some(plan) = self.confirm.take() else {
             return;
         };
-        match key::apply(&plan, self.api) {
-            Ok(o) if o.loaded => {
-                self.status = Status::Good(format!(
-                    "{}: key installed and loaded, pubkey {}",
-                    o.repo, o.public_key
-                ));
-                self.refresh();
-            }
-            Ok(o) => {
-                self.status = Status::Bad(format!(
-                    "{}: seed written to {} but the daemon still reports no key",
-                    o.repo,
-                    o.seed_path.display()
-                ));
-                self.refresh();
-            }
-            Err(e) => self.status = Status::Bad(e.to_string()),
-        }
+        let outcome = key::apply(&plan, self.api);
+        let _ = self.reload_rows();
+        self.status = match outcome {
+            Ok(o) if o.loaded => Status::Good(format!(
+                "{}: key installed and loaded, pubkey {}",
+                o.repo, o.public_key
+            )),
+            Ok(o) => Status::Bad(format!(
+                "{}: seed written to {} but the daemon still reports no key",
+                o.repo,
+                o.seed_path.display()
+            )),
+            Err(e) => Status::Bad(e.to_string()),
+        };
     }
 
     fn reload(&mut self) {
-        match key::reload(self.api) {
-            Ok(_) => {
-                self.status = Status::Good("reload-trust ok".to_string());
-                self.refresh();
+        let done = key::reload(self.api);
+        let _ = self.reload_rows();
+        self.status = match done {
+            Ok(rows) => {
+                let keyed = rows.iter().filter(|r| r.need() == Need::Ready).count();
+                Status::Good(format!(
+                    "reload-trust ok; {keyed}/{} repos keyed",
+                    rows.len()
+                ))
             }
-            Err(e) => self.status = Status::Bad(e.to_string()),
-        }
+            Err(e) => Status::Bad(e.to_string()),
+        };
     }
 
     fn draw(&self) -> std::io::Result<()> {
         let (cols, rows) = term::size();
-        let w = cols as usize;
+        let mut out = std::io::stdout();
+        out.write_all(self.frame(cols, rows).as_bytes())?;
+        out.flush()
+    }
+
+    /// The whole screen as a string. Split out from `draw` so the states an
+    /// operator actually acts on -- the confirm dialog above all -- can be
+    /// asserted without a terminal.
+    fn frame(&self, cols: u16, rows: u16) -> String {
+        let w = (cols as usize).max(8);
         let mut s = String::from(term::CLEAR);
 
         s.push_str(&format!(
@@ -210,20 +231,23 @@ impl<'a> App<'a> {
         if let Some(r) = self.rows.get(self.cursor) {
             match &r.seed_path {
                 Some(p) => s.push_str(&format!(
-                    "  {}seed{}  {}\r\n",
+                    "  {}{:<7}{}{}\r\n",
                     term::DIM,
+                    "seed",
                     term::RESET,
                     p.display()
                 )),
                 None => s.push_str(&format!(
-                    "  {}seed{}  (this deployment gates no key directory)\r\n",
+                    "  {}{:<7}{}(this deployment gates no key directory)\r\n",
                     term::DIM,
+                    "seed",
                     term::RESET
                 )),
             }
             s.push_str(&format!(
-                "  {}anchor{}  {}\r\n",
+                "  {}{:<7}{}{}\r\n",
                 term::DIM,
+                "anchor",
                 term::RESET,
                 r.trust_root_path.display()
             ));
@@ -269,10 +293,7 @@ impl<'a> App<'a> {
         }
 
         s.push_str(&format!("\r\n  {}\r\n", self.status.render()));
-
-        let mut out = std::io::stdout();
-        out.write_all(s.as_bytes())?;
-        out.flush()
+        s
     }
 }
 
@@ -291,4 +312,166 @@ fn trunc(s: &str, n: usize) -> String {
         return s.to_string();
     }
     s.chars().take(n.saturating_sub(1)).collect::<String>() + "~"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::Snapshot;
+    use std::cell::Cell;
+    use std::path::Path;
+
+    struct Fake {
+        json: String,
+        honest_reload: bool,
+        reloads: Cell<u32>,
+    }
+
+    impl Fake {
+        fn new(dir: &Path, name: &str, keyed: bool) -> Fake {
+            Fake {
+                json: format!(
+                    r#"{{"registries":[],"repos":[{{
+                        "name":"{name}","root":"/repos/{name}","kind":"native",
+                        "realizes":"buildroot","primary":true,"scratch_floor":false,
+                        "buildroot_repo":"Buildroot-4.5",
+                        "watch":{{"upstream":true,"cve":true,"bump":true,"malware":true}},
+                        "trust":{{"trust_root_path":"/trust/{name}.root.json",
+                                 "has_signing_key":{keyed},"trust_root_present":false,
+                                 "signing_key_path":"{}/{name}.seed"}}}}]}}"#,
+                    dir.display()
+                ),
+                honest_reload: true,
+                reloads: Cell::new(0),
+            }
+        }
+
+        fn deaf(mut self) -> Fake {
+            self.honest_reload = false;
+            self
+        }
+    }
+
+    impl LayoutApi for Fake {
+        fn snapshot(&self) -> Result<Snapshot, Error> {
+            Ok(serde_json::from_str(&self.json).expect("fixture parses"))
+        }
+
+        fn reload_trust(&self) -> Result<Snapshot, Error> {
+            self.reloads.set(self.reloads.get() + 1);
+            let mut snap = self.snapshot()?;
+            if self.honest_reload {
+                for r in &mut snap.repos {
+                    if let Some(p) = &r.trust.signing_key_path {
+                        r.trust.has_signing_key = Path::new(p).exists();
+                    }
+                }
+            }
+            Ok(snap)
+        }
+    }
+
+    fn app<'a>(api: &'a Fake) -> App<'a> {
+        let mut a = App::new(api, "/run/dispatcher/api.sock".to_string());
+        a.refresh();
+        a
+    }
+
+    fn status_text(a: &App) -> String {
+        match &a.status {
+            Status::Note(s) | Status::Bad(s) | Status::Good(s) => s.clone(),
+        }
+    }
+
+    #[test]
+    fn the_list_shows_a_repo_that_is_awaiting_a_key() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::new(d.path(), "Buildroot-5.1", false);
+        let a = app(&api);
+        let f = a.frame(100, 40);
+        assert!(f.contains("Buildroot-5.1"), "{f}");
+        assert!(f.contains("unkeyed"), "{f}");
+        assert!(status_text(&a).contains("1 awaiting a signing key"));
+    }
+
+    #[test]
+    fn provisioning_opens_a_dialog_naming_the_file_and_the_owner() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::new(d.path(), "Buildroot-5.1", false);
+        let mut a = app(&api);
+        a.stage();
+        assert!(a.confirm.is_some(), "no dialog opened");
+        let f = a.frame(100, 40);
+        assert!(f.contains("mint a signing key for Buildroot-5.1?"), "{f}");
+        assert!(f.contains("Buildroot-5.1.seed"), "{f}");
+        assert!(f.contains("the daemon's user"), "{f}");
+        assert!(f.contains("y"), "{f}");
+        // Staging is preflight only; nothing has been written.
+        assert!(!d.path().join("Buildroot-5.1.seed").exists());
+    }
+
+    #[test]
+    fn confirming_installs_the_key_and_reports_the_public_half() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::new(d.path(), "Buildroot-5.1", false);
+        let mut a = app(&api);
+        a.stage();
+        a.commit();
+        assert!(matches!(a.status, Status::Good(_)), "{}", status_text(&a));
+        assert!(d.path().join("Buildroot-5.1.seed").exists());
+        assert!(a.confirm.is_none(), "the dialog should close");
+        assert_eq!(api.reloads.get(), 1);
+        let msg = status_text(&a);
+        assert!(msg.contains("installed and loaded"), "{msg}");
+        // The list refreshed, so the badge is no longer `unkeyed`.
+        assert!(!a.frame(100, 40).contains("unkeyed"));
+    }
+
+    #[test]
+    fn a_refused_repo_never_opens_a_dialog() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::new(d.path(), "Sandcastle-Base", true);
+        let mut a = app(&api);
+        a.stage();
+        assert!(a.confirm.is_none(), "a refusal must not become a dialog");
+        assert!(matches!(a.status, Status::Bad(_)));
+        assert!(status_text(&a).contains("already has a signing key"));
+    }
+
+    #[test]
+    fn a_seed_the_daemon_does_not_load_is_not_reported_as_success() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::new(d.path(), "Buildroot-5.1", false).deaf();
+        let mut a = app(&api);
+        a.stage();
+        a.commit();
+        assert!(
+            d.path().join("Buildroot-5.1.seed").exists(),
+            "the seed landed"
+        );
+        assert!(matches!(a.status, Status::Bad(_)), "{}", status_text(&a));
+        assert!(status_text(&a).contains("still reports no key"));
+    }
+
+    #[test]
+    fn cancelling_leaves_the_key_directory_untouched() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::new(d.path(), "Buildroot-5.1", false);
+        let mut a = app(&api);
+        a.stage();
+        a.confirm = None;
+        assert!(!d.path().join("Buildroot-5.1.seed").exists());
+        assert_eq!(api.reloads.get(), 0);
+    }
+
+    #[test]
+    fn a_terminal_too_narrow_to_draw_does_not_panic() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::new(d.path(), "Buildroot-5.1", false);
+        let mut a = app(&api);
+        a.stage();
+        for (c, r) in [(1u16, 1u16), (2, 3), (8, 10), (400, 200)] {
+            let _ = a.frame(c, r);
+        }
+    }
 }

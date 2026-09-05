@@ -7,6 +7,13 @@ last_updated = "2026-09-05"
 notes = """
 2026-09-05 (scaffold; the signing tab, replacing provision-repo-key.sh):
 
+Scope, set by the maintainer: this tool does what the SPAs cannot do or
+should never be able to do. That is gated trust material. Topology --
+`realizes`, `primary`, floors -- belongs to dispatch-web's editor and is
+explicitly out of scope here, so round provisioning is NOT a planned
+operation for this crate even though provision-buildroot-round.sh mixed
+the two.
+
 The console for the ceremonies the layout API deliberately cannot perform.
 `docs/design/topology-store.md` settles the direction -- installing a key is
 a filesystem act and revoking one is `rm`, never an API call -- which makes
@@ -52,11 +59,32 @@ The reported identity is the Ed25519 public key. The script printed
 sha256(seed) truncated, which is a commitment to the secret and does not
 belong in scrollback.
 
+An action's outcome is the only thing on screen that says what happened,
+and `commit` originally set it and then called `refresh`, which overwrote
+it with the summary count. The operator would never have seen the public
+key, and the "seed landed but the daemon reports no key" failure would
+have been replaced by a reassuring note -- reintroducing at the UI layer
+the exact silent failure the ops layer refuses to produce. `reload_rows`
+now re-reads the list without touching the status line. Found by the UI
+tests, which were written because `App::commit` had never executed
+anywhere.
+
 Tests: 13 in tests/key_ops.rs against a fake daemon whose reload-trust
 re-reads the key directory the way `overlay_trust_keys` does, so the real
 apply path is exercised. Every preflight refusal, the mode, the ownership,
 the temp-file cleanup, the clobber guard, the deaf-daemon case, and serde
-tolerance of unknown fields (the dispatcher is api_stable = false).
+tolerance of unknown fields (the dispatcher is api_stable = false). Plus 7
+unit tests over the interactive layer: `draw` is split into a `frame`
+builder so the states an operator acts on can be asserted without a
+terminal -- the dialog names the file and the owner, a refusal never
+becomes a dialog, cancelling touches nothing, a deaf daemon reads as
+failure, and no width panics.
+
+Not yet verified: the binary has never been run on a real terminal. Raw
+mode, the escape sequences and the arrow-key decoder are exercised by
+nothing; driving a pty under sudo was not available in the session this
+landed in. The logic behind every key is covered, the terminal handling
+around it is not.
 
 No terminal toolkit. The binary runs as root against key material, so the
 dependency graph stays inside the workspace: raw mode is termios via libc
@@ -66,12 +94,12 @@ crates to the workspace. Revisit if the log view needs real scrollback.
 Not done, in the order intended:
 - Unit status display (feature 2) and log views (feature 3). Absent rather
   than stubbed: the signing tab is the whole UI today.
-- Round provisioning, replacing provision-buildroot-round.sh. The API call
-  exists (POST /api/v1/layout/repos, gated-create with no key); the
-  script's awk edit of dispatch.toml is not just stale but actively wrong.
-- The bless ceremony, replacing bless-swap-retire.py. The largest piece and
-  the one to take slowly; note that its step 5 config edit is now
-  POST /api/v1/layout/scratch-floor and needs no restart.
+- The bless ceremony, replacing bless-swap-retire.py. Whether it belongs
+  here is an open question against the scope above: its attestations and
+  floor repointing are ordinary topology the SPA could own, but its
+  `rm -rf` of retired repo dirs is squarely something a browser must never
+  be able to do. Ask before starting. Note that its step 5 config edit is
+  now POST /api/v1/layout/scratch-floor and needs no restart.
 - docs/components/dispatch-tui.md, which `spec` names, does not exist yet.
   Writing under docs/ needs maintainer approval, so it is flagged here
   rather than drive-by authored.
