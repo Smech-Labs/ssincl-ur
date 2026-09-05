@@ -530,7 +530,13 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
     // a wrong merge.
     let unknowns = &session.report.unknowns;
     let mut group_of: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
-    let mut groups: Vec<(usize, i64)> = Vec::new(); // (representative index, occurrences)
+    // (representative index, occurrences, the representative's own
+    // group_on). Carrying the key costs one small String per distinct
+    // group; recomputing it cost a `grant_key` fold over the
+    // representative's 8 KiB snippet on every hit, and the hit branch
+    // is the common case -- ~130k of a gcc tree's ~143k unknowns
+    // share one header.
+    let mut groups: Vec<(usize, i64, String)> = Vec::new();
     // Grouped by the notice inside the header, not the header itself.
     // Byte-identical dedup alone barely collapses a real tree: the
     // snippet runs to 8 KiB and most of its variation is the file's own
@@ -539,23 +545,26 @@ fn scan_finish(state: &ApiState, body: &Value) -> HttpResponse {
     // no-notice residue is never fused into one bucket.
     for (i, u) in unknowns.iter().enumerate() {
         let notice = autobuilder_license::grant_key(&u.snippet);
-        let group_on = if notice.is_empty() { &u.snippet } else { &notice };
+        let group_on: &str = if notice.is_empty() { &u.snippet } else { &notice };
         let key = evidence_key(group_on, u.suggested_spdx.as_deref());
         if let Some(&gi) = group_of.get(&key) {
-            let repr = &unknowns[groups[gi].0];
-            let repr_notice = autobuilder_license::grant_key(&repr.snippet);
-            let repr_on = if repr_notice.is_empty() { &repr.snippet } else { &repr_notice };
-            if repr_on == group_on && repr.suggested_spdx == u.suggested_spdx {
+            let same = {
+                let (ri, _, repr_on) = &groups[gi];
+                let repr = &unknowns[*ri];
+                let repr_on: &str = if repr_on.is_empty() { &repr.snippet } else { repr_on };
+                repr_on == group_on && repr.suggested_spdx == u.suggested_spdx
+            };
+            if same {
                 groups[gi].1 += 1;
                 continue;
             }
         }
         group_of.insert(key, groups.len());
-        groups.push((i, 1));
+        groups.push((i, 1, notice));
     }
     let unknowns_files = unknowns.len();
     let unknowns_distinct = groups.len();
-    for (repr, occurrences) in &groups {
+    for (repr, occurrences, _) in &groups {
         let u = &unknowns[*repr];
         if let Err(e) = j.insert_unknown_grouped(
             &scan_id,
