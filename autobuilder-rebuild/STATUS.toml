@@ -2,8 +2,33 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-rebuild.md"
 progress_pct = 100
-last_updated = "2026-08-14"
+last_updated = "2026-09-05"
 notes = """
+2026-09-05 (simplification pass, quality only): three mechanical
+cleanups. Soname folded into the str_newtype! macro -- the 2026-06-24
+collapse had missed it, leaving the one hand-written exception to the
+newtype convention. The duplicated ~35-line test Manifest fixture in
+cap.rs + soname.rs replaced by a #[cfg(test)] pub(crate) crate::testutil
+(tests/common/mod.rs keeps its own: integration tests are a separate
+compilation unit). A vestigial #[allow(dead_code)] AbiDiff type
+assertion dropped from tests/diff.rs. No public API, wire-format or
+rebuild-set change: verified with a compile-time surface pin that
+passes unmodified against the pre-pass commit, and a before/after
+rebuild-set fixture (soname drop, additive, force-blast, first build,
+partial drop, rustlib/perlapi cap drift) that is byte-identical.
+45 tests, all green. Deferred items in SIMPLIFY-OPENS.md.
+
+Flagged there, NOT fixed -- cross-lane, maintainer call: designer's
+runner.rs::cascade_abi_rebuilds unions classify_provides_caps over
+every namespace and applies no namespace gate, so a rustlib metadata-
+hash change lands in caps_removed and auto-seeds consumer rebuilds.
+docs/design/abi-rebuild.md is explicit that rustlib drift is report-
+only ("It should not file N release bumps in order to say so") and
+describes that same trigger as diffing `Provides[soname]`.
+bump-watcher has watch::seeds_rebuild for exactly this; designer has
+no equivalent. This crate is deliberately namespace-blind -- the
+policy gate belongs in the caller -- so nothing here changes.
+
 2026-08-14 (perlapi AbiCap, cross-lane, maintainer-approved): AbiCap::perlapi
 plus both classify_*_caps arms. Namespace `perlapi`, base the CONSTANT
 `perl`, token the interpreter version -- a fixed base means every module
