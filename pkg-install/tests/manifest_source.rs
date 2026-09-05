@@ -62,6 +62,12 @@ fn manifest(name: &str, abs_path: &str, content: &[u8]) -> Manifest {
     }
 }
 
+fn manifest_at(name: &str, version: &str, abs_path: &str, content: &[u8]) -> Manifest {
+    let mut m = manifest(name, abs_path, content);
+    m.package.version = version.into();
+    m
+}
+
 fn build_payload(mut m: Manifest, abs_path: &str, content: &[u8]) -> (Manifest, Vec<u8>) {
     let staging = tempdir().unwrap();
     let staged = staging.path().join(abs_path.trim_start_matches('/'));
@@ -241,4 +247,69 @@ fn a_source_answering_with_another_artifact_is_refused() {
         engine.plan(&goal()),
         Err(pkg_install::Error::ManifestMissing(_))
     ));
+}
+
+/// The post-state suppression must read file lists from the source too.
+///
+/// `scan_remove_blockers` decides a loaded module is being overwritten rather
+/// than taken away by asking whether the post-state still ships the `.ko` at
+/// that path. Asking the resolution index makes that unanswerable at
+/// `Facet::Resolve`, where `[[files]]` is stripped -- so a kernel rebuild that
+/// keeps every path refused, and `needs_reboot` came back empty.
+#[test]
+fn post_state_suppression_survives_a_head_only_index() {
+    let ko = "/usr/lib/modules/7.1.5-stable/kernel/arch/x86/kvm/kvm-intel.ko";
+    let (state_root, rootfs, proc_dir) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+
+    let old_content = b"module rel 4";
+    let old = manifest_at("linux-kernel-stable", "7.1.5", ko, old_content);
+    let staged = rootfs.path().join(ko.trim_start_matches('/'));
+    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    std::fs::write(&staged, old_content).unwrap();
+    {
+        let mut state = pkg_state::open(state_root.path()).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        tx.add(old).unwrap();
+        tx.commit().unwrap();
+    }
+    std::fs::write(proc_dir.path().join("modules"), "kvm_intel 462848 0 - Live 0xff\n").unwrap();
+
+    // The rebuild: a new release shipping the very same .ko path.
+    let new_content = b"module rel 5";
+    let (new, payload) = build_payload(
+        manifest_at("linux-kernel-stable", "7.1.6", ko, new_content),
+        ko,
+        new_content,
+    );
+    let store = MapStore::new();
+    store.insert(new.payload.sha256.clone(), payload);
+
+    // Exactly the production wiring: resolve against heads, take complete
+    // manifests from the source.
+    let heads = RepoIndex::from_manifests([headless(&new)]);
+    let source = Source::of(std::slice::from_ref(&new));
+    let mut engine = pkg_install::Engine::open_full(
+        state_root.path(),
+        &heads,
+        &source,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[Goal::Converge(Selected::from_manifest(&new))])
+        .unwrap();
+    assert_eq!(plan.closure.upgrade.len(), 1);
+    assert!(
+        plan.gc_checks.is_empty(),
+        "the post-state ships the .ko at the same path: {:?}",
+        plan.gc_checks
+    );
+
+    let result = engine.apply(plan).unwrap();
+    assert_eq!(std::fs::read(&staged).unwrap(), new_content);
+    assert_eq!(result.needs_reboot.len(), 1);
+    assert_eq!(result.needs_reboot[0].module, "kvm_intel");
 }

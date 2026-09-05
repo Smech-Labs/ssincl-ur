@@ -382,20 +382,19 @@ impl<'r, 's> Engine<'r, 's> {
         removed: &[(pkg_state::PackageId, Manifest)],
         installed_ids: &[pkg_state::PackageId],
     ) -> Vec<TriggerResult> {
-        let mut changed_paths: Vec<PathBuf> = Vec::new();
-        for (_, manifest) in removed {
-            for fe in &manifest.files {
-                changed_paths.push(PathBuf::from(fe.path()));
-            }
-        }
-        for id in installed_ids {
-            let Some(manifest) = self.state.get(id) else {
-                continue;
-            };
-            for fe in &manifest.files {
-                changed_paths.push(PathBuf::from(fe.path()));
-            }
-        }
+        // A set, not a list: an upgrade names each of its paths on both the
+        // removed and the installed side, and for a relabel the two lists are
+        // identical. A duplicate costs `one_per_file` rules (semodule,
+        // install-info) a redundant invocation and buys nothing -- a rule
+        // fires once per transaction, not once per matched file.
+        let changed_paths: Vec<PathBuf> = removed
+            .iter()
+            .map(|(_, manifest)| manifest)
+            .chain(installed_ids.iter().filter_map(|id| self.state.get(id)))
+            .flat_map(|manifest| manifest.files.iter().map(|fe| PathBuf::from(fe.path())))
+            .collect::<BTreeSet<PathBuf>>()
+            .into_iter()
+            .collect();
         if changed_paths.is_empty() {
             return Vec::new();
         }
@@ -415,12 +414,9 @@ impl<'r, 's> Engine<'r, 's> {
         // an alternate root (tests, `--root`) is treated as a staged
         // tree and stays sandboxed.
         let mut runner = triggers_runner::open(triggers_runner::RunMode::Online, &self.rootfs);
-        // run_with_changes, not run: the parameterized rules take an argument
-        // derived from the matched paths, and the `run` shorthand passes none,
-        // so they fire zero times. That silently cost every install its vendor
-        // preset enablement (systemctl-preset), icon and info caches
-        // (gtk-update-icon-cache, install-info) and SELinux module installs
-        // (semodule). We already have the exact path set here.
+        // run_with_changes, not run: parameterized rules take an argument
+        // derived from the matched paths, and the `run` shorthand passes
+        // none, so they would fire zero times.
         runner.run_with_changes(&affected, &changed_paths)
     }
 
@@ -463,26 +459,20 @@ impl<'r, 's> Engine<'r, 's> {
     }
 
     fn scan_remove_blockers(&self, closure: &Closure) -> RemovalScan {
-        // The candidate set is everything leaving installed/ in this
-        // transaction: explicit removes plus the old side of every
-        // upgrade. Pre-fix, upgrade-old was excluded entirely -- so a
-        // running process pinned to a library that was about to be
-        // replaced went un-flagged, and the --force machinery (the
-        // entire reason GC integration exists in the install path) was
-        // unreachable for the upgrade case.
-        let remove_candidates: BTreeSet<pkg_state::PackageId> = closure
-            .remove
-            .iter()
-            .filter_map(|sel| state_id_for(&self.state, sel))
-            .collect();
+        // Everything leaving installed/ in this transaction: explicit removes
+        // plus the old side of every upgrade. A relabel's old side is not
+        // leaving -- same digest, same files, only the label moves.
         let upgrade_old_candidates: BTreeSet<pkg_state::PackageId> = closure
             .upgrade
             .iter()
             .filter(|(old, new)| !is_relabel(old, new))
             .filter_map(|(old, _)| state_id_for(&self.state, old))
             .collect();
-
-        let mut all_candidates = remove_candidates.clone();
+        let mut all_candidates: BTreeSet<pkg_state::PackageId> = closure
+            .remove
+            .iter()
+            .filter_map(|sel| state_id_for(&self.state, sel))
+            .collect();
         all_candidates.extend(upgrade_old_candidates.iter().cloned());
 
         if all_candidates.is_empty() {
@@ -491,36 +481,37 @@ impl<'r, 's> Engine<'r, 's> {
 
         let scanner = pkg_gc::Scanner::new(self.rootfs.clone(), self.proc_dir.clone());
         let raw = scanner.check_removable_set(&self.state, &all_candidates);
+        // Nothing to explain away, and the post-state below is expensive to
+        // build: under `open_with_manifests` every incoming manifest is a
+        // fresh read + parse. Only pay it when there is a verdict to filter.
+        if raw.is_empty() {
+            return RemovalScan::default();
+        }
 
-        // The POST-STATE: what is present once this transaction lands, i.e.
+        // The POST-STATE: what is present once this transaction lands --
         // everything installed that is not being removed, plus everything
-        // coming in. pkg-gc scans the state as it is NOW, so a package whose
-        // job another package has taken over looks like a package being taken
-        // away. Closing the documented post-state gap: a blocker whose subject
-        // the post-state still supplies is not a blocker.
+        // coming in. pkg-gc scans state as it is NOW, so a package whose job
+        // another package has taken over looks like a package being taken
+        // away: util-linux dropping its lib subpkg while a split-out
+        // util-linux-lib picks up the very same /usr/lib/libblkid.so.1. A
+        // blocker whose subject the post-state still supplies is not a
+        // blocker.
         //
-        // The live shape: util-linux 2.42.2-8 dropped its lib subpkg and
-        // libblkid.so.1 moved to a split-out util-linux-lib shipping the very
-        // same /usr/lib/libblkid.so.1. Removing util-linux/lib looked like it
-        // broke util-linux/bin and yanked a mapped file, whether the
-        // replacement arrived in this transaction or was already installed.
-        let incoming: Vec<&pkg_format::Manifest> = closure
+        // Incoming manifests come from `manifests`, not `repo`: file lists are
+        // what `still_supplied` matches mapped paths and .ko paths against,
+        // and a resolution index is entitled to carry none (`ManifestSource`).
+        let incoming = closure
             .install
             .iter()
             .chain(closure.upgrade.iter().map(|(_, new)| new))
-            .filter_map(|sel| {
-                self.repo
-                    .exact(sel)
-                    .or_else(|| self.repo.by_digest(&sel.id, &sel.digest))
-            })
-            .collect();
+            .filter_map(|sel| self.manifests.full(sel));
         let retained = self
             .state
             .list()
             .filter(|(id, _)| !all_candidates.contains(id))
-            .map(|(_, m)| m);
-        let post_state: Vec<&pkg_format::Manifest> =
-            incoming.into_iter().chain(retained).collect();
+            .map(|(_, m)| std::borrow::Cow::Borrowed(m));
+        let post_state: Vec<std::borrow::Cow<'_, pkg_format::Manifest>> =
+            incoming.chain(retained).collect();
         let post_provides: BTreeSet<&pkg_format::Capability> = post_state
             .iter()
             .flat_map(|m| m.deps.provides.keys())
