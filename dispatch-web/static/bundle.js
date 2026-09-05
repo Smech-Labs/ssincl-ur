@@ -11936,61 +11936,75 @@
   // rather than the path -- a waiver that followed a path would be
   // inherited by whatever an attacker put there next.
   function malWaiveBtn(f, scan) {
-    const btn = h("button", { class: "btn" }, "waive");
-    btn.addEventListener("click", async () => {
-      const reason = window.prompt(
-        `Waive ${f.rule_id} for this exact content (sha256 ${String(f.blob_sha256).slice(0, 12)}...)?\n\nReason:`,
-      );
-      if (!reason) return;
-      btn.disabled = true;
-      try {
-        await apiPost("/malware/v1/waivers", {
-          rule_id: f.rule_id,
-          blob_sha256: f.blob_sha256,
-          source_name: scan.source_name,
-          reason,
-        });
-        location.reload();
-      } catch (e) {
-        btn.disabled = false;
-        window.alert(`waive failed: ${e}`);
-      }
+    return decideBtn("waive", null, async () => {
+      const v = await modalForm({
+        title: `waive ${f.rule_id}`,
+        submitLabel: "waive",
+        fields: [
+          {
+            key: "reason",
+            label: "reason",
+            hint: h(
+              "div",
+              { class: "field-hint" },
+              `Waives this exact content -- sha256 ${String(f.blob_sha256).slice(0, 12)}... -- ` +
+                "and not the path, so whatever lands there next is scanned afresh.",
+            ),
+            required: true,
+          },
+        ],
+      });
+      if (!v) return false;
+      return apiPost("/malware/v1/waivers", {
+        rule_id: f.rule_id,
+        blob_sha256: f.blob_sha256,
+        source_name: scan.source_name,
+        reason: v.reason.trim(),
+      });
     });
-    return btn;
   }
 
+  // Each verdict is a word plus the rationale for it, so each button
+  // asks for both in one dialog -- the same shape as a license pattern
+  // retire, rather than an inline box the operator can leave empty and
+  // find out about afterwards. What the verdict costs is stated in the
+  // dialog that takes it: rejection is the one that cannot be walked back.
   function malVerdictForm(scan) {
     const wrap = h("div", { class: "license-corpus" });
     wrap.appendChild(h("h3", null, "decide"));
-    const input = h("input", { type: "text", placeholder: "rationale (required)", size: "60" });
-    wrap.appendChild(input);
     const row = h("div");
-    for (const [status, label] of [
-      ["AcceptedRisk", "accept risk"],
-      ["Waived", "waive (false positive)"],
-      ["Rejected", "reject (malicious)"],
+    for (const [status, label, cls, hint] of [
+      ["AcceptedRisk", "accept risk", "ok", "The findings stand; the risk is tolerable for this source."],
+      ["Waived", "waive (false positive)", "ok", "The findings do not describe what this content actually does."],
+      [
+        "Rejected",
+        "reject (malicious)",
+        "no",
+        "Permanent for this sha-set. Only a new upstream artifact can lift it.",
+      ],
     ]) {
-      const btn = h("button", { class: "btn" }, label);
-      btn.addEventListener("click", async () => {
-        const rationale = input.value.trim();
-        if (!rationale) {
-          window.alert("a rationale is required");
-          return;
-        }
-        if (status === "Rejected" &&
-            !window.confirm("Rejection is permanent for this sha-set. Only a new upstream artifact can lift it. Continue?")) {
-          return;
-        }
-        btn.disabled = true;
-        try {
-          await apiPost(`/malware/v1/scans/${encodeURIComponent(scan.id)}/decide`, { status, rationale });
-          location.reload();
-        } catch (e) {
-          btn.disabled = false;
-          window.alert(`decide failed: ${e}`);
-        }
-      });
-      row.appendChild(btn);
+      row.appendChild(
+        decideBtn(label, cls, async () => {
+          const v = await modalForm({
+            title: `${label} -- ${scan.source_name}`,
+            submitLabel: label,
+            danger: status === "Rejected",
+            fields: [
+              {
+                key: "rationale",
+                label: "rationale",
+                hint: h("div", { class: "field-hint" }, hint),
+                required: true,
+              },
+            ],
+          });
+          if (!v) return false;
+          return apiPost(`/malware/v1/scans/${encodeURIComponent(scan.id)}/decide`, {
+            status,
+            rationale: v.rationale.trim(),
+          });
+        }),
+      );
     }
     wrap.appendChild(row);
     return wrap;
@@ -12080,39 +12094,43 @@
   function malRuleActions(r) {
     const wrap = h("span");
     if (r.status !== "Active") {
-      const btn = h("button", { class: "btn" }, "promote");
-      btn.addEventListener("click", async () => {
-        if (!window.confirm(
-          `Promote ${r.rule_id}?\n\nIt fired on ${r.packages_this_ruleset || 0} package(s) ` +
-          `(${r.spread_pct || 0}% of those scanned). Once promoted it GATES every future ` +
-          `package: any hit blocks promotion until a curator decides it.`,
-        )) return;
-        btn.disabled = true;
-        try {
-          await apiPost(`/malware/v1/rules/${encodeURIComponent(r.rule_id)}/promote`, {});
-          location.reload();
-        } catch (e) {
-          btn.disabled = false;
-          window.alert(`promote failed: ${e}`);
-        }
-      });
-      wrap.appendChild(btn);
+      wrap.appendChild(
+        decideBtn("promote", "ok", async () => {
+          const go = await modalConfirm({
+            title: `promote ${r.rule_id}`,
+            message:
+              `It fired on ${r.packages_this_ruleset || 0} package(s) ` +
+              `(${r.spread_pct || 0}% of those scanned). Once promoted it GATES every ` +
+              "future package: any hit blocks promotion until a curator decides it.",
+            confirmLabel: "promote",
+          });
+          if (!go) return false;
+          return apiPost(`/malware/v1/rules/${encodeURIComponent(r.rule_id)}/promote`, {});
+        }),
+      );
     }
     if (r.status !== "Retired") {
-      const btn = h("button", { class: "btn" }, "retire");
-      btn.addEventListener("click", async () => {
-        const reason = window.prompt(`Retire ${r.rule_id}? It stops firing entirely.\n\nReason:`);
-        if (!reason) return;
-        btn.disabled = true;
-        try {
-          await apiPost(`/malware/v1/rules/${encodeURIComponent(r.rule_id)}/retire`, { reason });
-          location.reload();
-        } catch (e) {
-          btn.disabled = false;
-          window.alert(`retire failed: ${e}`);
-        }
-      });
-      wrap.appendChild(btn);
+      wrap.appendChild(
+        decideBtn("retire", "no", async () => {
+          const v = await modalForm({
+            title: `retire ${r.rule_id}`,
+            submitLabel: "retire",
+            danger: true,
+            fields: [
+              {
+                key: "reason",
+                label: "reason",
+                hint: h("div", { class: "field-hint" }, "The rule stops firing entirely."),
+                required: true,
+              },
+            ],
+          });
+          if (!v) return false;
+          return apiPost(`/malware/v1/rules/${encodeURIComponent(r.rule_id)}/retire`, {
+            reason: v.reason.trim(),
+          });
+        }),
+      );
     }
     return wrap;
   }

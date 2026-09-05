@@ -5,6 +5,26 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (the malware pages were the last four browser-chrome popups
+in the SPA):
+
+Waive, the three scan verdicts, and rule promote / retire each raised a
+`window.prompt` / `confirm` / `alert` -- a dialog the app cannot style,
+cannot anchor to the click, and cannot put a hint in, on exactly the
+decisions that most need one. They now use the same `dialogShell` the
+rest of the SPA does: `modalForm` where a rationale is required (it
+validates the field instead of alerting after the fact), `modalConfirm`
+for the promote warning.
+
+Each button became a `decideBtn`, which drops the hand-rolled
+disable / try / catch / `location.reload()` around every one of them.
+Failures read through `explainActionError` like every other action
+rather than as a raw `alert`, and a decision re-renders the view in
+place instead of reloading the page. The scan page's inline "rationale
+(required)" box is gone -- the verdict dialog asks for the word and the
+reason together, and says what rejection costs where the decision is
+actually taken.
+
 2026-09-05 (the new-repo form suggested a path that has not existed for
 months, in grey, where it could not be clicked or copied):
 
