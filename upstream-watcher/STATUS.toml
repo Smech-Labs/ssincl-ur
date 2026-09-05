@@ -2,8 +2,45 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-09-02"
+last_updated = "2026-09-05"
 notes = """
+2026-09-05 (quality-only simplify pass; one real defect found, filed not
+fixed): Nine commits, ea126e12..48092146, all dedup with no behaviour
+change: one MCP spawn+initialize path in handoff instead of four; main
+reusing status::now_unix; one download-and-hash loop behind fetch_sha256
+and fetch_to_file; one spelling of the reconcile registry derivations
+(the <name>-bumps default-closure rule had been written twice, feeding
+the service and the one-shot bump separately); one cratesio fetch for
+poll and history; canon() hoisted out of an inner loop; two local-binding
+cleanups. 367 tests green throughout, no test added, removed or weakened;
+the whole diff is production code. Clippy clean for this crate before and
+after -- note that the reconcile dedup newly exposed two
+filter_map_bool_then lints that the inlined let had hidden, fixed in
+48092146; cargo check passing did not catch them.
+
+FOUND, NOT FIXED (protected region): db.rs:301 insert_if_absent binds the
+last two columns swapped. COLS ends rust_root, last_success, rust_member;
+params! ends rust_root, rust_member, last_success. Proven by execution in
+a scratch worktree -- inserting last_success=1234 with
+rust_member="rsvg_convert" stores the name as TEXT in last_success, and
+the next db.get returns InvalidColumnType(28, "last_success", Text),
+which wedges list/list_watched and so the service loop. Latent only
+because every construction goes through UpstreamRow::discovered, which
+hardcodes both to None; it arms the moment any insert path carries a
+rust_member -- i.e. the curation import that column was added for
+(migration 0009). No test round-trips a populated row through
+insert_if_absent -> get. Full write-up in SIMPLIFY-OPENS.md.
+
+Also filed there, not acted on: the ~1,100 dead public lines this file
+already flags below (watchfile parser + gen-config renderer, verified
+zero non-test callers); substantial doc/code drift, including
+docs/design/upstream-watcher-regeneration.md still saying "No code yet"
+and its loudness invariant not being held; and a premise correction --
+cargo tree --invert shows this crate has NO library dependents at all,
+so version-line is a dependency of ours rather than a dependent, and
+cve-watcher consumes the bump CLI's flag surface, an undocumented
+cross-component contract.
+
 2026-09-02 (the Rust-root handoff planned the wrong thing, twice):
 Two independent reasons a Rust root could not be planned, both found
 while fixing the rsvg rows.
