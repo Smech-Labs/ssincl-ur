@@ -68,7 +68,25 @@ impl ByteSource for UreqByteSource {
 /// sha256 of its bytes. Aborts with [`Error::BadResponse`] once more
 /// than `max_bytes` have been read.
 pub fn fetch_sha256(url: &str, source: &dyn ByteSource, max_bytes: u64) -> Result<String, Error> {
+    stream_sha256(url, source, None, max_bytes)
+}
+
+/// The shared download-and-hash loop. `dest` present tees the bytes to
+/// that file and removes the partial on a cap abort.
+fn stream_sha256(
+    url: &str,
+    source: &dyn ByteSource,
+    dest: Option<&Path>,
+    max_bytes: u64,
+) -> Result<String, Error> {
     let mut reader = source.open(url)?;
+    let mut file = match dest {
+        Some(dest) => Some(std::fs::File::create(dest).map_err(|source| Error::Write {
+            path: dest.to_path_buf(),
+            source,
+        })?),
+        None => None,
+    };
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut total: u64 = 0;
@@ -82,10 +100,19 @@ pub fn fetch_sha256(url: &str, source: &dyn ByteSource, max_bytes: u64) -> Resul
         }
         total += n as u64;
         if total > max_bytes {
+            if let Some(dest) = dest {
+                let _ = std::fs::remove_file(dest);
+            }
             return Err(Error::BadResponse {
                 url: url.to_string(),
                 message: format!("artifact exceeds {max_bytes} byte cap"),
             });
+        }
+        if let (Some(file), Some(dest)) = (file.as_mut(), dest) {
+            file.write_all(&buf[..n]).map_err(|source| Error::Write {
+                path: dest.to_path_buf(),
+                source,
+            })?;
         }
         hasher.update(&buf[..n]);
     }
@@ -103,37 +130,7 @@ pub fn fetch_to_file(
     dest: &Path,
     max_bytes: u64,
 ) -> Result<String, Error> {
-    let mut reader = source.open(url)?;
-    let mut file = std::fs::File::create(dest).map_err(|source| Error::Write {
-        path: dest.to_path_buf(),
-        source,
-    })?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut total: u64 = 0;
-    loop {
-        let n = reader.read(&mut buf).map_err(|source| Error::Http {
-            url: url.to_string(),
-            source: Box::new(source),
-        })?;
-        if n == 0 {
-            break;
-        }
-        total += n as u64;
-        if total > max_bytes {
-            let _ = std::fs::remove_file(dest);
-            return Err(Error::BadResponse {
-                url: url.to_string(),
-                message: format!("artifact exceeds {max_bytes} byte cap"),
-            });
-        }
-        file.write_all(&buf[..n]).map_err(|source| Error::Write {
-            path: dest.to_path_buf(),
-            source,
-        })?;
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+    stream_sha256(url, source, Some(dest), max_bytes)
 }
 
 /// Unpack `archive` into `dest` by shelling system `tar`, which
