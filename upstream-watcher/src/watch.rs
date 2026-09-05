@@ -313,7 +313,7 @@ fn submit_observed_store(
         path: recipe.clone(),
         source,
     })?;
-    let Some(plan) = bump::plan_with_pack(&text, &recipe, &observed.raw, entry.pack.as_deref())?
+    let Some(mut plan) = bump::plan_with_pack(&text, &recipe, &observed.raw, entry.pack.as_deref())?
     else {
         store.set_last_seen(name, &observed.raw)?;
         return Ok(Outcome::AlreadyCurrent {
@@ -342,7 +342,6 @@ fn submit_observed_store(
         progress(&format!("FLAG:     {}", ev.summary_line()));
         progress(&format!("          series: {}", summarize_series(ev)));
     }
-    let mut plan = plan;
     let sha = fetch_artifact(&mut plan, &observed, bytes, fetcher, progress)?;
     progress(&format!("sha256:   {sha}"));
 
