@@ -173,7 +173,7 @@ fn load_all(installed: &Path) -> Result<BTreeMap<PackageId, Manifest>, Error> {
         if !name_path.is_dir() {
             continue;
         }
-        walk_subpkgs(&name_path, &name_path, &mut out)?;
+        walk_subpkgs(&name_path, &mut out)?;
     }
     Ok(out)
 }
@@ -272,11 +272,7 @@ fn remove_txn_dir(txn_dir: &Path) -> Result<(), Error> {
     fs::remove_dir_all(txn_dir).map_err(|e| Error::io(txn_dir, e))
 }
 
-fn walk_subpkgs(
-    name_root: &Path,
-    cursor: &Path,
-    out: &mut BTreeMap<PackageId, Manifest>,
-) -> Result<(), Error> {
+fn walk_subpkgs(cursor: &Path, out: &mut BTreeMap<PackageId, Manifest>) -> Result<(), Error> {
     let manifest_path = cursor.join(MANIFEST_FILE);
     if manifest_path.is_file() {
         let bytes = fs::read(&manifest_path).map_err(|e| Error::io(&manifest_path, e))?;
@@ -293,7 +289,7 @@ fn walk_subpkgs(
         let entry = entry.map_err(|e| Error::io(cursor, e))?;
         let path = entry.path();
         if path.is_dir() {
-            walk_subpkgs(name_root, &path, out)?;
+            walk_subpkgs(&path, out)?;
         }
     }
     Ok(())
