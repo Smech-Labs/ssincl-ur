@@ -14,7 +14,7 @@ fn correct_sha_loads() {
 
 #[test]
 fn mismatched_sha_rejected() {
-    let mut fx = Fixture::build();
+    let fx = Fixture::build();
     // Re-hash with extra bytes to change the trust root content.
     let new_bytes = serde_json::to_vec(&pkg_tuf::Root::new(
         99,
@@ -25,8 +25,6 @@ fn mismatched_sha_rejected() {
     // catalog.toml still pins the old sha -- mismatch.
     let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("sha mismatch");
     assert!(matches!(err, Error::TrustRootHashMismatch { .. }), "{err:?}");
-    // Suppress the otherwise-unused mut warning.
-    fx.catalog_toml.clear();
 }
 
 #[test]
