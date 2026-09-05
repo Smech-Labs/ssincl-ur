@@ -727,7 +727,13 @@ fn has_grant_language(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
-    let lower = text.to_lowercase();
+    // ASCII-only folding: every GRANTS needle is ASCII, and the only
+    // two non-ASCII chars in Unicode whose lowering reaches ASCII are
+    // U+212A KELVIN SIGN -> "k" (no needle has a `k`) and U+0130 ->
+    // "i" + U+0307 (no needle ends in `i`, and the combining mark
+    // breaks any longer match). So this cannot change a verdict, and
+    // it drops a full copy of every candidate file.
+    let lower = text.to_ascii_lowercase();
     const GRANTS: &[&str] = &[
         "permission",
         "permitted",
