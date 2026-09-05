@@ -363,7 +363,18 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
             });
         }
 
-        let recipe_toml = read_recipe_toml(&recipe_root)?;
+        // One parse per recipe: UpstreamTree::load runs the same
+        // autobuilder-core parse_recipe this crate's identity-card view is
+        // projected from, so re-reading recipe.toml would parse it twice.
+        let recipe_path = recipe_root.join("recipe.toml");
+        if !recipe_path.exists() {
+            return Err(Error::RecipeTomlMissing {
+                path: recipe_path.display().to_string(),
+            });
+        }
+        let tree =
+            UpstreamTree::load(&recipe_root).map_err(|e| map_core_error(e, &recipe_path))?;
+        let recipe_toml = RecipeToml::from(tree.recipe.clone());
         let canonical_name = RecipeName::from(recipe_toml.recipe.name.as_str());
 
         if recipes.contains_key(&canonical_name) {
@@ -399,7 +410,6 @@ pub fn load(root: &Path) -> Result<Registry, Error> {
             }
         }
 
-        let tree = UpstreamTree::load(&recipe_root)?;
         // autobuilder-core rejects a recipe with no [[source]], so by the
         // time UpstreamTree::load has returned Ok there is at least
         // one source.
