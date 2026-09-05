@@ -20,10 +20,7 @@ pub fn scan(proc_dir: &Path) -> io::Result<Vec<ProcEntry>> {
         Err(e) => return Err(e),
     };
     for entry in dir {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
+        let Ok(entry) = entry else { continue };
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else { continue };
         let Ok(pid) = name_str.parse::<i32>() else { continue };
@@ -37,10 +34,7 @@ pub fn scan(proc_dir: &Path) -> io::Result<Vec<ProcEntry>> {
 }
 
 fn read_one(pid_dir: &Path, pid: i32) -> Option<ProcEntry> {
-    let maps = match fs::read_to_string(pid_dir.join("maps")) {
-        Ok(s) => s,
-        Err(_) => return None,
-    };
+    let maps = fs::read_to_string(pid_dir.join("maps")).ok()?;
     let command = read_command(pid_dir);
     let mapped_paths = parse_maps(&maps);
     Some(ProcEntry { pid, command, mapped_paths })
@@ -77,11 +71,7 @@ fn parse_maps(text: &str) -> Vec<PathBuf> {
 
 fn parse_line(line: &str) -> Option<PathBuf> {
     let mut iter = line.split_whitespace();
-    iter.next()?; // addr range
-    iter.next()?; // perms
-    iter.next()?; // offset
-    iter.next()?; // dev
-    iter.next()?; // inode
+    iter.nth(4)?; // addr range, perms, offset, dev, inode
     let rest = iter.collect::<Vec<&str>>().join(" ");
     if rest.is_empty() {
         return None;

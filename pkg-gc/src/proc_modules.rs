@@ -15,9 +15,7 @@ pub fn loaded(proc_dir: &Path) -> io::Result<Vec<String>> {
     let mut out = Vec::new();
     for line in text.lines() {
         if let Some(name) = line.split_whitespace().next() {
-            if !name.is_empty() {
-                out.push(name.to_string());
-            }
+            out.push(name.to_string());
         }
     }
     Ok(out)
