@@ -2,8 +2,49 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
-last_updated = "2026-09-02"
+last_updated = "2026-09-05"
 notes = """
+2026-09-05 (the client follows a root rotation): TufClient::refresh walks
+N+1.root.json forward from the pinned version before verifying any other role,
+adopting each hop only when pkg_tuf::verify_root accepts it against the one
+before.
+
+WHY IT COULD NOT WAIT. Every image ships a client, and a client that cannot
+walk the chain is stranded the first time the root key rotates -- unfixable
+from the repo side, because the fix IS the client. The producer half of
+rotation (enroll_key / revoke, the dual-signed hop) has been ready in pkg-tuf
+since 2026-09-04; this was the half that made it usable.
+
+ROOT FIRST, then timestamp/snapshot/targets. Verifying the other roles against
+a superseded root would accept metadata signed by keys the producer has since
+revoked, which is the entire point of revoking them.
+
+SEQUENTIAL, NOT NEWEST-FIRST. Only the intermediate carries the signature
+linking an outgoing root key to its replacement, so a client that jumped to
+the newest root would skip the hop that authorizes it and could be handed any
+self-consistent root at all. A missing version ends the walk (a repo that has
+never rotated publishes 1.root.json and nothing else); a version that is
+PRESENT but does not verify is an error, never a reason to continue with the
+older root.
+
+The pinned anchor and the walked-to root are kept as separate fields. The
+pinned bytes are the trust decision a human made; every later root is trusted
+only because it descends from that one. Merging them would make "what did you
+pin?" unanswerable after the first rotation. The walk is in-memory --
+persisting a newer root over the operator's pinned file is a caller decision,
+not something a fetch does behind their back.
+
+Bounded at MAX_ROOT_ROTATIONS (1024): the walk's length is dictated by a
+remote server and needs a limit that does not assume the server is honest.
+
++5 tests (follows one hop, walks three, refuses a stranger's v2 that is
+self-consistent but unlinked, a malformed hop errors rather than falling back,
+a never-rotated repo still refreshes). 22 in the suite, workspace green.
+
+STILL OPEN in this crate: expiry is not enforced anywhere (check_not_expired
+has no production caller and every role expires 2099-01-01), and rollback
+resistance still needs the caller to persist trusted state.
+
 2026-09-02 (mutation run, cargo-mutants 27.1.0):
 162 mutants: 100 caught, 16 missed, 43 unviable, 3 timeouts. 86.2%
 kill rate. `TufClient::role_bytes` size comparisons (358, 364) survive

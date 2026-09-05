@@ -45,9 +45,14 @@
 //! - **Rollback resistance.** [`pkg_tuf::check_no_rollback`] takes
 //!   a previously-trusted state. Persisting that state is the
 //!   caller's job (pkg-cli could checkpoint per `--state-root`).
-//! - **Root rotation.** `1.root.json` is consumed verbatim; the
-//!   client does not fetch `N.root.json` over HTTP and verify the
-//!   rotation chain. Add when keys actually rotate.
+//! Root rotation IS handled: [`TufClient::refresh`] walks
+//! `N+1.root.json` forward from the pinned version before verifying
+//! any other role, adopting each hop only if it is both self-signed
+//! and signed by the root before it. The pinned anchor is kept
+//! separately from where the chain led, so what the operator chose
+//! stays answerable. The walk is in-memory -- persisting the newer
+//! root back over the pinned file is a decision for the caller, not
+//! something a fetch should do behind an operator's back.
 //! - **Conditional GET.** [`TufClient::fetch_target_cached`] avoids
 //!   re-fetching by comparing the snapshot hash a verified
 //!   `timestamp.json` pins (see [`crate::meta_cache`]), which is
@@ -77,6 +82,13 @@ use crate::{
     DEFAULT_RETRY_BACKOFF,
 };
 use pkg_tuf::{Root, TargetFile, Targets, Verified};
+
+/// Ceiling on how far a rotation walk will follow the chain in one run.
+///
+/// The walk's length is dictated by a remote server, so it needs a bound that
+/// does not depend on the server being honest. A repo rotating its root more
+/// than this between two client runs has a bigger problem than this limit.
+const MAX_ROOT_ROTATIONS: u64 = 1024;
 
 /// Hard cap on a single metadata file. Real-world `timestamp.json`
 /// is well under a kilobyte; `targets.json` for a full distro fits
@@ -177,6 +189,15 @@ pub struct TufClient {
     /// This is NOT a freshness mechanism and does not stand in for one. See
     /// the expiry note in the module docs.
     timestamp: OnceLock<(Vec<u8>, pkg_tuf::Timestamp)>,
+    /// The root the rotation walk arrived at, when it has run and moved.
+    ///
+    /// [`Self::root`] stays exactly what the operator pinned; this is where
+    /// the chain led. Keeping them apart matters: the pinned bytes are the
+    /// trust decision a human made, and every later root is trusted only
+    /// BECAUSE it descends from that one by a signature chain. Conflating
+    /// them would make "what did you pin?" unanswerable after the first
+    /// rotation.
+    rotated_root: OnceLock<Root>,
     /// The verified chain that timestamp pins, likewise fetched at most once.
     ///
     /// Pinning the timestamp without pinning what it points at is worse than
@@ -244,6 +265,7 @@ impl TufClient {
             retries: DEFAULT_RETRIES,
             retry_backoff: DEFAULT_RETRY_BACKOFF,
             role_cache: None,
+            rotated_root: OnceLock::new(),
             timestamp: OnceLock::new(),
             view: OnceLock::new(),
         })
@@ -307,6 +329,11 @@ impl TufClient {
         if let Some(view) = self.view.get() {
             return Ok(view.clone());
         }
+        // Root first, per the TUF client workflow: every other role is
+        // verified against the root, so verifying them against a superseded
+        // one would accept metadata signed by keys that have since been
+        // revoked -- which is the entire point of revoking them.
+        self.update_root()?;
         let (timestamp_bytes, timestamp) = self.fetch_timestamp()?;
         let view = self.refresh_from_timestamp(&timestamp_bytes, &timestamp)?;
         // Only a fully verified view is ever pinned, so a failed refresh is
@@ -324,10 +351,89 @@ impl TufClient {
     ) -> Result<TufView, Error> {
         let snapshot_bytes = self.role_bytes("snapshot.json", timestamp)?;
         let targets_bytes = self.role_bytes("targets.json", timestamp)?;
-        let verified =
-            pkg_tuf::verify_chain(&self.root, timestamp_bytes, &snapshot_bytes, &targets_bytes)
-                .map_err(|e| Error::TufChain(e.to_string()))?;
+        let verified = pkg_tuf::verify_chain(
+            self.trusted_root(),
+            timestamp_bytes,
+            &snapshot_bytes,
+            &targets_bytes,
+        )
+        .map_err(|e| Error::TufChain(e.to_string()))?;
         Ok(TufView { verified })
+    }
+
+    /// The root every other role is verified against: where the rotation walk
+    /// led, else the pinned anchor.
+    pub fn trusted_root(&self) -> &Root {
+        self.rotated_root.get().unwrap_or(&self.root)
+    }
+
+    /// The root version currently trusted. `1` until a rotation is followed.
+    pub fn trusted_root_version(&self) -> u64 {
+        self.trusted_root().version
+    }
+
+    /// Walk `N+1.root.json`, `N+2.root.json`, ... from the pinned version,
+    /// verifying each against the one before it, and adopt the last that
+    /// verifies.
+    ///
+    /// Each hop is checked two ways by [`pkg_tuf::verify_root`]: the new root
+    /// must be self-signed at its own threshold, AND signed by the PREVIOUS
+    /// root's keys at the previous threshold. That second check is what makes
+    /// the chain a chain -- it is the only thing linking an outgoing key to
+    /// its replacement, and it is why the walk must be sequential. Jumping
+    /// straight to the newest would skip the hop that carries that signature,
+    /// so a client could be handed any self-consistent root at all.
+    ///
+    /// Stops at the first version that is absent, which is the normal end of
+    /// the chain: a repo publishes `1.root.json` and nothing else until it
+    /// rotates. A hop that is present but does not verify is an error, not an
+    /// end -- a broken link is a repo problem or an attack, never a reason to
+    /// carry on with the older root.
+    ///
+    /// Idempotent per client: the walk runs at most once.
+    fn update_root(&self) -> Result<(), Error> {
+        if self.rotated_root.get().is_some() {
+            return Ok(());
+        }
+        let mut trusted: Option<Root> = None;
+        let mut version = self.root.version;
+        loop {
+            let next = version
+                .checked_add(1)
+                .ok_or_else(|| Error::TufChain("root version overflow".to_string()))?;
+            // A repo that has rotated this many times has a bigger problem
+            // than this loop, but an unbounded walk driven by a remote server
+            // is not something to leave open.
+            if next.saturating_sub(self.root.version) > MAX_ROOT_ROTATIONS {
+                return Err(Error::TufChain(format!(
+                    "root chain from version {} exceeds {MAX_ROOT_ROTATIONS} rotations; \
+                     refusing to keep walking",
+                    self.root.version
+                )));
+            }
+            let bytes = match self.fetch_metadata(&format!("{next}.root.json")) {
+                Ok(b) => b,
+                Err(Error::NotFound { .. }) => break,
+                Err(e) => return Err(e),
+            };
+            let previous = trusted.as_ref().unwrap_or(&self.root);
+            let root = pkg_tuf::verify_root(&bytes, Some(previous)).map_err(|e| {
+                Error::TufChain(format!("{next}.root.json does not continue the chain: {e}"))
+            })?;
+            if root.version != next {
+                return Err(Error::TufChain(format!(
+                    "{next}.root.json declares version {}; a root file must be \
+                     named for the version it carries",
+                    root.version
+                )));
+            }
+            trusted = Some(root);
+            version = next;
+        }
+        if let Some(root) = trusted {
+            let _ = self.rotated_root.set(root);
+        }
+        Ok(())
     }
 
     /// One role document, from the cache when the timestamp pins the same

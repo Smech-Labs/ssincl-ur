@@ -212,6 +212,129 @@ fn pin_all_in_archive(root: &Path) -> repo_server::PinSet {
     repo_server::PinSet { current, ..Default::default() }
 }
 
+/// Write `<n>.root.json` rotating the root role from `prev_root` to
+/// `next_root`, keeping `roles_signer` on the other three so the repo's
+/// existing snapshot/targets/timestamp still verify.
+///
+/// Dual-signed on purpose: the outgoing key authorizes the rotation, the
+/// incoming key self-signs the root it now owns. Either alone is refused.
+fn write_rotated_root(
+    repo: &Path,
+    n: u64,
+    prev_root: &pkg_tuf::Signer,
+    next_root: &pkg_tuf::Signer,
+    roles_signer: &pkg_tuf::Signer,
+) {
+    let mut body = pkg_tuf::Root::new(n, "2099-01-01T00:00:00Z".to_string());
+    pkg_tuf::enroll_key(&mut body, pkg_tuf::RoleName::Root, &next_root.key()).unwrap();
+    for role in [
+        pkg_tuf::RoleName::Targets,
+        pkg_tuf::RoleName::Snapshot,
+        pkg_tuf::RoleName::Timestamp,
+    ] {
+        pkg_tuf::enroll(&mut body, role, roles_signer).unwrap();
+    }
+    let env = prev_root.sign_role(body).unwrap();
+    let env = next_root.cosign(env).unwrap();
+    std::fs::write(
+        repo.join(format!("metadata/{n}.root.json")),
+        serde_json::to_vec(&env).unwrap(),
+    )
+    .unwrap();
+}
+
+// A client pinned at v1 must arrive at v2 on its own. Without the walk it
+// keeps verifying against a root whose keys the producer has retired, which
+// is exactly what retiring them was meant to stop.
+#[test]
+fn refresh_follows_a_root_rotation_from_the_pinned_anchor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let next_root = fresh_signer();
+    write_rotated_root(tmp.path(), 2, &signer, &next_root, &signer);
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    client.refresh().expect("refresh follows the chain");
+
+    assert_eq!(client.trusted_root_version(), 2, "should have walked to v2");
+}
+
+// The walk is sequential because only the intermediate carries the signature
+// linking one root key to the next. Three hops proves it does not stop at one.
+#[test]
+fn refresh_walks_a_multi_hop_chain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let r2 = fresh_signer();
+    let r3 = fresh_signer();
+    write_rotated_root(tmp.path(), 2, &signer, &r2, &signer);
+    write_rotated_root(tmp.path(), 3, &r2, &r3, &signer);
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    client.refresh().expect("refresh");
+    assert_eq!(client.trusted_root_version(), 3);
+}
+
+// A stranger publishing "root v2" with their own keys must not be followed:
+// the hop is present and self-consistent but is not signed by v1's root key.
+#[test]
+fn refresh_refuses_a_root_not_signed_by_the_previous_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    // Signed only by the stranger -- self-consistent, but no link to v1.
+    let stranger = fresh_signer();
+    write_rotated_root(tmp.path(), 2, &stranger, &stranger, &stranger);
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let err = client.refresh().expect_err("a forged rotation must be refused");
+    assert!(
+        format!("{err}").contains("does not continue the chain"),
+        "{err}"
+    );
+}
+
+// A present-but-broken hop is an error, never a reason to carry on with the
+// older root: silently continuing is how a client keeps trusting revoked keys.
+#[test]
+fn a_broken_hop_fails_rather_than_falling_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    std::fs::write(tmp.path().join("metadata/2.root.json"), b"{not json").unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    assert!(client.refresh().is_err(), "a malformed hop must not be skipped");
+}
+
+// The common case: a repo that has never rotated publishes 1.root.json and
+// nothing else, and the absent next version is the ordinary end of the walk.
+#[test]
+fn a_repo_that_never_rotated_still_refreshes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    client.refresh().expect("refresh");
+    assert_eq!(client.trusted_root_version(), 1);
+}
+
 #[test]
 fn refresh_returns_verified_chain_and_lists_published_target() {
     let tmp = tempfile::tempdir().unwrap();
