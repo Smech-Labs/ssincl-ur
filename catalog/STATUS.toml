@@ -2,8 +2,76 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/catalog.md"
 progress_pct = 95
-last_updated = "2026-06-14"
+last_updated = "2026-09-05"
 notes = """
+2026-09-05 (simplification pass): quality-only sweep over the
+committed crate; there was no diff to review, so the committed source
+was the review surface. Four commits, all inside catalog/. 63 tests
+green before, 65 after -- the two added are a public-surface pin, not
+behaviour. No test was weakened, merged, deleted or ignored, and
+cargo clippy -p catalog --all-targets is clean before and after.
+
+Applied: dropped the dead map-key clone in each of convert()'s four
+loops (the compiler proves `name` is unused after the insert);
+corrected two doc comments that stated the opposite of the code
+(error.rs's variant-ordering header, and RepoSnapshotRef::repo_name's
+None condition); dropped a mut-suppressing clear() in
+mismatched_sha_rejected. Nothing in the verification path was
+restructured. There was little to do outside that path, which is the
+honest finding rather than a shortfall.
+
+api_stable stays true, deliberately and against a proof rather than
+an assumption. tests/public_surface.rs pins every exported item --
+field sets by exhaustive destructuring with no `..`, signatures by
+fn-pointer coercion, variant sets by wildcard-free match, derive sets
+by trait-bound witnesses. It compiles and passes unmodified against
+369aea03 (pre-pass) as well as against this tree. A `rg` over `pub `
+is not a sufficient check here: raw.rs's pub(crate) structs have pub
+fields and inflate that grep by about thirty lines.
+
+Negative paths were proved load-bearing rather than assumed. 13
+mutations, each reintroducing the flaw one test guards: signature
+verification skipped entirely, verify_bytes result discarded, hash
+compare disabled, trust-root path confinement removed,
+conflicting-sha dedup accepted, TUF JSON parse failure ignored,
+NotFound guards widened, schema fence removed, owner-fingerprint
+check removed, dangling publishes_to accepted, dangling and
+malformed consumes accepted, duplicate publish target accepted,
+duplicate names accepted. Every one is caught by at least one test;
+none passed silently. Run with --no-fail-fast, which matters here:
+cargo test halts after the first failing binary and under-reports
+otherwise.
+
+Two items for the maintainer, filed not fixed (full detail in
+SIMPLIFY-OPENS.md, section "catalog -- 2026-09-05"). Neither is an
+acceptance bypass -- in both, bad bytes still fail the owner-signature
+and sha256 gates -- but both falsify something this crate claims:
+
+  - Trust-root path confinement is lexical only.
+    validate_trust_root_path inspects the declared string; fs::read
+    then follows symlinks. Reproduced: with trust/<name>.root.json a
+    symlink to an unrelated directory, load() returns Ok on bytes
+    from outside root, and TrustRootHashMismatch reports the sha256
+    of whatever arbitrary file was read. lib.rs:57 claims "no I/O
+    beyond reading files under root"; that is false today, and the
+    2026-06-04 note below overstates the fix as filesystem
+    confinement when it is lexical confinement.
+
+  - Trust roots are parsed as a bare pkg_tuf::Root via
+    serde_json::from_slice, never through pkg_tuf::verify_root, so
+    Role::check_type() never runs. Reproduced: a document declaring
+    _type = "snapshot" and spec_version = "99.0.0" loads as a trust
+    anchor. The same skew runs the other way too -- catalog rejects
+    the envelope-shaped root.json that every other consumer in the
+    workspace reads (dispatcher base_sync, pkg-cli repo,
+    pkg-fetch-blob all route through verify_root), and the only
+    producer of bytes this parser accepts is catalog's own test
+    fixture.
+
+Test count is now 65 across 7 files. The 2026-06-04 block's "58
+across 6" was accurate when written; dee8dcfe later added three
+tests without updating it.
+
 2026-06-14 (mutation pass): cargo mutants -p catalog under the
 workspace test-mutation config. 90 mutants: 78 caught, 0 missed, 12
 unviable -- 100% kill rate. No new tests needed; the existing
@@ -173,7 +241,8 @@ Remaining (post-MVP polish, not gating):
     Error. The deterministic test surface above already covers
     each documented variant; property tests would harden the
     error-variant boundaries.
-  - Mutation testing pass (cargo mutants -p catalog).
+  - Mutation testing pass (cargo mutants -p catalog) -- done
+    2026-06-14; see the top block.
   - A fixture catalog under test-corpus shared with downstream
     consumers (dispatcher's catalog hot-reload tests).
 """
