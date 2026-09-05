@@ -121,11 +121,8 @@ pub fn watched_registries(dispatch_path: &Path) -> Vec<WatchedRegistry> {
     };
     d.registries
         .iter()
-        .filter_map(|r| {
-            primary_realizer(&d, &r.name)?
-                .watch_upstream
-                .then(|| watched_registry_of(r))
-        })
+        .filter(|r| primary_realizer(&d, &r.name).is_some_and(|s| s.watch_upstream))
+        .map(watched_registry_of)
         .collect()
 }
 
@@ -178,16 +175,12 @@ pub fn watch_disabled_roots(dispatch_path: &Path, roots: &[PathBuf]) -> Vec<Path
     let disabled: Vec<PathBuf> = d
         .registries
         .iter()
-        .filter_map(|r| {
-            (!primary_realizer(&d, &r.name)?.watch_upstream).then(|| canon(&r.local_path))
-        })
+        .filter(|r| primary_realizer(&d, &r.name).is_some_and(|s| !s.watch_upstream))
+        .map(|r| canon(&r.local_path))
         .collect();
     roots
         .iter()
-        .filter(|root| {
-            let root = canon(root);
-            disabled.iter().any(|p| *p == root)
-        })
+        .filter(|root| disabled.contains(&canon(root)))
         .cloned()
         .collect()
 }
