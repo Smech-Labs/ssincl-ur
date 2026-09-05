@@ -52,8 +52,8 @@ pub use pkg_resolve::RepoIndex;
 ///
 /// Online installs run triggers on the live system after `pkg-install`
 /// commits. The spec invariant ("triggers run only when `target_root
-/// == /`") is informational at the Composer level: see the crate-
-/// level docs for the open caveat around buildroot trigger safety.
+/// == /`") is enforced in `finalize` via `ApplyOptions::skip_triggers`,
+/// not here.
 pub const DEFAULT_MODE: TriggerMode = TriggerMode::Online;
 
 /// FHS-install composer.
@@ -173,23 +173,8 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
             .take()
             .ok_or_else(|| Error::WriteFilesSkipped.into_compose_core())?;
 
-        // Hardcoding /proc here is correct ONLY for online installs
-        // (target_root == "/"). For buildroots / slices / OCI / disk
-        // images, manifest paths look like /usr/bin/foo while the
-        // host's running processes also map /usr/bin/foo entries --
-        // routinely overlapping. pkg-install's needs_restart scan and
-        // pkg-gc's blocker scan would then attribute host process
-        // activity to the buildroot, contaminating
-        // CompositionOutput.triggers/needs_restart with state that has
-        // nothing to do with the artifact being composed.
-        //
-        // Fix: for non-online composes, point the engine at an empty
-        // tmpdir. pkg-gc's proc_maps::scan / proc_modules::loaded
-        // tolerate a missing or empty directory (they `.unwrap_or_default()`
-        // and return zero entries), so an empty tmpdir is the cleanest
-        // "no processes to scan" signal without touching pkg-install
-        // or pkg-gc public APIs. The tmpdir lives for the duration of
-        // finalize() -- engine doesn't capture it past apply_with.
+        // Deliberately not /proc unless this is an online install; see
+        // proc_dir_for.
         let proc_dir = proc_dir_for(&self.target_root);
 
         let mut engine = pkg_install::Engine::open_with(
@@ -205,11 +190,9 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
         // live system and must respect pkg-install's GC safety net:
         // running processes that pin the old version of an upgraded
         // library, loaded kernel modules about to be replaced, etc.
-        // Plan::from_closure (the pure no-GC constructor) is the
-        // right tool for buildroot materialization where no live
-        // /proc applies; routing the online path through there
-        // silently skipped the entire --force machinery.
         // Engine::plan_from_closure runs the same scan plan() does.
+        // Plan::from_closure is the pure no-GC constructor, the right
+        // shape for a buildroot where no live /proc applies.
         let plan = if self.is_online() {
             engine
                 .plan_from_closure(closure)
@@ -239,19 +222,17 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
 /// Choose the proc_dir to hand pkg-install's Engine for a given
 /// `target_root`. Online installs (target_root == "/") get the live
 /// /proc; everything else (buildroot, slice, OCI, disk image) gets a
-/// sentinel path that is never created. pkg-gc's proc_maps::scan
-/// returns Ok(empty) on NotFound and proc_modules::loaded is
-/// `.unwrap_or_default()`, so an unspawned path is the cleanest "no
+/// sentinel path that is never created.
+///
+/// Manifest paths look like /usr/bin/foo even for a buildroot, so
+/// scanning the host's /proc would intersect them with unrelated host
+/// processes and contaminate needs_restart and the gc-blocker report
+/// with state that has nothing to do with the artifact being composed.
+/// `pkg_gc::proc_maps::scan` and `pkg_gc::proc_modules::loaded` both
+/// return Ok(empty) on NotFound, so an absent path is the "no
 /// processes to scan" signal without enlarging pkg-install's public
 /// API. Tying the sentinel to target_root keeps it deterministic and
 /// scoped.
-///
-/// Pre-fix this was hardcoded to /proc regardless of target_root,
-/// which caused the needs_restart and gc-blocker scans to intersect
-/// manifest paths (which look like /usr/bin/foo even for buildroots)
-/// with host process maps -- routinely overlapping and contaminating
-/// downstream reports with state unrelated to the artifact being
-/// composed.
 pub(crate) fn proc_dir_for(target_root: &Path) -> PathBuf {
     if target_root == Path::new("/") {
         PathBuf::from("/proc")
@@ -281,11 +262,11 @@ mod tests {
     #[test]
     fn sentinel_path_does_not_exist_after_choice() {
         // The sentinel is never created. pkg-gc tolerates NotFound on
-        // proc_dir -- proc_maps::scan returns Ok(empty) on NotFound,
-        // and proc_modules::loaded is `.unwrap_or_default()` (covered
-        // by pkg-gc's own tests). That short-circuit is the whole
-        // point of the choice, so the only thing this test needs to
-        // pin is that the chosen path is in fact absent on disk.
+        // proc_dir -- proc_maps::scan and proc_modules::loaded both
+        // return Ok(empty) for it (covered by pkg-gc's own tests).
+        // That short-circuit is the whole point of the choice, so the
+        // only thing this test needs to pin is that the chosen path is
+        // in fact absent on disk.
         let buildroot = tempfile::tempdir().unwrap();
         let chosen = proc_dir_for(buildroot.path());
         assert!(
