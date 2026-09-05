@@ -372,11 +372,8 @@ impl<'a> Session<'a> {
         self.state.into_iter().flat_map(StateView::manifests)
     }
 
-    fn chosen_for_id(&self, id: &PackageId) -> Vec<&'a Manifest> {
-        self.chosen
-            .get(id)
-            .map(|inner| inner.values().copied().collect())
-            .unwrap_or_default()
+    fn chosen_for_id(&self, id: &PackageId) -> impl Iterator<Item = &'a Manifest> + '_ {
+        self.chosen.get(id).into_iter().flat_map(|inner| inner.values().copied())
     }
 
     fn chosen_contains(&self, sel: &Selected) -> bool {
@@ -402,7 +399,6 @@ impl<'a> Session<'a> {
         if !m.multi_installable.enabled
             && self
                 .chosen_for_id(&sel.id)
-                .iter()
                 .any(|c| !c.multi_installable.enabled && c.payload.sha256 != sel.digest)
         {
             return Err(ResolutionError::MultiVersionDisallowed(sel.id.to_string()));
@@ -617,17 +613,18 @@ impl<'a> Session<'a> {
     ) -> Result<(), ResolutionError> {
         let (name, sub) = parse_pkg_id(&w.key).expect("checked above");
         let id = PackageId::new(name, sub);
-        let already_chosen = self.chosen_for_id(&id);
-        if already_chosen.iter().any(|m| constraint.matches(&m.package.version)) {
+        if self
+            .chosen_for_id(&id)
+            .any(|m| constraint.matches(&m.package.version))
+        {
             return Ok(());
         }
         // A non-matching chosen instance that is single-installable cannot
         // be replaced or shadowed by adding another version; surface the
         // conflict immediately. Multi-installable chosen instances can
         // coexist with a freshly added version of the same id.
-        if let Some(blocker) = already_chosen
-            .iter()
-            .copied()
+        if let Some(blocker) = self
+            .chosen_for_id(&id)
             .find(|m| !m.multi_installable.enabled)
         {
             return Err(ResolutionError::Conflict(Box::new(Conflict {
@@ -750,7 +747,7 @@ impl<'a> Session<'a> {
                     continue;
                 }
                 if !m.multi_installable.enabled
-                    && self.chosen_for_id(id).iter().any(|c| !c.multi_installable.enabled)
+                    && self.chosen_for_id(id).any(|c| !c.multi_installable.enabled)
                 {
                     // Single-installable replaced by a chosen non-multi
                     // version of the same id: drop the initial entry.
@@ -880,9 +877,9 @@ impl<'a> Session<'a> {
         }
 
         for (id, inner) in &self.chosen {
+            let installed = self.installed_versions(id);
             for m in inner.values() {
                 let sel = Selected::from_manifest(m);
-                let installed = self.installed_versions(id);
                 // Content equality decides whether PAYLOAD work is needed:
                 // identical bytes are the same artifact even across a repo
                 // move, and differing bytes are real work even at an
