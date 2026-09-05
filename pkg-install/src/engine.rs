@@ -147,7 +147,7 @@ impl<'r, 's> Engine<'r, 's> {
 
     fn build_plan(&self, closure: Closure, relaxed: Vec<ResolutionError>) -> Result<Plan, Error> {
         let fetches = derive_fetches(self.manifests, &closure)?;
-        let estimated_disk = sum_install_bytes(self.repo, &closure);
+        let estimated_disk = sum_fetch_bytes(&fetches);
         let gc_checks = self.scan_remove_blockers(&closure).blockers;
         Ok(Plan {
             closure,
@@ -683,26 +683,15 @@ fn full_manifest<'m>(
     Ok(m)
 }
 
-pub(crate) fn sum_install_bytes(repo: &RepoIndex, closure: &Closure) -> u64 {
-    let mut total: u64 = 0;
-    for sel in &closure.install {
-        if let Some(m) = repo_manifest(repo, sel) {
-            total = total.saturating_add(m.payload.size);
-        }
-    }
-    for (old, new) in &closure.upgrade {
-        if is_relabel(old, new) {
-            continue;
-        }
-        if let Some(m) = repo_manifest(repo, new) {
-            total = total.saturating_add(m.payload.size);
-        }
-    }
-    total
-}
-
-fn repo_manifest<'a>(repo: &'a RepoIndex, selected: &Selected) -> Option<&'a pkg_format::Manifest> {
-    repo.by_digest(&selected.id, &selected.digest)
+/// Every byte a fetch will move. `derive_fetches` already resolved each
+/// manifest and mirrored its `payload.size`, so re-walking the closure here
+/// would only re-derive the same number off a second lookup -- one that read
+/// `repo` where the fetches read `manifests`, and so could disagree with the
+/// fetch list it is supposed to describe.
+pub(crate) fn sum_fetch_bytes(fetches: &[FetchSpec]) -> u64 {
+    fetches
+        .iter()
+        .fold(0u64, |total, f| total.saturating_add(f.data_size))
 }
 
 fn state_id_for(state: &State, sel: &Selected) -> Option<pkg_state::PackageId> {

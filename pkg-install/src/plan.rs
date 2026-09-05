@@ -48,7 +48,7 @@ impl Plan {
     /// `Goal` to re-derive from.
     pub fn from_closure(repo: &RepoIndex, closure: Closure) -> Result<Self, crate::Error> {
         let fetches = crate::engine::derive_fetches(repo, &closure)?;
-        let estimated_disk = crate::engine::sum_install_bytes(repo, &closure);
+        let estimated_disk = crate::engine::sum_fetch_bytes(&fetches);
         Ok(Self {
             closure,
             fetches,
