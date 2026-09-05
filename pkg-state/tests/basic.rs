@@ -245,3 +245,36 @@ fn nested_subpkg_directory_is_supported() {
             .exists()
     );
 }
+
+// The index maps a path to one owner, and packages may legitimately
+// claim the same path (a shared doc dir, a co-owned directory entry).
+// Built in ascending PackageId order, so the greatest claimant wins --
+// a property nothing else in the suite pins, and one the index's map
+// type must not change.
+#[test]
+fn a_path_claimed_by_two_packages_resolves_to_the_greater_id() {
+    let tmp = TempDir::new().unwrap();
+    let mut state = State::open(tmp.path()).unwrap();
+
+    let shared = "/usr/share/doc/shared";
+    let a = manifest("alpha", "bin", vec![regular(shared), regular("/usr/bin/a")]);
+    let z = manifest("zeta", "bin", vec![regular(shared), regular("/usr/bin/z")]);
+    let a_id = PackageId::from_manifest(&a);
+    let z_id = PackageId::from_manifest(&z);
+    assert!(a_id < z_id, "fixture assumes alpha/bin sorts before zeta/bin");
+
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(z).unwrap();
+    txn.add(a).unwrap();
+    txn.commit().unwrap();
+
+    assert_eq!(state.owner_of(Path::new(shared)), Some(&z_id));
+    assert_eq!(state.owner_of(Path::new("/usr/bin/a")), Some(&a_id));
+    assert_eq!(state.owner_of(Path::new("/usr/bin/z")), Some(&z_id));
+
+    // Removing the winner hands the path back to the remaining claimant.
+    let mut txn = state.begin_transaction().unwrap();
+    txn.remove(&z_id).unwrap();
+    txn.commit().unwrap();
+    assert_eq!(state.owner_of(Path::new(shared)), Some(&a_id));
+}
