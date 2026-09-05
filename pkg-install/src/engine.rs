@@ -165,51 +165,19 @@ impl<'r, 's> Engine<'r, 's> {
         self.apply_with(plan, ApplyOptions::default())
     }
 
-    /// Apply a plan with explicit override knobs. Install, remove,
-    /// and upgrade are all wired up.
+    /// Apply a plan with explicit override knobs.
     ///
-    /// Upgrades are folded into the install / remove machinery: the
-    /// new side joins the install set (fetched + extracted via the
-    /// store, txn.add at commit) and the old side joins the remove
-    /// set (manifest snapshot pre-commit, txn.remove at commit,
-    /// post-commit unlink walk). A pair whose two sides share a digest
-    /// (see [`is_relabel`]) still travels that path, minus the bytes:
-    /// no fetch was derived for it, so nothing extracts, and the
-    /// unlink walk skips every file because the manifest committed a
-    /// moment earlier still owns it. What lands is the new label. pkg-state's commit applies removes
-    /// before adds, so the rename target is free by the time the
-    /// new manifest moves into place even when single-installable
-    /// upgrades reuse the same PackageId for both sides.
+    /// An upgrade is not its own path: the new side joins the install set and
+    /// the old side the remove set, so both travel the machinery below.
+    /// pkg-state's commit applies removes before adds, which is what lets a
+    /// single-installable upgrade reuse one PackageId for both sides. A
+    /// relabel pair (see [`is_relabel`]) travels it too, minus the bytes.
     ///
-    /// 1. Re-run the GC scan against live state and reject if it
-    ///    reports blockers, or record them as overridden under
-    ///    `opts.force`. `plan.gc_checks` is the *reviewable preview*;
-    ///    it is deliberately not the thing this step reads. The
-    ///    canonical flow (all four mutating pkg-cli commands) puts an
-    ///    interactive confirm prompt between `plan()` and here, an
-    ///    unbounded human pause during which a process can start
-    ///    mapping an outgoing library or a module can be loaded. Plan
-    ///    previews; apply verifies.
-    /// 2. Pre-flight removals + upgrade-olds: snapshot each
-    ///    removed-package's manifest from the live state.
-    /// 3. For each install `FetchSpec` (covers fresh installs and
-    ///    upgrade-news), ask the store for a streaming `Read` and
-    ///    drive `pkg_payload::PayloadReader` to extract onto the
-    ///    rootfs.
-    /// 4. Open a `pkg-state` `Transaction`, stage adds + removes
-    ///    (both sides for upgrades), commit.
-    /// 5. Walk the snapshotted removed manifests, deepest-path
-    ///    first, and unlink files / try `rmdir` on directories.
-    ///    Skip paths now owned by a still-installed package -- the
-    ///    upgrade-new bytes are owned by the new manifest after
-    ///    commit, so this is what keeps an upgrade from wiping
-    ///    its own shipped files.
-    /// 6. Triggers and needs-restart are wired; `TxResult` carries
-    ///    install + remove ids (upgrade-new ends up under
-    ///    `installed`, upgrade-old under `removed`),
-    ///    `triggers_run`, `needs_restart`, `needs_reboot`, and --
-    ///    when `opts.force` bypassed pre-flight blockers --
-    ///    `overridden_blockers`.
+    /// `plan.gc_checks` is the reviewable preview and deliberately not what
+    /// the blocker check below reads: every mutating pkg-cli command puts an
+    /// interactive confirm between `plan()` and here, an unbounded pause in
+    /// which a process can map an outgoing library or a module can be loaded.
+    /// Plan previews; apply verifies.
     pub fn apply_with(&mut self, plan: Plan, opts: ApplyOptions) -> Result<TxResult, Error> {
         // Decide on what is true now, not on what the operator reviewed
         // however long ago. The /proc side (mapped libraries, loaded
@@ -247,24 +215,14 @@ impl<'r, 's> Engine<'r, 's> {
             to_remove.push((id, manifest));
         }
 
-        // Stage every payload extract into a per-rootfs scratch tree
-        // FIRST, then promote to rootfs after every extract has been
-        // hashed and accepted. The CLAUDE.md invariant ("payload bytes
-        // land in a staging area; the metadata commit only fires once
-        // every file in the closure is hashed and accepted") is now
-        // honored across the whole closure: a hash mismatch on payload
-        // N leaves payloads 1..N-1 inside the scratch tree (which we
-        // wipe on error) rather than visible on rootfs. The scratch
-        // tree lives directly under rootfs so the per-file renames in
-        // the promote step are guaranteed same-filesystem -- and
-        // therefore POSIX-atomic per file.
-        //
-        // Cross-closure atomicity (the multi-rename torn window
-        // between the first and last promote rename) is still
-        // best-effort: a crash mid-promote can leave rootfs partially
-        // updated. That's the same multi-rename problem pkg-state and
-        // pkg-tar carry; resolving it needs OS-specific tricks
-        // (overlayfs / btrfs subvolume swap) that don't belong here.
+        // Every payload extracts into scratch first and promotes only once
+        // the whole closure has been hashed and accepted, so a mismatch on
+        // payload N leaves payloads 1..N-1 in the scratch tree rather than
+        // visible on rootfs. Scratch sits directly under rootfs to keep the
+        // promote renames same-filesystem, and so atomic per file. Atomicity
+        // ACROSS the closure is not promised: a crash mid-promote leaves
+        // rootfs partially updated, the same multi-rename gap pkg-state and
+        // pkg-tar carry.
         let staging = self.rootfs.join(".pkg-install-staging");
         let _staging_guard = StagingGuard(staging.clone());
         // Whatever a previously-crashed apply left behind is not ours to
@@ -520,11 +478,11 @@ impl<'r, 's> Engine<'r, 's> {
             pkg_gc::RemoveBlocker::RunningProcessHolds { mapped_path, .. } => mapped_path
                 .to_str()
                 .is_some_and(|p| post_paths.contains(p)),
-            // A loaded module whose .ko the post-state still owns at the same
-            // path is being overwritten, not taken away -- see the
-            // `needs_reboot` note below. One whose path is gone (a kernel
-            // *version* bump moves /usr/lib/modules/<ver>/) really is a
-            // removal under a running kernel, and stands.
+            // A .ko the post-state still ships at the same path is
+            // overwritten under a module that goes on executing from memory:
+            // needs_reboot, not a refusal. A kernel *version* bump moves
+            // /usr/lib/modules/<ver>/ wholesale, so the path is gone and that
+            // really is a removal under a running kernel.
             pkg_gc::RemoveBlocker::KernelModuleHolds { path, .. } => {
                 path.to_str().is_some_and(|p| post_paths.contains(p))
             }
@@ -532,39 +490,16 @@ impl<'r, 's> Engine<'r, 's> {
             pkg_gc::RemoveBlocker::ScanUnavailable { .. } => false,
         };
 
-        // Upgrade-old candidates drop two of the three blocker kinds, because
-        // an upgrade REPLACES the files rather than taking them away:
-        //
-        // - `InstalledBinaryNeeds`: those soname references are almost always
-        //   still satisfied by the new-side manifest (in-place upgrade
-        //   preserves sonames). A real soname-breaking upgrade should produce
-        //   a blocker via a different mechanism (cf. the post-state-model TODO
-        //   on the spec).
-        // - `RunningProcessHolds`: the process keeps the inode it already
-        //   mapped, and the path is rename-replaced rather than unlinked
-        //   (`unlink_files_for` skips paths the new manifest now owns), so
-        //   nothing is pulled out from under it -- it just runs stale code
-        //   until restarted. That is a needs-restart, which `apply_with`
-        //   already reports on `TxResult.needs_restart`, and is what
-        //   docs/design/install.md specifies: "The same scan answers
-        //   needs-restart after upgrade". Keeping it a blocker made every
-        //   upgrade of an in-use package refuse -- glibc/lib is mapped by
-        //   every process on the system, and pkg cannot even replace itself --
-        //   which trains operators to pass --force habitually and so bypass
-        //   the removal blockers that are the point of the mechanism.
-        //
-        // `KernelModuleHolds` is not on that list, because a loaded module is
-        // NOT fixed by a userspace restart -- but it is not automatically a
-        // removal either. It is decided by path, in `still_supplied` above:
-        // linux-kernel-stable 7.1.5-4 -> 7.1.5-5 ships kvm-intel.ko at the
-        // same /usr/lib/modules/7.1.5-stable/... path, so the file is
-        // overwritten while the module goes on executing from memory. Nothing
-        // is pulled out from under the running kernel; it just runs the old
-        // code until reboot, which is `needs_reboot` -- the module-level
-        // analogue of `needs_restart`. Blocking it made every kernel rebuild
-        // refuse while its sibling linux-kernel-stable/boot, the very image
-        // those modules belong to, was replaced in the same transaction
-        // unblocked.
+        // A second, broader exemption: an upgrade-old is forgiven the two
+        // userspace blocker kinds outright, whatever the post-state says. It
+        // predates `still_supplied` and DIVERGES FROM THE SPEC --
+        // docs/design/install.md: "The line is drawn by path, not by 'is this
+        // an upgrade'." Kept only because deleting it widens what refuses on a
+        // live system, which is a maintainer call; the docs are authoritative,
+        // so this is drift to close, not a rule to build on. What it catches
+        // that `still_supplied` does not: an upgrade that genuinely drops a
+        // soname a retained binary still needs, or that stops shipping a path
+        // a process has mapped. Both are real breakages it currently hides.
         let mut scan = RemovalScan::default();
         for (package, reason) in raw {
             let replaced_not_removed = upgrade_old_candidates.contains(&package)
@@ -573,9 +508,6 @@ impl<'r, 's> Engine<'r, 's> {
                     pkg_gc::RemoveBlocker::InstalledBinaryNeeds { .. }
                         | pkg_gc::RemoveBlocker::RunningProcessHolds { .. }
                 );
-            // ... and any candidate whose subject the post-state still
-            // supplies: the thing the blocker protects has not gone away,
-            // it has changed owner.
             if replaced_not_removed || still_supplied(&reason) {
                 if let pkg_gc::RemoveBlocker::KernelModuleHolds { module, path } = reason {
                     scan.needs_reboot.push(NeedsReboot { module, path });
@@ -903,12 +835,9 @@ fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error>
     }
 }
 
-// Test-only fail-point hook. With PKG_INSTALL_CRASH_AT == `point`,
-// writes a "ready" marker (path from PKG_INSTALL_CRASH_READY) and
-// parks indefinitely; the parent process sends SIGKILL to simulate a
-// crash. With neither env var set, this is a single env::var call --
-// nanoseconds -- and a no-op. Same shape as pkg-state's hook so the
-// crash-recovery harness reads the same way.
+// Test-only fail-point hook. At the matching PKG_INSTALL_CRASH_AT, writes
+// the PKG_INSTALL_CRASH_READY marker and parks so the parent can SIGKILL a
+// known point. Unset, it is one env::var call. Same shape as pkg-state's.
 fn maybe_crash_at(point: &str) {
     let Ok(target) = std::env::var("PKG_INSTALL_CRASH_AT") else {
         return;

@@ -122,13 +122,10 @@ impl std::fmt::Display for RemoveBlocker {
 const NAMED_BLOCKERS: usize = 10;
 
 /// The blockers as indented lines, named and explained, for a refusal or a
-/// bypass report.
-///
-/// Lives here rather than in each caller because every one of them had the
-/// same bug: reporting the count alone. "1 removal(s) are blocked" tells an
-/// operator neither which removal nor what held it, so the only way to find
-/// out was to re-run with `--force` -- to do the thing you were unsure about
-/// in order to learn whether you should.
+/// bypass report. Shared rather than per-caller because the count alone ("1
+/// removal(s) are blocked") leaves an operator no way to learn what held it
+/// short of re-running with `--force` -- doing the thing they were unsure
+/// about in order to find out whether they should.
 pub fn describe_blockers(blockers: &[RemoveBlocker]) -> String {
     let mut out = String::new();
     for b in blockers.iter().take(NAMED_BLOCKERS) {

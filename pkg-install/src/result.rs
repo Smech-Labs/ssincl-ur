@@ -23,14 +23,12 @@ pub struct TxResult {
     pub overridden_blockers: Vec<RemoveBlocker>,
 }
 
-/// A kernel module that was loaded when this transaction overwrote the
-/// `.ko` it came from. The module keeps executing the code already in
-/// memory; the new file only takes effect on the next boot.
-///
-/// This is `needs_restart` one level down. Both name the same situation --
-/// live code outliving the bytes it was loaded from -- and both exist so
-/// the operator learns it from the transaction rather than from a driver
-/// behaving like the old build days later.
+/// A kernel module that was loaded when this transaction overwrote the `.ko`
+/// it came from: it keeps executing the code already in memory, and the new
+/// file takes effect on the next boot. `needs_restart` one level down -- live
+/// code outliving the bytes it was loaded from -- reported so the operator
+/// learns it from the transaction and not from a driver behaving like the old
+/// build days later.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NeedsReboot {
     pub module: String,

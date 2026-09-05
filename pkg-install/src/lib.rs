@@ -7,10 +7,9 @@
 //! [`docs/design/install.md`](../../docs/design/install.md) for the
 //! install model (no scriptlets; pure declarative).
 //!
-//! The fetch / extract / commit / triggers wiring is in place; there is
-//! no `Error::NotImplemented`. `plan` and `plan_from_closure` both run
-//! the pre-flight GC scan, and `apply` re-runs it against live state
-//! before committing -- the plan is a preview, the apply is the gate.
+//! `plan` and `plan_from_closure` both run the pre-flight GC scan, and
+//! `apply` re-runs it against live state before committing: the plan is a
+//! preview, the apply is the gate.
 
 mod engine;
 mod error;
