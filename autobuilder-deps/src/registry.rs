@@ -609,41 +609,42 @@ pub fn load_sets(registry: &Registry) -> Result<LoadedSets, Error> {
     Ok(LoadedSets { sets: defs, warnings })
 }
 
+/// A recipe's build-dep edges. `needed` and `host_only` differ in
+/// Requires emission, not in build ordering, so every graph walk in
+/// this crate treats them as one edge set.
+fn direct_deps(r: &RecipeRef) -> impl Iterator<Item = &RecipeName> {
+    r.build_deps_needed
+        .iter()
+        .chain(r.build_deps_host_only.iter())
+}
+
 /// Returns true iff `target` is reachable from `start` by walking
-/// `build_deps_needed` + `build_deps_host_only` transitively through
-/// the registry. Deps that name a recipe not in the registry are
-/// silently skipped here -- they surface as `UnknownDep` when
-/// [`order`] runs, which is the right layer for that error.
+/// build-dep edges transitively through the registry. Deps that name a
+/// recipe not in the registry are silently skipped here -- they surface
+/// as `UnknownDep` when [`order`] runs, which is the right layer for
+/// that error.
 fn recipe_closure_contains(
     recipes: &BTreeMap<RecipeName, RecipeRef>,
     start: &RecipeName,
     target: &RecipeName,
 ) -> bool {
-    let mut visited: BTreeSet<RecipeName> = BTreeSet::new();
-    let mut queue: VecDeque<RecipeName> = VecDeque::new();
+    let mut visited: BTreeSet<&RecipeName> = BTreeSet::new();
+    let mut queue: VecDeque<&RecipeName> = VecDeque::new();
     if let Some(r) = recipes.get(start) {
-        for d in r
-            .build_deps_needed
-            .iter()
-            .chain(r.build_deps_host_only.iter())
-        {
-            if visited.insert(d.clone()) {
-                queue.push_back(d.clone());
+        for d in direct_deps(r) {
+            if visited.insert(d) {
+                queue.push_back(d);
             }
         }
     }
     while let Some(name) = queue.pop_front() {
-        if &name == target {
+        if name == target {
             return true;
         }
-        if let Some(r) = recipes.get(&name) {
-            for d in r
-                .build_deps_needed
-                .iter()
-                .chain(r.build_deps_host_only.iter())
-            {
-                if visited.insert(d.clone()) {
-                    queue.push_back(d.clone());
+        if let Some(r) = recipes.get(name) {
+            for d in direct_deps(r) {
+                if visited.insert(d) {
+                    queue.push_back(d);
                 }
             }
         }
@@ -702,11 +703,7 @@ pub fn order(registry: &Registry, stage: Stage) -> Result<BuildOrder, Error> {
             continue;
         }
         let mut local_deps: BTreeSet<RecipeName> = BTreeSet::new();
-        for dep in r
-            .build_deps_needed
-            .iter()
-            .chain(r.build_deps_host_only.iter())
-        {
+        for dep in direct_deps(r) {
             let dep_recipe = registry
                 .recipes
                 .get(dep)
@@ -837,11 +834,7 @@ pub fn closure(
     let mut out: Vec<ManifestRef> = Vec::new();
     let mut visited_deps: BTreeSet<RecipeName> = BTreeSet::new();
     let mut queue: VecDeque<RecipeName> = VecDeque::new();
-    for d in r
-        .build_deps_needed
-        .iter()
-        .chain(r.build_deps_host_only.iter())
-    {
+    for d in direct_deps(r) {
         if visited_deps.insert(d.clone()) {
             queue.push_back(d.clone());
         }
