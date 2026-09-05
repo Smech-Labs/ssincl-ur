@@ -107,3 +107,9 @@ pub fn wait_for_marker(path: &std::path::Path, timeout: std::time::Duration) {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+
+/// Assert the staging area holds no leftover transaction directories.
+pub fn assert_staging_empty(state_root: &std::path::Path, why: &str) {
+    let staging = state_root.join("installed.staging");
+    assert!(staging.read_dir().unwrap().next().is_none(), "{why}");
+}

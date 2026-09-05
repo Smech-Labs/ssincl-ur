@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{multi_installable_manifest, regular};
+use common::{manifest, multi_installable_manifest, regular};
 use pkg_state::{PackageId, State};
 use tempfile::TempDir;
 
@@ -118,8 +118,6 @@ fn reopen_recovers_both_variants() {
 // but committing both in one transaction would collide on rename.
 // Transaction::add rejects the combination at stage time with a
 // ModeConflict error so callers see the failure before commit.
-
-use common::manifest;
 
 #[test]
 fn add_multi_after_single_in_same_txn_errors() {

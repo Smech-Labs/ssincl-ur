@@ -6,7 +6,7 @@ mod common;
 
 use std::fs;
 
-use common::{manifest, multi_installable_manifest, regular};
+use common::{assert_staging_empty, manifest, multi_installable_manifest, regular};
 use pkg_state::{PackageId, State};
 use tempfile::TempDir;
 
@@ -315,12 +315,7 @@ fn add_without_commit_then_drop_cleans_only_own_txn() {
         txn.add(m).unwrap();
     }
 
-    let staging = tmp.path().join("installed.staging");
-    let leftover: Vec<_> = staging.read_dir().unwrap().collect();
-    assert!(
-        leftover.is_empty(),
-        "Drop without commit must remove its own txn dir"
-    );
+    assert_staging_empty(tmp.path(), "Drop without commit must remove its own txn dir");
 }
 
 #[test]

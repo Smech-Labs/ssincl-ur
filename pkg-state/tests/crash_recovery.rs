@@ -19,7 +19,7 @@ mod common;
 use std::process::Command;
 use std::time::Duration;
 
-use common::{HELPER_BIN, manifest, regular, wait_for_marker};
+use common::{HELPER_BIN, assert_staging_empty, manifest, regular, wait_for_marker};
 use pkg_state::PackageId;
 
 #[test]
@@ -84,11 +84,7 @@ fn sigkill_after_fsync_pure_add_rolls_back() {
         0,
         "pure-add crash before applied marker must roll back"
     );
-    let staging = state_root.join("installed.staging");
-    assert!(
-        staging.read_dir().unwrap().next().is_none(),
-        "recovery must clean up the orphan txn dir"
-    );
+    assert_staging_empty(&state_root, "recovery must clean up the orphan txn dir");
 }
 
 #[test]
@@ -124,10 +120,9 @@ fn sigkill_after_marker_keeps_post_state() {
         s.get(&PackageId::new("crash-test", "bin")).is_some(),
         "the committed package must be visible"
     );
-    let staging = state_root.join("installed.staging");
-    assert!(
-        staging.read_dir().unwrap().next().is_none(),
-        "recovery must clean up the orphan txn dir even when the marker is present"
+    assert_staging_empty(
+        &state_root,
+        "recovery must clean up the orphan txn dir even when the marker is present",
     );
 }
 
@@ -176,9 +171,5 @@ fn sigkill_after_removes_restores_pre_state() {
         s.get(&id).is_some(),
         "recovery must restore the original package id"
     );
-    let staging = state_root.join("installed.staging");
-    assert!(
-        staging.read_dir().unwrap().next().is_none(),
-        "recovery must clean up the orphan txn dir"
-    );
+    assert_staging_empty(&state_root, "recovery must clean up the orphan txn dir");
 }

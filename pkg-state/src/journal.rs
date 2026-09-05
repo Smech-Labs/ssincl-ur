@@ -150,7 +150,7 @@ mod tests {
         for ok in ["glibc", "lib", "6.1.0-2", "a.b", "name-with-dash"] {
             assert!(is_safe_component(ok), "{ok:?} should be accepted");
         }
-        for bad in ["", ".", "..", "a/b", "/abs", "a/", "../x", "."] {
+        for bad in ["", ".", "..", "a/b", "/abs", "a/", "../x"] {
             assert!(!is_safe_component(bad), "{bad:?} should be rejected");
         }
     }

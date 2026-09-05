@@ -2,7 +2,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{dir, manifest, regular, symlink};
+use common::{assert_staging_empty, dir, manifest, regular, symlink};
 use pkg_state::{PackageId, State};
 use tempfile::TempDir;
 
@@ -51,8 +51,7 @@ fn rollback_drops_staged_state() {
     txn.rollback().unwrap();
 
     assert_eq!(state.list().count(), 0);
-    let staging = tmp.path().join("installed.staging");
-    assert!(staging.read_dir().unwrap().next().is_none());
+    assert_staging_empty(tmp.path(), "rollback must leave staging empty");
 }
 
 #[test]
@@ -66,8 +65,7 @@ fn drop_without_commit_cleans_staging() {
         txn.add(m).unwrap();
     }
 
-    let staging = tmp.path().join("installed.staging");
-    assert!(staging.read_dir().unwrap().next().is_none());
+    assert_staging_empty(tmp.path(), "rollback must leave staging empty");
 }
 
 #[test]
