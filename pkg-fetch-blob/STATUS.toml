@@ -4,6 +4,46 @@ spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (the trust checks now bind the path a command actually takes):
+
+Rotation, expiry and rollback were all enforced in refresh(), and refresh() is
+the path a command takes LEAST. fetch_target_cached() answers from the metadata
+cache without ever building a view, so the warm case -- the normal case, behind
+every `pkg check-update` -- skipped all three. The checks were real and the
+commit messages were true; they just did not cover the traffic.
+
+Concretely, what that cost. A rotation is how a repo revokes a key, and
+following it only on a cache miss left the retired key good for as long as a
+client's cache stayed warm. An expired timestamp was accepted outright, so a
+repo whose producer stopped signing held every warm client on its last good
+set forever. The only rollback check on this path was the metadata cache's
+own, against the version IT recorded, so a wiped or per-user cache lost it.
+
+fetch_timestamp() now updates the root first and verifies against where the
+chain led rather than the pinned anchor; fetch_target_cached() checks expiry
+and the trusted-version floor before it trusts the cached snapshot hash.
+Snapshot and targets are not fetched on that path, so their expiry is still
+only checked on a miss -- with the timestamp fresh and its snapshot hash
+unmoved, they are the bodies it points at.
+
+COST, stated plainly: the cheap path is now two small GETs, not one. The
+N+1.root.json probe 404s on an unrotated repo, and it is the one fetch that
+must never be cached, because caching it IS the hole above. update_root()
+memoizes the walk even when nothing rotated, so it is once per client rather
+than once per metadata read. Two tests that asserted the one-GET property were
+updated rather than worked around.
+
+observed_versions() also reports the timestamp the cached path verified, with
+the other three roles left at zero. Without that, a machine whose cache stays
+warm never advances its persisted floor past its last full refresh. The caller
+raises the floor per role; all-zeroes still means "verified nothing".
+
++5 tests: a replay a warm cache cannot see (the cache follows $HOME, the floor
+follows the machine, so they routinely disagree -- the test asserts an unaware
+client serves the replay happily first), an expired timestamp whose snapshot
+hash is unchanged so the cache still hits, a rotation that retires the role key
+while the old key keeps signing, and the two reporting cases.
+
 2026-09-05 (rollback resistance, mechanism only): TufClient gains
 with_trusted_versions / observed_versions and refuses a set whose role versions
 went backwards from what a previous run settled on.
@@ -29,15 +69,11 @@ capture back to a client that remembers) and its mirror -- the same replay
 accepted by a client with no state, which is what makes persisting the
 caller's job rather than an optional nicety.
 
-INERT UNTIL WIRED. Nothing calls with_trusted_versions yet, so no deployed
-client detects a replay today. The wiring belongs in pkg-cli: load per-repo
-versions before building the client, persist after a successful refresh.
-Deliberately NOT under cache::base() (~/.cache/pkg) -- wiping a cache would
-silently disable the protection, and it is per-user rather than per-machine.
-It belongs under --state-root. The three tuf_client() call sites and the
-memoized CLIENTS registry (keyed on url+root_path, which would need the state
-root folded in) are the plumbing; that is hot-path code for every command and
-wants its own focused pass rather than a hurried one.
+SUPERSEDED: this was inert when written. pkg-cli wires it as of the same day
+(pkg-cli/STATUS.toml, "the rollback floor is wired"). One prediction there was
+wrong: the CLIENTS registry key did NOT need the state root folded in. A
+process is one command and one state root, so pkg-cli publishes it once rather
+than threading it through, and the key stays (url, root_path).
 
 2026-09-05 (expiry is enforced): every refresh checks all four verified
 roles against the wall clock and refuses metadata that has expired.
