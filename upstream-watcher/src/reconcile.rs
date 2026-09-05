@@ -122,17 +122,29 @@ pub fn watched_registries(dispatch_path: &Path) -> Vec<WatchedRegistry> {
     d.registries
         .iter()
         .filter_map(|r| {
-            let primary = d
-                .stage_repos
-                .iter()
-                .find(|s| s.primary && s.realizes.as_deref() == Some(r.name.as_str()))?;
-            primary.watch_upstream.then(|| WatchedRegistry {
-                name: r.name.clone(),
-                recipe_root: r.local_path.clone(),
-                closure: r.closure.clone().unwrap_or_else(|| format!("{}-bumps", r.name)),
-            })
+            primary_realizer(&d, &r.name)?
+                .watch_upstream
+                .then(|| watched_registry_of(r))
         })
         .collect()
+}
+
+/// The registry's primary realizing stage repo, which carries the
+/// `watch_upstream` opt-in.
+fn primary_realizer<'a>(d: &'a TopoLite, name: &str) -> Option<&'a SrLite> {
+    d.stage_repos
+        .iter()
+        .find(|s| s.primary && s.realizes.as_deref() == Some(name))
+}
+
+/// The one place the `<name>-bumps` default-closure rule is spelled: the
+/// service and the one-shot bump must route a registry to the same closure.
+fn watched_registry_of(r: &RegLite) -> WatchedRegistry {
+    WatchedRegistry {
+        name: r.name.clone(),
+        recipe_root: r.local_path.clone(),
+        closure: r.closure.clone().unwrap_or_else(|| format!("{}-bumps", r.name)),
+    }
 }
 
 /// The registry that owns `recipe` (its `<local_path>/recipes/<recipe>` dir
@@ -147,11 +159,7 @@ pub fn resolve_recipe_registry(dispatch_path: &Path, recipe: &str) -> Option<Wat
             .join("recipes")
             .join(recipe)
             .is_dir()
-            .then(|| WatchedRegistry {
-                name: r.name.clone(),
-                recipe_root: r.local_path.clone(),
-                closure: r.closure.clone().unwrap_or_else(|| format!("{}-bumps", r.name)),
-            })
+            .then(|| watched_registry_of(r))
     })
 }
 
@@ -171,11 +179,7 @@ pub fn watch_disabled_roots(dispatch_path: &Path, roots: &[PathBuf]) -> Vec<Path
         .registries
         .iter()
         .filter_map(|r| {
-            let primary = d
-                .stage_repos
-                .iter()
-                .find(|s| s.primary && s.realizes.as_deref() == Some(r.name.as_str()))?;
-            (!primary.watch_upstream).then(|| canon(&r.local_path))
+            (!primary_realizer(&d, &r.name)?.watch_upstream).then(|| canon(&r.local_path))
         })
         .collect();
     roots
@@ -183,6 +187,19 @@ pub fn watch_disabled_roots(dispatch_path: &Path, roots: &[PathBuf]) -> Vec<Path
         .filter(|root| disabled.iter().any(|p| *p == canon(root)))
         .cloned()
         .collect()
+}
+
+/// Authoritative membership: the union of every `registry.toml` under
+/// `roots`. First root wins on a duplicate name (base is passed before
+/// common).
+fn members_union(roots: &[PathBuf]) -> Result<BTreeMap<String, PathBuf>, Error> {
+    let mut members: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for root in roots {
+        for (name, recipe_dir) in registry_members(root)? {
+            members.entry(name).or_insert(recipe_dir);
+        }
+    }
+    Ok(members)
 }
 
 /// Read `<root>/registry.toml` and resolve each `[[recipe]] path` to an
@@ -212,14 +229,7 @@ fn registry_members(root: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
 /// Reconcile the DB against the union of every `registry.toml` under
 /// `roots`. `now` is an ISO-8601 stamp for the `added_at` column.
 pub fn reconcile(db: &Db, roots: &[PathBuf], now: &str) -> Result<ReconcileReport, Error> {
-    // Authoritative membership: union across registries. First root wins
-    // on a duplicate name (base is passed before common).
-    let mut members: BTreeMap<String, PathBuf> = BTreeMap::new();
-    for root in roots {
-        for (name, recipe_dir) in registry_members(root)? {
-            members.entry(name).or_insert(recipe_dir);
-        }
-    }
+    let members = members_union(roots)?;
 
     let mut report = ReconcileReport {
         scanned: members.len(),
@@ -314,12 +324,7 @@ pub struct Reinferred {
 /// is machine-local derived state, rebuilt per machine, so correcting it in
 /// place costs nothing.
 pub fn reinfer(db: &Db, roots: &[PathBuf]) -> Result<Vec<Reinferred>, Error> {
-    let mut members: BTreeMap<String, PathBuf> = BTreeMap::new();
-    for root in roots {
-        for (name, recipe_dir) in registry_members(root)? {
-            members.entry(name).or_insert(recipe_dir);
-        }
-    }
+    let members = members_union(roots)?;
     let mut moved = Vec::new();
     for row in db.list()? {
         if row.source != RowSource::Auto || row.state == WatchState::Disabled {
