@@ -2,8 +2,42 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-resolve.md"
 progress_pct = 95
-last_updated = "2026-09-02"
+last_updated = "2026-09-04"
 notes = """
+2026-09-04 (quality pass, /simplify, 7 commits
+3ad3fce7..fd587f3d): no behavior change, 182 tests green before and
+after, plus the 4 perf gates and the 3 10k proptests (including
+resolution_is_deterministic_10k) under --ignored --release.
+
+Session no longer rebuilds initial_installed -- a BTreeMap it
+constructed at session start that was byte-for-byte the grouping
+StateView already holds, and never mutated. It holds the &StateView
+now, so installed_versions returns a borrowed slice instead of
+allocating a Vec per call, and chosen_for_id yields rather than
+collecting (every caller only ran any/find over it; final_manifests
+asked once per surviving installed manifest). pick_candidate stopped
+cloning every candidate version string on the success path -- the Vec
+is only read by the NoVersionMatches error, so it is built in the
+ok_or_else closure now.
+
+pick_candidate and satisfy_virtual's repo fallback each open-coded the
+same running-max loop; both call one highest() helper, which keeps the
+earliest-wins tie rule they already had. NOTE: the two state-side
+selections still use .max_by, which is LAST-wins on a tie. Reconciling
+those two policies is a real decision, not a cleanup, and is filed in
+SIMPLIFY-OPENS.md rather than made here.
+
+provides() dispatches on the namespace with one match instead of four
+sequential if-returns, merging pkgconfig and perl (both meant "shipping
+the module is the whole contract"). Atom::parse uses strip_prefix for
+the one-character operators too, dropping the as_bytes/&s[1..] half of
+its ladder.
+
+Deferred items -- doc/code drift, public-API candidates, the
+capability-index refactors, and cross-crate notes -- are in
+SIMPLIFY-OPENS.md under "pkg-resolve -- 2026-09-04". Nothing there was
+acted on.
+
 2026-09-02 (fix, cross-component, maintainer-approved): closure
 elision keyed on the payload digest alone, so a pin that moved a
 package to an N-V-R whose bytes reproduced exactly was dropped from
