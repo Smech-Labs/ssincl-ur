@@ -41,6 +41,34 @@ impl HostApi for RecordingHost {
     }
 }
 
+/// One `source_tree` entry per `FileEntry` variant, so a marshalling
+/// test covers all three arms in a single call.
+fn one_of_each_variant() -> Vec<FileEntry> {
+    vec![
+        FileEntry::Regular(RegularFile {
+            path: "/usr/bin/foo".into(),
+            mode: 0o755,
+            sha256: "abcd".repeat(16),
+            size: 4096,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        }),
+        FileEntry::Symlink(SymlinkEntry {
+            path: "/usr/bin/foo-alias".into(),
+            target: "foo".into(),
+            uid: 0,
+            gid: 0,
+        }),
+        FileEntry::Directory(DirectoryEntry {
+            path: "/usr/share/foo".into(),
+            mode: 0o755,
+            uid: 0,
+            gid: 0,
+        }),
+    ]
+}
+
 fn fresh_sandbox(host: Rc<RefCell<RecordingHost>>) -> LuaSandbox {
     let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
     sb.install_host_api(host).expect("install_host_api");
@@ -194,29 +222,7 @@ fn source_tree_marshals_each_variant_under_a_nonempty_call_stack() {
     // `raw_seti(-2, ...)` math actually depend on the negative
     // sign rather than coinciding with whatever ends up at idx 2.
     let host = Rc::new(RefCell::new(RecordingHost {
-        fixture_tree: vec![
-            FileEntry::Regular(RegularFile {
-                path: "/usr/bin/foo".into(),
-                mode: 0o755,
-                sha256: "abcd".repeat(16),
-                size: 4096,
-                uid: 0,
-                gid: 0,
-                build_id: None,
-            }),
-            FileEntry::Symlink(SymlinkEntry {
-                path: "/usr/bin/foo-alias".into(),
-                target: "foo".into(),
-                uid: 0,
-                gid: 0,
-            }),
-            FileEntry::Directory(DirectoryEntry {
-                path: "/usr/share/foo".into(),
-                mode: 0o755,
-                uid: 0,
-                gid: 0,
-            }),
-        ],
+        fixture_tree: one_of_each_variant(),
         ..Default::default()
     }));
     let mut sb = fresh_sandbox(host.clone());
@@ -234,29 +240,7 @@ fn source_tree_marshals_each_variant_under_a_nonempty_call_stack() {
 #[test]
 fn source_tree_marshals_each_variant() {
     let host = Rc::new(RefCell::new(RecordingHost {
-        fixture_tree: vec![
-            FileEntry::Regular(RegularFile {
-                path: "/usr/bin/foo".into(),
-                mode: 0o755,
-                sha256: "abcd".repeat(16),
-                size: 4096,
-                uid: 0,
-                gid: 0,
-                build_id: None,
-            }),
-            FileEntry::Symlink(SymlinkEntry {
-                path: "/usr/bin/foo-alias".into(),
-                target: "foo".into(),
-                uid: 0,
-                gid: 0,
-            }),
-            FileEntry::Directory(DirectoryEntry {
-                path: "/usr/share/foo".into(),
-                mode: 0o755,
-                uid: 0,
-                gid: 0,
-            }),
-        ],
+        fixture_tree: one_of_each_variant(),
         ..Default::default()
     }));
     let mut sb = fresh_sandbox(host.clone());
