@@ -93,3 +93,17 @@ pub fn dir(path: &str) -> FileEntry {
         gid: 0,
     })
 }
+
+pub const HELPER_BIN: &str = env!("CARGO_BIN_EXE_pkg-state-crash-helper");
+
+/// Spin until the crash helper signals it has reached its fail point.
+pub fn wait_for_marker(path: &std::path::Path, timeout: std::time::Duration) {
+    let start = std::time::Instant::now();
+    while !path.exists() {
+        assert!(
+            start.elapsed() < timeout,
+            "helper did not write ready marker at {path:?} within {timeout:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}

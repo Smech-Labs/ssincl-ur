@@ -15,20 +15,7 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use common::{manifest, regular};
-
-const HELPER_BIN: &str = env!("CARGO_BIN_EXE_pkg-state-crash-helper");
-
-fn wait_for_marker(path: &std::path::Path, timeout: Duration) {
-    let start = Instant::now();
-    while !path.exists() {
-        assert!(
-            start.elapsed() < timeout,
-            "helper did not write ready marker at {path:?} within {timeout:?}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
+use common::{HELPER_BIN, manifest, regular, wait_for_marker};
 
 fn lock_is_free(state_root: &std::path::Path) -> bool {
     let f = std::fs::OpenOptions::new()

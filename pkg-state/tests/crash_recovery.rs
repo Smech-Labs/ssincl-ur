@@ -17,25 +17,10 @@
 mod common;
 
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use common::{manifest, regular};
+use common::{HELPER_BIN, manifest, regular, wait_for_marker};
 use pkg_state::PackageId;
-
-const HELPER_BIN: &str = env!("CARGO_BIN_EXE_pkg-state-crash-helper");
-
-fn wait_for_marker(path: &std::path::Path, timeout: Duration) {
-    let start = Instant::now();
-    while !path.exists() {
-        assert!(
-            start.elapsed() < timeout,
-            "helper did not write ready marker at {:?} within {:?}",
-            path,
-            timeout
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
 
 #[test]
 fn sigkill_before_commit_leaves_pre_state() {
