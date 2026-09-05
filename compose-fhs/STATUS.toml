@@ -2,8 +2,132 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/compose-fhs.md"
 progress_pct = 100
-last_updated = "2026-06-24"
+last_updated = "2026-09-05"
 notes = """
+2026-09-05: /simplify quality pass. No production statement moved.
+
+Four commits (21dff1e8, 02ec4553, f5b9a26f, c9bb3c87). 18 tests
+green before, 19 after; the one added is a compile-time
+public-surface pin, not behaviour. No test weakened, deleted or
+ignored. cargo check --all-targets clean before and after; the
+two clippy warnings (result_large_err on open/open_at, inherited
+from pkg_install::Error) are unchanged from baseline.
+
+  21dff1e8  tests/public_surface.rs -- standing guard pinning every
+            exported item by fn-pointer coercion, trait-object
+            coercion, a wildcard-free match on Error, and trait
+            bound witnesses. Compiles and passes unmodified against
+            afbf9b29 and against the final tree. Negative-tested:
+            renaming is_online, and adding an Error variant, each
+            stop it compiling. Committed because api_stable = false
+            while compose-disk and pkg-cli both build against this
+            crate, so the surface had no other guard.
+
+  02ec4553  error.rs: deleted into_compose_core_owned, whose body
+            was `self.into_compose_core()` and nothing else. The
+            `_owned` suffix implied a distinction that does not
+            exist, and compose-slice / compose-oci / compose-disk
+            each define exactly one into_compose_core. finalize's
+            sole call site now names it directly. The only
+            non-comment production change in the run.
+
+  f5b9a26f  Comment-only. Three comments described mechanisms that
+            do not exist:
+              - finalize's block opened "Hardcoding /proc here"
+                above a call to proc_dir_for, and described the fix
+                as an "empty tmpdir" that "lives for the duration
+                of finalize()". No tmpdir is created; proc_dir_for
+                returns a sentinel path that is never made, which
+                sentinel_path_does_not_exist_after_choice asserts.
+              - Three sites attributed pkg-gc's tolerance to
+                `.unwrap_or_default()`. That call appears nowhere
+                in pkg-gc/src. The real contract is NotFound ->
+                Ok(empty) inline in proc_maps::scan
+                (proc_maps.rs:19) and proc_modules::loaded
+                (proc_modules.rs:12), with other io errors
+                escalating -- and note that every other error path
+                in pkg-gc/src/check.rs (203, 209) maps to
+                RemoveBlocker::ScanUnavailable instead, so this
+                tolerance is a resilience convenience rather than a
+                published contract.
+              - DEFAULT_MODE's doc sent the reader to "the
+                crate-level docs for the open caveat around
+                buildroot trigger safety". No such caveat exists;
+                the header says the invariant is enforced through
+                skip_triggers, and finalize does that.
+            The 2026-05-21 entry below carries the same
+            `.unwrap_or_default()` error. It is a dated historical
+            record so it was left as written rather than rewritten;
+            this note is the correction.
+
+  c9bb3c87  Tests only, same fixtures and same assertions.
+            build_two_file_payload was a verbatim copy of
+            build_payload differing only in its staging loop, and
+            two_file_manifest open-coded a second copy of
+            named_manifest's RegularFile literal. tests/vm.rs
+            already carried the generalisation (build_payload over
+            &[(&str, &[u8])]); adopted it and deleted both two-file
+            variants, leaving one RegularFile literal -- which
+            matters given the three rounds of chasing pkg-format
+            field additions through these fixtures recorded below.
+            Also dropped MapStore::new (Self::default on a type
+            deriving Default), a wiring.rs comment claiming "we're
+            in the pre-skip_triggers world", and a dead `root`
+            argument in vm.rs's push_tree walk that was silenced
+            with `let _ = root;`.
+
+Prefix-equivalence region untouched. open, open_at, is_online,
+proc_dir_for, all four Composer methods, and every step of
+finalize (the take(), the proc_dir choice, Engine::open_with and
+the target_root.clone() handed to it, the is_online() fork
+between plan_from_closure and Plan::from_closure, the
+ApplyOptions construction, apply_with, the CompositionOutput
+assembly) are unmodified. Verified mechanically: filtering the
+src/lib.rs diff for changed lines that are neither comments nor
+blank returns nothing. Verified again by materialization -- the
+path_prefix_invariance closure staged into a tempdir target_root
+hashes to
+622d7910f62c152c181af0285ebb7895b050db83d3634b9c7519c59ee260cc9a
+in a worktree at afbf9b29 and in the final tree alike.
+
+Dependents green: cargo check -p compose-disk -p pkg-cli, also
+with --all-targets. The one warning there is an unused_mut in
+pkg-cli's own lib tests from that lane's in-flight work.
+
+Coverage not re-measured -- cargo llvm-cov fails on this host
+("failed to find llvm-tools-preview"). src/ lost one covered
+pub(crate) function whose single caller now reaches the same body
+one indirection earlier, so the 93.02% region / 96.51% line
+figures below should be substantially unchanged, but that is
+reasoning rather than measurement.
+
+Deferred items filed in the workspace-root SIMPLIFY-OPENS.md
+under "compose-fhs -- 2026-09-05" and not acted on. The two most
+worth a maintainer's attention, both cross-crate:
+  - proc_dir_for's sentinel is a symptom-level workaround for a
+    missing pkg-install option. The right fix is Engine taking
+    Option<PathBuf> for proc_dir, or an ApplyOptions flag meaning
+    "no live process namespace". Not urgent (one call site, three
+    unit tests pinning the sentinel's absence, comments now
+    accurate) and not duplicated -- compose-slice / compose-oci /
+    compose-disk never construct an Engine at all.
+  - finalize's online path runs a GC blocker scan twice.
+    plan_from_closure parks the result on plan.gc_checks and
+    apply_with rescans from scratch by design ("Plan previews;
+    apply verifies"), which assumes an interactive confirm in
+    between. finalize has no such pause and CompositionOutput has
+    no gc field, so the first scan is waste. Only fires online
+    with a non-empty removal candidate set.
+Plus seven doc/code drift items against
+docs/components/compose-fhs.md (which still reads "Status: Not
+started", names a triggers-runner dependency the crate does not
+have, omits the pkg-resolve one it does, omits compose-disk as a
+dependent, and lists three acceptance criteria where STATUS has
+tracked four since May).
+
+Phase stays mvp, progress_pct 100, api_stable false. Nothing here
+touches the public Composer surface, which is now pinned.
+
 2026-06-24: consumer-side maintenance only -- no src/ behavior
 change. Tracked the pkg-format manifest evolution through the
 buildroot test fixtures (numeric uid/gid on file entries 771fbde6,
