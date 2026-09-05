@@ -4,10 +4,10 @@ use crate::types::{Arch, KeyFingerprint, RegistryName, RepoName, RepoSnapshotRef
 
 /// Every documented failure mode for catalog loading + validation.
 ///
-/// Variants are listed in the order surfaced during a `load()` call:
-/// I/O and TOML first, then signature and owner-key checks, then
-/// schema, then trust roots, then cross-references and field-level
-/// validation.
+/// Declaration order below is not load order. `load()` surfaces
+/// these as: read error, then signature -- verified over the raw
+/// bytes before anything parses them -- then TOML, then trust roots,
+/// then schema and owner key, then cross-references.
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
     #[error("I/O error reading catalog: {0}")]

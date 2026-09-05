@@ -207,7 +207,9 @@ impl RepoSnapshotRef {
 
     /// The repo name on the left side of the first `@`. A `stage:`
     /// prefix is stripped; release references return the bare name.
-    /// Returns `None` only if the string contains no `@` at all.
+    /// Returns `None` only when that left side is empty -- a leading
+    /// `@`, or an empty ref. A ref with no `@` yields the whole
+    /// string, which is what `snapshot_id_valid` documents.
     pub fn repo_name(&self) -> Option<&str> {
         let lhs = self.0.split('@').next()?;
         if lhs.is_empty() {
