@@ -953,52 +953,46 @@ fn provides(m: &Manifest, cap: &Capability, constraint: &VersionConstraint) -> b
     if !m.deps.provides.contains_key(cap) {
         return false;
     }
-    // A `soname` require's constraint is the libtool interface floor, compared
-    // against the provider's interface token (the realname suffix beyond the
-    // soname), not the package version -- the soname major stays stable across
-    // additive interface bumps. The token is read from the provider's `abi`
-    // attribute, falling back to its realname in the file manifest.
-    //
-    // A *bare*-soname provider (no token: realname == soname, e.g. OpenSSL's
-    // `libssl.so.3`) carries no finer generation, so the soname is the whole
-    // ABI contract and it satisfies the require unconditionally. This is also
-    // what keeps a floor that was derived from a foreign lineage's realname
-    // (a Fedora seed encoding the package version into the realname) from
-    // wedging resolution against our bare from-source build.
-    if cap.namespace.as_str() == "soname" {
-        return match pkg_format::provided_abi_token(m, &cap.name) {
+    match cap.namespace.as_str() {
+        // A `soname` require's constraint is the libtool interface floor,
+        // compared against the provider's interface token (the realname suffix
+        // beyond the soname), not the package version -- the soname major stays
+        // stable across additive interface bumps. The token is read from the
+        // provider's `abi` attribute, falling back to its realname in the file
+        // manifest.
+        //
+        // A *bare*-soname provider (no token: realname == soname, e.g.
+        // OpenSSL's `libssl.so.3`) carries no finer generation, so the soname
+        // is the whole ABI contract and it satisfies the require
+        // unconditionally. This is also what keeps a floor that was derived
+        // from a foreign lineage's realname (a Fedora seed encoding the package
+        // version into the realname) from wedging resolution against our bare
+        // from-source build.
+        "soname" => match pkg_format::provided_abi_token(m, &cap.name) {
             Some(abi) => constraint.matches(&abi),
             None => true,
-        };
-    }
-    // A `rustlib` require's constraint is the exact rustc metadata hash the
-    // consumer linked, carried as the provide's `abi` attribute. Rust has no
-    // partial-ABI compatibility, so this is exact-hash equality (a bare hash
-    // parses as `= <hash>`), NOT the soname floor. A provide without a hash
-    // satisfies only an unconstrained require.
-    if cap.namespace.as_str() == "rustlib" {
-        return match m.deps.provides.get(cap).and_then(|a| a.abi.as_deref()) {
+        },
+        // A `rustlib` require's constraint is the exact rustc metadata hash the
+        // consumer linked, carried as the provide's `abi` attribute. Rust has
+        // no partial-ABI compatibility, so this is exact-hash equality (a bare
+        // hash parses as `= <hash>`), NOT the soname floor. A provide without a
+        // hash satisfies only an unconstrained require.
+        "rustlib" => match m.deps.provides.get(cap).and_then(|a| a.abi.as_deref()) {
             Some(abi) => constraint.matches(abi),
             None => matches!(constraint, VersionConstraint::Any),
-        };
+        },
+        // Shipping the thing IS the whole contract in these two, so the
+        // contains_key above already answered. A `pkgconfig:` require carries
+        // no version floor -- the autodep strips the `.pc`'s `Requires:`
+        // version tokens and the provide records only the module name. A
+        // `perl:` require names a module, which has no version relationship to
+        // the package shipping it: `perl:Carp` is satisfied by whoever ships
+        // `Carp.pm`, whatever perl's version happens to be. Falling through
+        // would compare such a constraint against the provider's package
+        // version, which means nothing.
+        "pkgconfig" | "perl" => true,
+        _ => constraint.matches(&m.package.version),
     }
-    // A `pkgconfig:` require carries no version floor: the autodep strips the
-    // `.pc`'s `Requires:` version tokens and the provide records only the
-    // module name, so the module name is the whole contract. Shipping the
-    // module (the contains_key check above) satisfies the require.
-    if cap.namespace.as_str() == "pkgconfig" {
-        return true;
-    }
-    // A `perl:` require names a module, and a module has no version
-    // relationship to the package shipping it -- `perl:Carp` is satisfied by
-    // whoever ships `Carp.pm`, whatever perl's version happens to be.
-    // Shipping the module (the contains_key above) is the whole contract;
-    // falling through would compare a module name's constraint against the
-    // provider's package version, which means nothing.
-    if cap.namespace.as_str() == "perl" {
-        return true;
-    }
-    constraint.matches(&m.package.version)
 }
 
 /// A manifest provides an interpreter capability when it ships the file the
