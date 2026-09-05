@@ -43,12 +43,13 @@ fn download_url(api_base: &str, crate_name: &str, version: &str) -> String {
     )
 }
 
-/// Poll a crate's newest stable version.
-pub(crate) fn poll(
+/// The crate's registry record. `None` on a 404 -- the caller decides
+/// whether that is "no version" or "no history".
+fn fetch(
     api_base: &str,
     crate_name: &str,
     fetcher: &dyn Fetcher,
-) -> Result<Option<NewVersion>, Error> {
+) -> Result<Option<CrateResponse>, Error> {
     let url = format!(
         "{}/api/v1/crates/{}",
         api_base.trim_end_matches('/'),
@@ -64,10 +65,20 @@ pub(crate) fn poll(
             status: resp.status,
         });
     }
-    let parsed: CrateResponse = serde_json::from_str(&resp.body).map_err(|source| Error::Json {
-        url: url.clone(),
-        source,
-    })?;
+    serde_json::from_str(&resp.body)
+        .map(Some)
+        .map_err(|source| Error::Json { url, source })
+}
+
+/// Poll a crate's newest stable version.
+pub(crate) fn poll(
+    api_base: &str,
+    crate_name: &str,
+    fetcher: &dyn Fetcher,
+) -> Result<Option<NewVersion>, Error> {
+    let Some(parsed) = fetch(api_base, crate_name, fetcher)? else {
+        return Ok(None);
+    };
     // A crate with only prereleases has no stable version yet.
     let Some(version) = parsed.crate_.max_stable_version.filter(|v| !v.is_empty()) else {
         return Ok(None);
@@ -86,25 +97,9 @@ pub(crate) fn history(
     crate_name: &str,
     fetcher: &dyn Fetcher,
 ) -> Result<Vec<String>, Error> {
-    let url = format!(
-        "{}/api/v1/crates/{}",
-        api_base.trim_end_matches('/'),
-        crate_name,
-    );
-    let resp = fetcher.get(&url)?;
-    if resp.status == 404 {
+    let Some(parsed) = fetch(api_base, crate_name, fetcher)? else {
         return Ok(Vec::new());
-    }
-    if !resp.is_success() {
-        return Err(Error::HttpStatus {
-            url,
-            status: resp.status,
-        });
-    }
-    let parsed: CrateResponse = serde_json::from_str(&resp.body).map_err(|source| Error::Json {
-        url,
-        source,
-    })?;
+    };
     Ok(parsed.versions.into_iter().map(|v| v.num).collect())
 }
 
