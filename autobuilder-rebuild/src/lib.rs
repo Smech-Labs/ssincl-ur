@@ -52,6 +52,8 @@ mod index;
 mod jobs;
 mod propagate;
 mod soname;
+#[cfg(test)]
+mod testutil;
 mod types;
 
 pub use cap::{AbiCap, classify_provides_caps, classify_requires_caps};

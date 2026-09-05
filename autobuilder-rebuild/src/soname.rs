@@ -73,65 +73,11 @@ pub fn classify_requires(m: &Manifest) -> Vec<Soname> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
-
-    use pkg_format::{
-        Capability, Deps, Drops, License, Manifest, MultiInstallable, PackageHeader,
-        PayloadRef, ProvideAttrs, Signature,
-    };
-
-    fn mk_manifest(
-        provides: &[&str],
-        requires: &[&str],
-    ) -> Manifest {
-        let mut p = BTreeMap::new();
-        for s in provides {
-            p.insert(Capability::soname(*s), ProvideAttrs::default());
-        }
-        let mut r = BTreeMap::new();
-        for s in requires {
-            r.insert(Capability::soname(*s), String::new());
-        }
-        Manifest {
-            meta: Default::default(),
-            package: PackageHeader {
-                name: "x".into(),
-                subpkg: "bin".into(),
-                version: "1".into(),
-                release: 1,
-                arch: "x86_64".into(),
-            },
-            payload: PayloadRef {
-                algorithm: "tar.zst".into(),
-                sha256: "0".repeat(64),
-                size: 0,
-            },
-            deps: Deps {
-                requires: r,
-                provides: p,
-                conflicts: BTreeMap::new(),
-            },
-            multi_installable: MultiInstallable::default(),
-            drops: Drops::default(),
-            license: License {
-                spdx: "MIT".into(),
-                files: Vec::new(),
-            },
-            files: Vec::new(),
-            signature: Signature {
-                algorithm: "ed25519".into(),
-                public_key: "0".repeat(64),
-                value: "0".repeat(128),
-            },
-        }
-    }
+    use crate::testutil::soname_manifest;
 
     #[test]
     fn classify_provides_extracts_sonames_sorted() {
-        let m = mk_manifest(
-            &["libB.so.2", "libA.so.1", "glibc/bin"],
-            &[],
-        );
+        let m = soname_manifest(&["libB.so.2", "libA.so.1", "glibc/bin"], &[]);
         let got = classify_provides(&m);
         let names: Vec<&str> = got.iter().map(|s| s.as_str()).collect();
         assert_eq!(names, vec!["libA.so.1", "libB.so.2"]);
@@ -139,10 +85,7 @@ mod tests {
 
     #[test]
     fn classify_requires_extracts_sonames_sorted() {
-        let m = mk_manifest(
-            &[],
-            &["libZ.so.1", "libA.so.5", "glibc/bin"],
-        );
+        let m = soname_manifest(&[], &["libZ.so.1", "libA.so.5", "glibc/bin"]);
         let got = classify_requires(&m);
         let names: Vec<&str> = got.iter().map(|s| s.as_str()).collect();
         assert_eq!(names, vec!["libA.so.5", "libZ.so.1"]);
