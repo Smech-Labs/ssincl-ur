@@ -10,6 +10,19 @@ use common::{manifest, multi_installable_manifest, regular};
 use pkg_state::{PackageId, State};
 use tempfile::TempDir;
 
+// The single txn dir a live transaction has staged under
+// installed.staging/, so a test can reach in and sabotage it.
+fn sole_txn_dir(state_root: &std::path::Path) -> std::path::PathBuf {
+    state_root
+        .join("installed.staging")
+        .read_dir()
+        .unwrap()
+        .next()
+        .expect("one staged txn dir")
+        .unwrap()
+        .path()
+}
+
 #[test]
 fn package_id_with_variant_constructor_sets_variant() {
     let id = PackageId::with_variant("kernel", "bin", "6.1.0-1");
@@ -284,14 +297,7 @@ fn rollback_propagates_io_error_when_txn_dir_vanishes() {
     let mut txn = state.begin_transaction().unwrap();
     txn.add(m).unwrap();
 
-    let staging = tmp.path().join("installed.staging");
-    let txn_dir = staging
-        .read_dir()
-        .unwrap()
-        .next()
-        .expect("one staged txn dir")
-        .unwrap()
-        .path();
+    let txn_dir = sole_txn_dir(tmp.path());
     fs::remove_dir_all(&txn_dir).expect("rip the dir out from under rollback");
 
     let err = txn.rollback().expect_err("rollback must surface the io error");
@@ -358,15 +364,7 @@ fn commit_error_mid_rename_preserves_backups_for_recovery() {
         txn.add(manifest("pkg-b", "bin", vec![regular("/usr/bin/b")]))
             .unwrap();
 
-        // Find the txn_dir (single entry under installed.staging/).
-        let staging = state_root.join("installed.staging");
-        let txn_dir = staging
-            .read_dir()
-            .unwrap()
-            .next()
-            .expect("one staged txn dir")
-            .unwrap()
-            .path();
+        let txn_dir = sole_txn_dir(state_root);
         // Rip the staged add out from under commit.
         fs::remove_dir_all(txn_dir.join("add").join("pkg-b")).unwrap();
 
@@ -419,14 +417,7 @@ fn commit_error_keeps_live_state_and_disk_consistent() {
         txn.add(manifest("pkg-b", "bin", vec![regular("/usr/bin/b")]))
             .unwrap();
 
-        let staging = state_root.join("installed.staging");
-        let txn_dir = staging
-            .read_dir()
-            .unwrap()
-            .next()
-            .expect("one staged txn dir")
-            .unwrap()
-            .path();
+        let txn_dir = sole_txn_dir(state_root);
         fs::remove_dir_all(txn_dir.join("add").join("pkg-b")).unwrap();
 
         let err = txn.commit().expect_err("commit must fail mid-rename");
