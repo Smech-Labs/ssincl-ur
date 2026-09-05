@@ -705,7 +705,6 @@ pub fn order(registry: &Registry, stage: Stage) -> Result<BuildOrder, Error> {
         if !included.contains(&r.name) {
             continue;
         }
-        let mut local_deps: BTreeSet<RecipeName> = BTreeSet::new();
         for dep in direct_deps(r) {
             let dep_recipe = registry
                 .recipes
@@ -727,11 +726,10 @@ pub fn order(registry: &Registry, stage: Stage) -> Result<BuildOrder, Error> {
                     chain: format!("{} -> {}", r.name.0, r.name.0),
                 });
             }
-            local_deps.insert(dep.clone());
-        }
-        for dep in local_deps {
+            // insert() is the dedup: a dep named in both needed and
+            // host_only bumps the indegree once.
             if adj
-                .get_mut(&dep)
+                .get_mut(dep)
                 .expect("dep included")
                 .insert(r.name.clone())
             {
