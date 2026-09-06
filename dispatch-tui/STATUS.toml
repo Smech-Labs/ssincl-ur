@@ -1,10 +1,57 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-tui.md"
-progress_pct = 75
+progress_pct = 78
 last_invocation_works = true
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (a state column):
+
+Everything about a repo's activity was in the detail pane, one repo at a
+time, so nothing in the list said which repo further down was busy or was
+not moving. The topology table has a STATE column now.
+
+The states are the daemon's, not invented: `GET /api/v1/converge/status`
+already partitions each (registry, repo) into built / buildable / blocked
+/ suppressed / cycles, and already separates configuration from failure
+(`unrealized` and `unsigned_repo` are documented there as states, not
+faults). The mapping is mechanical and lives in one pure function:
+
+  working  jobs running or pending (any repo -- a scratch build names its
+           stage repo directly, so this is not limited to realizers)
+  stuck    a dependency cycle, or nothing buildable while recipes sit
+           blocked or suppressed by the failure backoff
+  waiting  buildable work the driver has not dispatched yet
+  idle     converged
+  keyless  attached to a registry with no signing key, so the driver
+           skips it
+  error    the registry would not load
+  -        realizes nothing; it is a floor, nothing converges into it
+
+The distinction that matters is stuck vs waiting. Blocked recipes
+alongside buildable ones are ordinary layering -- the buildable ones get
+built and unblock them -- so calling that stuck would cry wolf on every
+healthy pass and push an operator toward forcing a change past a gate
+that was about to open by itself. Stuck is specifically "work remains and
+nothing can start it". A cycle is stuck even with buildable work beside
+it, because the cycle never resolves.
+
+Nothing here is inferred from timings. There is no "running too long"
+heuristic, because the planner's own partition answers the question
+exactly and a clock does not.
+
+Cost forced a cache. The convergence call is 2.0s against 12ms for the
+whole rest of the view -- the daemon loads every registry and walks the
+stage tree for it. Paying that after every action would put a two-second
+stall between confirming a delete and seeing that it happened, so the
+result is cached: `g` re-fetches, an action does not, and a test asserts
+that split. A convergence failure degrades the column to "?" rather than
+emptying the list, because the routing view is what the destructive
+actions read from and it has to stay usable when the expensive call does
+not.
+
+Ten tests over the rules and two over the tab. Crate total 87.
+
 2026-09-05 (bands, not borders):
 
 The drawn chrome is gone. Blocks are delineated by full-width bands of

@@ -7,7 +7,7 @@
 //! operator who learns about them from a 409 will reach for override next
 //! and fail again.
 
-use dispatch_tui::client::{InFlight, LayoutApi, MaintApi, RepoPatch, Snapshot};
+use dispatch_tui::client::{Converge, InFlight, LayoutApi, MaintApi, RepoPatch, Snapshot};
 use dispatch_tui::error::Error;
 use dispatch_tui::ops::maint::{self, Action, RepoState};
 use std::cell::RefCell;
@@ -35,7 +35,7 @@ fn states(repos: &[String], jobs: &[InFlight]) -> Vec<RepoState> {
         repos.join(",")
     ))
     .expect("fixture parses");
-    maint::survey(&snap, jobs)
+    maint::survey(&snap, jobs, &[])
 }
 
 fn job(repo: &str, run: &str) -> InFlight {
@@ -207,6 +207,9 @@ fn a_partial_cancel_reports_how_far_it_got() {
         fn in_flight(&self) -> Result<Vec<InFlight>, Error> {
             Ok(Vec::new())
         }
+        fn converge_status(&self) -> Result<Vec<Converge>, Error> {
+            Ok(Vec::new())
+        }
         fn patch_repo(&self, _: &str, _: &RepoPatch, _: bool) -> Result<Snapshot, Error> {
             unreachable!()
         }
@@ -262,4 +265,127 @@ fn deleting_a_repo_says_the_data_and_key_stay_on_disk() {
         "{:?}",
         p.notes
     );
+}
+
+/// Health is decided from what the daemon already computes, never from
+/// timings or heuristics. Each rule gets a case, because "stuck" appearing
+/// on a repo that is merely waiting would send an operator to force a
+/// change past a gate that was about to open on its own.
+mod health {
+    use dispatch_tui::client::Converge;
+    use dispatch_tui::ops::maint::{Health, health};
+
+    fn c() -> Converge {
+        Converge::default()
+    }
+
+    #[test]
+    fn a_repo_with_jobs_is_working_whatever_else_is_true() {
+        let mut s = c();
+        s.cycles = 3;
+        let (h, note) = health(Some("buildroot"), 2, Some(&s));
+        assert_eq!(h, Health::Working);
+        assert!(note.contains("2 job(s)"), "{note}");
+        // Even a repo that realizes nothing is working if something targets
+        // it -- a scratch build names its stage repo directly.
+        assert_eq!(health(None, 1, None).0, Health::Working);
+    }
+
+    #[test]
+    fn a_repo_that_realizes_nothing_is_inert_not_idle() {
+        let (h, note) = health(None, 0, None);
+        assert_eq!(h, Health::Inert);
+        assert!(note.contains("nothing converges into it"), "{note}");
+    }
+
+    /// Reporting a repo as converged before the expensive call has landed
+    /// would be a lie that reads as good news.
+    #[test]
+    fn health_is_unknown_until_convergence_has_been_fetched() {
+        assert_eq!(health(Some("buildroot"), 0, None).0, Health::Unknown);
+    }
+
+    #[test]
+    fn a_dependency_cycle_is_stuck() {
+        let mut s = c();
+        s.cycles = 2;
+        s.buildable = 5;
+        let (h, note) = health(Some("r"), 0, Some(&s));
+        // Buildable work does not redeem a cycle: the cycle never resolves.
+        assert_eq!(h, Health::Stuck);
+        assert!(note.contains("cycle"), "{note}");
+    }
+
+    #[test]
+    fn nothing_buildable_with_work_outstanding_is_stuck() {
+        let mut s = c();
+        s.blocked = 4;
+        assert_eq!(health(Some("r"), 0, Some(&s)).0, Health::Stuck);
+
+        let mut s = c();
+        s.suppressed = 1;
+        let (h, note) = health(Some("r"), 0, Some(&s));
+        assert_eq!(h, Health::Stuck);
+        assert!(note.contains("backoff"), "{note}");
+    }
+
+    /// Blocked recipes alongside buildable ones are ordinary layering: the
+    /// buildable ones get built and unblock them. Calling that stuck would
+    /// cry wolf on every healthy convergence pass.
+    #[test]
+    fn blocked_recipes_with_something_buildable_are_only_waiting() {
+        let mut s = c();
+        s.buildable = 3;
+        s.blocked = 40;
+        let (h, note) = health(Some("r"), 0, Some(&s));
+        assert_eq!(h, Health::Waiting);
+        assert!(note.contains("3 buildable"), "{note}");
+    }
+
+    #[test]
+    fn everything_built_and_nothing_outstanding_is_idle() {
+        let mut s = c();
+        s.built = 1442;
+        let (h, note) = health(Some("r"), 0, Some(&s));
+        assert_eq!(h, Health::Idle);
+        assert!(note.contains("1442 built"), "{note}");
+    }
+
+    #[test]
+    fn the_daemons_own_configuration_states_are_not_failures() {
+        let mut s = c();
+        s.unsigned_repo = true;
+        let (h, note) = health(Some("r"), 0, Some(&s));
+        assert_eq!(h, Health::Keyless);
+        assert!(note.contains("cannot publish"), "{note}");
+
+        let mut s = c();
+        s.unrealized = true;
+        assert_eq!(health(Some("r"), 0, Some(&s)).0, Health::Inert);
+    }
+
+    #[test]
+    fn a_registry_that_will_not_load_is_an_error_carrying_the_message() {
+        let mut s = c();
+        s.error = Some("no such directory".to_string());
+        let (h, note) = health(Some("r"), 0, Some(&s));
+        assert_eq!(h, Health::Error);
+        assert_eq!(note, "no such directory");
+    }
+
+    #[test]
+    fn every_state_has_a_word() {
+        for h in [
+            Health::Working,
+            Health::Stuck,
+            Health::Waiting,
+            Health::Idle,
+            Health::Error,
+            Health::Keyless,
+            Health::Inert,
+            Health::Unknown,
+        ] {
+            assert!(!h.word().is_empty());
+        }
+    }
 }

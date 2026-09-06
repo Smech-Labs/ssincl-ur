@@ -82,6 +82,42 @@ pub struct Run {
     pub stage_repo: String,
 }
 
+/// One `(registry, repo)` convergence status. Only the counts are kept:
+/// the daemon returns every recipe name in each partition, which on this
+/// deployment is thousands of strings the console has no use for.
+///
+/// The daemon's own vocabulary, kept verbatim, because it has already
+/// decided what each state means: `unrealized` and `unsigned_repo` are
+/// configuration rather than failure, `blocked` is transient waiting, and
+/// `cycles` is the one that can never resolve on its own.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct Converge {
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub unrealized: bool,
+    #[serde(default)]
+    pub unsigned_repo: bool,
+    #[serde(default, deserialize_with = "count")]
+    pub built: usize,
+    #[serde(default, deserialize_with = "count")]
+    pub buildable: usize,
+    #[serde(default, deserialize_with = "count")]
+    pub blocked: usize,
+    #[serde(default, deserialize_with = "count")]
+    pub suppressed: usize,
+    #[serde(default, deserialize_with = "count")]
+    pub cycles: usize,
+}
+
+/// Deserialize a list as its length, discarding the elements.
+fn count<'de, D: serde::Deserializer<'de>>(de: D) -> Result<usize, D::Error> {
+    let v: Vec<serde::de::IgnoredAny> = serde::Deserialize::deserialize(de)?;
+    Ok(v.len())
+}
+
 /// A sparse repo patch. Every field is a `double_option` on the wire: absent
 /// leaves the field alone, `null` clears it. Serializing `Some(None)` as
 /// `null` is the only way to say "unset", which is exactly what tearing a
@@ -226,6 +262,13 @@ pub trait MaintApi: LayoutApi {
     /// Running and pending jobs, joined to the stage repo each one targets.
     fn in_flight(&self) -> Result<Vec<InFlight>, Error>;
 
+    /// `GET /api/v1/converge/status`, one entry per (registry, repo) pair.
+    ///
+    /// Expensive on the daemon side -- it loads each registry and walks the
+    /// stage tree for every recipe -- so the console fetches it on demand
+    /// rather than on every list refresh.
+    fn converge_status(&self) -> Result<Vec<Converge>, Error>;
+
     /// `PATCH /api/v1/layout/repos/{name}`. `force` sets `?override=true`.
     fn patch_repo(&self, name: &str, patch: &RepoPatch, force: bool) -> Result<Snapshot, Error>;
 
@@ -292,6 +335,10 @@ impl MaintApi for Uds {
             }
         }
         Ok(out)
+    }
+
+    fn converge_status(&self) -> Result<Vec<Converge>, Error> {
+        self.call("GET", "/api/v1/converge/status", Role::Viewer, None)
     }
 
     fn patch_repo(&self, name: &str, patch: &RepoPatch, force: bool) -> Result<Snapshot, Error> {

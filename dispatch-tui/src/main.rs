@@ -269,7 +269,8 @@ fn maint_states(
 ) -> Result<Vec<maint::RepoState>, dispatch_tui::Error> {
     let snap = api.snapshot()?;
     let jobs = api.in_flight()?;
-    let mut rows = maint::survey(&snap, &jobs);
+    let converge = api.converge_status().unwrap_or_default();
+    let mut rows = maint::survey(&snap, &jobs, &converge);
     rows.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(rows)
 }
@@ -283,15 +284,16 @@ fn maint_list(api: &dyn MaintApi) -> ExitCode {
         }
     };
     println!(
-        "{:<22} {:<11} {:<18} {:<4} {:<5} {:<4} FLOOR FOR",
-        "REPO", "REALIZES", "FLOOR", "PRIM", "WATCH", "JOBS"
+        "{:<22} {:<11} {:<18} {:<8} {:<4} {:<5} {:<4} FLOOR FOR",
+        "REPO", "REALIZES", "FLOOR", "STATE", "PRIM", "WATCH", "JOBS"
     );
     for r in &rows {
         println!(
-            "{:<22} {:<11} {:<18} {:<4} {:<5} {:<4} {}",
+            "{:<22} {:<11} {:<18} {:<8} {:<4} {:<5} {:<4} {}",
             r.name,
             r.realizes.as_deref().unwrap_or("-"),
             r.floor.as_deref().unwrap_or("-"),
+            r.health.word(),
             if r.primary { "yes" } else { "-" },
             if r.watch.any() { "on" } else { "off" },
             if r.in_flight.is_empty() {

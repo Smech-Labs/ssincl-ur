@@ -569,7 +569,7 @@ fn trunc(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{InFlight, LayoutApi, RepoPatch, Snapshot};
+    use crate::client::{Converge, InFlight, LayoutApi, RepoPatch, Snapshot};
     use std::cell::{Cell, RefCell};
     use std::path::Path;
 
@@ -584,6 +584,8 @@ mod tests {
         reloads: Cell<u32>,
         /// Every mutating call, as "verb name force".
         pub calls: RefCell<Vec<String>>,
+        /// How many times the expensive convergence call was made.
+        pub converges: Cell<u32>,
     }
 
     impl Fake {
@@ -608,6 +610,7 @@ mod tests {
                 honest_reload: true,
                 reloads: Cell::new(0),
                 calls: RefCell::new(Vec::new()),
+                converges: Cell::new(0),
             }
         }
 
@@ -725,6 +728,22 @@ mod tests {
 
         fn in_flight(&self) -> Result<Vec<InFlight>, Error> {
             Ok(self.jobs.borrow().clone())
+        }
+
+        fn converge_status(&self) -> Result<Vec<Converge>, Error> {
+            self.converges.set(self.converges.get() + 1);
+            Ok(self
+                .snap
+                .borrow()
+                .repos
+                .iter()
+                .filter(|r| r.realizes.is_some())
+                .map(|r| Converge {
+                    repo: r.name.clone(),
+                    built: 10,
+                    ..Default::default()
+                })
+                .collect())
         }
 
         fn patch_repo(
@@ -985,7 +1004,7 @@ mod tests {
     }
 
     /// Drop SGR escapes so a test can reason about what is actually drawn.
-    fn strip_ansi(s: &str) -> String {
+    pub(super) fn strip_ansi(s: &str) -> String {
         let mut out = String::new();
         let mut chars = s.chars();
         while let Some(c) = chars.next() {
@@ -1071,6 +1090,58 @@ mod tests {
         assert!(plain.contains("already has a signing key"), "{plain}");
         // The remedy is the half that a truncation would have eaten.
         assert!(plain.contains("every client breaks"), "{plain}");
+    }
+}
+
+#[cfg(test)]
+mod health_tab_tests {
+    use super::maint::Maint;
+    use super::tests::Fake;
+    use crate::term::Key;
+
+    fn tab(api: &Fake) -> Maint {
+        let mut m = Maint::new();
+        m.refresh(api);
+        m
+    }
+
+    /// The point of the column: an operator scanning the list sees which
+    /// repos are busy and which are not moving, without selecting each one
+    /// to read its detail line.
+    #[test]
+    fn the_list_shows_each_repos_state_without_selecting_it() {
+        let api = Fake::stuck_buildroot();
+        let m = tab(&api);
+        let mut s = String::new();
+        m.frame(120, 40, &mut s);
+        let plain = super::tests::strip_ansi(&s);
+        assert!(plain.contains("STATE"), "{plain}");
+        // Both rows are visible and both carry a word, not just the
+        // selected one.
+        assert_eq!(plain.matches("working").count(), 3, "{plain}");
+    }
+
+    /// The convergence call costs seconds. Paying it after every action
+    /// would put a stall between confirming a delete and seeing it happen,
+    /// so only an explicit refresh re-fetches it.
+    #[test]
+    fn an_action_does_not_re_fetch_convergence() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        assert_eq!(api.converges.get(), 1, "the first load fetches it once");
+
+        m.armed = true;
+        m.cursor = m
+            .rows
+            .iter()
+            .position(|r| r.name == "Buildroot-5.2")
+            .expect("repo in list");
+        m.key(Key::Char('x'), &api);
+        m.key(Key::Char('y'), &api);
+        assert_eq!(api.converges.get(), 1, "an action must not re-fetch it");
+
+        m.key(Key::Char('g'), &api);
+        assert_eq!(api.converges.get(), 2, "refresh must re-fetch it");
     }
 }
 

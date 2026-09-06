@@ -6,13 +6,19 @@
 //! one thing here that can land mixed-lineage output in a repo, so it is
 //! never a mode the console can be left sitting in.
 
-use crate::client::MaintApi;
+use crate::client::{Converge, MaintApi};
 use crate::error::Error;
-use crate::ops::maint::{self, Action, Plan, RepoState};
+use crate::ops::maint::{self, Action, Health, Plan, RepoState};
 use crate::term::{self, Key};
 
 pub struct Maint {
     pub rows: Vec<RepoState>,
+    /// Last convergence status. Cached because the call costs seconds on
+    /// this deployment (2.0s against 12ms for the rest of the view): the
+    /// daemon loads every registry and walks the stage tree for it. Paying
+    /// that after every action would put a two-second stall between
+    /// confirming a delete and seeing that it happened.
+    converge: Vec<Converge>,
     pub cursor: usize,
     pub armed: bool,
     pub confirm: Option<Plan>,
@@ -53,6 +59,7 @@ impl Default for Maint {
     fn default() -> Maint {
         Maint {
             rows: Vec::new(),
+            converge: Vec::new(),
             cursor: 0,
             armed: false,
             confirm: None,
@@ -76,13 +83,20 @@ impl Maint {
     fn reload_rows(&mut self, api: &dyn MaintApi) -> Result<(), Error> {
         let snap = api.snapshot()?;
         let jobs = api.in_flight()?;
-        self.rows = maint::survey(&snap, &jobs);
+        self.rows = maint::survey(&snap, &jobs, &self.converge);
         self.rows.sort_by(|a, b| a.name.cmp(&b.name));
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
         Ok(())
     }
 
+    /// The full reload, including convergence. This is what `g` does and
+    /// what the tab does when first opened.
+    ///
+    /// A convergence failure degrades the health column to "?" rather than
+    /// emptying the list: the routing view is what the destructive actions
+    /// read from, and it must stay usable when the expensive call does not.
     pub fn refresh(&mut self, api: &dyn MaintApi) {
+        self.converge = api.converge_status().unwrap_or_default();
         match self.reload_rows(api) {
             Ok(()) => {
                 let building: usize = self.rows.iter().map(|r| r.in_flight.len()).sum();
@@ -217,10 +231,11 @@ impl Maint {
                 ("REPO", super::W_REPO),
                 ("REALIZES", super::W_REALIZES),
                 ("FLOOR", super::W_FLOOR),
+                ("STATE", 8),
                 ("PRIM", 4),
                 ("WATCH", 5),
                 ("JOBS", 4),
-                ("FLOOR FOR", 20),
+                ("FLOOR FOR", 16),
             ]),
             w,
         ));
@@ -233,10 +248,11 @@ impl Maint {
             let sel = i == self.cursor;
             let jobs = r.in_flight.len();
             let line = format!(
-                "{} {} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {}",
                 super::cell(&r.name, super::W_REPO, "", sel),
                 super::opt_cell(r.realizes.as_deref(), super::W_REALIZES, sel),
                 super::opt_cell(r.floor.as_deref(), super::W_FLOOR, sel),
+                super::cell(r.health.word(), 8, health_colour(r.health), sel),
                 super::flag_cell(r.primary, "yes", "-", 4, term::GREEN, sel),
                 super::flag_cell(r.watch.any(), "on", "off", 5, term::GREEN, sel),
                 // A live job is what the converge gate cites, so it is the
@@ -253,7 +269,7 @@ impl Maint {
                         Some(r.floor_for.join(", "))
                     }
                     .as_deref(),
-                    20,
+                    16,
                     sel,
                 ),
             );
@@ -296,6 +312,16 @@ impl Maint {
                 ));
             }
         }
+        s.push_str(&term::line(
+            &format!(
+                "{}{:<9}{}{}",
+                health_colour(r.health),
+                r.health.word(),
+                term::RESET,
+                r.health_note
+            ),
+            w,
+        ));
         if !r.floor_for.is_empty() {
             s.push_str(&term::line(
                 &format!(
@@ -360,5 +386,19 @@ impl Maint {
                 term::ON_DANGER,
             ));
         }
+    }
+}
+
+/// Health takes the table palette: green converged, yellow wants a
+/// decision, red broken, grey not-applicable. `working` and `waiting` are
+/// both ordinary activity and carry no alarm, so they stay plain -- the
+/// JOBS count next to them is what actually constrains an action.
+fn health_colour(h: Health) -> &'static str {
+    match h {
+        Health::Idle => term::GREEN,
+        Health::Stuck | Health::Error => term::RED,
+        Health::Keyless => term::YELLOW,
+        Health::Inert | Health::Unknown => term::GREY,
+        Health::Working | Health::Waiting => "",
     }
 }

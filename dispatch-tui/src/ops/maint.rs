@@ -8,7 +8,7 @@
 //! flag: the thing blocking the change is the thing the change would stop.
 //! That is what this module exists for.
 
-use crate::client::{InFlight, MaintApi, RepoPatch, Snapshot, Watch};
+use crate::client::{Converge, InFlight, MaintApi, RepoPatch, Snapshot, Watch};
 use crate::error::Error;
 
 /// One repo as maintenance sees it: its routing, plus the two things that
@@ -28,6 +28,122 @@ pub struct RepoState {
     pub floor_for: Vec<String>,
     /// Running or pending jobs whose run targets this repo.
     pub in_flight: Vec<InFlight>,
+    /// What the repo is doing, and why. `Health::Unknown` until the
+    /// convergence status has been fetched -- it is expensive, so the list
+    /// is usable before it arrives rather than blocking on it.
+    pub health: Health,
+    pub health_note: String,
+}
+
+/// What a repo is doing, as far as the daemon can say.
+///
+/// Every arm maps onto something `dispatcher::convergence` already
+/// computes; none of it is inferred from timings or guessed at. In
+/// particular "stuck" is not "has been running a while" -- it is "work
+/// remains and nothing can start it", which the planner's own partition
+/// answers exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    /// Builds are running or queued into it.
+    Working,
+    /// Work remains and nothing can start it: a dependency cycle, or
+    /// nothing buildable while recipes sit blocked or suppressed.
+    Stuck,
+    /// Work remains and the driver has not dispatched it yet.
+    Waiting,
+    /// Converged. Everything the registry asks for is built.
+    Idle,
+    /// The registry would not load.
+    Error,
+    /// Attached to a registry but holding no signing key, so it can never
+    /// publish and the driver skips it.
+    Keyless,
+    /// Nothing converges into it -- it realizes no registry and is only a
+    /// floor. Not a health state at all.
+    Inert,
+    /// The convergence status has not been fetched yet.
+    Unknown,
+}
+
+impl Health {
+    pub fn word(self) -> &'static str {
+        match self {
+            Health::Working => "working",
+            Health::Stuck => "stuck",
+            Health::Waiting => "waiting",
+            Health::Idle => "idle",
+            Health::Error => "error",
+            Health::Keyless => "keyless",
+            Health::Inert => "-",
+            Health::Unknown => "?",
+        }
+    }
+}
+
+/// Decide one repo's health from its in-flight jobs and its convergence
+/// status. Split out and pure so every rule is testable without a daemon.
+pub fn health(realizes: Option<&str>, jobs: usize, c: Option<&Converge>) -> (Health, String) {
+    if jobs > 0 {
+        return (Health::Working, format!("{jobs} job(s) running or pending"));
+    }
+    if realizes.is_none() {
+        return (
+            Health::Inert,
+            "realizes no registry, so nothing converges into it".to_string(),
+        );
+    }
+    let Some(c) = c else {
+        return (
+            Health::Unknown,
+            "convergence status not fetched".to_string(),
+        );
+    };
+    if let Some(e) = &c.error {
+        return (Health::Error, e.clone());
+    }
+    if c.unsigned_repo {
+        return (
+            Health::Keyless,
+            "no signing key, so it cannot publish and the driver skips it".to_string(),
+        );
+    }
+    if c.unrealized {
+        return (Health::Inert, "the registry has no realizer".to_string());
+    }
+    if c.cycles > 0 {
+        return (
+            Health::Stuck,
+            format!(
+                "{} dependency cycle(s): these cannot converge without breaking a link dep",
+                c.cycles
+            ),
+        );
+    }
+    if c.buildable == 0 && (c.blocked > 0 || c.suppressed > 0) {
+        // Nothing can be dispatched, and work remains. Blocked recipes wait
+        // on deps that will now never be built, and suppressed ones are held
+        // out by the failure backoff.
+        return (
+            Health::Stuck,
+            format!(
+                "nothing buildable, {} blocked and {} suppressed by failure backoff",
+                c.blocked, c.suppressed
+            ),
+        );
+    }
+    if c.buildable > 0 {
+        return (
+            Health::Waiting,
+            format!(
+                "{} buildable, not yet dispatched ({} built, {} blocked)",
+                c.buildable, c.built, c.blocked
+            ),
+        );
+    }
+    (
+        Health::Idle,
+        format!("converged: {} built, nothing outstanding", c.built),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,28 +173,35 @@ impl Action {
     }
 }
 
-pub fn survey(snap: &Snapshot, in_flight: &[InFlight]) -> Vec<RepoState> {
+pub fn survey(snap: &Snapshot, in_flight: &[InFlight], converge: &[Converge]) -> Vec<RepoState> {
     snap.repos
         .iter()
-        .map(|r| RepoState {
-            name: r.name.clone(),
-            federated: r.federated(),
-            realizes: r.realizes.clone(),
-            primary: r.primary,
-            floor: r.buildroot_repo.clone(),
-            scratch_floor: r.scratch_floor,
-            watch: r.watch,
-            floor_for: snap
-                .repos
-                .iter()
-                .filter(|o| o.buildroot_repo.as_deref() == Some(r.name.as_str()))
-                .map(|o| o.name.clone())
-                .collect(),
-            in_flight: in_flight
+        .map(|r| {
+            let jobs: Vec<InFlight> = in_flight
                 .iter()
                 .filter(|j| j.repo == r.name)
                 .cloned()
-                .collect(),
+                .collect();
+            let c = converge.iter().find(|c| c.repo == r.name);
+            let (health, health_note) = health(r.realizes.as_deref(), jobs.len(), c);
+            RepoState {
+                name: r.name.clone(),
+                federated: r.federated(),
+                realizes: r.realizes.clone(),
+                primary: r.primary,
+                floor: r.buildroot_repo.clone(),
+                scratch_floor: r.scratch_floor,
+                watch: r.watch,
+                floor_for: snap
+                    .repos
+                    .iter()
+                    .filter(|o| o.buildroot_repo.as_deref() == Some(r.name.as_str()))
+                    .map(|o| o.name.clone())
+                    .collect(),
+                in_flight: jobs,
+                health,
+                health_note,
+            }
         })
         .collect()
 }
