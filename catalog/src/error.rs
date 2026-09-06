@@ -44,8 +44,8 @@ pub enum Error {
         found: String,
     },
 
-    #[error("trust root at {0} failed to parse as TUF root metadata")]
-    TrustRootInvalid(PathBuf),
+    #[error("trust root at {path} is not a valid, self-verifying TUF root: {reason}")]
+    TrustRootInvalid { path: PathBuf, reason: String },
 
     #[error("trust root path {0} escapes the catalog trust/ directory")]
     TrustRootOutsideTrustDir(PathBuf),

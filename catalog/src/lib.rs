@@ -166,8 +166,17 @@ fn load_trust_root(
             found: actual_sha,
         });
     }
-    let root_json: pkg_tuf::Root =
-        serde_json::from_slice(&bytes).map_err(|_| Error::TrustRootInvalid(declared_path.into()))?;
+    // The sha256 pin is the catalog owner's signed statement about these
+    // exact bytes, so it gates first and cheaply; TUF verification is a
+    // second, independent guarantee about their *contents*, and neither
+    // stands in for the other. `previous: None` because the catalog is
+    // where the anchor is declared -- there is no prior root to rotate
+    // from, which is the same call every other consumer makes on first
+    // load.
+    let root_json = pkg_tuf::verify_root(&bytes, None).map_err(|e| Error::TrustRootInvalid {
+        path: declared_path.into(),
+        reason: e.to_string(),
+    })?;
     Ok(TrustRoot {
         path: declared_path.into(),
         sha256: actual_sha,

@@ -264,8 +264,9 @@ fn pin_error_variants(e: &Error) {
             let _: &String = expected;
             let _: &String = found;
         }
-        Error::TrustRootInvalid(p) => {
-            let _: &PathBuf = p;
+        Error::TrustRootInvalid { path, reason } => {
+            let _: &PathBuf = path;
+            let _: &String = reason;
         }
         Error::TrustRootOutsideTrustDir(p) => {
             let _: &PathBuf = p;

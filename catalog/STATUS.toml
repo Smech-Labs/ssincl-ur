@@ -4,6 +4,58 @@ spec = "docs/components/catalog.md"
 progress_pct = 95
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (trust-boundary fix): trust roots are now verified,
+not merely parsed. load_trust_root deserialized the bare inner role
+object with serde_json and never called pkg_tuf::verify_root, so
+Signed::parse, Role::check_type, the version >= 1 gate and
+verify_root_self never ran; a document declaring _type = "snapshot",
+spec_version = "99.0.0" loaded as a trust anchor. Reproduced before
+the fix, then fixed: load_trust_root now routes through
+pkg_tuf::verify_root(&bytes, None), the same call dispatcher,
+pkg-cli and pkg-fetch-blob make on first load. The sha256 pin is
+unchanged and still gates first; the two checks are independent and
+a test pins each direction.
+
+The accepted on-disk format changes from the bare inner Root object
+to the TUF envelope { "signed": ..., "signatures": [...] }. That is
+the format docs/design/trust.md and every other consumer in this
+workspace already use, and the only producer of bare-root bytes was
+this crate's own test fixture, which is now an enrolled,
+self-verifying envelope. The live catalog under the data root pins
+trust roots that verify-data.sh reads as ["signed"] and compares to
+the repo's metadata/1.root.json, so those are envelopes: pre-fix
+catalog::load rejected them as TrustRootInvalid, and the fix makes
+them load rather than breaking them. dispatch-web's GET
+/local/catalog was the affected consumer.
+
+API change needing a sign-off on api_stable = true:
+Error::TrustRootInvalid(PathBuf) becomes
+Error::TrustRootInvalid { path, reason }, carrying the pkg_tuf error
+text. Without it every TUF failure -- wrong role type, unsupported
+spec_version, version 0, threshold not met -- collapses into one
+message that says "failed to parse", which is false for all of them,
+and an operator staring at a rejected catalog gets no signal.
+docs/components/catalog.md sketches this variant as
+TrustRootInvalid(pkg_tuf::Error), so carrying the reason is the
+documented intent. dispatch-web, the only external consumer, formats
+the error with Display and is unaffected; tests/public_surface.rs is
+updated.
+
+Not added: an expiry check. pkg_tuf::verify_root does not check
+expires (freshness is the separate check_not_expired primitive), and
+neither catalog.md nor components/catalog.md asks the catalog to
+refuse an expired anchor. Left alone deliberately rather than
+silently widening what load() refuses.
+
+12 new tests in tests/trust.rs; 77 total, was 65. Ten of the twelve
+were confirmed failing against pre-fix logic (--no-fail-fast, so a
+first failure could not mask the rest): the two bare-document tests
+returned Ok(Catalog) with the snapshot-typed anchor visible in the
+dump, and the eight envelope tests failed on "missing field `_type`",
+which is pre-fix catalog rejecting a real TUF root. The remaining
+two are the independence pair, one of which pins the unchanged hash
+gate.
+
 2026-09-05 (simplification pass): quality-only sweep over the
 committed crate; there was no diff to review, so the committed source
 was the review surface. Four commits, all inside catalog/. 63 tests

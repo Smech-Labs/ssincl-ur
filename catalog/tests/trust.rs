@@ -112,7 +112,7 @@ fn invalid_trust_root_json_rejected() {
     let bad = fx.catalog_toml.replacen(&fx.trust_root_sha, &new_sha, 1);
     fx.replace_catalog(bad);
     let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("invalid TUF root JSON");
-    assert!(matches!(err, Error::TrustRootInvalid(_)), "{err:?}");
+    assert!(matches!(err, Error::TrustRootInvalid { .. }), "{err:?}");
 }
 
 #[test]
@@ -204,4 +204,171 @@ fn trust_root_sha_case_insensitive() {
     fx.replace_catalog(bad);
     catalog::load(fx.root(), &fx.owner_pk, 1)
         .expect("uppercase sha should match after case normalization");
+}
+
+// -- TUF verification of the trust root ------------------------------
+//
+// Pre-fix, load_trust_root deserialized the bare inner role object with
+// serde_json and never called pkg_tuf::verify_root, so Signed::parse,
+// Role::check_type, the version >= 1 gate and verify_root_self never
+// ran. The skew ran both ways: the envelope-shaped root.json that
+// dispatcher, pkg-cli and pkg-fetch-blob all read was rejected here.
+
+fn tuf_reason(err: Error) -> String {
+    match err {
+        Error::TrustRootInvalid { reason, .. } => reason,
+        other => panic!("expected TrustRootInvalid, got {other:?}"),
+    }
+}
+
+#[test]
+fn valid_signed_root_loads() {
+    let fx = Fixture::build();
+    let cat = catalog::load(fx.root(), &fx.owner_pk, 1).expect("well-formed signed root");
+    let stage = &cat.stage_repos[&catalog::RepoName::new("bootstrap")];
+    assert_eq!(stage.tuf_root.root_json.version, 1);
+    assert_eq!(stage.tuf_root.root_json._type, "root");
+    assert!(stage.tuf_root.root_json.role(pkg_tuf::RoleName::Root).is_ok());
+}
+
+#[test]
+fn bare_root_document_rejected() {
+    let mut fx = Fixture::build();
+    let signer = common::new_signer();
+    let bare = serde_json::to_vec(&common::root_body(1, &signer)).unwrap();
+    fx.repin_stage_trust_root(&bare);
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("bare root is not an envelope");
+    assert!(matches!(err, Error::TrustRootInvalid { .. }), "{err:?}");
+}
+
+#[test]
+fn snapshot_typed_document_is_not_a_trust_anchor() {
+    // The filed defect verbatim: _type = "snapshot", spec_version
+    // "99.0.0", unsigned. Pre-fix it loaded cleanly as a trust anchor.
+    let mut fx = Fixture::build();
+    let signer = common::new_signer();
+    let mut body = common::root_body(1, &signer);
+    body._type = "snapshot".to_string();
+    body.spec_version = "99.0.0".to_string();
+    let doc = serde_json::to_vec(&body).unwrap();
+    fx.repin_stage_trust_root(&doc);
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("snapshot-typed document");
+    assert!(matches!(err, Error::TrustRootInvalid { .. }), "{err:?}");
+}
+
+#[test]
+fn wrong_role_type_rejected() {
+    let mut fx = Fixture::build();
+    let signer = common::new_signer();
+    let mut body = common::root_body(1, &signer);
+    body._type = "snapshot".to_string();
+    let env = signer.sign_role(body).unwrap();
+    fx.repin_stage_trust_root(&env.to_json_bytes().unwrap());
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("wrong _type");
+    let reason = tuf_reason(err);
+    assert!(reason.contains("unexpected role type"), "{reason}");
+}
+
+#[test]
+fn unsupported_spec_version_rejected() {
+    let mut fx = Fixture::build();
+    let signer = common::new_signer();
+    let mut body = common::root_body(1, &signer);
+    body.spec_version = "99.0.0".to_string();
+    let env = signer.sign_role(body).unwrap();
+    fx.repin_stage_trust_root(&env.to_json_bytes().unwrap());
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("spec_version 99.0.0");
+    let reason = tuf_reason(err);
+    assert!(reason.contains("unsupported spec_version"), "{reason}");
+}
+
+#[test]
+fn version_below_one_rejected() {
+    let mut fx = Fixture::build();
+    fx.repin_stage_trust_root(&common::signed_root_bytes(0));
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("version 0");
+    let reason = tuf_reason(err);
+    assert!(reason.contains("invalid version"), "{reason}");
+}
+
+#[test]
+fn unsigned_root_rejected() {
+    let mut fx = Fixture::build();
+    let signer = common::new_signer();
+    let env = pkg_tuf::Signed {
+        signed: common::root_body(1, &signer),
+        signatures: Vec::new(),
+    };
+    fx.repin_stage_trust_root(&env.to_json_bytes().unwrap());
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("no signatures");
+    let reason = tuf_reason(err);
+    assert!(reason.contains("threshold not met"), "{reason}");
+}
+
+#[test]
+fn root_signed_by_unenrolled_key_rejected() {
+    let mut fx = Fixture::build();
+    let enrolled = common::new_signer();
+    let stranger = common::new_signer();
+    let env = stranger.sign_role(common::root_body(1, &enrolled)).unwrap();
+    fx.repin_stage_trust_root(&env.to_json_bytes().unwrap());
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("signed by a stranger");
+    let reason = tuf_reason(err);
+    assert!(reason.contains("threshold not met"), "{reason}");
+}
+
+#[test]
+fn corrupt_signature_bytes_rejected() {
+    let mut fx = Fixture::build();
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&common::signed_root_bytes(1)).unwrap();
+    doc["signatures"][0]["sig"] = serde_json::json!("0".repeat(128));
+    fx.repin_stage_trust_root(&serde_json::to_vec(&doc).unwrap());
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("zeroed signature");
+    let reason = tuf_reason(err);
+    assert!(reason.contains("threshold not met"), "{reason}");
+}
+
+#[test]
+fn body_tampered_after_signing_rejected() {
+    let mut fx = Fixture::build();
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&common::signed_root_bytes(1)).unwrap();
+    doc["signed"]["version"] = serde_json::json!(7);
+    fx.repin_stage_trust_root(&serde_json::to_vec(&doc).unwrap());
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("body no longer signed");
+    let reason = tuf_reason(err);
+    assert!(reason.contains("threshold not met"), "{reason}");
+}
+
+#[test]
+fn sha_pin_still_fires_for_a_root_that_would_tuf_verify() {
+    // Independence, direction 1: TUF verification passing must not
+    // excuse a root the catalog owner never pinned.
+    let fx = Fixture::build();
+    fx.write_trust_root(common::STAGE_TRUST_PATH, &common::signed_root_bytes(1));
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("unpinned bytes");
+    assert!(matches!(err, Error::TrustRootHashMismatch { .. }), "{err:?}");
+}
+
+#[test]
+fn tuf_verification_still_fires_for_a_correctly_pinned_root() {
+    // Independence, direction 2: a matching sha256 is the catalog
+    // owner's statement about the bytes, not a statement that the bytes
+    // are a verifiable TUF root.
+    let mut fx = Fixture::build();
+    let signer = common::new_signer();
+    let env = pkg_tuf::Signed {
+        signed: common::root_body(1, &signer),
+        signatures: Vec::new(),
+    };
+    let bytes = env.to_json_bytes().unwrap();
+    fx.repin_stage_trust_root(&bytes);
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("pinned but unverifiable");
+    let reason = tuf_reason(err);
+    assert!(reason.contains("threshold not met"), "{reason}");
+    assert!(
+        fx.catalog_toml.contains(&common::sha256_hex(&bytes)),
+        "test setup: the hash gate must have passed for this to prove anything"
+    );
 }

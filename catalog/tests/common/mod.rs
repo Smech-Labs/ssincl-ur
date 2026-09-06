@@ -24,15 +24,13 @@ pub struct Fixture {
 impl Fixture {
     /// Build a happy-path catalog with one stage repo, one release
     /// repo, one recipe registry, one image registry, and a signing
-    /// section. Trust roots are a valid empty TUF root (no keys, no
-    /// roles).
+    /// section. Trust roots are self-verifying TUF root envelopes.
     pub fn build() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let (owner_pk, owner_sk) = pkg_sign::generate();
         let fp = pkg_sign::encode_pubkey(&owner_pk);
 
-        let root = pkg_tuf::Root::new(1, "2030-01-01T00:00:00Z".into());
-        let root_bytes = serde_json::to_vec(&root).unwrap();
+        let root_bytes = signed_root_bytes(1);
         let root_sha = sha256_hex(&root_bytes);
 
         let trust_dir = dir.path().join("trust");
@@ -151,10 +149,50 @@ impl Fixture {
         fs::write(p, content).unwrap();
     }
 
+    /// Swap the stage repo's trust-root bytes and repin its declared
+    /// sha256, so a test lands on the TUF gate rather than the hash gate.
+    pub fn repin_stage_trust_root(&mut self, bytes: &[u8]) {
+        self.write_trust_root(STAGE_TRUST_PATH, bytes);
+        let old = format!(
+            "tuf_root_path = \"{STAGE_TRUST_PATH}\"\ntuf_root_sha256 = \"{}\"",
+            self.trust_root_sha
+        );
+        let new = format!(
+            "tuf_root_path = \"{STAGE_TRUST_PATH}\"\ntuf_root_sha256 = \"{}\"",
+            sha256_hex(bytes)
+        );
+        let updated = self.catalog_toml.replace(&old, &new);
+        assert_ne!(updated, self.catalog_toml, "test setup: stage sha not repinned");
+        self.replace_catalog(updated);
+    }
+
     pub fn remove_trust_root(&self, relative_path: &str) {
         let p = self.root().join(relative_path);
         fs::remove_file(p).unwrap();
     }
+}
+
+pub const STAGE_TRUST_PATH: &str = "trust/stage-bootstrap.root.json";
+
+pub fn new_signer() -> pkg_tuf::Signer {
+    let (_pk, sk) = pkg_sign::generate();
+    pkg_tuf::Signer::new(sk).unwrap()
+}
+
+/// A Root body carrying `signer` as its sole root-role key, so the
+/// envelope `signer` produces from it self-verifies at threshold 1.
+pub fn root_body(version: u64, signer: &pkg_tuf::Signer) -> pkg_tuf::Root {
+    let mut body = pkg_tuf::Root::new(version, "2030-01-01T00:00:00Z".into());
+    pkg_tuf::enroll(&mut body, pkg_tuf::RoleName::Root, signer).unwrap();
+    body
+}
+
+/// The on-disk shape every other TUF consumer in the workspace reads:
+/// `{"signed": <root>, "signatures": [...]}`, self-verifying.
+pub fn signed_root_bytes(version: u64) -> Vec<u8> {
+    let signer = new_signer();
+    let body = root_body(version, &signer);
+    signer.sign_role(body).unwrap().to_json_bytes().unwrap()
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
