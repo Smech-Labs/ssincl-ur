@@ -296,9 +296,6 @@ pub fn handle_request(
     }
 }
 
-/// Authenticate, authorize against `required` (role only -- the corpus
-/// is global), then run `f` with the verified claims. Centralizes the
-/// 401/403 gate so no handler can forget it.
 /// Run one mcp tool body against the journal and shape it into a
 /// response. Reads and writes are the same shape here; the split names
 /// which is which at the call site.
@@ -330,6 +327,9 @@ fn query_flags(path: &str) -> Value {
     serde_json::json!({ "include_retired": on })
 }
 
+/// Authenticate, authorize against `required` (role only -- the corpus
+/// is global), then run `f` with the verified claims. Centralizes the
+/// 401/403 gate so no handler can forget it.
 fn guarded(
     state: &ApiState,
     auth_header: Option<&str>,

@@ -277,6 +277,12 @@ pub fn merge_reports(into: &mut ScanReport, chunk: ScanReport) {
     into.stats.excluded += chunk.stats.excluded;
 }
 
+/// Worker-thread cap for the per-chunk scan. The per-file ladder is
+/// pure over shared read-only stores, so files in a chunk scan
+/// concurrently; results merge in submission order (determinism).
+/// Capped so a scan never starves the co-hosted build farm.
+const SCAN_WORKERS_MAX: usize = 8;
+
 /// Apply the full per-file detection ladder to every
 /// submission. Returns a [`ScanReport`].
 ///
@@ -295,12 +301,6 @@ pub fn merge_reports(into: &mut ScanReport, chunk: ScanReport) {
 /// custom store is empty; missing entries fall back to using
 /// the template name verbatim, which keeps the function usable
 /// in standalone tests.
-/// Worker-thread cap for the per-chunk scan. The per-file ladder is
-/// pure over shared read-only stores, so files in a chunk scan
-/// concurrently; results merge in submission order (determinism).
-/// Capped so a scan never starves the co-hosted build farm.
-const SCAN_WORKERS_MAX: usize = 8;
-
 pub fn scan_submissions(
     submissions: &[Submission<'_>],
     builtin_store: &TemplateStore,
