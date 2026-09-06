@@ -960,7 +960,6 @@ fn excluded_retire(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
     }
 }
 
-/// First `n` chars of `s`, with an ellipsis marker when truncated.
 /// Read one query parameter off a raw request path. Deliberately tiny:
 /// the only caller wants an integer, so no unescaping and no repeated
 /// keys. Returns `None` when there is no query string or no such key.
@@ -1008,6 +1007,7 @@ fn unknown_groups_list(state: &ApiState, limit: Option<i64>) -> HttpResponse {
     HttpResponse::ok(json!({ "groups": items }))
 }
 
+/// First `n` chars of `s`, with an ellipsis marker when truncated.
 fn head(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
