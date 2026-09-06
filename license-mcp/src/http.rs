@@ -1008,12 +1008,12 @@ fn unknown_groups_list(state: &ApiState, limit: Option<i64>) -> HttpResponse {
 }
 
 /// First `n` chars of `s`, with an ellipsis marker when truncated.
+// Counting first and then re-walking decoded the string twice per call,
+// and `?limit=0` calls this twice for each of ~36k groups.
 fn head(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
-    } else {
-        let truncated: String = s.chars().take(n).collect();
-        format!("{truncated} ...")
+    match s.char_indices().nth(n) {
+        Some((i, _)) => format!("{} ...", &s[..i]),
+        None => s.to_string(),
     }
 }
 
