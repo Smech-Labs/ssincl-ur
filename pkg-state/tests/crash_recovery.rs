@@ -16,7 +16,7 @@
 
 mod common;
 
-use common::{assert_staging_empty, manifest, regular, scenario};
+use common::{assert_staging_empty, manifest, multi_installable_manifest, regular, scenario};
 use pkg_state::PackageId;
 
 #[test]
@@ -295,4 +295,97 @@ fn readonly_sees_the_committed_state_when_nothing_is_interrupted() {
     assert_eq!(s.list().count(), 1);
     assert!(s.get(&PackageId::new(POST, "bin")).is_some());
     assert!(s.get(&PackageId::new(PRE, "bin")).is_none());
+}
+
+// ---------------------------------------------------------------------
+// Rolling back an add must not take out packages the transaction never
+// staged. `installed/<name>/<subpkg>/` is not the exclusive property of
+// the id that names it: a deeper subpkg lives under it, and so does a
+// multi-installable variant. Neither has a backup/ copy, so deleting the
+// subtree loses them for good.
+// ---------------------------------------------------------------------
+
+// An orphan txn dir as a crash between plan.toml and the remove loop's
+// rename leaves it: plan present, no applied marker, no backup/.
+fn plant_orphan(state_root: &std::path::Path, plan_toml: &str) {
+    let txn = state_root.join("installed.staging").join("txn-0-0");
+    std::fs::create_dir_all(&txn).expect("plant txn dir");
+    std::fs::write(txn.join("plan.toml"), plan_toml).expect("plant plan");
+}
+
+#[test]
+fn rolling_back_an_add_spares_a_deeper_subpkg() {
+    let sc = scenario();
+    let state_root = &sc.state_root;
+
+    let deep = PackageId::new("foo", "lang/en");
+    {
+        let mut state = pkg_state::open(state_root).expect("seed open");
+        let mut txn = state.begin_transaction().unwrap();
+        txn.add(manifest(
+            "foo",
+            "lang/en",
+            vec![regular("/usr/share/locale/en/foo.mo")],
+        ))
+        .unwrap();
+        txn.commit().unwrap();
+    }
+
+    // A transaction adding foo/lang -- installed/foo/lang is where the
+    // already-installed foo/lang/en lives.
+    plant_orphan(state_root, "[[add]]\nname = \"foo\"\nsubpkg = \"lang\"\n");
+
+    let s = pkg_state::open(state_root).expect("recovery must not error");
+    assert!(
+        s.get(&deep).is_some(),
+        "rolling back the foo/lang add must not delete foo/lang/en, which has no backup"
+    );
+    assert!(
+        state_root.join("installed/foo/lang/en/manifest.toml").exists(),
+        "and it must still be on disk"
+    );
+    assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
+}
+
+#[test]
+fn rolling_back_a_single_instance_add_spares_an_unbacked_variant() {
+    let sc = scenario();
+    let state_root = &sc.state_root;
+
+    let variant = PackageId::with_variant("kernel", "bin", "6.1.0-1");
+    {
+        let mut state = pkg_state::open(state_root).expect("seed open");
+        let mut txn = state.begin_transaction().unwrap();
+        txn.add(multi_installable_manifest(
+            "kernel",
+            "bin",
+            "6.1.0",
+            1,
+            vec![regular("/boot/vmlinuz-6.1.0-1")],
+        ))
+        .unwrap();
+        txn.commit().unwrap();
+    }
+
+    // The plan a multi-installable -> single-instance mode change writes,
+    // interrupted before the remove rename, so backup/ is empty and the
+    // variant is still sitting under installed/kernel/bin/.
+    plant_orphan(
+        state_root,
+        "[[add]]\nname = \"kernel\"\nsubpkg = \"bin\"\n\
+         [[remove]]\nname = \"kernel\"\nsubpkg = \"bin\"\nvariant = \"6.1.0-1\"\n",
+    );
+
+    let s = pkg_state::open(state_root).expect("recovery must not error");
+    assert!(
+        s.get(&variant).is_some(),
+        "the variant was never renamed out, so rollback must leave it installed"
+    );
+    assert!(
+        state_root
+            .join("installed/kernel/bin/6.1.0-1/manifest.toml")
+            .exists(),
+        "and it must still be on disk"
+    );
+    assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
 }

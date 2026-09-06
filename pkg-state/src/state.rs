@@ -303,17 +303,23 @@ pub(crate) fn roll_back_per_plan(
 ) -> Result<(), Error> {
     for step in pre_commit_steps(txn_dir, plan) {
         match step {
-            // The add may have completed (rename moved staged ->
-            // installed) or not; either way the rollback semantics are
-            // "undo this txn's adds." If installed/ doesn't have it,
-            // no-op.
+            // Only the manifest the add staged, and the directory once it
+            // is empty. `installed/<rel>` can also hold packages this txn
+            // never touched -- a variant under a single-instance id, a
+            // deeper subpkg -- and those have no backup to restore from.
             PreCommitStep::DropAdd(id) => {
                 let target = installed.join(id.relative_path());
-                if target.exists() {
-                    fs::remove_dir_all(&target).map_err(|e| Error::io(&target, e))?;
+                let manifest = target.join(MANIFEST_FILE);
+                let dropped = manifest.exists();
+                if dropped {
+                    fs::remove_file(&manifest).map_err(|e| Error::io(&manifest, e))?;
+                }
+                if fs::remove_dir(&target).is_ok() {
                     if let Some(parent) = target.parent() {
                         fsync_dir(parent)?;
                     }
+                } else if dropped {
+                    fsync_dir(&target)?;
                 }
             }
             // Restore the backup, removing whatever's at
