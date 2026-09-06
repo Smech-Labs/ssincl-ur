@@ -215,12 +215,16 @@ where
 
     // When work_dir is set, the child pivot_roots into a tmpfs
     // root we build inside its namespace. The scratch tempdir
-    // lives on the host's /tmp and stays alive until this fn
+    // lives under spec.scratch_base and stays alive until this fn
     // returns; the child's tmpfs mount over it keeps the inode
     // pinned while the build runs.
     let (pivot, _scratch_keepalive) = match &spec.work_dir {
         Some(wd) => {
-            let (p, td) = build_pivot_root_spec(wd, spec.sysroot.as_deref())?;
+            let (p, td) = build_pivot_root_spec(
+                wd,
+                spec.sysroot.as_deref(),
+                spec.scratch_base.as_deref(),
+            )?;
             (Some(p), Some(td))
         }
         None => (None, None),
@@ -601,18 +605,34 @@ fn nul_path(p: &Path) -> Vec<u8> {
 }
 
 /// Build a `PivotRootSpec` plus the host scratch tempdir whose
-/// lifetime the launcher keeps until after the child exits. The
-/// scratch dir is `mkdtemp`'d under the host's `/tmp`, so no host-
-/// side setup is required beyond what `tempfile::TempDir` already
-/// expects.
+/// lifetime the launcher keeps until after the child exits.
+///
+/// The scratch dir is `mkdtemp`'d under `scratch_base`, or under
+/// `std::env::temp_dir()` when the caller names none. It is a bare
+/// mountpoint (a tmpfs lands on it immediately), so it needs one inode
+/// and no space -- but an inode on a filesystem that has one to spare.
+/// `/tmp` is usually a tmpfs with a fixed inode cap, and a caller that
+/// launches sandboxes continuously will eventually meet that cap and
+/// see every launch fail here with ENOSPC on a filesystem reporting
+/// gigabytes free. Hence `SandboxSpec::scratch_base`.
 fn build_pivot_root_spec(
     work_dir: &Path,
     sysroot: Option<&Path>,
+    scratch_base: Option<&Path>,
 ) -> Result<(PivotRootSpec, tempfile::TempDir), Error> {
-    let scratch_td = tempfile::Builder::new()
-        .prefix(".ur-sandbox-")
-        .tempdir()
-        .map_err(Error::PivotScratch)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".ur-sandbox-");
+    let scratch_td = match scratch_base {
+        // Create the base first: a caller-named directory that does not
+        // exist yet would otherwise fail here as ENOENT, reported as the
+        // same PivotScratch error that means "out of inodes".
+        Some(base) => {
+            std::fs::create_dir_all(base).map_err(Error::PivotScratch)?;
+            builder.tempdir_in(base)
+        }
+        None => builder.tempdir(),
+    }
+    .map_err(Error::PivotScratch)?;
     let scratch_path = scratch_td.path();
     let nul_join = |name: &str| -> Vec<u8> { nul_path(&scratch_path.join(name)) };
 

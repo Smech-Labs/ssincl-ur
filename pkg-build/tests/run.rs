@@ -1234,6 +1234,7 @@ fn check_plan(source_tree: PathBuf, command: Command) -> CheckPlan {
         sysroot: None,
         work_dir: None,
         hostname: None,
+        scratch_base: None,
     }
 }
 

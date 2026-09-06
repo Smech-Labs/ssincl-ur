@@ -94,6 +94,7 @@ pub fn run_with_strip(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -133,6 +134,7 @@ pub fn run_with_strip_cb(
     debugsrc: Option<DebugsrcRequest>,
     on_phase: Option<&dyn Fn(&str, PhaseBoundary)>,
     fs_root: Option<&Path>,
+    scratch_base: Option<&Path>,
 ) -> Result<BuildOutput, Error> {
     let phase_timeout = phase_timeout.unwrap_or(PHASE_TIMEOUT);
     plan.validate()?;
@@ -181,6 +183,7 @@ pub fn run_with_strip_cb(
             phase_env,
             plan.sysroot.clone(),
             plan.work_dir.clone(),
+            scratch_base.map(|p| p.to_path_buf()),
             phase_timeout,
             hostname.clone(),
             seccomp,
@@ -241,6 +244,7 @@ pub fn run_with_strip_cb(
             plan.sysroot.as_deref(),
             &combined,
             plan.work_dir.as_deref(),
+            scratch_base,
             &plan.source_tree,
             phase_timeout,
             hostname.as_deref(),
@@ -299,6 +303,7 @@ pub fn run_check(
         combined,
         plan.sysroot.clone(),
         plan.work_dir.clone(),
+        plan.scratch_base.clone(),
         timeout,
         plan.hostname.clone(),
         seccomp,
@@ -430,6 +435,7 @@ fn phase_spec(
     env: Vec<(String, String)>,
     sysroot: Option<std::path::PathBuf>,
     work_dir: Option<std::path::PathBuf>,
+    scratch_base: Option<std::path::PathBuf>,
     timeout: Duration,
     hostname: Option<String>,
     seccomp: SeccompDenyAction,
@@ -458,6 +464,9 @@ fn phase_spec(
         // were already composed in the in-sandbox (/build/...) view
         // by the caller of phase_spec.
         work_dir,
+        // Host-side placement of the pivot scratch mountpoint. Not a
+        // build input: nothing the build sees changes with it.
+        scratch_base,
     })
 }
 
@@ -618,6 +627,7 @@ mod tests {
             vec![],
             Some(sysroot.clone()),
             None,
+            None,
             PHASE_TIMEOUT,
             None,
             SeccompDenyAction::Fatal,
@@ -645,6 +655,7 @@ mod tests {
             &fs_root,
             &staging,
             vec![],
+            None,
             None,
             None,
             PHASE_TIMEOUT,
@@ -676,6 +687,7 @@ mod tests {
             vec![],
             None,
             None,
+            None,
             PHASE_TIMEOUT,
             None,
             SeccompDenyAction::Fatal,
@@ -702,6 +714,7 @@ mod tests {
             vec![],
             None,
             Some(wd.clone()),
+            None,
             PHASE_TIMEOUT,
             None,
             SeccompDenyAction::Fatal,
@@ -978,6 +991,7 @@ mod tests {
             &PathBuf::from("/work/src"),
             &PathBuf::from("/work/stage"),
             vec![],
+            None,
             None,
             None,
             custom,

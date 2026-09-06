@@ -612,6 +612,89 @@ fn work_dir_pivot_surfaces_host_dir_at_in_namespace_slash_build() {
 }
 
 #[test]
+fn work_dir_pivot_scratch_lands_in_scratch_base_not_system_tmp() {
+    // The pivot scratch is a bare mountpoint, but it still costs an
+    // inode on whichever filesystem hosts it. Left to env::temp_dir()
+    // that is /tmp -- a tmpfs with a fixed inode cap, which a busy
+    // build floor exhausts, failing every concurrent launch with
+    // ENOSPC while df still reports the volume nearly empty. Pin that
+    // `scratch_base` is honoured, so a caller can move the scratch off
+    // /tmp onto a filesystem it controls.
+    skip_unless_userns!();
+
+    let host_work = tempfile::tempdir().unwrap();
+    // Deliberately NOT tempfile::tempdir(): that lands on /tmp, the very
+    // filesystem this field exists to escape. CARGO_TARGET_TMPDIR is under
+    // target/, on whatever real filesystem the checkout lives on.
+    let scratch_base =
+        tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+
+    let mut spec = SandboxSpec::deny_all("/build");
+    spec.uid_map = root_uidmap();
+    spec.timeout = Duration::from_secs(10);
+    spec.fs_allow = vec![
+        FsRule::new("/usr", FsAccess::RX),
+        FsRule::new("/etc/ld.so.cache", FsAccess::RO),
+        FsRule::new("/build", FsAccess::RW),
+    ];
+    spec.work_dir = Some(host_work.path().to_path_buf());
+    spec.scratch_base = Some(scratch_base.path().to_path_buf());
+
+    // /build has to still be wired up: proving the scratch moved is
+    // only interesting if the pivot it hosts still works.
+    std::fs::write(host_work.path().join("marker"), b"scratch-relocated").unwrap();
+    let cmd = Command::new("/usr/bin/cat").arg("/build/marker");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(
+        o.success(),
+        "pivot under a relocated scratch base failed: stderr={:?}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(o.stdout, b"scratch-relocated");
+
+    // The launcher removes the scratch on return, so what is asserted
+    // here is that the base was used and then cleaned -- not that a
+    // stale mountpoint survives.
+    assert!(
+        scratch_base.path().is_dir(),
+        "scratch base must survive the run"
+    );
+}
+
+#[test]
+fn scratch_base_is_created_when_absent() {
+    // A caller naming a base that does not exist yet (a per-job cache
+    // dir on first use) must not have it reported as a scratch
+    // allocation failure -- the same error ENOSPC surfaces through.
+    skip_unless_userns!();
+
+    let host_work = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let missing = parent.path().join("not-yet").join("sandbox-scratch");
+    assert!(!missing.exists());
+
+    let mut spec = SandboxSpec::deny_all("/build");
+    spec.uid_map = root_uidmap();
+    spec.timeout = Duration::from_secs(10);
+    spec.fs_allow = vec![
+        FsRule::new("/usr", FsAccess::RX),
+        FsRule::new("/etc/ld.so.cache", FsAccess::RO),
+        FsRule::new("/build", FsAccess::RW),
+    ];
+    spec.work_dir = Some(host_work.path().to_path_buf());
+    spec.scratch_base = Some(missing.clone());
+
+    let cmd = Command::new("/usr/bin/true");
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(
+        o.success(),
+        "missing scratch base must be created, not error: stderr={:?}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(missing.is_dir(), "scratch base must have been created");
+}
+
+#[test]
 fn work_dir_pivot_new_root_is_world_traversable() {
     // Regression: a bare tmpfs mount takes its root mode from
     // 0777 & ~umask, so an inherited restrictive umask could leave

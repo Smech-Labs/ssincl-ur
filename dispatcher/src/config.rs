@@ -512,6 +512,20 @@ impl Config {
         self.cache_dir.join("work")
     }
 
+    /// Where sandbox launches create their `pivot_root` scratch
+    /// mountpoint: `<cache_dir>/sandbox`.
+    ///
+    /// Deliberately a sibling of `work/`, not a child. The mountpoint is
+    /// live for the duration of a build, and the GC treats every entry in
+    /// the work root as a job id -- an orphan there is reapable, so a
+    /// sweep under disk pressure could pull a running build's new root out
+    /// from under it. It also must not be left on `/tmp`: that is a tmpfs
+    /// with a fixed inode cap, and exhausting it fails every concurrent
+    /// sandbox launch with ENOSPC while the volume reports free bytes.
+    pub fn sandbox_scratch_root(&self) -> PathBuf {
+        self.cache_dir.join("sandbox")
+    }
+
     /// Resolve the scratch-publish root. Returns
     /// [`Config::scratch_repo_root`] when set, otherwise derives a
     /// default sibling of `state_dir` (`<state_dir>/../repo/scratch`).
@@ -1285,6 +1299,23 @@ mod tests {
         cfg.cache_dir = PathBuf::from("/var/cache/dispatcher");
         assert_eq!(cfg.work_root(), PathBuf::from("/var/cache/dispatcher/work"));
         assert!(!cfg.work_root().starts_with(&cfg.state_dir));
+    }
+
+    /// The sandbox pivot scratch must leave /tmp: it is a tmpfs with a
+    /// fixed inode cap, and a build floor that exhausts it fails every
+    /// concurrent sandbox launch with ENOSPC on a volume reporting free
+    /// bytes. It must also stay out of the work root, whose entries the
+    /// GC reads as job ids and reaps.
+    #[test]
+    fn sandbox_scratch_root_is_in_cache_and_outside_the_work_root() {
+        let mut cfg = cfg_with(PathBuf::from("/var/lib/dispatcher/state"), None);
+        cfg.cache_dir = PathBuf::from("/var/cache/dispatcher");
+        assert_eq!(
+            cfg.sandbox_scratch_root(),
+            PathBuf::from("/var/cache/dispatcher/sandbox"),
+        );
+        assert!(!cfg.sandbox_scratch_root().starts_with(cfg.work_root()));
+        assert!(!cfg.sandbox_scratch_root().starts_with(std::env::temp_dir()));
     }
 
     #[test]

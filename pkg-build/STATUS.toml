@@ -2,8 +2,23 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-09-02"
+last_updated = "2026-09-06"
 notes = """
+2026-09-06 (scratch_base threading): plumbs
+pkg_sandbox::SandboxSpec::scratch_base so the pivot scratch can leave /tmp;
+see the pkg-sandbox STATUS entry for why /tmp is a trap (fixed inode cap,
+ENOSPC on every concurrent launch).
+
+Placed asymmetrically on purpose. CheckPlan gets a `scratch_base` field (2 real
+construction sites, both in the runner). BuildPlan does NOT: it has 78
+construction sites spread across every autobuilder-probe-* crate, and a probe
+describes WHAT to build -- where the host puts a scratch mountpoint is runner
+policy it has no business carrying. So the build path takes it as a
+`run_with_strip_cb` parameter instead, and the narrower entry points pass None.
+Also threaded through strip_staging into both separator structs
+(SandboxEuStrip and SandboxDebugedit) -- both run a pivot and both would
+otherwise have kept landing on /tmp.
+
 2026-09-02: mutation BLOCKED, not measured. cargo-mutants refuses a red
 baseline and `cargo test -p pkg-build --test run` fails on this host
 with `SubuidMissing { reason: "no entry for \"sofar\" in /etc/subuid" }`.

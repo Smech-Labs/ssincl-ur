@@ -112,6 +112,25 @@ pub struct SandboxSpec {
     /// `None` is the legacy behaviour: no pivot, the host root is
     /// visible (subject to `sysroot` and landlock).
     pub work_dir: Option<PathBuf>,
+
+    /// Host directory to `mkdtemp` the `work_dir` pivot scratch under.
+    ///
+    /// The scratch dir is a bare mountpoint -- a fresh tmpfs is mounted
+    /// over it immediately -- so it costs one directory inode and holds
+    /// nothing. That is exactly why it must not be left to
+    /// `std::env::temp_dir()`: `/tmp` is typically a tmpfs with a fixed
+    /// inode cap, and once that cap is reached every concurrent sandbox
+    /// launch fails with ENOSPC while the filesystem still reports free
+    /// bytes. A caller that runs builds continuously points this at a
+    /// real filesystem it controls.
+    ///
+    /// The base must not be a directory whose entries something else
+    /// enumerates and reaps (a job work root, say) -- a live scratch
+    /// mountpoint there can be swept out from under a running build.
+    ///
+    /// `None` falls back to `std::env::temp_dir()`. Ignored when
+    /// `work_dir` is `None`, since no pivot happens.
+    pub scratch_base: Option<PathBuf>,
 }
 
 impl SandboxSpec {
@@ -133,6 +152,7 @@ impl SandboxSpec {
             sysroot: None,
             sysroot_binds: None,
             work_dir: None,
+            scratch_base: None,
         }
     }
 
@@ -143,6 +163,9 @@ impl SandboxSpec {
         }
         if let Some(ref p) = self.sysroot {
             validate_path("sysroot", p)?;
+        }
+        if let Some(ref p) = self.scratch_base {
+            validate_path("scratch_base", p)?;
         }
         if let Some(ref subs) = self.sysroot_binds {
             if subs.is_empty() {

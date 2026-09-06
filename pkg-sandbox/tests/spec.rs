@@ -287,6 +287,7 @@ fn well_formed_full_spec_validates() {
         sysroot: None,
         sysroot_binds: None,
         work_dir: None,
+        scratch_base: None,
     };
     spec.validate().unwrap();
 }

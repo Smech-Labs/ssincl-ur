@@ -127,6 +127,7 @@ sha256 = "{sha}"
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -177,6 +178,7 @@ sha256 = "{sha}"
     let config = RunConfig {
         work_root: tmp.path().join("work"),
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -588,6 +590,7 @@ sha256 = "{M4_SHA256}"
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),

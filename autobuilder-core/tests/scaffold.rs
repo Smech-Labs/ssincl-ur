@@ -245,6 +245,7 @@ fn run_end_to_end_with_no_probes_fails_empty_install() {
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -278,6 +279,7 @@ fn run_surfaces_duplicate_probe_names_at_dispatch() {
     let config = RunConfig {
         work_root,
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -366,6 +368,7 @@ fn run_collects_build_plans_with_per_probe_staging() {
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -430,6 +433,7 @@ fn run_build_subdir_targets_the_member_crate() {
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -489,6 +493,7 @@ fn run_build_subdir_installs_member_crate_license() {
     let config = RunConfig {
         work_root,
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -556,6 +561,7 @@ unused-probe = ["--should-not-reach-anyone"]
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -599,6 +605,7 @@ fn run_best_probe_wins_runs_only_the_winner() {
     let config = RunConfig {
         work_root,
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -650,6 +657,7 @@ fn run_preferred_probe_overrides_precedence() {
     let config = RunConfig {
         work_root,
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -699,6 +707,7 @@ fn run_preferred_probe_that_does_not_apply_errors() {
     let config = RunConfig {
         work_root,
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -781,6 +790,7 @@ fn run_build_makefile_forces_make_and_threads_flag() {
     let config = RunConfig {
         work_root,
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -885,6 +895,7 @@ fn run_accepts_disjoint_probe_owned_files() {
     let config = RunConfig {
         work_root,
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -916,6 +927,7 @@ fn run_rejects_overlapping_probe_owned_files() {
     let config = RunConfig {
         work_root,
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -994,6 +1006,7 @@ fn run_reaches_classify_after_install() {
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -1041,6 +1054,7 @@ fn run_merges_per_probe_staging_into_one_tree() {
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -1082,6 +1096,7 @@ fn run_fails_closed_when_two_probes_stage_the_same_file() {
     let config = RunConfig {
         work_root,
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -1120,6 +1135,7 @@ fn run_end_to_end_emits_manifest_and_payload() {
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -1187,6 +1203,7 @@ fn run_with_signing_key_emits_verifiable_signatures() {
     let config = RunConfig {
         work_root,
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -1233,6 +1250,7 @@ fn run_with_signing_key_signs_canonical_bytes_with_value_cleared() {
     let config = RunConfig {
         work_root,
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -1277,6 +1295,7 @@ fn run_uses_recipe_identity_when_no_hint() {
     let config = RunConfig {
         work_root,
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -1327,6 +1346,7 @@ sha256 = "{sha}"
     let config = RunConfig {
         work_root,
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),
@@ -1370,6 +1390,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     let config = RunConfig {
         work_root,
         cache_root,
+        scratch_base: None,
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),

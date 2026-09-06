@@ -753,6 +753,7 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     let config = autobuilder_core::RunConfig {
         work_root: build_root.clone(),
         cache_root,
+        scratch_base: None,
         sysroot: Some(sysroot.clone()),
         identity_hint: Some(autobuilder_core::PackageIdentity {
             name: record.recipe.name.clone(),

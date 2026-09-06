@@ -49,6 +49,7 @@ fn spec(stage: &Path, action: SeccompDenyAction) -> SandboxSpec {
         sysroot: Some(stage.to_path_buf()),
         sysroot_binds: Some(vec!["usr".into(), "etc".into(), "run".into(), "var".into()]),
         work_dir: None,
+        scratch_base: None,
     }
 }
 

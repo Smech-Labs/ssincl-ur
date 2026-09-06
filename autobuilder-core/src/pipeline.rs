@@ -77,6 +77,17 @@ fn build_target_root(work_root: &Path, tree: &UpstreamTree) -> PathBuf {
 pub struct RunConfig {
     pub work_root: PathBuf,
     pub cache_root: PathBuf,
+    /// Host directory the sandbox pivot scratch mountpoint is created
+    /// under, threaded to `pkg_sandbox::SandboxSpec::scratch_base`.
+    ///
+    /// `None` leaves it on `std::env::temp_dir()`, which on a build host
+    /// is a tmpfs with a fixed inode cap: exhaust it and every concurrent
+    /// sandbox launch fails with ENOSPC while the volume still reports
+    /// free bytes. A continuously-building caller names a directory on a
+    /// filesystem it controls. It must not be a directory something else
+    /// enumerates and reaps -- a live mountpoint can be swept out from
+    /// under a running build -- so a job work root is the wrong choice.
+    pub scratch_base: Option<PathBuf>,
     /// Optional pre-assembled sysroot for this build. Threaded
     /// through to every probe's `BuildEnv` and ultimately to the
     /// sandbox's bind-mount setup. `None` keeps the host-toolchain
@@ -415,6 +426,7 @@ pub fn run_with_progress(
                     sysroot: pp.plan.sysroot.clone(),
                     work_dir: pp.plan.work_dir.clone(),
                     hostname: build_hostname.clone(),
+                    scratch_base: config.scratch_base.clone(),
                 },
             )
         })
@@ -439,6 +451,7 @@ pub fn run_with_progress(
         seccomp,
         debugsrc,
         on_phase,
+        config.scratch_base.as_deref(),
     )?;
     // Post-build runner resolution: a `[check].runner` force-pick wins, else
     // auto-detect (gtest binaries in the built tree), else the build probe's
@@ -2820,6 +2833,7 @@ fn execute_build_plans(
     seccomp: SeccompDenyAction,
     debugsrc: Option<pkg_build::DebugsrcRequest>,
     on_phase: Option<&dyn Fn(&str, pkg_build::PhaseBoundary)>,
+    scratch_base: Option<&Path>,
 ) -> Result<Vec<(String, BuildOutput)>, Error> {
     let staging_root = work_root.join("staging");
     let mut outputs = Vec::with_capacity(plans.len());
@@ -2852,6 +2866,7 @@ fn execute_build_plans(
             debugsrc.clone(),
             on_phase,
             Some(Path::new(BUILD_NS_ROOT)),
+            scratch_base,
         )
         .map_err(|e| {
             if let pkg_build::Error::PhaseFailed { phase, status, .. } = &e {

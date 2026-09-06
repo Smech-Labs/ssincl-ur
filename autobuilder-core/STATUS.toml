@@ -2,8 +2,19 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-08-25"
+last_updated = "2026-09-06"
 notes = """
+2026-09-06 (RunConfig.scratch_base): new field naming the host directory the
+sandbox pivot scratch is created under, threaded to
+pkg_sandbox::SandboxSpec::scratch_base via pkg-build. None keeps
+std::env::temp_dir(). See the pkg-sandbox STATUS entry: /tmp is a tmpfs with a
+fixed inode cap and exhausting it fails every concurrent sandbox launch with
+ENOSPC while the volume still reports free bytes.
+
+Reaches both consumers: execute_build_plans takes it as a parameter and passes
+it to run_with_strip_cb, and the CheckPlan built in run_with_progress carries
+it as a field. The dispatcher sets it to <cache_dir>/sandbox.
+
 2026-08-25 (arch_specific): `[classify].arch_specific` -- the converse of
 arch_neutral. Globs whose files carry none of the magic detection keys on but
 are built for one machine: a kernel inside an erofs/squashfs/cpio image, a

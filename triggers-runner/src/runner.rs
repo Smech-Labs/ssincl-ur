@@ -403,6 +403,8 @@ impl Runner {
             // /var/cache/fontconfig, /var/lib/texmf, the CA store.
             sysroot_binds: Some(SYSROOT_BINDS.iter().map(|s| s.to_string()).collect()),
             work_dir: None,
+            // No work_dir, so no pivot and no scratch to place.
+            scratch_base: None,
         })
     }
 

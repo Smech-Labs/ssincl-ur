@@ -4,6 +4,19 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-06"
 notes = """
+2026-09-06 (sandbox scratch leaves /tmp): the pivot_root scratch mountpoint
+every build sandbox allocates was landing on /tmp via std::env::temp_dir().
+That is a tmpfs with a 1M inode cap here; once test litter filled it, every
+concurrent build died at launch with ENOSPC on a volume reporting 38G free --
+30 packages in one 12-minute window, none of it visible in the journal because
+build output goes to logs/<job>.log.
+
+`Config::sandbox_scratch_root()` is <cache_dir>/sandbox, threaded through
+RunConfig.scratch_base. Deliberately a SIBLING of work/, not a child: the GC
+reads every entry in the work root as a job id, and an unrecognised one is an
+orphan it may reap under disk pressure -- which would pull a running build's
+new root out from under it. tmpfiles declares the dir.
+
 2026-09-06 (work trees move to the cache volume): per-job build trees were
 built under `state_dir` (`/var/lib/dispatcher/state/work`) while
 docs/design/deployment-layout.md and `deploy_env::Layout::work` both put them

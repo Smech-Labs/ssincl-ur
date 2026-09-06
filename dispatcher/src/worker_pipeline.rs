@@ -244,6 +244,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
         let published = run_real_pipeline(
             &cfg.state_dir,
             &cfg.work_root(),
+            &cfg.sandbox_scratch_root(),
             &args.job_id,
             recipe_ref,
             stage_cfg,
@@ -586,6 +587,7 @@ fn build_scratch_recipe_ref(
 fn run_real_pipeline(
     state_dir: &Path,
     work_root: &Path,
+    scratch_base: &Path,
     job_id: &str,
     recipe: &autobuilder_deps::RecipeRef,
     stage_cfg: &StageRepoConfig,
@@ -657,7 +659,7 @@ fn run_real_pipeline(
     // its build-system tool (cmake, meson, ...) into the sysroot. Inert
     // (no fetch/unpack) unless buildroot.toml maps probes to tools.
     let (winning_probes, probe_tools) =
-        detect_probe_tools(&recipe.tree, &probes, &job_work, &cache_root, buildroot_cfg);
+        detect_probe_tools(&recipe.tree, &probes, &job_work, &cache_root, scratch_base, buildroot_cfg);
 
     phase_start("sysroot");
     let sysroot_started = Instant::now();
@@ -729,6 +731,7 @@ fn run_real_pipeline(
         &autobuilder_core::RunConfig {
             work_root: build_link.clone(),
             cache_root: cache_root.clone(),
+            scratch_base: Some(scratch_base.to_path_buf()),
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
             closure_manifests: closure_manifests.clone(),
@@ -813,6 +816,7 @@ fn run_real_pipeline(
         &autobuilder_core::RunConfig {
             work_root: build_link.clone(),
             cache_root: cache_root.clone(),
+            scratch_base: Some(scratch_base.to_path_buf()),
             sysroot: sysroot.clone(),
             identity_hint: identity_hint.clone(),
             closure_manifests: closure_manifests.clone(),
@@ -2069,12 +2073,14 @@ fn detect_probe_tools(
     probes: &[Box<dyn autobuilder_core::Probe>],
     job_work: &Path,
     cache_root: &Path,
+    scratch_base: &Path,
     buildroot_cfg: &crate::buildroot_config::BuildrootConfig,
 ) -> (Vec<String>, Vec<String>) {
     let detect_work = job_work.join("detect");
     let cfg = autobuilder_core::RunConfig {
         work_root: detect_work.clone(),
         cache_root: cache_root.to_path_buf(),
+        scratch_base: Some(scratch_base.to_path_buf()),
         sysroot: None,
         identity_hint: None,
         closure_manifests: Vec::new(),

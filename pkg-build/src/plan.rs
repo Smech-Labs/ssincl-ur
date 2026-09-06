@@ -70,6 +70,12 @@ pub struct CheckPlan {
     /// build tree). Mirrors `BuildPlan.work_dir`.
     pub work_dir: Option<PathBuf>,
     pub hostname: Option<String>,
+    /// Host directory the pivot scratch mountpoint is created under.
+    /// Mirrors `SandboxSpec::scratch_base`; `None` leaves it on
+    /// `std::env::temp_dir()`. A runner that drives many checks should
+    /// name a filesystem it controls -- see the field docs on
+    /// `pkg_sandbox::SandboxSpec::scratch_base` for why /tmp is a trap.
+    pub scratch_base: Option<PathBuf>,
 }
 
 /// One phase of a build plan.
