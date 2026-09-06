@@ -27,7 +27,8 @@ Everything lives under one state root (`/var/lib/pkg/` on a real system):
 
 `.lock` is not a stale-pid file. It is an `flock(2)` taken for the whole
 life of a `Transaction`, and separately around the crash-recovery scan in
-`State::open` -- see the invariants below.
+`State::open` -- see the invariants below. Readers do not take it; they get
+their coherence by reconstruction instead.
 
 ## Public API surface
 
@@ -38,6 +39,12 @@ pub fn open(root: &Path) -> Result<State, Error>;
 
 impl State {
     pub fn open(root: &Path) -> Result<Self, Error>;
+
+    /// Read-only. Takes no lock and writes nothing, so it works for an
+    /// unprivileged user against a root-owned store. Reports the last
+    /// coherent committed state, never a partial one.
+    pub fn open_readonly(root: &Path) -> Result<Self, Error>;
+
     pub fn list(&self) -> impl Iterator<Item = (&PackageId, &Manifest)>;
     pub fn get(&self, id: &PackageId) -> Option<&Manifest>;
     pub fn owner_of(&self, path: &Path) -> Option<&PackageId>;    // via index
@@ -58,7 +65,31 @@ impl Transaction<'_> {
 
 ## Key invariants
 
-- All state changes go through `Transaction`. No partial state visible to other readers.
+- All state changes go through `Transaction`.
+- **No partial state visible to other readers, and the two sides get there
+  differently.** A writer is serialized: `State::open` and `Transaction` take
+  the exclusive `flock(2)` below, so a writer never observes another writer's
+  half-applied commit. A reader takes no lock at all -- `State::open_readonly`
+  must work for an unprivileged user against a root-owned store, and a writer
+  killed mid-commit holds no lock to serialize against anyway. Instead the
+  reader reconstructs: `commit` renames every remove out of `installed/`
+  before it renames any add in, so when the raw tree is torn the reader drops
+  the transaction's planned adds and overlays the manifests its remove loop
+  parked under `installed.staging/txn-*/backup/`, in memory, writing nothing.
+  This holds both while a writer is live mid-commit and after a writer has
+  crashed and nobody has run recovery yet.
+- **`open_readonly` reports the last coherent committed state.** Never a
+  partial one; never a transaction that has not written its `applied` marker.
+  It takes no lock, creates no directories and writes no bytes -- including
+  when `installed.staging/` does not exist, which it reads as "nothing
+  interrupted" rather than creating. If it cannot determine whether a
+  transaction is in flight (an unreadable staging area, a plan it cannot
+  parse) it errors rather than silently falling back to the raw tree.
+  Known and accepted property: a commit that lands while the reader is
+  walking `installed/` can yield the pre-commit state just as the post-commit
+  one becomes true. That is stale but coherent -- still pre- or post-, never
+  partial. Closing it would need a commit generation counter, that is, a new
+  durable write in the commit path, and is deliberately not done.
 - **One writer at a time, enforced by the kernel.** A `Transaction` holds an
   exclusive `flock(2)` on `<root>/.lock` for its whole life, and `State::open`
   takes the same lock around its crash-recovery scan. Without it, opening the
@@ -75,6 +106,9 @@ impl Transaction<'_> {
 
 - **Unit:** add/remove/upgrade across various package shapes.
 - **Crash recovery:** SIGKILL during commit, verify state recoverable to either pre- or post-commit state (never partial).
+- **Read-only coherence:** a reader must see the pre-commit state both while a
+  writer is parked mid-commit and after a writer was SIGKILLed with no
+  recovery having run in between; and must not create `installed.staging/`.
 - **Concurrency:** a second process opening the store while a transaction is
   parked mid-flight must not reap its staging directory, and must block on the
   lock rather than interleave.
