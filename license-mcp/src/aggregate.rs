@@ -269,7 +269,11 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
             | DetectionSource::AskalonoCustom
             | DetectionSource::AskalonoContained => {
                 for s in &pf.spdx {
-                    collected.insert(s.clone());
+                    // Distinct values number a handful; files number
+                    // six figures. Look before cloning.
+                    if !collected.contains(s.as_str()) {
+                        collected.insert(s.clone());
+                    }
                 }
             }
             DetectionSource::LowConfidence => {
