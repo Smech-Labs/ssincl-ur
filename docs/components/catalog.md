@@ -145,7 +145,7 @@ pub enum Error {
     // Trust roots
     TrustRootMissing(PathBuf),
     TrustRootHashMismatch { path: PathBuf, expected: String, found: String },
-    TrustRootInvalid(pkg_tuf::Error),
+    TrustRootInvalid { path: PathBuf, reason: String },
 
     // Cross-references
     DanglingPublishesTo { registry: RegistryName, target: RepoName },
@@ -201,8 +201,17 @@ Per [`catalog.md`](../design/catalog.md) section "Validation rules":
 - Every `publishes_to` resolves to a declared `[[stage_repo]].name`.
 - Every `consumes` resolves to a declared `[[stage_repo]]` or
   `[[release_repo]]` with a valid snapshot identifier.
-- Every `tuf_root_path` exists under `trust/`, parses as a TUF root
-  via `pkg-tuf`, and its sha256 matches `tuf_root_sha256`.
+- Every `tuf_root_path` exists under `trust/`, resolves to a file
+  inside `trust/` after symlinks (a lexical check is not sufficient),
+  and its sha256 matches `tuf_root_sha256`.
+- Every trust root verifies as a TUF root via `pkg_tuf::verify_root`:
+  a `Signed<Root>` envelope whose `_type` is `root`, whose
+  `spec_version` is supported, whose `version` is `>= 1`, and which
+  self-verifies at threshold against its own declared root-role keys.
+  The sha256 pin and this verification are independent guarantees --
+  the pin covers the bytes the owner signed for, the verification
+  covers what those bytes say -- and neither substitutes for the
+  other.
 - Every `arches` value is in a compiled-in supported set (currently
   always `["x86_64"]`; aarch64 deferred).
 - No two `[[recipe_registry]]` entries share `publishes_to`.
@@ -270,9 +279,13 @@ enforce it.
   `ImageRegistryDecl` to `compose-registry`. This crate does not load
   registries.
 - **TUF chain verification.** `pkg-tuf` verifies snapshot/timestamp/
-  targets chains against a `Root`. This crate only loads the `Root`
-  values; downstream consumers (pkg-tuf, pkg-install, compose-*)
-  consume them.
+  targets chains against a `Root`. This crate verifies each `Root`
+  itself -- role type, spec version, version floor and threshold
+  self-signature, via `pkg_tuf::verify_root` -- and hands the
+  resulting values to downstream consumers (pkg-tuf, pkg-install,
+  compose-*), which verify the chains hanging off them. Loading a
+  root without verifying it would make every downstream chain check
+  rest on an unchecked anchor.
 - **Signing-farm communication.** The catalog declares the endpoint;
   `signing-farm-controller` and its client are separate components.
 - **Rollback protection.** The orchestrator owns the last-seen-revision

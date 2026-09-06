@@ -239,7 +239,10 @@ Verification chain at orchestrator startup:
 5. For each [[stage_repo]] / [[release_repo]]:
      hash trust/<file>, compare to declared tuf_root_sha256.
      -- mismatch -> refuse to start.
-6. All trust roots loaded into pkg-tuf at known fingerprints.
+6. Each trust root verified via pkg_tuf::verify_root (envelope,
+     role type, spec version, version >= 1, threshold self-signature).
+     -- failure -> refuse to start.
+7. All trust roots loaded into pkg-tuf at known fingerprints.
 ```
 
 Why detached Ed25519 and not TUF for the catalog itself:
@@ -275,8 +278,12 @@ orchestrator runs all of these at load before any other work:
   must be valid per images.md. Cross-catalog `consumes` is not
   supported -- declare the upstream repo locally instead.
 - The `[[recipe_registry]] consumes` graph is acyclic.
-- Every `tuf_root_path` exists under `trust/` and its sha256 matches
+- Every `tuf_root_path` exists under `trust/`, resolves to a file
+  inside `trust/` after symlinks, and its sha256 matches
   `tuf_root_sha256`.
+- Every trust root verifies via `pkg_tuf::verify_root`. The sha256 pin
+  and the TUF verification are independent: the pin covers the bytes
+  the owner signed for, the verification covers what those bytes say.
 - Every `arches` value is in the orchestrator's supported set
   (currently always `["x86_64"]`).
 - No two `[[recipe_registry]]` entries share `publishes_to`.
