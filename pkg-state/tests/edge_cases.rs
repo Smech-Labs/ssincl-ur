@@ -434,3 +434,90 @@ fn commit_error_keeps_live_state_and_disk_consistent() {
     );
     assert_eq!(live, vec![id_a], "both views must sit at pre-commit");
 }
+
+#[test]
+fn recovery_restores_a_store_bricked_by_a_deep_subpkg_plan() {
+    // A store interrupted mid-commit over a subpkg deeper than the old
+    // 4-segment plan cap could never be reopened again -- recovery runs
+    // on every open and was the only thing that could clear the orphan.
+    // Such a plan must now both parse and roll back.
+    let tmp = TempDir::new().unwrap();
+    let deep = "lang/en/US/x/y";
+    let m = manifest("python", deep, vec![regular("/usr/share/python/x")]);
+    let id = PackageId::from_manifest(&m);
+    {
+        let mut state = State::open(tmp.path()).unwrap();
+        let mut txn = state.begin_transaction().unwrap();
+        txn.add(m).unwrap();
+        txn.commit().unwrap();
+    }
+
+    // What an interrupted remove leaves behind: the target renamed out
+    // to backup/, plan.toml written, no applied marker.
+    let txn = tmp.path().join("installed.staging/txn-99999-42");
+    let backup = txn.join("backup/python").join(deep);
+    fs::create_dir_all(backup.parent().unwrap()).unwrap();
+    fs::rename(tmp.path().join("installed/python").join(deep), &backup).unwrap();
+    fs::write(
+        txn.join("plan.toml"),
+        format!("[[remove]]\nname = \"python\"\nsubpkg = \"{deep}\"\n").as_bytes(),
+    )
+    .unwrap();
+
+    let state = State::open(tmp.path()).expect("a deep-subpkg plan must not brick open()");
+    assert!(state.get(&id).is_some(), "recovery must restore the backup");
+    assert_staging_empty(tmp.path(), "recovery must clean up the orphan txn dir");
+    State::open(tmp.path()).expect("and the store must stay openable");
+}
+
+#[test]
+fn deep_subpkg_round_trips_through_commit_and_reopen() {
+    // pkg_format::check_subpkg caps subpkg bytes, not segments, so the
+    // installed set has to carry whatever depth a manifest declares.
+    let tmp = TempDir::new().unwrap();
+    let deep = "lang/en/US/variant/collation";
+    let m = manifest("locales", deep, vec![regular("/usr/share/locale/x")]);
+    let id = PackageId::from_manifest(&m);
+
+    let mut state = State::open(tmp.path()).unwrap();
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(m).unwrap();
+    txn.commit().unwrap();
+
+    assert!(state.get(&id).is_some());
+    let reopened = State::open(tmp.path()).unwrap();
+    assert!(reopened.get(&id).is_some(), "depth must survive a reopen");
+}
+
+#[test]
+fn add_refuses_an_id_recovery_could_not_read_back() {
+    // pkg_format::check_name admits ".." and "."; composing either into
+    // installed/ escapes the store, and a plan naming one is refused by
+    // recovery -- so the transaction must never write it in the first
+    // place.
+    let tmp = TempDir::new().unwrap();
+    let mut state = State::open(tmp.path()).unwrap();
+    let mut txn = state.begin_transaction().unwrap();
+
+    let err = txn
+        .add(manifest("..", "bin", vec![regular("/usr/bin/x")]))
+        .expect_err("a traversal name must be refused at the boundary");
+    assert!(
+        matches!(err, pkg_state::Error::UntrackableId { .. }),
+        "{err:?}"
+    );
+
+    let deep_but_empty = "lang//en";
+    let err = txn
+        .add(manifest("locales", deep_but_empty, vec![regular("/usr/x")]))
+        .expect_err("an empty subpkg segment must be refused");
+    assert!(
+        matches!(err, pkg_state::Error::UntrackableId { .. }),
+        "{err:?}"
+    );
+
+    assert!(
+        !tmp.path().join("installed").join("..").join("bin").exists(),
+        "nothing may be staged outside installed/"
+    );
+}

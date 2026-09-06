@@ -138,8 +138,19 @@ impl Scenario {
     /// Spawn the helper in `mode`, optionally parking it at an in-commit
     /// fail point, and return once it signals it has got there.
     pub fn spawn_parked(&self, mode: &str, crash_at: Option<&str>) -> std::process::Child {
+        self.spawn_parked_with(mode, crash_at, &[])
+    }
+
+    /// As `spawn_parked`, with extra positional args after the mode.
+    pub fn spawn_parked_with(
+        &self,
+        mode: &str,
+        crash_at: Option<&str>,
+        extra: &[&str],
+    ) -> std::process::Child {
         let mut cmd = std::process::Command::new(HELPER_BIN);
         cmd.arg(&self.state_root).arg(&self.ready).arg(mode);
+        cmd.args(extra);
         if let Some(point) = crash_at {
             cmd.env("PKG_STATE_CRASH_AT", point)
                 .env("PKG_STATE_CRASH_READY", &self.ready);

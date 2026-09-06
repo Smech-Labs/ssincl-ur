@@ -39,50 +39,41 @@ impl PlanEntry {
     // would let recovery delete or move directories outside installed/.
     // serde does not validate these (unlike pkg_format::parse), so the
     // recovery path -- which runs unattended at open() -- must fail
-    // closed: name and variant are single safe segments; subpkg is a
-    // safe multi-segment relative path (no "..", absolute, or empty
-    // segment), matching what Transaction::add commits.
+    // closed.
     fn validate(&self, path: &Path) -> Result<(), Error> {
-        if !is_safe_component(&self.name) {
-            return Err(invalid_data(
-                path,
-                "plan entry name is not a safe path component",
-            ));
-        }
-        if !is_safe_subpkg(&self.subpkg) {
-            return Err(invalid_data(
-                path,
-                "plan entry subpkg is not a safe path",
-            ));
-        }
-        if let Some(v) = &self.variant {
-            if !is_safe_component(v) {
-                return Err(invalid_data(
-                    path,
-                    "plan entry variant is not a safe path component",
-                ));
-            }
-        }
-        Ok(())
+        check_id(&self.id()).map_err(|why| invalid_data(path, why))
     }
 }
 
-// Subpkg depth bound. A logical subpkg name is one or more
-// `/`-separated segments today (`bin`, `lang/en`); pkg-format caps
-// the on-disk walk at the same headroom. relative_path() pushes the
-// raw subpkg string, so recovery must accept the same multi-segment
-// shape Transaction::add committed -- a single-component check would
-// brick State::open for any locale slice.
-const MAX_SUBPKG_SEGMENTS: usize = 4;
+// The one predicate for "this id is safe to compose into a path under
+// installed/". Recovery reads plans through it and Transaction refuses
+// to commit anything it rejects, because a plan pkg-state can write but
+// not read back bricks State::open permanently: recovery runs on every
+// open and is the only thing that clears the orphan txn.
+pub(crate) fn check_id(id: &PackageId) -> Result<(), &'static str> {
+    if !is_safe_component(&id.name) {
+        return Err("package name is not a safe path component");
+    }
+    if !is_safe_subpkg(&id.subpkg) {
+        return Err("subpkg is not a safe path");
+    }
+    match &id.variant {
+        Some(v) if !is_safe_component(v) => Err("variant is not a safe path component"),
+        _ => Ok(()),
+    }
+}
+
+// pkg_format::check_subpkg's own sanity cap. Mirrored rather than
+// invented so the reader accepts every subpkg a published manifest can
+// carry; it also bounds the depth relative_path() can reach.
+const MAX_SUBPKG_BYTES: usize = 256;
 
 // A subpkg is a non-empty relative path of safe segments: rejects
-// "", ".", "..", absolute/rooted forms, empty (leading/trailing/
-// doubled-slash) segments, and anything deeper than the cap.
+// "", ".", "..", absolute/rooted forms and empty (leading/trailing/
+// doubled-slash) segments. Segment count is deliberately uncapped --
+// pkg_format::check_subpkg caps bytes, not segments.
 fn is_safe_subpkg(s: &str) -> bool {
-    let segments: Vec<&str> = s.split('/').collect();
-    !segments.is_empty()
-        && segments.len() <= MAX_SUBPKG_SEGMENTS
-        && segments.iter().all(|seg| is_safe_component(seg))
+    s.len() <= MAX_SUBPKG_BYTES && s.split('/').all(is_safe_component)
 }
 
 // True only for a single normal path segment: rejects "", ".", "..",
@@ -153,6 +144,20 @@ mod tests {
         for bad in ["", ".", "..", "a/b", "/abs", "a/", "../x"] {
             assert!(!is_safe_component(bad), "{bad:?} should be rejected");
         }
+    }
+
+    #[test]
+    fn is_safe_subpkg_is_uncapped_in_depth_but_capped_in_bytes() {
+        for ok in ["bin", "lang/en", "a/b/c/d/e", "a/b/c/d/e/f/g/h/i/j"] {
+            assert!(is_safe_subpkg(ok), "{ok:?} should be accepted");
+        }
+        let at_cap = "a/".repeat(MAX_SUBPKG_BYTES / 2 - 1) + "a";
+        assert_eq!(at_cap.len(), MAX_SUBPKG_BYTES - 1);
+        assert!(is_safe_subpkg(&at_cap));
+        for bad in ["", "/lang", "lang/", "lang//en", "lang/../etc", "lang/./en"] {
+            assert!(!is_safe_subpkg(bad), "{bad:?} should be rejected");
+        }
+        assert!(!is_safe_subpkg(&"a".repeat(MAX_SUBPKG_BYTES + 1)));
     }
 
     #[test]

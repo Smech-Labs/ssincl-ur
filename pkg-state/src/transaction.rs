@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pkg_format::Manifest;
 
-use crate::journal::{PLAN_FILE, Plan, PlanEntry, write_applied_marker};
+use crate::journal::{PLAN_FILE, Plan, PlanEntry, check_id, write_applied_marker};
 use crate::lock::StoreLock;
 use crate::{Error, MANIFEST_FILE, PackageId, State};
 
@@ -44,6 +44,7 @@ impl<'a> Transaction<'a> {
 
     pub fn add(&mut self, manifest: Manifest) -> Result<(), Error> {
         let id = PackageId::from_manifest(&manifest);
+        untrackable(&id)?;
         if self.adds.contains_key(&id) {
             return Err(Error::AlreadyStaged(id));
         }
@@ -87,6 +88,7 @@ impl<'a> Transaction<'a> {
     }
 
     pub fn remove(&mut self, id: &PackageId) -> Result<(), Error> {
+        untrackable(id)?;
         if self.state.get(id).is_none() {
             return Err(Error::NotInstalled(id.clone()));
         }
@@ -246,6 +248,16 @@ impl Drop for Transaction<'_> {
             let _ = fs::remove_dir_all(&self.txn_dir);
         }
     }
+}
+
+// pkg_format::check_name admits "." and "..", and check_subpkg admits
+// any depth, so a parsed manifest can carry an id that recovery's plan
+// validator refuses. Refuse it here, before anything is staged.
+fn untrackable(id: &PackageId) -> Result<(), Error> {
+    check_id(id).map_err(|reason| Error::UntrackableId {
+        id: id.clone(),
+        reason,
+    })
 }
 
 fn mode_label(variant: &Option<String>) -> String {

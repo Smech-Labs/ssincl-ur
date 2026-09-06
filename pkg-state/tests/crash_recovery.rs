@@ -130,3 +130,28 @@ fn sigkill_after_removes_restores_pre_state() {
     );
     assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
 }
+
+#[test]
+fn sigkill_after_fsync_deep_subpkg_rolls_back() {
+    // A subpkg deeper than the plan validator's segment cap commits
+    // fine, so an interrupted commit over it left a plan.toml that
+    // Plan::read refused -- and recovery runs on every open, so
+    // State::open failed forever and no tool could reopen the store.
+    let sc = scenario();
+    let state_root = &sc.state_root;
+
+    let mut child = sc.spawn_parked_with(
+        "add-then-commit",
+        Some("after-fsync-before-marker"),
+        &["lang/en/US/x/y"],
+    );
+
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    let s = pkg_state::open(state_root).expect("deep-subpkg crash must not brick the store");
+    assert_eq!(s.list().count(), 0, "the partial add must roll back");
+    assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
+
+    pkg_state::open(state_root).expect("and the store must stay openable");
+}

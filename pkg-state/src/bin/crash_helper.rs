@@ -12,6 +12,7 @@
 //                                trigger the in-commit hook to park
 //        add-then-commit      -- add "crash-test:main", commit; expects
 //                                PKG_STATE_CRASH_AT env to trigger
+//   4. subpkg (optional, add-then-commit only; default "bin")
 //
 // The helper does not call libc::_exit; the parent SIGKILLs it via
 // std::process::Child::kill once it observes the ready marker. This
@@ -83,6 +84,7 @@ fn main() {
     let state_root = PathBuf::from(args.get(1).expect("missing state-root arg"));
     let ready_marker = PathBuf::from(args.get(2).expect("missing ready-marker arg"));
     let mode: &str = args.get(3).expect("missing mode arg");
+    let subpkg: &str = args.get(4).map(String::as_str).unwrap_or("bin");
 
     let mut state = pkg_state::open(&state_root).expect("open state");
     let mut txn = state.begin_transaction().expect("begin txn");
@@ -101,7 +103,7 @@ fn main() {
             txn.commit().expect("commit");
         }
         "add-then-commit" => {
-            txn.add(manifest("crash-test", "bin")).expect("add");
+            txn.add(manifest("crash-test", subpkg)).expect("add");
             txn.commit().expect("commit");
         }
         other => panic!("unknown mode: {other}"),

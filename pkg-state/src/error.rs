@@ -54,6 +54,14 @@ pub enum Error {
 
     #[error("transaction already finished")]
     TransactionFinished,
+
+    // Refused at the boundary rather than at commit: a plan naming an id
+    // that recovery's validator rejects would brick State::open forever.
+    #[error("package {id} cannot be tracked in the state store: {reason}")]
+    UntrackableId {
+        id: crate::PackageId,
+        reason: &'static str,
+    },
 }
 
 impl Error {
