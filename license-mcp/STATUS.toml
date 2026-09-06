@@ -2,8 +2,68 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-09-01"
+last_updated = "2026-09-05"
 notes = """
+2026-09-05: quality-only simplification pass (the workspace sweep). 14
+commits, 466a2129..58f0bc98, production code only. 299 tests green
+before and after -- none added, removed, weakened or ignored, checked
+mechanically against the run's diff. cargo clippy --all-targets went
+from 3 lib warnings (plus a 4th under --all-targets) to 1: model.rs's
+inherent from_str, a public name left deliberately.
+
+The MCP tool surface was proved frozen by execution, not inspection: a
+throwaway example reaching through mcp_client::surface() printed every
+tool's name, typed property list, required set, additionalProperties
+and description hash, run on a detached worktree at the baseline
+commit and again on the final tree. 15 tools, byte-identical both
+times.
+
+Three edits landed inside protected files and each was settled by a
+harness rather than an argument. scan.rs::first_utf8_snippet stopped
+shrinking its window a byte at a time (a binary file walked 8 KiB per
+byte, and every binary file in a tree reaches it) -- 85.2M
+differential cases, no divergence. scan.rs::has_grant_language folds
+ASCII instead of Unicode, dropping ~1.1 GB of transient allocation per
+gcc-class scan; exactly two Unicode code points lower into ASCII
+(U+212A, U+0130) and neither can make or break a GRANTS needle, then
+3.0M differential cases confirmed it. http.rs::scan_finish caches the
+representative's group key instead of recomputing grant_key over an
+8 KiB snippet on every group hit (~273k folds where a few thousand
+would do); a temporary runtime assertion proved the cached value equals
+the recomputed one, and corrupting it made both grouping tests fail.
+
+No journal write path was touched. Filtering the whole run's diff for
+SQL statement literals returns exactly one line, a SELECT COUNT(*)
+moving out of mcp.rs into a new Journal read helper -- no INSERT,
+UPDATE, DELETE, CREATE, BEGIN or COMMIT anywhere in the diff. Pattern
+promotion, retirement and blacklisting were read and left entirely
+alone, including the PROPOSED_TO_CURATED_MIN_HITS duplication, which
+is a one-line fix deliberately not taken.
+
+Other changes: corpus_stats counts rows instead of loading every
+pattern (license-api ran list_patterns_by_status four times and took
+.len(), materializing full snippet text to produce four integers, on
+the endpoint that is also the MCP client's startup probe); one
+ScanStats::matched() replaces two inline six-term sums of the same
+detection tiers; nine journal read helpers collect their rusqlite row
+iterator instead of pushing it; aggregate skip patterns no longer
+allocate a needle per (file x pattern); head() truncates in one pass;
+AggregateResult is built once rather than twice. Four doc comments
+were attached to the wrong item and are now on the right one.
+
+FOUND, NOT FIXED -- pattern_list's status filter is declared and
+silently dropped. The schema declares status and the description
+promises the filter; mcp_client.rs routes GET /patterns with no query
+string (unknown_group_list two lines below does it correctly), and
+http.rs::patterns_list calls list_all_patterns() unconditionally. So
+pattern_list(status="candidate") returns every pattern in the corpus,
+silently. It went unnoticed because the implementation that DOES
+honour status is mcp.rs::tool_pattern_list, which is unreachable from
+either binary, and the test proving the schema is satisfied drives that
+dead half. Filed rather than fixed: the pass was told not to implement
+missing functionality. Details, plus the ~500 unreachable lines in
+mcp.rs that are its root cause, in SIMPLIFY-OPENS.md.
+
 2026-09-01: license-mcp is a client. It takes --socket and
 --token-file, talks to license-api over its unix socket, and no longer
 opens /var/lib/dispatcher/license/journal.sqlite -- which it used to
