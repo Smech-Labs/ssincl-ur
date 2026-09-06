@@ -4,6 +4,100 @@ spec = "docs/components/pkg-state.md"
 progress_pct = 95
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (read-only coherence): the second of the three defects filed
+on 2026-09-04 is fixed. open_readonly was literally Self::load(root): it
+walked installed/ and believed it. commit renames every remove out of
+installed/ before it renames any add in, so a reader landing between
+those loops saw neither the removed packages nor the added ones -- a
+state that never committed. docs/components/pkg-state.md claimed "No
+partial state visible to other readers"; it was false.
+
+Two windows, and the second is why the shared-flock fix was rejected.
+With the writer alive it holds the exclusive flock, so a shared lock
+closes that half. With the writer SIGKILLed the kernel has already
+released the flock and the tree stays torn until a privileged writer
+happens to run recovery -- exactly the case this crate's recovery
+machinery exists for, and one no lock can help. A shared lock would also
+have made every reader block on pkg-install's transaction, which spans N
+manifest writes plus a full /proc walk.
+
+The fix reconstructs instead of locking. When a txn-* dir carries a
+plan.toml and no applied marker, open_readonly replays the same
+pre-commit steps the writing rollback replays, against its in-memory map:
+drop the planned adds, overlay the manifests the remove loop parked under
+backup/. No writes, no fsync, no lock. Permissions were checked, not
+assumed: ensure_dir is a bare create_dir_all, and on the live store both
+installed/ and installed.staging/ are 0755 root-owned, so a reader that
+can read one can read the other.
+
+One decision table, not two. classify_txn makes the three-way
+applied/not-started/interrupted call and pre_commit_steps turns a plan
+plus its txn dir into the adds to undo and the backups to restore;
+roll_back_per_plan now just replays those steps against the filesystem.
+Same order, same backup-present test, same fsync placement -- the four
+existing crash-recovery tests and the six edge_cases rollback fixtures
+are the proof, all unchanged and green.
+
+The overlay is in open_readonly, not in the shared load. open already
+recovers under the lock before it loads, so a txn dir still present at
+its walk belongs to another live writer; reconstructing that writer's
+pre-state into a State about to become the base of this process's own
+transaction would hand Transaction packages that are already gone (or
+already present) on disk, turning a stale read into a failed commit. A
+reader has no such downstream. The pre-existing race where a writer
+begins a transaction between open's recovery and its load is untouched.
+
+Two deliberate choices worth re-reading before changing them. The scan
+runs after the installed/ walk, not before: an overlay taken after the
+walk is provably the pre-commit state for any transaction still present
+and unapplied at scan time (the rename is atomic, so target-gone implies
+backup-present, and the backup cannot vanish while the txn dir stands),
+whereas a pre-walk scan can snapshot a backup set that is still empty and
+then produce a torn view. And an unreadable staging area or unparseable
+plan fails the open rather than falling back to the raw tree: a reader
+that cannot tell whether a commit is in flight cannot promise a coherent
+answer. Cost of that choice: pkg query/verify/list/search --installed/
+provenance/offline/check-update/stage-update now propagate an error on a
+store with a corrupt plan.toml, where before they listed a possibly-torn
+state. State::open already failed on such a store, so the machine was
+already unusable; pkg search's repo path and pkg triggers still degrade
+via let Ok(..) else.
+
+Residual and documented, not closed: a commit landing during the
+installed/ walk can yield the pre-commit state just as the post-commit
+one becomes true. Stale but coherent -- still pre- or post-, never
+partial. Closing it wants a commit generation counter, i.e. a new durable
+write in the commit path.
+
+Contract change, signature unchanged. open_readonly's behaviour is now
+"the last coherent committed state" rather than "whatever installed/
+holds". No consumer wanted the raw tree: pkg-cli's ten call sites all ask
+"what is installed", and pkg-install's manifest_source test reads back a
+settled store. upgrade.rs's reclaim_installed is strictly safer for it --
+it drops staged blobs keyed on the installed set, and a torn read could
+have dropped blobs a rollback still needs.
+
+Durability untouched: write ordering, fsync placement, temp-then-rename
+and lock acquisition are byte-identical.
+
+88 tests green (was 81). Seven added: three reader tests via a new
+swap-then-commit crash-helper mode (parked between the rename loops,
+parked after the renames with no applied marker, and after a SIGKILL with
+no writer having recovered in between -- all three confirmed to fail
+against the previous code), the settled-store case, and hand-built
+fixtures for the applied, never-started and unreadable-plan verdicts.
+cargo check and clippy --all-targets clean; pkg-cli, compose-core,
+pkg-install and pkg-gc all still check. The crate's pre-existing rustfmt
+drift is untouched.
+
+Docs updated in a separate commit: docs/components/pkg-state.md (the
+false invariant, split into the writer's lock and the reader's
+reconstruction, plus what open_readonly guarantees) and
+docs/man/pkg/pkg-state.5 (a READING A TORN STATE section; its "confirming
+no transaction is stuck" example claimed pkg -v list clears a leftover
+txn dir, which a reader has never done). docs/design/ carries no second
+copy of the rule -- checked.
+
 2026-09-05 (data-loss fix): 50225715. The first of the three defects
 filed on 2026-09-04 is fixed. Reproduced first: a subpkg of 5 or more
 segments passes pkg_format::check_subpkg (which caps bytes at 256, not
