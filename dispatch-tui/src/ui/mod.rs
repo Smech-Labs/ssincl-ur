@@ -1,8 +1,10 @@
-//! The signing tab. One list, one confirm dialog, one status line.
+//! The console shell: a tab bar, and the signing tab's list, confirm dialog
+//! and status line.
 
+pub mod maint;
 pub mod verify;
 
-use crate::client::LayoutApi;
+use crate::client::MaintApi;
 use crate::error::Error;
 use crate::ops::key::{self, Need, RepoTrust};
 use crate::term::{self, Key};
@@ -12,12 +14,14 @@ use std::io::Write;
 enum Tab {
     Signing,
     Verify,
+    Maint,
 }
 
 pub struct App<'a> {
-    api: &'a dyn LayoutApi,
+    api: &'a dyn MaintApi,
     tab: Tab,
     verify: verify::Verify,
+    maint: maint::Maint,
     socket: String,
     rows: Vec<RepoTrust>,
     cursor: usize,
@@ -42,11 +46,12 @@ impl Status {
 }
 
 impl<'a> App<'a> {
-    pub fn new(api: &'a dyn LayoutApi, socket: String, layout: deploy_env::Layout) -> App<'a> {
+    pub fn new(api: &'a dyn MaintApi, socket: String, layout: deploy_env::Layout) -> App<'a> {
         App {
             api,
             tab: Tab::Signing,
             verify: verify::Verify::new(layout),
+            maint: maint::Maint::new(),
             socket,
             rows: Vec::new(),
             cursor: 0,
@@ -107,8 +112,10 @@ impl<'a> App<'a> {
                 Key::Char('\t') => {
                     self.tab = match self.tab {
                         Tab::Signing => Tab::Verify,
-                        Tab::Verify => Tab::Signing,
+                        Tab::Verify => Tab::Maint,
+                        Tab::Maint => Tab::Signing,
                     };
+                    self.enter_tab();
                     continue;
                 }
                 Key::Char('1') => {
@@ -119,7 +126,22 @@ impl<'a> App<'a> {
                     self.tab = Tab::Verify;
                     continue;
                 }
+                Key::Char('3') => {
+                    self.tab = Tab::Maint;
+                    self.enter_tab();
+                    continue;
+                }
                 _ => {}
+            }
+            if self.tab == Tab::Maint {
+                match k {
+                    // `q` and Esc leave only when no dialog is open: the
+                    // dialog's own `n`/Esc closes it first, so a quit
+                    // keystroke can never double as an answer to it.
+                    Key::Char('q') | Key::Esc if self.maint.confirm.is_none() => return Ok(()),
+                    _ => self.maint.key(k, self.api),
+                }
+                continue;
             }
             if self.tab == Tab::Verify {
                 match k {
@@ -159,6 +181,15 @@ impl<'a> App<'a> {
         }
     }
 
+    /// Load a tab's data the first time it is opened. The maintenance tab
+    /// costs two extra API calls, so it is not paid for by an operator who
+    /// only came to sign a repo.
+    fn enter_tab(&mut self) {
+        if self.tab == Tab::Maint && self.maint.rows.is_empty() {
+            self.maint.refresh(self.api);
+        }
+    }
+
     /// Build the plan and show it. Nothing is written until the operator
     /// answers the dialog; a refusal never becomes a dialog at all.
     fn stage(&mut self) {
@@ -177,7 +208,7 @@ impl<'a> App<'a> {
         let Some(plan) = self.confirm.take() else {
             return;
         };
-        let outcome = key::apply(&plan, self.api);
+        let outcome = key::apply(&plan, self.api.as_layout());
         let _ = self.reload_rows();
         self.status = match outcome {
             Ok(o) if o.loaded => Status::Good(format!(
@@ -194,7 +225,7 @@ impl<'a> App<'a> {
     }
 
     fn reload(&mut self) {
-        let done = key::reload(self.api);
+        let done = key::reload(self.api.as_layout());
         let _ = self.reload_rows();
         self.status = match done {
             Ok(rows) => {
@@ -235,6 +266,11 @@ impl<'a> App<'a> {
         if self.tab == Tab::Verify {
             self.verify.frame(cols, rows, &mut s);
             s.push_str(&format!("\r\n{}\r\n", self.verify.keys()));
+            return s;
+        }
+        if self.tab == Tab::Maint {
+            self.maint.frame(cols, rows, &mut s);
+            s.push_str(&format!("\r\n{}\r\n", self.maint.keys()));
             return s;
         }
         s.push_str(&format!(
@@ -334,7 +370,7 @@ impl<'a> App<'a> {
         } else {
             s.push_str(&format!(
                 "  {}up/down{} move   {}p{} provision   {}r{} reload-trust   \
-                 {}g{} refresh   {}tab{} verify   {}q{} quit\r\n",
+                 {}g{} refresh   {}tab{} next tab   {}q{} quit\r\n",
                 term::CYAN,
                 term::RESET,
                 term::CYAN,
@@ -356,9 +392,13 @@ impl<'a> App<'a> {
 
     fn tab_bar(&self) -> String {
         let mut out = String::new();
-        for (i, (tab, name)) in [(Tab::Signing, "signing"), (Tab::Verify, "verify")]
-            .into_iter()
-            .enumerate()
+        for (i, (tab, name)) in [
+            (Tab::Signing, "signing"),
+            (Tab::Verify, "verify"),
+            (Tab::Maint, "maintenance"),
+        ]
+        .into_iter()
+        .enumerate()
         {
             if i > 0 {
                 out.push_str("  ");
@@ -393,44 +433,138 @@ fn trunc(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::Snapshot;
-    use std::cell::Cell;
+    use crate::client::{InFlight, LayoutApi, RepoPatch, Snapshot};
+    use std::cell::{Cell, RefCell};
     use std::path::Path;
 
-    struct Fake {
-        json: String,
+    /// A daemon stand-in that actually mutates, and that enforces the same
+    /// two refusals the real one does: the converge gate (which `override`
+    /// bypasses) and the live-floor check (which it does not). Without the
+    /// gate the maintenance tab's whole reason to exist would go untested.
+    pub(super) struct Fake {
+        snap: RefCell<Snapshot>,
+        jobs: RefCell<Vec<InFlight>>,
         honest_reload: bool,
         reloads: Cell<u32>,
+        /// Every mutating call, as "verb name force".
+        pub calls: RefCell<Vec<String>>,
     }
 
     impl Fake {
         fn new(dir: &Path, name: &str, keyed: bool) -> Fake {
+            Fake::from_json(&format!(
+                r#"{{"registries":[],"repos":[{{
+                    "name":"{name}","root":"/repos/{name}","kind":"native",
+                    "realizes":"buildroot","primary":true,"scratch_floor":false,
+                    "buildroot_repo":"Buildroot-4.5",
+                    "watch":{{"upstream":true,"cve":true,"bump":true,"malware":true}},
+                    "trust":{{"trust_root_path":"/trust/{name}.root.json",
+                             "has_signing_key":{keyed},"trust_root_present":false,
+                             "signing_key_path":"{}/{name}.seed"}}}}]}}"#,
+                dir.display()
+            ))
+        }
+
+        pub(super) fn from_json(json: &str) -> Fake {
             Fake {
-                json: format!(
-                    r#"{{"registries":[],"repos":[{{
-                        "name":"{name}","root":"/repos/{name}","kind":"native",
-                        "realizes":"buildroot","primary":true,"scratch_floor":false,
-                        "buildroot_repo":"Buildroot-4.5",
-                        "watch":{{"upstream":true,"cve":true,"bump":true,"malware":true}},
-                        "trust":{{"trust_root_path":"/trust/{name}.root.json",
-                                 "has_signing_key":{keyed},"trust_root_present":false,
-                                 "signing_key_path":"{}/{name}.seed"}}}}]}}"#,
-                    dir.display()
-                ),
+                snap: RefCell::new(serde_json::from_str(json).expect("fixture parses")),
+                jobs: RefCell::new(Vec::new()),
                 honest_reload: true,
                 reloads: Cell::new(0),
+                calls: RefCell::new(Vec::new()),
             }
+        }
+
+        /// The two-repo shape this tool was built for: 5.2 floors on 5.1,
+        /// 5.1 is the registry's primary, and both realize `buildroot`.
+        pub(super) fn stuck_buildroot() -> Fake {
+            let repo = |name: &str, primary: bool, floor: &str| {
+                format!(
+                    r#"{{"name":"{name}","root":"/repos/{name}","kind":"native",
+                        "realizes":"buildroot","primary":{primary},"scratch_floor":false,
+                        "buildroot_repo":"{floor}",
+                        "watch":{{"upstream":false,"cve":false,"bump":false,"malware":false}},
+                        "trust":{{"trust_root_path":"/t/{name}.json","has_signing_key":true,
+                                 "trust_root_present":true}}}}"#
+                )
+            };
+            let f = Fake::from_json(&format!(
+                r#"{{"registries":[],"repos":[{},{}]}}"#,
+                repo("Buildroot-5.1", true, "Buildroot-4.5"),
+                repo("Buildroot-5.2", false, "Buildroot-5.1")
+            ));
+            // A run on each: both generations are stuck, which is what makes
+            // each one's own removal gated. A job on 5.1 alone would leave
+            // 5.2 ungated, because 5.2's blast radius does not include its
+            // own floor -- only what floors on it.
+            f.jobs.borrow_mut().extend([
+                InFlight {
+                    job_id: "job-1".into(),
+                    run_id: "run-1".into(),
+                    repo: "Buildroot-5.1".into(),
+                    recipe: "zstd".into(),
+                    state: "running".into(),
+                },
+                InFlight {
+                    job_id: "job-2".into(),
+                    run_id: "run-2".into(),
+                    repo: "Buildroot-5.2".into(),
+                    recipe: "python".into(),
+                    state: "pending".into(),
+                },
+            ]);
+            f
         }
 
         fn deaf(mut self) -> Fake {
             self.honest_reload = false;
             self
         }
+
+        /// Repos whose in-flight builds the gate weighs: the target plus
+        /// everything that floors on it, transitively.
+        fn radius(&self, name: &str) -> Vec<String> {
+            let snap = self.snap.borrow();
+            let mut out = vec![name.to_string()];
+            let mut i = 0;
+            while i < out.len() {
+                let cur = out[i].clone();
+                for r in &snap.repos {
+                    if r.buildroot_repo.as_deref() == Some(cur.as_str()) && !out.contains(&r.name) {
+                        out.push(r.name.clone());
+                    }
+                }
+                i += 1;
+            }
+            out
+        }
+
+        fn gate(&self, name: &str, force: bool) -> Result<(), Error> {
+            if force {
+                return Ok(());
+            }
+            let radius = self.radius(name);
+            let n = self
+                .jobs
+                .borrow()
+                .iter()
+                .filter(|j| radius.contains(&j.repo))
+                .count();
+            if n == 0 {
+                return Ok(());
+            }
+            Err(Error::Api {
+                method: "PATCH".into(),
+                path: format!("/api/v1/layout/repos/{name}"),
+                status: 409,
+                body: format!("topology change refused: {n} still converging"),
+            })
+        }
     }
 
     impl LayoutApi for Fake {
         fn snapshot(&self) -> Result<Snapshot, Error> {
-            Ok(serde_json::from_str(&self.json).expect("fixture parses"))
+            Ok(self.snap.borrow().clone())
         }
 
         fn reload_trust(&self) -> Result<Snapshot, Error> {
@@ -443,7 +577,104 @@ mod tests {
                     }
                 }
             }
+            *self.snap.borrow_mut() = snap.clone();
             Ok(snap)
+        }
+    }
+
+    impl MaintApi for Fake {
+        fn as_layout(&self) -> &dyn LayoutApi {
+            self
+        }
+
+        fn in_flight(&self) -> Result<Vec<InFlight>, Error> {
+            Ok(self.jobs.borrow().clone())
+        }
+
+        fn patch_repo(
+            &self,
+            name: &str,
+            patch: &RepoPatch,
+            force: bool,
+        ) -> Result<Snapshot, Error> {
+            self.calls
+                .borrow_mut()
+                .push(format!("patch {name} {force}"));
+            self.gate(name, force)?;
+            {
+                let mut snap = self.snap.borrow_mut();
+                let r = snap
+                    .repos
+                    .iter_mut()
+                    .find(|r| r.name == name)
+                    .expect("patched repo exists");
+                if let Some(v) = &patch.realizes {
+                    r.realizes = v.clone();
+                }
+                if let Some(v) = &patch.buildroot_repo {
+                    r.buildroot_repo = v.clone();
+                }
+                if let Some(v) = patch.primary {
+                    r.primary = v;
+                }
+                if let Some(v) = patch.watch_upstream {
+                    r.watch.upstream = v;
+                }
+                if let Some(v) = patch.watch_cve {
+                    r.watch.cve = v;
+                }
+                if let Some(v) = patch.watch_bump {
+                    r.watch.bump = v;
+                }
+                if let Some(v) = patch.watch_malware {
+                    r.watch.malware = v;
+                }
+            }
+            self.snapshot()
+        }
+
+        fn delete_repo(&self, name: &str, force: bool) -> Result<Snapshot, Error> {
+            self.calls
+                .borrow_mut()
+                .push(format!("delete {name} {force}"));
+            let floored: Vec<String> = self
+                .snap
+                .borrow()
+                .repos
+                .iter()
+                .filter(|r| r.buildroot_repo.as_deref() == Some(name))
+                .map(|r| r.name.clone())
+                .collect();
+            // The live-floor check runs before the gate and override never
+            // reaches it -- the same order the daemon uses.
+            if !floored.is_empty() {
+                return Err(Error::Api {
+                    method: "DELETE".into(),
+                    path: format!("/api/v1/layout/repos/{name}"),
+                    status: 409,
+                    body: format!(
+                        "stage repo {name} is a live floor for: {}",
+                        floored.join(", ")
+                    ),
+                });
+            }
+            self.gate(name, force)?;
+            self.snap.borrow_mut().repos.retain(|r| r.name != name);
+            self.snapshot()
+        }
+
+        fn cancel_run(&self, job_id: &str) -> Result<(), Error> {
+            self.calls.borrow_mut().push(format!("cancel {job_id}"));
+            let run = self
+                .jobs
+                .borrow()
+                .iter()
+                .find(|j| j.job_id == job_id)
+                .map(|j| j.run_id.clone());
+            if let Some(run) = run {
+                self.jobs.borrow_mut().retain(|j| j.run_id != run);
+            }
+            Ok(())
         }
     }
 
@@ -643,6 +874,239 @@ mod verify_tab_tests {
         for (c, r) in [(1u16, 1u16), (2, 3), (20, 12), (400, 200)] {
             let mut s = String::new();
             v.frame(c, r, &mut s);
+        }
+    }
+}
+
+#[cfg(test)]
+mod maint_tab_tests {
+    use super::maint::Maint;
+    use super::tests::Fake;
+    use crate::ops::maint::Action;
+    use crate::term::Key;
+
+    fn tab(api: &Fake) -> Maint {
+        let mut m = Maint::new();
+        m.refresh(api);
+        m
+    }
+
+    fn select(m: &mut Maint, name: &str) {
+        m.cursor = m
+            .rows
+            .iter()
+            .position(|r| r.name == name)
+            .expect("repo in list");
+    }
+
+    #[test]
+    fn the_list_shows_routing_and_what_is_building() {
+        let api = Fake::stuck_buildroot();
+        let m = tab(&api);
+        let mut s = String::new();
+        m.frame(120, 40, &mut s);
+        assert!(s.contains("Buildroot-5.1"), "{s}");
+        assert!(s.contains("buildroot"), "{s}");
+        // 5.2 floors on 5.1, so 5.1's row names it.
+        assert!(s.contains("Buildroot-5.2"), "{s}");
+        assert!(m.status_text().contains("2 job(s) running or pending"));
+    }
+
+    /// The exact wall the operator hit: deleting the floor of a live repo.
+    /// It must be refused locally, name the dependent, and say plainly that
+    /// override is not the answer -- otherwise the next thing tried is `o`.
+    #[test]
+    fn deleting_a_live_floor_is_refused_and_says_override_will_not_help() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        select(&mut m, "Buildroot-5.1");
+        m.key(Key::Char('x'), &api);
+        assert!(m.confirm.is_none(), "a refusal must not become a dialog");
+        let msg = m.status_text();
+        assert!(msg.contains("Buildroot-5.2"), "{msg}");
+        assert!(msg.contains("override does not bypass"), "{msg}");
+        assert!(
+            api.calls.borrow().is_empty(),
+            "nothing should have been sent"
+        );
+    }
+
+    /// The other half of the wall: detaching the primary realizer while a
+    /// sibling still realizes the registry.
+    #[test]
+    fn detaching_the_primary_is_refused_while_a_sibling_still_realizes() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        select(&mut m, "Buildroot-5.1");
+        m.key(Key::Char('d'), &api);
+        assert!(m.confirm.is_none());
+        let msg = m.status_text();
+        assert!(msg.contains("primary realizer"), "{msg}");
+        assert!(msg.contains("override does not help"), "{msg}");
+    }
+
+    #[test]
+    fn a_gated_action_says_so_before_it_is_confirmed() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        select(&mut m, "Buildroot-5.2");
+        m.key(Key::Char('x'), &api);
+        let p = m.confirm.as_ref().expect("dialog opened");
+        assert!(p.needs_override(), "5.2 has a run in flight");
+        let mut s = String::new();
+        m.frame(120, 40, &mut s);
+        assert!(s.contains("converge gate will refuse"), "{s}");
+        assert!(s.contains("override is not armed"), "{s}");
+    }
+
+    #[test]
+    fn confirming_without_arming_sends_no_override_and_reports_the_refusal() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        select(&mut m, "Buildroot-5.2");
+        m.key(Key::Char('x'), &api);
+        m.key(Key::Char('y'), &api);
+        assert_eq!(
+            api.calls.borrow().as_slice(),
+            ["delete Buildroot-5.2 false"]
+        );
+        let msg = m.status_text();
+        assert!(msg.contains("the daemon refused"), "{msg}");
+        assert!(msg.contains("converge gate"), "{msg}");
+        assert_eq!(m.rows.len(), 2, "nothing was removed");
+    }
+
+    #[test]
+    fn arming_override_forces_the_delete_through() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        select(&mut m, "Buildroot-5.2");
+        m.key(Key::Char('o'), &api);
+        assert!(m.armed);
+        m.key(Key::Char('x'), &api);
+        m.key(Key::Char('y'), &api);
+        assert_eq!(api.calls.borrow().as_slice(), ["delete Buildroot-5.2 true"]);
+        let msg = m.status_text();
+        assert!(msg.contains("removed from the topology"), "{msg}");
+        assert!(msg.contains("forced past the converge gate"), "{msg}");
+        assert_eq!(m.rows.len(), 1, "the list refreshed");
+    }
+
+    /// Override must not persist. An armed console is one keystroke away
+    /// from forcing a change nobody weighed.
+    #[test]
+    fn override_disarms_itself_after_one_action() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        select(&mut m, "Buildroot-5.2");
+        m.key(Key::Char('o'), &api);
+        m.key(Key::Char('x'), &api);
+        m.key(Key::Char('y'), &api);
+        assert!(
+            !m.armed,
+            "override must not survive the action it was armed for"
+        );
+        let mut s = String::new();
+        m.frame(120, 40, &mut s);
+        assert!(!s.contains("OVERRIDE ARMED"), "{s}");
+    }
+
+    /// The whole teardown, in the order the tool derives, against a fake
+    /// that enforces the same refusals the daemon does.
+    #[test]
+    fn the_full_teardown_succeeds_in_dependent_first_order() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+
+        select(&mut m, "Buildroot-5.2");
+        m.key(Key::Char('o'), &api);
+        m.key(Key::Char('x'), &api);
+        m.key(Key::Char('y'), &api);
+        assert_eq!(m.rows.len(), 1);
+
+        // With 5.2 gone, 5.1 is neither a live floor nor a primary with
+        // siblings, so it plans cleanly.
+        select(&mut m, "Buildroot-5.1");
+        m.key(Key::Char('o'), &api);
+        m.key(Key::Char('x'), &api);
+        assert!(
+            m.confirm.is_some(),
+            "5.1 should now be deletable: {}",
+            m.status_text()
+        );
+        m.key(Key::Char('y'), &api);
+        assert!(m.rows.is_empty(), "{}", m.status_text());
+    }
+
+    /// Cancelling the runs clears the gate honestly, so the same delete
+    /// then goes through with no override at all.
+    #[test]
+    fn cancelling_the_runs_opens_the_gate_without_override() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        select(&mut m, "Buildroot-5.2");
+        m.key(Key::Char('c'), &api);
+        m.key(Key::Char('y'), &api);
+        assert!(
+            m.status_text().contains("cancelled 1 run"),
+            "{}",
+            m.status_text()
+        );
+
+        m.key(Key::Char('x'), &api);
+        let p = m.confirm.as_ref().expect("dialog opened");
+        assert!(!p.needs_override(), "nothing is building any more");
+        m.key(Key::Char('y'), &api);
+        assert_eq!(m.rows.len(), 1, "{}", m.status_text());
+        assert!(
+            api.calls
+                .borrow()
+                .iter()
+                .any(|c| c == "delete Buildroot-5.2 false"),
+            "{:?}",
+            api.calls.borrow()
+        );
+    }
+
+    #[test]
+    fn quiescing_a_repo_says_it_does_not_stop_convergence() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        select(&mut m, "Buildroot-5.1");
+        // Every flag is already off in this fixture, so `w` resumes.
+        m.key(Key::Char('w'), &api);
+        let p = m.confirm.as_ref().expect("dialog opened");
+        assert_eq!(p.action, Action::Resume);
+        assert!(
+            p.notes
+                .iter()
+                .any(|n| n.contains("do NOT gate convergence")),
+            "{:?}",
+            p.notes
+        );
+        assert!(!p.needs_override(), "watch edits are never gated");
+    }
+
+    #[test]
+    fn enter_does_not_answer_the_dialog() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        select(&mut m, "Buildroot-5.2");
+        m.key(Key::Char('x'), &api);
+        m.key(Key::Enter, &api);
+        assert!(m.confirm.is_some(), "Enter must not confirm");
+        assert!(api.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_terminal_too_narrow_to_draw_does_not_panic() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        m.armed = true;
+        m.key(Key::Char('x'), &api);
+        for (c, r) in [(1u16, 1u16), (2, 3), (8, 10), (400, 200)] {
+            let mut s = String::new();
+            m.frame(c, r, &mut s);
         }
     }
 }

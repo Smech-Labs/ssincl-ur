@@ -1,10 +1,88 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-tui.md"
-progress_pct = 55
+progress_pct = 70
 last_invocation_works = true
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (the maintenance tab):
+
+Third operation: emergency per-repo maintenance, including the layout
+mutations the daemon refuses. The dispatcher converge-gates every
+resolution-affecting change while a repo in its blast radius is converging
+and `?override=true` is the escape hatch; dispatch-web cannot set that
+flag, so a repo whose convergence is itself stuck is unreachable from the
+SPA -- the thing blocking the change is the thing the change would stop.
+That is squarely "what the SPAs cannot do", so it belongs here even though
+topology editing generally does not.
+
+The hard part is not the override, it is that 409 means two unrelated
+things. `validate()` runs BEFORE the gate, and override does not touch it.
+Three validator rules interlock:
+
+- A realizing repo must have a floor. So clearing `buildroot_repo` alone
+  on a repo that still realizes something can never succeed -- which is
+  exactly the "I can't remove the floor" wall. `detach` therefore clears
+  realizes, primary and the floor in ONE patch; they move together or not
+  at all.
+- A realized registry needs exactly one primary. Removing the primary
+  while a sibling still realizes it leaves zero, so the order is
+  dependent-first, and preflight says which repo to take out first.
+- Delete refuses while anything floors on the repo, and override never
+  reaches that check either.
+
+Preflight encodes all three and says plainly when override will not help,
+because an operator who meets these as a bare 409 will reach for override
+next and fail identically. Blast radius (the repo plus its transitive
+reverse-floor closure) is computed locally too, so the dialog states
+whether the gate will refuse before anything is sent -- but the daemon is
+still the authority, and `explain()` annotates its 409 either way.
+
+Override is armed as a separate visible gesture (`o`), shown in reverse
+red, and disarms itself after every committed action. It is never a mode
+the console can be left sitting in: forcing a change past the gate is the
+one operation here that can land mixed-lineage output in a repo.
+
+Also included because they are the honest alternative to forcing: `c`
+cancels every run building into a repo, which clears the gate legitimately
+(the daemon cancels the whole run a job belongs to, not the single job),
+and `w` toggles the watch flags. The watch note says out loud that those
+flags do NOT gate convergence -- they steer the watchers; a repo that
+realizes a registry keeps being converged with every flag off. Detach is
+what stops it. Buildroot-5.1/5.2 had all four off and were still
+converging, so the misconception is a live one.
+
+Every verb is also non-interactive, and prints its plan and STOPS unless
+`--yes` is passed. The dry run is the default because the plan is the
+valuable part: it derives the teardown order rather than making the
+operator rediscover it one 409 at a time.
+
+The daemon does not filter jobs by repo, only by run and registry, so the
+job -> run -> stage_repo join happens client-side -- the same one
+converge_gate::in_flight_blockers does server-side. A job whose run is
+missing from the run list is kept as unattributed rather than dropped;
+understating the blast radius is the wrong way to be wrong here.
+
+Tests: 12 in tests/maint_ops.rs over preflight (both unbypassable
+refusals, transitive blast radius in both directions, partial-cancel
+reporting, the no-op refusals) plus 13 over the tab. The tab's fake daemon
+enforces the real refusal ORDER -- live-floor check before the gate,
+override bypassing only the latter -- so the arming behaviour and the full
+dependent-first teardown are exercised end to end. Crate total 62.
+
+Live state when this landed: Buildroot-5.2 was removed through the graph
+editor by the maintainer (its blast radius was only itself, and nothing
+was in flight, so the gate was open). Buildroot-5.1 is now the sole
+realizer of `buildroot` with nothing floored on it, and plans cleanly with
+no override needed. Not run from here -- deleting a repo is the
+maintainer's call.
+
+Surfaced, not fixed (dispatcher's lane): pin-reconcile and sets-reconcile
+log "stage repo Buildroot-5.1 not configured" every cycle while that repo
+is present in topology.toml and reported by GET /api/v1/layout. Something
+in those two reconcilers resolves stage repos from a source that does not
+see it.
+
 2026-09-05 (the verify tab):
 
 Second operation: cryptographic verification of the whole deployment,

@@ -25,7 +25,83 @@ pub struct Repo {
     pub primary: bool,
     #[serde(default)]
     pub buildroot_repo: Option<String>,
+    #[serde(default)]
+    pub scratch_floor: bool,
+    #[serde(default)]
+    pub watch: Watch,
     pub trust: Trust,
+}
+
+/// Per-watcher opt-out flags. `malware` gates a build criterion rather than
+/// a watcher, but the daemon groups it here and so does this.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct Watch {
+    #[serde(default)]
+    pub upstream: bool,
+    #[serde(default)]
+    pub cve: bool,
+    #[serde(default)]
+    pub bump: bool,
+    #[serde(default)]
+    pub malware: bool,
+}
+
+impl Watch {
+    pub fn any(&self) -> bool {
+        self.upstream || self.cve || self.bump || self.malware
+    }
+}
+
+/// One in-flight job, joined to the stage repo its run targets. The daemon
+/// filters jobs by run and registry but not by repo, so the join happens
+/// here -- the same one `converge_gate::in_flight_blockers` does server-side
+/// to decide whether to refuse a mutation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InFlight {
+    pub job_id: String,
+    pub run_id: String,
+    pub repo: String,
+    pub recipe: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Job {
+    pub id: String,
+    pub run_id: String,
+    #[serde(default)]
+    pub recipe: String,
+    #[serde(default)]
+    pub state: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Run {
+    pub id: String,
+    #[serde(default)]
+    pub stage_repo: String,
+}
+
+/// A sparse repo patch. Every field is a `double_option` on the wire: absent
+/// leaves the field alone, `null` clears it. Serializing `Some(None)` as
+/// `null` is the only way to say "unset", which is exactly what tearing a
+/// repo out of the topology needs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct RepoPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub realizes: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buildroot_repo: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watch_upstream: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watch_cve: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watch_bump: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watch_malware: Option<bool>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -87,13 +163,16 @@ impl Uds {
             .map_err(|e| Error::Mint(e.to_string()))
     }
 
-    fn call(
+    /// One request, returning the raw body. Any status outside 2xx becomes an
+    /// `Error::Api` carrying the code, so a caller can tell the converge
+    /// gate's 409 apart from a 404 and say something useful about it.
+    fn raw(
         &self,
         method: &str,
         path: &str,
         role: Role,
         body: Option<&[u8]>,
-    ) -> Result<Snapshot, Error> {
+    ) -> Result<Vec<u8>, Error> {
         let bearer = format!("Bearer {}", self.token(role)?);
         let mut headers: Vec<(&str, &str)> = vec![("authorization", &bearer)];
         if body.is_some() {
@@ -106,7 +185,7 @@ impl Uds {
                 socket: self.socket.clone(),
                 source,
             })?;
-        if resp.status != 200 {
+        if !(200..300).contains(&resp.status) {
             return Err(Error::Api {
                 method: method.to_string(),
                 path: path.to_string(),
@@ -117,8 +196,49 @@ impl Uds {
                     .collect(),
             });
         }
-        serde_json::from_slice(&resp.body).map_err(|e| Error::Wire(e.to_string()))
+        Ok(resp.body)
     }
+
+    fn call<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        role: Role,
+        body: Option<&[u8]>,
+    ) -> Result<T, Error> {
+        let bytes = self.raw(method, path, role, body)?;
+        serde_json::from_slice(&bytes).map_err(|e| Error::Wire(e.to_string()))
+    }
+}
+
+/// The maintenance surface: the in-flight picture, and the layout mutations
+/// that carry the converge gate's `override` flag.
+///
+/// Split from [`LayoutApi`] because these are the operations that can force
+/// a change past a refusal. Keeping them behind their own trait means a test
+/// fake for the signing ceremony cannot accidentally acquire them.
+pub trait MaintApi: LayoutApi {
+    /// This same object as its supertrait. The workspace's MSRV predates
+    /// trait upcasting, so the signing ceremony -- which takes a plain
+    /// `&dyn LayoutApi` -- needs it spelled out.
+    fn as_layout(&self) -> &dyn LayoutApi;
+
+    /// Running and pending jobs, joined to the stage repo each one targets.
+    fn in_flight(&self) -> Result<Vec<InFlight>, Error>;
+
+    /// `PATCH /api/v1/layout/repos/{name}`. `force` sets `?override=true`.
+    fn patch_repo(&self, name: &str, patch: &RepoPatch, force: bool) -> Result<Snapshot, Error>;
+
+    /// `DELETE /api/v1/layout/repos/{name}`. `force` sets `?override=true`.
+    fn delete_repo(&self, name: &str, force: bool) -> Result<Snapshot, Error>;
+
+    /// `DELETE /api/v1/jobs/{id}`, which the daemon reads as "cancel the
+    /// whole run this job belongs to".
+    fn cancel_run(&self, job_id: &str) -> Result<(), Error>;
+}
+
+fn gate(force: bool) -> &'static str {
+    if force { "?override=true" } else { "" }
 }
 
 impl LayoutApi for Uds {
@@ -133,5 +253,73 @@ impl LayoutApi for Uds {
             Role::Admin,
             Some(b""),
         )
+    }
+}
+
+impl MaintApi for Uds {
+    fn as_layout(&self) -> &dyn LayoutApi {
+        self
+    }
+
+    fn in_flight(&self) -> Result<Vec<InFlight>, Error> {
+        let runs: Vec<Run> = self.call("GET", "/api/v1/runs", Role::Viewer, None)?;
+        let repo_of: std::collections::HashMap<&str, &str> = runs
+            .iter()
+            .map(|r| (r.id.as_str(), r.stage_repo.as_str()))
+            .collect();
+
+        let mut out = Vec::new();
+        for state in ["running", "pending"] {
+            let jobs: Vec<Job> = self.call(
+                "GET",
+                &format!("/api/v1/jobs?state={state}"),
+                Role::Viewer,
+                None,
+            )?;
+            for j in jobs {
+                // A job whose run is not in the run list has no repo to
+                // attribute it to. Dropping it would understate the blast
+                // radius, so it is kept with an empty repo and rendered as
+                // unattributed rather than silently vanishing.
+                let repo = repo_of.get(j.run_id.as_str()).copied().unwrap_or("");
+                out.push(InFlight {
+                    job_id: j.id,
+                    run_id: j.run_id,
+                    repo: repo.to_string(),
+                    recipe: j.recipe,
+                    state: j.state,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn patch_repo(&self, name: &str, patch: &RepoPatch, force: bool) -> Result<Snapshot, Error> {
+        let body = serde_json::to_vec(patch).map_err(|e| Error::Wire(e.to_string()))?;
+        self.call(
+            "PATCH",
+            &format!("/api/v1/layout/repos/{name}{}", gate(force)),
+            Role::Admin,
+            Some(&body),
+        )
+    }
+
+    fn delete_repo(&self, name: &str, force: bool) -> Result<Snapshot, Error> {
+        self.call(
+            "DELETE",
+            &format!("/api/v1/layout/repos/{name}{}", gate(force)),
+            Role::Admin,
+            None,
+        )
+    }
+
+    fn cancel_run(&self, job_id: &str) -> Result<(), Error> {
+        self.raw(
+            "DELETE",
+            &format!("/api/v1/jobs/{job_id}"),
+            Role::Operator,
+            None,
+        )?;
+        Ok(())
     }
 }

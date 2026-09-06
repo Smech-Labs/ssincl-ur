@@ -2,8 +2,9 @@
 //! so they can be scripted and so the interactive path is not the only way
 //! to reach them.
 
-use dispatch_tui::client::{LayoutApi, Uds};
+use dispatch_tui::client::{LayoutApi, MaintApi, Uds};
 use dispatch_tui::ops::key::{self, Need};
+use dispatch_tui::ops::maint::{self, Action};
 use dispatch_tui::ops::verify;
 use dispatch_tui::term;
 use dispatch_tui::ui::App;
@@ -16,6 +17,12 @@ usage: dispatch-tui [--root PATH] [<command>]
   status                every repo's trust posture
   provision <repo>      mint and install a signing key, then reload trust
   reload                reload-trust only, for a seed already on disk
+  maint                 every repo's routing and what is building into it
+  detach <repo>         clear realizes + floor + primary in one patch
+  delete-repo <repo>    remove a repo from the topology
+  cancel <repo>         cancel every run building into a repo
+  quiesce <repo>        turn every watch flag off
+  resume <repo>         turn every watch flag on
   verify [quick|pins|full] [--contents]
                         verify the deployment cryptographically. quick =
                         chain + signatures over the current pins; pins =
@@ -23,6 +30,10 @@ usage: dispatch-tui [--root PATH] [<command>]
                         also hashes each file inside every payload, which
                         costs hours rather than minutes.
   version
+
+Every maintenance verb prints its plan and stops. Add --yes to run it, and
+--force to set the daemon's `?override=true`, which pushes a routing change
+past the converge gate while the repo is still building.
 
 Key material is written to the daemon's gated trust key directory, which
 the layout API deliberately cannot touch. That directory belongs to the
@@ -50,6 +61,23 @@ fn main() -> ExitCode {
         Some("status") => status(&api),
         Some("reload") => reload(&api),
         Some("verify") => verify(&layout, &args[1..]),
+        Some("maint") => maint_list(&api),
+        Some(v @ ("detach" | "delete-repo" | "cancel" | "quiesce" | "resume")) => {
+            let action = match v {
+                "detach" => Action::Detach,
+                "delete-repo" => Action::Delete,
+                "cancel" => Action::Cancel,
+                "quiesce" => Action::Quiesce,
+                _ => Action::Resume,
+            };
+            match args.iter().skip(1).find(|a| !a.starts_with("--")) {
+                Some(repo) => maint_run(&api, repo, action, &args[1..]),
+                None => {
+                    eprintln!("dispatch-tui: {v} needs a repo name");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("provision") => match args.get(1) {
             Some(repo) => provision(&api, repo),
             None => {
@@ -231,6 +259,108 @@ fn verify(layout: &deploy_env::Layout, rest: &[String]) -> ExitCode {
     } else {
         println!("{bad} finding(s)");
         ExitCode::FAILURE
+    }
+}
+
+fn maint_states(
+    api: &(impl MaintApi + ?Sized),
+) -> Result<Vec<maint::RepoState>, dispatch_tui::Error> {
+    let snap = api.snapshot()?;
+    let jobs = api.in_flight()?;
+    let mut rows = maint::survey(&snap, &jobs);
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(rows)
+}
+
+fn maint_list(api: &dyn MaintApi) -> ExitCode {
+    let rows = match maint_states(api) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "{:<24} {:<11} {:<5} {:<18} {:<5} {:<7} FLOOR FOR",
+        "REPO", "REALIZES", "PRIM", "FLOOR", "WATCH", "BUILDING"
+    );
+    for r in &rows {
+        println!(
+            "{:<24} {:<11} {:<5} {:<18} {:<5} {:<7} {}",
+            r.name,
+            r.realizes.as_deref().unwrap_or("-"),
+            if r.primary { "yes" } else { "-" },
+            r.floor.as_deref().unwrap_or("-"),
+            if r.watch.any() { "on" } else { "off" },
+            if r.in_flight.is_empty() {
+                "-".to_string()
+            } else {
+                r.in_flight.len().to_string()
+            },
+            if r.floor_for.is_empty() {
+                "-".to_string()
+            } else {
+                r.floor_for.join(", ")
+            }
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+fn maint_run(api: &dyn MaintApi, repo: &str, action: Action, rest: &[String]) -> ExitCode {
+    let yes = rest.iter().any(|a| a == "--yes");
+    let force = rest.iter().any(|a| a == "--force");
+
+    let rows = match maint_states(api) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let plan = match maint::plan(&rows, repo, action) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    println!("{}: {}", plan.action.verb(), plan.summary);
+    for n in &plan.notes {
+        println!("  - {n}");
+    }
+    if plan.needs_override() {
+        println!(
+            "  ! the converge gate will refuse this: {} job(s) in flight",
+            plan.blockers.len()
+        );
+        for j in maint::distinct_runs(&plan.blockers) {
+            println!("    {} {} (run {})", j.repo, j.recipe, j.run_id);
+        }
+        if !force {
+            println!("  ! add --force to override the gate");
+        }
+    }
+    if !yes {
+        println!("\nnothing done. add --yes to run it.");
+        return ExitCode::SUCCESS;
+    }
+    if plan.needs_override() && !force {
+        eprintln!("dispatch-tui: refusing to run a gated change without --force");
+        return ExitCode::FAILURE;
+    }
+
+    let live = rows.iter().find(|s| s.name == repo).expect("planned repo");
+    match maint::apply(&plan, live, api, force) {
+        Ok(o) => {
+            println!("{}{}", o.detail, if o.forced { " (forced)" } else { "" });
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 
