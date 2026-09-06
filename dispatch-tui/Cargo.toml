@@ -25,6 +25,16 @@ autobuilder-api = { path = "../autobuilder-api" }
 # Seeds are minted here rather than shelling to `openssl rand`, so the
 # secret is a Zeroizing buffer that never reaches argv, a pipe or a log.
 pkg-sign = { path = "../pkg-sign" }
+# The verifier reads the repo tree and topology.toml directly rather than
+# asking the daemon, so it stays correct when the daemon is what is in
+# doubt. These are the formats it has to read to do that.
+pkg-tuf = { path = "../pkg-tuf" }
+pkg-format = { path = "../pkg-format" }
+# Stage 4 only: per-file hashes inside a payload, via verify_only (no
+# extraction, nothing written).
+pkg-payload = { path = "../pkg-payload" }
+sha2 = { workspace = true }
+toml = { workspace = true }
 version-stamp = { path = "../version-stamp" }
 hex = { workspace = true }
 serde = { workspace = true }

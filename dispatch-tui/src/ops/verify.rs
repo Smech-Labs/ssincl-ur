@@ -1,0 +1,910 @@
+//! Cryptographic verification of the whole deployment.
+//!
+//! `repo_server::Repo::validate` already covers referential integrity, but
+//! it takes every blob's sha256 from its FILENAME and never opens the file,
+//! so bit rot, a truncated rsync and a swapped payload are all invisible to
+//! it. This opens things.
+//!
+//! Two rules shape it.
+//!
+//! Authority flows downward. The operator-installed anchor vouches for the
+//! root, the root authorizes the keys, the keys sign the metadata, the
+//! signed targets pin the manifests, and only then does a manifest's claim
+//! about its payload mean anything. Hashing a payload against a manifest
+//! whose signature was never checked is self-consistency, not verification:
+//! it passes on a repo an attacker re-signed with their own key.
+//!
+//! Nothing here asks the daemon. Topology comes from `topology.toml` and
+//! everything else from the repo tree, because this is what an operator
+//! runs when the daemon is the thing they doubt.
+
+use crate::error::Error;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    /// The operator-installed anchor, and the repo's own root rotation.
+    Anchor,
+    /// targets / snapshot / timestamp signatures, bindings and expiry.
+    Chain,
+    /// Each manifest: pinned bytes, and an Ed25519 signature by a key the
+    /// root authorizes.
+    Manifests,
+    /// Each referenced payload blob's bytes hash to its claimed sha256.
+    Payloads,
+    /// Per-file hashes inside each payload. Opt-in; an order of magnitude
+    /// slower than everything above put together.
+    Contents,
+}
+
+impl Stage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Stage::Anchor => "anchor",
+            Stage::Chain => "chain",
+            Stage::Manifests => "manifests",
+            Stage::Payloads => "payloads",
+            Stage::Contents => "contents",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Breadth {
+    /// Only what the signed `targets.json` pins -- what a client resolves
+    /// against today. Every entry carries a hash pin, so this is the
+    /// strongest check as well as the cheapest.
+    Current,
+    /// Every manifest in `pkgs/`, superseded NVRs included. Those are not
+    /// in `targets.json`, so they get a signature check with no pin behind
+    /// it -- weaker by necessity, and worth saying so.
+    All,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    pub depth: Stage,
+    pub breadth: Breadth,
+    pub contents: bool,
+}
+
+impl Options {
+    /// Chain and signatures over the current pins. Seconds.
+    pub fn quick() -> Options {
+        Options {
+            depth: Stage::Manifests,
+            breadth: Breadth::Current,
+            contents: false,
+        }
+    }
+
+    /// Adds payload hashing, still only what is currently pinned.
+    pub fn pins() -> Options {
+        Options {
+            depth: Stage::Payloads,
+            breadth: Breadth::Current,
+            contents: false,
+        }
+    }
+
+    /// Everything, every NVR.
+    pub fn full() -> Options {
+        Options {
+            depth: Stage::Payloads,
+            breadth: Breadth::All,
+            contents: false,
+        }
+    }
+
+    fn runs(&self, s: Stage) -> bool {
+        if s == Stage::Contents {
+            return self.contents;
+        }
+        s <= self.depth
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub repo: String,
+    pub stage: Stage,
+    /// The file or target the finding is about.
+    pub subject: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub roots: usize,
+    pub manifests: usize,
+    /// Of `manifests`, how many `targets.json` carries a hash pin for. The
+    /// remainder are superseded NVRs checked by signature alone, which is a
+    /// weaker statement and should not be reported as if it were the same.
+    pub pinned: usize,
+    pub payloads: usize,
+    pub payload_bytes: u64,
+    pub files: usize,
+}
+
+impl Counts {
+    fn add(&mut self, o: &Counts) {
+        self.roots += o.roots;
+        self.manifests += o.manifests;
+        self.pinned += o.pinned;
+        self.payloads += o.payloads;
+        self.payload_bytes += o.payload_bytes;
+        self.files += o.files;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RepoReport {
+    pub name: String,
+    /// Why this repo was not verified, if it was not.
+    pub skipped: Option<String>,
+    pub counts: Counts,
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Report {
+    pub repos: Vec<RepoReport>,
+    pub counts: Counts,
+}
+
+impl Report {
+    pub fn findings(&self) -> impl Iterator<Item = &Finding> {
+        self.repos.iter().flat_map(|r| r.findings.iter())
+    }
+
+    pub fn clean(&self) -> bool {
+        self.findings().next().is_none()
+    }
+}
+
+/// Streamed so the console can draw a progress bar and an output pane
+/// while a 342G sweep runs, rather than freezing for twenty minutes.
+pub enum Event<'a> {
+    Repo {
+        name: &'a str,
+        index: usize,
+        total: usize,
+    },
+    Stage(Stage),
+    /// A line for the output pane.
+    Note(String),
+    /// Units done out of total within the current stage.
+    Progress {
+        done: u64,
+        total: u64,
+    },
+    Finding(Finding),
+}
+
+/// One stage repo, read straight out of `topology.toml`.
+///
+/// A local mirror of only the four fields this needs, rather than a
+/// dependency on `dispatcher`: that crate is `api_stable = false` and would
+/// drag tokio, axum and rusqlite into a binary whose whole point is to be
+/// small enough to trust.
+#[derive(Debug, Clone, serde::Deserialize)]
+struct TopoRepo {
+    name: String,
+    root: PathBuf,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    trust_root_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct Topology {
+    #[serde(default)]
+    stage_repos: Vec<TopoRepo>,
+}
+
+pub fn run(
+    layout: &deploy_env::Layout,
+    opts: &Options,
+    on: &mut dyn FnMut(Event),
+) -> Result<Report, Error> {
+    let path = layout.topology();
+    let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+    let topo: Topology =
+        toml::from_str(&text).map_err(|e| Error::Wire(format!("{}: {e}", path.display())))?;
+
+    let mut report = Report::default();
+    let total = topo.stage_repos.len();
+    for (i, repo) in topo.stage_repos.iter().enumerate() {
+        on(Event::Repo {
+            name: &repo.name,
+            index: i,
+            total,
+        });
+        let r = verify_repo(layout, repo, opts, on);
+        report.counts.add(&r.counts);
+        report.repos.push(r);
+    }
+    Ok(report)
+}
+
+// `drained` is written at each stage boundary and the last write lands in
+// tail position; the alternative is dropping the final flush, which would
+// silently swallow the last stage's findings.
+#[allow(unused_assignments)]
+fn verify_repo(
+    layout: &deploy_env::Layout,
+    repo: &TopoRepo,
+    opts: &Options,
+    on: &mut dyn FnMut(Event),
+) -> RepoReport {
+    let meta = repo.root.join("metadata");
+    if !meta.is_dir() {
+        on(Event::Note(format!(
+            "{}: no metadata directory, nothing published yet",
+            repo.name
+        )));
+        return RepoReport {
+            name: repo.name.clone(),
+            skipped: Some("never published".to_string()),
+            counts: Counts::default(),
+            findings: Vec::new(),
+        };
+    }
+
+    let mut findings = Vec::new();
+    let mut counts = Counts::default();
+    let note = |on: &mut dyn FnMut(Event), s: String| on(Event::Note(s));
+    // Findings reach the caller as they are discovered, not only in the
+    // returned report: a twenty-minute sweep that shows nothing until it
+    // finishes is one an operator cannot act on early.
+    let mut drained = 0usize;
+    macro_rules! flush {
+        () => {
+            for f in &findings[drained..] {
+                on(Event::Finding(f.clone()));
+            }
+            drained = findings.len();
+        };
+    }
+
+    // --- Stage 0: the root rotation, and the anchor that vouches for it.
+    on(Event::Stage(Stage::Anchor));
+    let root = match verify_root_chain(&meta, &repo.name, &mut findings, &mut counts) {
+        Some(r) => r,
+        None => {
+            flush!();
+            return RepoReport {
+                name: repo.name.clone(),
+                skipped: Some("no verifiable root".to_string()),
+                counts,
+                findings,
+            };
+        }
+    };
+    note(
+        on,
+        format!(
+            "{}: root v{} verified over {} rotation(s)",
+            repo.name, root.version, counts.roots
+        ),
+    );
+    check_anchor(layout, repo, &meta, &root, &mut findings);
+    flush!();
+
+    if !opts.runs(Stage::Chain) {
+        return RepoReport {
+            name: repo.name.clone(),
+            skipped: None,
+            counts,
+            findings,
+        };
+    }
+
+    // --- Stage 1: the signed metadata the root vouches for.
+    on(Event::Stage(Stage::Chain));
+    let Some(verified) = verify_chain(&meta, &root, &repo.name, &mut findings) else {
+        flush!();
+        return RepoReport {
+            name: repo.name.clone(),
+            skipped: Some("metadata chain did not verify".to_string()),
+            counts,
+            findings,
+        };
+    };
+    note(
+        on,
+        format!(
+            "{}: targets v{} pins {} target(s)",
+            repo.name,
+            verified.targets.version,
+            verified.targets.targets.len()
+        ),
+    );
+
+    flush!();
+
+    if !opts.runs(Stage::Manifests) {
+        return RepoReport {
+            name: repo.name.clone(),
+            skipped: None,
+            counts,
+            findings,
+        };
+    }
+
+    // --- Stage 2: pinned bytes, then signatures by an authorized key.
+    on(Event::Stage(Stage::Manifests));
+    let trusted = authorized_keys(&root);
+    if trusted.is_empty() {
+        findings.push(Finding {
+            repo: repo.name.clone(),
+            stage: Stage::Manifests,
+            subject: "root.json".to_string(),
+            detail: "the root authorizes no usable ed25519 key, so no manifest \
+                     signature here can be trusted"
+                .to_string(),
+        });
+    }
+    let manifests = collect_manifests(
+        &repo.root,
+        &verified.targets,
+        opts.breadth,
+        &repo.name,
+        &trusted,
+        &mut findings,
+        &mut counts,
+        on,
+    );
+
+    flush!();
+
+    if !opts.runs(Stage::Payloads) {
+        return RepoReport {
+            name: repo.name.clone(),
+            skipped: None,
+            counts,
+            findings,
+        };
+    }
+
+    // --- Stage 3: the bytes themselves.
+    on(Event::Stage(Stage::Payloads));
+    verify_payloads(
+        &repo.root,
+        &manifests,
+        &repo.name,
+        opts.contents,
+        &mut findings,
+        &mut counts,
+        on,
+    );
+
+    flush!();
+
+    RepoReport {
+        name: repo.name.clone(),
+        skipped: None,
+        counts,
+        findings,
+    }
+}
+
+/// Walk `1.root.json`, `2.root.json`, ... verifying each hop against the one
+/// before it. That walk is the property that makes the files append-only:
+/// with the root key steady a client could jump to the newest, but a
+/// root-key change puts the only linking signature in the intermediate.
+fn verify_root_chain(
+    meta: &Path,
+    repo: &str,
+    findings: &mut Vec<Finding>,
+    counts: &mut Counts,
+) -> Option<pkg_tuf::Root> {
+    let mut trusted: Option<pkg_tuf::Root> = None;
+    for n in 1u64.. {
+        let path = meta.join(format!("{n}.root.json"));
+        let Ok(bytes) = std::fs::read(&path) else {
+            break;
+        };
+        match pkg_tuf::verify_root(&bytes, trusted.as_ref()) {
+            Ok(r) => {
+                counts.roots += 1;
+                trusted = Some(r);
+            }
+            Err(e) => {
+                findings.push(Finding {
+                    repo: repo.to_string(),
+                    stage: Stage::Anchor,
+                    subject: format!("{n}.root.json"),
+                    detail: format!("root did not verify: {e}"),
+                });
+                return None;
+            }
+        }
+    }
+    if trusted.is_none() {
+        findings.push(Finding {
+            repo: repo.to_string(),
+            stage: Stage::Anchor,
+            subject: "1.root.json".to_string(),
+            detail: "no root metadata; this repo cannot be verified at all".to_string(),
+        });
+    }
+    if let Some(r) = &trusted {
+        expiry(repo, Stage::Anchor, "root.json", &r.expires, findings);
+    }
+    trusted
+}
+
+/// The external reference point: what this machine's clients were told to
+/// trust. A local repo's anchor is `/etc/pkg/<name>.root.json`; a federated
+/// mirror's is the operator-pinned file the topology names.
+fn check_anchor(
+    layout: &deploy_env::Layout,
+    repo: &TopoRepo,
+    meta: &Path,
+    newest: &pkg_tuf::Root,
+    findings: &mut Vec<Finding>,
+) {
+    let anchor = if repo.url.is_some() {
+        repo.trust_root_path.clone()
+    } else {
+        Some(layout.pkg_trust_root(&repo.name))
+    };
+    let Some(anchor) = anchor.filter(|p| p.exists()) else {
+        return;
+    };
+    let Ok(bytes) = std::fs::read(&anchor) else {
+        return;
+    };
+    let Ok(pinned) = pkg_tuf::verify_root(&bytes, None) else {
+        findings.push(Finding {
+            repo: repo.name.clone(),
+            stage: Stage::Anchor,
+            subject: anchor.display().to_string(),
+            detail: "the installed trust anchor is not a valid self-signed root".to_string(),
+        });
+        return;
+    };
+    if pinned.version > newest.version {
+        findings.push(Finding {
+            repo: repo.name.clone(),
+            stage: Stage::Anchor,
+            subject: anchor.display().to_string(),
+            detail: format!(
+                "the installed anchor is version {} but the repo only serves up to {}. \
+                 Clients here trust a root this repo cannot produce.",
+                pinned.version, newest.version
+            ),
+        });
+        return;
+    }
+    // An older anchor is fine -- that is what the rotation walk is for --
+    // but it has to actually be the file this repo would serve at that
+    // version, or the client's walk starts from a root off the chain.
+    let served = meta.join(format!("{}.root.json", pinned.version));
+    // Compare the PARSED roots, never the file bytes. The anchor is a copy
+    // installed at some point in the past and a byte comparison flags a
+    // trailing newline as a different chain -- a false positive, which in a
+    // tool like this is worse than a missed one.
+    match std::fs::read(&served) {
+        Ok(b) if pkg_tuf::verify_root(&b, None).is_ok_and(|r| r == pinned) => {}
+        Ok(_) => findings.push(Finding {
+            repo: repo.name.clone(),
+            stage: Stage::Anchor,
+            subject: anchor.display().to_string(),
+            detail: format!(
+                "the installed anchor differs from this repo's {}.root.json. \
+                 Clients here are anchored to a different chain.",
+                pinned.version
+            ),
+        }),
+        Err(_) => findings.push(Finding {
+            repo: repo.name.clone(),
+            stage: Stage::Anchor,
+            subject: anchor.display().to_string(),
+            detail: format!(
+                "the installed anchor is version {} and this repo no longer serves \
+                 that file. A client at that version can never catch up: the chain \
+                 has a hole. metadata/*.root.json must be append-only.",
+                pinned.version
+            ),
+        }),
+    }
+}
+
+fn verify_chain(
+    meta: &Path,
+    root: &pkg_tuf::Root,
+    repo: &str,
+    findings: &mut Vec<Finding>,
+) -> Option<pkg_tuf::Verified> {
+    let read = |f: &str| std::fs::read(meta.join(f)).ok();
+    let (ts, snap, tgt) = match (
+        read("timestamp.json"),
+        read("snapshot.json"),
+        read("targets.json"),
+    ) {
+        (Some(a), Some(b), Some(c)) => (a, b, c),
+        _ => {
+            findings.push(Finding {
+                repo: repo.to_string(),
+                stage: Stage::Chain,
+                subject: "metadata".to_string(),
+                detail: "one of timestamp/snapshot/targets.json is missing".to_string(),
+            });
+            return None;
+        }
+    };
+    match pkg_tuf::verify_chain(root, &ts, &snap, &tgt) {
+        Ok(v) => {
+            expiry(
+                repo,
+                Stage::Chain,
+                "timestamp.json",
+                &v.timestamp.expires,
+                findings,
+            );
+            expiry(
+                repo,
+                Stage::Chain,
+                "snapshot.json",
+                &v.snapshot.expires,
+                findings,
+            );
+            expiry(
+                repo,
+                Stage::Chain,
+                "targets.json",
+                &v.targets.expires,
+                findings,
+            );
+            Some(v)
+        }
+        Err(e) => {
+            findings.push(Finding {
+                repo: repo.to_string(),
+                stage: Stage::Chain,
+                subject: "metadata".to_string(),
+                detail: format!("chain did not verify: {e}"),
+            });
+            None
+        }
+    }
+}
+
+fn expiry(repo: &str, stage: Stage, subject: &str, expires: &str, findings: &mut Vec<Finding>) {
+    let Ok(role_expiry) = pkg_tuf::parse_expires(expires) else {
+        findings.push(Finding {
+            repo: repo.to_string(),
+            stage,
+            subject: subject.to_string(),
+            detail: format!("unparseable expiry {expires:?}"),
+        });
+        return;
+    };
+    if role_expiry <= std::time::SystemTime::now() {
+        findings.push(Finding {
+            repo: repo.to_string(),
+            stage,
+            subject: subject.to_string(),
+            detail: format!("expired at {expires}"),
+        });
+    }
+}
+
+/// Ed25519 public keys the root authorizes for any role. A manifest signed
+/// by a key outside this set is one a rotation should have retired.
+fn authorized_keys(root: &pkg_tuf::Root) -> BTreeSet<String> {
+    let named: BTreeSet<&String> = root.roles.values().flat_map(|r| r.keyids.iter()).collect();
+    root.keys
+        .iter()
+        .filter(|(id, _)| named.contains(id))
+        .filter(|(_, k)| k.keytype == "ed25519")
+        .map(|(_, k)| k.keyval.public.to_ascii_lowercase())
+        .collect()
+}
+
+struct Scoped {
+    /// Repo-relative path of the pkg-meta.
+    key: String,
+    manifest: pkg_format::Manifest,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_manifests(
+    root_dir: &Path,
+    targets: &pkg_tuf::Targets,
+    breadth: Breadth,
+    repo: &str,
+    trusted: &BTreeSet<String>,
+    findings: &mut Vec<Finding>,
+    counts: &mut Counts,
+    on: &mut dyn FnMut(Event),
+) -> Vec<Scoped> {
+    // The signed targets are the current pins, and every one carries a hash
+    // pin, so this half is verified against the metadata rather than against
+    // itself.
+    let mut keys: BTreeMap<String, Option<&pkg_tuf::TargetFile>> = targets
+        .targets
+        .keys()
+        .filter(|k| k.starts_with("pkgs/"))
+        .map(|k| (k.clone(), targets.targets.get(k)))
+        .collect();
+
+    // Every non-pkgs target too: resolve-index, archive.json, sets. They are
+    // pinned and derived, so a producer bug shows up here.
+    for (key, tf) in &targets.targets {
+        if key.starts_with("pkgs/") {
+            continue;
+        }
+        check_pinned_bytes(root_dir, key, tf, repo, Stage::Chain, findings);
+    }
+
+    if breadth == Breadth::All {
+        for path in walk_pkg_metas(root_dir) {
+            let Ok(rel) = path.strip_prefix(root_dir) else {
+                continue;
+            };
+            keys.entry(rel.to_string_lossy().into_owned())
+                .or_insert(None);
+        }
+    }
+
+    let total = keys.len() as u64;
+    let mut out = Vec::with_capacity(keys.len());
+    for (done, (key, pin)) in keys.into_iter().enumerate() {
+        if done % 256 == 0 {
+            on(Event::Progress {
+                done: done as u64,
+                total,
+            });
+        }
+        let path = root_dir.join(&key);
+        let Ok(bytes) = std::fs::read(&path) else {
+            findings.push(Finding {
+                repo: repo.to_string(),
+                stage: Stage::Manifests,
+                subject: key.clone(),
+                detail: "pinned by targets.json but not on disk".to_string(),
+            });
+            continue;
+        };
+        if let Some(tf) = pin {
+            check_pin(&bytes, tf, &key, repo, Stage::Manifests, findings);
+        }
+        let manifest = match pkg_format::parse(&bytes) {
+            Ok(m) => m,
+            Err(e) => {
+                findings.push(Finding {
+                    repo: repo.to_string(),
+                    stage: Stage::Manifests,
+                    subject: key.clone(),
+                    detail: format!("will not parse: {e}"),
+                });
+                continue;
+            }
+        };
+        counts.manifests += 1;
+        if pin.is_some() {
+            counts.pinned += 1;
+        }
+        check_signature(&manifest, &key, repo, trusted, findings);
+        out.push(Scoped { key, manifest });
+    }
+    on(Event::Progress { done: total, total });
+    out
+}
+
+fn check_signature(
+    m: &pkg_format::Manifest,
+    key: &str,
+    repo: &str,
+    trusted: &BTreeSet<String>,
+    findings: &mut Vec<Finding>,
+) {
+    let claimed = m.signature.public_key.to_ascii_lowercase();
+    if !trusted.contains(&claimed) {
+        findings.push(Finding {
+            repo: repo.to_string(),
+            stage: Stage::Manifests,
+            subject: key.to_string(),
+            detail: format!(
+                "signed by {}..., a key the current root does not authorize",
+                &claimed.chars().take(16).collect::<String>()
+            ),
+        });
+        return;
+    }
+    let (Ok(pubkey), Ok(sig)) = (
+        pkg_sign::decode_pubkey(&m.signature.public_key),
+        pkg_sign::Signature::from_hex(&m.signature.value),
+    ) else {
+        findings.push(Finding {
+            repo: repo.to_string(),
+            stage: Stage::Manifests,
+            subject: key.to_string(),
+            detail: "signature or public key is not decodable".to_string(),
+        });
+        return;
+    };
+    if let Err(e) = pkg_sign::verify(&pubkey, m, &sig) {
+        findings.push(Finding {
+            repo: repo.to_string(),
+            stage: Stage::Manifests,
+            subject: key.to_string(),
+            detail: format!("signature does not verify: {e}"),
+        });
+    }
+}
+
+fn check_pinned_bytes(
+    root_dir: &Path,
+    key: &str,
+    tf: &pkg_tuf::TargetFile,
+    repo: &str,
+    stage: Stage,
+    findings: &mut Vec<Finding>,
+) {
+    match std::fs::read(root_dir.join(key)) {
+        Ok(b) => check_pin(&b, tf, key, repo, stage, findings),
+        Err(_) => findings.push(Finding {
+            repo: repo.to_string(),
+            stage,
+            subject: key.to_string(),
+            detail: "pinned by targets.json but not on disk".to_string(),
+        }),
+    }
+}
+
+fn check_pin(
+    bytes: &[u8],
+    tf: &pkg_tuf::TargetFile,
+    key: &str,
+    repo: &str,
+    stage: Stage,
+    findings: &mut Vec<Finding>,
+) {
+    if bytes.len() as u64 != tf.length {
+        findings.push(Finding {
+            repo: repo.to_string(),
+            stage,
+            subject: key.to_string(),
+            detail: format!("length {}, targets.json pins {}", bytes.len(), tf.length),
+        });
+    }
+    let Some(want) = tf.hashes.get("sha256") else {
+        return;
+    };
+    let got = sha256_hex(bytes);
+    if &got != want {
+        findings.push(Finding {
+            repo: repo.to_string(),
+            stage,
+            subject: key.to_string(),
+            detail: format!("sha256 {got}, targets.json pins {want}"),
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_payloads(
+    root_dir: &Path,
+    manifests: &[Scoped],
+    repo: &str,
+    contents: bool,
+    findings: &mut Vec<Finding>,
+    counts: &mut Counts,
+    on: &mut dyn FnMut(Event),
+) {
+    // One blob may back many manifests -- Sandcastle/Base has 20k manifests
+    // over 6k blobs -- so hash each once and remember which manifest to
+    // blame.
+    let mut want: BTreeMap<&str, &Scoped> = BTreeMap::new();
+    for s in manifests {
+        want.entry(s.manifest.payload.sha256.as_str()).or_insert(s);
+    }
+    let total = want.len() as u64;
+    for (done, (sha, owner)) in want.iter().enumerate() {
+        on(Event::Progress {
+            done: done as u64,
+            total,
+        });
+        let path = blob_path(root_dir, sha);
+        let Ok(bytes) = std::fs::read(&path) else {
+            findings.push(Finding {
+                repo: repo.to_string(),
+                stage: Stage::Payloads,
+                subject: owner.key.clone(),
+                detail: format!("payload {sha} is not on disk"),
+            });
+            continue;
+        };
+        counts.payloads += 1;
+        counts.payload_bytes += bytes.len() as u64;
+        let got = sha256_hex(&bytes);
+        if &got != sha {
+            findings.push(Finding {
+                repo: repo.to_string(),
+                stage: Stage::Payloads,
+                subject: path.display().to_string(),
+                detail: format!(
+                    "content hashes to {got}, but it is stored as {sha} and \
+                     {} claims that. The bytes have changed since they were signed.",
+                    owner.key
+                ),
+            });
+            continue;
+        }
+        if owner.manifest.payload.size != bytes.len() as u64 {
+            findings.push(Finding {
+                repo: repo.to_string(),
+                stage: Stage::Payloads,
+                subject: owner.key.clone(),
+                detail: format!(
+                    "manifest claims payload size {}, blob is {}",
+                    owner.manifest.payload.size,
+                    bytes.len()
+                ),
+            });
+        }
+        if contents {
+            verify_contents(&bytes, owner, repo, findings, counts);
+        }
+    }
+    on(Event::Progress { done: total, total });
+}
+
+fn verify_contents(
+    bytes: &[u8],
+    owner: &Scoped,
+    repo: &str,
+    findings: &mut Vec<Finding>,
+    counts: &mut Counts,
+) {
+    counts.files += owner.manifest.files.len();
+    if let Err(e) = pkg_payload::open(bytes, &owner.manifest).verify_only() {
+        findings.push(Finding {
+            repo: repo.to_string(),
+            stage: Stage::Contents,
+            subject: owner.key.clone(),
+            detail: format!("payload interior does not match the manifest: {e}"),
+        });
+    }
+}
+
+fn blob_path(root: &Path, sha: &str) -> PathBuf {
+    root.join("data")
+        .join(&sha[0..2])
+        .join(&sha[2..4])
+        .join(sha)
+}
+
+fn walk_pkg_metas(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.join("pkgs")];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => stack.push(p),
+                Ok(t) if t.is_file() && p.file_name().is_some_and(|n| n == "pkg-meta") => {
+                    out.push(p)
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    format!("{:x}", h.finalize())
+}
