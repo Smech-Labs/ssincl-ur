@@ -166,9 +166,9 @@ impl Report {
 
 /// Streamed so the console can draw a progress bar and an output pane
 /// while a 342G sweep runs, rather than freezing for twenty minutes.
-pub enum Event<'a> {
+pub enum Event {
     Repo {
-        name: &'a str,
+        name: String,
         index: usize,
         total: usize,
     },
@@ -219,7 +219,7 @@ pub fn run(
     let total = topo.stage_repos.len();
     for (i, repo) in topo.stage_repos.iter().enumerate() {
         on(Event::Repo {
-            name: &repo.name,
+            name: repo.name.clone(),
             index: i,
             total,
         });
@@ -713,7 +713,7 @@ fn check_signature(
             subject: key.to_string(),
             detail: format!(
                 "signed by {}..., a key the current root does not authorize",
-                &claimed.chars().take(16).collect::<String>()
+                claimed.chars().take(16).collect::<String>()
             ),
         });
         return;

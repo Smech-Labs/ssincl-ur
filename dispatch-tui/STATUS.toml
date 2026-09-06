@@ -1,10 +1,72 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-tui.md"
-progress_pct = 30
+progress_pct = 55
 last_invocation_works = true
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (the verify tab):
+
+Second operation: cryptographic verification of the whole deployment,
+streamed into a progress header and an output pane. `repo_server::validate`
+covers referential integrity but derives each blob's sha256 from its
+FILENAME and never opens the file, so bit rot, a truncated rsync and a
+swapped payload were all invisible; `compose-core::verify` checks manifest
+signatures only for a closure being installed. Nothing could sweep a repo.
+
+Authority flows downward and that ordering is the design: the anchor
+vouches for the root, the root authorizes the keys, the keys sign the
+metadata, the signed targets pin the manifests, and only then does a
+manifest's claim about its payload mean anything. A manifest signature is
+checked against a key the CURRENT root authorizes, not against whatever key
+the manifest names -- which is what would catch one still signed by a key a
+rotation retired. Nothing asks the daemon: topology comes from
+topology.toml and the rest from the repo tree, because this is what an
+operator runs when the daemon is the thing they doubt.
+
+Stages anchor / chain / manifests / payloads / contents, crossed with
+breadth (the signed targets entries, every one hash-pinned, versus every
+NVR including superseded ones that have no pin and so get a signature check
+alone -- counted separately, never reported as the same statement).
+Presets quick / pins / full; contents is opt-in and the only stage costing
+hours. Findings collect rather than abort and stream as found; exit is
+non-zero when any survive, so a timer can alarm.
+
+Measured live: quick over 8 roots and 31,322 manifests in 7s; pins hashed
+197.4G across 30,982 payloads in 174s with zero payload findings. A full
+cryptographic sweep here is a coffee break, which makes it routine rather
+than incident-only.
+
+It found 13 real ones: Buildroot-1.5's targets.json pins manifests for
+zstd-1.5.7-12 and python-3.14.5-9, superseded by -13 and -10 and removed
+from disk while the targets roll kept the entries. Signed metadata
+promising files that do not exist, in a blessed permanent floor. Belongs to
+the repo-server lane; reported, not fixed here.
+
+It also found one of mine. The anchor check first compared raw file bytes
+and flagged /etc/pkg/sandcastle-{base,common}.root.json as a different
+chain when the files differ by one byte of trailing whitespace and are
+otherwise identical. It compares parsed roots now, with a regression test
+that installs a newline-differing anchor and requires a clean report. A
+false positive in this tool is worse than a missed finding.
+
+The sweep runs on a worker thread reporting through a channel, with the
+report handed back in an outcome slot set before the sender drops -- so a
+disconnected channel means both "all events delivered" and "outcome
+readable". Input polls (term::wait_key) while a run is in flight; blocking
+reads would freeze the console for the length of a sweep with no way to
+quit or scroll. Esc quits only when idle: mid-sweep it is far likelier a
+stray escape sequence than an intent to leave.
+
+Tests: 11 in tests/verify_ops.rs against synthetic repos built with the
+real pkg-tuf and pkg-sign code, plus 7 over the tab including one that
+starts a real run and pumps it to completion, since the threading is the
+risky part. Crate total 45.
+
+Not done: cancelling a running sweep (quitting the console ends the
+process, which is the only exit today), and parallel hashing -- 1.1 GB/s
+single-threaded was fast enough that it has not been worth the complexity.
+
 2026-09-05 (scaffold; the signing tab, replacing provision-repo-key.sh):
 
 Scope, set by the maintainer: this tool does what the SPAs cannot do or
@@ -92,8 +154,7 @@ and the drawing is escape sequences. This crate added zero new external
 crates to the workspace. Revisit if the log view needs real scrollback.
 
 Not done, in the order intended:
-- Unit status display (feature 2) and log views (feature 3). Absent rather
-  than stubbed: the signing tab is the whole UI today.
+- Unit status display (feature 2) and log views (feature 3).
 - The bless ceremony, replacing bless-swap-retire.py. Whether it belongs
   here is an open question against the scope above: its attestations and
   floor repointing are ordinary topology the SPA could own, but its

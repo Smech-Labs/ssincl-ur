@@ -1,13 +1,23 @@
 //! The signing tab. One list, one confirm dialog, one status line.
 
+pub mod verify;
+
 use crate::client::LayoutApi;
 use crate::error::Error;
 use crate::ops::key::{self, Need, RepoTrust};
 use crate::term::{self, Key};
 use std::io::Write;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Signing,
+    Verify,
+}
+
 pub struct App<'a> {
     api: &'a dyn LayoutApi,
+    tab: Tab,
+    verify: verify::Verify,
     socket: String,
     rows: Vec<RepoTrust>,
     cursor: usize,
@@ -32,9 +42,11 @@ impl Status {
 }
 
 impl<'a> App<'a> {
-    pub fn new(api: &'a dyn LayoutApi, socket: String) -> App<'a> {
+    pub fn new(api: &'a dyn LayoutApi, socket: String, layout: deploy_env::Layout) -> App<'a> {
         App {
             api,
+            tab: Tab::Signing,
+            verify: verify::Verify::new(layout),
             socket,
             rows: Vec::new(),
             cursor: 0,
@@ -81,8 +93,45 @@ impl<'a> App<'a> {
     pub fn run(&mut self) -> std::io::Result<()> {
         self.refresh();
         loop {
+            self.verify.pump();
             self.draw()?;
-            let Some(k) = term::read_key()? else { continue };
+            // A sweep on the worker thread has to keep being serviced, so
+            // input polls rather than blocks while one is running.
+            let k = if self.verify.running() {
+                term::wait_key(120)?
+            } else {
+                term::read_key()?
+            };
+            let Some(k) = k else { continue };
+            match k {
+                Key::Char('\t') => {
+                    self.tab = match self.tab {
+                        Tab::Signing => Tab::Verify,
+                        Tab::Verify => Tab::Signing,
+                    };
+                    continue;
+                }
+                Key::Char('1') => {
+                    self.tab = Tab::Signing;
+                    continue;
+                }
+                Key::Char('2') => {
+                    self.tab = Tab::Verify;
+                    continue;
+                }
+                _ => {}
+            }
+            if self.tab == Tab::Verify {
+                match k {
+                    Key::Char('q') => return Ok(()),
+                    // Esc quits only when idle: mid-sweep it is far more
+                    // likely a stray escape sequence than an intent to
+                    // leave, and the run would be lost.
+                    Key::Esc if !self.verify.running() => return Ok(()),
+                    _ => self.verify.key(k),
+                }
+                continue;
+            }
             if self.confirm.is_some() {
                 match k {
                     Key::Char('y') | Key::Char('Y') => self.commit(),
@@ -174,13 +223,20 @@ impl<'a> App<'a> {
         let mut s = String::from(term::CLEAR);
 
         s.push_str(&format!(
-            "{}dispatch-tui{}  signing{}  {}{}\r\n\r\n",
+            "{}dispatch-tui{}  {}  {}{}{}\r\n\r\n",
             term::BOLD,
             term::RESET,
+            self.tab_bar(),
             term::DIM,
             self.socket,
             term::RESET
         ));
+
+        if self.tab == Tab::Verify {
+            self.verify.frame(cols, rows, &mut s);
+            s.push_str(&format!("\r\n{}\r\n", self.verify.keys()));
+            return s;
+        }
         s.push_str(&format!(
             "{}  {:<24} {:<9} {:<11} {:<18} {}{}\r\n",
             term::DIM,
@@ -278,7 +334,9 @@ impl<'a> App<'a> {
         } else {
             s.push_str(&format!(
                 "  {}up/down{} move   {}p{} provision   {}r{} reload-trust   \
-                 {}g{} refresh   {}q{} quit\r\n",
+                 {}g{} refresh   {}tab{} verify   {}q{} quit\r\n",
+                term::CYAN,
+                term::RESET,
                 term::CYAN,
                 term::RESET,
                 term::CYAN,
@@ -294,6 +352,24 @@ impl<'a> App<'a> {
 
         s.push_str(&format!("\r\n  {}\r\n", self.status.render()));
         s
+    }
+
+    fn tab_bar(&self) -> String {
+        let mut out = String::new();
+        for (i, (tab, name)) in [(Tab::Signing, "signing"), (Tab::Verify, "verify")]
+            .into_iter()
+            .enumerate()
+        {
+            if i > 0 {
+                out.push_str("  ");
+            }
+            if self.tab == tab {
+                out.push_str(&format!("{}{}{}", term::REVERSE, name, term::RESET));
+            } else {
+                out.push_str(&format!("{}{}{}", term::DIM, name, term::RESET));
+            }
+        }
+        out
     }
 }
 
@@ -372,7 +448,11 @@ mod tests {
     }
 
     fn app<'a>(api: &'a Fake) -> App<'a> {
-        let mut a = App::new(api, "/run/dispatcher/api.sock".to_string());
+        let mut a = App::new(
+            api,
+            "/run/dispatcher/api.sock".to_string(),
+            deploy_env::Layout::default(),
+        );
         a.refresh();
         a
     }
@@ -472,6 +552,97 @@ mod tests {
         a.stage();
         for (c, r) in [(1u16, 1u16), (2, 3), (8, 10), (400, 200)] {
             let _ = a.frame(c, r);
+        }
+    }
+}
+
+#[cfg(test)]
+mod verify_tab_tests {
+    use super::verify::Verify;
+    use crate::term;
+
+    fn tab() -> Verify {
+        Verify::new(deploy_env::Layout::default())
+    }
+
+    #[test]
+    fn the_idle_tab_names_the_preset_and_what_it_will_cost() {
+        let v = tab();
+        let mut s = String::new();
+        v.frame(100, 40, &mut s);
+        assert!(s.contains("quick"), "{s}");
+        assert!(s.contains("seconds"), "{s}");
+        assert!(s.contains("nothing has been verified yet"), "{s}");
+    }
+
+    #[test]
+    fn cycling_the_preset_changes_the_stated_cost() {
+        let mut v = tab();
+        assert_eq!(v.preset.label(), "quick");
+        v.key(term::Key::Char('p'));
+        assert_eq!(v.preset.label(), "pins");
+        let mut s = String::new();
+        v.frame(100, 40, &mut s);
+        assert!(s.contains("minutes"), "{s}");
+        v.key(term::Key::Char('p'));
+        v.key(term::Key::Char('p'));
+        assert_eq!(v.preset.label(), "quick", "preset should cycle");
+    }
+
+    #[test]
+    fn turning_contents_on_says_it_costs_hours() {
+        let mut v = tab();
+        assert!(!v.contents);
+        v.key(term::Key::Char('c'));
+        assert!(v.contents);
+        let mut s = String::new();
+        v.frame(100, 40, &mut s);
+        assert!(s.contains("hours"), "an hours-long run must say so: {s}");
+    }
+
+    #[test]
+    fn an_idle_tab_offers_verify_and_a_running_one_does_not() {
+        let v = tab();
+        assert!(v.keys().contains("verify"));
+        assert!(!v.running());
+    }
+
+    /// The threading is the risky part of this tab, so one test drives it
+    /// for real: start a run, pump until the worker is done, and require the
+    /// outcome to have made it back. A layout with no topology fails fast,
+    /// which is what makes this deterministic.
+    #[test]
+    fn a_run_that_cannot_read_the_topology_reports_failure_rather_than_silence() {
+        let mut v = Verify::new(deploy_env::Layout::under("/nonexistent-dispatch-tui-test"));
+        v.key(term::Key::Char('v'));
+        assert!(v.running(), "pressing v should start a run");
+        for _ in 0..2000 {
+            v.pump();
+            if !v.running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(!v.running(), "the run never completed");
+        let mut s = String::new();
+        v.frame(100, 40, &mut s);
+        assert!(s.contains("could not run"), "{s}");
+    }
+
+    #[test]
+    fn pump_on_an_idle_tab_is_a_no_op() {
+        let mut v = tab();
+        v.pump();
+        assert!(!v.running());
+    }
+
+    #[test]
+    fn no_terminal_size_makes_the_verify_tab_panic() {
+        let mut v = tab();
+        v.key(term::Key::Char('c'));
+        for (c, r) in [(1u16, 1u16), (2, 3), (20, 12), (400, 200)] {
+            let mut s = String::new();
+            v.frame(c, r, &mut s);
         }
     }
 }

@@ -120,3 +120,30 @@ pub fn size() -> (u16, u16) {
     let rows = if ws.ws_row == 0 { 24 } else { ws.ws_row };
     (cols, rows)
 }
+
+/// One keypress, or `None` if `timeout_ms` elapsed first.
+///
+/// The blocking [`read_key`] is right when the console is idle. During a
+/// verification sweep it is not: the run happens on another thread and the
+/// draw loop has to keep servicing it, so input has to be pollable or the
+/// console freezes for the length of the sweep with no way out.
+pub fn wait_key(timeout_ms: i32) -> std::io::Result<Option<Key>> {
+    let mut fds = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let n = unsafe { libc::poll(&mut fds, 1, timeout_ms) };
+    if n < 0 {
+        let e = std::io::Error::last_os_error();
+        // A resized window interrupts poll; that is not a failure.
+        if e.kind() == std::io::ErrorKind::Interrupted {
+            return Ok(None);
+        }
+        return Err(e);
+    }
+    if n == 0 {
+        return Ok(None);
+    }
+    read_key()
+}

@@ -46,7 +46,7 @@ fn main() -> ExitCode {
     let socket = api.socket().display().to_string();
 
     match args.first().map(String::as_str) {
-        None => interactive(&api, socket),
+        None => interactive(&api, socket, &layout),
         Some("status") => status(&api),
         Some("reload") => reload(&api),
         Some("verify") => verify(&layout, &args[1..]),
@@ -72,7 +72,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn interactive(api: &Uds, socket: String) -> ExitCode {
+fn interactive(api: &Uds, socket: String, layout: &deploy_env::Layout) -> ExitCode {
     let _raw = match term::Raw::enter() {
         Ok(r) => r,
         Err(e) => {
@@ -80,7 +80,7 @@ fn interactive(api: &Uds, socket: String) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match App::new(api, socket).run() {
+    match App::new(api, socket, layout.clone()).run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             drop(_raw);
