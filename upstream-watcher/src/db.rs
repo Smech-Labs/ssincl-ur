@@ -739,6 +739,16 @@ mod tests {
     }
 
     #[test]
+    fn migrations_are_dense_and_indexed_by_version() {
+        // apply_migrations assumes MIGRATIONS[0] is version 1, and the
+        // 0006 backlog test reaches for MIGRATIONS[5] by position.
+        for (i, (version, _)) in MIGRATIONS.iter().enumerate() {
+            assert_eq!(*version, i as i64 + 1);
+        }
+        assert_eq!(MIGRATIONS.len() as i64, SCHEMA_VERSION);
+    }
+
+    #[test]
     fn open_or_init_creates_the_file_and_parent_dir() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested/upstreams.db");
