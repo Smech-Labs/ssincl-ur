@@ -183,7 +183,7 @@ impl Daemon {
         );
         let executor = Arc::new(
             LayerExecutor::new(store.clone(), harness, bus.clone(), config.max_parallel_builds)
-                .with_eager_gc(&config.state_dir, &config.gc)
+                .with_eager_gc(&config.work_root(), &config.gc)
                 .with_run_record_sink(run_record_sink),
         );
 
@@ -287,6 +287,7 @@ impl Daemon {
             tokio::spawn(gc_sweep_loop(
                 self.app_state.store.clone(),
                 self.config.state_dir.clone(),
+                self.config.work_root(),
                 self.config.gc.clone(),
             ));
             // Disk-pressure watchdog. The housekeeping sweep above runs
@@ -299,6 +300,7 @@ impl Daemon {
                 tokio::spawn(gc_pressure_loop(
                     self.app_state.store.clone(),
                     self.config.state_dir.clone(),
+                    self.config.work_root(),
                     self.config.gc.clone(),
                 ));
             }
@@ -432,6 +434,7 @@ impl Daemon {
 async fn gc_sweep_loop(
     store: Arc<dyn crate::state::StateStore>,
     state_dir: PathBuf,
+    work_root: PathBuf,
     gc: GcConfig,
 ) {
     let period = std::time::Duration::from_secs(gc.sweep_interval_secs.max(1));
@@ -441,9 +444,10 @@ async fn gc_sweep_loop(
         interval.tick().await;
         let store = store.clone();
         let state_dir = state_dir.clone();
+        let work_root = work_root.clone();
         let gc = gc.clone();
         let outcome = tokio::task::spawn_blocking(move || {
-            crate::gc::run_sweep(&*store, &state_dir, &gc, now_utc())
+            crate::gc::run_sweep(&*store, &state_dir, &work_root, &gc, now_utc())
         })
         .await;
         match outcome {
@@ -645,12 +649,12 @@ async fn pins_reconcile_loop(config: crate::config::Config, topology: crate::con
 async fn gc_pressure_loop(
     store: Arc<dyn crate::state::StateStore>,
     state_dir: PathBuf,
+    work_root: PathBuf,
     gc: GcConfig,
 ) {
     let period = std::time::Duration::from_secs(gc.pressure_check_interval_secs.max(1));
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let work_root = state_dir.join("work");
     loop {
         interval.tick().await;
         let Some(free) = crate::gc::free_bytes(&work_root) else {
@@ -665,9 +669,10 @@ async fn gc_pressure_loop(
         );
         let store = store.clone();
         let state_dir = state_dir.clone();
+        let work_root = work_root.clone();
         let gc = gc.clone();
         let outcome = tokio::task::spawn_blocking(move || {
-            crate::gc::run_sweep(&*store, &state_dir, &gc, now_utc())
+            crate::gc::run_sweep(&*store, &state_dir, &work_root, &gc, now_utc())
         })
         .await;
         match outcome {

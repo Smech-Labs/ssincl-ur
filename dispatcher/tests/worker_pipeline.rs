@@ -126,6 +126,7 @@ fn build_fixture() -> Fixture {
     let cfg = Config {
         socket_path: tmp.path().join("api.sock"),
         state_dir: state_dir.clone(),
+        cache_dir: state_dir.join("cache"),
         max_parallel_builds: 1,
         seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
         worker_mode: WorkerMode::Noop,
@@ -306,6 +307,7 @@ fn demo_worker_rejects_missing_signing_key() {
     let cfg = Config {
         socket_path: tmp.path().join("api.sock"),
         state_dir: state_dir.clone(),
+        cache_dir: state_dir.join("cache"),
         max_parallel_builds: 1,
         seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
         worker_mode: WorkerMode::Noop,
@@ -467,6 +469,7 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
     let cfg = Config {
         socket_path: tmp.path().join("api.sock"),
         state_dir: state_dir.clone(),
+        cache_dir: state_dir.join("cache"),
         max_parallel_builds: 1,
         seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
         worker_mode: WorkerMode::Noop,
@@ -572,6 +575,7 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
     let cfg = Config {
         socket_path: tmp.path().join("api.sock"),
         state_dir: state_dir.clone(),
+        cache_dir: state_dir.join("cache"),
         max_parallel_builds: 1,
         seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
         worker_mode: WorkerMode::Noop,
@@ -648,6 +652,7 @@ fn demo_worker_real_pipeline_requires_signing_key() {
     let cfg = Config {
         socket_path: tmp.path().join("api.sock"),
         state_dir: state_dir.clone(),
+        cache_dir: state_dir.join("cache"),
         max_parallel_builds: 1,
         seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
         worker_mode: WorkerMode::Noop,
@@ -850,6 +855,7 @@ needed = []
     let cfg = Config {
         socket_path: tmp.path().join("api.sock"),
         state_dir: state_dir.clone(),
+        cache_dir: state_dir.join("cache"),
         max_parallel_builds: 1,
         seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
         worker_mode: WorkerMode::Noop,
@@ -1149,6 +1155,7 @@ needed = []
     let cfg = Config {
         socket_path: tmp.path().join("api.sock"),
         state_dir: state_dir.clone(),
+        cache_dir: state_dir.join("cache"),
         max_parallel_builds: 1,
         seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
         worker_mode: WorkerMode::Noop,

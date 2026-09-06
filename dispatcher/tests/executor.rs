@@ -307,7 +307,7 @@ fn eager_gc_reaps_succeeded_but_keeps_failed_work_dirs() {
         Arc::new(EventBus::default()),
         usize::MAX,
     )
-    .with_eager_gc(gc_dir.path(), &GcConfig::default());
+    .with_eager_gc(&work_root, &GcConfig::default());
     exec.execute_run(&run_id).expect("execute");
 
     let after = fx
@@ -376,6 +376,7 @@ fn run_sweep_reaps_terminal_dirs_against_live_store() {
     let report = dispatcher::run_sweep(
         &*fx.state.clone() as &dyn StateStore,
         &fx.state_dir,
+        &work,
         &cfg,
         time::OffsetDateTime::now_utc(),
     )
@@ -424,7 +425,7 @@ fn eager_gc_disabled_leaves_work_dirs_intact() {
         Arc::new(EventBus::default()),
         usize::MAX,
     )
-    .with_eager_gc(gc_dir.path(), &disabled);
+    .with_eager_gc(&work_root, &disabled);
     exec.execute_run(&run_id).expect("execute");
 
     for job in &jobs {

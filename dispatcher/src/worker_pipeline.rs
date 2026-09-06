@@ -243,6 +243,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     if cfg.worker_run_pipeline {
         let published = run_real_pipeline(
             &cfg.state_dir,
+            &cfg.work_root(),
             &args.job_id,
             recipe_ref,
             stage_cfg,
@@ -584,6 +585,7 @@ fn build_scratch_recipe_ref(
 ///   the trust-domain split lands.
 fn run_real_pipeline(
     state_dir: &Path,
+    work_root: &Path,
     job_id: &str,
     recipe: &autobuilder_deps::RecipeRef,
     stage_cfg: &StageRepoConfig,
@@ -634,7 +636,7 @@ fn run_real_pipeline(
         })?;
     let privkey = privkey_from_config(stage_cfg, seed_hex)?;
 
-    let job_work = state_dir.join("work").join(job_id);
+    let job_work = work_root.join(job_id);
     let cache_root = state_dir.join("cache");
     std::fs::create_dir_all(&cache_root).map_err(|e| Error::Publish {
         message: format!("mkdir {}: {e}", cache_root.display()),

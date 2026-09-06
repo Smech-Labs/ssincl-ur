@@ -1,4 +1,4 @@
-//! Builder garbage collection for `<state_dir>/work/` and
+//! Builder garbage collection for `<cache_dir>/work/` and
 //! `<state_dir>/logs/`.
 //!
 //! Per-job build trees (`work/<job-id>/{build-1,build-2,sysroot}`)
@@ -232,20 +232,20 @@ fn most_recent_failures(jobs: &[JobMeta], keep: usize) -> HashSet<&str> {
 pub fn build_sweep_plan(
     store: &dyn StateStore,
     state_dir: &Path,
+    work_root: &Path,
     cfg: &GcConfig,
     now: OffsetDateTime,
 ) -> Result<GcPlan, Error> {
     let jobs = store.list_jobs(&JobFilter::default())?;
     let metas: Vec<JobMeta> = jobs.iter().map(JobMeta::from_job).collect();
-    let work_root = state_dir.join("work");
-    let mut plan = plan_sweep(&work_root, &state_dir.join("logs"), &metas, cfg, now).map_err(|e| {
+    let mut plan = plan_sweep(work_root, &state_dir.join("logs"), &metas, cfg, now).map_err(|e| {
         Error::State {
             message: format!("gc: read state dir {}: {e}", state_dir.display()),
         }
     })?;
     if cfg.min_free_bytes > 0 {
-        if let Some(free) = free_bytes(&work_root) {
-            plan_disk_pressure(&work_root, &metas, cfg, free, &mut plan).map_err(|e| {
+        if let Some(free) = free_bytes(work_root) {
+            plan_disk_pressure(work_root, &metas, cfg, free, &mut plan).map_err(|e| {
                 Error::State {
                     message: format!("gc: disk-pressure scan {}: {e}", work_root.display()),
                 }
@@ -386,10 +386,11 @@ pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
 pub fn run_sweep(
     store: &dyn StateStore,
     state_dir: &Path,
+    work_root: &Path,
     cfg: &GcConfig,
     now: OffsetDateTime,
 ) -> Result<GcReport, Error> {
-    let plan = build_sweep_plan(store, state_dir, cfg, now)?;
+    let plan = build_sweep_plan(store, state_dir, work_root, cfg, now)?;
     let (report, errors) = apply_plan(&plan);
     for (path, e) in &errors {
         eprintln!("gc: failed to remove {}: {e}", path.display());
@@ -1018,7 +1019,7 @@ mod tests {
         // the floor disabled the disk-pressure backstop is gated off too.
         let mut c = cfg();
         c.min_free_bytes = 0;
-        let calm = build_sweep_plan(&store, d.path(), &c, now).expect("calm");
+        let calm = build_sweep_plan(&store, d.path(), &d.path().join("work"), &c, now).expect("calm");
         assert!(
             !calm.work_dirs.iter().any(|p| p.ends_with("01ORPHAN")),
             "fresh orphan must survive without pressure: {calm:?}"
@@ -1027,7 +1028,7 @@ mod tests {
         // An impossibly-high floor keeps free space perpetually below it, so
         // the backstop escalates and reaps the otherwise-kept orphan.
         c.min_free_bytes = u64::MAX;
-        let pressured = build_sweep_plan(&store, d.path(), &c, now).expect("pressured");
+        let pressured = build_sweep_plan(&store, d.path(), &d.path().join("work"), &c, now).expect("pressured");
         assert!(
             pressured.work_dirs.iter().any(|p| p.ends_with("01ORPHAN")),
             "disk pressure must reap the orphan: {pressured:?}"

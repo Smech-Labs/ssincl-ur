@@ -475,6 +475,7 @@ mod tests {
         Config {
             socket_path: state_dir.join("api.sock"),
             state_dir: state_dir.to_path_buf(),
+            cache_dir: state_dir.join("cache"),
             max_parallel_builds: 1,
             worker_mode: crate::WorkerMode::Noop,
             worker_run_pipeline: false,

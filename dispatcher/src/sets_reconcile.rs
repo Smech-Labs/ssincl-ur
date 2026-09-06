@@ -164,6 +164,7 @@ mod tests {
         Config {
             socket_path: PathBuf::from("/tmp/api.sock"),
             state_dir: PathBuf::from("/tmp/state"),
+            cache_dir: PathBuf::from("/tmp/cache"),
             max_parallel_builds: 1,
             worker_mode: crate::WorkerMode::Noop,
             worker_run_pipeline: false,

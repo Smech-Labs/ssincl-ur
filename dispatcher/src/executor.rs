@@ -149,13 +149,13 @@ impl LayerExecutor {
     }
 
     /// Enable eager reclamation of succeeded jobs' work dirs. When
-    /// `gc.enabled`, a registry job's `<state_dir>/work/<job-id>/` is
+    /// `gc.enabled`, a registry job's `<work_root>/<job-id>/` is
     /// removed the moment it reaches `Succeeded`; scratch-class runs are
     /// exempt (see [`Self::execute_run`]). A disabled `gc` leaves eager
     /// reap off; the daemon's periodic sweep is configured separately.
-    pub fn with_eager_gc(mut self, state_dir: &std::path::Path, gc: &GcConfig) -> Self {
+    pub fn with_eager_gc(mut self, work_root: &std::path::Path, gc: &GcConfig) -> Self {
         if gc.enabled {
-            self.gc_work_root = Some(state_dir.join("work"));
+            self.gc_work_root = Some(work_root.to_path_buf());
         }
         self
     }

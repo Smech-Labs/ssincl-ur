@@ -416,7 +416,7 @@ fn gc(args: &[String]) -> Result<(), Error> {
     let now = OffsetDateTime::now_utc();
 
     if dry_run {
-        let plan = build_sweep_plan(&store, &cfg.state_dir, &cfg.gc, now)?;
+        let plan = build_sweep_plan(&store, &cfg.state_dir, &cfg.work_root(), &cfg.gc, now)?;
         println!(
             "gc --dry-run: would remove {} work dir(s), {} log(s), ~{}",
             plan.work_dirs.len(),
@@ -430,7 +430,7 @@ fn gc(args: &[String]) -> Result<(), Error> {
             println!("  log  {}", l.display());
         }
     } else {
-        let report = run_sweep(&store, &cfg.state_dir, &cfg.gc, now)?;
+        let report = run_sweep(&store, &cfg.state_dir, &cfg.work_root(), &cfg.gc, now)?;
         println!(
             "gc: removed {} work dir(s), {} log(s), {}",
             report.work_dirs_removed,

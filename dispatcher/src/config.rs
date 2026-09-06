@@ -55,6 +55,11 @@ pub struct Config {
     /// files, and the audit log. Derived from the deployment layout.
     #[serde(skip)]
     pub state_dir: PathBuf,
+    /// Regenerable cache root (`/var/cache/dispatcher`). Derived from the
+    /// deployment layout. Per-job build trees live under
+    /// [`Config::work_root`]; see docs/design/deployment-layout.md.
+    #[serde(skip)]
+    pub cache_dir: PathBuf,
     /// Maximum number of concurrent worker subprocesses across all
     /// in-flight layers.
     #[serde(default = "default_max_parallel_builds")]
@@ -147,7 +152,7 @@ pub struct Config {
     /// un-allowlisted syscalls. See `pkg_build::SeccompDenyAction`.
     #[serde(default)]
     pub seccomp_deny_action: pkg_build::SeccompDenyAction,
-    /// Builder garbage-collection policy for `<state_dir>/work/` and
+    /// Builder garbage-collection policy for `<cache_dir>/work/` and
     /// `<state_dir>/logs/`. Defaults are sane for a single dev host;
     /// the section may be omitted entirely.
     #[serde(default)]
@@ -500,6 +505,13 @@ fn default_pressure_check_interval_secs() -> u64 {
 }
 
 impl Config {
+    /// Per-job build trees: `<cache_dir>/work`. Regenerable, so it sits on
+    /// the cache filesystem and not next to the SQLite store -- a build tree
+    /// is ~1 GB and `rm -rf`ing the cache root must cost only rebuild time.
+    pub fn work_root(&self) -> PathBuf {
+        self.cache_dir.join("work")
+    }
+
     /// Resolve the scratch-publish root. Returns
     /// [`Config::scratch_repo_root`] when set, otherwise derives a
     /// default sibling of `state_dir` (`<state_dir>/../repo/scratch`).
@@ -1130,6 +1142,7 @@ pub fn load_config(layout: &deploy_env::Layout) -> Result<Config, Error> {
 
     cfg.socket_path = layout.socket("api");
     cfg.state_dir = layout.state();
+    cfg.cache_dir = layout.cache();
     cfg.trust_key_dir = Some(layout.keys());
 
     let topology_path = layout.topology();
@@ -1232,6 +1245,7 @@ mod tests {
         Config {
             socket_path: PathBuf::from("/x/api.sock"),
             state_dir,
+            cache_dir: PathBuf::from("/x/cache"),
             max_parallel_builds: 1,
             worker_mode: WorkerMode::Noop,
             auth_verify_key_hex: "00".repeat(32),
@@ -1258,6 +1272,19 @@ mod tests {
             Some(PathBuf::from("/srv/scratch")),
         );
         assert_eq!(cfg.resolved_scratch_repo_root(), PathBuf::from("/srv/scratch"));
+    }
+
+    /// Per-job build trees are ~1 GB and regenerable, so they belong on the
+    /// cache filesystem. They were built under `state_dir` for long enough
+    /// to fill the durable volume while the cache volume sat idle, and
+    /// nothing caught it because both roots resolved from the same field.
+    /// Pin the split: `work_root` tracks `cache_dir` and never `state_dir`.
+    #[test]
+    fn work_root_is_under_cache_dir_not_state_dir() {
+        let mut cfg = cfg_with(PathBuf::from("/var/lib/dispatcher/state"), None);
+        cfg.cache_dir = PathBuf::from("/var/cache/dispatcher");
+        assert_eq!(cfg.work_root(), PathBuf::from("/var/cache/dispatcher/work"));
+        assert!(!cfg.work_root().starts_with(&cfg.state_dir));
     }
 
     #[test]

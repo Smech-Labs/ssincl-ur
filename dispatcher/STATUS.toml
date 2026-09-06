@@ -2,8 +2,31 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-09-04"
+last_updated = "2026-09-06"
 notes = """
+2026-09-06 (work trees move to the cache volume): per-job build trees were
+built under `state_dir` (`/var/lib/dispatcher/state/work`) while
+docs/design/deployment-layout.md and `deploy_env::Layout::work` both put them
+at `/var/cache/dispatcher/work`. Code now follows the doc.
+
+WHY IT WENT UNNOTICED. Both roots resolved from the same `state_dir` field, so
+there was nothing to disagree with. The durable btrfs volume absorbed ~1 GB per
+job while the 1.8T cache volume sat at 6%, and `rm -rf /var/cache/dispatcher`
+-- the stated test for what is regenerable -- would not have reclaimed a byte
+of build tree.
+
+`Config` gains `cache_dir` (set from `layout.cache()`, `serde(skip)` like
+`state_dir`) plus a `work_root()` accessor. The four consumers -- worker
+pipeline, eager executor reap, periodic sweep, disk-pressure watchdog -- now
+take the work root explicitly; `gc::build_sweep_plan`/`run_sweep` take it as a
+parameter rather than deriving it, because logs stay under `state_dir` and the
+two roots are no longer the same volume. `work_root_is_under_cache_dir_not_state_dir`
+pins the split.
+
+OPERATOR NOTE: `/var/lib/dispatcher/state/work` is orphaned by this change --
+the sweep no longer looks there. It is pure scratch and safe to remove once the
+new binary is deployed.
+
 2026-09-04 (streams: a repo belongs to a product line): StageRepoConfig
 gains `stream: Option<String>`, topology store column v18 (nullable, so every
 existing row loads as stream-less -- which is the correct semantic, not just a

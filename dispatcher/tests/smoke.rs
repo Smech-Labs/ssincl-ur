@@ -395,6 +395,7 @@ fn sample_config() -> Config {
     Config {
         socket_path: PathBuf::from("/run/autobuilder/api.sock"),
         state_dir: PathBuf::from("/var/lib/autobuilder"),
+        cache_dir: PathBuf::from("/var/cache/autobuilder"),
         max_parallel_builds: 2,
         worker_mode: dispatcher::WorkerMode::Noop,
         worker_run_pipeline: false,

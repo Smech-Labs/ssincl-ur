@@ -17,6 +17,7 @@ use tokio::net::UnixStream;
 fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
     Config {
         socket_path,
+        cache_dir: state_dir.join("cache"),
         state_dir,
         max_parallel_builds: 2,
         worker_mode: WorkerMode::Noop,
