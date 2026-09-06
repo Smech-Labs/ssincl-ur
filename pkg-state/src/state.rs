@@ -185,9 +185,19 @@ fn load_all(installed: &Path) -> Result<BTreeMap<PackageId, Manifest>, Error> {
 //   * plan.toml present        -> commit incomplete; roll back per plan
 //   * neither                  -> commit never started; discard
 fn recover_orphan_txns(staging: &Path, installed: &Path) -> Result<(), Error> {
+    for txn_dir in txn_dirs(staging)? {
+        recover_one(&txn_dir, installed)?;
+    }
+    Ok(())
+}
+
+// A missing staging dir means the store has never been written to, not
+// that the scan failed; any other read_dir error is real.
+fn txn_dirs(staging: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mut out = Vec::new();
     let entries = match fs::read_dir(staging) {
         Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
         Err(e) => return Err(Error::io(staging, e)),
     };
     for entry in entries {
@@ -202,21 +212,68 @@ fn recover_orphan_txns(staging: &Path, installed: &Path) -> Result<(), Error> {
         if !name.starts_with("txn-") {
             continue;
         }
-        recover_one(&path, installed)?;
+        out.push(path);
     }
-    Ok(())
+    Ok(out)
 }
 
-fn recover_one(txn_dir: &Path, installed: &Path) -> Result<(), Error> {
+enum TxnState {
+    /// Marker present: every rename is durable, nothing to undo.
+    Applied,
+    /// No plan: the commit never started.
+    NotStarted,
+    /// A plan without the marker: the commit is interrupted, and
+    /// `pre_commit_steps` says how to get back to where it began.
+    Interrupted(Plan),
+}
+
+// The one definition of what an interrupted transaction is. Both the
+// writing recovery path and the read-only reconstruction in
+// `open_readonly` decide from this, so the two cannot drift.
+fn classify_txn(txn_dir: &Path) -> Result<TxnState, Error> {
     if txn_dir.join(APPLIED_MARKER).exists() {
-        return remove_txn_dir(txn_dir);
+        return Ok(TxnState::Applied);
     }
     let plan_path = txn_dir.join(PLAN_FILE);
     if !plan_path.is_file() {
-        return remove_txn_dir(txn_dir);
+        return Ok(TxnState::NotStarted);
     }
-    let plan = Plan::read(&plan_path)?;
-    roll_back_per_plan(txn_dir, installed, &plan)?;
+    Ok(TxnState::Interrupted(Plan::read(&plan_path)?))
+}
+
+enum PreCommitStep {
+    /// A planned add that may already have landed in installed/. The
+    /// pre-commit state has no such entry either way.
+    DropAdd(PackageId),
+    /// A planned remove whose rename-out completed: the pre-commit
+    /// manifest is the copy sitting in the transaction's backup dir.
+    RestoreBackup { id: PackageId, backup: PathBuf },
+}
+
+// The decision table for an interrupted transaction, in one place. The
+// writing rollback replays these against installed/; a read-only open
+// replays them against its in-memory map.
+fn pre_commit_steps(txn_dir: &Path, plan: &Plan) -> Vec<PreCommitStep> {
+    let backup_root = txn_dir.join("backup");
+    let mut steps: Vec<PreCommitStep> = plan
+        .adds
+        .iter()
+        .map(|entry| PreCommitStep::DropAdd(entry.id()))
+        .collect();
+    for entry in &plan.removes {
+        let id = entry.id();
+        let backup = backup_root.join(id.relative_path());
+        if backup.is_dir() {
+            steps.push(PreCommitStep::RestoreBackup { id, backup });
+        }
+    }
+    steps
+}
+
+fn recover_one(txn_dir: &Path, installed: &Path) -> Result<(), Error> {
+    if let TxnState::Interrupted(plan) = classify_txn(txn_dir)? {
+        roll_back_per_plan(txn_dir, installed, &plan)?;
+    }
     remove_txn_dir(txn_dir)
 }
 
@@ -225,44 +282,38 @@ pub(crate) fn roll_back_per_plan(
     installed: &Path,
     plan: &Plan,
 ) -> Result<(), Error> {
-    // Adds may have completed (rename moved staged -> installed) or not.
-    // For each planned add, remove the installed/<name>/<subpkg>/ if it
-    // exists -- whether it's a partial add this txn or it was already
-    // there and an unrelated add overwrote it (impossible given rename
-    // semantics in this design), the rollback semantics are "undo this
-    // txn's adds." If installed/ doesn't have it, no-op.
-    for entry in &plan.adds {
-        let id = entry.id();
-        let target = installed.join(id.relative_path());
-        if target.exists() {
-            fs::remove_dir_all(&target).map_err(|e| Error::io(&target, e))?;
-            if let Some(parent) = target.parent() {
-                fsync_dir(parent)?;
+    for step in pre_commit_steps(txn_dir, plan) {
+        match step {
+            // The add may have completed (rename moved staged ->
+            // installed) or not; either way the rollback semantics are
+            // "undo this txn's adds." If installed/ doesn't have it,
+            // no-op.
+            PreCommitStep::DropAdd(id) => {
+                let target = installed.join(id.relative_path());
+                if target.exists() {
+                    fs::remove_dir_all(&target).map_err(|e| Error::io(&target, e))?;
+                    if let Some(parent) = target.parent() {
+                        fsync_dir(parent)?;
+                    }
+                }
             }
-        }
-    }
-    // Removes that completed left an entry under backup/<name>/<subpkg>/.
-    // Restore each, removing whatever's at installed/<name>/<subpkg>/
-    // (the rollback above may already have cleared it, or it may be
-    // empty because the rename-out succeeded but the rename-in did not).
-    let backup_root = txn_dir.join("backup");
-    for entry in &plan.removes {
-        let id = entry.id();
-        let rel = id.relative_path();
-        let backup = backup_root.join(&rel);
-        if !backup.is_dir() {
-            continue;
-        }
-        let target = installed.join(&rel);
-        if target.exists() {
-            fs::remove_dir_all(&target).map_err(|e| Error::io(&target, e))?;
-        }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
-        }
-        fs::rename(&backup, &target).map_err(|e| Error::io(&backup, e))?;
-        if let Some(parent) = target.parent() {
-            fsync_dir(parent)?;
+            // Restore the backup, removing whatever's at
+            // installed/<name>/<subpkg>/ (the add rollback above may
+            // already have cleared it, or it may be there because the
+            // rename-out succeeded but the rename-in did not).
+            PreCommitStep::RestoreBackup { id, backup } => {
+                let target = installed.join(id.relative_path());
+                if target.exists() {
+                    fs::remove_dir_all(&target).map_err(|e| Error::io(&target, e))?;
+                }
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+                }
+                fs::rename(&backup, &target).map_err(|e| Error::io(&backup, e))?;
+                if let Some(parent) = target.parent() {
+                    fsync_dir(parent)?;
+                }
+            }
         }
     }
     Ok(())
