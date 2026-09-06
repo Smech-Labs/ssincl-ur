@@ -54,16 +54,35 @@ impl State {
     /// not a privileged question, and answering it must not depend on being
     /// able to repair the store.
     ///
-    /// Skipping recovery is safe for a reader: an interrupted transaction
-    /// leaves the previous manifests in place, so the worst case is reporting
-    /// the pre-transaction state, which is exactly what a reader that ran a
-    /// moment earlier would have seen anyway. The next writer recovers.
+    /// What a reader gets is the last coherent committed state, never a
+    /// partial one. `commit` renames every remove out of `installed/` before
+    /// it renames any add in, so the raw tree in that window holds neither
+    /// side; instead of trusting the tree, this reconstructs the state each
+    /// unfinished transaction started from -- dropping its planned adds and
+    /// overlaying the manifests its remove loop parked under
+    /// `installed.staging/txn-*/backup/`.
+    ///
+    /// A shared `flock` would close only half of that: a writer killed
+    /// mid-commit holds no lock at all, and that is the case this crate's
+    /// recovery machinery exists for. Reconstruction covers both, needs no
+    /// privilege beyond reading the store, and never blocks on a writer.
+    ///
+    /// Residual and deliberate: a commit that lands while the `installed/`
+    /// walk is in progress can yield the pre-commit state just as the
+    /// post-commit one becomes true. That is stale but coherent. Narrowing it
+    /// further wants a commit generation counter -- a new durable write in the
+    /// commit path -- and is out of scope here.
     pub fn open_readonly(root: &Path) -> Result<Self, Error> {
-        Self::load(root)
+        let mut manifests = load_all(&root.join(INSTALLED_DIR))?;
+        overlay_pre_commit(&root.join(STAGING_DIR), &mut manifests)?;
+        Self::assemble(root, manifests)
     }
 
     fn load(root: &Path) -> Result<Self, Error> {
-        let manifests = load_all(&root.join(INSTALLED_DIR))?;
+        Self::assemble(root, load_all(&root.join(INSTALLED_DIR))?)
+    }
+
+    fn assemble(root: &Path, manifests: BTreeMap<PackageId, Manifest>) -> Result<Self, Error> {
         let index = PathIndex::build(&manifests);
         let roots = Roots::load(&root.join(ROOTS_FILE))?;
         Ok(Self {
@@ -319,6 +338,41 @@ pub(crate) fn roll_back_per_plan(
     Ok(())
 }
 
+// The read-only twin of `recover_orphan_txns`: same decision table, same
+// steps, replayed against an in-memory map instead of the filesystem.
+// Nothing here writes, fsyncs or locks. Reading the staging area costs no
+// privilege a reader does not already have -- `installed/` and
+// `installed.staging/` are both created by a bare `create_dir_all`, so both
+// carry 0777 & ~umask.
+//
+// An unreadable staging area is an error rather than a silent fall back to
+// the raw tree: a reader that cannot tell whether a commit is in flight
+// cannot promise a coherent answer, and returning a possibly-torn one with
+// no signal is the defect this path exists to close. A staging dir that is
+// simply absent is not an error -- it means the store has never been
+// written to, and a reader must not create it.
+fn overlay_pre_commit(
+    staging: &Path,
+    manifests: &mut BTreeMap<PackageId, Manifest>,
+) -> Result<(), Error> {
+    for txn_dir in txn_dirs(staging)? {
+        let TxnState::Interrupted(plan) = classify_txn(&txn_dir)? else {
+            continue;
+        };
+        for step in pre_commit_steps(&txn_dir, &plan) {
+            match step {
+                PreCommitStep::DropAdd(id) => {
+                    manifests.remove(&id);
+                }
+                PreCommitStep::RestoreBackup { backup, .. } => {
+                    walk_subpkgs(&backup, manifests)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn remove_txn_dir(txn_dir: &Path) -> Result<(), Error> {
     fs::remove_dir_all(txn_dir).map_err(|e| Error::io(txn_dir, e))
 }
@@ -372,10 +426,8 @@ mod tests {
         }
     }
 
-    // An interrupted transaction leaves the previous manifests in place, so
-    // a reader that skips recovery reports the pre-transaction state -- the
-    // same answer it would have given a moment earlier. The next writer
-    // recovers.
+    // No staging dir means no transaction has ever run here. The reader
+    // treats that as "nothing interrupted" rather than creating one.
     #[test]
     fn open_readonly_does_not_create_anything() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -384,6 +436,10 @@ mod tests {
         State::open_readonly(&root).expect("empty store reads as empty");
         assert!(!root.join(INSTALLED_DIR).exists(), "reader must not mkdir");
         assert!(!root.join(LOCK_FILE).exists(), "reader must not make a lock");
+        assert!(
+            !root.join(STAGING_DIR).exists(),
+            "and the pre-commit scan must not create the staging dir either"
+        );
     }
 
     #[test]

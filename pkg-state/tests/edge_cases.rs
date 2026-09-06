@@ -521,3 +521,75 @@ fn add_refuses_an_id_recovery_could_not_read_back() {
         "nothing may be staged outside installed/"
     );
 }
+
+// The read-only pre-commit overlay shares recovery's decision table, so
+// these pin the two non-interrupted verdicts and the fail-closed one, on
+// hand-built txn dirs -- no helper subprocess needed.
+
+#[test]
+fn readonly_ignores_a_txn_that_already_applied() {
+    // Marker present means every rename is durable: installed/ is the
+    // post-state and the backup is dead weight. Restoring it would show a
+    // reader a package the transaction removed.
+    let tmp = TempDir::new().unwrap();
+    let _seed = State::open(tmp.path()).unwrap();
+
+    let m = manifest("gone", "bin", vec![regular("/usr/bin/gone")]);
+    let txn = tmp.path().join("installed.staging/txn-99999-70");
+    let backup_pkg = txn.join("backup/gone/bin");
+    fs::create_dir_all(&backup_pkg).unwrap();
+    fs::write(
+        backup_pkg.join("manifest.toml"),
+        pkg_format::canonical_bytes(&m),
+    )
+    .unwrap();
+    fs::write(
+        txn.join("plan.toml"),
+        b"[[remove]]\nname = \"gone\"\nsubpkg = \"bin\"\n",
+    )
+    .unwrap();
+    fs::write(txn.join("applied"), b"").unwrap();
+
+    let state = State::open_readonly(tmp.path()).expect("reader on an applied txn");
+    assert_eq!(
+        state.list().count(),
+        0,
+        "an applied transaction must not be undone in the reader's view"
+    );
+}
+
+#[test]
+fn readonly_ignores_a_txn_that_never_started() {
+    // No plan.toml: the commit never began, so installed/ is already the
+    // pre-state and there is nothing to reconstruct.
+    let tmp = TempDir::new().unwrap();
+    {
+        let mut state = State::open(tmp.path()).unwrap();
+        let mut txn = state.begin_transaction().unwrap();
+        txn.add(manifest("here", "bin", vec![regular("/usr/bin/here")]))
+            .unwrap();
+        txn.commit().unwrap();
+    }
+    fs::create_dir(tmp.path().join("installed.staging/txn-99999-71")).unwrap();
+
+    let state = State::open_readonly(tmp.path()).expect("reader on a bare txn dir");
+    assert!(state.get(&PackageId::new("here", "bin")).is_some());
+}
+
+#[test]
+fn readonly_fails_closed_on_a_plan_it_cannot_read() {
+    // A reader that cannot tell what a transaction intended cannot promise
+    // a coherent view, so it errors rather than silently handing back the
+    // raw -- possibly torn -- tree.
+    let tmp = TempDir::new().unwrap();
+    let _seed = State::open(tmp.path()).unwrap();
+    let txn = tmp.path().join("installed.staging/txn-99999-72");
+    fs::create_dir(&txn).unwrap();
+    fs::write(txn.join("plan.toml"), b"this is not toml {{{").unwrap();
+
+    assert!(
+        State::open_readonly(tmp.path()).is_err(),
+        "an unreadable plan must not be waved through"
+    );
+    assert!(txn.exists(), "and the reader must not clean it up");
+}

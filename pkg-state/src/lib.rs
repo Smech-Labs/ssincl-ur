@@ -59,9 +59,10 @@ pub fn open(root: &std::path::Path) -> Result<State, Error> {
     State::open(root)
 }
 
-/// Open for reading without touching the store. See [`State::open_readonly`];
-/// this is what a command that only answers questions should call, so it
-/// works for an unprivileged user.
+/// Open for reading without touching the store: no lock, no writes, and the
+/// last coherent committed state rather than whatever the tree happens to
+/// hold mid-commit. See [`State::open_readonly`]. This is what a command that
+/// only answers questions should call, so it works for an unprivileged user.
 pub fn open_readonly(root: &std::path::Path) -> Result<State, Error> {
     State::open_readonly(root)
 }

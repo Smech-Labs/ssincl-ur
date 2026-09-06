@@ -12,6 +12,10 @@
 //                                trigger the in-commit hook to park
 //        add-then-commit      -- add "crash-test:main", commit; expects
 //                                PKG_STATE_CRASH_AT env to trigger
+//        swap-then-commit     -- remove "preinstalled:bin" AND add
+//                                "crash-test:bin" in one transaction, so
+//                                both halves of the commit's rename order
+//                                are in play
 //   4. subpkg (optional, add-then-commit only; default "bin")
 //
 // The helper does not call libc::_exit; the parent SIGKILLs it via
@@ -104,6 +108,12 @@ fn main() {
         }
         "add-then-commit" => {
             txn.add(manifest("crash-test", subpkg)).expect("add");
+            txn.commit().expect("commit");
+        }
+        "swap-then-commit" => {
+            txn.remove(&PackageId::new("preinstalled", "bin"))
+                .expect("remove");
+            txn.add(manifest("crash-test", "bin")).expect("add");
             txn.commit().expect("commit");
         }
         other => panic!("unknown mode: {other}"),

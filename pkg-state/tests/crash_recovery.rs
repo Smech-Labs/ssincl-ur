@@ -155,3 +155,144 @@ fn sigkill_after_fsync_deep_subpkg_rolls_back() {
 
     pkg_state::open(state_root).expect("and the store must stay openable");
 }
+
+// ---------------------------------------------------------------------
+// What a READER sees while a commit is in flight or after one was killed.
+//
+// `commit` renames every remove out of installed/ before it renames any
+// add in, so between those loops the raw tree holds neither side.
+// `open_readonly` takes no lock -- and cannot usefully take one, because a
+// SIGKILLed writer holds none either -- so it reconstructs the pre-commit
+// state in memory from the transaction's plan and backup/ instead.
+// ---------------------------------------------------------------------
+
+const PRE: &str = "preinstalled";
+const POST: &str = "crash-test";
+
+fn seed_preinstalled(state_root: &std::path::Path) {
+    let mut state = pkg_state::open(state_root).expect("seed open");
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(manifest(PRE, "bin", vec![regular("/usr/bin/preinstalled")]))
+        .unwrap();
+    txn.commit().unwrap();
+}
+
+fn assert_pre_state(s: &pkg_state::State, why: &str) {
+    let pre = PackageId::new(PRE, "bin");
+    assert_eq!(s.list().count(), 1, "{why}: exactly the pre-state package");
+    assert!(s.get(&pre).is_some(), "{why}: the removed package is back");
+    assert!(
+        s.get(&PackageId::new(POST, "bin")).is_none(),
+        "{why}: the uncommitted add must not be visible"
+    );
+    assert_eq!(
+        s.owner_of(std::path::Path::new("/usr/bin/preinstalled")),
+        Some(&pre),
+        "{why}: the path index must be built from the reconstructed view"
+    );
+}
+
+#[test]
+fn readonly_sees_pre_state_while_a_writer_is_mid_commit() {
+    // Window 1: the writer is alive and holds the exclusive flock, parked
+    // between the remove renames and the add renames. installed/ holds
+    // neither side.
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let mut child = sc.spawn_parked("swap-then-commit", Some("after-removes-before-adds"));
+
+    // Read while the helper is still parked and still holds the lock, then
+    // reap it before asserting -- a panic with the helper alive strands a
+    // process holding the harness's stdout open.
+    let s = pkg_state::open_readonly(state_root).expect("a reader must not need the lock");
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    assert_pre_state(&s, "mid-commit, between the rename loops");
+}
+
+#[test]
+fn readonly_sees_pre_state_while_a_writer_holds_an_unmarked_commit() {
+    // Still window 1, one step later: every rename has landed and is
+    // durable, but the applied marker is not written, so the transaction
+    // has not committed. The raw tree now reads as the POST state -- a
+    // reader that trusted it would report a transaction that may yet roll
+    // back.
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let mut child = sc.spawn_parked("swap-then-commit", Some("after-fsync-before-marker"));
+
+    let s = pkg_state::open_readonly(state_root).expect("a reader must not need the lock");
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    assert_pre_state(&s, "renames done, applied marker not written");
+}
+
+#[test]
+fn readonly_sees_pre_state_after_a_sigkilled_commit_with_no_recovery() {
+    // Window 2, and the one a lock could never close: the writer is dead,
+    // so nothing holds the flock, and no privileged writer has run
+    // recovery. The torn tree stays torn on disk; the reader reconstructs
+    // over it.
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let mut child = sc.spawn_parked("swap-then-commit", Some("after-removes-before-adds"));
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    let staging = state_root.join("installed.staging");
+    let before: Vec<_> = staging.read_dir().unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(before.len(), 1, "the killed commit left its txn dir behind");
+    assert!(
+        !state_root.join("installed/preinstalled/bin").exists(),
+        "and the raw tree really is torn -- nothing recovered it"
+    );
+
+    let s = pkg_state::open_readonly(state_root).expect("reader after a crash");
+    assert_pre_state(&s, "after SIGKILL, before any writer recovered");
+
+    // The reader repaired nothing: the orphan is still there for the next
+    // writer, which is what actually fixes the store.
+    let after: Vec<_> = staging.read_dir().unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(after, before, "a reader must not recover, only reconstruct");
+    assert!(
+        !state_root.join("installed/preinstalled/bin").exists(),
+        "and must not touch installed/ either"
+    );
+
+    // The writing path still does the real repair, to the same answer.
+    let recovered = pkg_state::open(state_root).expect("writer recovery");
+    assert_pre_state(&recovered, "writer recovery agrees with the reader");
+    assert_staging_empty(state_root, "and the writer clears the orphan");
+}
+
+#[test]
+fn readonly_sees_the_committed_state_when_nothing_is_interrupted() {
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let s = pkg_state::open_readonly(state_root).expect("reader on a settled store");
+    assert_pre_state(&s, "no transaction in flight");
+
+    // And a committed swap is reported as the post-state, not rolled back.
+    {
+        let mut state = pkg_state::open(state_root).unwrap();
+        let mut txn = state.begin_transaction().unwrap();
+        txn.remove(&PackageId::new(PRE, "bin")).unwrap();
+        txn.add(manifest(POST, "bin", vec![regular("/usr/bin/crash-test")]))
+            .unwrap();
+        txn.commit().unwrap();
+    }
+    let s = pkg_state::open_readonly(state_root).expect("reader after a clean commit");
+    assert_eq!(s.list().count(), 1);
+    assert!(s.get(&PackageId::new(POST, "bin")).is_some());
+    assert!(s.get(&PackageId::new(PRE, "bin")).is_none());
+}
