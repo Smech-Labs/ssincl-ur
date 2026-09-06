@@ -5,6 +5,7 @@
 use dispatch_tui::client::{LayoutApi, MaintApi, Uds};
 use dispatch_tui::ops::key::{self, Need};
 use dispatch_tui::ops::maint::{self, Action};
+use dispatch_tui::ops::services;
 use dispatch_tui::ops::verify;
 use dispatch_tui::term;
 use dispatch_tui::ui::App;
@@ -17,6 +18,7 @@ usage: dispatch-tui [--root PATH] [<command>]
   status                every repo's trust posture
   provision <repo>      mint and install a signing key, then reload trust
   reload                reload-trust only, for a seed already on disk
+  services              every unit's state and every socket's reachability
   maint                 every repo's routing and what is building into it
   detach <repo>         clear realizes + floor + primary in one patch
   delete-repo <repo>    remove a repo from the topology
@@ -62,6 +64,7 @@ fn main() -> ExitCode {
         Some("reload") => reload(&api),
         Some("verify") => verify(&layout, &args[1..]),
         Some("maint") => maint_list(&api),
+        Some("services") => services_list(&layout),
         Some(v @ ("detach" | "delete-repo" | "cancel" | "quiesce" | "resume")) => {
             let action = match v {
                 "detach" => Action::Detach,
@@ -273,6 +276,78 @@ fn maint_states(
     let mut rows = maint::survey(&snap, &jobs, &converge);
     rows.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(rows)
+}
+
+/// Unit and socket health. Deliberately asks the daemon nothing: this is
+/// what an operator runs when the daemon is the thing that is down, so it
+/// must not need the daemon to answer.
+fn services_list(layout: &deploy_env::Layout) -> ExitCode {
+    let r = services::survey(layout);
+    if let Some(e) = &r.systemd_error {
+        eprintln!("dispatch-tui: {e}");
+    }
+    println!(
+        "{:<28} {:<9} {:<9} {:<8} {:<8} DESCRIPTION",
+        "UNIT", "STATE", "UPTIME", "PID", "RESTARTS"
+    );
+    for u in &r.units {
+        println!(
+            "{:<28} {:<9} {:<9} {:<8} {:<8} {}",
+            u.short(),
+            u.state().word(),
+            u.uptime(r.host_uptime_s)
+                .map(services::human_uptime)
+                .unwrap_or_else(|| "-".to_string()),
+            if u.pid == 0 {
+                "-".to_string()
+            } else {
+                u.pid.to_string()
+            },
+            u.restarts,
+            u.description
+        );
+    }
+    println!("\n{:<28} {:<9} LISTENING ON", "SOCKET", "STATE");
+    for s in &r.sockets {
+        let path = match s.live() {
+            Some(e) => e.path.display().to_string(),
+            None => s
+                .endpoints
+                .first()
+                .map(|e| e.path.display().to_string())
+                .unwrap_or_default(),
+        };
+        println!(
+            "{:<28} {:<9} {path}",
+            s.name,
+            if s.reachable() { "up" } else { "refused" },
+        );
+        // An orphan is not an outage, so it is a note rather than a state --
+        // but a client still configured with that path fails against a
+        // daemon that is perfectly healthy, and the error it gets says only
+        // "connection refused".
+        for e in s.stale() {
+            println!("{:<28} {:<9} {} (orphan)", "", "", e.path.display());
+        }
+    }
+    let (failed, down, stale) = (r.failed(), r.unreachable(), r.stale());
+    for u in r.units.iter().filter(|u| u.latched_failure()) {
+        eprintln!(
+            "\nnote: {} is failed from an earlier run; its last start was skipped on an \
+             unmet condition, so it will not recur. `systemctl reset-failed {}` clears it.",
+            u.short(),
+            u.id
+        );
+    }
+    if stale > 0 {
+        eprintln!("\n{stale} orphaned socket file(s); the daemons are reachable elsewhere");
+    }
+    if failed == 0 && down == 0 && r.systemd_error.is_none() {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("{failed} unit(s) failed, {down} daemon(s) unreachable");
+        ExitCode::FAILURE
+    }
 }
 
 fn maint_list(api: &dyn MaintApi) -> ExitCode {

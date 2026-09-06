@@ -1,0 +1,214 @@
+//! Unit parsing and socket probing.
+//!
+//! The systemctl invocation itself is not testable here, so the parsing is
+//! split from it and gets the coverage: every field this console shows is
+//! read out of `systemctl show` output, and a misparse would be reported as
+//! a confident wrong answer about whether a daemon is up.
+
+use dispatch_tui::ops::services::{self, Home, State};
+use std::os::unix::net::UnixListener;
+
+const SHOW: &str = "\
+Id=dispatcher.service
+Description=Ur Project dispatcher (build orchestrator, UDS API)
+LoadState=loaded
+ActiveState=active
+SubState=running
+ActiveEnterTimestampMonotonic=535061688276
+MainPID=297102
+Result=success
+NRestarts=2
+ConditionResult=yes
+
+Id=dispatcher-init.service
+Description=Ur Project dispatcher first-run provisioning
+LoadState=loaded
+ActiveState=failed
+SubState=failed
+ActiveEnterTimestampMonotonic=0
+MainPID=0
+Result=exit-code
+NRestarts=0
+ConditionResult=no
+";
+
+#[test]
+fn parse_show_reads_every_field_of_every_block() {
+    let units = services::parse_show(SHOW);
+    assert_eq!(units.len(), 2);
+
+    let d = &units[0];
+    assert_eq!(d.id, "dispatcher.service");
+    assert_eq!(d.short(), "dispatcher");
+    assert_eq!(d.state(), State::Running);
+    assert_eq!(d.pid, 297102);
+    assert_eq!(d.restarts, 2);
+    assert_eq!(d.active_since_us, 535_061_688_276);
+    assert!(d.condition_met);
+
+    let i = &units[1];
+    assert_eq!(i.state(), State::Failed);
+    assert_eq!(i.result, "exit-code");
+    assert!(!i.condition_met);
+}
+
+/// A Description contains `=` all the time. Splitting on every one would
+/// truncate it to the first clause.
+#[test]
+fn a_value_containing_an_equals_sign_survives() {
+    let units = services::parse_show(
+        "Id=x.service\nDescription=thing (a=b, c=d)\nActiveState=active\nSubState=running\n",
+    );
+    assert_eq!(units[0].description, "thing (a=b, c=d)");
+}
+
+/// systemd emits properties in its own order and a block ends at the blank
+/// line, so nothing may depend on `Id` coming first or on a fixed order.
+#[test]
+fn blocks_are_delimited_by_blank_lines_not_by_field_order() {
+    let out = "ActiveState=active\nId=a.service\nSubState=running\n\nId=b.service\nActiveState=failed\nSubState=failed\n";
+    let units = services::parse_show(out);
+    assert_eq!(units.len(), 2);
+    assert_eq!(units[0].id, "a.service");
+    assert_eq!(units[0].state(), State::Running);
+    assert_eq!(units[1].state(), State::Failed);
+}
+
+#[test]
+fn missing_or_unparseable_fields_default_rather_than_panic() {
+    let units = services::parse_show("Id=x.service\nMainPID=notanumber\nNRestarts=\n");
+    assert_eq!(units[0].pid, 0);
+    assert_eq!(units[0].restarts, 0);
+    assert_eq!(units[0].state(), State::Unknown);
+}
+
+/// `active/exited` is a completed oneshot, which is success. Calling it
+/// stopped would put a permanent warning next to a unit that did its job.
+#[test]
+fn a_completed_oneshot_is_exited_not_failed() {
+    let units = services::parse_show("Id=x.service\nActiveState=active\nSubState=exited\n");
+    assert_eq!(units[0].state(), State::Exited);
+}
+
+#[test]
+fn transitional_states_are_named() {
+    for (active, want) in [
+        ("activating", State::Starting),
+        ("deactivating", State::Stopping),
+        ("inactive", State::Inactive),
+    ] {
+        let units =
+            services::parse_show(&format!("Id=x.service\nActiveState={active}\nSubState=z\n"));
+        assert_eq!(units[0].state(), want, "{active}");
+    }
+}
+
+/// A first-run oneshot guarded by a condition sits failed forever once the
+/// thing it creates exists. Reporting that like a daemon that just died
+/// puts a permanent red row on screen, and a permanent red row is one
+/// everybody learns to ignore.
+#[test]
+fn a_failure_whose_last_start_was_skipped_is_latched_not_live() {
+    let units = services::parse_show(SHOW);
+    assert!(!units[0].latched_failure(), "a running unit is not latched");
+    assert!(units[1].latched_failure());
+
+    // The same failed state with its condition met is a live failure.
+    let live = services::parse_show(
+        "Id=x.service\nActiveState=failed\nSubState=failed\nConditionResult=yes\n",
+    );
+    assert!(!live[0].latched_failure());
+    assert_eq!(live[0].state(), State::Failed);
+}
+
+#[test]
+fn uptime_is_the_hosts_uptime_less_the_units_start() {
+    let units = services::parse_show(SHOW);
+    // 535061.688s since boot, host up 632116s -> 97054s active.
+    let d = units[0].uptime(632_116).expect("an active unit has uptime");
+    assert_eq!(d.as_secs(), 97_055);
+    // A unit that never became active has none.
+    assert!(units[1].uptime(632_116).is_none());
+    // A host uptime older than the unit's start cannot underflow.
+    assert!(units[0].uptime(1).is_none());
+}
+
+#[test]
+fn human_uptime_gives_two_units_largest_first() {
+    use std::time::Duration;
+    assert_eq!(services::human_uptime(Duration::from_secs(97_055)), "1d 2h");
+    assert_eq!(services::human_uptime(Duration::from_secs(3_700)), "1h 1m");
+    assert_eq!(services::human_uptime(Duration::from_secs(90)), "1m 30s");
+    assert_eq!(services::human_uptime(Duration::from_secs(9)), "9s");
+}
+
+/// The whole point of probing: a socket file proves nothing. These build a
+/// real listener and a real orphan and require the two to be told apart.
+#[test]
+fn probing_separates_a_live_socket_from_an_orphaned_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = deploy_env::Layout::under(tmp.path());
+
+    let runtime = layout.socket("designer-api");
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    // An orphan: a socket file with nothing accepting on it.
+    std::fs::write(&runtime, b"").unwrap();
+
+    let client = layout.client_socket("designer-api");
+    std::fs::create_dir_all(client.parent().unwrap()).unwrap();
+    let _listener = UnixListener::bind(&client).unwrap();
+
+    let socks = services::sockets(&layout, &["designer-api".to_string()]);
+    assert_eq!(socks.len(), 1);
+    let s = &socks[0];
+
+    // Reachable overall: checking only the runtime directory would have
+    // reported this healthy daemon as refused.
+    assert!(s.reachable(), "the client socket answers");
+    assert_eq!(s.live().unwrap().home, Home::Client);
+    assert_eq!(s.live().unwrap().path, client);
+
+    let stale = s.stale();
+    assert_eq!(stale.len(), 1, "the runtime file is an orphan");
+    assert_eq!(stale[0].path, runtime);
+    assert!(stale[0].error.is_some());
+}
+
+#[test]
+fn a_daemon_with_nothing_listening_anywhere_is_unreachable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = deploy_env::Layout::under(tmp.path());
+    let runtime = layout.socket("cve-api");
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    std::fs::write(&runtime, b"").unwrap();
+
+    let socks = services::sockets(&layout, &["cve-api".to_string()]);
+    assert!(!socks[0].reachable());
+    // Nothing answers, so nothing is an orphan -- it is an outage.
+    assert!(socks[0].stale().is_empty());
+    assert!(socks[0].live().is_none());
+}
+
+/// A daemon that has moved entirely to its client directory leaves no file
+/// in the runtime directory, so a listing of that directory alone would not
+/// see it at all.
+#[test]
+fn a_daemon_present_only_in_its_client_directory_is_still_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = deploy_env::Layout::under(tmp.path());
+    let client = layout.client_socket("license-api");
+    std::fs::create_dir_all(client.parent().unwrap()).unwrap();
+    let _listener = UnixListener::bind(&client).unwrap();
+
+    let socks = services::sockets(&layout, &["license-api".to_string()]);
+    assert_eq!(socks.len(), 1);
+    assert!(socks[0].reachable());
+}
+
+#[test]
+fn a_unit_with_no_socket_in_either_home_is_not_listed_as_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = deploy_env::Layout::under(tmp.path());
+    let socks = services::sockets(&layout, &["upstream-watcher".to_string()]);
+    assert!(socks.is_empty(), "{socks:?}");
+}

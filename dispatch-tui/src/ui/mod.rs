@@ -2,6 +2,7 @@
 //! and status line.
 
 pub mod maint;
+pub mod services;
 pub mod verify;
 
 use crate::client::MaintApi;
@@ -13,6 +14,7 @@ use std::io::Write;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Maint,
+    Services,
     Signing,
     Verify,
 }
@@ -22,6 +24,8 @@ pub struct App<'a> {
     tab: Tab,
     verify: verify::Verify,
     maint: maint::Maint,
+    services: services::Services,
+    layout: deploy_env::Layout,
     socket: String,
     rows: Vec<RepoTrust>,
     cursor: usize,
@@ -45,11 +49,7 @@ impl Status {
             Status::Bad(s) => (format!("{}{}", term::BOLD, term::RED), s),
             Status::Good(s) => (term::GREEN.to_string(), s),
         };
-        term::wrap(text, cols.saturating_sub(term::MARGIN * 2).max(8))
-            .into_iter()
-            .map(|l| format!("{}{colour}{l}{}", " ".repeat(term::MARGIN), term::RESET))
-            .collect::<Vec<_>>()
-            .join("\r\n")
+        status_text(text, &colour, cols)
     }
 }
 
@@ -61,8 +61,10 @@ impl<'a> App<'a> {
             // tool for when something is wrong, and the other two are things
             // they come to deliberately.
             tab: Tab::Maint,
-            verify: verify::Verify::new(layout),
+            verify: verify::Verify::new(layout.clone()),
             maint: maint::Maint::new(),
+            services: services::Services::new(),
+            layout,
             socket,
             rows: Vec::new(),
             cursor: 0,
@@ -123,7 +125,8 @@ impl<'a> App<'a> {
             match k {
                 Key::Char('\t') => {
                     self.tab = match self.tab {
-                        Tab::Maint => Tab::Signing,
+                        Tab::Maint => Tab::Services,
+                        Tab::Services => Tab::Signing,
                         Tab::Signing => Tab::Verify,
                         Tab::Verify => Tab::Maint,
                     };
@@ -136,14 +139,26 @@ impl<'a> App<'a> {
                     continue;
                 }
                 Key::Char('2') => {
-                    self.tab = Tab::Signing;
+                    self.tab = Tab::Services;
+                    self.enter_tab();
                     continue;
                 }
                 Key::Char('3') => {
+                    self.tab = Tab::Signing;
+                    continue;
+                }
+                Key::Char('4') => {
                     self.tab = Tab::Verify;
                     continue;
                 }
                 _ => {}
+            }
+            if self.tab == Tab::Services {
+                match k {
+                    Key::Char('q') | Key::Esc => return Ok(()),
+                    _ => self.services.key(k, &self.layout),
+                }
+                continue;
             }
             if self.tab == Tab::Maint {
                 match k {
@@ -197,8 +212,10 @@ impl<'a> App<'a> {
     /// costs two extra API calls, so it is not paid for by an operator who
     /// only came to sign a repo.
     fn enter_tab(&mut self) {
-        if self.tab == Tab::Maint && self.maint.rows.is_empty() {
-            self.maint.refresh(self.api);
+        match self.tab {
+            Tab::Maint if self.maint.rows.is_empty() => self.maint.refresh(self.api),
+            Tab::Services => self.services.enter(&self.layout),
+            _ => {}
         }
     }
 
@@ -270,6 +287,12 @@ impl<'a> App<'a> {
         if self.tab == Tab::Verify {
             self.verify.frame(cols, rows, &mut s);
             s.push_str(&format!("\r\n{}\r\n", self.verify.keys(w)));
+            return s;
+        }
+        if self.tab == Tab::Services {
+            self.services.frame(cols, rows, &mut s);
+            s.push_str(&format!("\r\n{}\r\n", self.services.keys(w)));
+            s.push_str(&format!("\r\n{}\r\n", self.services.status_line(w)));
             return s;
         }
         if self.tab == Tab::Maint {
@@ -409,8 +432,9 @@ impl<'a> App<'a> {
         let mut strip = String::new();
         for (tab, name) in [
             (Tab::Maint, "1 maintenance"),
-            (Tab::Signing, "2 signing"),
-            (Tab::Verify, "3 verify"),
+            (Tab::Services, "2 services"),
+            (Tab::Signing, "3 signing"),
+            (Tab::Verify, "4 verify"),
         ] {
             let style = if self.tab == tab {
                 format!("{}{}", term::BOLD, term::ON_SEL)
@@ -505,6 +529,17 @@ pub(super) fn head(cols: &[(&str, usize)]) -> String {
     }
     s.push_str(term::RESET);
     s
+}
+
+/// A status line: wrapped to the terminal, indented to the margin, and
+/// coloured. Wrapped rather than truncated because a refusal names the
+/// remedy, and the half a truncation eats is the half that says what to do.
+pub(super) fn status_text(text: &str, colour: &str, cols: usize) -> String {
+    term::wrap(text, cols.saturating_sub(term::MARGIN * 2).max(8))
+        .into_iter()
+        .map(|l| format!("{}{colour}{l}{}", " ".repeat(term::MARGIN), term::RESET))
+        .collect::<Vec<_>>()
+        .join("\r\n")
 }
 
 /// The key line, as `KEY action` pairs. Reverse-video keycaps rather than
@@ -901,8 +936,9 @@ mod tests {
         assert_eq!(a.tab, Tab::Maint);
         let plain = strip_ansi(&a.frame(100, 40));
         assert!(plain.contains("1 maintenance"), "{plain}");
-        assert!(plain.contains("2 signing"), "{plain}");
-        assert!(plain.contains("3 verify"), "{plain}");
+        assert!(plain.contains("2 services"), "{plain}");
+        assert!(plain.contains("3 signing"), "{plain}");
+        assert!(plain.contains("4 verify"), "{plain}");
     }
 
     fn status_text(a: &App) -> String {
@@ -1030,7 +1066,7 @@ mod tests {
         let mut a = app(&api);
         a.maint.refresh(&api);
         a.maint.armed = true;
-        for tab in [Tab::Maint, Tab::Signing, Tab::Verify] {
+        for tab in [Tab::Maint, Tab::Services, Tab::Signing, Tab::Verify] {
             a.tab = tab;
             let f = a.frame(100, 40);
             let mut bands = 0;
@@ -1059,7 +1095,7 @@ mod tests {
         a.maint.refresh(&api);
         a.maint.armed = true;
         a.maint.key(term::Key::Char('x'), &api);
-        for tab in [Tab::Signing, Tab::Verify, Tab::Maint] {
+        for tab in [Tab::Maint, Tab::Services, Tab::Signing, Tab::Verify] {
             a.tab = tab;
             for line in a.frame(80, 40).split("\r\n") {
                 assert!(

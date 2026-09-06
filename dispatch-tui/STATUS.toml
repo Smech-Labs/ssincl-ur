@@ -1,10 +1,66 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-tui.md"
-progress_pct = 78
+progress_pct = 85
 last_invocation_works = true
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (the services tab):
+
+Feature 2 from the original ask: unit state and socket reachability, as a
+top-level tab. It asks the daemon nothing -- systemd and connect(2) only --
+which is the point: this is what an operator opens when the dispatcher is
+the thing that is down, so it must not need the dispatcher to answer.
+
+Units are discovered, not listed. `systemctl show '*.service'` filtered on
+a `Description=` prefix picks up a new daemon the day it is installed;
+every script this tool replaces carried its own list of unit names and
+every one of them went stale. 99ms for the scan, 16ms for the detail.
+
+Two independent sources, because they fail independently: systemd says
+whether a unit is running, and only connecting says whether the socket its
+clients use is accepting.
+
+That combination immediately produced a false positive, and fixing it is
+the substance of this entry. Probing only the shared runtime directory
+reported cve-api, designer-api, license-api and malware-api as REFUSED
+while systemd called them active. They were fine. They had moved to
+`/run/<name>/<name>.sock` with `SocketGroup=` -- exactly the split
+`deploy_env::client_socket` documents -- and left their old socket files
+in /run/dispatcher behind. Both homes are probed now and a daemon counts
+as reachable if either answers; a refused path alongside a live one is
+reported as an orphan, not an outage. "Down" about a healthy daemon is the
+worst answer this tab can give, because it sends an operator to restart
+something that is working.
+
+The orphans are still worth naming rather than hiding: a client configured
+with the old path fails against a daemon that is up, and the error it gets
+says only "connection refused". Four of them here, from Sep 1.
+
+The other distinction that had to be drawn is latched failure.
+dispatcher-init is a first-run oneshot guarded by
+`ConditionPathExists=!.../stage.seed`; it failed once, and now that the
+seed exists systemd skips it on every boot, so nothing ever clears the
+failed state. `ConditionResult=no` separates that from a daemon that just
+died: latched failures are yellow and excluded from the failed count, with
+the reset-failed incantation in the detail line. A permanent red row is
+one everybody learns to ignore, and it would take the genuinely dead
+daemon down with it.
+
+Uptime avoids a date parser entirely: `ActiveEnterTimestampMonotonic`
+against /proc/uptime is arithmetic.
+
+A test caught a real parser bug. `systemctl show` does not promise `Id`
+comes first, and reading forward from it silently dropped every property
+that preceded it -- a unit rendered as state "?". Blocks are buffered to
+the blank line and built at the end now.
+
+13 tests over parsing and probing, including a real UnixListener beside a
+real orphaned socket file. Crate total 101.
+
+Not done: start/stop/restart from the tab. Display was what was asked for,
+and the actions are privileged enough to want their own confirm ceremony.
+
 2026-09-05 (a state column):
 
 Everything about a repo's activity was in the detail pane, one repo at a

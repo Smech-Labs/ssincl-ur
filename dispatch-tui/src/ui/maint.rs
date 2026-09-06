@@ -41,11 +41,7 @@ impl Status {
             Status::Bad(s) => (format!("{}{}", term::BOLD, term::RED), s),
             Status::Good(s) => (term::GREEN.to_string(), s),
         };
-        term::wrap(text, cols.saturating_sub(term::MARGIN * 2).max(8))
-            .into_iter()
-            .map(|l| format!("{}{colour}{l}{}", " ".repeat(term::MARGIN), term::RESET))
-            .collect::<Vec<_>>()
-            .join("\r\n")
+        super::status_text(text, &colour, cols)
     }
 
     fn text(&self) -> &str {
