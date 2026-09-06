@@ -2,8 +2,83 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-state.md"
 progress_pct = 95
-last_updated = "2026-09-04"
+last_updated = "2026-09-05"
 notes = """
+2026-09-05 (data-loss fix): 50225715. The first of the three defects
+filed on 2026-09-04 is fixed. Reproduced first: a subpkg of 5 or more
+segments passes pkg_format::check_subpkg (which caps bytes at 256, not
+segments), stages and commits fine, but Plan::read capped plan entries
+at 4 segments -- so a SIGKILL at the after-fsync-before-marker fail
+point left State::open returning InvalidData "plan entry subpkg is not
+a safe path" permanently. Recovery runs on every open and is the only
+thing that clears the orphan txn, so no tool could reopen the store.
+
+The 4 was arbitrary: it was copied from pkg-format's private
+MAX_SUBPKG_SEGMENTS in contents.rs, which is a recursion bound for the
+repo contents-view walk, not a format constraint. No doc states a
+segment cap -- not docs/design/format.md, not docs/man/pkg/pkg-state.5,
+not docs/components/pkg-state.md, not the glossary.
+
+Fixed in two halves so the caps cannot drift again. Plan::read now
+mirrors check_subpkg exactly (any number of safe segments, 256-byte
+cap); traversal, absolute forms and empty segments still fail closed.
+And Transaction::add/remove refuse an id the reader would reject before
+anything is staged -- load-bearing, not belt-and-braces, because
+pkg_format::check_name admits "." and "..", so a validly-parsed
+manifest could carry name = ".." and commit would rename into the state
+root instead of installed/. Both sides now go through one predicate,
+journal::check_id.
+
+API change (additive, argued): new Error::UntrackableId { id, reason }.
+No dependent matches on pkg_state::Error -- compose-core, pkg-install
+and pkg-cli all wrap it as a source -- so the variant is safe. Reusing
+Error::Io would have printed "io error at <path>" for a validation
+refusal that has no path.
+
+Blast radius on existing state: a store already bricked by a deep-subpkg
+plan becomes openable again, because the fix widens the reader rather
+than only tightening the writer. A store bricked by a name = ".." plan
+stays bricked -- recovery cannot act on it without traversing out of
+installed/, and that is the right failure. Reachable only via a tampered
+plan.toml or a pre-fix commit of a "."/".."-named package; the staging
+tree is root-owned.
+
+Durability untouched: write ordering, fsync placement, temp-then-rename
+and lock acquisition are byte-identical. The new refusal is strictly
+before plan.toml is written, so a failure there is a pre-plan error and
+Drop still cleans the txn dir.
+
+81 tests green (was 76). Five added: a crash-helper run over a 5-segment
+subpkg, an orphan txn carrying a deep-subpkg remove plan whose backup
+must be restored, a deep subpkg surviving commit and reopen, the
+Transaction boundary refusal, and a depth/byte table on is_safe_subpkg.
+The first two were confirmed to fail against the 4-segment cap. The four
+existing crash-recovery rollback tests are unchanged and green. clippy
+--all-targets clean; the crate's pre-existing rustfmt drift (lock.rs,
+state.rs, basic.rs, concurrency.rs, multi_installable.rs, roots.rs and
+three sites in edge_cases.rs) is untouched, and the added code
+introduces none.
+
+The second filed defect (open_readonly's torn read) was researched and
+deliberately NOT fixed -- see SIMPLIFY-OPENS.md. Re-verified through the
+after-removes-before-adds fail point: a reader mid-commit reports the
+package absent, and it is present again after recovery. A shared flock
+IS takeable by an unprivileged reader (flock ignores the open mode and
+the filesystem's read-only-ness; confirmed empirically on a 0444 file),
+so the unprivileged-reader property survives. But it is an incomplete
+fix: it closes only the live-writer window and leaves the post-crash
+window open, since open_readonly also skips recovery and a crashed
+writer holds no lock. It also makes every reader block for the length
+of pkg-install's transaction (manifest writes plus a full /proc scan in
+needs_restart), which is why State::open drops the lock after its
+recovery scan today. The complete lock-free answer is to apply the
+plan's rollback in memory during load -- overlay backup/ over the
+planned removes, drop the planned adds -- which fixes both windows and
+needs no permissions at all. That changes recovery semantics, so it is
+a maintainer call.
+
+The third (check_no_mode_conflict ignoring self.removes) is untouched.
+
 2026-09-04 (simplify pass, quality only): 8 commits, ef6c3ba5..b6bb5f9d.
 75 tests green before, 76 after. Public API frozen for the pass (four
 dependents, two being committed to the same day): every `pub` line in
