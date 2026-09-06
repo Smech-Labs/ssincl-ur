@@ -305,6 +305,7 @@ impl Db {
                  (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,\
                   ?23,?24,?25,?26,?27,?28,?29,?30)"
             ),
+            // Positional: each entry binds the COLS column at its index.
             params![
                 row.name,
                 row.state.as_str(),
@@ -334,8 +335,8 @@ impl Db {
                 row.pack,
                 row.unpack,
                 row.rust_root as i64,
-                row.rust_member,
                 row.last_success.map(|v| v as i64),
+                row.rust_member,
             ],
         )?;
         Ok(n > 0)
@@ -1021,5 +1022,59 @@ mod tests {
         assert_eq!(r.backend_param.as_deref(), Some("openssl"));
         assert_eq!(r.backend_extra.as_deref(), Some("Fedora"));
         assert_eq!(r.track.as_deref(), Some("return v.major == 3"));
+    }
+
+    /// Every nullable column distinct and populated, so any positional
+    /// transposition in the insert shows up as a changed value.
+    fn fully_populated(name: &str) -> UpstreamRow {
+        UpstreamRow {
+            name: name.to_string(),
+            state: WatchState::Watched,
+            backend: "github".into(),
+            backend_param: Some("gnome/librsvg".into()),
+            backend_extra: Some("Fedora".into()),
+            track: Some("return v.major == 2".into()),
+            closure: Some("desktop".into()),
+            poll_interval: Some(3600),
+            api_base: Some("https://api.example/".into()),
+            source: RowSource::Manual,
+            disable_reason: Some("held by hand".into()),
+            recipe_dir: format!("/r/{name}"),
+            added_at: "2026-06-17T00:00:00.000Z".into(),
+            last_seen: Some("2.59.2".into()),
+            last_poll: Some(1_700_000_000),
+            last_success: Some(1_699_999_000),
+            outcome: Some("submitted".into()),
+            detail: Some("2.59.2 -> 2.60.0".into()),
+            flagged: true,
+            consecutive_failures: 4,
+            available: Some("2.60.0".into()),
+            behind_since: Some(1_690_000_000),
+            target: Some("01TGT".into()),
+            base_recipe_hash: Some("deadbeef".into()),
+            regenerate_requested: true,
+            base_release: Some(3),
+            pack: Some("return v.major".into()),
+            unpack: Some("return v".into()),
+            rust_root: true,
+            rust_member: Some("rsvg-convert".into()),
+        }
+    }
+
+    #[test]
+    fn a_fully_populated_row_round_trips_through_insert_if_absent() {
+        let db = Db::open_in_memory().unwrap();
+        let row = fully_populated("librsvg");
+        assert!(db.insert_if_absent(&row).unwrap());
+        assert_eq!(db.get("librsvg").unwrap().unwrap(), row);
+    }
+
+    #[test]
+    fn list_and_list_watched_survive_a_fully_populated_row() {
+        let db = Db::open_in_memory().unwrap();
+        let row = fully_populated("librsvg");
+        db.insert_if_absent(&row).unwrap();
+        assert_eq!(db.list().unwrap(), vec![row.clone()]);
+        assert_eq!(db.list_watched().unwrap(), vec![row]);
     }
 }
