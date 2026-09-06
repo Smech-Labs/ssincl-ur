@@ -291,34 +291,25 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
 
     let computed = join_distinct(&collected);
 
-    if let Some(ovr) = &policy.override_aggregate {
-        // Validate the override as SPDX before accepting it.
-        // An invalid override falls through to the computed
-        // value -- callers should fix the override; we don't
-        // silently accept junk.
-        if spdx::Expression::parse_mode(ovr, spdx::ParseMode::LAX).is_ok() {
-            return AggregateResult {
-                spdx: ovr.clone(),
-                included_count,
-                excluded_count,
-                no_signal_count,
-                low_confidence_included,
-                excluded_sample,
-                used_override: true,
-                computed_spdx_before_override: Some(computed),
-            };
+    // An override that does not parse falls through to the computed
+    // value -- callers should fix the override; we don't silently
+    // accept junk.
+    let (spdx, used_override, computed_spdx_before_override) = match &policy.override_aggregate {
+        Some(ovr) if spdx::Expression::parse_mode(ovr, spdx::ParseMode::LAX).is_ok() => {
+            (ovr.clone(), true, Some(computed))
         }
-    }
+        _ => (computed, false, None),
+    };
 
     AggregateResult {
-        spdx: computed,
+        spdx,
         included_count,
         excluded_count,
         no_signal_count,
         low_confidence_included,
         excluded_sample,
-        used_override: false,
-        computed_spdx_before_override: None,
+        used_override,
+        computed_spdx_before_override,
     }
 }
 
