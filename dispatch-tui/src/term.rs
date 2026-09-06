@@ -21,15 +21,23 @@ pub const RED: &str = "\x1b[31m";
 pub const GREEN: &str = "\x1b[32m";
 pub const YELLOW: &str = "\x1b[33m";
 pub const CYAN: &str = "\x1b[36m";
-pub const BLUE: &str = "\x1b[34m";
 pub const GREY: &str = "\x1b[90m";
-/// Active-tab fill. A background colour rather than REVERSE, so a tab and a
-/// selected list row do not render identically.
-pub const ON_BLUE: &str = "\x1b[44m\x1b[97m";
-/// Reserved for the override banner. Nothing else in the console uses a
-/// filled red, so the one state that can force a change past the gate does
-/// not look like anything else on screen.
-pub const ON_RED: &str = "\x1b[41m\x1b[97m";
+
+/// Background fills. Blocks are delineated by bands of colour rather than
+/// by drawn borders, so the console reads as panels instead of ASCII art.
+/// The vocabulary is four fills and nothing else:
+///
+/// - [`ON_BAR`]    a block boundary: section headings, inactive tabs
+/// - [`ON_SEL`]    where you are: the active tab, the selected row
+/// - [`ON_WARN`]   a decision waiting on you: the confirm heading
+/// - [`ON_DANGER`] armed to do something irreversible
+pub const ON_BAR: &str = "\x1b[100m\x1b[97m";
+pub const ON_SEL: &str = "\x1b[44m\x1b[97m";
+pub const ON_WARN: &str = "\x1b[43m\x1b[30m";
+pub const ON_DANGER: &str = "\x1b[41m\x1b[97m";
+/// A keycap. Light, so a key reads as a thing to press next to the darker
+/// bands that are only scenery.
+pub const ON_KEY: &str = "\x1b[47m\x1b[30m";
 
 /// Restores the terminal on drop, including on a panic unwind -- a console
 /// that leaves the tty in raw mode after a crash is worse than one that
@@ -236,75 +244,43 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-/// Columns of empty margin either side of a pane, so the panes line up
-/// with the title, key bar and status line rather than sitting flush left.
+/// Columns of indent on unpainted content, so text lines up under the
+/// bands above it.
 pub const MARGIN: usize = 2;
 
-/// A pane's outer width for a terminal `cols` wide.
-pub fn pane_width(cols: usize) -> usize {
-    cols.saturating_sub(MARGIN * 2).max(4)
-}
-
-pub fn pane_top(title: &str, cols: usize) -> String {
-    format!(
-        "{}{}\r\n",
-        " ".repeat(MARGIN),
-        box_top(title, pane_width(cols))
-    )
-}
-
-pub fn pane_row(inner: &str, cols: usize) -> String {
-    format!(
-        "{}{}\r\n",
-        " ".repeat(MARGIN),
-        box_row(inner, pane_width(cols))
-    )
-}
-
-pub fn pane_bottom(cols: usize) -> String {
-    format!("{}{}\r\n", " ".repeat(MARGIN), box_bottom(pane_width(cols)))
-}
-
-/// ASCII pane chrome. The workspace is ASCII-only, including output, so
-/// these are `.-- --.` / `|` / `'--'` rather than box-drawing characters.
+/// A full-width line painted with `style`, ending in a newline.
 ///
-/// `w` is the full outer width. Below four columns there is no room for a
-/// border and content both, so the helpers degrade to a bare rule or an
-/// empty line rather than producing a broken frame.
-pub fn box_top(title: &str, w: usize) -> String {
-    if w < 4 {
-        return format!("{GREY}{}{RESET}", "-".repeat(w));
-    }
-    let inner = w - 2;
-    if title.is_empty() {
-        return format!("{GREY}.{}.{RESET}", "-".repeat(inner));
-    }
-    let t = format!("[ {title}{GREY} ]");
-    let tl = visible_len(&t);
-    if tl + 3 > inner {
-        return format!("{GREY}.{}.{RESET}", "-".repeat(inner));
-    }
-    format!("{GREY}.--{t}{}.{RESET}", "-".repeat(inner - 2 - tl))
-}
-
-pub fn box_row(inner: &str, w: usize) -> String {
-    if w < 4 {
-        return String::new();
-    }
-    let room = w - 4;
+/// The content is padded out to the terminal width so the fill reaches the
+/// right edge: a band that stops at the end of its text reads as a
+/// highlight on the words, not as a boundary across the pane.
+///
+/// `inner` must not contain a RESET -- one would end the fill mid-line and
+/// leave the rest unpainted. Callers that colour their own content pass it
+/// plain and let the fill carry the colour.
+pub fn fill(inner: &str, cols: usize, style: &str) -> String {
+    let room = cols.saturating_sub(MARGIN * 2);
     let body = take_visible(inner, room);
     let pad = room - visible_len(&body);
     format!(
-        "{GREY}|{RESET} {body}{RESET}{} {GREY}|{RESET}",
-        " ".repeat(pad)
+        "{style}{m}{body}{}{m}{RESET}\r\n",
+        " ".repeat(pad),
+        m = " ".repeat(MARGIN)
     )
 }
 
-pub fn box_bottom(w: usize) -> String {
-    if w < 4 {
-        return format!("{GREY}{}{RESET}", "-".repeat(w));
-    }
-    format!("{GREY}'{}'{RESET}", "-".repeat(w - 2))
+/// A block heading: the title, upper-cased, in a band across the pane.
+pub fn section(title: &str, cols: usize, style: &str) -> String {
+    fill(&title.to_uppercase(), cols, style)
+}
+
+/// An unpainted content line, indented to the margin and clipped to the
+/// terminal. Unlike [`fill`] this one may carry colour of its own.
+pub fn line(inner: &str, cols: usize) -> String {
+    format!(
+        "{}{}{RESET}\r\n",
+        " ".repeat(MARGIN),
+        take_visible(inner, cols.saturating_sub(MARGIN * 2))
+    )
 }
 
 #[cfg(test)]
@@ -315,7 +291,7 @@ mod tests {
     fn visible_len_ignores_colour() {
         assert_eq!(visible_len("abc"), 3);
         assert_eq!(visible_len(&format!("{BOLD}abc{RESET}")), 3);
-        assert_eq!(visible_len(&format!("{ON_BLUE} 1 signing {RESET}")), 11);
+        assert_eq!(visible_len(&format!("{ON_SEL} 1 signing {RESET}")), 11);
     }
 
     #[test]
@@ -326,27 +302,32 @@ mod tests {
         assert!(t.starts_with(RED), "the colour must survive: {t:?}");
     }
 
-    /// Every row of a pane has to end in the same column, whatever colour
-    /// its content carries -- otherwise the right border zigzags.
+    /// A band has to reach the right edge whatever it contains. One that
+    /// stops early reads as a highlight on the text rather than as the
+    /// boundary of a block, which is the whole job these do.
     #[test]
-    fn box_rows_are_all_the_same_visible_width() {
-        let w = 40;
-        let rows = [
-            box_top("repos", w),
-            box_row("plain", w),
-            box_row(&format!("{GREEN}coloured{RESET}"), w),
-            box_row(&"x".repeat(200), w),
-            box_bottom(w),
-        ];
-        for r in &rows {
-            assert_eq!(visible_len(r), w, "{r:?}");
+    fn a_fill_always_spans_the_terminal() {
+        for w in [20usize, 40, 80, 200] {
+            for inner in ["", "topology", &"x".repeat(500)] {
+                let f = fill(inner, w, ON_BAR);
+                assert_eq!(
+                    visible_len(f.trim_end_matches("\r\n")),
+                    w,
+                    "band does not span {w}: {f:?}"
+                );
+            }
         }
     }
 
     #[test]
-    fn a_title_too_long_for_the_pane_falls_back_to_a_plain_rule() {
-        let t = box_top("an extremely long pane title", 12);
-        assert_eq!(visible_len(&t), 12);
+    fn a_section_heading_is_upper_case() {
+        assert!(section("topology", 40, ON_BAR).contains("TOPOLOGY"));
+    }
+
+    #[test]
+    fn an_unpainted_line_stays_inside_the_terminal() {
+        let l = line(&format!("{GREEN}{}{RESET}", "x".repeat(500)), 40);
+        assert!(visible_len(l.trim_end_matches("\r\n")) <= 40);
     }
 
     #[test]
@@ -377,9 +358,9 @@ mod tests {
     #[test]
     fn narrow_widths_do_not_panic_or_overflow() {
         for w in 0..6 {
-            let _ = box_top("t", w);
-            let _ = box_row("content", w);
-            let _ = box_bottom(w);
+            let _ = fill("content", w, ON_BAR);
+            let _ = section("t", w, ON_BAR);
+            let _ = line("content", w);
         }
     }
 }

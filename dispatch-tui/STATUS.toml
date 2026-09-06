@@ -1,10 +1,39 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-tui.md"
-progress_pct = 74
+progress_pct = 75
 last_invocation_works = true
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (bands, not borders):
+
+The drawn chrome is gone. Blocks are delineated by full-width bands of
+background colour instead of `.--` / `|` / `'--` -- which also settles the
+ASCII question, because a background is not a character.
+
+Four fills and nothing else, so a colour means one thing everywhere:
+ON_BAR for a block boundary (section headings, inactive tabs), ON_SEL for
+where you are (the active tab, the selected row), ON_WARN for a decision
+waiting on you (the confirm heading), ON_DANGER for armed-to-do-something
+-irreversible. Keys are light caps against those darker bands, so a thing
+to press does not look like scenery.
+
+Content lines are unpainted and indented to the margin, so the eye follows
+one left edge down the whole screen rather than a column of `|`.
+
+The invariant that matters is that a band spans the terminal. One that
+stops at the end of its text reads as a highlight on the words rather than
+as the edge of a block, which is the entire job it has now that nothing is
+drawn. `fill` pads to the full width and a test renders every tab and
+requires every painted line to be exactly `cols` wide. `fill` also
+documents that its content must carry no RESET -- one would end the paint
+mid-line and leave the rest of the band bare.
+
+This dropped `box_top`/`box_row`/`box_bottom` and the pane-width
+arithmetic around them. `visible_len`, `take_visible` and `wrap` stayed:
+padding a band still has to measure past SGR escapes, and the refusals
+still have to wrap.
+
 2026-09-05 (tab order and one table vocabulary):
 
 Maintenance is the first tab and the one the console opens on -- it is

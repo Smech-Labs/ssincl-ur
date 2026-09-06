@@ -233,8 +233,8 @@ impl Verify {
     pub fn frame(&self, cols: u16, rows: u16, out: &mut String) {
         let w = (cols as usize).max(20);
 
-        out.push_str(&term::pane_top("sweep", w));
-        out.push_str(&term::pane_row(
+        out.push_str(&term::section("sweep", w, term::ON_BAR));
+        out.push_str(&term::line(
             &format!(
                 "{}preset{} {}{:<6}{}  {}contents{} {:<4}  {}{}{}",
                 term::DIM,
@@ -252,26 +252,31 @@ impl Verify {
             w,
         ));
 
-        let body = match &self.run {
-            Run::Idle => vec![format!(
-                "{}nothing has been verified yet{}",
-                term::DIM,
-                term::RESET
-            )],
-            Run::Running { .. } => vec![
-                format!(
-                    "[{}/{}] {}{}{}  {}{}{}",
-                    self.repo_at.0,
-                    self.repo_at.1,
-                    term::BOLD,
-                    self.repo,
-                    term::RESET,
-                    term::CYAN,
-                    self.stage.map(Stage::label).unwrap_or(""),
-                    term::RESET
-                ),
-                bar(self.progress, w.saturating_sub(6)),
-            ],
+        match &self.run {
+            Run::Idle => out.push_str(&term::line(
+                &format!("{}nothing has been verified yet", term::DIM),
+                w,
+            )),
+            Run::Running { .. } => {
+                out.push_str(&term::line(
+                    &format!(
+                        "[{}/{}] {}{}{}  {}{}{}",
+                        self.repo_at.0,
+                        self.repo_at.1,
+                        term::BOLD,
+                        self.repo,
+                        term::RESET,
+                        term::CYAN,
+                        self.stage.map(Stage::label).unwrap_or(""),
+                        term::RESET
+                    ),
+                    w,
+                ));
+                out.push_str(&term::line(
+                    &bar(self.progress, w.saturating_sub(term::MARGIN * 2)),
+                    w,
+                ));
+            }
             Run::Done { report, elapsed } => {
                 let c = &report.counts;
                 let (colour, verdict) = if report.clean() {
@@ -279,58 +284,52 @@ impl Verify {
                 } else {
                     (term::RED, format!("{} finding(s)", self.findings))
                 };
-                vec![
-                    format!(
-                        "{}{}{}{}  {}in {:.1}s{}",
+                out.push_str(&term::line(
+                    &format!(
+                        "{}{}{}{}  {}in {:.1}s",
                         term::BOLD,
                         colour,
                         verdict,
                         term::RESET,
                         term::DIM,
-                        elapsed.as_secs_f64(),
-                        term::RESET
+                        elapsed.as_secs_f64()
                     ),
-                    format!(
-                        "{}{} roots, {} manifests ({} hash-pinned), {} payloads, {}, {} files{}",
+                    w,
+                ));
+                out.push_str(&term::line(
+                    &format!(
+                        "{}{} roots, {} manifests ({} hash-pinned), {} payloads, {}, {} files",
                         term::DIM,
                         c.roots,
                         c.manifests,
                         c.pinned,
                         c.payloads,
                         human(c.payload_bytes),
-                        c.files,
-                        term::RESET
+                        c.files
                     ),
-                ]
+                    w,
+                ));
             }
-            Run::Failed(e) => vec![format!(
-                "{}{}could not run: {e}{}",
-                term::BOLD,
-                term::RED,
-                term::RESET
-            )],
-        };
-        for line in body {
-            out.push_str(&term::pane_row(&line, w));
+            Run::Failed(e) => out.push_str(&term::line(
+                &format!("{}{}could not run: {e}", term::BOLD, term::RED),
+                w,
+            )),
         }
-        out.push_str(&term::pane_bottom(w));
+        out.push_str("\r\n");
 
-        let title = if self.findings > 0 {
-            format!(
-                "{}{}output -- {} finding(s){}",
-                term::BOLD,
-                term::RED,
-                self.findings,
-                term::GREY
+        let (title, style) = if self.findings > 0 {
+            (
+                format!("output -- {} finding(s)", self.findings),
+                term::ON_DANGER,
             )
         } else {
-            "output".to_string()
+            ("output".to_string(), term::ON_BAR)
         };
-        out.push_str(&term::pane_top(&title, w));
+        out.push_str(&term::section(&title, w, style));
 
-        // Header block (4), the sweep pane (5), this pane's own frame and
-        // the key and status lines.
-        let room = (rows as usize).saturating_sub(15).max(1);
+        // Title, blank, tab strip, blank, the sweep block, this heading and
+        // the key line.
+        let room = (rows as usize).saturating_sub(13).max(1);
         let end = self.lines.len().saturating_sub(self.scroll);
         let start = end.saturating_sub(room);
         for l in &self.lines[start..end] {
@@ -338,23 +337,14 @@ impl Verify {
                 Line::Note(t) => t.clone(),
                 Line::Bad(t) => format!("{}{}{}", term::RED, t, term::RESET),
             };
-            out.push_str(&term::pane_row(&inner, w));
-        }
-        for _ in (end - start)..room.min(3) {
-            out.push_str(&term::pane_row("", w));
+            out.push_str(&term::line(&inner, w));
         }
         if self.scroll > 0 {
-            out.push_str(&term::pane_row(
-                &format!(
-                    "{}... {} more line(s) below{}",
-                    term::DIM,
-                    self.scroll,
-                    term::RESET
-                ),
+            out.push_str(&term::line(
+                &format!("{}... {} more line(s) below", term::DIM, self.scroll),
                 w,
             ));
         }
-        out.push_str(&term::pane_bottom(w));
     }
 
     pub fn keys(&self, cols: usize) -> String {

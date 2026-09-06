@@ -278,8 +278,8 @@ impl<'a> App<'a> {
             s.push_str(&format!("\r\n{}\r\n", self.maint.status_line(w)));
             return s;
         }
-        s.push_str(&term::pane_top("repos", w));
-        s.push_str(&term::pane_row(
+        s.push_str(&term::section("repos", w, term::ON_BAR));
+        s.push_str(&term::line(
             &head(&[
                 ("REPO", W_REPO),
                 ("REALIZES", W_REALIZES),
@@ -290,9 +290,9 @@ impl<'a> App<'a> {
             w,
         ));
 
-        // Header, cap and rule (4), the pane's own three rows, the detail
-        // pane (5) and the key and status lines.
-        let room = (rows as usize).saturating_sub(16).max(1);
+        // Title, blank, tab strip, blank, this section's heading and header,
+        // the detail block and the key and status lines.
+        let room = (rows as usize).saturating_sub(15).max(1);
         let first = self.cursor.saturating_sub(room.saturating_sub(1));
         for (i, r) in self.rows.iter().enumerate().skip(first).take(room) {
             let sel = i == self.cursor;
@@ -303,32 +303,25 @@ impl<'a> App<'a> {
                 opt_cell(r.realizes.as_deref(), W_REALIZES, sel),
                 opt_cell(r.floor.as_deref(), W_FLOOR, sel),
                 cell(word, 9, colour, sel),
-                // A missing anchor is broken, not merely unset: the mirror
-                // can never populate. Red, not the absent-value grey.
                 if r.trust_root_present {
                     cell("ok", 7, term::GREEN, sel)
                 } else {
                     cell("missing", 7, term::RED, sel)
                 },
             );
-            s.push_str(&term::pane_row(&row(&line, sel), w));
+            s.push_str(&row(&line, w, sel));
         }
-        s.push_str(&term::pane_bottom(w));
+        s.push_str("\r\n");
 
         if let Some(p) = &self.confirm {
-            s.push_str(&term::pane_top(
-                &format!("{}{}confirm{}", term::BOLD, term::YELLOW, term::GREY),
-                w,
-            ));
-            for line in [
+            s.push_str(&term::section("confirm", w, term::ON_WARN));
+            for l in [
                 format!(
-                    "{}{}mint a signing key for {}?{}",
+                    "{}mint a signing key for {}?{}",
                     term::BOLD,
-                    term::YELLOW,
                     p.repo,
                     term::RESET
                 ),
-                String::new(),
                 format!(
                     "{}write{}   {}",
                     term::DIM,
@@ -348,16 +341,15 @@ impl<'a> App<'a> {
                     term::RESET
                 ),
             ] {
-                s.push_str(&term::pane_row(&line, w));
+                s.push_str(&term::line(&l, w));
             }
-            s.push_str(&term::pane_bottom(w));
         } else if let Some(r) = self.rows.get(self.cursor) {
-            s.push_str(&term::pane_top(&trunc(&r.name, 40), w));
+            s.push_str(&term::section(&r.name, w, term::ON_BAR));
             let seed = match &r.seed_path {
                 Some(p) => p.display().to_string(),
                 None => "(this deployment gates no key directory)".to_string(),
             };
-            for line in [
+            for l in [
                 format!("{}seed{}    {seed}", term::DIM, term::RESET),
                 format!(
                     "{}anchor{}  {}",
@@ -366,22 +358,14 @@ impl<'a> App<'a> {
                     r.trust_root_path.display()
                 ),
             ] {
-                s.push_str(&term::pane_row(&line, w));
+                s.push_str(&term::line(&l, w));
             }
-            s.push_str(&term::pane_bottom(w));
         }
 
         s.push_str("\r\n");
         if self.confirm.is_some() {
-            s.push_str(&format!(
-                "  {}{} y {} confirm    {}{} n {} cancel\r\n",
-                term::BOLD,
-                term::REVERSE,
-                term::RESET,
-                term::BOLD,
-                term::REVERSE,
-                term::RESET
-            ));
+            s.push_str(&keybar(&[("y", "confirm"), ("n", "cancel")], w));
+            s.push_str("\r\n");
         } else {
             s.push_str(&keybar(
                 &[
@@ -401,66 +385,43 @@ impl<'a> App<'a> {
         s
     }
 
-    /// Title line, folder tabs, and the rule they sit on.
+    /// Title line and the tab strip.
     ///
-    /// The tabs were a dim word each, which read as a subtitle rather than
-    /// as something selectable -- an operator had no reason to press Tab
-    /// because nothing said there was anywhere to go. Each one now carries
-    /// its number, the active one is a filled tab with a cap above and a
-    /// break in the rule below, and the rule closes the header off from the
-    /// pane under it.
+    /// The tabs were dim words, then drawn folder tabs. They are chips now:
+    /// the active one filled in the same colour a selected row uses, the
+    /// rest in the neutral band colour, so the strip reads as a row of
+    /// things to press and the selected one matches "where you are"
+    /// everywhere else in the console.
     fn header(&self, w: usize) -> String {
-        let tabs = [
-            (Tab::Maint, "1 maintenance"),
-            (Tab::Signing, "2 signing"),
-            (Tab::Verify, "3 verify"),
-        ];
-
-        let mut cap = String::from("  ");
-        let mut row = String::from("  ");
-        let mut rule = String::from("--");
-        for (tab, name) in tabs {
-            let label = format!(" {name} ");
-            let n = label.chars().count();
-            if self.tab == tab {
-                cap.push_str(&format!(
-                    "{}.{}.{}",
-                    term::GREY,
-                    "-".repeat(n - 2),
-                    term::RESET
-                ));
-                row.push_str(&format!("{}{}{}", term::ON_BLUE, label, term::RESET));
-                rule.push_str(&format!(
-                    "{}'{}'{}",
-                    term::GREY,
-                    " ".repeat(n - 2),
-                    term::RESET
-                ));
-            } else {
-                cap.push_str(&" ".repeat(n));
-                row.push_str(&format!("{}{}{}", term::DIM, label, term::RESET));
-                rule.push_str(&format!("{}{}{}", term::GREY, "-".repeat(n), term::RESET));
-            }
-        }
-        let used = term::visible_len(&rule);
-        if w > used {
-            rule.push_str(&format!(
-                "{}{}{}",
-                term::GREY,
-                "-".repeat(w - used),
-                term::RESET
-            ));
-        }
-
         let title = format!("{}dispatch-tui{}", term::BOLD, term::RESET);
         let right = format!("{}{}{}", term::GREY, self.socket, term::RESET);
         let gap = w
-            .saturating_sub(2 + term::visible_len(&title) + term::visible_len(&right))
+            .saturating_sub(
+                term::MARGIN * 2 + term::visible_len(&title) + term::visible_len(&right),
+            )
             .max(1);
-        format!(
-            "  {title}{}{right}\r\n{cap}\r\n{row}\r\n{rule}\r\n",
-            " ".repeat(gap)
-        )
+        let mut out = format!(
+            "{m}{title}{}{right}\r\n\r\n",
+            " ".repeat(gap),
+            m = " ".repeat(term::MARGIN)
+        );
+
+        let mut strip = String::new();
+        for (tab, name) in [
+            (Tab::Maint, "1 maintenance"),
+            (Tab::Signing, "2 signing"),
+            (Tab::Verify, "3 verify"),
+        ] {
+            let style = if self.tab == tab {
+                format!("{}{}", term::BOLD, term::ON_SEL)
+            } else {
+                term::ON_BAR.to_string()
+            };
+            strip.push_str(&format!("{style} {name} {}", term::RESET));
+            strip.push(' ');
+        }
+        out.push_str(&format!("{}{strip}\r\n\r\n", " ".repeat(term::MARGIN)));
+        out
     }
 }
 
@@ -522,12 +483,14 @@ pub(super) fn flag_cell(
     }
 }
 
-/// Wrap a finished row in the selection highlight.
-pub(super) fn row(line: &str, sel: bool) -> String {
+/// One table row. The selected one is a band of colour across the whole
+/// pane, in the same fill the active tab uses -- "where you are" looks the
+/// same everywhere.
+pub(super) fn row(line: &str, cols: usize, sel: bool) -> String {
     if sel {
-        format!("{}{}{}", term::REVERSE, line, term::RESET)
+        term::fill(line, cols, term::ON_SEL)
     } else {
-        line.to_string()
+        term::line(line, cols)
     }
 }
 
@@ -567,7 +530,7 @@ fn keybar(keys: &[(&str, &str)], cols: usize) -> String {
         line.push_str(&format!(
             "{}{} {k} {}{} {action}{}",
             term::BOLD,
-            term::REVERSE,
+            term::ON_KEY,
             term::RESET,
             term::CYAN,
             term::RESET
@@ -876,7 +839,8 @@ mod tests {
         let header_of = |a: &App| -> String {
             strip_ansi(&a.frame(100, 24))
                 .lines()
-                .find(|l| l.contains("REPO"))
+                // "REPOS" is the section heading band, not the table header.
+                .find(|l| l.contains("REALIZES"))
                 .expect("a header row")
                 .to_string()
         };
@@ -1020,37 +984,6 @@ mod tests {
         }
     }
 
-    /// Every bordered line has to end in the same column. Content carrying
-    /// colour is longer than it looks, so a pane padded on byte length
-    /// zigzags down the right-hand edge -- the kind of thing that reads as
-    /// a broken tool before anyone has looked at what it does.
-    #[test]
-    fn pane_borders_line_up_on_every_tab() {
-        let api = Fake::stuck_buildroot();
-        let mut a = app(&api);
-        a.maint.refresh(&api);
-        for tab in [Tab::Signing, Tab::Verify, Tab::Maint] {
-            a.tab = tab;
-            let f = a.frame(100, 40);
-            for line in f.split("\r\n").filter(|l| {
-                // Panes are drawn flush left; the tab cap and rule are
-                // indented, so a leading space excludes the header chrome.
-                let p = strip_ansi(l);
-                let t = p.trim_start();
-                // `.--[` is a titled pane top; the tab cap above the active
-                // tab is also indented and dotted, but never titled.
-                p.starts_with("  ")
-                    && (t.starts_with('|') || t.starts_with("'--") || t.starts_with(".--["))
-            }) {
-                assert_eq!(
-                    term::visible_len(line),
-                    term::MARGIN + term::pane_width(100),
-                    "ragged pane row: {line:?}"
-                );
-            }
-        }
-    }
-
     /// Drop SGR escapes so a test can reason about what is actually drawn.
     fn strip_ansi(s: &str) -> String {
         let mut out = String::new();
@@ -1069,10 +1002,37 @@ mod tests {
         out
     }
 
-    /// Nothing may run off the right edge at the classic 80 columns -- the
-    /// maintenance tab's key bar alone is wider than that unwrapped, and a
-    /// line that overflows wraps in the terminal instead, pushing the whole
-    /// frame up and tearing the panes.
+    /// A band that stops short of the right edge reads as a highlight on
+    /// its text rather than as the boundary of a block -- which is the only
+    /// thing delineating blocks now that nothing is drawn with characters.
+    #[test]
+    fn every_band_spans_the_terminal_on_every_tab() {
+        let api = Fake::stuck_buildroot();
+        let mut a = app(&api);
+        a.maint.refresh(&api);
+        a.maint.armed = true;
+        for tab in [Tab::Maint, Tab::Signing, Tab::Verify] {
+            a.tab = tab;
+            let f = a.frame(100, 40);
+            let mut bands = 0;
+            for line in f.split("\r\n") {
+                let painted = [term::ON_BAR, term::ON_SEL, term::ON_WARN, term::ON_DANGER]
+                    .iter()
+                    .any(|st| line.starts_with(st));
+                if !painted {
+                    continue;
+                }
+                bands += 1;
+                assert_eq!(
+                    term::visible_len(line),
+                    100,
+                    "band stops short on {tab:?}: {line:?}"
+                );
+            }
+            assert!(bands > 0, "{tab:?} drew no bands at all");
+        }
+    }
+
     #[test]
     fn every_tab_fits_an_eighty_column_terminal() {
         let api = Fake::stuck_buildroot();
