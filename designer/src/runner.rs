@@ -76,6 +76,15 @@ impl BuiltNvr<'_> {
     }
 }
 
+/// Whether a dropped capability in `namespace` auto-seeds consumer rebuilds.
+/// `rustlib` is detected and gated at promotion but never seeded: its cascade
+/// cannot converge in one pass, and each intermediate state leaves the
+/// promoted set internally inconsistent (docs/design/abi-rebuild.md, "Rust:
+/// detect, do not auto-seed").
+fn seeds_rebuild(namespace: &str) -> bool {
+    matches!(namespace, "soname" | "perlapi")
+}
+
 /// The capability vector behind an ABI cascade: what `provider` stopped
 /// providing, paired with what replaced it under the same base key
 /// (`libhogweed.so.6 -> libhogweed.so.8`, `rustlib:serde@9f3a1c ->
@@ -1859,9 +1868,9 @@ impl Runner {
         if self.config.canonical_recipes_root.is_none() {
             return Ok(());
         }
-        // Candidate provides-sonames: union this build's per-subpackage
-        // pkg-meta provides, read from the closure store where the member
-        // just published.
+        // Candidate provides: union this build's per-subpackage pkg-meta
+        // provides, read from the closure store where the member just
+        // published, keeping only the namespaces that seed.
         let Some(store) = self.closure_store_for(target)? else {
             return Ok(());
         };
@@ -1878,12 +1887,21 @@ impl Runner {
             };
             version = m.package.version.clone();
             for cap in autobuilder_rebuild::classify_provides_caps(&m) {
-                provides.insert(cap);
+                if seeds_rebuild(&cap.namespace) {
+                    provides.insert(cap);
+                }
             }
         }
         let candidate =
             crate::abi_index::provides_only_manifest(&target.name, &version, &provides);
-        let previous = crate::abi_index::latest_provides_manifest(stage_root, &target.name);
+        // Both sides of the diff are gated, so a namespace that does not seed
+        // is neither a removal nor an addition and reaches no consumer walk.
+        let previous = crate::abi_index::latest_provides_manifest(stage_root, &target.name).map(
+            |mut m| {
+                m.deps.provides.retain(|cap, _| seeds_rebuild(cap.namespace.as_str()));
+                m
+            },
+        );
         let recipe = autobuilder_rebuild::RecipeName::from(target.name.as_str());
         // diff_abi / propagate only error on a package-name mismatch, which
         // can't happen here (candidate + previous are the same recipe); treat
@@ -3860,18 +3878,32 @@ recipe_path = "/abs/libxcrypt"
         requires: &[&str],
         provides: &[&str],
     ) {
+        use pkg_format::{Capability, ProvideAttrs};
+        let req = requires
+            .iter()
+            .map(|r| (Capability::soname(*r), String::new()))
+            .collect();
+        let prov = provides
+            .iter()
+            .map(|p| (Capability::soname(*p), ProvideAttrs::default()))
+            .collect();
+        write_caps_pkgmeta(root, name, subpkg, version, release, req, prov);
+    }
+
+    /// [`write_cascade_pkgmeta`] over arbitrary capability namespaces, for
+    /// the rustlib and perlapi halves of the cascade gate.
+    fn write_caps_pkgmeta(
+        root: &Path,
+        name: &str,
+        subpkg: &str,
+        version: &str,
+        release: u32,
+        req: std::collections::BTreeMap<pkg_format::Capability, String>,
+        prov: std::collections::BTreeMap<pkg_format::Capability, pkg_format::ProvideAttrs>,
+    ) {
         use pkg_format::{
-            Capability, Deps, Drops, License, Manifest, MultiInstallable, PackageHeader,
-            PayloadRef, ProvideAttrs, Signature,
+            Deps, Drops, License, Manifest, MultiInstallable, PackageHeader, PayloadRef, Signature,
         };
-        let mut req = std::collections::BTreeMap::new();
-        for r in requires {
-            req.insert(Capability::soname(*r), String::new());
-        }
-        let mut prov = std::collections::BTreeMap::new();
-        for p in provides {
-            prov.insert(Capability::soname(*p), ProvideAttrs::default());
-        }
         let m = Manifest {
             meta: Default::default(),
             package: PackageHeader {
@@ -3995,6 +4027,215 @@ recipe_path = "/abs/libxcrypt"
                 .is_none(),
             "non-consumer should not be seeded",
         );
+    }
+
+    const RUST_SERDE_SPEC: &str = r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name        = "rust-serde"
+upstream    = "https://example.org/serde-1.0.0.crate"
+recipe_path = "/abs/rust-serde"
+"#;
+
+    fn rustlib_prov(
+        crate_name: &str,
+        hash: &str,
+    ) -> std::collections::BTreeMap<pkg_format::Capability, pkg_format::ProvideAttrs> {
+        std::collections::BTreeMap::from([(
+            pkg_format::Capability::rustlib(crate_name),
+            pkg_format::ProvideAttrs { abi: Some(hash.to_string()) },
+        )])
+    }
+
+    fn rustlib_req(
+        crate_name: &str,
+        hash: &str,
+    ) -> std::collections::BTreeMap<pkg_format::Capability, String> {
+        std::collections::BTreeMap::from([(
+            pkg_format::Capability::rustlib(crate_name),
+            hash.to_string(),
+        )])
+    }
+
+    /// A rotated crate metadata hash is drift, not a rebuild trigger: seeding
+    /// the consumer changes its own hash and re-flags its dependents next
+    /// pass, so the cascade never converges (docs/design/abi-rebuild.md,
+    /// "Rust: detect, do not auto-seed"). The promotion gate catches it.
+    #[test]
+    fn cascade_does_not_seed_on_rustlib_hash_change() {
+        let tmp = tempdir().unwrap();
+        let spec = ClosureSpec::parse_str(RUST_SERDE_SPEC).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", RUST_SERDE_SPEC);
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+
+        let stage = tmp.path().join("stage");
+        write_caps_pkgmeta(
+            &stage,
+            "rust-serde",
+            "lib",
+            "1.0.0",
+            9,
+            Default::default(),
+            rustlib_prov("serde", "hashA"),
+        );
+        write_caps_pkgmeta(
+            &stage,
+            "ripgrep",
+            "bin",
+            "14.1",
+            3,
+            rustlib_req("serde", "hashA"),
+            Default::default(),
+        );
+        runner.config.scratch_stage_repo_root = Some(stage.to_string_lossy().into());
+
+        let canon = tmp.path().join("canon");
+        write_canon_recipe(&canon, "ripgrep");
+        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+
+        let closure = runner.journal.closure_by_name("stage1-core").unwrap().unwrap();
+        let store = runner.dirs.closure_store("stage1-core");
+        write_caps_pkgmeta(
+            &store,
+            "rust-serde",
+            "lib",
+            "1.0.0",
+            10,
+            Default::default(),
+            rustlib_prov("serde", "hashB"),
+        );
+
+        let target = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "rust-serde")
+            .unwrap()
+            .unwrap();
+        let artifact = ArtifactRef {
+            name: "rust-serde".into(),
+            subpkg: "lib".into(),
+            version: "1.0.0".into(),
+            release: 10,
+            arch: "x86_64".into(),
+            sha256: "0".repeat(64),
+        };
+
+        runner
+            .cascade_abi_rebuilds(&target, &[artifact], &JobId::from("J".to_string()))
+            .unwrap();
+
+        assert!(
+            runner
+                .journal
+                .target_by_name_in_closure(&closure.id, "ripgrep")
+                .unwrap()
+                .is_none(),
+            "rustlib drift is report-only; it must not seed a consumer rebuild",
+        );
+    }
+
+    /// The gate is namespace-scoped, not a blanket off switch: the same build
+    /// dropping a soname and rotating a crate hash seeds the soname's
+    /// consumer and only that one.
+    #[test]
+    fn cascade_seeds_the_soname_consumer_of_a_build_that_also_moved_a_rustlib_hash() {
+        let tmp = tempdir().unwrap();
+        let spec = ClosureSpec::parse_str(LIBXCRYPT_SPEC).unwrap();
+        let spec_path = write_spec(tmp.path(), "s", LIBXCRYPT_SPEC);
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &tmp.path().join("d.sock"));
+
+        let mut old_prov = rustlib_prov("xcrypt", "hashA");
+        old_prov.insert(
+            pkg_format::Capability::soname("libcrypt.so.1"),
+            pkg_format::ProvideAttrs::default(),
+        );
+        let mut new_prov = rustlib_prov("xcrypt", "hashB");
+        new_prov.insert(
+            pkg_format::Capability::soname("libcrypt.so.2"),
+            pkg_format::ProvideAttrs::default(),
+        );
+
+        let stage = tmp.path().join("stage");
+        write_caps_pkgmeta(
+            &stage,
+            "libxcrypt",
+            "lib",
+            "4.5.2",
+            9,
+            Default::default(),
+            old_prov,
+        );
+        write_cascade_pkgmeta(&stage, "shadow", "bin", "4.17", 2, &["libcrypt.so.1"], &[]);
+        write_caps_pkgmeta(
+            &stage,
+            "ripgrep",
+            "bin",
+            "14.1",
+            3,
+            rustlib_req("xcrypt", "hashA"),
+            Default::default(),
+        );
+        runner.config.scratch_stage_repo_root = Some(stage.to_string_lossy().into());
+
+        let canon = tmp.path().join("canon");
+        write_canon_recipe(&canon, "shadow");
+        write_canon_recipe(&canon, "ripgrep");
+        runner.config.canonical_recipes_root = Some(canon.to_string_lossy().into());
+
+        let closure = runner.journal.closure_by_name("stage1-core").unwrap().unwrap();
+        let store = runner.dirs.closure_store("stage1-core");
+        write_caps_pkgmeta(
+            &store,
+            "libxcrypt",
+            "lib",
+            "4.5.2",
+            10,
+            Default::default(),
+            new_prov,
+        );
+
+        let target = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "libxcrypt")
+            .unwrap()
+            .unwrap();
+        let artifact = ArtifactRef {
+            name: "libxcrypt".into(),
+            subpkg: "lib".into(),
+            version: "4.5.2".into(),
+            release: 10,
+            arch: "x86_64".into(),
+            sha256: "0".repeat(64),
+        };
+
+        runner
+            .cascade_abi_rebuilds(&target, &[artifact], &JobId::from("J".to_string()))
+            .unwrap();
+
+        assert!(
+            runner
+                .journal
+                .target_by_name_in_closure(&closure.id, "shadow")
+                .unwrap()
+                .is_some(),
+            "a dropped soname still seeds its consumer",
+        );
+        assert!(
+            runner
+                .journal
+                .target_by_name_in_closure(&closure.id, "ripgrep")
+                .unwrap()
+                .is_none(),
+            "the rustlib consumer of the same build stays report-only",
+        );
+    }
+
+    #[test]
+    fn seeds_rebuild_gates_on_namespace() {
+        assert!(seeds_rebuild("soname"));
+        assert!(seeds_rebuild("perlapi"));
+        assert!(!seeds_rebuild("rustlib"));
+        assert!(!seeds_rebuild("pkgconfig"));
     }
 
     #[test]

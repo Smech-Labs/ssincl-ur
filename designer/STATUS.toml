@@ -2,8 +2,42 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-09-03"
+last_updated = "2026-09-06"
 notes = """
+2026-09-06 (rustlib no longer seeds a cascade): cascade_abi_rebuilds
+unioned classify_provides_caps over every namespace, so a rustlib
+metadata-hash move seeded every stage-repo consumer of that crate.
+docs/design/abi-rebuild.md says rustlib drift is report-only and never
+auto-seeds -- the reason is convergence, not cost: a seeded consumer
+changes its own hash and re-flags its dependents next pass, leaving
+each intermediate promoted set internally inconsistent. designer's
+sanctioned rustlib mechanism is the upward promotion gate
+(promote::refuse_on_stranded_rustlib_consumers), which this collided
+with.
+
+Gated on seeds_rebuild(namespace) -- soname and perlapi seed, rustlib
+and pkgconfig do not; deliberately the same answer as
+bump-watcher::watch::seeds_rebuild, not a second one. Applied to both
+sides of the diff: gating only the candidate would turn every
+previous-build rustlib provide into a removal and cascade anyway.
+abi_index and StageRepoIndex are untouched on purpose -- the promotion
+gate must keep seeing every namespace.
+
+Tests 1215 -> 1218. Both new cascade tests confirmed failing with the
+gate neutralised, with the other 13 cascade tests still passing, so
+the soname path is pinned unchanged rather than merely asserted.
+
+Not fixed, filed: designer cannot cascade a perlapi bump at all --
+abi_index::provides_only_manifest handles only the soname and rustlib
+arms and drops a perlapi cap symmetrically, so the perlapi half of the
+gate is currently unreachable and is unit-tested at the predicate
+only. Also unchanged: every propagate call passes a literal depth 1.
+
+The gate is now a second copy of a two-line predicate. Suggested end
+state is a namespace-policy seam on autobuilder-rebuild's API rather
+than a policy answer inside a crate that is deliberately
+namespace-blind.
+
 2026-09-03 (candidate_submit takes content, not a path):
 
 `candidate_submit` was unusable by any caller that is not already
