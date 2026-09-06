@@ -233,39 +233,45 @@ impl Verify {
     pub fn frame(&self, cols: u16, rows: u16, out: &mut String) {
         let w = (cols as usize).max(20);
 
-        out.push_str(&format!(
-            "  {}preset{} {}{:<6}{}  {}contents{} {}  {}{}{}\r\n",
-            term::DIM,
-            term::RESET,
-            term::BOLD,
-            self.preset.label(),
-            term::RESET,
-            term::DIM,
-            term::RESET,
-            if self.contents { "on" } else { "off" },
-            term::DIM,
-            self.preset.cost(self.contents),
-            term::RESET
+        out.push_str(&term::pane_top("sweep", w));
+        out.push_str(&term::pane_row(
+            &format!(
+                "{}preset{} {}{:<6}{}  {}contents{} {:<4}  {}{}{}",
+                term::DIM,
+                term::RESET,
+                term::BOLD,
+                self.preset.label(),
+                term::RESET,
+                term::DIM,
+                term::RESET,
+                if self.contents { "on" } else { "off" },
+                term::DIM,
+                self.preset.cost(self.contents),
+                term::RESET
+            ),
+            w,
         ));
 
-        match &self.run {
-            Run::Idle => out.push_str(&format!(
-                "\r\n  {}nothing has been verified yet{}\r\n",
+        let body = match &self.run {
+            Run::Idle => vec![format!(
+                "{}nothing has been verified yet{}",
                 term::DIM,
                 term::RESET
-            )),
-            Run::Running { .. } => {
-                out.push_str(&format!(
-                    "\r\n  [{}/{}] {}{}{}  {}\r\n",
+            )],
+            Run::Running { .. } => vec![
+                format!(
+                    "[{}/{}] {}{}{}  {}{}{}",
                     self.repo_at.0,
                     self.repo_at.1,
                     term::BOLD,
                     self.repo,
                     term::RESET,
-                    self.stage.map(Stage::label).unwrap_or("")
-                ));
-                out.push_str(&format!("  {}\r\n", bar(self.progress, w - 4)));
-            }
+                    term::CYAN,
+                    self.stage.map(Stage::label).unwrap_or(""),
+                    term::RESET
+                ),
+                bar(self.progress, w.saturating_sub(6)),
+            ],
             Run::Done { report, elapsed } => {
                 let c = &report.counts;
                 let (colour, verdict) = if report.clean() {
@@ -273,78 +279,104 @@ impl Verify {
                 } else {
                     (term::RED, format!("{} finding(s)", self.findings))
                 };
-                out.push_str(&format!(
-                    "\r\n  {}{}{}  in {:.1}s\r\n",
-                    colour,
-                    verdict,
-                    term::RESET,
-                    elapsed.as_secs_f64()
-                ));
-                out.push_str(&format!(
-                    "  {}{} roots, {} manifests ({} hash-pinned), {} payloads, {}, {} files{}\r\n",
-                    term::DIM,
-                    c.roots,
-                    c.manifests,
-                    c.pinned,
-                    c.payloads,
-                    human(c.payload_bytes),
-                    c.files,
-                    term::RESET
-                ));
+                vec![
+                    format!(
+                        "{}{}{}{}  {}in {:.1}s{}",
+                        term::BOLD,
+                        colour,
+                        verdict,
+                        term::RESET,
+                        term::DIM,
+                        elapsed.as_secs_f64(),
+                        term::RESET
+                    ),
+                    format!(
+                        "{}{} roots, {} manifests ({} hash-pinned), {} payloads, {}, {} files{}",
+                        term::DIM,
+                        c.roots,
+                        c.manifests,
+                        c.pinned,
+                        c.payloads,
+                        human(c.payload_bytes),
+                        c.files,
+                        term::RESET
+                    ),
+                ]
             }
-            Run::Failed(e) => out.push_str(&format!(
-                "\r\n  {}{}could not run: {e}{}\r\n",
+            Run::Failed(e) => vec![format!(
+                "{}{}could not run: {e}{}",
                 term::BOLD,
                 term::RED,
                 term::RESET
-            )),
+            )],
+        };
+        for line in body {
+            out.push_str(&term::pane_row(&line, w));
         }
+        out.push_str(&term::pane_bottom(w));
 
-        out.push_str("\r\n");
-        let room = (rows as usize).saturating_sub(12).max(3);
+        let title = if self.findings > 0 {
+            format!(
+                "{}{}output -- {} finding(s){}",
+                term::BOLD,
+                term::RED,
+                self.findings,
+                term::GREY
+            )
+        } else {
+            "output".to_string()
+        };
+        out.push_str(&term::pane_top(&title, w));
+
+        // Header block (4), the sweep pane (5), this pane's own frame and
+        // the key and status lines.
+        let room = (rows as usize).saturating_sub(15).max(1);
         let end = self.lines.len().saturating_sub(self.scroll);
         let start = end.saturating_sub(room);
         for l in &self.lines[start..end] {
-            match l {
-                Line::Note(s) => out.push_str(&format!("  {}\r\n", trunc(s, w - 2))),
-                Line::Bad(s) => out.push_str(&format!(
-                    "  {}{}{}\r\n",
-                    term::RED,
-                    trunc(s, w - 2),
-                    term::RESET
-                )),
-            }
+            let inner = match l {
+                Line::Note(t) => t.clone(),
+                Line::Bad(t) => format!("{}{}{}", term::RED, t, term::RESET),
+            };
+            out.push_str(&term::pane_row(&inner, w));
+        }
+        for _ in (end - start)..room.min(3) {
+            out.push_str(&term::pane_row("", w));
         }
         if self.scroll > 0 {
-            out.push_str(&format!(
-                "  {}... {} more line(s) below{}\r\n",
-                term::DIM,
-                self.scroll,
-                term::RESET
+            out.push_str(&term::pane_row(
+                &format!(
+                    "{}... {} more line(s) below{}",
+                    term::DIM,
+                    self.scroll,
+                    term::RESET
+                ),
+                w,
             ));
         }
+        out.push_str(&term::pane_bottom(w));
     }
 
-    pub fn keys(&self) -> String {
+    pub fn keys(&self, cols: usize) -> String {
         if self.running() {
-            format!(
-                "  {}up/down{} scroll   {}q{} quit (the sweep is read-only)",
-                term::CYAN,
-                term::RESET,
-                term::CYAN,
-                term::RESET
+            super::keybar(
+                &[
+                    ("up/down", "scroll"),
+                    ("q", "quit (the sweep is read-only)"),
+                ],
+                cols,
             )
         } else {
-            format!(
-                "  {}v{} verify   {}p{} preset   {}c{} contents   {}up/down{} scroll",
-                term::CYAN,
-                term::RESET,
-                term::CYAN,
-                term::RESET,
-                term::CYAN,
-                term::RESET,
-                term::CYAN,
-                term::RESET
+            super::keybar(
+                &[
+                    ("v", "verify"),
+                    ("p", "preset"),
+                    ("c", "contents"),
+                    ("up/down", "scroll"),
+                    ("tab", "next tab"),
+                    ("q", "quit"),
+                ],
+                cols,
             )
         }
     }
@@ -383,11 +415,4 @@ fn human(bytes: u64) -> String {
         i += 1;
     }
     format!("{v:.1}{}", U[i])
-}
-
-fn trunc(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        return s.to_string();
-    }
-    s.chars().take(n.saturating_sub(1)).collect::<String>() + "~"
 }

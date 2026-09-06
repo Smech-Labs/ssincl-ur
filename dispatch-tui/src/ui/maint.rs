@@ -26,12 +26,20 @@ enum Status {
 }
 
 impl Status {
-    fn render(&self) -> String {
-        match self {
-            Status::Note(s) => format!("{}{s}{}", term::DIM, term::RESET),
-            Status::Bad(s) => format!("{}{}{s}{}", term::BOLD, term::RED, term::RESET),
-            Status::Good(s) => format!("{}{s}{}", term::GREEN, term::RESET),
-        }
+    /// Wrapped to the terminal, not truncated. A refusal names the remedy
+    /// and is long on purpose; the half that gets cut is the half that says
+    /// what to do next.
+    fn render(&self, cols: usize) -> String {
+        let (colour, text) = match self {
+            Status::Note(s) => (term::DIM.to_string(), s),
+            Status::Bad(s) => (format!("{}{}", term::BOLD, term::RED), s),
+            Status::Good(s) => (term::GREEN.to_string(), s),
+        };
+        term::wrap(text, cols.saturating_sub(term::MARGIN * 2).max(8))
+            .into_iter()
+            .map(|l| format!("{}{colour}{l}{}", " ".repeat(term::MARGIN), term::RESET))
+            .collect::<Vec<_>>()
+            .join("\r\n")
     }
 
     fn text(&self) -> &str {
@@ -171,50 +179,71 @@ impl Maint {
         };
     }
 
-    pub fn keys(&self) -> String {
+    pub fn keys(&self, cols: usize) -> String {
         if self.confirm.is_some() {
             return format!(
-                "  {}y{} confirm    {}n{} cancel",
+                "  {}{} y {}{} confirm    {}{} n {}{} cancel{}",
                 term::BOLD,
+                term::REVERSE,
                 term::RESET,
+                term::CYAN,
                 term::BOLD,
+                term::REVERSE,
+                term::RESET,
+                term::CYAN,
                 term::RESET
             );
         }
-        let c = term::CYAN;
-        let r = term::RESET;
-        format!(
-            "  {c}up/down{r} move   {c}d{r} detach   {c}x{r} delete   {c}c{r} cancel builds   \
-             {c}w{r} watch   {c}o{r} arm override   {c}g{r} refresh   {c}tab{r} next   {c}q{r} quit"
+        super::keybar(
+            &[
+                ("up/down", "move"),
+                ("d", "detach"),
+                ("x", "delete"),
+                ("c", "cancel builds"),
+                ("w", "watch"),
+                ("o", "arm override"),
+                ("g", "refresh"),
+                ("tab", "next tab"),
+                ("q", "quit"),
+            ],
+            cols,
         )
     }
 
     pub fn frame(&self, cols: u16, rows: u16, s: &mut String) {
-        let w = (cols as usize).max(8);
+        let w = (cols as usize).max(20);
 
         if self.armed {
             s.push_str(&format!(
-                "  {}{} OVERRIDE ARMED {} next action bypasses the converge gate\r\n\r\n",
-                term::REVERSE,
+                "  {}{} OVERRIDE ARMED {} {}the next action bypasses the converge gate{}\r\n",
+                term::BOLD,
+                term::ON_RED,
+                term::RESET,
                 term::RED,
                 term::RESET
             ));
         }
 
-        s.push_str(&format!(
-            "{}  {:<22} {:<10} {:<4} {:<17} {:<5} {:<8} {}{}\r\n",
-            term::DIM,
-            "REPO",
-            "REALIZES",
-            "PRIM",
-            "FLOOR",
-            "WATCH",
-            "BUILDING",
-            "FLOOR FOR",
-            term::RESET
+        s.push_str(&term::pane_top("topology", w));
+        s.push_str(&term::pane_row(
+            &format!(
+                "{}{:<22} {:<10} {:<4} {:<17} {:<5} {:<8} {}{}",
+                term::DIM,
+                "REPO",
+                "REALIZES",
+                "PRIM",
+                "FLOOR",
+                "WATCH",
+                "BUILDING",
+                "FLOOR FOR",
+                term::RESET
+            ),
+            w,
         ));
 
-        let room = (rows as usize).saturating_sub(14).max(3);
+        let room = (rows as usize)
+            .saturating_sub(if self.armed { 19 } else { 18 })
+            .max(1);
         let first = self.cursor.saturating_sub(room.saturating_sub(1));
         for (i, r) in self.rows.iter().enumerate().skip(first).take(room) {
             let line = format!(
@@ -235,51 +264,61 @@ impl Maint {
                     r.floor_for.join(", ")
                 }
             );
-            if i == self.cursor {
-                s.push_str(&format!(
-                    "{}> {}{}\r\n",
-                    term::REVERSE,
-                    trunc(&line, w.saturating_sub(2)),
-                    term::RESET
-                ));
+            let inner = if i == self.cursor {
+                format!("{}{}{}", term::REVERSE, line, term::RESET)
+            } else if !r.in_flight.is_empty() {
+                // Anything building is what the gate will cite, so it is the
+                // one column of this table that changes what an action does.
+                format!("{}{}{}", term::YELLOW, line, term::RESET)
             } else {
-                s.push_str(&format!("  {}\r\n", trunc(&line, w.saturating_sub(2))));
-            }
+                line
+            };
+            s.push_str(&term::pane_row(&inner, w));
         }
+        s.push_str(&term::pane_bottom(w));
 
-        s.push_str("\r\n");
         if let Some(p) = &self.confirm {
-            self.dialog(p, s);
+            self.dialog(p, w, s);
         } else if let Some(r) = self.rows.get(self.cursor) {
-            self.detail(r, s);
+            s.push_str(&term::pane_top(&trunc(&r.name, 40), w));
+            self.detail(r, w, s);
+            s.push_str(&term::pane_bottom(w));
         }
-        s.push_str(&format!("\r\n  {}\r\n", self.status.render()));
     }
 
-    fn detail(&self, r: &RepoState, s: &mut String) {
+    pub fn status_line(&self, cols: usize) -> String {
+        self.status.render(cols)
+    }
+
+    fn detail(&self, r: &RepoState, w: usize, s: &mut String) {
+        let mut push = |line: String| {
+            s.push_str(&term::pane_row(&line, w));
+        };
         if r.in_flight.is_empty() {
-            s.push_str(&format!(
-                "  {}nothing is building into {}{}\r\n",
+            push(format!(
+                "{}nothing is building into {}{}",
                 term::DIM,
                 r.name,
                 term::RESET
             ));
         } else {
             for j in maint::distinct_runs(&r.in_flight).iter().take(4) {
-                s.push_str(&format!(
-                    "  {}{:<9}{}{} {} (run {})\r\n",
-                    term::DIM,
+                push(format!(
+                    "{}{:<9}{}{} {} {}(run {}){}",
+                    term::YELLOW,
                     j.state,
                     term::RESET,
                     j.repo,
                     j.recipe,
-                    j.run_id
+                    term::DIM,
+                    j.run_id,
+                    term::RESET
                 ));
             }
         }
         if !r.floor_for.is_empty() {
-            s.push_str(&format!(
-                "  {}floor for{} {}\r\n",
+            push(format!(
+                "{}floor for{} {}",
                 term::DIM,
                 term::RESET,
                 r.floor_for.join(", ")
@@ -287,46 +326,58 @@ impl Maint {
         }
     }
 
-    fn dialog(&self, p: &Plan, s: &mut String) {
-        s.push_str(&format!(
-            "{}{}  {}?{}\r\n",
+    fn dialog(&self, p: &Plan, w: usize, s: &mut String) {
+        s.push_str(&term::pane_top(
+            &format!("{}{}confirm{}", term::BOLD, term::YELLOW, term::GREY),
+            w,
+        ));
+        let mut push = |line: String| {
+            s.push_str(&term::pane_row(&line, w));
+        };
+        push(format!(
+            "{}{}{}?{}",
             term::BOLD,
             term::YELLOW,
             p.summary,
             term::RESET
         ));
+        let room = term::pane_width(w).saturating_sub(6).max(8);
         for n in &p.notes {
-            s.push_str(&format!("    - {n}\r\n"));
+            for (i, l) in term::wrap(n, room).into_iter().enumerate() {
+                if i == 0 {
+                    push(format!("{}-{} {l}", term::DIM, term::RESET));
+                } else {
+                    push(format!("  {l}"));
+                }
+            }
         }
         if p.needs_override() {
-            s.push_str(&format!(
-                "    {}! the converge gate will refuse this: {} job(s) in flight{}\r\n",
+            push(format!(
+                "{}! the converge gate will refuse this: {} job(s) in flight{}",
                 term::RED,
                 p.blockers.len(),
                 term::RESET
             ));
             for j in maint::distinct_runs(&p.blockers).iter().take(4) {
-                s.push_str(&format!(
-                    "      {} {} (run {})\r\n",
-                    j.repo, j.recipe, j.run_id
-                ));
+                push(format!("    {} {} (run {})", j.repo, j.recipe, j.run_id));
             }
             if !self.armed {
-                s.push_str(&format!(
-                    "    {}! override is not armed -- cancel, press o, then retry{}\r\n",
+                push(format!(
+                    "{}! override is not armed -- cancel, press o, then retry{}",
                     term::RED,
                     term::RESET
                 ));
             }
         }
         if self.armed {
-            s.push_str(&format!(
-                "    {}{} this will be sent with override=true {}\r\n",
-                term::REVERSE,
-                term::RED,
+            push(format!(
+                "{}{} this will be sent with override=true {}",
+                term::BOLD,
+                term::ON_RED,
                 term::RESET
             ));
         }
+        s.push_str(&term::pane_bottom(w));
     }
 }
 

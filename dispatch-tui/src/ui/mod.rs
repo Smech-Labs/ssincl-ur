@@ -36,12 +36,20 @@ enum Status {
 }
 
 impl Status {
-    fn render(&self) -> String {
-        match self {
-            Status::Note(s) => format!("{}{s}{}", term::DIM, term::RESET),
-            Status::Bad(s) => format!("{}{}{s}{}", term::BOLD, term::RED, term::RESET),
-            Status::Good(s) => format!("{}{s}{}", term::GREEN, term::RESET),
-        }
+    /// Wrapped to the terminal, not truncated. A refusal names the remedy
+    /// and is long on purpose; the half that gets cut is the half that says
+    /// what to do next.
+    fn render(&self, cols: usize) -> String {
+        let (colour, text) = match self {
+            Status::Note(s) => (term::DIM.to_string(), s),
+            Status::Bad(s) => (format!("{}{}", term::BOLD, term::RED), s),
+            Status::Good(s) => (term::GREEN.to_string(), s),
+        };
+        term::wrap(text, cols.saturating_sub(term::MARGIN * 2).max(8))
+            .into_iter()
+            .map(|l| format!("{}{colour}{l}{}", " ".repeat(term::MARGIN), term::RESET))
+            .collect::<Vec<_>>()
+            .join("\r\n")
     }
 }
 
@@ -253,42 +261,39 @@ impl<'a> App<'a> {
         let w = (cols as usize).max(8);
         let mut s = String::from(term::CLEAR);
 
-        s.push_str(&format!(
-            "{}dispatch-tui{}  {}  {}{}{}\r\n\r\n",
-            term::BOLD,
-            term::RESET,
-            self.tab_bar(),
-            term::DIM,
-            self.socket,
-            term::RESET
-        ));
+        s.push_str(&self.header(w));
 
         if self.tab == Tab::Verify {
             self.verify.frame(cols, rows, &mut s);
-            s.push_str(&format!("\r\n{}\r\n", self.verify.keys()));
+            s.push_str(&format!("\r\n{}\r\n", self.verify.keys(w)));
             return s;
         }
         if self.tab == Tab::Maint {
             self.maint.frame(cols, rows, &mut s);
-            s.push_str(&format!("\r\n{}\r\n", self.maint.keys()));
+            s.push_str(&format!("\r\n{}\r\n", self.maint.keys(w)));
+            s.push_str(&format!("\r\n{}\r\n", self.maint.status_line(w)));
             return s;
         }
-        s.push_str(&format!(
-            "{}  {:<24} {:<9} {:<11} {:<18} {}{}\r\n",
-            term::DIM,
-            "REPO",
-            "NEED",
-            "REALIZES",
-            "FLOOR",
-            "ANCHOR",
-            term::RESET
+        s.push_str(&term::pane_top("repos", w));
+        s.push_str(&term::pane_row(
+            &format!(
+                "{}{:<24} {:<9} {:<11} {:<18} {}{}",
+                term::DIM,
+                "REPO",
+                "NEED",
+                "REALIZES",
+                "FLOOR",
+                "ANCHOR",
+                term::RESET
+            ),
+            w,
         ));
 
-        // Two header lines, a blank, the detail block and the key line.
-        let room = (rows as usize).saturating_sub(10).max(3);
+        // Header, cap and rule (4), the pane's own three rows, the detail
+        // pane (5) and the key and status lines.
+        let room = (rows as usize).saturating_sub(16).max(1);
         let first = self.cursor.saturating_sub(room.saturating_sub(1));
         for (i, r) in self.rows.iter().enumerate().skip(first).take(room) {
-            let sel = i == self.cursor;
             let (badge, colour) = badge(r.need());
             let line = format!(
                 "{:<24} {:<9} {:<11} {:<18} {}",
@@ -302,115 +307,202 @@ impl<'a> App<'a> {
                     "missing"
                 }
             );
-            if sel {
-                s.push_str(&format!(
-                    "{}> {}{}\r\n",
-                    term::REVERSE,
-                    trunc(&line, w - 2),
-                    term::RESET
-                ));
+            let inner = if i == self.cursor {
+                format!("{}{}{}", term::REVERSE, line, term::RESET)
             } else {
-                s.push_str(&format!(
-                    "  {}{}{}\r\n",
-                    colour,
-                    trunc(&line, w - 2),
-                    term::RESET
-                ));
-            }
+                format!("{colour}{line}{}", term::RESET)
+            };
+            s.push_str(&term::pane_row(&inner, w));
         }
+        s.push_str(&term::pane_bottom(w));
 
-        s.push_str("\r\n");
-        if let Some(r) = self.rows.get(self.cursor) {
-            match &r.seed_path {
-                Some(p) => s.push_str(&format!(
-                    "  {}{:<7}{}{}\r\n",
-                    term::DIM,
-                    "seed",
-                    term::RESET,
-                    p.display()
-                )),
-                None => s.push_str(&format!(
-                    "  {}{:<7}{}(this deployment gates no key directory)\r\n",
-                    term::DIM,
-                    "seed",
-                    term::RESET
-                )),
-            }
-            s.push_str(&format!(
-                "  {}{:<7}{}{}\r\n",
-                term::DIM,
-                "anchor",
-                term::RESET,
-                r.trust_root_path.display()
-            ));
-        }
-
-        s.push_str("\r\n");
         if let Some(p) = &self.confirm {
-            s.push_str(&format!(
-                "{}{}  mint a signing key for {}?{}\r\n",
-                term::BOLD,
-                term::YELLOW,
-                p.repo,
-                term::RESET
+            s.push_str(&term::pane_top(
+                &format!("{}{}confirm{}", term::BOLD, term::YELLOW, term::GREY),
+                w,
             ));
-            s.push_str(&format!("    write   {}\r\n", p.seed_path.display()));
+            for line in [
+                format!(
+                    "{}{}mint a signing key for {}?{}",
+                    term::BOLD,
+                    term::YELLOW,
+                    p.repo,
+                    term::RESET
+                ),
+                String::new(),
+                format!(
+                    "{}write{}   {}",
+                    term::DIM,
+                    term::RESET,
+                    p.seed_path.display()
+                ),
+                format!(
+                    "{}owner{}   uid {} gid {} (the daemon's user)",
+                    term::DIM,
+                    term::RESET,
+                    p.owner.0,
+                    p.owner.1
+                ),
+                format!(
+                    "{}then{}    POST /api/v1/layout/reload-trust",
+                    term::DIM,
+                    term::RESET
+                ),
+            ] {
+                s.push_str(&term::pane_row(&line, w));
+            }
+            s.push_str(&term::pane_bottom(w));
+        } else if let Some(r) = self.rows.get(self.cursor) {
+            s.push_str(&term::pane_top(&trunc(&r.name, 40), w));
+            let seed = match &r.seed_path {
+                Some(p) => p.display().to_string(),
+                None => "(this deployment gates no key directory)".to_string(),
+            };
+            for line in [
+                format!("{}seed{}    {seed}", term::DIM, term::RESET),
+                format!(
+                    "{}anchor{}  {}",
+                    term::DIM,
+                    term::RESET,
+                    r.trust_root_path.display()
+                ),
+            ] {
+                s.push_str(&term::pane_row(&line, w));
+            }
+            s.push_str(&term::pane_bottom(w));
+        }
+
+        s.push_str("\r\n");
+        if self.confirm.is_some() {
             s.push_str(&format!(
-                "    owner   uid {} gid {} (the daemon's user)\r\n",
-                p.owner.0, p.owner.1
-            ));
-            s.push_str("    then    POST /api/v1/layout/reload-trust\r\n\r\n");
-            s.push_str(&format!(
-                "  {}y{} confirm    {}n{} cancel\r\n",
+                "  {}{} y {} confirm    {}{} n {} cancel\r\n",
                 term::BOLD,
+                term::REVERSE,
                 term::RESET,
                 term::BOLD,
+                term::REVERSE,
                 term::RESET
             ));
         } else {
-            s.push_str(&format!(
-                "  {}up/down{} move   {}p{} provision   {}r{} reload-trust   \
-                 {}g{} refresh   {}tab{} next tab   {}q{} quit\r\n",
-                term::CYAN,
-                term::RESET,
-                term::CYAN,
-                term::RESET,
-                term::CYAN,
-                term::RESET,
-                term::CYAN,
-                term::RESET,
-                term::CYAN,
-                term::RESET,
-                term::CYAN,
+            s.push_str(&keybar(
+                &[
+                    ("up/down", "move"),
+                    ("p", "provision"),
+                    ("r", "reload-trust"),
+                    ("g", "refresh"),
+                    ("tab", "next tab"),
+                    ("q", "quit"),
+                ],
+                w,
+            ));
+            s.push_str("\r\n");
+        }
+
+        s.push_str(&format!("\r\n{}\r\n", self.status.render(w)));
+        s
+    }
+
+    /// Title line, folder tabs, and the rule they sit on.
+    ///
+    /// The tabs were a dim word each, which read as a subtitle rather than
+    /// as something selectable -- an operator had no reason to press Tab
+    /// because nothing said there was anywhere to go. Each one now carries
+    /// its number, the active one is a filled tab with a cap above and a
+    /// break in the rule below, and the rule closes the header off from the
+    /// pane under it.
+    fn header(&self, w: usize) -> String {
+        let tabs = [
+            (Tab::Signing, "1 signing"),
+            (Tab::Verify, "2 verify"),
+            (Tab::Maint, "3 maintenance"),
+        ];
+
+        let mut cap = String::from("  ");
+        let mut row = String::from("  ");
+        let mut rule = String::from("--");
+        for (tab, name) in tabs {
+            let label = format!(" {name} ");
+            let n = label.chars().count();
+            if self.tab == tab {
+                cap.push_str(&format!(
+                    "{}.{}.{}",
+                    term::GREY,
+                    "-".repeat(n - 2),
+                    term::RESET
+                ));
+                row.push_str(&format!("{}{}{}", term::ON_BLUE, label, term::RESET));
+                rule.push_str(&format!(
+                    "{}'{}'{}",
+                    term::GREY,
+                    " ".repeat(n - 2),
+                    term::RESET
+                ));
+            } else {
+                cap.push_str(&" ".repeat(n));
+                row.push_str(&format!("{}{}{}", term::DIM, label, term::RESET));
+                rule.push_str(&format!("{}{}{}", term::GREY, "-".repeat(n), term::RESET));
+            }
+        }
+        let used = term::visible_len(&rule);
+        if w > used {
+            rule.push_str(&format!(
+                "{}{}{}",
+                term::GREY,
+                "-".repeat(w - used),
                 term::RESET
             ));
         }
 
-        s.push_str(&format!("\r\n  {}\r\n", self.status.render()));
-        s
+        let title = format!("{}dispatch-tui{}", term::BOLD, term::RESET);
+        let right = format!("{}{}{}", term::GREY, self.socket, term::RESET);
+        let gap = w
+            .saturating_sub(2 + term::visible_len(&title) + term::visible_len(&right))
+            .max(1);
+        format!(
+            "  {title}{}{right}\r\n{cap}\r\n{row}\r\n{rule}\r\n",
+            " ".repeat(gap)
+        )
     }
+}
 
-    fn tab_bar(&self) -> String {
-        let mut out = String::new();
-        for (i, (tab, name)) in [
-            (Tab::Signing, "signing"),
-            (Tab::Verify, "verify"),
-            (Tab::Maint, "maintenance"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if i > 0 {
-                out.push_str("  ");
-            }
-            if self.tab == tab {
-                out.push_str(&format!("{}{}{}", term::REVERSE, name, term::RESET));
-            } else {
-                out.push_str(&format!("{}{}{}", term::DIM, name, term::RESET));
-            }
+/// The key line, as `KEY action` pairs. Reverse-video keycaps rather than
+/// bare letters: on a first launch the bindings are the only discoverable
+/// part of the interface, so they have to read as buttons.
+fn keybar(keys: &[(&str, &str)], cols: usize) -> String {
+    let room = cols.saturating_sub(term::MARGIN * 2).max(8);
+    let indent = " ".repeat(term::MARGIN);
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    let mut used = 0;
+    for (k, action) in keys {
+        // " k " as a cap, a space, then the action.
+        let width = k.chars().count() + action.chars().count() + 3;
+        if !line.is_empty() && used + 3 + width > room {
+            lines.push(std::mem::take(&mut line));
+            used = 0;
         }
-        out
+        if !line.is_empty() {
+            line.push_str("   ");
+            used += 3;
+        }
+        line.push_str(&format!(
+            "{}{} {k} {}{} {action}{}",
+            term::BOLD,
+            term::REVERSE,
+            term::RESET,
+            term::CYAN,
+            term::RESET
+        ));
+        used += width;
     }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+        .into_iter()
+        .map(|l| format!("{indent}{l}"))
+        .collect::<Vec<_>>()
+        .join("\r\n")
 }
 
 fn badge(n: Need) -> (&'static str, &'static str) {
@@ -785,6 +877,99 @@ mod tests {
             let _ = a.frame(c, r);
         }
     }
+
+    /// Every bordered line has to end in the same column. Content carrying
+    /// colour is longer than it looks, so a pane padded on byte length
+    /// zigzags down the right-hand edge -- the kind of thing that reads as
+    /// a broken tool before anyone has looked at what it does.
+    #[test]
+    fn pane_borders_line_up_on_every_tab() {
+        let api = Fake::stuck_buildroot();
+        let mut a = app(&api);
+        a.maint.refresh(&api);
+        for tab in [Tab::Signing, Tab::Verify, Tab::Maint] {
+            a.tab = tab;
+            let f = a.frame(100, 40);
+            for line in f.split("\r\n").filter(|l| {
+                // Panes are drawn flush left; the tab cap and rule are
+                // indented, so a leading space excludes the header chrome.
+                let p = strip_ansi(l);
+                let t = p.trim_start();
+                // `.--[` is a titled pane top; the tab cap above the active
+                // tab is also indented and dotted, but never titled.
+                p.starts_with("  ")
+                    && (t.starts_with('|') || t.starts_with("'--") || t.starts_with(".--["))
+            }) {
+                assert_eq!(
+                    term::visible_len(line),
+                    term::MARGIN + term::pane_width(100),
+                    "ragged pane row: {line:?}"
+                );
+            }
+        }
+    }
+
+    /// Drop SGR escapes so a test can reason about what is actually drawn.
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c != '\x1b' {
+                out.push(c);
+                continue;
+            }
+            for c2 in chars.by_ref() {
+                if c2.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Nothing may run off the right edge at the classic 80 columns -- the
+    /// maintenance tab's key bar alone is wider than that unwrapped, and a
+    /// line that overflows wraps in the terminal instead, pushing the whole
+    /// frame up and tearing the panes.
+    #[test]
+    fn every_tab_fits_an_eighty_column_terminal() {
+        let api = Fake::stuck_buildroot();
+        let mut a = app(&api);
+        a.maint.refresh(&api);
+        a.maint.armed = true;
+        a.maint.key(term::Key::Char('x'), &api);
+        for tab in [Tab::Signing, Tab::Verify, Tab::Maint] {
+            a.tab = tab;
+            for line in a.frame(80, 40).split("\r\n") {
+                assert!(
+                    term::visible_len(line) <= 80,
+                    "overflows 80 columns: {line:?}"
+                );
+            }
+        }
+    }
+
+    /// A refusal is the longest text this console shows and the most
+    /// important: it names the remedy. It has to wrap into the terminal
+    /// rather than run off the right edge or be cut mid-sentence.
+    #[test]
+    fn a_long_refusal_wraps_into_the_terminal() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::new(d.path(), "Sandcastle-Base", true);
+        let mut a = app(&api);
+        a.stage();
+        let f = a.frame(80, 40);
+        for line in f.split("\r\n") {
+            assert!(
+                term::visible_len(line) <= 80,
+                "line runs off an 80-column terminal: {line:?}"
+            );
+        }
+        let plain = strip_ansi(&f);
+        assert!(plain.contains("already has a signing key"), "{plain}");
+        // The remedy is the half that a truncation would have eaten.
+        assert!(plain.contains("every client breaks"), "{plain}");
+    }
 }
 
 #[cfg(test)]
@@ -834,7 +1019,7 @@ mod verify_tab_tests {
     #[test]
     fn an_idle_tab_offers_verify_and_a_running_one_does_not() {
         let v = tab();
-        assert!(v.keys().contains("verify"));
+        assert!(v.keys(100).contains("verify"));
         assert!(!v.running());
     }
 

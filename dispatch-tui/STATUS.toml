@@ -1,10 +1,50 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-tui.md"
-progress_pct = 70
+progress_pct = 72
 last_invocation_works = true
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (chrome):
+
+The tabs were three dim words on the title line. They read as a subtitle,
+not as somewhere to go -- an operator had no reason to press Tab because
+nothing said there was anywhere to press it to. And there were no panes at
+all: header, table, detail and keys ran together as one block of text.
+
+Tabs are now numbered folder tabs, the active one filled and capped with a
+break in the rule below it. Content sits in titled panes, and the key line
+is reverse-video keycaps rather than bare letters, because on a first
+launch the bindings are the only discoverable part of the interface.
+
+ASCII, per the workspace rule, which covers output: `.-- --.` / `|` /
+`'--'` rather than box-drawing characters. Unicode box-drawing would look
+better and is a one-line change to the four helpers in term.rs if the rule
+is ever relaxed for TUI chrome.
+
+The chrome needs three primitives the drawing code did not have.
+`visible_len` and `take_visible` measure and cut past SGR escapes -- a
+coloured row is longer than it looks, and padding on byte length makes the
+right border zigzag. `wrap` word-wraps, which matters because the refusals
+are the longest and most valuable text here: they name the remedy, and
+truncating one mid-word throws away the half that says what to do.
+
+Two real defects fell out of testing this. The key bar overflowed an
+80-column terminal (the maintenance tab has nine bindings), and an
+overflowing line wraps in the terminal, pushing the frame up and tearing
+every pane below it -- so keybar wraps now. And the status line truncated
+refusals rather than wrapping them.
+
+Three tests hold the layout: every pane row and border ends in the same
+column whatever colour it carries, no tab overflows 80 columns, and a long
+refusal wraps with its remedy still on screen. Crate total 73.
+
+Live confirmation of the in-flight join, which had never had data: at the
+time of writing Buildroot-5.1 carries four running jobs (cmake, libcap,
+llvm, perl) and the console correctly reports the gate will refuse a
+detach and names --force. Buildroot-5.2..5.5 have been recreated detached
+(no realizes, no floor) since the previous entry.
+
 2026-09-05 (the maintenance tab):
 
 Third operation: emergency per-repo maintenance, including the layout

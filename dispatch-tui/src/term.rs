@@ -21,6 +21,15 @@ pub const RED: &str = "\x1b[31m";
 pub const GREEN: &str = "\x1b[32m";
 pub const YELLOW: &str = "\x1b[33m";
 pub const CYAN: &str = "\x1b[36m";
+pub const BLUE: &str = "\x1b[34m";
+pub const GREY: &str = "\x1b[90m";
+/// Active-tab fill. A background colour rather than REVERSE, so a tab and a
+/// selected list row do not render identically.
+pub const ON_BLUE: &str = "\x1b[44m\x1b[97m";
+/// Reserved for the override banner. Nothing else in the console uses a
+/// filled red, so the one state that can force a change past the gate does
+/// not look like anything else on screen.
+pub const ON_RED: &str = "\x1b[41m\x1b[97m";
 
 /// Restores the terminal on drop, including on a panic unwind -- a console
 /// that leaves the tty in raw mode after a crash is worse than one that
@@ -146,4 +155,231 @@ pub fn wait_key(timeout_ms: i32) -> std::io::Result<Option<Key>> {
         return Ok(None);
     }
     read_key()
+}
+
+/// Printable width, ignoring SGR escapes. Every box helper needs it: a line
+/// carrying colour is longer than it looks, and padding on `str::len` puts
+/// the right-hand border in a different column on every row.
+pub fn visible_len(s: &str) -> usize {
+    let mut n = 0;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            n += 1;
+            continue;
+        }
+        for c2 in chars.by_ref() {
+            if c2.is_ascii_alphabetic() {
+                break;
+            }
+        }
+    }
+    n
+}
+
+/// The first `n` printable characters, escapes preserved. Truncating a
+/// coloured string by bytes would cut an escape in half and leave the rest
+/// of the screen painted.
+pub fn take_visible(s: &str, n: usize) -> String {
+    let mut out = String::new();
+    let mut seen = 0;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            out.push(c);
+            for c2 in chars.by_ref() {
+                out.push(c2);
+                if c2.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        if seen == n {
+            break;
+        }
+        out.push(c);
+        seen += 1;
+    }
+    out
+}
+
+/// Word-wrap plain text to `width`. A word longer than the width overflows
+/// its own line rather than being split; the pane truncates it, which is the
+/// right answer for a path.
+///
+/// Refusals in this tool are long on purpose -- they name the remedy -- so
+/// truncating them mid-word throws away the half that says what to do.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return vec![text.to_string()];
+    }
+    let mut out = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if line.is_empty() {
+            line = word.to_string();
+        } else if line.chars().count() + 1 + word.chars().count() <= width {
+            line.push(' ');
+            line.push_str(word);
+        } else {
+            out.push(std::mem::take(&mut line));
+            line = word.to_string();
+        }
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+/// Columns of empty margin either side of a pane, so the panes line up
+/// with the title, key bar and status line rather than sitting flush left.
+pub const MARGIN: usize = 2;
+
+/// A pane's outer width for a terminal `cols` wide.
+pub fn pane_width(cols: usize) -> usize {
+    cols.saturating_sub(MARGIN * 2).max(4)
+}
+
+pub fn pane_top(title: &str, cols: usize) -> String {
+    format!(
+        "{}{}\r\n",
+        " ".repeat(MARGIN),
+        box_top(title, pane_width(cols))
+    )
+}
+
+pub fn pane_row(inner: &str, cols: usize) -> String {
+    format!(
+        "{}{}\r\n",
+        " ".repeat(MARGIN),
+        box_row(inner, pane_width(cols))
+    )
+}
+
+pub fn pane_bottom(cols: usize) -> String {
+    format!("{}{}\r\n", " ".repeat(MARGIN), box_bottom(pane_width(cols)))
+}
+
+/// ASCII pane chrome. The workspace is ASCII-only, including output, so
+/// these are `.-- --.` / `|` / `'--'` rather than box-drawing characters.
+///
+/// `w` is the full outer width. Below four columns there is no room for a
+/// border and content both, so the helpers degrade to a bare rule or an
+/// empty line rather than producing a broken frame.
+pub fn box_top(title: &str, w: usize) -> String {
+    if w < 4 {
+        return format!("{GREY}{}{RESET}", "-".repeat(w));
+    }
+    let inner = w - 2;
+    if title.is_empty() {
+        return format!("{GREY}.{}.{RESET}", "-".repeat(inner));
+    }
+    let t = format!("[ {title}{GREY} ]");
+    let tl = visible_len(&t);
+    if tl + 3 > inner {
+        return format!("{GREY}.{}.{RESET}", "-".repeat(inner));
+    }
+    format!("{GREY}.--{t}{}.{RESET}", "-".repeat(inner - 2 - tl))
+}
+
+pub fn box_row(inner: &str, w: usize) -> String {
+    if w < 4 {
+        return String::new();
+    }
+    let room = w - 4;
+    let body = take_visible(inner, room);
+    let pad = room - visible_len(&body);
+    format!(
+        "{GREY}|{RESET} {body}{RESET}{} {GREY}|{RESET}",
+        " ".repeat(pad)
+    )
+}
+
+pub fn box_bottom(w: usize) -> String {
+    if w < 4 {
+        return format!("{GREY}{}{RESET}", "-".repeat(w));
+    }
+    format!("{GREY}'{}'{RESET}", "-".repeat(w - 2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visible_len_ignores_colour() {
+        assert_eq!(visible_len("abc"), 3);
+        assert_eq!(visible_len(&format!("{BOLD}abc{RESET}")), 3);
+        assert_eq!(visible_len(&format!("{ON_BLUE} 1 signing {RESET}")), 11);
+    }
+
+    #[test]
+    fn take_visible_keeps_escapes_and_counts_only_printables() {
+        let s = format!("{RED}abcdef{RESET}");
+        let t = take_visible(&s, 3);
+        assert_eq!(visible_len(&t), 3);
+        assert!(t.starts_with(RED), "the colour must survive: {t:?}");
+    }
+
+    /// Every row of a pane has to end in the same column, whatever colour
+    /// its content carries -- otherwise the right border zigzags.
+    #[test]
+    fn box_rows_are_all_the_same_visible_width() {
+        let w = 40;
+        let rows = [
+            box_top("repos", w),
+            box_row("plain", w),
+            box_row(&format!("{GREEN}coloured{RESET}"), w),
+            box_row(&"x".repeat(200), w),
+            box_bottom(w),
+        ];
+        for r in &rows {
+            assert_eq!(visible_len(r), w, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn a_title_too_long_for_the_pane_falls_back_to_a_plain_rule() {
+        let t = box_top("an extremely long pane title", 12);
+        assert_eq!(visible_len(&t), 12);
+    }
+
+    #[test]
+    fn wrap_breaks_on_words_and_keeps_every_one() {
+        let text = "the daemon refuses to delete a live floor and override does not bypass it";
+        let lines = wrap(text, 20);
+        assert!(lines.len() > 1);
+        for l in &lines {
+            assert!(l.chars().count() <= 20, "{l:?}");
+        }
+        assert_eq!(lines.join(" "), text, "wrapping must not lose a word");
+    }
+
+    #[test]
+    fn wrap_of_empty_text_is_one_empty_line() {
+        assert_eq!(wrap("", 10), vec![String::new()]);
+    }
+
+    #[test]
+    fn a_word_longer_than_the_width_gets_its_own_line() {
+        let lines = wrap("a /very/long/path/that/does/not/fit b", 10);
+        assert!(
+            lines.iter().any(|l| l.contains("/very/long/path")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn narrow_widths_do_not_panic_or_overflow() {
+        for w in 0..6 {
+            let _ = box_top("t", w);
+            let _ = box_row("content", w);
+            let _ = box_bottom(w);
+        }
+    }
 }
