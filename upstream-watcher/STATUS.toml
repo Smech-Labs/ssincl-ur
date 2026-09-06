@@ -4,6 +4,27 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (data-corruption fix, 3e99f613..f36c528c): db.rs
+insert_if_absent bound the last two COLS columns transposed --
+rust_member into last_success and last_success into rust_member. Fixed by
+swapping the two params! entries. Two regression tests, both confirmed
+failing pre-fix with InvalidColumnType(28, "last_success", Text): a
+fully-populated UpstreamRow round-tripped through insert_if_absent -> get
+(every nullable column distinct, so ANY future transposition fails, not
+just this pair), and a list/list_watched pass over the same row, which is
+the path that took the service loop down. NO LIVE ROW CAN BE AFFECTED:
+every production insert goes through UpstreamRow::discovered, which
+hardcodes both fields to None, and reconcile only mutates rust_root before
+inserting; the two columns are populated on live rows exclusively by
+set_rust_member and record_status, named-column UPDATEs with correct
+bindings. import_curation included -- it applies rust_member via
+set_rust_member, not an insert, so the curation import never armed this.
+No repair migration is owed. Audited every other positionally-coupled list
+in the crate (row_from against COLS, all 18 UPDATEs, the events
+insert/select): no second write-side mismatch. The one other positional
+coupling found, MIGRATIONS index-to-version, is now pinned by a test
+(f36c528c). 369 tests green; cargo check and clippy clean for this crate.
+
 2026-09-05 (quality-only simplify pass; one real defect found, filed not
 fixed): Nine commits, ea126e12..48092146, all dedup with no behaviour
 change: one MCP spawn+initialize path in handoff instead of four; main
@@ -18,7 +39,9 @@ after -- note that the reconcile dedup newly exposed two
 filter_map_bool_then lints that the inlined let had hidden, fixed in
 48092146; cargo check passing did not catch them.
 
-FOUND, NOT FIXED (protected region): db.rs:301 insert_if_absent binds the
+FOUND, FIXED 2026-09-05 in 3e99f613 (see the entry above; the arming
+claim below was wrong -- import_curation writes rust_member via
+set_rust_member, an UPDATE, so no insert path ever carried one): db.rs:301 insert_if_absent binds the
 last two columns swapped. COLS ends rust_root, last_success, rust_member;
 params! ends rust_root, rust_member, last_success. Proven by execution in
 a scratch worktree -- inserting last_success=1234 with
