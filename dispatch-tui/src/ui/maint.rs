@@ -226,18 +226,15 @@ impl Maint {
 
         s.push_str(&term::pane_top("topology", w));
         s.push_str(&term::pane_row(
-            &format!(
-                "{}{:<22} {:<10} {:<4} {:<17} {:<5} {:<8} {}{}",
-                term::DIM,
-                "REPO",
-                "REALIZES",
-                "PRIM",
-                "FLOOR",
-                "WATCH",
-                "BUILDING",
-                "FLOOR FOR",
-                term::RESET
-            ),
+            &super::head(&[
+                ("REPO", super::W_REPO),
+                ("REALIZES", super::W_REALIZES),
+                ("FLOOR", super::W_FLOOR),
+                ("PRIM", 4),
+                ("WATCH", 5),
+                ("JOBS", 4),
+                ("FLOOR FOR", 20),
+            ]),
             w,
         ));
 
@@ -246,34 +243,34 @@ impl Maint {
             .max(1);
         let first = self.cursor.saturating_sub(room.saturating_sub(1));
         for (i, r) in self.rows.iter().enumerate().skip(first).take(room) {
+            let sel = i == self.cursor;
+            let jobs = r.in_flight.len();
             let line = format!(
-                "{:<22} {:<10} {:<4} {:<17} {:<5} {:<8} {}",
-                trunc(&r.name, 22),
-                trunc(r.realizes.as_deref().unwrap_or("-"), 10),
-                if r.primary { "yes" } else { "-" },
-                trunc(r.floor.as_deref().unwrap_or("-"), 17),
-                if r.watch.any() { "on" } else { "off" },
-                if r.in_flight.is_empty() {
-                    "-".to_string()
+                "{} {} {} {} {} {} {}",
+                super::cell(&r.name, super::W_REPO, "", sel),
+                super::opt_cell(r.realizes.as_deref(), super::W_REALIZES, sel),
+                super::opt_cell(r.floor.as_deref(), super::W_FLOOR, sel),
+                super::flag_cell(r.primary, "yes", "-", 4, term::GREEN, sel),
+                super::flag_cell(r.watch.any(), "on", "off", 5, term::GREEN, sel),
+                // A live job is what the converge gate cites, so it is the
+                // one cell here that changes what an action will do.
+                if jobs == 0 {
+                    super::cell("-", 4, term::GREY, sel)
                 } else {
-                    r.in_flight.len().to_string()
+                    super::cell(&jobs.to_string(), 4, term::YELLOW, sel)
                 },
-                if r.floor_for.is_empty() {
-                    "-".to_string()
-                } else {
-                    r.floor_for.join(", ")
-                }
+                super::opt_cell(
+                    if r.floor_for.is_empty() {
+                        None
+                    } else {
+                        Some(r.floor_for.join(", "))
+                    }
+                    .as_deref(),
+                    20,
+                    sel,
+                ),
             );
-            let inner = if i == self.cursor {
-                format!("{}{}{}", term::REVERSE, line, term::RESET)
-            } else if !r.in_flight.is_empty() {
-                // Anything building is what the gate will cite, so it is the
-                // one column of this table that changes what an action does.
-                format!("{}{}{}", term::YELLOW, line, term::RESET)
-            } else {
-                line
-            };
-            s.push_str(&term::pane_row(&inner, w));
+            s.push_str(&term::pane_row(&super::row(&line, sel), w));
         }
         s.push_str(&term::pane_bottom(w));
 

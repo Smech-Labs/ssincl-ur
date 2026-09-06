@@ -1,10 +1,45 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-tui.md"
-progress_pct = 72
+progress_pct = 74
 last_invocation_works = true
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (tab order and one table vocabulary):
+
+Maintenance is the first tab and the one the console opens on -- it is
+what an operator reaches for this tool for when something is wrong, and
+signing and verify are both things they come to deliberately. Order is
+maintenance / signing / verify, on 1 / 2 / 3.
+
+The two tables described the same topology three different ways: REPO was
+24 columns on one and 22 on the other, REALIZES 11 and 10, FLOOR 18 and
+17, and the shared fields appeared in different orders. Colour was
+whole-row on both but meant different things -- the signing tab painted a
+row by its key state, the maintenance tab painted it yellow if anything
+was building -- so the same repo was a different colour on each.
+
+Both tables now open with REPO, REALIZES and FLOOR at the same widths in
+the same order, so those three land in identical screen columns whichever
+tab is in front, and each table's own columns follow. Colour moved from
+the row to the cell, with one palette used everywhere: grey for absent or
+not-applicable, green for healthy, yellow for wants-a-decision, red for
+broken, plain for data with no health meaning. Selection stays a
+whole-row reverse, and selected rows draw their cells plain -- a per-cell
+RESET would punch holes in the highlight.
+
+Padding happens on the plain text before the colour is applied. `{:<22}`
+counts the characters of an SGR escape, so colouring first pads to the
+wrong column and the whole table shears.
+
+`status` and `maint` on the command line took the same column order and
+widths, so a paste of either reads like the screen it mirrors.
+
+The property under test is the alignment itself, not the widths that
+implement it: one test renders both tabs and requires REPO, REALIZES and
+FLOOR to start at the same offset in the header and in a data row. Crate
+total 75.
+
 2026-09-05 (chrome):
 
 The tabs were three dim words on the title line. They read as a subtitle,

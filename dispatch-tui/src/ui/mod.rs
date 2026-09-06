@@ -10,11 +10,11 @@ use crate::ops::key::{self, Need, RepoTrust};
 use crate::term::{self, Key};
 use std::io::Write;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    Maint,
     Signing,
     Verify,
-    Maint,
 }
 
 pub struct App<'a> {
@@ -57,7 +57,10 @@ impl<'a> App<'a> {
     pub fn new(api: &'a dyn MaintApi, socket: String, layout: deploy_env::Layout) -> App<'a> {
         App {
             api,
-            tab: Tab::Signing,
+            // Maintenance lands first: it is the tab an operator opens this
+            // tool for when something is wrong, and the other two are things
+            // they come to deliberately.
+            tab: Tab::Maint,
             verify: verify::Verify::new(layout),
             maint: maint::Maint::new(),
             socket,
@@ -105,6 +108,7 @@ impl<'a> App<'a> {
 
     pub fn run(&mut self) -> std::io::Result<()> {
         self.refresh();
+        self.enter_tab();
         loop {
             self.verify.pump();
             self.draw()?;
@@ -119,24 +123,24 @@ impl<'a> App<'a> {
             match k {
                 Key::Char('\t') => {
                     self.tab = match self.tab {
+                        Tab::Maint => Tab::Signing,
                         Tab::Signing => Tab::Verify,
                         Tab::Verify => Tab::Maint,
-                        Tab::Maint => Tab::Signing,
                     };
                     self.enter_tab();
                     continue;
                 }
                 Key::Char('1') => {
-                    self.tab = Tab::Signing;
+                    self.tab = Tab::Maint;
+                    self.enter_tab();
                     continue;
                 }
                 Key::Char('2') => {
-                    self.tab = Tab::Verify;
+                    self.tab = Tab::Signing;
                     continue;
                 }
                 Key::Char('3') => {
-                    self.tab = Tab::Maint;
-                    self.enter_tab();
+                    self.tab = Tab::Verify;
                     continue;
                 }
                 _ => {}
@@ -276,16 +280,13 @@ impl<'a> App<'a> {
         }
         s.push_str(&term::pane_top("repos", w));
         s.push_str(&term::pane_row(
-            &format!(
-                "{}{:<24} {:<9} {:<11} {:<18} {}{}",
-                term::DIM,
-                "REPO",
-                "NEED",
-                "REALIZES",
-                "FLOOR",
-                "ANCHOR",
-                term::RESET
-            ),
+            &head(&[
+                ("REPO", W_REPO),
+                ("REALIZES", W_REALIZES),
+                ("FLOOR", W_FLOOR),
+                ("NEED", 9),
+                ("ANCHOR", 7),
+            ]),
             w,
         ));
 
@@ -294,25 +295,23 @@ impl<'a> App<'a> {
         let room = (rows as usize).saturating_sub(16).max(1);
         let first = self.cursor.saturating_sub(room.saturating_sub(1));
         for (i, r) in self.rows.iter().enumerate().skip(first).take(room) {
-            let (badge, colour) = badge(r.need());
+            let sel = i == self.cursor;
+            let (word, colour) = badge(r.need());
             let line = format!(
-                "{:<24} {:<9} {:<11} {:<18} {}",
-                trunc(&r.name, 24),
-                badge,
-                trunc(r.realizes.as_deref().unwrap_or("-"), 11),
-                trunc(r.floor.as_deref().unwrap_or("-"), 18),
+                "{} {} {} {} {}",
+                cell(&r.name, W_REPO, "", sel),
+                opt_cell(r.realizes.as_deref(), W_REALIZES, sel),
+                opt_cell(r.floor.as_deref(), W_FLOOR, sel),
+                cell(word, 9, colour, sel),
+                // A missing anchor is broken, not merely unset: the mirror
+                // can never populate. Red, not the absent-value grey.
                 if r.trust_root_present {
-                    "ok"
+                    cell("ok", 7, term::GREEN, sel)
                 } else {
-                    "missing"
-                }
+                    cell("missing", 7, term::RED, sel)
+                },
             );
-            let inner = if i == self.cursor {
-                format!("{}{}{}", term::REVERSE, line, term::RESET)
-            } else {
-                format!("{colour}{line}{}", term::RESET)
-            };
-            s.push_str(&term::pane_row(&inner, w));
+            s.push_str(&term::pane_row(&row(&line, sel), w));
         }
         s.push_str(&term::pane_bottom(w));
 
@@ -412,9 +411,9 @@ impl<'a> App<'a> {
     /// pane under it.
     fn header(&self, w: usize) -> String {
         let tabs = [
-            (Tab::Signing, "1 signing"),
-            (Tab::Verify, "2 verify"),
-            (Tab::Maint, "3 maintenance"),
+            (Tab::Maint, "1 maintenance"),
+            (Tab::Signing, "2 signing"),
+            (Tab::Verify, "3 verify"),
         ];
 
         let mut cap = String::from("  ");
@@ -465,6 +464,86 @@ impl<'a> App<'a> {
     }
 }
 
+/// Shared column widths. Both tables show REPO, REALIZES and FLOOR, in that
+/// order and at these widths, so the three fields land in the same screen
+/// columns whichever tab is in front. They described the same topology at
+/// three different widths before, which read as two unrelated tools rather
+/// than two views of one deployment.
+pub(super) const W_REPO: usize = 22;
+pub(super) const W_REALIZES: usize = 11;
+pub(super) const W_FLOOR: usize = 18;
+
+/// The table palette, used identically by every column of every tab:
+///
+/// - grey    absent, or does not apply here ("-", "off")
+/// - green   healthy ("ready", "ok", "on")
+/// - yellow  wants a decision ("unkeyed", a live job count)
+/// - red     broken ("unloaded", "missing")
+/// - plain   data with no health meaning (names, floors)
+///
+/// One table cell: truncated, padded, then coloured -- in that order.
+/// `{:<22}` counts the characters of an SGR escape, so colouring before
+/// padding pads to the wrong column and the table shears.
+///
+/// A selected row takes REVERSE across the whole line, so its cells are
+/// drawn plain: a per-cell RESET would punch holes in the highlight.
+pub(super) fn cell(text: &str, w: usize, colour: &str, sel: bool) -> String {
+    let padded = format!("{:<w$}", trunc(text, w), w = w);
+    if sel || colour.is_empty() {
+        padded
+    } else {
+        format!("{colour}{padded}{}", term::RESET)
+    }
+}
+
+/// A cell whose absence is meaningful. Both tables grey the `-`, so an
+/// unset field reads the same on either.
+pub(super) fn opt_cell(v: Option<&str>, w: usize, sel: bool) -> String {
+    match v {
+        Some(t) => cell(t, w, "", sel),
+        None => cell("-", w, term::GREY, sel),
+    }
+}
+
+/// A yes/no cell: the affirmative carries `colour`, the negative is grey
+/// like any other absent value.
+pub(super) fn flag_cell(
+    on: bool,
+    yes: &str,
+    no: &str,
+    w: usize,
+    colour: &str,
+    sel: bool,
+) -> String {
+    if on {
+        cell(yes, w, colour, sel)
+    } else {
+        cell(no, w, term::GREY, sel)
+    }
+}
+
+/// Wrap a finished row in the selection highlight.
+pub(super) fn row(line: &str, sel: bool) -> String {
+    if sel {
+        format!("{}{}{}", term::REVERSE, line, term::RESET)
+    } else {
+        line.to_string()
+    }
+}
+
+/// A table's header line. Dim throughout, so the data reads above it.
+pub(super) fn head(cols: &[(&str, usize)]) -> String {
+    let mut s = String::from(term::DIM);
+    for (i, (name, w)) in cols.iter().enumerate() {
+        if i > 0 {
+            s.push(' ');
+        }
+        s.push_str(&format!("{:<w$}", trunc(name, *w), w = *w));
+    }
+    s.push_str(term::RESET);
+    s
+}
+
 /// The key line, as `KEY action` pairs. Reverse-video keycaps rather than
 /// bare letters: on a first launch the bindings are the only discoverable
 /// part of the interface, so they have to read as buttons.
@@ -510,8 +589,10 @@ fn badge(n: Need) -> (&'static str, &'static str) {
         Need::Ready => ("ready", term::GREEN),
         Need::Unkeyed => ("unkeyed", term::YELLOW),
         Need::Unloaded => ("unloaded", term::RED),
-        Need::Mirror => ("mirror", term::DIM),
-        Need::Ungated => ("ungated", term::DIM),
+        // Neither is a problem and neither is actionable, so both take the
+        // same grey as any other not-applicable cell.
+        Need::Mirror => ("mirror", term::GREY),
+        Need::Ungated => ("ungated", term::GREY),
     }
 }
 
@@ -770,6 +851,7 @@ mod tests {
         }
     }
 
+    /// The signing tab, which is no longer the one the console opens on.
     fn app<'a>(api: &'a Fake) -> App<'a> {
         let mut a = App::new(
             api,
@@ -777,7 +859,67 @@ mod tests {
             deploy_env::Layout::default(),
         );
         a.refresh();
+        a.tab = Tab::Signing;
         a
+    }
+
+    /// The three fields both tables share have to sit in the same screen
+    /// columns, or switching tabs re-reads as a different tool describing a
+    /// different thing. This is the property, not the widths that implement
+    /// it, so it is asserted on what actually gets drawn.
+    #[test]
+    fn the_shared_columns_line_up_across_tabs() {
+        let api = Fake::stuck_buildroot();
+        let mut a = app(&api);
+        a.maint.refresh(&api);
+
+        let header_of = |a: &App| -> String {
+            strip_ansi(&a.frame(100, 24))
+                .lines()
+                .find(|l| l.contains("REPO"))
+                .expect("a header row")
+                .to_string()
+        };
+        a.tab = Tab::Maint;
+        let maint = header_of(&a);
+        a.tab = Tab::Signing;
+        let signing = header_of(&a);
+
+        for col in ["REPO", "REALIZES", "FLOOR"] {
+            assert_eq!(
+                maint.find(col),
+                signing.find(col),
+                "{col} sits in a different column on each tab\n{maint}\n{signing}"
+            );
+        }
+        // ...and the rows under them, not just the headers.
+        let row_of = |a: &App| -> String {
+            strip_ansi(&a.frame(100, 24))
+                .lines()
+                .find(|l| l.contains("Buildroot-5.1  "))
+                .expect("a data row")
+                .to_string()
+        };
+        a.tab = Tab::Maint;
+        let maint = row_of(&a);
+        a.tab = Tab::Signing;
+        let signing = row_of(&a);
+        assert_eq!(maint.find("buildroot "), signing.find("buildroot "));
+        assert_eq!(maint.find("Buildroot-4.5"), signing.find("Buildroot-4.5"));
+    }
+
+    /// Maintenance is what an operator opens this tool for when something
+    /// is wrong; signing and verify are things they come to deliberately.
+    #[test]
+    fn the_console_opens_on_the_maintenance_tab() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::new(d.path(), "Buildroot-5.1", false);
+        let a = App::new(&api, "/s".to_string(), deploy_env::Layout::default());
+        assert_eq!(a.tab, Tab::Maint);
+        let plain = strip_ansi(&a.frame(100, 40));
+        assert!(plain.contains("1 maintenance"), "{plain}");
+        assert!(plain.contains("2 signing"), "{plain}");
+        assert!(plain.contains("3 verify"), "{plain}");
     }
 
     fn status_text(a: &App) -> String {

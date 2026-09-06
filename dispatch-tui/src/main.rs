@@ -128,17 +128,19 @@ fn status(api: &dyn LayoutApi) -> ExitCode {
     };
     let mut rows = key::survey(&snap);
     rows.sort_by(|a, b| a.name.cmp(&b.name));
+    // Same column order and widths as the console's tables, so a screenshot
+    // and a paste of this output describe the deployment the same way.
     println!(
-        "{:<24} {:<9} {:<11} {:<18} ANCHOR",
-        "REPO", "NEED", "REALIZES", "FLOOR"
+        "{:<22} {:<11} {:<18} {:<9} ANCHOR",
+        "REPO", "REALIZES", "FLOOR", "NEED"
     );
     for r in &rows {
         println!(
-            "{:<24} {:<9} {:<11} {:<18} {}",
+            "{:<22} {:<11} {:<18} {:<9} {}",
             r.name,
-            need_word(r.need()),
             r.realizes.as_deref().unwrap_or("-"),
             r.floor.as_deref().unwrap_or("-"),
+            need_word(r.need()),
             if r.trust_root_present {
                 "ok"
             } else {
@@ -281,16 +283,16 @@ fn maint_list(api: &dyn MaintApi) -> ExitCode {
         }
     };
     println!(
-        "{:<24} {:<11} {:<5} {:<18} {:<5} {:<7} FLOOR FOR",
-        "REPO", "REALIZES", "PRIM", "FLOOR", "WATCH", "BUILDING"
+        "{:<22} {:<11} {:<18} {:<4} {:<5} {:<4} FLOOR FOR",
+        "REPO", "REALIZES", "FLOOR", "PRIM", "WATCH", "JOBS"
     );
     for r in &rows {
         println!(
-            "{:<24} {:<11} {:<5} {:<18} {:<5} {:<7} {}",
+            "{:<22} {:<11} {:<18} {:<4} {:<5} {:<4} {}",
             r.name,
             r.realizes.as_deref().unwrap_or("-"),
-            if r.primary { "yes" } else { "-" },
             r.floor.as_deref().unwrap_or("-"),
+            if r.primary { "yes" } else { "-" },
             if r.watch.any() { "on" } else { "off" },
             if r.in_flight.is_empty() {
                 "-".to_string()
