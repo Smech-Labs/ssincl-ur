@@ -2,8 +2,58 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-state.md"
 progress_pct = 95
-last_updated = "2026-09-05"
+last_updated = "2026-09-06"
 notes = """
+2026-09-06 (mode changes in one transaction): the third and last of the
+three defects filed on 2026-09-04 is fixed, plus a rollback defect found
+while checking whether that fix was safe to land.
+
+check_no_mode_conflict judged an add against the pre-state: it scanned
+state.list() chained with self.adds and never consulted self.removes.
+commit renames every remove out of installed/ before it renames any add
+in, so the check disagreed with what commit does. Removing
+single-instance kernel/bin and adding multi-installable kernel/bin in one
+transaction was refused; the identical pair split across two transactions
+succeeded. Both halves reproduced before the fix. pkg-install builds the
+one-transaction shape, and builds it after promoting the payload onto
+rootfs, so a package that flips multi_installable across a version bump
+got its files laid down and then the metadata commit refused.
+
+The 2026-09-04 entry called this "widening accepted behaviour". It is
+not: the two-transaction path already reaches the same post-state, so the
+old behaviour was inconsistent rather than conservative. The check now
+skips pre-state ids staged for removal. It is not weakened -- a mode that
+survives the removes is still refused, and the error now names the
+survivor instead of whichever entry sorted first. It did not move
+relative to any durable write. It stays conservative about staging order:
+removes only grow, so no later remove can invalidate an accepted add, but
+a mode change must stage its remove before its add. pkg-install does.
+No documented behaviour changed.
+
+The rollback defect, fixed first and separately (0f6fcc0b) because the
+check fix should not land over it: roll_back_per_plan's DropAdd did
+remove_dir_all(installed/<add rel>), but installed/<name>/<subpkg>/ is
+not owned exclusively by the id naming it. A deeper subpkg lives under it
+and so does a multi-installable variant, and neither has a backup/ copy.
+Adding foo/lang while foo/lang/en is installed destroyed foo/lang/en --
+already live today, never guarded by the mode check, and reproduced on
+the unmodified code. A multi-installable -> single-instance change is the
+second route into it, and is the one the check fix opens. An add stages
+exactly one file, manifest.toml, so DropAdd now removes that file and
+prunes the directory only when it is left empty; a surviving child was
+never this transaction's to delete. fsync placement is unchanged in kind.
+
+97 tests (was 88), all seven new ones confirmed failing pre-fix,
+including two real-SIGKILL tests that a mode-changing transaction
+interrupted at either fail point rolls back coherently and that
+open_readonly reports the same pre-commit view. No API change.
+
+Found and not fixed: Transaction::add does not refuse an id that is
+already installed and not staged for removal. commit's rename then fails
+ENOTEMPTY and the inline rollback removes the pre-existing manifest.toml
+before returning Err, so an unpaired add destroys installed metadata.
+Pre-existing; pkg-install always pairs the two.
+
 2026-09-05 (read-only coherence): the second of the three defects filed
 on 2026-09-04 is fixed. open_readonly was literally Self::load(root): it
 walked installed/ and believed it. commit renames every remove out of
