@@ -65,11 +65,18 @@ impl<'a> Transaction<'a> {
     // the mode is a per-package property; mixing modes would commit two
     // manifests at colliding paths and is invalid by design. Reject here
     // rather than letting commit fail with an opaque rename collision.
+    //
+    // Judged against the post-commit set, not the pre-state: commit runs
+    // the remove loop before the add loop, so a staged-for-removal id is
+    // already out of installed/ by the time the adds land. Removes only
+    // grow, so a later one cannot invalidate an earlier add -- but it does
+    // mean a mode change has to stage its remove before its add.
     fn check_no_mode_conflict(&self, id: &PackageId) -> Result<(), Error> {
         let existing = self
             .state
             .list()
             .map(|(eid, _)| eid)
+            .filter(|eid| !self.removes.contains_key(*eid))
             .chain(self.adds.keys())
             .find(|eid| {
                 eid.name == id.name

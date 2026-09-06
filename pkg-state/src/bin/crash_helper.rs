@@ -16,6 +16,10 @@
 //                                "crash-test:bin" in one transaction, so
 //                                both halves of the commit's rename order
 //                                are in play
+//        mode-change-then-commit -- remove single-instance
+//                                "preinstalled:bin" AND add it back as a
+//                                multi-installable 2.0.0-1, in one
+//                                transaction
 //   4. subpkg (optional, add-then-commit only; default "bin")
 //
 // The helper does not call libc::_exit; the parent SIGKILLs it via
@@ -114,6 +118,15 @@ fn main() {
             txn.remove(&PackageId::new("preinstalled", "bin"))
                 .expect("remove");
             txn.add(manifest("crash-test", "bin")).expect("add");
+            txn.commit().expect("commit");
+        }
+        "mode-change-then-commit" => {
+            txn.remove(&PackageId::new("preinstalled", "bin"))
+                .expect("remove");
+            let mut m = manifest("preinstalled", "bin");
+            m.package.version = "2.0.0".into();
+            m.multi_installable.enabled = true;
+            txn.add(m).expect("add");
             txn.commit().expect("commit");
         }
         other => panic!("unknown mode: {other}"),

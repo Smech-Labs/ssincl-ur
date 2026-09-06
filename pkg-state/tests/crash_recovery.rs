@@ -389,3 +389,75 @@ fn rolling_back_a_single_instance_add_spares_an_unbacked_variant() {
     );
     assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
 }
+
+// ---------------------------------------------------------------------
+// A transaction that changes a package's mode -- remove the
+// single-instance entry, add a multi-installable variant of the same
+// (name, subpkg) -- is the shape where the commit's remove-then-add order
+// and the rollback's subtree handling meet. Both windows must still
+// resolve to the pre-commit view.
+// ---------------------------------------------------------------------
+
+fn assert_pre_mode(s: &pkg_state::State, why: &str) {
+    let pre = PackageId::new(PRE, "bin");
+    assert_eq!(s.list().count(), 1, "{why}: exactly the pre-state package");
+    assert!(s.get(&pre).is_some(), "{why}: the single-instance entry is back");
+    assert!(
+        s.get(&PackageId::with_variant(PRE, "bin", "2.0.0-1")).is_none(),
+        "{why}: the uncommitted variant must not be visible"
+    );
+    assert_eq!(
+        s.owner_of(std::path::Path::new("/usr/bin/preinstalled")),
+        Some(&pre),
+        "{why}: the path index must be built from the reconstructed view"
+    );
+}
+
+#[test]
+fn interrupted_mode_change_between_the_rename_loops() {
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let mut child = sc.spawn_parked("mode-change-then-commit", Some("after-removes-before-adds"));
+
+    let reader = pkg_state::open_readonly(state_root).expect("a reader must not need the lock");
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    assert_pre_mode(&reader, "mid-commit, between the rename loops");
+
+    let recovered = pkg_state::open(state_root).expect("writer recovery");
+    assert_pre_mode(&recovered, "writer recovery agrees with the reader");
+    assert!(
+        state_root.join("installed/preinstalled/bin/manifest.toml").exists(),
+        "the single-instance manifest is back where it was"
+    );
+    assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
+}
+
+#[test]
+fn interrupted_mode_change_with_every_rename_landed() {
+    // The renames are all durable and installed/preinstalled/bin/ now
+    // holds the new variant, but the applied marker was never written, so
+    // the transaction has not committed and both paths must undo it.
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let mut child = sc.spawn_parked("mode-change-then-commit", Some("after-fsync-before-marker"));
+
+    let reader = pkg_state::open_readonly(state_root).expect("a reader must not need the lock");
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    assert_pre_mode(&reader, "renames done, applied marker not written");
+
+    let recovered = pkg_state::open(state_root).expect("writer recovery");
+    assert_pre_mode(&recovered, "writer recovery agrees with the reader");
+    assert!(
+        !state_root.join("installed/preinstalled/bin/2.0.0-1").exists(),
+        "the rolled-back variant must be gone from disk"
+    );
+    assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
+}
