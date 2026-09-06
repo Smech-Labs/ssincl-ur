@@ -4,6 +4,24 @@ spec = "docs/components/catalog.md"
 progress_pct = 95
 last_updated = "2026-09-05"
 notes = """
+2026-09-05 (path confinement): trust-root confinement is now
+filesystem containment, not just a lexical check on the declared
+string. validate_trust_root_path walked Path::components() of the
+declared path, but fs::read then followed symlinks, so a
+trust/<name>.root.json symlinked out of the checkout was read and, on
+a sha mismatch, TrustRootHashMismatch reported the real sha256 of
+whatever arbitrary file was read -- a hash oracle. lib.rs's "no I/O
+beyond reading files under root" was false.
+
+load_trust_root now canonicalizes the joined path, requires it to
+start with the canonicalized <root>/trust, and reads the resolved
+path. NotFound during resolution keeps returning TrustRootMissing;
+an unreadable file still surfaces as Io. Two tests: a symlink to a
+correctly-pinned file outside the tree is refused
+(TrustRootOutsideTrustDir, and it loaded Ok pre-fix), and a symlink
+resolving inside trust/ still loads -- this is containment, not a ban
+on symlinks. 79 tests, was 77.
+
 2026-09-05 (trust-boundary fix): trust roots are now verified,
 not merely parsed. load_trust_root deserialized the bare inner role
 object with serde_json and never called pkg_tuf::verify_root, so

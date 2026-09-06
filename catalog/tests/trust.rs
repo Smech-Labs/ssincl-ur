@@ -372,3 +372,31 @@ fn tuf_verification_still_fires_for_a_correctly_pinned_root() {
         "test setup: the hash gate must have passed for this to prove anything"
     );
 }
+
+#[test]
+fn symlinked_trust_root_rejected() {
+    // Lexical confinement passes -- the declared path is still
+    // trust/<file> -- and the pinned sha still matches, so filesystem
+    // containment is the only thing standing between the catalog and
+    // bytes from outside the checkout.
+    let fx = Fixture::build();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("elsewhere.root.json");
+    std::fs::write(&target, &fx.trust_root_bytes).unwrap();
+    let link = fx.root().join(common::STAGE_TRUST_PATH);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("symlink out of the tree");
+    assert!(matches!(err, Error::TrustRootOutsideTrustDir(_)), "{err:?}");
+}
+
+#[test]
+fn symlink_within_trust_dir_still_loads() {
+    // Containment, not a ban on symlinks: a link that resolves inside
+    // trust/ is still a file under root.
+    let fx = Fixture::build();
+    let link = fx.root().join(common::STAGE_TRUST_PATH);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("release.root.json", &link).unwrap();
+    catalog::load(fx.root(), &fx.owner_pk, 1).expect("link resolving inside trust/");
+}

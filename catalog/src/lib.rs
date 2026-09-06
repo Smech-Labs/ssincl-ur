@@ -148,7 +148,21 @@ fn load_trust_root(
     expected_sha: &str,
 ) -> Result<TrustRoot, Error> {
     validate_trust_root_path(declared_path)?;
-    let path = root.join(declared_path);
+    // The lexical check above constrains the declared string; fs::read
+    // would then follow symlinks, so `trust/x.json` pointing out of the
+    // tree still got read. Resolve the path and require it to land under
+    // the real trust/ directory, then read the resolved path so nothing
+    // is re-walked between the check and the use.
+    let path = match fs::canonicalize(root.join(declared_path)) {
+        Ok(p) => p,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(Error::TrustRootMissing(declared_path.into()))
+        }
+        Err(e) => return Err(Error::Io(e)),
+    };
+    if !path.starts_with(fs::canonicalize(root)?.join("trust")) {
+        return Err(Error::TrustRootOutsideTrustDir(declared_path.into()));
+    }
     let bytes = match fs::read(&path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
