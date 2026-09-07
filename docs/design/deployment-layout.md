@@ -28,8 +28,9 @@ single obstacle to all of it, so it is gone.
 ## The layout
 
 ```
-/usr/bin/                        dispatch, dispatch-cli, dispatch-web, designer,
-                                 designer-api, designer-mcp, license-api, license-mcp,
+/usr/bin/                        dispatch, dispatch-cli, dispatch-tui, dispatch-web,
+                                 designer, designer-api, designer-mcp,
+                                 license-api, license-mcp,
                                  cve-api, cve-mcp, malware-api, malware-mcp,
                                  upstream-resolver-api, upstream-resolver-mcp,
                                  cve-watcher, bump-watcher, upstream-watcher, repo-search

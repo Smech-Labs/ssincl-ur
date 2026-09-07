@@ -143,10 +143,10 @@ TMPFILESDIR   ?= $(PREFIX)/lib/tmpfiles.d
 FACTORYDIR    ?= $(DATADIR)/factory
 DOCDIR        ?= $(DATADIR)/doc/dispatcher
 
-BINS := dispatch dispatch-cli dispatch-web designer designer-api designer-mcp \
-        license-api license-mcp cve-api cve-mcp malware-api malware-mcp \
-        upstream-resolver-api upstream-resolver-mcp cve-watcher bump-watcher \
-        upstream-watcher repo-search
+BINS := dispatch dispatch-cli dispatch-tui dispatch-web designer \
+        designer-api designer-mcp license-api license-mcp cve-api cve-mcp \
+        malware-api malware-mcp upstream-resolver-api upstream-resolver-mcp \
+        cve-watcher bump-watcher upstream-watcher repo-search
 
 # The units the preset enables. The three watchers are installed but
 # deliberately excluded: each is opt-in (a curated config, and for
