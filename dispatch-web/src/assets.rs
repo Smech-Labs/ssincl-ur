@@ -28,6 +28,87 @@ pub const RECIPE_SCHEMA_JSON_CONTENT_TYPE: &str = "application/json; charset=utf
 
 #[cfg(test)]
 mod tests {
+    /// A shared utility class must not be given a layout property by a
+    /// bare selector.
+    ///
+    /// `.actions` is on twenty elements across the app, nearly all of them
+    /// `<td>` action cells. A `.actions { display: flex }` added for one
+    /// view turned every one of those table cells into a flex container and
+    /// broke spacing app-wide -- and the existing `td.actions` rule did not
+    /// win the conflict, because it never needed to set `display` before.
+    ///
+    /// The rule is not "never style these", it is "do not reach for a name
+    /// the whole app already uses": scope it to a tag, or pick a name of
+    /// your own (`.compose-actions`).
+    #[test]
+    fn shared_utility_classes_are_not_given_layout_by_a_bare_selector() {
+        let css = std::str::from_utf8(super::STYLE_CSS).expect("css is utf-8");
+        // Strip comments first. Without this the "selector" chunk carries
+        // whatever comment precedes it, so a commented rule never matches
+        // and the whole check silently passes -- which is exactly what the
+        // first version of this test did.
+        let css = strip_css_comments(css);
+        let css = css.as_str();
+
+        // Classes used as generic hooks in many unrelated views. Adding to
+        // this list is cheap; each one is a name a new view must not claim.
+        const SHARED: &[&str] = &[
+            "actions", "meta", "num", "muted", "desc", "empty", "loading",
+        ];
+        // Properties that change how a box lays out its children or itself.
+        const LAYOUT: &[&str] = &["display:", "position:", "float:", "flex:", "grid:"];
+
+        for block in css.split('}') {
+            let Some((selector, body)) = block.split_once('{') else {
+                continue;
+            };
+            let selector = selector.trim();
+            let flat: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+
+            for class in SHARED {
+                // A bare single-class selector: `.actions`, not `td.actions`
+                // and not `table.foo .actions`.
+                let bare = selector
+                    .split(',')
+                    .map(str::trim)
+                    .any(|s| s == format!(".{class}"));
+                if !bare {
+                    continue;
+                }
+                for prop in LAYOUT {
+                    assert!(
+                        !flat.contains(prop),
+                        ".{class} sets `{prop}` from a bare selector, which hits every \
+                         element using that shared class (most are <td>). Scope it to a \
+                         tag, or give your view its own class name."
+                    );
+                }
+            }
+        }
+    }
+
+    fn strip_css_comments(css: &str) -> String {
+        let mut out = String::with_capacity(css.len());
+        let mut rest = css;
+        while let Some(start) = rest.find("/*") {
+            out.push_str(&rest[..start]);
+            match rest[start + 2..].find("*/") {
+                Some(end) => rest = &rest[start + 2 + end + 2..],
+                None => return out,
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    #[test]
+    fn the_comment_stripper_does_not_eat_the_rule_after_a_comment() {
+        let s = strip_css_comments("/* c */ .a { display: flex; } .b { color: red; }");
+        assert!(s.contains(".a { display: flex; }"), "{s}");
+        assert!(s.contains(".b"), "{s}");
+        assert!(!s.contains("c */"), "{s}");
+    }
+
     /// Every hash route the nav offers must be one the router dispatches,
     /// and every top-level view must be reachable from the nav.
     ///

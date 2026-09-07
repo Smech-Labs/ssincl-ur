@@ -648,8 +648,18 @@ table.set-members .muted { color: var(--fg-mute); font-style: italic; }
 .cstate-held  { color: var(--fg-mute); font-style: italic; }
 .cstate-bad   { color: var(--fail); }
 
-/* The compose button and whatever it has to say afterwards. */
-.actions { margin: 0.6em 0; display: flex; align-items: center; gap: 0.6em; }
+/* The compose button and whatever it has to say afterwards.
+   NOT `.actions`: that class is on twenty elements across the app, almost
+   all of them `<td>` action cells, and a bare `.actions { display: flex }`
+   turns every one of those table cells into a flex container. The existing
+   `td.actions` rule at the bottom of this file does not set `display`, so
+   it does not win the conflict -- it never had to. */
+.compose-actions {
+  margin: 0.6em 0;
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+}
 
 /* License corpus review. The snippet and spdx columns are the wide
    ones; both cap with a max-width + ellipsis so the table sizes to its

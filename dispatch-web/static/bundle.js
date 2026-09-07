@@ -5717,7 +5717,7 @@
       },
       "compose now",
     );
-    slot.appendChild(h("div", { class: "actions" }, button, status));
+    slot.appendChild(h("div", { class: "compose-actions" }, button, status));
 
     slot.appendChild(h("h2", null, "composition.toml"));
     slot.appendChild(h("pre", { class: "toml" }, d.composition_toml || ""));
