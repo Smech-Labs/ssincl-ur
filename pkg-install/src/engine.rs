@@ -471,9 +471,20 @@ impl<'r, 's> Engine<'r, 's> {
             .iter()
             .flat_map(|m| m.files.iter().map(|f| f.path()))
             .collect();
-        let still_supplied = |reason: &pkg_gc::RemoveBlocker| match reason {
+        let still_supplied = |package: &pkg_state::PackageId,
+                              reason: &pkg_gc::RemoveBlocker| match reason {
+            // Two evidence bases, because pkg-gc raised this blocker off a
+            // third: it read DT_SONAME out of the candidate's files on disk.
+            // A declared `soname` provide is a manifest's word for the same
+            // fact and is not always there -- the autobuilder's soname
+            // autodep skips /usr/lib/rustlib/ by design, and nothing obliges
+            // a manifest to carry provides at all -- so a package that ships
+            // the library and says nothing about it would leave this arm
+            // permanently false. The path term is the file evidence the
+            // other two arms already use.
             pkg_gc::RemoveBlocker::InstalledBinaryNeeds { soname, .. } => {
                 post_provides.contains(&pkg_format::Capability::soname(soname.clone()))
+                    || soname_named_paths_survive(&self.state, package, soname, &post_paths)
             }
             pkg_gc::RemoveBlocker::RunningProcessHolds { mapped_path, .. } => mapped_path
                 .to_str()
@@ -508,7 +519,7 @@ impl<'r, 's> Engine<'r, 's> {
                     pkg_gc::RemoveBlocker::InstalledBinaryNeeds { .. }
                         | pkg_gc::RemoveBlocker::RunningProcessHolds { .. }
                 );
-            if replaced_not_removed || still_supplied(&reason) {
+            if replaced_not_removed || still_supplied(&package, &reason) {
                 if let pkg_gc::RemoveBlocker::KernelModuleHolds { module, path } = reason {
                     scan.needs_reboot.push(NeedsReboot { module, path });
                 }
@@ -529,6 +540,37 @@ impl<'r, 's> Engine<'r, 's> {
 struct RemovalScan {
     blockers: Vec<RemoveBlocker>,
     needs_reboot: Vec<NeedsReboot>,
+}
+
+/// Whether every file the outgoing `package` shipped under the soname's own
+/// name is still shipped, at that same path, by the post-state. The
+/// dynamic linker resolves `DT_NEEDED libfoo.so.1` by that basename, so the
+/// entry named for the soname -- the versioned symlink, or the object itself
+/// when there is no libtool interface suffix -- is the one a replacement has
+/// to keep. Requiring *all* of them, and refusing when the candidate shipped
+/// none, keeps this from widening past the replacement case it exists for.
+///
+/// Two things it cannot see: a post-state file at the right path whose
+/// DT_SONAME is something else, and a replacement that moves the library to
+/// a different directory. The first is forgiven where it should refuse, the
+/// second refused where it could forgive; both match how the mapped-path and
+/// .ko arms already read the post-state.
+fn soname_named_paths_survive(
+    state: &State,
+    package: &pkg_state::PackageId,
+    soname: &str,
+    post_paths: &BTreeSet<&str>,
+) -> bool {
+    let Some(manifest) = state.get(package) else {
+        return false;
+    };
+    let mut named = manifest
+        .files
+        .iter()
+        .map(|f| f.path())
+        .filter(|p| p.rsplit('/').next() == Some(soname))
+        .peekable();
+    named.peek().is_some() && named.all(|p| post_paths.contains(p))
 }
 
 fn state_view_from(state: &State) -> StateView {

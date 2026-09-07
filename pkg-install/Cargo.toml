@@ -31,3 +31,6 @@ hex = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 proptest = "1"
+# Synthetic ELFs with real DT_SONAME / DT_NEEDED, so the pkg-gc scan the
+# blocker exemptions answer can actually raise an InstalledBinaryNeeds.
+elf-read = { path = "../elf-read", features = ["fixtures"] }

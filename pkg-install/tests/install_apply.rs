@@ -1292,6 +1292,117 @@ fn removal_is_not_blocked_when_the_post_state_still_supplies_it() {
     );
 }
 
+/// The same split, on a package that ships the library and declares nothing.
+///
+/// pkg-gc raises `InstalledBinaryNeeds` off DT_SONAME read from disk, so it
+/// fires whether or not any manifest says `provides.soname`. Two producers
+/// leave that provide out on purpose: the autobuilder's soname autodep skips
+/// /usr/lib/rustlib/ (a proc-macro dylib's ABI is the `rustlib:` capability),
+/// and nothing in the format obliges a manifest to carry provides. Answering
+/// the blocker only from declared capabilities made the exemption dead for
+/// those packages -- the successor ships the very same /usr/lib/libtaken.so.1
+/// and the removal still refused.
+#[test]
+fn a_split_is_forgiven_when_the_successor_ships_the_soname_but_declares_none() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let so = "/usr/lib/libtaken.so.1";
+    let lib = elf_read::fixtures::build_elf64(Some("libtaken.so.1"), &[]);
+
+    // Outgoing: ships the library, declares no soname provide.
+    let mut old = manifest_with_one_file("oldlib", "1.0.0", so, &lib);
+    old.package.subpkg = "lib".into();
+    pre_install(state_root.path(), rootfs.path(), so, &lib, old);
+
+    // The successor, already installed, ships the same path -- and also says
+    // nothing. This is the whole point: no manifest anywhere provides the
+    // soname, so `post_provides` cannot answer.
+    let mut successor = manifest_with_one_file("newlib", "1.0.0", so, &lib);
+    successor.package.subpkg = "lib".into();
+    {
+        let mut state = pkg_state::open(state_root.path()).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        tx.add(successor).unwrap();
+        tx.commit().unwrap();
+    }
+
+    // A retained consumer whose DT_NEEDED names the soname: without it
+    // pkg-gc has nothing to block on.
+    let consumer_path = "/usr/bin/consumer";
+    let consumer_bytes = elf_read::fixtures::build_elf64(None, &["libtaken.so.1"]);
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        consumer_path,
+        &consumer_bytes,
+        manifest_with_one_file("consumer", "1.0.0", consumer_path, &consumer_bytes),
+    );
+
+    let repo = RepoIndex::new();
+    let store = MapStore::new();
+    let engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Remove(PackageId::new("oldlib", "lib"))])
+        .unwrap();
+    assert!(
+        plan.gc_checks.is_empty(),
+        "the successor ships {so}, so the soname did not go away: {:?}",
+        plan.gc_checks
+    );
+}
+
+/// The other half of the same predicate: nothing picks the library up, so the
+/// refusal has to stand. Identical to the test above minus the successor.
+#[test]
+fn a_removal_that_takes_the_only_copy_of_a_needed_soname_still_blocks() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let so = "/usr/lib/libtaken.so.1";
+    let lib = elf_read::fixtures::build_elf64(Some("libtaken.so.1"), &[]);
+
+    let mut old = manifest_with_one_file("oldlib", "1.0.0", so, &lib);
+    old.package.subpkg = "lib".into();
+    pre_install(state_root.path(), rootfs.path(), so, &lib, old);
+
+    let consumer_path = "/usr/bin/consumer";
+    let consumer_bytes = elf_read::fixtures::build_elf64(None, &["libtaken.so.1"]);
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        consumer_path,
+        &consumer_bytes,
+        manifest_with_one_file("consumer", "1.0.0", consumer_path, &consumer_bytes),
+    );
+
+    let repo = RepoIndex::new();
+    let store = MapStore::new();
+    let engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Remove(PackageId::new("oldlib", "lib"))])
+        .unwrap();
+    assert_eq!(plan.gc_checks.len(), 1, "got {:?}", plan.gc_checks);
+    assert!(
+        matches!(
+            &plan.gc_checks[0].reason,
+            BlockerReason::InstalledBinaryNeeds { soname, .. } if soname == "libtaken.so.1"
+        ),
+        "got {:?}",
+        plan.gc_checks[0].reason
+    );
+}
+
 /// Write a fake /proc/<pid> whose maps pin `mapped`.
 fn spawn_fake_pid(proc_dir: &Path, pid: i32, command: &str, mapped: &str) {
     let pid_dir = proc_dir.join(pid.to_string());
