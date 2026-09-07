@@ -155,15 +155,13 @@ mod tests {
     #[test]
     fn nav_entries_are_inside_build_nav_and_not_some_other_function() {
         let js = std::str::from_utf8(super::BUNDLE_JS).expect("bundle is utf-8");
-        let start = js.find("function buildNav()").expect("buildNav present");
-        // To the closing brace of the returned h("nav", ...) call.
-        let end = js[start..].find("\n  }").expect("buildNav ends") + start;
-        let nav = &js[start..end];
+        let nav = format!("{}{}", nav_source(js, "const NAV_TYPES = ["), nav_source(js, "function buildNav()"));
 
-        // #/runs, #/convergence and #/audit live one hop inside the
-        // builds group rather than at the top level, which is exactly
-        // the shape that hides a dropped entry: the group still renders,
-        // just one item shorter.
+        // Two lines now: the verbs (builds, designer, search, ...) in
+        // buildNav, the object types in NAV_TYPES. Either is a place an
+        // entry can quietly go missing -- #/runs, #/convergence and
+        // #/audit sit one hop inside the builds group, where a dropped
+        // item still leaves a group that renders, just shorter.
         for route in [
             "#/registries",
             "#/packages",
@@ -174,7 +172,7 @@ mod tests {
             "#/convergence",
             "#/audit",
         ] {
-            assert!(nav.contains(route), "buildNav does not offer {route}");
+            assert!(nav.contains(route), "the nav does not offer {route}");
         }
 
         // A nav route spliced into some other function is the bug this
@@ -184,9 +182,23 @@ mod tests {
             let in_nav = nav.matches(&format!("\"{route}\"")).count();
             assert!(
                 in_nav > 0,
-                "{route} is not in buildNav (found {total} elsewhere in the bundle)"
+                "{route} is not in the nav (found {total} elsewhere in the bundle)"
             );
         }
+    }
+
+    /// The bundle text of one nav-defining block, from `head` to the
+    /// first line that closes it at top-of-function indentation.
+    fn nav_source<'a>(js: &'a str, head: &str) -> &'a str {
+        let start = js.find(head).unwrap_or_else(|| panic!("{head} present"));
+        let end = js[start..]
+            .find("\n  ]")
+            .into_iter()
+            .chain(js[start..].find("\n  }"))
+            .min()
+            .unwrap_or_else(|| panic!("{head} ends"))
+            + start;
+        &js[start..end]
     }
 
     use super::*;

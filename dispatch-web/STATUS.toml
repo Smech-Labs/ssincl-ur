@@ -5,6 +5,28 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-09-07"
 notes = """
+2026-09-07 (a second nav line for the object types): recipes, packages,
+sets, compositions, images -- bold, a shade larger, each in the colour
+its ids already carry everywhere else in the SPA. The five left the
+first line, so nothing is offered twice. The first line is now verbs
+(builds, designer, search, supply-chain, topology, reference); the
+second is nouns.
+
+The colours come from the `--c-*` custom properties rather than the
+`.id-*` rules that also use them: `.id-image` carries a mono face that
+has no business in a nav label, and reusing the rule would drag it in.
+Same source of truth, none of the baggage.
+
+`recipes` points at #/registries. That view is ALREADY the
+cross-registry recipe list -- it fetches every registry's recipes into
+one table and uses the registry picker as a filter -- so the label
+describes the content better than the old one did. Its h1 still reads
+"Registries"; renaming it is a separate call.
+
+The nav test now reads both blocks (NAV_TYPES and buildNav) and checks
+each route is in one of them. Confirmed it fails with the sets entry
+removed and again with images removed.
+
 2026-09-07 (activity and audit move under builds): both are logs OF
 builds, and activity held a top-level slot mostly because it is the
 landing view. The builds group is now the whole story of a wave in

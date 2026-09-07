@@ -16042,6 +16042,33 @@
     );
   }
 
+  // Second nav line: the things the distro is MADE OF, in the order one
+  // is built from the last -- a recipe builds a package, packages go in a
+  // set, a composition consumes them, an image is what it produces. Each
+  // carries the colour its ids already use everywhere else in the SPA, so
+  // the row doubles as the legend for that vocabulary.
+  //
+  // `recipes` lands on #/registries: that view is already the
+  // cross-registry recipe list (it fetches every registry's recipes into
+  // one table), with the registry picker as a filter on top.
+  const NAV_TYPES = [
+    ["#/registries", "recipes", "recipe"],
+    ["#/packages", "packages", "package"],
+    ["#/sets", "sets", "set"],
+    ["#/compositions", "compositions", "composition"],
+    ["#/images", "images", "image"],
+  ];
+
+  function buildTypeNav() {
+    return h(
+      "nav",
+      { class: "navtypes" },
+      NAV_TYPES.map(([href, label, type]) =>
+        h("a", { class: `navtype t-${type}`, href }, label),
+      ),
+    );
+  }
+
   function buildNav() {
     return h(
       "nav",
@@ -16061,10 +16088,6 @@
         ["#/closures", "closures"],
         ["#/candidates", "candidates"],
       ]),
-      h("a", { href: "#/registries" }, "registries"),
-      h("a", { href: "#/packages" }, "packages"),
-      navGroup("#/compositions", "compositions", [["#/images", "images"]]),
-      h("a", { href: "#/sets" }, "sets"),
       h("a", { href: "#/search" }, "search"),
       navGroup("#/upstreams", "supply-chain", [
         ["#/upstreams", "upstreams"],
@@ -18015,6 +18038,7 @@
     const main = document.getElementById("main");
     if (main && main.parentNode) {
       main.parentNode.insertBefore(buildNav(), main);
+      main.parentNode.insertBefore(buildTypeNav(), main);
     }
     refreshTokenBox();
     updateDiskFree();

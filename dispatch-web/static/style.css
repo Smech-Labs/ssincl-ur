@@ -215,6 +215,24 @@ nav a:hover { text-decoration: underline; }
   text-decoration: none;
 }
 
+/* Second nav line: the object types the distro is made of. Each takes the
+   same custom property its ids take everywhere else in the SPA -- one
+   source of truth for the vocabulary's colour -- rather than the .id-*
+   rules themselves, which also carry a mono face .id-image would drag in.
+   The `nav a` colour is overridden per type, so the specificity here has
+   to beat it. */
+.navtypes { gap: 0 1.2em; }
+.navtypes a.navtype {
+  font-weight: 700;
+  font-size: 1.12em;
+  letter-spacing: 0.01em;
+}
+.navtypes a.t-recipe      { color: var(--c-recipe); }
+.navtypes a.t-package     { color: var(--c-package); }
+.navtypes a.t-set         { color: var(--c-set); }
+.navtypes a.t-composition { color: var(--c-composition); }
+.navtypes a.t-image       { color: var(--c-image); }
+
 .topology .subnav {
   display: flex;
   flex-wrap: wrap;
