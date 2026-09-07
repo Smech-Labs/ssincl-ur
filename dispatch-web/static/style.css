@@ -1252,6 +1252,10 @@ pre.log {
    come from the entity palette vars in :root. */
 .id-build         { color: var(--c-build);   font-family: var(--mono); }
 .id-build-scratch { color: var(--c-scratch); font-family: var(--mono); }
+/* A compose run's id takes the composition colour, the way a scratch
+   run's takes the scratch colour -- the run id names what KIND of run it
+   is, not what it produced. */
+.id-build-compose { color: var(--c-composition); font-family: var(--mono); }
 .id-job           { color: var(--c-job);     font-family: var(--mono); }
 .id-target        { color: var(--c-target);  font-family: var(--mono); }
 .id-recipe        { color: var(--c-recipe); }
@@ -1660,6 +1664,7 @@ a.activity-entity:hover { text-decoration: underline; }
 .activity-entity-target        { color: var(--c-target); }
 .activity-entity-package       { color: var(--c-package); }
 .activity-entity-recipe        { color: var(--c-recipe); }
+.activity-entity-composition   { color: var(--c-composition); }
 .activity-entity-closure       { color: var(--c-closure); }
 .activity-entity-repo          { color: var(--c-repo); }
 .activity-entity-registry      { color: var(--c-registry); }

@@ -1771,6 +1771,18 @@
     return { firstRegistry, latestPkg };
   }
 
+  // A composition, linked to its descriptor page. Its images are one hop
+  // further at #/images/<name>; the descriptor is the right landing spot
+  // from an activity row, which is about the job that ran.
+  function compositionEntity(name) {
+    if (!name) return null;
+    return {
+      kind: "composition",
+      label: name,
+      href: `#/compositions/${encodeURIComponent(name)}`,
+    };
+  }
+
   function recipeEntity(name, ctx) {
     if (!name) return null;
     return {
@@ -1857,30 +1869,49 @@
     for (const j of jobs) {
       const ts = ulidTimestamp(j.id);
       if (!ts) continue;
-      const nvr = jobNvrParts(j, ctx && ctx.recipeMap);
-      const entity = nvr
-        ? {
-            kind: "package",
-            label: `${nvr.name}-${nvr.version}-${nvr.release}`,
-            href: nvrHref(nvr.name, nvr.version, nvr.release),
-          }
-        : recipeOrPackageEntity(j.recipe, ctx) || jobEntity(j.id);
+      // A compose job's `recipe` holds a COMPOSITION name, not a recipe --
+      // the column is "what this job is for", shared by both pipelines.
+      // Without this branch it went to recipeOrPackageEntity and linked to
+      // #/registries/<reg>/recipes/<composition>: a recipe page for
+      // something that is not a recipe, under a registry it is not in.
+      const compose = j.kind === "compose";
+      // Its version/release are deliberately empty (a composition has no
+      // N-V-R), so the n-v-r path would render "name--0".
+      const nvr = compose ? null : jobNvrParts(j, ctx && ctx.recipeMap);
+      const entity = compose
+        ? compositionEntity(j.recipe) || jobEntity(j.id)
+        : nvr
+          ? {
+              kind: "package",
+              label: `${nvr.name}-${nvr.version}-${nvr.release}`,
+              href: nvrHref(nvr.name, nvr.version, nvr.release),
+            }
+          : recipeOrPackageEntity(j.recipe, ctx) || jobEntity(j.id);
       out.push({
         ts,
         source: "job",
         outcome: outcomeFromState(j.state),
-        kind: "build",
+        // The kind column is a filter; calling a compose "build" hides it
+        // from anyone narrowing to one pipeline or the other.
+        kind: compose ? "compose" : "build",
         entity,
         href: `#/jobs/${encodeURIComponent(j.id)}`,
         // ID column points at the owning build -- that's the
         // navigational anchor for "what's this work part of".
-        // The entity slot already gives the per-job nav (package
-        // detail or job page). Jobs in the feed don't carry
-        // registry, so the build ID stays in the default id-build
-        // colour; the build-detail page recolours on arrival if
-        // the run is scratch.
+        // The entity slot already gives the per-job nav (composition,
+        // package detail, or job page).
+        //
+        // Jobs in the feed carry no registry, so a SCRATCH run cannot be
+        // told apart here and keeps the default colour until the
+        // build-detail page recolours it on arrival. A compose run is
+        // different: `kind` is on the job itself, so the feed can and does
+        // colour it, and a compose no longer reads as an ordinary build.
         id: j.run_id
-          ? { text: j.run_id, href: `#/builds/${encodeURIComponent(j.run_id)}`, cls: "id-build" }
+          ? {
+              text: j.run_id,
+              href: `#/builds/${encodeURIComponent(j.run_id)}`,
+              cls: compose ? "id-build-compose" : "id-build",
+            }
           : null,
         tooltip: `job ${j.id} -- state ${j.state} -- build ${j.run_id || "?"} -- layer ${j.layer != null ? j.layer : "?"}`,
       });
@@ -2505,12 +2536,16 @@
     // unrecognisable label linking to #/repos/_images -- a repo that does
     // not exist. Its real target is the composition's images.
     if (isComposeRun(run)) {
+      // "images", not the composition's name: for a build this column is
+      // the DESTINATION (the stage repo), while the packages column is the
+      // subject. Naming the composition here would have said the same word
+      // twice on one row and lost the destination entirely.
       const name = composeName(r.jobs);
       return {
         kind: "image",
-        label: name || "images",
+        label: "images",
         href: name ? `#/images/${encodeURIComponent(name)}` : "#/images",
-        title: "composed to the image store",
+        title: name ? `image store -- ${name}` : "image store",
       };
     }
     if (run && run.stage_repo) {
@@ -2692,11 +2727,26 @@
       return h("span", { class: "fg-mute" }, "--");
     }
     const isClosure = r.target && r.target.kind === "closure";
+    // A compose run's "packages" are one composition. It reached here as a
+    // bare id-package span -- package blue, unlinked -- because
+    // recipe_parts carries only a label when there is no n-v-r, and a
+    // composition has none.
+    const isImage = r.target && r.target.kind === "image";
     const proposalHref =
       isClosure && r.target.target_id
         ? `#/designer/targets/${encodeURIComponent(r.target.target_id)}`
         : null;
     const pkg = (p) => {
+      if (isImage) {
+        return h(
+          "a",
+          {
+            class: "id-composition",
+            href: `#/compositions/${encodeURIComponent(p.label)}`,
+          },
+          p.label,
+        );
+      }
       if (isClosure) {
         return proposalHref
           ? h("a", { class: "id-target", href: proposalHref }, p.label)
@@ -2831,6 +2881,7 @@
     return jobs && jobs.length ? jobs[0].recipe : null;
   }
   function buildIdClass(run) {
+    if (isComposeRun(run)) return "id-build-compose";
     return isScratchRun(run) ? "id-build-scratch" : "id-build";
   }
 
@@ -3118,7 +3169,7 @@
           failed.map((j) =>
             h("tr", null,
               h("td", null,
-                h("a", { class: "id-package", href: `#/jobs/${j.id}` }, jobNvrLabel(j, recipeMap)),
+                jobSubjectCell(j, recipeMap, `#/jobs/${j.id}`),
               ),
               h("td", null, String(j.layer)),
               h("td", { class: stateClass(j.state) }, j.state),
@@ -3173,7 +3224,7 @@
               items.map((j) =>
                 h("tr", { class: stateClass(j.state) },
                   h("td", null,
-                    h("a", { class: "id-package", href: `#/jobs/${j.id}` }, jobNvrLabel(j, recipeMap)),
+                    jobSubjectCell(j, recipeMap, `#/jobs/${j.id}`),
                   ),
                   h("td", { class: stateClass(j.state) }, j.state),
                   h("td", null,
@@ -3499,6 +3550,27 @@
     return root;
   }
 
+  // The cell naming what a job is FOR.
+  //
+  // `jobs.recipe` is shared by both pipelines -- it holds a recipe name for
+  // a build and a COMPOSITION name for a compose -- so every view that
+  // rendered it as a package got the compose case wrong twice over: the
+  // wrong colour (package blue), and a link to the job itself or to a
+  // recipe page under a registry the composition is not in.
+  function jobSubjectCell(j, recipeMap, href) {
+    if (j.kind === "compose") {
+      return h(
+        "a",
+        {
+          class: "id-composition",
+          href: `#/compositions/${encodeURIComponent(j.recipe)}`,
+        },
+        j.recipe,
+      );
+    }
+    return h("a", { class: "id-package", href }, jobNvrLabel(j, recipeMap));
+  }
+
   function renderJobMeta(j, recipeMap, run, closure) {
     const nvr = jobNvrParts(j, recipeMap);
     const label = nvr ? `${nvr.name}-${nvr.version}-${nvr.release}` : j.recipe;
@@ -3508,7 +3580,9 @@
     // so it renders as plain text rather than a dead/unrelated
     // package-detail link. Convergence builds keep the package link.
     let recipeCell;
-    if (closure) {
+    if (j.kind === "compose") {
+      recipeCell = jobSubjectCell(j, recipeMap, `#/jobs/${j.id}`);
+    } else if (closure) {
       recipeCell = h(
         "a",
         {
@@ -3530,7 +3604,7 @@
       "table",
       { class: "meta" },
       h("tbody", null,
-        metaRow("recipe", recipeCell),
+        metaRow(j.kind === "compose" ? "composition" : "recipe", recipeCell),
         nvr && metaRow("version", nvr.version),
         nvr && metaRow("release", String(nvr.release)),
         metaRow(
