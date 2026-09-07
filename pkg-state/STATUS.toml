@@ -4,6 +4,41 @@ spec = "docs/components/pkg-state.md"
 progress_pct = 96
 last_updated = "2026-09-06"
 notes = """
+2026-09-06 (selection roots -- the lost update, closed): `write_roots`
+is gone, replaced by `update_roots(|roots| ...)`. The old setter wrote
+back a whole `Roots` the caller had built from the snapshot `open` took,
+with no lock in between. The window was not a race but a whole
+transaction wide: pkg-cli records roots after dropping its install
+engine, so two `pkg install` runs each wrote their own stale snapshot
+and the second silently dropped the first's root. An unrooted package
+looks like a dependency, and the next converge sweep is then entitled to
+remove it.
+
+`update_roots` takes the store lock, re-reads roots.toml inside it,
+hands that -- disk truth -- to the caller's closure, and writes only if
+the closure left the set different. The closure's return value comes
+back to the caller, which is how pkg-cli's `Dropped` report now reports
+against what the lock read instead of a pre-lock snapshot. Same
+principle as 81e753b1: decide from the store, not from a snapshot taken
+before the lock.
+
+Documented contract on the method: it must not be called while a
+`Transaction` is live on the same store. flock is not recursive; within
+one `State` the borrow checker forbids it, but across two `State`s on
+one root -- exactly what pkg-cli does -- nothing but the contract stops
+a deadlock.
+
+`open`'s lock discipline is untouched (still the recovery scan only) and
+`open_readonly` still takes no lock; a test pins that roots stay
+readable through a .lock an unprivileged reader cannot open for write.
+
+Six new tests, of which two fail on the code before the fix: the
+interleaved two-State lost update, and the closure seeing a write that
+landed after `open`. The other four pin the no-write-when-unchanged
+path, the closure return value, the I/O-error boundary carried over from
+write_roots, and the unprivileged read path. Neutralising the in-lock
+re-read fails exactly those two and leaves every other test passing.
+
 2026-09-06 (audit of the on-disk mutation paths): seven data-loss
 shapes across six fixes, none of them reachable by the test suite as it
 stood. The brief was to work out what the three defects found by
@@ -131,15 +166,9 @@ that found any of this; enumerating the on-disk mutations and asking
 what each assumed about what was already there was.
 
 Found and not fixed:
-  * write_roots is last-write-wins across processes and takes no lock.
-    Two `pkg install` runs serialize on the manifest transaction but not
-    on roots.toml, so the second writes a value it read before the first
-    committed and the first's root is lost. The package stays installed
-    but unrooted, which makes the orphan sweep entitled to remove it.
-    Reproduced in-process: two States, two write_roots, one root
-    survives. Fixing it wants a mutate-under-lock API rather than the
-    whole-value setter, which is a pkg-cli-visible change and a
-    maintainer call, so it is filed rather than done.
+  * write_roots was last-write-wins across processes and took no lock.
+    FIXED 2026-09-06 by update_roots -- see the entry at the top of these
+    notes.
   * check_no_mode_conflict still judges against the in-memory snapshot,
     so the same staleness lets a concurrent mode change through. The
     result is a mode-mixed pair on disk rather than lost data, and

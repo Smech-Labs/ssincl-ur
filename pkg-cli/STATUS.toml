@@ -2,8 +2,34 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 88
-last_updated = "2026-09-05"
+last_updated = "2026-09-06"
 notes = """
+2026-09-06 (selection roots stop losing each other): `add_roots` and
+`drop_roots` in common/roots.rs each opened a `State`, read the roots it
+had snapshotted, and wrote the whole set back. install.rs calls
+`add_roots` after `drop(engine)`, so that read-modify-write straddled an
+entire install transaction: two concurrent `pkg install` runs both
+snapshot the same roots and whichever writes second drops the other's
+root -- demoting an explicitly-requested package to a dependency the
+next converge sweep may sweep away.
+
+Both now go through pkg-state's new `State::update_roots`, which
+re-reads roots.toml inside the store lock. `add_roots` loses its manual
+`changed` bookkeeping (update_roots writes only when the closure changed
+something); `drop_roots` returns its `Dropped` through the closure and
+so reports against what the lock read, no longer claiming to have
+dropped a root a concurrent process had already removed. Public
+signatures and behaviour are otherwise unchanged.
+
+The contract that comes with it, recorded in the module doc: every
+caller must have dropped its install transaction before calling, because
+flock is not recursive and `update_roots` opens its own `State`.
+install.rs already did; anything new here must keep doing it.
+
+Two new tests, both failing on the code before the fix: eight concurrent
+`add_roots` lose nothing, and two droppers racing for one root produce
+exactly one report claiming it.
+
 2026-09-05 (the rollback floor is wired, and now actually protects a run):
 
 `pkg` remembers, per repo, the metadata versions it has already trusted, and
