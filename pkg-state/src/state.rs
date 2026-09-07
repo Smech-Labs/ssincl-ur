@@ -337,7 +337,7 @@ pub(crate) fn roll_back_per_plan(
             PreCommitStep::DropAdd(id) => {
                 let target = installed.join(id.relative_path());
                 let manifest = target.join(MANIFEST_FILE);
-                let dropped = manifest.exists();
+                let dropped = manifest.is_file();
                 if dropped {
                     fs::remove_file(&manifest).map_err(|e| Error::io(&manifest, e))?;
                 }

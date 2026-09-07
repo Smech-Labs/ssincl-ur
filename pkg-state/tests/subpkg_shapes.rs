@@ -226,3 +226,27 @@ fn removing_the_alias_in_the_same_transaction_lets_the_split_change() {
     assert!(reopened.get(&new).is_some(), "the variant form is installed");
     assert_eq!(state.list().count(), 1, "and the live view agrees");
 }
+
+#[test]
+fn a_subpkg_segment_cannot_be_the_stores_own_file_name() {
+    // installed/foo/bin/manifest.toml is foo:bin's manifest. A subpkg
+    // "bin/manifest.toml" wants a directory at that exact path, so the
+    // add's rename failed with EISDIR, its rollback's remove_file failed
+    // the same way, and State::open -- which replays that rollback on
+    // every open -- never succeeded again.
+    let tmp = TempDir::new().unwrap();
+    let mut state = State::open(tmp.path()).unwrap();
+    seed(&mut state, "foo", "bin", "/usr/bin/foo");
+
+    let mut txn = state.begin_transaction().unwrap();
+    let err = txn
+        .add(manifest("foo", "bin/manifest.toml", vec![regular("/usr/bin/x")]))
+        .expect_err("the reserved name must be refused");
+    assert!(
+        matches!(err, pkg_state::Error::UntrackableId { .. }),
+        "{err:?}"
+    );
+    drop(txn);
+
+    State::open(tmp.path()).expect("and the store must still open");
+}

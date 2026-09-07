@@ -4,7 +4,7 @@ use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, PackageId};
+use crate::{Error, MANIFEST_FILE, PackageId};
 
 pub(crate) const PLAN_FILE: &str = "plan.toml";
 pub(crate) const APPLIED_MARKER: &str = "applied";
@@ -80,7 +80,18 @@ fn is_safe_subpkg(s: &str) -> bool {
 // anything containing a separator, and absolute/rooted forms. The
 // equality check against the original string also rejects a trailing
 // slash (which Path::components would otherwise normalize away).
+//
+// "manifest.toml" is rejected too. The store keeps a package's manifest
+// under that name at every level, so a subpkg ending in that segment
+// wants a directory exactly where an enclosing package's manifest file
+// sits: the add's rename fails with EISDIR, its rollback's remove_file
+// fails the same way, and State::open replays that rollback on every
+// open -- the store never opens again. pkg-format has no reason to
+// care about the name; this is pkg-state's own layout.
 fn is_safe_component(s: &str) -> bool {
+    if s == MANIFEST_FILE {
+        return false;
+    }
     let mut comps = Path::new(s).components();
     match (comps.next(), comps.next()) {
         (Some(Component::Normal(c)), None) => c == OsStr::new(s),
@@ -141,7 +152,7 @@ mod tests {
         for ok in ["glibc", "lib", "6.1.0-2", "a.b", "name-with-dash"] {
             assert!(is_safe_component(ok), "{ok:?} should be accepted");
         }
-        for bad in ["", ".", "..", "a/b", "/abs", "a/", "../x"] {
+        for bad in ["", ".", "..", "a/b", "/abs", "a/", "../x", "manifest.toml"] {
             assert!(!is_safe_component(bad), "{bad:?} should be rejected");
         }
     }
@@ -154,7 +165,16 @@ mod tests {
         let at_cap = "a/".repeat(MAX_SUBPKG_BYTES / 2 - 1) + "a";
         assert_eq!(at_cap.len(), MAX_SUBPKG_BYTES - 1);
         assert!(is_safe_subpkg(&at_cap));
-        for bad in ["", "/lang", "lang/", "lang//en", "lang/../etc", "lang/./en"] {
+        for bad in [
+            "",
+            "/lang",
+            "lang/",
+            "lang//en",
+            "lang/../etc",
+            "lang/./en",
+            "manifest.toml",
+            "lang/manifest.toml",
+        ] {
             assert!(!is_safe_subpkg(bad), "{bad:?} should be rejected");
         }
         assert!(!is_safe_subpkg(&"a".repeat(MAX_SUBPKG_BYTES + 1)));
