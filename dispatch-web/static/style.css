@@ -644,7 +644,7 @@ table.set-members .muted { color: var(--fg-mute); font-style: italic; }
    an image whose closure moved is simply due, so it reads amber and not
    red. Red is reserved for a descriptor that cannot be read at all. */
 .cstate-ok    { color: var(--ok); }
-.cstate-drift { color: var(--c-floor); }
+.cstate-drift { color: var(--warn); }
 .cstate-held  { color: var(--fg-mute); font-style: italic; }
 .cstate-bad   { color: var(--fail); }
 
@@ -913,6 +913,7 @@ table.builds td:first-child, table.builds th:first-child {
 .build-target-scratch, a.build-target-scratch { color: var(--c-scratch); }
 .build-target-repo,    a.build-target-repo    { color: var(--c-repo); }
 span.build-target-convergence { color: var(--fg-mute); }
+.build-target-image,   a.build-target-image   { color: var(--c-image); }
 
 /* Scratch disk inspector: right-align the size/count columns, set
    off the totals foot, and warn-colour on-disk-only orphans. */

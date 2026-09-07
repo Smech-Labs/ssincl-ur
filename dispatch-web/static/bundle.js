@@ -2500,6 +2500,19 @@
     if (run && (run.registry === "_scratch" || run.recipe_path)) {
       return { kind: "scratch", label: "scratch", href: null };
     }
+    // Before the stage-repo branch: a compose run carries the `_images`
+    // sentinel there, which fell through to it and rendered as an
+    // unrecognisable label linking to #/repos/_images -- a repo that does
+    // not exist. Its real target is the composition's images.
+    if (isComposeRun(run)) {
+      const name = composeName(r.jobs);
+      return {
+        kind: "image",
+        label: name || "images",
+        href: name ? `#/images/${encodeURIComponent(name)}` : "#/images",
+        title: "composed to the image store",
+      };
+    }
     if (run && run.stage_repo) {
       return {
         kind: "repo",
@@ -2800,6 +2813,23 @@
   function isScratchRun(run) {
     return !!(run && (run.registry === SCRATCH_REGISTRY || run.recipe_path));
   }
+
+  // Run.registry / Run.stage_repo sentinels for a compose run -- they match
+  // the dispatcher's scheduler_local.rs constants. A compose publishes to
+  // the image store, so it has no registry and no stage repo, and both
+  // columns would otherwise show a sentinel no human recognises.
+  const COMPOSITION_REGISTRY = "_composition";
+  function isComposeRun(run) {
+    // `kind` is the authoritative discriminant; the registry sentinel is
+    // the fallback for a run recorded before the column existed.
+    return !!(run && (run.kind === "compose" || run.registry === COMPOSITION_REGISTRY));
+  }
+  // A compose run has exactly one job, and its `recipe` is the
+  // composition's directory name -- the identity used by the job, the
+  // image-store subtree and both #/compositions and #/images.
+  function composeName(jobs) {
+    return jobs && jobs.length ? jobs[0].recipe : null;
+  }
   function buildIdClass(run) {
     return isScratchRun(run) ? "id-build-scratch" : "id-build";
   }
@@ -2934,19 +2964,47 @@
         ),
       ),
       run &&
-        metaRow(
-          "registry",
-          run.registry
-            ? h("span", { class: "id-registry" }, String(run.registry))
-            : "--",
-        ),
+        (isComposeRun(run)
+          ? metaRow(
+              "composition",
+              composeName(jobs)
+                ? h(
+                    "a",
+                    {
+                      class: "id-composition",
+                      href: `#/compositions/${encodeURIComponent(composeName(jobs))}`,
+                    },
+                    composeName(jobs),
+                  )
+                : "--",
+            )
+          : metaRow(
+              "registry",
+              run.registry
+                ? h("span", { class: "id-registry" }, String(run.registry))
+                : "--",
+            )),
       run &&
-        metaRow(
-          "stage",
-          run.stage_repo
-            ? h("span", { class: "id-repo" }, String(run.stage_repo))
-            : "--",
-        ),
+        (isComposeRun(run)
+          ? metaRow(
+              "published to",
+              composeName(jobs)
+                ? h(
+                    "a",
+                    {
+                      class: "id-image",
+                      href: `#/images/${encodeURIComponent(composeName(jobs))}`,
+                    },
+                    "image store",
+                  )
+                : "image store",
+            )
+          : metaRow(
+              "stage",
+              run.stage_repo
+                ? h("span", { class: "id-repo" }, String(run.stage_repo))
+                : "--",
+            )),
       run && metaRow("mode", String(run.mode || "--")),
       trigger && metaRow("trigger", trigger),
       run && run.recipe_path && metaRow(
