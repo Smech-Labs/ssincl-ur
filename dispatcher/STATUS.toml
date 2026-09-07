@@ -4,6 +4,76 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-06"
 notes = """
+2026-09-06 (compositions and images: the composition pipeline lands): the
+daemon now scans composition descriptors, notices when one has drifted,
+composes it by running `pkg compose`, and publishes the artifact to an
+image store. docs/components/dispatcher.md is updated; the new design docs
+are docs/design/image-store.md and the "Descriptor directory" section of
+docs/design/images.md.
+
+Modules: `compositions` (descriptor scan), `compose_converge` (drift
+sweep), `worker_compose` (the subprocess half), `publisher_images` (the
+store). API: GET /api/v1/compositions, GET /api/v1/compositions/{name},
+POST /api/v1/compositions/{name}/compose. Schema v19 adds the
+build-vs-compose discriminant on runs and jobs plus a composition_builds
+index. Config gains `[compose]`. SigningKeyRole gains `Image`.
+
+api_stable stays true and this is the reason it can: every addition is
+additive. `kind` defaults to Build on both the column and the serde field,
+so every existing row and every stored JSON body reads back as what it is.
+Nothing existing changed shape.
+
+FOUR DECISIONS WORTH FINDING AGAIN.
+
+(1) NO compose-registry, and none is planned for this shape. That crate
+exists to cross-check a registry.toml, pin a repo_snapshot and topo-sort
+additive slices. A descriptor directory has no manifest, no snapshot (each
+composition.toml already carries [[repos]] with trust keys) and no
+additive slices, so there is nothing left for it to do. images.md now
+describes the directory shape as a third registry shape rather than having
+the daemon quietly violate the two it had.
+
+(2) A compose job EXECS `pkg compose` rather than linking compose-*. The
+weight is on keeping the authoritative composition.toml parser in one
+place -- a second one here would drift, and the failure mode of that drift
+is composing something other than what `pkg compose` would have composed
+from the same bytes, silently. It also satisfies "subprocess work only"
+with no new mechanism, and `pkg compose` already enters a user namespace
+as uid 0. The cost is daemon-to-pkg version skew, which is why image.json
+records the composing binary's version.
+
+Consequence: this crate parses only identity plus [[repos]] out of a
+descriptor, and ignores unknown fields rather than rejecting them --
+refusing a table pkg-cli grew would empty the compositions view on a
+feature release.
+
+(3) COMPOSE ROWS REUSE runs/jobs. They could have had their own tables;
+they would then also need their own log path, event stream, cancel,
+restart reconciler and work-dir reaper, all of which are keyed on a row in
+`jobs`. The price is two columns that mean something different per kind --
+`registry` takes the sentinel `_composition`, `stage_repo` takes `_images`
+-- which is the shape scratch dispatch has used with `_scratch` since v2,
+and is documented on the fields rather than hidden. `jobs.recipe` needs no
+sentinel: it holds the unit of work's name, which for a compose job is the
+composition's directory name.
+
+(4) HOLD-OFF IS A DELAY, NEVER A LOSS. compose.hold_off_secs (default
+3600) suppresses drift inside the window; because the sweep is
+level-triggered, the same drift assessed after the window dispatches.
+There is a test that runs exactly that sequence, because "suppressed"
+quietly becoming "forgotten" is the failure this design has to rule out.
+The knob lives in dispatch.toml and never in a composition.toml: a
+descriptor says what to compose, the machine says how often it is willing
+to, and burying the rate limit in the descriptor would mean retuning the
+fleet's cadence by editing files a maintainer archives in git.
+
+WHAT IS NOT HERE. No OCI distribution endpoint -- the store holds
+oci-layout directories, which is what a registry client pushes FROM, so
+`podman pull` does not work against it and reaching an image means
+`skopeo copy oci:...`. A read-only /v2/ surface over this store is the
+obvious next step and needs no layout change. No promotion between stores.
+No additive-slice ordering.
+
 2026-09-06 (upstream blob cache leaves the durable volume): the federated
 base blob cache was `<state_dir>/upstream-cache` while
 `deploy_env::Layout::upstream_cache` names `/var/cache/dispatcher/upstream`

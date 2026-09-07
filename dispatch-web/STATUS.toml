@@ -5,6 +5,46 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-09-06"
 notes = """
+2026-09-06 (compositions and images: two new TLDs): #/compositions and
+#/images, with `src/images.rs` behind GET /local/images and
+GET /local/images/{composition}/{build}.
+
+THE PAIR READS FROM OPPOSITE SIDES, and that is the interesting part.
+Compositions call the daemon (/api/v1/compositions) because a descriptor's
+drift state depends on what the repos currently hold and no file can
+answer it. Images are read locally, because a published build is files and
+its manifest already says everything there is to say about it. Exactly the
+split registries (daemon) and packages (local) already have -- a new
+surface here should ask which of those two it is before choosing.
+
+index.json is treated as a cache, not as truth: every entry it names is
+confirmed against the build directory on disk, and a missing or stale
+index falls back to walking the manifests. A stale index must not put a
+row on the page for an image that is not there.
+
+Three things are not listed, each for its own reason. A `.staging-<job>`
+directory is where a publish assembles before renaming out. A composition
+directory with no readable build is a leftover whose row could never be
+opened. An *unsigned* build is the opposite case and IS listed, flagged:
+the store's write order makes one unreachable through `latest`, so finding
+one on disk means a publish crashed.
+
+The build detail passes the manifest through rather than reshaping it --
+including the closure, recorded in full so "did this ship the glibc with
+that CVE" stays answerable off the artifact a year later. A second
+projection here would be one more thing to keep in step for no gain.
+
+Both path components of the build route go through the safe-component
+predicate before any join; both become path segments and `..` in either
+walks out of the store. Smoke tests cover each position.
+
+Nav gained one group rather than two entries. The status classes are
+scoped `cstate-*` rather than the global .ok/.err, because .err is a boxed
+alert and far too loud for a table cell -- the same reason
+table.set-members carries its own inline .unbuilt. `drift` reads amber,
+not red: an image whose closure moved is due, which is a fact and not a
+warning; red is kept for a descriptor that cannot be read at all.
+
 2026-09-06 (upstream cache path follows deploy-env): `data_dir` resolved the
 federated blob cache as `layout.state().join("upstream-cache")`, duplicating a
 path the dispatcher also hardcoded. Both now go through

@@ -159,6 +159,34 @@ retention reaps. A crash between 4 and 5 leaves `index.json` one build
 stale, which the next publish corrects. Neither is visible to a reader of
 `latest` as a broken image.
 
+## Serving
+
+The store is plain files under a `0755` directory, so any static web
+server reaches it. It is a *sibling* of the repo root, not a subtree, so
+serving it means a second location rather than a wider root:
+
+```nginx
+root /var/lib/dispatcher/repos;          # /Sandcastle/Base/... as today
+
+location /images/ {
+    alias /var/lib/dispatcher/images/;
+    autoindex on;                        # `latest` and index.json are the
+                                         # real entry points; this is for
+                                         # a human poking around
+}
+```
+
+Moving the root up one more level to `/var/lib/dispatcher` would serve
+both trees from one line and is the wrong trade: that directory also holds
+`keys/`, `state/` and the topology, and one mistaken `autoindex` or a
+future subdirectory would expose them. The `0750` on the parent is what
+keeps them private, and the two `0755` children are the deliberate
+exceptions.
+
+There is no server-side code here. `repo-server` signs and lays out a
+package repo; an image store needs neither, and a static server is the
+whole delivery mechanism.
+
 ## Retention
 
 The store keeps the last N builds per composition and reaps the rest,
