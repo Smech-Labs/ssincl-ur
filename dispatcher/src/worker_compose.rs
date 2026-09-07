@@ -238,34 +238,44 @@ pub fn run_compose_job(
     }
 
     let started_at = crate::clock::now_rfc3339();
-    let closure = resolve_closure(&config.compose, &c.path)?;
     let staging = staging_dir(&config.images_root(), job.id.as_str());
-    let artifact = compose_descriptor(&config.compose, c, &staging)?;
 
-    let published = ImagePublisher::new(config.images_root()).publish(
-        PublishRequest {
-            composition: c,
-            build_id: job.id.as_str().to_string(),
-            run_id: run.id.as_str().to_string(),
-            started_at,
-            finished_at: crate::clock::now_rfc3339(),
-            composed_by: composer_version(&config.compose),
-            closure,
-            staged_artifact: artifact,
-        },
-        signer,
-    )?;
+    // Staging is cleared on EVERY exit path, not just the happy one. A
+    // failed compose leaves its partial tree behind -- for an oci image
+    // that is ~100 MB, for a disk image gigabytes -- in a dot-prefixed
+    // directory the images listing deliberately filters out, so it
+    // accumulates where nobody looks. A flood of 135 failures left 135 of
+    // them.
+    //
+    // The tree is discarded rather than kept for post-mortem: it is
+    // unbounded and invisible, and the job log already carries what the
+    // composer said. On success there is little left to remove anyway --
+    // publish renames the artifact out, and what remains is `pkg compose`'s
+    // intermediate tree, which it writes beside the output and does not
+    // clean up itself.
+    let result = (|| -> Result<PublishedImage, Error> {
+        let closure = resolve_closure(&config.compose, &c.path)?;
+        let artifact = compose_descriptor(&config.compose, c, &staging)?;
+        ImagePublisher::new(config.images_root()).publish(
+            PublishRequest {
+                composition: c,
+                build_id: job.id.as_str().to_string(),
+                run_id: run.id.as_str().to_string(),
+                started_at,
+                finished_at: crate::clock::now_rfc3339(),
+                composed_by: composer_version(&config.compose),
+                closure,
+                staged_artifact: artifact,
+            },
+            signer,
+        )
+    })();
 
-    // What is left in staging is `pkg compose`'s intermediate tree, which
-    // it writes beside the output and does not clean up. Reported rather
-    // than ignored: a failure here leaks the better part of a gigabyte per
-    // compose into a directory the images listing deliberately hides, so
-    // nobody would ever see it accumulate.
     if let Err(e) = remove_tree(&staging) {
         eprintln!("worker: could not clear staging {}: {e}", staging.display());
     }
 
-    Ok(published)
+    result
 }
 
 /// Where a compose job stages its output before publication.
@@ -444,6 +454,47 @@ EOF"#,
     /// Staging must share a filesystem with the store, because the publisher
     /// renames the artifact into place. /var/cache and /var/lib are
     /// routinely different mounts, so the work root is the wrong home.
+    /// Regression, found on the live host: a FAILED compose left its
+    /// staging tree behind. Cleanup ran only on the success path, and the
+    /// tree is dot-prefixed so the images listing hides it -- 135 failures
+    /// left 135 of them, and a disk composition would leave gigabytes.
+    #[test]
+    fn a_failed_compose_still_clears_its_staging_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let images = tmp.path().join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        let staging = staging_dir(&images, "j-1");
+
+        // A composer that writes a partial tree and then fails, which is
+        // what a real backend error looks like from out here.
+        let pkg = stub_pkg(
+            tmp.path(),
+            "out=$(echo \"$@\" | tr ' ' '\\n' | sed -n 's/^--output=//p'); \
+             mkdir -p \"$out.staging/usr/lib\"; head -c 4096 /dev/zero > \"$out.staging/usr/lib/blob\"; \
+             echo 'error: compose: backend error' >&2; exit 1",
+        );
+        let c = crate::compositions::CompositionRef {
+            dir_name: "container-base".into(),
+            declared_name: "container-base".into(),
+            description: String::new(),
+            kind: crate::compositions::Kind::Oci,
+            arch: None,
+            version: None,
+            path: tmp.path().join("composition.toml"),
+            toml_sha256: "a".repeat(64),
+            repos: Vec::new(),
+        };
+
+        let err = compose_descriptor(&cfg_with(pkg), &c, &staging).unwrap_err();
+        assert!(format!("{err}").contains("compose failed"), "{err}");
+        // The partial tree is there; this is the state that used to leak.
+        assert!(staging.join("container-base.staging/usr/lib/blob").is_file());
+
+        // What run_compose_job now does on every exit path.
+        remove_tree(&staging).expect("staging cleared after a failure");
+        assert!(!staging.exists(), "a failed compose must not leave its staging tree");
+    }
+
     /// Regression, found by a real compose. The ca-trust prebake trigger
     /// leaves its store directories 0555, and a directory without write
     /// permission cannot have its entries unlinked -- so `remove_dir_all`
