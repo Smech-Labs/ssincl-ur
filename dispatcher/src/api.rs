@@ -2830,6 +2830,19 @@ async fn compose_now(
         .map_err(ApiErr::from)?;
 
     audit_action(&app, &claims, "composition-compose", &format!("composition/{name}"));
+
+    // Dispatch persists the Run and its Job; something has to execute them.
+    // Fire-and-forget on a blocking task, exactly as the job-submit handler
+    // does -- without this the rows sit Pending forever and the compose
+    // looks queued but never starts.
+    let exec = app.executor.clone();
+    let id_for_task = run_id.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = exec.execute_run(&id_for_task) {
+            eprintln!("execute_run({}) failed: {e}", id_for_task.as_str());
+        }
+    });
+
     Ok((
         StatusCode::ACCEPTED,
         Json(serde_json::json!({ "run_id": run_id.as_str() })),

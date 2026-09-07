@@ -16,7 +16,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use autobuilder_api::{BuildMode, Trigger};
+use autobuilder_api::{BuildMode, RunId, Trigger};
 
 use crate::Error;
 use crate::compositions::CompositionRef;
@@ -72,11 +72,21 @@ pub struct Assessment {
     pub verdict: Verdict,
 }
 
+/// A compose run this pass queued.
+///
+/// Carries the run id because dispatching only persists the rows -- the
+/// caller still has to drive the executor, and it needs the id to do it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchedCompose {
+    pub composition: String,
+    pub run_id: RunId,
+}
+
 /// What one pass did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     pub assessed: Vec<Assessment>,
-    pub dispatched: Vec<String>,
+    pub dispatched: Vec<DispatchedCompose>,
     pub held_off: usize,
     pub unresolvable: usize,
 }
@@ -209,7 +219,10 @@ pub fn converge_once(
                 trigger: Trigger::Scheduled,
                 attestations: Vec::new(),
             }) {
-                Ok(_) => report.dispatched.push(c.dir_name.clone()),
+                Ok(run_id) => report.dispatched.push(DispatchedCompose {
+                    composition: c.dir_name.clone(),
+                    run_id,
+                }),
                 Err(e) => {
                     eprintln!("compose-converge: dispatch {} failed: {e}", c.dir_name);
                 }

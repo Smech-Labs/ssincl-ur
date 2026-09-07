@@ -4263,3 +4263,49 @@ async fn composing_an_absent_composition_is_refused() {
     let (status, _) = send(fx.router.clone(), req).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// Dispatching persists a Run and a Job; something still has to execute
+/// them. This shipped once without that wiring: the compose returned 202
+/// with a run id, the rows sat Pending forever, and the UI showed a queued
+/// composition that never started.
+///
+/// The fixture's NoopWorkerHarness succeeds immediately, so what this
+/// actually asserts is that the executor was driven at all.
+#[tokio::test]
+async fn composing_drives_the_executor_and_does_not_leave_the_job_pending() {
+    let fx = build_fixture_with_compositions(&[("container-base", OCI_TOML)]);
+    let (name, value) = auth_header(Role::Operator);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/compositions/container-base/compose")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let run_id = dispatcher::RunId::from(v["run_id"].as_str().unwrap());
+
+    // Execution is fire-and-forget on a blocking task, so poll rather than
+    // assume it has landed by the time the response returned.
+    let mut left_pending = false;
+    for _ in 0..100 {
+        let jobs = fx
+            .state
+            .list_jobs(&dispatcher::JobFilter {
+                run_id: Some(run_id.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(jobs.len(), 1, "one job, no layers");
+        if jobs[0].state != JobState::Pending {
+            left_pending = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        left_pending,
+        "the compose job never left Pending -- dispatch persisted it but nothing ran it"
+    );
+}

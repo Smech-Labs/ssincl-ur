@@ -396,8 +396,18 @@ impl LayerExecutor {
 /// closure member -- both carry the `_scratch` registry sentinel and a
 /// `recipe_path`. They are operator-initiated and review-bound, so they
 /// opt out of eager work-dir reap and of run-record publishing.
+///
+/// A compose run opts out of the same two, for the opposite reason: not
+/// that they are premature, but that neither exists. It publishes to the
+/// image store rather than a stage repo, so there is no repo to write a
+/// run record into (`_images` is a sentinel, and the sink would decline it
+/// anyway, noisily); and its worker composes through `pkg` rather than a
+/// build tree, so `work/<job-id>` is never created and reaping it is a
+/// walk to nowhere.
 fn is_scratch_class(run: &autobuilder_api::Run) -> bool {
-    run.registry.as_str() == "_scratch" || run.recipe_path.is_some()
+    run.registry.as_str() == "_scratch"
+        || run.recipe_path.is_some()
+        || run.kind == autobuilder_api::JobKind::Compose
 }
 
 

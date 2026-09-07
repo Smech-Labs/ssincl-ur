@@ -823,6 +823,21 @@ async fn compose_converge_loop(app: AppState) {
 
         let report = compose_converge_pass(&app).await;
 
+        // The pass persisted Run and Job rows; nothing has executed them
+        // yet. Drive each on a blocking task, the way the build-side
+        // converge loop does -- without this a drifted composition is
+        // queued forever and never composes.
+        for d in &report.dispatched {
+            let exec = app.executor.clone();
+            let id = d.run_id.clone();
+            let name = d.composition.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = exec.execute_run(&id) {
+                    eprintln!("compose-converge: execute_run({name}/{}) failed: {e}", id.as_str());
+                }
+            });
+        }
+
         // Log a dispatch, and also a pass that held something off or could
         // not resolve something -- a loop quietly sitting on a suppressed
         // composition otherwise looks identical to "all done".
