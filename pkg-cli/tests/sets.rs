@@ -111,14 +111,16 @@ fn seed_installed(state_root: &std::path::Path, manifests: &[pkg_format::Manifes
 
 fn set_roots(state_root: &std::path::Path, packages: &[&str], sets: &[&str]) {
     let mut state = pkg_state::open(state_root).unwrap();
-    let mut roots = state.roots().clone();
-    for p in packages {
-        roots.add_package(*p);
-    }
-    for s in sets {
-        roots.add_set(*s);
-    }
-    state.write_roots(&roots).unwrap();
+    state
+        .update_roots(|roots| {
+            for p in packages {
+                roots.add_package(*p);
+            }
+            for s in sets {
+                roots.add_set(*s);
+            }
+        })
+        .unwrap();
 }
 
 /// A repo + state pair with `demo` published (libfoo pinned, ghost held) and

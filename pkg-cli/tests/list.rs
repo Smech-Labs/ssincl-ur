@@ -77,21 +77,25 @@ fn write_sets(repo: &std::path::Path, sets: &[(&str, &[&str])]) {
 /// Record each name as an installed set selection root.
 fn write_set_roots(state_root: &std::path::Path, sets: &[&str]) {
     let mut state = pkg_state::open(state_root).unwrap();
-    let mut roots = state.roots().clone();
-    for s in sets {
-        roots.add_set(*s);
-    }
-    state.write_roots(&roots).unwrap();
+    state
+        .update_roots(|roots| {
+            for s in sets {
+                roots.add_set(*s);
+            }
+        })
+        .unwrap();
 }
 
 /// Record each name as an installed package selection root.
 fn write_package_roots(state_root: &std::path::Path, packages: &[&str]) {
     let mut state = pkg_state::open(state_root).unwrap();
-    let mut roots = state.roots().clone();
-    for p in packages {
-        roots.add_package(*p);
-    }
-    state.write_roots(&roots).unwrap();
+    state
+        .update_roots(|roots| {
+            for p in packages {
+                roots.add_package(*p);
+            }
+        })
+        .unwrap();
 }
 
 /// A state where the dependency edges are real: xorg-server links libX11,

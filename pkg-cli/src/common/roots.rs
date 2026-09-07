@@ -7,6 +7,11 @@
 //! transaction). This module is the CLI-side glue: record roots after an
 //! install, drop them on remove, and compute the keep-set the converge sweep
 //! retains -- holding the whole converge when a set root cannot be resolved.
+//!
+//! Both mutators open their own `State` and go through `update_roots`, which
+//! takes the store lock. Every caller must therefore have dropped its install
+//! transaction first (`install.rs` does, before `add_roots`); flock is not
+//! recursive and holding both would deadlock.
 
 use std::collections::BTreeSet;
 
@@ -21,22 +26,22 @@ use crate::common::chain::RepoChain;
 /// itself is a no-op. Writes only when something changed.
 pub fn add_roots(ctx: &Ctx, set_roots: &[String], package_roots: &[String]) -> Result<(), Error> {
     let mut state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-    let mut roots = state.roots().clone();
-    let mut changed = false;
-    for s in set_roots {
-        changed |= roots.add_set(s.clone());
-    }
-    for p in package_roots {
-        changed |= roots.add_package(p.clone());
-    }
-    if changed {
-        state.write_roots(&roots).map_err(|e| Error::State(e.to_string()))?;
-    }
-    Ok(())
+    state
+        .update_roots(|roots| {
+            for s in set_roots {
+                roots.add_set(s.clone());
+            }
+            for p in package_roots {
+                roots.add_package(p.clone());
+            }
+        })
+        .map_err(|e| Error::State(e.to_string()))
 }
 
 /// Drop the given set names and package names from the selection roots. Returns
-/// which of each were actually present (so the caller can report a no-op).
+/// which of each were actually present (so the caller can report a no-op) --
+/// read under the store lock, so it never claims a root a concurrent process
+/// had already dropped.
 pub struct Dropped {
     pub sets: Vec<String>,
     pub packages: Vec<String>,
@@ -48,22 +53,22 @@ pub fn drop_roots(
     package_names: &[String],
 ) -> Result<Dropped, Error> {
     let mut state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-    let mut roots = state.roots().clone();
-    let mut dropped = Dropped { sets: Vec::new(), packages: Vec::new() };
-    for s in set_names {
-        if roots.remove_set(s) {
-            dropped.sets.push(s.clone());
-        }
-    }
-    for p in package_names {
-        if roots.remove_package(p) {
-            dropped.packages.push(p.clone());
-        }
-    }
-    if !dropped.sets.is_empty() || !dropped.packages.is_empty() {
-        state.write_roots(&roots).map_err(|e| Error::State(e.to_string()))?;
-    }
-    Ok(dropped)
+    state
+        .update_roots(|roots| {
+            let mut dropped = Dropped { sets: Vec::new(), packages: Vec::new() };
+            for s in set_names {
+                if roots.remove_set(s) {
+                    dropped.sets.push(s.clone());
+                }
+            }
+            for p in package_names {
+                if roots.remove_package(p) {
+                    dropped.packages.push(p.clone());
+                }
+            }
+            dropped
+        })
+        .map_err(|e| Error::State(e.to_string()))
 }
 
 /// The package names the converge must keep alive: every explicit-package root,
@@ -141,6 +146,57 @@ mod tests {
         let state = pkg_state::open(tmp.path()).unwrap();
         assert!(!state.roots().contains_set("dev"));
         assert!(!state.roots().contains_package("vim"));
+    }
+
+    // The lost update this used to have: `pkg install vim` and `pkg install
+    // gcc` each recorded their root from the snapshot taken before their own
+    // install transaction, so whichever wrote second dropped the other's
+    // root -- demoting an explicitly-requested package to a dependency the
+    // next converge sweep may sweep away.
+    #[test]
+    fn concurrent_add_roots_lose_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let names: Vec<String> = (0..8).map(|i| format!("pkg{i}")).collect();
+        std::thread::scope(|scope| {
+            for n in &names {
+                let root = tmp.path().to_path_buf();
+                scope.spawn(move || {
+                    add_roots(&ctx_at(&root), &[format!("set-{n}")], std::slice::from_ref(n))
+                        .unwrap();
+                });
+            }
+        });
+        let state = pkg_state::open(tmp.path()).unwrap();
+        for n in &names {
+            assert!(state.roots().contains_package(n), "{n} was lost");
+            assert!(state.roots().contains_set(&format!("set-{n}")), "set-{n} was lost");
+        }
+    }
+
+    // The report is computed from what the lock read, not from a snapshot
+    // taken before it: a root that was there once can be reported dropped
+    // exactly once, however many droppers race for it.
+    #[test]
+    fn only_one_dropper_reports_a_root_that_existed_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        for _ in 0..20 {
+            add_roots(&ctx_at(tmp.path()), &["dev".into()], &["vim".into()]).unwrap();
+            let reports: Vec<Dropped> = std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..2)
+                    .map(|_| {
+                        let root = tmp.path().to_path_buf();
+                        scope.spawn(move || {
+                            drop_roots(&ctx_at(&root), &["dev".into()], &["vim".into()]).unwrap()
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            let pkgs: usize = reports.iter().map(|d| d.packages.len()).sum();
+            let sets: usize = reports.iter().map(|d| d.sets.len()).sum();
+            assert_eq!(pkgs, 1, "vim was reported dropped {pkgs} times");
+            assert_eq!(sets, 1, "dev was reported dropped {sets} times");
+        }
     }
 
     fn chain_with_set(set: &str, members: &[&str]) -> RepoChain {
