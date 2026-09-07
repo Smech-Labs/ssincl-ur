@@ -193,6 +193,28 @@ impl Layout {
         self.statedir().join("recipes")
     }
 
+    /// Composition descriptors: `/var/lib/dispatcher/compositions`.
+    ///
+    /// One `<name>/composition.toml` per immediate child. Hand-curated and
+    /// archived outside this tree; the daemon scans it and never writes it,
+    /// the same relationship [`recipes`] has to a registry checkout.
+    ///
+    /// [`recipes`]: Self::recipes
+    pub fn compositions(&self) -> PathBuf {
+        self.statedir().join("compositions")
+    }
+
+    /// Published image store: `/var/lib/dispatcher/images`.
+    ///
+    /// Beside [`repos`], not inside it: an image is a terminal artifact
+    /// signed one at a time, not a package under a TUF snapshot. The layout
+    /// within is `docs/design/image-store.md`'s concern, not this crate's.
+    ///
+    /// [`repos`]: Self::repos
+    pub fn images(&self) -> PathBuf {
+        self.statedir().join("images")
+    }
+
     /// Catalog dir: `/var/lib/dispatcher/catalog`.
     pub fn catalog(&self) -> PathBuf {
         self.statedir().join("catalog")
@@ -272,6 +294,8 @@ mod tests {
         assert_eq!(l.key_file("stage.seed"), PathBuf::from("/var/lib/dispatcher/keys/stage.seed"));
         assert_eq!(l.component("designer"), PathBuf::from("/var/lib/dispatcher/designer"));
         assert_eq!(l.repos(), PathBuf::from("/var/lib/dispatcher/repos"));
+        assert_eq!(l.compositions(), PathBuf::from("/var/lib/dispatcher/compositions"));
+        assert_eq!(l.images(), PathBuf::from("/var/lib/dispatcher/images"));
         assert_eq!(l.state(), PathBuf::from("/var/lib/dispatcher/state"));
         assert_eq!(l.socket("api"), PathBuf::from("/run/dispatcher/api.sock"));
         assert_eq!(l.logs(), PathBuf::from("/var/log/dispatcher/jobs"));
@@ -295,7 +319,15 @@ mod tests {
         let l = Layout::system();
         assert!(!l.cache().starts_with(l.statedir()));
         assert!(!l.statedir().starts_with(l.cache()));
-        for durable in [l.repos(), l.catalog(), l.recipes(), l.keys(), l.state()] {
+        for durable in [
+            l.repos(),
+            l.catalog(),
+            l.recipes(),
+            l.compositions(),
+            l.images(),
+            l.keys(),
+            l.state(),
+        ] {
             assert!(durable.starts_with(l.statedir()), "{durable:?} must be durable");
             assert!(!durable.starts_with(l.cache()), "{durable:?} must not be cache");
         }

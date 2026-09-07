@@ -82,6 +82,7 @@ CATALOG     := $(STATEDIR)/catalog
 TRUST       := $(CATALOG)/trust
 RECIPES     := $(STATEDIR)/recipes/dev
 IMAGES      := $(STATEDIR)/images
+COMPOSITIONS := $(STATEDIR)/compositions
 STAGE_REPO  := $(STATEDIR)/repo/Dev
 STATE       := $(STATEDIR)/state
 BOOTSTRAP   := $(STATEDIR)/bootstrap
@@ -237,8 +238,8 @@ help:
 	@echo "  make mcp              write .mcp.json + mint $(KEYS)/designer.token"
 	@echo "  make gpg-cache-bootstrap  prime $(GPG_CACHE)/ from upstream-keys-bootstrap.list"
 	@echo "                        (per-dev fetch cache for the upstream-resolver; not a trust store)"
-	@echo "  make export           tar the curated knowledge (recipes/registries, catalog.toml,"
-	@echo "                        rule bundles, license corpus -- never key material) into"
+	@echo "  make export           tar the curated knowledge (recipes/registries, compositions,"
+	@echo "                        catalog.toml, rule bundles, license corpus -- never key material) into"
 	@echo "                        ./export-<date>.tar for moving between machines/clones"
 	@echo "  make clean-work       GC stale builder work dirs (DRY_RUN=1 to preview)"
 	@echo "  make clean            cargo clean + drop .build-logs"
@@ -690,7 +691,7 @@ seed-suggest: seed-recipes
 
 init: require-bins provision designer-init
 	mkdir -p \
-	    "$(CATALOG)" "$(TRUST)" "$(RECIPES)/recipes" "$(IMAGES)" \
+	    "$(CATALOG)" "$(TRUST)" "$(RECIPES)/recipes" "$(IMAGES)" "$(COMPOSITIONS)" \
 	    "$(STAGE_REPO)" "$(STATE)/logs" "$(BOOTSTRAP)" "$(KEYS)" "$(CONFIG)" \
 	    "$(CACHE_ROOT)" "$(STATEDIR)/license"
 	# Give Dev a repo skeleton, not just a bare directory. Consumers tell a
@@ -1334,7 +1335,10 @@ gpg-cache-bootstrap:
 # and everything embedding it (data/keys/, config/dispatch.toml,
 # catalog.toml.sig, trust/*.root.json, the upstream-keys-cache +
 # bootstrap list) and machine state (designer journal, repo/, state/,
-# bootstrap/, images/). Paths inside the tar are data-root-relative,
+# bootstrap/, images/). compositions/ is on the captured side, not the
+# excluded one: the descriptors are hand-written curation like recipes,
+# and it is images/ -- what they produce -- that is machine state.
+# Paths inside the tar are data-root-relative,
 # so import is `tar x -C <data-root>`.
 # Output: $(EXPORT_TAR); override with EXPORT_TAR=/path/foo.tar.
 
@@ -1373,6 +1377,12 @@ export:
 	    cp -a "$(STATEDIR)/recipes/." "$$staging/recipes/"
 	    n_recipes="$$(find "$$staging/recipes" -name recipe.toml | wc -l)"
 	    captured+=("recipes: $$n_recipes recipe(s)")
+	fi
+	if [ -d "$(COMPOSITIONS)" ] && [ -n "$$(ls -A "$(COMPOSITIONS)" 2>/dev/null)" ]; then
+	    mkdir -p "$$staging/compositions"
+	    cp -a "$(COMPOSITIONS)/." "$$staging/compositions/"
+	    n_comps="$$(find "$$staging/compositions" -name composition.toml | wc -l)"
+	    captured+=("compositions: $$n_comps descriptor(s)")
 	fi
 	if [ -f "$(CATALOG)/catalog.toml" ]; then
 	    mkdir -p "$$staging/catalog"
