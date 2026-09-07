@@ -410,6 +410,21 @@ pub struct ComposeConfig {
     /// disk image is most of a build host's day.
     #[serde(default = "default_compose_hold_off_secs")]
     pub hold_off_secs: u64,
+    /// Seconds before retrying a composition whose last compose FAILED,
+    /// doubling with each consecutive failure.
+    ///
+    /// Separate from `hold_off_secs` because they rate-limit opposite
+    /// things: the hold-off spaces out *successful* republishes, and is
+    /// keyed on the last published build -- which a failure never produces.
+    /// Without this a composition that cannot compose has no brake at all.
+    #[serde(default = "default_compose_retry_base_secs")]
+    pub retry_base_secs: u64,
+    /// Consecutive failures against the same descriptor after which the
+    /// sweep stops retrying, until the descriptor changes or an operator
+    /// composes by hand. Low, because "self-healing" must not decay into
+    /// "retrying forever".
+    #[serde(default = "default_compose_max_auto_retries")]
+    pub max_auto_retries: u32,
     /// Builds kept per composition before the sweep reaps the oldest.
     /// Per composition rather than global because artifacts differ by two
     /// orders of magnitude in size, and a global count would let one
@@ -433,6 +448,8 @@ impl Default for ComposeConfig {
             interval_secs: default_compose_interval_secs(),
             max_in_flight: default_compose_max_in_flight(),
             hold_off_secs: default_compose_hold_off_secs(),
+            retry_base_secs: default_compose_retry_base_secs(),
+            max_auto_retries: default_compose_max_auto_retries(),
             keep_builds: default_compose_keep_builds(),
             pkg_binary: default_pkg_binary(),
         }
@@ -453,6 +470,14 @@ fn default_compose_max_in_flight() -> usize {
 
 fn default_compose_hold_off_secs() -> u64 {
     3600
+}
+
+fn default_compose_retry_base_secs() -> u64 {
+    3600
+}
+
+fn default_compose_max_auto_retries() -> u32 {
+    3
 }
 
 fn default_compose_keep_builds() -> usize {

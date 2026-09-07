@@ -1296,6 +1296,45 @@ impl StateStore for SqliteStateStore {
         self.composition_build_rows(composition, None)
     }
 
+    fn recent_compose_attempts(
+        &self,
+        composition: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::state::ComposeAttempt>, Error> {
+        let conn = self.lock_conn()?;
+        // The descriptor hash lives on the run; the composition name and the
+        // outcome live on the job. Job ids are ULIDs, so id DESC is newest
+        // first without needing a timestamp that may be NULL.
+        let mut stmt = conn.prepare(
+            "SELECT j.id, j.recipe, r.registry_sha, j.state, j.finished_at
+             FROM jobs j JOIN runs r ON r.id = j.run_id
+             WHERE j.kind = 'compose' AND j.recipe = ?1
+             ORDER BY j.id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![composition, limit as i64], |row| {
+            let state: String = row.get(3)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                state,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (job_id, composition, descriptor_sha256, state, finished_at) = r?;
+            out.push(crate::state::ComposeAttempt {
+                job_id,
+                composition,
+                descriptor_sha256,
+                state: parse_job_state(&state)?,
+                finished_at,
+            });
+        }
+        Ok(out)
+    }
+
     fn forget_composition_build(&self, build_id: &str) -> Result<(), Error> {
         let conn = self.lock_conn()?;
         conn.execute(

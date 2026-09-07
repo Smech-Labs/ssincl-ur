@@ -84,6 +84,22 @@ pub struct CompositionBuild {
     pub artifact_sha256: String,
 }
 
+/// One past attempt to compose a composition, as the failure backoff
+/// reads it.
+///
+/// `descriptor_sha256` comes from the run (`registry_sha`), not the job,
+/// because it is the *input* the attempt was made against -- which is what
+/// decides whether a failure still applies. Edit the descriptor and the
+/// old failures stop counting.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ComposeAttempt {
+    pub job_id: String,
+    pub composition: String,
+    pub descriptor_sha256: String,
+    pub state: JobState,
+    pub finished_at: Option<String>,
+}
+
 /// The latest recorded package-check result for one N-V-R, the narrow
 /// projection [`StateStore::latest_check_result`] returns. Powers the
 /// designer review surface's baseline lookup (the repo build the
@@ -284,6 +300,20 @@ pub trait StateStore: Send + Sync {
     /// the index does not outlive what it indexes.
     fn forget_composition_build(&self, _build_id: &str) -> Result<(), Error> {
         Ok(())
+    }
+
+    /// Recent compose attempts for one composition, newest first.
+    ///
+    /// Distinct from `composition_builds`, which only records what was
+    /// *published*: a failed compose leaves no build row at all, so without
+    /// this the sweep cannot tell "never composed" from "composed and
+    /// failed forty times", and re-dispatches forever.
+    fn recent_compose_attempts(
+        &self,
+        _composition: &str,
+        _limit: usize,
+    ) -> Result<Vec<ComposeAttempt>, Error> {
+        Ok(Vec::new())
     }
 
     // -- Topology store (docs/design/topology-store.md). Default no-op/empty

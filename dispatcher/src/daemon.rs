@@ -812,7 +812,19 @@ async fn compose_converge_loop(app: AppState) {
         tokio::select! {
             _ = interval.tick() => {}
             ev = rx.recv() => match ev {
-                Ok(msg) if is_build_completion(&msg.event) => {}
+                // A *build* completing may have moved a closure, which is
+                // the whole reason to wake early. A COMPOSE completing must
+                // not: it would make the sweep its own trigger, and a
+                // composition that fails would then re-dispatch on the wake
+                // its own failure caused, forever. Ask the store what kind
+                // the job was rather than trust the event, which carries
+                // only the state transition.
+                Ok(msg) if is_build_completion(&msg.event) => {
+                    match app.store.get_job(&msg.job_id) {
+                        Ok(Some(j)) if j.kind == autobuilder_api::JobKind::Compose => continue,
+                        _ => {}
+                    }
+                }
                 Ok(_) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
@@ -841,11 +853,17 @@ async fn compose_converge_loop(app: AppState) {
         // Log a dispatch, and also a pass that held something off or could
         // not resolve something -- a loop quietly sitting on a suppressed
         // composition otherwise looks identical to "all done".
-        if !report.dispatched.is_empty() || report.held_off > 0 || report.unresolvable > 0 {
+        if !report.dispatched.is_empty()
+            || report.held_off > 0
+            || report.suppressed > 0
+            || report.unresolvable > 0
+        {
             eprintln!(
-                "compose-converge: dispatched {} composition(s) ({} held off, {} unresolvable)",
+                "compose-converge: dispatched {} composition(s) ({} held off, {} suppressed, \
+                 {} unresolvable)",
                 report.dispatched.len(),
                 report.held_off,
+                report.suppressed,
                 report.unresolvable
             );
             for a in report.assessed.iter() {

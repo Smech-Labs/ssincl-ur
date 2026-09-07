@@ -111,7 +111,9 @@ pub use scheduler_local::LocalScheduler;
 pub use signing::{Signature, SigningKeyRole, SigningService};
 pub use signing_hot::HotSigningService;
 pub use source_diff::SourceDiffCache;
-pub use state::{AuditEntry, BackoffRow, CompositionBuild, JobFilter, RunRecord, StateStore};
+pub use state::{
+    AuditEntry, BackoffRow, ComposeAttempt, CompositionBuild, JobFilter, RunRecord, StateStore,
+};
 pub use state_sqlite::SqliteStateStore;
 pub use executor::LayerExecutor;
 pub use worker::{NoopWorkerHarness, WorkerExit, WorkerHandle, WorkerHarness};

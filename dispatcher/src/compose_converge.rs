@@ -39,6 +39,14 @@ pub enum Verdict {
     HeldOff { seconds_remaining: u64 },
     /// Nothing moved.
     UpToDate,
+    /// The last compose against this descriptor failed, and the backoff
+    /// window has not elapsed. Distinct from HeldOff: that spaces out
+    /// successes, this spaces out failures.
+    Backoff { seconds_remaining: u64, failures: u32 },
+    /// Consecutive failures against this descriptor hit
+    /// `max_auto_retries`. The sweep stops on its own; editing the
+    /// descriptor or composing by hand starts it again.
+    Suppressed { failures: u32 },
     /// The closure could not be resolved: a broken descriptor, an
     /// unreachable repo, a package that no longer exists. Reported rather
     /// than dispatched, because composing would fail the same way, slower.
@@ -60,6 +68,8 @@ impl Verdict {
             Verdict::ClosureChanged { .. } => "closure-changed",
             Verdict::HeldOff { .. } => "held-off",
             Verdict::UpToDate => "up-to-date",
+            Verdict::Backoff { .. } => "backoff",
+            Verdict::Suppressed { .. } => "suppressed",
             Verdict::Unresolvable { .. } => "unresolvable",
         }
     }
@@ -88,6 +98,7 @@ pub struct Report {
     pub assessed: Vec<Assessment>,
     pub dispatched: Vec<DispatchedCompose>,
     pub held_off: usize,
+    pub suppressed: usize,
     pub unresolvable: usize,
 }
 
@@ -122,6 +133,31 @@ pub fn assess(
     resolver: &dyn ClosureResolver,
     now_epoch: i64,
 ) -> Result<Verdict, Error> {
+    // Failure backoff comes FIRST, before any drift question.
+    //
+    // It has to, and the reason is the bug this exists to stop. A compose
+    // that fails publishes nothing, so `latest_composition_build` stays
+    // None and the composition reads NeverBuilt forever -- a verdict that
+    // wants dispatch, with no rate limit on the path to it, because the
+    // hold-off is keyed on a published build that will never appear. The
+    // sweep then re-dispatches on every pass and on every job-completion
+    // wake, including the wake its own failure just caused.
+    //
+    // It is also the cheap check: a composition in backoff never pays for
+    // the closure resolve below.
+    let failures = consecutive_failures(store, &c.dir_name, &c.toml_sha256)?;
+    if failures.count > 0 {
+        if failures.count >= cfg.max_auto_retries {
+            return Ok(Verdict::Suppressed { failures: failures.count });
+        }
+        if let Some(remaining) = failures.backoff_remaining(cfg, now_epoch) {
+            return Ok(Verdict::Backoff {
+                seconds_remaining: remaining,
+                failures: failures.count,
+            });
+        }
+    }
+
     let Some(last) = store.latest_composition_build(&c.dir_name)? else {
         return Ok(Verdict::NeverBuilt);
     };
@@ -164,6 +200,64 @@ pub fn assess(
     Ok(drift)
 }
 
+/// Consecutive failed compose attempts against the *current* descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FailureRun {
+    pub count: u32,
+    /// When the newest of them finished, if it recorded a time.
+    pub last_finished: Option<String>,
+}
+
+impl FailureRun {
+    /// Seconds left in the backoff window, or `None` if it has elapsed.
+    ///
+    /// Doubles per consecutive failure: one failure waits `retry_base`,
+    /// two wait twice that, and so on.
+    pub fn backoff_remaining(&self, cfg: &ComposeConfig, now_epoch: i64) -> Option<u64> {
+        let last = parse_rfc3339_epoch(self.last_finished.as_deref()?)?;
+        let window = cfg.retry_base_secs.saturating_mul(
+            1u64.checked_shl(self.count.saturating_sub(1).min(16)).unwrap_or(u64::MAX),
+        );
+        let elapsed = now_epoch.saturating_sub(last);
+        if elapsed < 0 {
+            return None;
+        }
+        window.checked_sub(elapsed as u64).filter(|r| *r > 0)
+    }
+}
+
+/// Count failures back from the newest attempt, stopping at the first
+/// success or at an attempt made against a different descriptor.
+///
+/// Stopping on a descriptor change is what makes an edit the way out of a
+/// suppression: the failures belonged to the old input and say nothing
+/// about the new one.
+pub fn consecutive_failures(
+    store: &dyn StateStore,
+    composition: &str,
+    descriptor_sha256: &str,
+) -> Result<FailureRun, Error> {
+    let mut run = FailureRun::default();
+    for a in store.recent_compose_attempts(composition, 64)? {
+        if a.descriptor_sha256 != descriptor_sha256 {
+            break;
+        }
+        match a.state {
+            autobuilder_api::JobState::Failed => {
+                if run.last_finished.is_none() {
+                    run.last_finished = a.finished_at.clone();
+                }
+                run.count += 1;
+            }
+            autobuilder_api::JobState::Succeeded => break,
+            // Pending / Running / Cancelled / Interrupted are not verdicts
+            // on the descriptor; skip without breaking the run.
+            _ => {}
+        }
+    }
+    Ok(run)
+}
+
 /// Run one sweep over every composition under `root`.
 ///
 /// `max_in_flight` counts compose jobs *this pass* dispatches, not jobs
@@ -203,7 +297,8 @@ pub fn converge_once(
         };
 
         match &verdict {
-            Verdict::HeldOff { .. } => report.held_off += 1,
+            Verdict::HeldOff { .. } | Verdict::Backoff { .. } => report.held_off += 1,
+            Verdict::Suppressed { .. } => report.suppressed += 1,
             Verdict::Unresolvable { .. } => report.unresolvable += 1,
             _ => {}
         }
@@ -355,6 +450,155 @@ mod tests {
             hold_off_secs: 0,
             ..ComposeConfig::default()
         }
+    }
+
+    /// A real in-memory store seeded with real compose rows, so the tests
+    /// exercise the actual join in `recent_compose_attempts` rather than a
+    /// hand-written fake of a trait with forty methods.
+    fn store_with_attempts(attempts: &[(&str, autobuilder_api::JobState, &str)]) -> crate::SqliteStateStore {
+        use autobuilder_api::{Job, JobKind, RegistryName, Run, RunSummary, StageRepoName, Trigger};
+        let s = crate::SqliteStateStore::open_in_memory().unwrap();
+        // Oldest first, so ULID-ish ids ascend and `id DESC` is newest first.
+        for (i, (sha, state, finished)) in attempts.iter().enumerate().rev() {
+            let run_id = autobuilder_api::RunId::from(format!("r-{i:04}").as_str());
+            let job_id = autobuilder_api::JobId::from(format!("j-{i:04}").as_str());
+            s.create_run(&Run {
+                id: run_id.clone(),
+                trigger: Trigger::Scheduled,
+                mode: autobuilder_api::BuildMode::Release,
+                kind: JobKind::Compose,
+                registry: RegistryName::from("_composition"),
+                registry_sha: (*sha).to_string(),
+                stage_repo: StageRepoName::from("_images"),
+                started_at: finished.to_string(),
+                finished_at: Some(finished.to_string()),
+                summary: RunSummary {
+                    layers_total: 1,
+                    layers_done: 1,
+                    recipes_total: 1,
+                    recipes_ok: 0,
+                    recipes_fail: 1,
+                    recipes_skip: 0,
+                },
+                recipe_path: None,
+            })
+            .unwrap();
+            s.create_job(&Job {
+                id: job_id.clone(),
+                run_id,
+                recipe: autobuilder_api::RecipeName::from("container-base"),
+                kind: JobKind::Compose,
+                layer: 0,
+                state: autobuilder_api::JobState::Pending,
+                started_at: Some(finished.to_string()),
+                finished_at: None,
+                duration_s: None,
+                artifacts: Vec::new(),
+                log_path: None,
+                failure_kind: None,
+                version: String::new(),
+                release: 0,
+                check: None,
+            })
+            .unwrap();
+            s.update_job_state(&job_id, autobuilder_api::JobState::Running).unwrap();
+            s.update_job_state(&job_id, *state).unwrap();
+        }
+        s
+    }
+
+    /// Ids ascend with insertion order above, so the newest attempt is the
+    /// LAST tuple. Written oldest-first for readability.
+    const FAILED: autobuilder_api::JobState = autobuilder_api::JobState::Failed;
+
+    /// `update_job_state` stamps `finished_at` from the wall clock, so a
+    /// store-backed test has to reckon "now" from the same clock -- a fixed
+    /// constant would sit in the past and read every attempt as future-dated.
+    fn real_now() -> i64 {
+        parse_rfc3339_epoch(&crate::clock::now_rfc3339()).unwrap()
+    }
+
+    /// THE FLOOD. A compose that fails publishes nothing, so the store has
+    /// no build row and the composition reads NeverBuilt -- a verdict that
+    /// wants dispatch. Without a failure-aware brake it re-dispatches on
+    /// every pass forever; in the field that produced 331 failed runs in
+    /// twenty minutes.
+    #[test]
+    fn a_failing_composition_that_never_published_still_backs_off() {
+        let cfg = ComposeConfig::default();
+        let s = store_with_attempts(&[("d1", FAILED, "2026-09-06T11:59:00Z")]);
+        let v = assess(&cfg, &comp("container-base", "d1"), &s, &StubResolver::ok("f1"), real_now())
+            .unwrap();
+
+        match v {
+            Verdict::Backoff { failures, .. } => assert_eq!(failures, 1),
+            other => panic!("a failed compose must not immediately re-dispatch: {other:?}"),
+        }
+        assert!(!v.wants_dispatch());
+    }
+
+    #[test]
+    fn the_backoff_window_doubles_with_each_consecutive_failure() {
+        let cfg = ComposeConfig {
+            retry_base_secs: 100,
+            max_auto_retries: 99,
+            ..ComposeConfig::default()
+        };
+        let one = FailureRun { count: 1, last_finished: Some("2026-09-06T11:59:00Z".into()) };
+        let two = FailureRun { count: 2, ..one.clone() };
+        let three = FailureRun { count: 3, ..one.clone() };
+        // 60s elapsed at NOW.
+        assert_eq!(one.backoff_remaining(&cfg, NOW), Some(40));
+        assert_eq!(two.backoff_remaining(&cfg, NOW), Some(140));
+        assert_eq!(three.backoff_remaining(&cfg, NOW), Some(340));
+        // Past the window, nothing is held.
+        assert_eq!(one.backoff_remaining(&cfg, NOW + 3600), None);
+    }
+
+    #[test]
+    fn enough_consecutive_failures_suppress_rather_than_retry_forever() {
+        let cfg = ComposeConfig { max_auto_retries: 3, ..ComposeConfig::default() };
+        let s = store_with_attempts(&[
+            ("d1", FAILED, "2020-01-01T00:00:00Z"),
+            ("d1", FAILED, "2020-01-01T00:00:00Z"),
+            ("d1", FAILED, "2020-01-01T00:00:00Z"),
+        ]);
+        // Long past any backoff window, and still not dispatched.
+        let v = assess(&cfg, &comp("container-base", "d1"), &s, &StubResolver::ok("f1"), real_now())
+            .unwrap();
+        match v {
+            Verdict::Suppressed { failures } => assert_eq!(failures, 3),
+            other => panic!("{other:?}"),
+        }
+        assert!(!v.wants_dispatch());
+    }
+
+    /// Editing the descriptor is the way out of a suppression: those
+    /// failures belonged to the old input and say nothing about the new one.
+    #[test]
+    fn a_descriptor_edit_clears_the_failure_run() {
+        let cfg = ComposeConfig { max_auto_retries: 3, ..ComposeConfig::default() };
+        let s = store_with_attempts(&[
+            ("d1", FAILED, "2020-01-01T00:00:00Z"),
+            ("d1", FAILED, "2020-01-01T00:00:00Z"),
+            ("d1", FAILED, "2020-01-01T00:00:00Z"),
+        ]);
+        // Same store, but the descriptor on disk now hashes to d2.
+        let v = assess(&cfg, &comp("container-base", "d2"), &s, &StubResolver::ok("f1"), real_now())
+            .unwrap();
+        assert_eq!(v, Verdict::NeverBuilt, "a new input deserves an attempt");
+        assert!(v.wants_dispatch());
+    }
+
+    /// The backoff is checked before the closure resolve, so a composition
+    /// in backoff costs no subprocess.
+    #[test]
+    fn a_composition_in_backoff_does_not_pay_for_a_resolve() {
+        let cfg = ComposeConfig::default();
+        let s = store_with_attempts(&[("d1", FAILED, "2026-09-06T11:59:00Z")]);
+        let r = StubResolver::ok("f1");
+        assess(&cfg, &comp("container-base", "d1"), &s, &r, real_now()).unwrap();
+        assert_eq!(r.calls(), 0);
     }
 
     #[test]
