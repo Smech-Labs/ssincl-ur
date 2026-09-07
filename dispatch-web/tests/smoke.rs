@@ -1045,3 +1045,88 @@ fn try_get_full(addr: &str, path: &str) -> Result<(u16, String, String), String>
         .ok_or_else(|| format!("bad status line: {first_line:?}"))?;
     Ok((status, head.to_string(), body.to_string()))
 }
+
+#[test]
+fn serve_data_dir_local_images_404_when_the_store_is_absent() {
+    // The distinction the reason exists to draw: this host has no image
+    // store, which is not the same as having composed nothing yet.
+    let tmp = make_tree();
+    let mut cmd = Command::new(bin());
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
+
+    let result = wait_for_status(&listen, "/local/images", Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(result.expect("/local/images"), 404);
+}
+
+#[test]
+fn serve_data_dir_local_images_projects_a_published_build() {
+    let tmp = make_tree();
+    let build = statedir(tmp.path())
+        .join("images")
+        .join("generic-cloud")
+        .join("builds")
+        .join("j-1");
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(build.join("generic-cloud.qcow2"), b"bytes").unwrap();
+    std::fs::write(
+        build.join("image.json"),
+        br#"{"schema":1,"composition":"generic-cloud","type":"disk","build_id":"j-1",
+             "run_id":"r-1","started_at":"2026-09-06T00:00:00Z",
+             "finished_at":"2026-09-06T01:00:00Z","composition_sha256":"abc",
+             "artifact":"generic-cloud.qcow2","total_bytes":5,
+             "files":[{"path":"generic-cloud.qcow2","sha256":"aa","size":5}],
+             "closure":[{"name":"glibc","subpkg":"lib","version":"2.41","release":3,
+                         "digest":"d1"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(build.join("image.json.sig"), "ed25519 kid abcdef\n").unwrap();
+
+    let mut cmd = Command::new(bin());
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
+
+    let list = wait_for_get(&listen, "/local/images", Duration::from_secs(5));
+    let detail = wait_for_get(
+        &listen,
+        "/local/images/generic-cloud/j-1",
+        Duration::from_secs(5),
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let list = list.expect("/local/images");
+    assert!(list.contains("generic-cloud"), "{list}");
+    assert!(list.contains("\"build_id\":\"j-1\""), "{list}");
+    assert!(list.contains("\"signed\":true"), "{list}");
+
+    // The manifest is passed through, so the detail view carries what the
+    // artifact itself says -- including the closure, which is what makes
+    // "did this ship the vulnerable glibc" answerable a year from now.
+    let detail = detail.expect("/local/images/generic-cloud/j-1");
+    assert!(detail.contains("\"composition\":\"generic-cloud\""), "{detail}");
+    assert!(detail.contains("glibc"), "{detail}");
+    assert!(detail.contains("ed25519 kid abcdef"), "{detail}");
+}
+
+/// Both path components become path segments, so `..` in either would walk
+/// out of the store and hand back an arbitrary file.
+#[test]
+fn serve_data_dir_local_image_build_rejects_traversal() {
+    let tmp = make_tree();
+    std::fs::create_dir_all(statedir(tmp.path()).join("images")).unwrap();
+
+    let mut cmd = Command::new(bin());
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
+
+    let a = wait_for_status(&listen, "/local/images/..%2f..%2fetc/j-1", Duration::from_secs(5));
+    let b = wait_for_status(&listen, "/local/images/generic-cloud/..", Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert_eq!(a.expect("traversal in composition"), 400);
+    assert_eq!(b.expect("traversal in build"), 400);
+}

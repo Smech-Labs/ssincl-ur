@@ -17,6 +17,7 @@ use dispatch_token::verify::{AuthorizationDecision, authorize};
 
 use crate::assets;
 use crate::catalog::{LocalCatalog, load_view as load_catalog_view};
+use crate::images::LocalImages;
 use crate::config::Config;
 use crate::diskfree::{LocalDiskFree, load_diskfree};
 use crate::upstreams::{
@@ -75,6 +76,7 @@ pub struct Server {
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
+    local_images: LocalImages,
     local_paths: LocalPaths,
     local_repos: LocalRepos,
     local_scratch: LocalScratch,
@@ -109,6 +111,7 @@ impl Server {
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
+            local_images: LocalImages::default(),
             local_paths: LocalPaths::default(),
             local_repos: LocalRepos::default(),
             local_scratch: LocalScratch::default(),
@@ -138,6 +141,7 @@ impl Server {
             local_catalog: LocalCatalog::default(),
             local_designer: LocalDesigner::default(),
             local_packages: LocalPackages::default(),
+            local_images: LocalImages::default(),
             local_paths: LocalPaths::default(),
             local_repos: LocalRepos::default(),
             local_scratch: LocalScratch::default(),
@@ -210,6 +214,16 @@ impl Server {
     /// grouped wire shape. When `None`, the endpoint returns 404.
     pub fn with_local_packages(mut self, lp: LocalPackages) -> Self {
         self.local_packages = lp;
+        self
+    }
+
+    /// Attach the published image store. When `Some`, `GET /local/images`
+    /// and `GET /local/images/{composition}/{build}` project it. When
+    /// `None`, both return 404 -- the store is a directory the dispatcher
+    /// creates, so its absence means "this host publishes no images", which
+    /// an empty list could not distinguish from "none published yet".
+    pub fn with_local_images(mut self, li: LocalImages) -> Self {
+        self.local_images = li;
         self
     }
 
@@ -379,6 +393,7 @@ impl Server {
             self.local_catalog,
             self.local_designer,
             self.local_packages,
+            self.local_images,
             self.local_paths,
             self.local_repos,
             self.local_scratch,
@@ -461,6 +476,7 @@ fn router(
     local_catalog: LocalCatalog,
     local_designer: LocalDesigner,
     local_packages: LocalPackages,
+    local_images: LocalImages,
     local_paths: LocalPaths,
     local_repos: LocalRepos,
     local_scratch: LocalScratch,
@@ -499,6 +515,18 @@ fn router(
             get(serve_local_package_contents),
         )
         .with_state(local_packages);
+
+    // The published image store. Read locally for the same reason packages
+    // are: it is a projection of files under the data dir, and the daemon
+    // holds nothing about a published build that the build's own manifest
+    // does not already say.
+    let local_img = Router::new()
+        .route("/local/images", get(serve_local_images))
+        .route(
+            "/local/images/{composition}/{build}",
+            get(serve_local_image_build),
+        )
+        .with_state(local_images);
     let local_scr = Router::new()
         .route("/local/scratch", get(serve_local_scratch))
         .with_state(local_scratch);
@@ -590,6 +618,7 @@ fn router(
         .merge(local_cat)
         .merge(local_des)
         .merge(local_pkg)
+        .merge(local_img)
         .merge(local_rep)
         .merge(local_scr)
         .merge(local_stg)
@@ -989,6 +1018,59 @@ async fn serve_local_search(
         Err(SearchError::Backend(reason)) => {
             json_error(StatusCode::UNPROCESSABLE_ENTITY, "search", &reason)
         }
+    }
+}
+
+/// GET /local/images -- the published image store.
+async fn serve_local_images(State(li): State<LocalImages>) -> Response {
+    let Some(root) = li.images_root.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local images not configured",
+            "dispatch-web was launched without a data-dir, so there is no \
+             <data-dir>/images to read",
+        );
+    };
+    match crate::images::load_view(root) {
+        Ok(v) => json_ok(&v),
+        // An absent store is 404 with the path in the reason, not an empty
+        // list: on a host that has never composed anything, "no images yet"
+        // and "the store is somewhere else" look identical from a page, and
+        // only one of them is worth acting on.
+        Err(reason) => json_error(
+            StatusCode::NOT_FOUND,
+            "images",
+            &format!("{reason} (has anything been composed on this host?)"),
+        ),
+    }
+}
+
+/// GET /local/images/{composition}/{build} -- one build's manifest.
+async fn serve_local_image_build(
+    State(li): State<LocalImages>,
+    axum::extract::Path((composition, build)): axum::extract::Path<(String, String)>,
+) -> Response {
+    let Some(root) = li.images_root.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local images not configured",
+            "dispatch-web was launched without a data-dir, so there is no \
+             <data-dir>/images to read",
+        );
+    };
+    // Validated before any join. Both components come straight off the URL
+    // and both become path segments; `..` in either would walk out of the
+    // store and hand back an arbitrary file.
+    if !is_safe_pkg_component(&composition) || !is_safe_pkg_component(&build) {
+        return json_error_static(
+            StatusCode::BAD_REQUEST,
+            "images",
+            "composition and build must be single safe path components",
+        );
+    }
+    match crate::images::load_build(root, &composition, &build) {
+        Ok(d) => json_ok(&d),
+        Err(reason) => json_error(StatusCode::NOT_FOUND, "images", &reason),
     }
 }
 

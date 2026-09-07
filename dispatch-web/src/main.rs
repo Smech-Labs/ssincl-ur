@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dispatch_web::{
-    Config, Error, LocalCatalog, LocalDesigner, LocalDiskFree, LocalFederation, LocalPackages,
+    Config, Error, LocalCatalog, LocalDesigner, LocalDiskFree, LocalFederation, LocalImages, LocalPackages,
     LocalBlessed, LocalPaths, LocalRepos, LocalScratch, LocalSearch, LocalSets,
     LocalStages, LocalTests, LocalTrust, LocalUpstreams,
     Server,
@@ -375,6 +375,14 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
         recipes_root: Some(Arc::new(layout.recipes())),
     };
 
+    // The published image store, beside repos/ and never inside it. Wired
+    // unconditionally: the endpoint 404s with the path in its reason when
+    // the directory is absent, which distinguishes "this host composes
+    // nothing" from "nothing composed yet" -- an empty list could not.
+    let local_images = LocalImages {
+        images_root: Some(Arc::new(layout.images())),
+    };
+
     let local_tests = LocalTests {
         db_path: resolved.orchestrator_db_path.clone().map(Arc::new),
         journal_path: local_designer.journal_path.clone(),
@@ -402,6 +410,7 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
         .with_local_catalog(local_catalog)
         .with_local_designer(local_designer)
         .with_local_packages(local_packages)
+        .with_local_images(local_images)
         .with_local_repos(local_repos)
         .with_local_scratch(local_scratch)
         .with_local_stages(local_stages)
