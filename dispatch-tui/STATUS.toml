@@ -1,10 +1,103 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-tui.md"
-progress_pct = 88
+progress_pct = 92
 last_invocation_works = true
 last_updated = "2026-09-07"
 notes = """
+2026-09-07 (bless, and waves that outlive the topology):
+
+Buildroot-5.5 is blessed, by this tool. The maintainer asked for the
+ceremony to become an operation here, which settles the open question the
+previous entry left: it belongs, and bless-swap-retire.py is superseded.
+
+That script cannot be used any more regardless. It hardcodes /data/repo,
+/data/config and /data/state/api.sock -- a data root this deployment has
+moved off twice -- so it would fail out or, worse, act on a stale tree.
+The same failure the four scripts before it had, and the same answer:
+every path comes from deploy_env::Layout or from the daemon's own answer.
+
+Blessing is a handful of unrelated writes that have to happen in one
+order, and the order is the only part that fails silently. The daemon
+regenerates dispatch.toml from its startup non-topology fields on every
+layout mutation, so a scratch_buildroot_repo edit made before a layout
+call is reverted with nothing reporting it -- and the scratch floor then
+stays on the old generation until somebody notices a scratch build with
+the wrong toolchain underneath it. Config writes follow every layout call,
+with a debug assertion holding exactly that one ordering. The first
+version of the assertion was too coarse: it treated blessed-bases.list as
+config, when only dispatch.toml is rewritten by anyone else.
+
+Attesting needs the earlier round back in the topology, because
+round_blocking resolves stage repos from it and returns StageRepoUnknown
+otherwise -- and a settled wave has no rounds left there. It goes back as
+a pure floor (realizes nothing, not primary) so convergence has no reason
+to dispatch into it, and it comes out again whichever way the round went:
+a retired round left behind is a live floor nobody asked for.
+
+Every step is preflighted and idempotent, so a run interrupted part way
+resumes rather than duplicating. That matters most for the attestation,
+because `round` mints a fresh id per call and would otherwise file a
+second record for a boundary that already has one. A failed attestation,
+or one for a different boundary, does not count as done.
+
+Running the dry run found a real bug in it. The outgoing tip was read as
+the last entry in blessed-bases.list, which is correct exactly once: after
+the bless step records the new tip, a re-run finds it in tail position,
+concludes there is no outgoing generation, and silently drops every
+repoint step -- leaving the distribution floored on the old base with
+nothing on screen saying so. It is now the newest blessed base that is not
+this one. The resumability that made the bug reachable is what a test now
+pins.
+
+The config edits are line-oriented rather than parse-and-reserialize.
+These files carry operator comments -- the bump-watcher floor's names the
+generation -- and a round trip through a TOML writer throws every one of
+them away. Rewrites go through an atomic rename that keeps mode and
+ownership, since the daemon reads them as another user.
+
+The other half of the work was that a wave outlives its topology entries.
+Retiring a settled wave drops its intermediates while the repo trees stay
+until GC takes them, so the compare screen -- reading the topology alone
+-- reported "no generation has three rounds" the moment gen-5 was cleaned
+back to its tip. It refused to prove the triple-double at the exact point
+in the lifecycle where the proof is wanted, over trees that were all still
+sitting there. Rounds are discovered from the repos directory now; the
+topology still wins where it has an entry, because it names the root and
+the floor. The provenance-based chain check already survived this, so a
+wave whose rounds are all detached verifies end to end.
+
+What the live ceremony actually did, in order: attest Buildroot-5.4 ->
+Buildroot-5.5 (fixed-point PASSED over 1642 targets, written to
+attestations/01M1YGQGZDCYD1HSRMDK3R6882.toml), scratch_buildroot_repo
+4.5 -> 5.5, bump-watcher floor 4.5 -> 5.5. blessed-bases.list and
+Sandcastle-Base had already been done by hand, and the preflight correctly
+left both out of the plan. Base and Common are idle afterwards: repoint
+only, nothing rebuilds until a release bump.
+
+Tests: 11 in tests/bless_ops.rs over the preflight (step ordering, only
+the outgoing tip repointed, an unconverged wave refused, resumption after
+the bless step, a failed or unrelated attestation not counting) and the
+apply (call order, the restored round removed again, a failed round
+stopping before any floor moves, mode preserved). Plus 5 over the tab: the
+dialog is the only path to a write, cancelling writes nothing, an
+already-blessed generation cannot arm, an unconverged one cannot either.
+Crate total 144.
+
+Not done, and needing the maintainer:
+- docs/design/buildroot-rollover.md still documents Phases 5-7 as the
+  Python script plus manual steps. Writing under docs/ needs approval.
+- /etc/dispatcher/bump-watcher.toml's floor comment says "gen-3 native
+  base" and now sits beside Buildroot-5.5. It was already stale before
+  this; the line editor preserves comments deliberately, so it is not
+  something to fix silently.
+- Retiring generation 4's intermediates. Nothing to do here -- only
+  Buildroot-4.5 is left in the topology -- so the retire verb the script
+  had is unimplemented and unexercised.
+- The dispatcher was found stopped and was started to run the attestation.
+  It is running now. If it was meant to stay down, stop it: the config on
+  disk is correct either way.
+
 2026-09-07 (the comparison moved to the `fixed-point` crate): the
 duplication yesterday's note flagged is gone. `Coord`, the per-file
 content map, `files_root` and the per-target delta now come from
