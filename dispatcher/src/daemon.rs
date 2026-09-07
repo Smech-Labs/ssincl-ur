@@ -1547,7 +1547,7 @@ mod tests {
     use super::*;
     use crate::state_sqlite::SqliteStateStore;
     use autobuilder_api::{
-        BuildMode, Job, JobId, RecipeName, RegistryName, Run, RunSummary, StageRepoName, Trigger,
+        BuildMode, Job, JobId, JobKind, RecipeName, RegistryName, Run, RunSummary, StageRepoName, Trigger,
     };
 
     fn store() -> Arc<dyn StateStore> {
@@ -1561,6 +1561,7 @@ mod tests {
                 operator: "t".into(),
             },
             mode: BuildMode::Release,
+            kind: JobKind::Build,
             registry: RegistryName::from("native"),
             registry_sha: "deadbeef".into(),
             stage_repo: StageRepoName::from("native"),
@@ -1584,6 +1585,7 @@ mod tests {
             id: JobId::from(id),
             run_id: RunId::from(run),
             recipe: RecipeName::from("gcc"),
+            kind: JobKind::Build,
             layer: 0,
             state: JobState::Pending,
             started_at: None,

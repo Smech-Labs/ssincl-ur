@@ -330,6 +330,17 @@ components:
     StageRepoName:
       type: string
 
+    JobKind:
+      type: string
+      description: >
+        Which pipeline a run and its jobs belong to. build turns one recipe
+        into pkg-meta + pkg-data in a stage repo; compose turns one
+        composition descriptor into an artifact in the image store. Absent
+        on rows and bodies predating the discriminant, where it reads as
+        build.
+      enum: [build, compose]
+      default: build
+
     JobState:
       type: string
       enum: [pending, running, succeeded, failed, skipped, cancelled, interrupted]
@@ -391,7 +402,13 @@ components:
       properties:
         id: { $ref: '#/components/schemas/JobId' }
         run_id: { $ref: '#/components/schemas/RunId' }
-        recipe: { $ref: '#/components/schemas/RecipeName' }
+        recipe:
+          allOf:
+            - $ref: '#/components/schemas/RecipeName'
+          description: >
+            The unit of work's name: a recipe when kind is build, the
+            composition's directory name when kind is compose.
+        kind: { $ref: '#/components/schemas/JobKind' }
         layer: { type: integer, format: int32, minimum: 0 }
         state: { $ref: '#/components/schemas/JobState' }
         started_at: { type: string, format: date-time, nullable: true }
@@ -461,9 +478,26 @@ components:
         id: { $ref: '#/components/schemas/RunId' }
         trigger: { $ref: '#/components/schemas/Trigger' }
         mode: { $ref: '#/components/schemas/BuildMode' }
-        registry: { $ref: '#/components/schemas/RegistryName' }
-        registry_sha: { type: string }
-        stage_repo: { $ref: '#/components/schemas/StageRepoName' }
+        kind: { $ref: '#/components/schemas/JobKind' }
+        registry:
+          allOf:
+            - $ref: '#/components/schemas/RegistryName'
+          description: >
+            The run's input. A recipe registry when kind is build; the
+            sentinel _composition when kind is compose, whose real input is
+            the single job's recipe field.
+        registry_sha:
+          type: string
+          description: >
+            sha of the run's input definition: the registry's git sha for a
+            build, the descriptor's content hash for a compose.
+        stage_repo:
+          allOf:
+            - $ref: '#/components/schemas/StageRepoName'
+          description: >
+            Where the run publishes. A stage repo when kind is build; the
+            sentinel _images when kind is compose, which publishes to the
+            image store instead.
         started_at: { type: string, format: date-time }
         finished_at: { type: string, format: date-time, nullable: true }
         summary: { $ref: '#/components/schemas/RunSummary' }

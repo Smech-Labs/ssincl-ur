@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use dispatcher::{
     ArtifactRef, BuildMode, DispatchKind, DispatchRequest, Error, EventBus, FilesystemPublisher,
-    GcConfig, Job, JobFilter, JobId, JobState, LayerExecutor, LocalScheduler, NoopWorkerHarness,
+    GcConfig, Job, JobFilter, JobId, JobKind, JobState, LayerExecutor, LocalScheduler, NoopWorkerHarness,
     RegistryConfig, RegistryName, Run, RunId, RunSummary, Scheduler, SqliteStateStore,
     StageRepoConfig, StageRepoKind, StageRepoName, StageRepoPublisher, StateStore, Trigger,
     WorkerExit, WorkerHandle, WorkerHarness,
@@ -860,6 +860,7 @@ fn executor_skips_run_record_for_scratch_run() {
             operator: "sofar".into(),
         },
         mode: BuildMode::Bootstrap,
+        kind: JobKind::Build,
         registry: RegistryName::from("_scratch"),
         registry_sha: String::new(),
         stage_repo: StageRepoName::from("test-stage"),
@@ -880,6 +881,7 @@ fn executor_skips_run_record_for_scratch_run() {
         id: JobId::from("01SCRATCHJOB0000000000000J"),
         run_id: run_id.clone(),
         recipe: "scratchpkg".into(),
+        kind: JobKind::Build,
         layer: 0,
         state: JobState::Pending,
         started_at: None,

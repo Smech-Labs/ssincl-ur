@@ -162,6 +162,10 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         Shape::Enum(variants(&[BuildMode::Bootstrap, BuildMode::Release])),
     );
     m.insert(
+        s("JobKind"),
+        Shape::Enum(variants(&[JobKind::Build, JobKind::Compose])),
+    );
+    m.insert(
         s("Role"),
         Shape::Enum(variants(&[
             Role::Viewer,
@@ -226,6 +230,7 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         id: "j".into(),
         run_id: "r".into(),
         recipe: "m4".into(),
+        kind: JobKind::Build,
         layer: 0,
         state: JobState::Running,
         started_at: Some("t".into()),
@@ -257,6 +262,7 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         id: "r".into(),
         trigger: Trigger::Scheduled,
         mode: BuildMode::Release,
+        kind: JobKind::Build,
         registry: "n".into(),
         registry_sha: "s".into(),
         stage_repo: "sr".into(),

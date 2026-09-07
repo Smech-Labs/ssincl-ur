@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use autobuilder_api::{BuildMode, Trigger};
 use autobuilder_api::{
-    Job, JobEvent, JobId, JobState, RecipeName, RegistryName, Run, RunId, RunSummary,
+    Job, JobEvent, JobId, JobKind, JobState, RecipeName, RegistryName, Run, RunId, RunSummary,
     StageRepoName,
 };
 use autobuilder_deps::{Stage, load as load_registry, order as compute_order};
@@ -160,6 +160,7 @@ impl LocalScheduler {
             id: run_id.clone(),
             trigger,
             mode,
+            kind: JobKind::Build,
             registry: registry.clone(),
             registry_sha: String::new(),
             stage_repo,
@@ -184,6 +185,7 @@ impl LocalScheduler {
                     id: mint_job_id(),
                     run_id: run_id.clone(),
                     recipe: RecipeName::from(recipe_name.as_str()),
+                    kind: JobKind::Build,
                     layer: layer_idx as u32,
                     state: JobState::Pending,
                     started_at: None,
@@ -245,6 +247,7 @@ impl LocalScheduler {
             id: run_id.clone(),
             trigger,
             mode,
+            kind: JobKind::Build,
             registry: registry.clone(),
             registry_sha: String::new(),
             stage_repo,
@@ -267,6 +270,7 @@ impl LocalScheduler {
             id: mint_job_id(),
             run_id: run_id.clone(),
             recipe,
+            kind: JobKind::Build,
             layer: 0,
             state: JobState::Pending,
             started_at: None,
@@ -355,6 +359,7 @@ impl LocalScheduler {
             id: run_id.clone(),
             trigger,
             mode,
+            kind: JobKind::Build,
             registry: RegistryName::from("_scratch"),
             registry_sha: String::new(),
             stage_repo: stage_repo.clone(),
@@ -380,6 +385,7 @@ impl LocalScheduler {
             id: mint_job_id(),
             run_id: run_id.clone(),
             recipe: recipe_name,
+            kind: JobKind::Build,
             layer: 0,
             state: JobState::Pending,
             started_at: None,

@@ -7834,11 +7834,12 @@ recipe_path = "{}"
 
     #[test]
     fn job_to_verdict_routes_repro_failures_to_fail_repro() {
-        use autobuilder_api::{Job, JobFailureKind, RecipeName, RunId};
+        use autobuilder_api::{Job, JobFailureKind, JobKind, RecipeName, RunId};
         let mk = |state: JobState, kind: Option<JobFailureKind>| Job {
             id: autobuilder_api::JobId::from("01J"),
             run_id: RunId::from("01R"),
             recipe: RecipeName::from("foo"),
+            kind: JobKind::Build,
             layer: 0,
             state,
             started_at: None,

@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use dispatcher::{
-    ArtifactRef, AuditEntry, BuildMode, Error, Job, JobEvent, JobFilter, JobId, JobState,
+    ArtifactRef, AuditEntry, BuildMode, Error, Job, JobEvent, JobFilter, JobId, JobKind, JobState,
     RegistryName, Run, RunId, RunSummary, SqliteStateStore, StageRepoName, StateStore, Trigger,
 };
 
@@ -27,6 +27,7 @@ fn sample_run(id: &str) -> Run {
             operator: "sofar".into(),
         },
         mode: BuildMode::Release,
+        kind: JobKind::Build,
         registry: RegistryName::from("native"),
         registry_sha: "deadbeef".into(),
         stage_repo: StageRepoName::from("native"),
@@ -49,6 +50,7 @@ fn sample_job(id: &str, run_id: &str, recipe: &str, layer: u32, state: JobState)
         id: JobId::from(id),
         run_id: RunId::from(run_id),
         recipe: recipe.into(),
+        kind: JobKind::Build,
         layer,
         state,
         started_at: None,
@@ -1016,4 +1018,66 @@ fn job_state_interrupted_string_round_trips_through_reopen() {
     let store = open(dir.path());
     let job = store.get_job(&JobId::from("J1")).unwrap().unwrap();
     assert_eq!(job.state, JobState::Interrupted);
+}
+
+/// A compose run and its job round-trip their kind, and the sentinels a
+/// compose run puts in the registry/stage_repo columns come back verbatim.
+///
+/// The reuse is deliberate: the log path, the event stream, cancel, the
+/// restart reconciler and the work-dir reaper are all keyed on a row in
+/// `jobs`, so a parallel table for compose would need every one of them
+/// again. `_composition` mirrors the `_scratch` sentinel scratch dispatch
+/// has used since v2.
+#[test]
+fn a_compose_run_and_job_round_trip_their_kind() {
+    let store = open_in_mem();
+
+    let mut run = sample_run("01J6COMPOSE");
+    run.kind = JobKind::Compose;
+    run.registry = RegistryName::from("_composition");
+    run.registry_sha = "3f5a".into();
+    run.stage_repo = StageRepoName::from("_images");
+    store.create_run(&run).expect("create run");
+
+    let mut job = sample_job("01J6CJOB", "01J6COMPOSE", "container-base", 0, JobState::Pending);
+    job.kind = JobKind::Compose;
+    store.create_job(&job).expect("create job");
+
+    let got = store.get_run(&run.id).expect("get run").expect("run present");
+    assert_eq!(got.kind, JobKind::Compose);
+    assert_eq!(got.registry.as_str(), "_composition");
+    assert_eq!(got.registry_sha, "3f5a");
+    assert_eq!(got.stage_repo.as_str(), "_images");
+
+    let got = store.get_job(&job.id).expect("get job").expect("job present");
+    assert_eq!(got.kind, JobKind::Compose);
+    // The composition's directory name, in the column a build uses for its
+    // recipe: the unit of work's name, which is what the log path and the
+    // job listing actually want.
+    assert_eq!(got.recipe.as_str(), "container-base");
+}
+
+/// Build and compose jobs coexist in one store and keep their kinds apart.
+#[test]
+fn build_and_compose_jobs_do_not_bleed_into_each_other() {
+    let store = open_in_mem();
+    store.create_run(&sample_run("01J6MIXED")).expect("create run");
+
+    store
+        .create_job(&sample_job("01J6B", "01J6MIXED", "zlib", 0, JobState::Pending))
+        .expect("build job");
+    let mut compose = sample_job("01J6C", "01J6MIXED", "container-base", 0, JobState::Pending);
+    compose.kind = JobKind::Compose;
+    store.create_job(&compose).expect("compose job");
+
+    let jobs = store
+        .list_jobs(&JobFilter {
+            run_id: Some(RunId::from("01J6MIXED")),
+            ..Default::default()
+        })
+        .expect("list");
+    let kinds: Vec<(&str, JobKind)> =
+        jobs.iter().map(|j| (j.recipe.as_str(), j.kind)).collect();
+    assert!(kinds.contains(&("zlib", JobKind::Build)), "{kinds:?}");
+    assert!(kinds.contains(&("container-base", JobKind::Compose)), "{kinds:?}");
 }

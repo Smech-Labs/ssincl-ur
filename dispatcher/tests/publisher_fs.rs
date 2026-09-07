@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use dispatcher::{
-    ArtifactRef, BuildMode, Error, FilesystemPublisher, Job, JobState, PublishItem,
+    ArtifactRef, BuildMode, Error, FilesystemPublisher, Job, JobKind, JobState, PublishItem,
     PublishOutcome, RegistryName, Run, RunId, RunRecord, RunSummary, StageRepoName,
     StageRepoPublisher, Trigger, retract_package_nvra,
 };
@@ -320,6 +320,7 @@ fn write_run_record_persists_toml_under_runs() {
             id: RunId::from("01J6RUN"),
             trigger: Trigger::Scheduled,
             mode: BuildMode::Release,
+            kind: JobKind::Build,
             registry: RegistryName::from("native"),
             registry_sha: "deadbeef".into(),
             stage_repo: StageRepoName::from("test"),
@@ -339,6 +340,7 @@ fn write_run_record_persists_toml_under_runs() {
             id: dispatcher::JobId::from("J1"),
             run_id: RunId::from("01J6RUN"),
             recipe: dispatcher::RecipeName::from("m4"),
+            kind: JobKind::Build,
             layer: 0,
             state: JobState::Succeeded,
             started_at: Some("t1".into()),
@@ -373,6 +375,7 @@ fn write_run_record_unknown_stage_repo_errors() {
             id: RunId::from("R1"),
             trigger: Trigger::Scheduled,
             mode: BuildMode::Release,
+            kind: JobKind::Build,
             registry: RegistryName::from("x"),
             registry_sha: "x".into(),
             stage_repo: StageRepoName::from("nope"),

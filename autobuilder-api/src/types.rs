@@ -44,6 +44,33 @@ str_newtype! {
     StageRepoName,
 }
 
+/// Which pipeline a run and its jobs belong to.
+///
+/// The two are first-class peers sharing the scheduler, worker, state,
+/// log and API machinery; only the planner, the worker subprocess and
+/// the output destination differ. See `docs/design/orchestration.md`.
+///
+/// `Build` is the default so every row and every JSON body predating the
+/// discriminant reads back as what it is.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobKind {
+    /// One recipe -> `pkg-meta` + `pkg-data` in a stage repo.
+    #[default]
+    Build,
+    /// One composition descriptor -> an artifact in the image store.
+    Compose,
+}
+
+impl JobKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JobKind::Build => "build",
+            JobKind::Compose => "compose",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum JobState {
@@ -121,7 +148,14 @@ pub struct ArtifactRef {
 pub struct Job {
     pub id: JobId,
     pub run_id: RunId,
+    /// The unit of work's name. A recipe for `kind = Build`; the
+    /// composition's directory name for `kind = Compose`. One column
+    /// rather than two because everything downstream -- the log path, the
+    /// job listing, the work-dir reaper -- wants "what is this job for"
+    /// and not "which pipeline spelled it".
     pub recipe: RecipeName,
+    #[serde(default)]
+    pub kind: JobKind,
     pub layer: u32,
     pub state: JobState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -222,8 +256,19 @@ pub struct Run {
     pub id: RunId,
     pub trigger: Trigger,
     pub mode: BuildMode,
+    #[serde(default)]
+    pub kind: JobKind,
+    /// The run's input. A recipe registry for `kind = Build`; the
+    /// sentinel `_composition` for `kind = Compose`, whose actual input
+    /// is the single job's `recipe`. Same shape scratch dispatch already
+    /// uses with `_scratch`.
     pub registry: RegistryName,
+    /// sha of the run's input definition: the registry's git sha for a
+    /// build, the descriptor's content hash for a compose.
     pub registry_sha: String,
+    /// Where the run publishes. A stage repo for `kind = Build`; the
+    /// sentinel `_images` for `kind = Compose`, which publishes to the
+    /// image store instead. See `docs/design/image-store.md`.
     pub stage_repo: StageRepoName,
     pub started_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

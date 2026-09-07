@@ -3,7 +3,7 @@
 //! out (Job, Run, JobEvent, LogEvent) plus the DTOs they nest.
 
 use autobuilder_api::{
-    ArtifactRef, BuildMode, Job, JobEvent, JobFailureKind, JobState, LogEvent, LogStream, Run,
+    ArtifactRef, BuildMode, Job, JobEvent, JobFailureKind, JobKind, JobState, LogEvent, LogStream, Run,
     RunSummary, Trigger,
 };
 use proptest::prelude::*;
@@ -46,6 +46,10 @@ fn arb_build_mode() -> impl Strategy<Value = BuildMode> {
     prop_oneof![Just(BuildMode::Bootstrap), Just(BuildMode::Release)]
 }
 
+fn arb_job_kind() -> impl Strategy<Value = JobKind> {
+    prop_oneof![Just(JobKind::Build), Just(JobKind::Compose)]
+}
+
 fn arb_trigger() -> impl Strategy<Value = Trigger> {
     prop_oneof![
         any::<String>().prop_map(|git_sha| Trigger::RegistryPush { git_sha }),
@@ -74,7 +78,8 @@ fn arb_artifact() -> impl Strategy<Value = ArtifactRef> {
 }
 
 fn arb_job() -> impl Strategy<Value = Job> {
-    let ident = (any::<String>(), any::<String>(), any::<String>(), any::<u32>(), arb_job_state());
+    let ident =
+        (any::<String>(), any::<String>(), any::<String>(), arb_job_kind(), any::<u32>(), arb_job_state());
     let timing = (
         proptest::option::of(any::<String>()),
         proptest::option::of(any::<String>()),
@@ -89,13 +94,14 @@ fn arb_job() -> impl Strategy<Value = Job> {
     );
     (ident, timing, tail).prop_map(
         |(
-            (id, run_id, recipe, layer, state),
+            (id, run_id, recipe, kind, layer, state),
             (started_at, finished_at, duration_s, artifacts),
             (log_path, failure_kind, version, release),
         )| Job {
             id: id.into(),
             run_id: run_id.into(),
             recipe: recipe.into(),
+            kind,
             layer,
             state,
             started_at,
@@ -135,10 +141,10 @@ fn arb_run_summary() -> impl Strategy<Value = RunSummary> {
 }
 
 fn arb_run() -> impl Strategy<Value = Run> {
-    (
-        any::<String>(),
-        arb_trigger(),
-        arb_build_mode(),
+    // Two groups rather than one flat tuple: proptest implements Strategy
+    // for tuples up to 10 wide, and `kind` is the eleventh field.
+    let ident = (any::<String>(), arb_trigger(), arb_build_mode(), arb_job_kind());
+    let rest = (
         any::<String>(),
         any::<String>(),
         any::<String>(),
@@ -146,32 +152,25 @@ fn arb_run() -> impl Strategy<Value = Run> {
         proptest::option::of(any::<String>()),
         arb_run_summary(),
         proptest::option::of(any::<String>()),
+    );
+    (ident, rest).prop_map(
+        |(
+            (id, trigger, mode, kind),
+            (registry, registry_sha, stage_repo, started_at, finished_at, summary, recipe_path),
+        )| Run {
+            id: id.into(),
+            trigger,
+            mode,
+            kind,
+            registry: registry.into(),
+            registry_sha,
+            stage_repo: stage_repo.into(),
+            started_at,
+            finished_at,
+            summary,
+            recipe_path,
+        },
     )
-        .prop_map(
-            |(
-                id,
-                trigger,
-                mode,
-                registry,
-                registry_sha,
-                stage_repo,
-                started_at,
-                finished_at,
-                summary,
-                recipe_path,
-            )| Run {
-                id: id.into(),
-                trigger,
-                mode,
-                registry: registry.into(),
-                registry_sha,
-                stage_repo: stage_repo.into(),
-                started_at,
-                finished_at,
-                summary,
-                recipe_path,
-            },
-        )
 }
 
 fn arb_log_stream() -> impl Strategy<Value = LogStream> {

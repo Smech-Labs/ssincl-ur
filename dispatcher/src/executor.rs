@@ -431,11 +431,12 @@ mod tests {
     }
 
     fn run_with(registry: &str, recipe_path: Option<&str>) -> autobuilder_api::Run {
-        use autobuilder_api::{RegistryName, RunSummary, StageRepoName, Trigger};
+        use autobuilder_api::{JobKind, RegistryName, RunSummary, StageRepoName, Trigger};
         autobuilder_api::Run {
             id: RunId::from("r"),
             trigger: Trigger::Manual { operator: "op".into() },
             mode: BuildMode::Bootstrap,
+            kind: JobKind::Build,
             registry: RegistryName::from(registry),
             registry_sha: String::new(),
             stage_repo: StageRepoName::from("stage"),

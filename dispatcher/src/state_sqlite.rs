@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use autobuilder_api::{
-    ArtifactRef, BuildMode, CheckCounts, Job, JobEvent, JobFailureKind, JobId, JobState,
+    ArtifactRef, BuildMode, CheckCounts, Job, JobEvent, JobFailureKind, JobId, JobKind, JobState,
     RecipeName, RegistryName, Run, RunId, RunSummary, StageRepoName, Trigger,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -243,6 +243,40 @@ const MIGRATIONS: &[&str] = &[
     // none -- and a stream-less repo is neutral, never in conflict with one
     // that has a stream. An operator names the stream deliberately.
     "ALTER TABLE topology_repos ADD COLUMN stream TEXT;",
+    // v19: the composition pipeline. Runs and jobs gain the build-vs-compose
+    // discriminant docs/components/dispatcher.md has always said they carry,
+    // defaulting to 'build' so every existing row reads back as what it is.
+    //
+    // Compose rows reuse the run/job columns rather than getting their own
+    // tables: the log path, the SSE event stream, cancel, the restart
+    // reconciler and the work-dir reaper are all keyed on a job id in `jobs`,
+    // and a parallel table would need every one of them again. `jobs.recipe`
+    // holds the composition's directory name -- the unit of work's name, which
+    // is what everything downstream actually wants -- and `runs.registry`
+    // takes the sentinel `_composition`, the same shape scratch dispatch has
+    // used with `_scratch` since v2.
+    //
+    // composition_builds is the drift-check and hold-off index: the last
+    // published build per composition, with the two hashes a drift check
+    // compares against. Deliberately no foreign key to jobs: the GC reaps job
+    // rows on a retention clock of its own, and a cascade from that would
+    // silently delete the history the drift check reads, turning a reaped job
+    // into a spurious recompose.
+    "ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'build';
+     ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'build';
+
+     CREATE TABLE composition_builds (
+        build_id            TEXT PRIMARY KEY NOT NULL,
+        composition         TEXT NOT NULL,
+        run_id              TEXT NOT NULL,
+        descriptor_sha256   TEXT NOT NULL,
+        closure_fingerprint TEXT NOT NULL,
+        published_at        TEXT NOT NULL,
+        artifact_sha256     TEXT NOT NULL
+     );
+     CREATE INDEX idx_composition_builds_name
+        ON composition_builds(composition, published_at);
+     ",
 ];
 
 impl SqliteStateStore {
@@ -370,6 +404,16 @@ fn parse_job_state(s: &str) -> Result<JobState, Error> {
     }
 }
 
+fn parse_job_kind(s: &str) -> Result<JobKind, Error> {
+    match s {
+        "build" => Ok(JobKind::Build),
+        "compose" => Ok(JobKind::Compose),
+        other => Err(Error::State {
+            message: format!("invalid job kind in db: {other}"),
+        }),
+    }
+}
+
 fn trigger_kind_str(t: &Trigger) -> &'static str {
     match t {
         Trigger::RegistryPush { .. } => "registry-push",
@@ -396,6 +440,7 @@ fn row_to_run(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let recipes_fail: u32 = row.get("recipes_fail")?;
     let recipes_skip: u32 = row.get("recipes_skip")?;
     let recipe_path: Option<String> = row.get("recipe_path")?;
+    let kind_str: String = row.get("kind")?;
 
     Ok((|| -> Result<Run, Error> {
         let trigger: Trigger = serde_json::from_str(&trigger_payload)?;
@@ -404,6 +449,7 @@ fn row_to_run(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
             id: RunId(id),
             trigger,
             mode,
+            kind: parse_job_kind(&kind_str)?,
             registry: RegistryName(registry),
             registry_sha,
             stage_repo: StageRepoName(stage_repo),
@@ -445,9 +491,11 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Result<Job, Error>> {
     let check_errored: Option<i64> = row.get("check_errored")?;
     let check_xfailed: Option<i64> = row.get("check_xfailed")?;
     let check_extra_json: Option<String> = row.get("check_extra")?;
+    let kind_str: String = row.get("kind")?;
 
     Ok((|| -> Result<Job, Error> {
         let state = parse_job_state(&state_str)?;
+        let kind = parse_job_kind(&kind_str)?;
         let artifacts: Vec<ArtifactRef> = serde_json::from_str(&artifacts_json)?;
         let failure_kind = match failure_kind_str.as_deref() {
             Some(s) => Some(parse_failure_kind(s)?),
@@ -477,6 +525,7 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Result<Job, Error>> {
             id: JobId(id),
             run_id: RunId(run_id),
             recipe: RecipeName(recipe),
+            kind,
             layer,
             state,
             started_at,
@@ -536,8 +585,8 @@ impl StateStore for SqliteStateStore {
         conn.execute(
             "INSERT INTO runs (id, trigger_kind, trigger_payload, mode, registry, registry_sha,
                 stage_repo, started_at, finished_at, layers_total, layers_done, recipes_total,
-                recipes_ok, recipes_fail, recipes_skip, recipe_path)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                recipes_ok, recipes_fail, recipes_skip, recipe_path, kind)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 run.id.as_str(),
                 trigger_kind_str(&run.trigger),
@@ -555,6 +604,7 @@ impl StateStore for SqliteStateStore {
                 run.summary.recipes_fail,
                 run.summary.recipes_skip,
                 run.recipe_path,
+                run.kind.as_str(),
             ],
         )?;
         Ok(())
@@ -630,8 +680,8 @@ impl StateStore for SqliteStateStore {
         let artifacts_json = serde_json::to_string(&job.artifacts)?;
         conn.execute(
             "INSERT INTO jobs (id, run_id, recipe, layer, state, started_at, finished_at,
-                duration_s, artifacts, version, release)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                duration_s, artifacts, version, release, kind)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 job.id.as_str(),
                 job.run_id.as_str(),
@@ -644,6 +694,7 @@ impl StateStore for SqliteStateStore {
                 artifacts_json,
                 job.version,
                 job.release as i64,
+                job.kind.as_str(),
             ],
         )?;
         Ok(())
@@ -1457,6 +1508,7 @@ mod tests {
             id: RunId(run_id.to_string()),
             trigger: Trigger::Scheduled,
             mode: BuildMode::Release,
+            kind: JobKind::Build,
             registry: RegistryName::from("dev"),
             registry_sha: String::new(),
             stage_repo: StageRepoName::from("stage-dev"),
@@ -1477,6 +1529,7 @@ mod tests {
             id: JobId(job_id.to_string()),
             run_id: RunId(run_id.to_string()),
             recipe: RecipeName::from(recipe),
+            kind: JobKind::Build,
             layer: 0,
             state: JobState::Pending,
             started_at: None,
@@ -1632,6 +1685,7 @@ mod tests {
             id: RunId(run_id.to_string()),
             trigger: Trigger::Scheduled,
             mode: BuildMode::Release,
+            kind: JobKind::Build,
             registry: RegistryName::from(registry),
             registry_sha: String::new(),
             stage_repo: StageRepoName::from("stage-dev"),
@@ -1663,6 +1717,7 @@ mod tests {
             id: JobId(job_id.to_string()),
             run_id: RunId(run_id.to_string()),
             recipe: RecipeName::from(recipe),
+            kind: JobKind::Build,
             layer: 0,
             state: JobState::Succeeded,
             started_at: None,
@@ -1804,5 +1859,103 @@ mod tests {
             to: JobState::Running,
         };
         assert_eq!(event_ts(&e), "2026-06-13T00:00:00Z");
+    }
+}
+
+#[cfg(test)]
+mod v19_tests {
+    use super::*;
+
+    /// A row written before v19 existed carries no `kind`. The column
+    /// default is what makes every one of them read back as what it is --
+    /// a build -- rather than failing `parse_job_kind` on an empty string
+    /// and taking the whole listing down with it.
+    #[test]
+    fn rows_inserted_without_a_kind_read_back_as_build() {
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        let conn = store.lock_conn().unwrap();
+
+        // Deliberately raw, and deliberately omitting `kind`: this is the
+        // shape every pre-v19 INSERT had, and the only way to reproduce it
+        // once create_run/create_job always name the column.
+        conn.execute(
+            "INSERT INTO runs (id, trigger_kind, trigger_payload, mode, registry, registry_sha,
+                stage_repo, started_at, layers_total, layers_done, recipes_total, recipes_ok,
+                recipes_fail, recipes_skip)
+             VALUES ('r-old', 'manual', '{\"kind\":\"manual\",\"operator\":\"op\"}', 'release',
+                'native', 'deadbeef', 'native', '2026-01-01T00:00:00Z', 1, 0, 1, 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO jobs (id, run_id, recipe, layer, state, artifacts, version, release)
+             VALUES ('j-old', 'r-old', 'zlib', 0, 'pending', '[]', '1.3', 1)",
+            [],
+        )
+        .unwrap();
+
+        let kind: String = conn
+            .query_row("SELECT kind FROM runs WHERE id = 'r-old'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kind, "build");
+        let kind: String = conn
+            .query_row("SELECT kind FROM jobs WHERE id = 'j-old'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kind, "build");
+
+        drop(conn);
+        assert_eq!(store.get_run(&RunId::from("r-old")).unwrap().unwrap().kind, JobKind::Build);
+        assert_eq!(store.get_job(&JobId::from("j-old")).unwrap().unwrap().kind, JobKind::Build);
+    }
+
+    #[test]
+    fn a_kind_the_build_does_not_know_is_an_error_not_a_silent_build() {
+        // The alternative -- defaulting an unrecognised string to Build --
+        // would have a downgraded daemon run a compose job's descriptor
+        // through the recipe pipeline. Refusing the row is the safe read.
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        let conn = store.lock_conn().unwrap();
+        conn.execute(
+            "INSERT INTO runs (id, trigger_kind, trigger_payload, mode, registry, registry_sha,
+                stage_repo, started_at, layers_total, layers_done, recipes_total, recipes_ok,
+                recipes_fail, recipes_skip)
+             VALUES ('r', 'manual', '{\"kind\":\"manual\",\"operator\":\"op\"}', 'release',
+                'native', '', 'native', '2026-01-01T00:00:00Z', 1, 0, 1, 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO jobs (id, run_id, recipe, layer, state, artifacts, version, release, kind)
+             VALUES ('j', 'r', 'zlib', 0, 'pending', '[]', '1.3', 1, 'teleport')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let err = store.get_job(&JobId::from("j")).unwrap_err();
+        assert!(format!("{err}").contains("teleport"), "{err}");
+    }
+
+    #[test]
+    fn composition_builds_survives_a_reaped_job() {
+        // No foreign key to jobs, on purpose: the GC reaps job rows on its
+        // own retention clock, and a cascade from that would delete the
+        // history the drift check reads -- turning a reaped job into a
+        // spurious recompose of an image that has not changed.
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        let conn = store.lock_conn().unwrap();
+        conn.execute(
+            "INSERT INTO composition_builds (build_id, composition, run_id, descriptor_sha256,
+                closure_fingerprint, published_at, artifact_sha256)
+             VALUES ('j-1', 'container-base', 'r-1', 'aa', 'bb', '2026-09-06T00:00:00Z', 'cc')",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM jobs WHERE id = 'j-1'", []).unwrap();
+
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM composition_builds", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
     }
 }
