@@ -12,6 +12,13 @@
 //! temp file under the caller's work dir, which is then read as a
 //! plain tar and deleted.
 //!
+//! Zip containers are enumerated too. A zip is not a tar in a
+//! wrapper -- it carries its own directory at the end of the file --
+//! so it gets its own walk, but the sinks see the same
+//! `(label, meta, bytes)` vocabulary either way. Source archives
+//! arrive as zips often enough to matter: an `.xpi` add-on, a
+//! GitHub source download.
+//!
 //! Per-file bytes are capped at [`MAX_SCAN_FILE_BYTES`] (the
 //! license-mcp per-submission limit); license text lives at the
 //! head of a file, so the cap loses nothing the scan ladder could
@@ -50,6 +57,7 @@ enum Container {
     Xz,
     Bzip2,
     Zstd,
+    Zip,
     PlainTar,
 }
 
@@ -65,6 +73,13 @@ fn detect_container(path: &Path) -> Result<Container, Error> {
         Ok(Container::Bzip2)
     } else if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
         Ok(Container::Zstd)
+    } else if head.starts_with(&[0x50, 0x4b, 0x03, 0x04])
+        || head.starts_with(&[0x50, 0x4b, 0x05, 0x06])
+        || head.starts_with(&[0x50, 0x4b, 0x07, 0x08])
+    {
+        // PK local file header, empty central directory, spanned
+        // marker -- the three shapes a zip can start with.
+        Ok(Container::Zip)
     } else {
         // No compression magic: accept it as a plain tar and let
         // the tar reader's own header validation reject garbage.
@@ -72,8 +87,8 @@ fn detect_container(path: &Path) -> Result<Container, Error> {
     }
 }
 
-/// Walk every regular-file entry in the (possibly compressed) tar
-/// archive at `path`, handing `(label, bytes)` to `sink`. Labels
+/// Walk every regular-file entry in the (possibly compressed) tar or
+/// zip archive at `path`, handing `(label, bytes)` to `sink`. Labels
 /// are the entry paths with any leading `./` trimmed. Returns the
 /// number of files visited.
 ///
@@ -95,8 +110,8 @@ pub fn for_each_archive_file(
     Ok(files)
 }
 
-/// Walk every entry in the (possibly compressed) tar archive at `path`,
-/// handing `(label, meta, bytes)` to `sink`. Labels are the entry paths
+/// Walk every entry in the (possibly compressed) tar or zip archive at
+/// `path`, handing `(label, meta, bytes)` to `sink`. Labels are the entry paths
 /// with any leading `./` trimmed. Non-regular entries are reported with
 /// empty `bytes` -- they have no content, only headers, and the headers
 /// are the point. Returns the number of entries visited.
@@ -141,6 +156,7 @@ pub fn for_each_archive_entry(
             let _ = std::fs::remove_file(&tmp);
             result
         }
+        Container::Zip => walk_zip(path, sink),
         Container::PlainTar => walk_tar(BufReader::new(File::open(path)?), sink),
     }
 }
@@ -205,6 +221,72 @@ fn walk_tar(
             label,
             EntryMeta {
                 mode,
+                kind,
+                link_target,
+                size,
+            },
+            bytes,
+        )?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// Zip's counterpart to [`walk_tar`]. The central directory lives at
+/// the end of the file, so this reads from `path` rather than a
+/// stream; nothing is extracted either way.
+///
+/// A zip has no entry-type field. The unix mode's file-type bits are
+/// the only record of what an entry was, and a zip written where
+/// those do not exist reports mode 0 -- which is the honest answer,
+/// not a defaulted one. A symlink's target is its content, so it is
+/// read into `link_target` and the sink gets no bytes: the same shape
+/// walk_tar reports.
+fn walk_zip(
+    path: &Path,
+    sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
+) -> Result<usize, Error> {
+    let mut archive = zip::ZipArchive::new(File::open(path)?)
+        .map_err(|e| Error::LicenseScan(format!("zip open {}: {e}", path.display())))?;
+    let mut count = 0usize;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| {
+            Error::LicenseScan(format!("zip entry {i} of {}: {e}", path.display()))
+        })?;
+        let label = {
+            let s = entry.name();
+            s.strip_prefix("./").unwrap_or(s).to_string()
+        };
+        if label.is_empty() {
+            continue;
+        }
+        let mode = entry.unix_mode().unwrap_or(0);
+        let size = entry.size();
+        let kind = if entry.is_dir() {
+            EntryKind::Directory
+        } else if (mode & 0o170000) == 0o120000 {
+            EntryKind::Symlink
+        } else {
+            EntryKind::Regular
+        };
+        let mut bytes = Vec::new();
+        if kind != EntryKind::Directory {
+            entry
+                .by_ref()
+                .take(MAX_SCAN_FILE_BYTES as u64)
+                .read_to_end(&mut bytes)?;
+        }
+        let (link_target, bytes) = match kind {
+            EntryKind::Symlink => (
+                Some(String::from_utf8_lossy(&bytes).into_owned()),
+                Vec::new(),
+            ),
+            _ => (None, bytes),
+        };
+        sink(
+            label,
+            EntryMeta {
+                mode: mode & 0o7777,
                 kind,
                 link_target,
                 size,
@@ -329,6 +411,31 @@ mod tests {
         builder.into_inner().unwrap()
     }
 
+    fn zip_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, bytes) in files {
+            w.start_file(*name, opts).unwrap();
+            w.write_all(bytes).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    /// zip's writer masks `unix_permissions` to the low nine bits, so
+    /// a symlink or a setuid entry cannot be built through its API.
+    /// Patch the mode into the central directory's external-attributes
+    /// field, which is where a reader looks for it.
+    fn zip_with_mode(name: &str, body: &[u8], mode: u32) -> Vec<u8> {
+        let mut bytes = zip_bytes(&[(name, body)]);
+        let cd = bytes
+            .windows(4)
+            .position(|w| w == [0x50, 0x4b, 0x01, 0x02])
+            .expect("central directory header");
+        bytes[cd + 38..cd + 42].copy_from_slice(&(mode << 16).to_le_bytes());
+        bytes
+    }
+
     fn collect(path: &Path, work: &Path) -> Vec<(String, Vec<u8>)> {
         let mut out = Vec::new();
         for_each_archive_file(path, work, &mut |label, bytes| {
@@ -391,6 +498,136 @@ mod tests {
         let files = collect(&tarball, tmp.path());
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].0, "a/x.c");
+    }
+
+    #[test]
+    fn zip_enumerates_regular_files() {
+        // An .xpi is a zip. Before this was handled, the tar reader
+        // met "PK\x03\x04" and the gate blocked the target with a
+        // tar checksum error.
+        let tmp = tempfile::tempdir().unwrap();
+        let xpi = tmp.path().join("addon.xpi");
+        std::fs::write(
+            &xpi,
+            zip_bytes(&[
+                ("manifest.json", b"{\"manifest_version\":2}"),
+                ("LICENSE", b"GPL-3.0-or-later"),
+            ]),
+        )
+        .unwrap();
+        let files = collect(&xpi, tmp.path());
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].0, "manifest.json");
+        assert_eq!(files[1].0, "LICENSE");
+        assert_eq!(files[1].1, b"GPL-3.0-or-later");
+    }
+
+    #[test]
+    fn zip_directory_entries_are_not_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("src.zip");
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        w.add_directory("_metadata/", opts).unwrap();
+        w.start_file("_metadata/verified_contents.json", opts).unwrap();
+        w.write_all(b"{}").unwrap();
+        std::fs::write(&archive, w.finish().unwrap().into_inner()).unwrap();
+
+        let files = collect(&archive, tmp.path());
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "_metadata/verified_contents.json");
+
+        let mut kinds = Vec::new();
+        for_each_archive_entry(&archive, tmp.path(), &mut |label, meta, _| {
+            kinds.push((label, meta.kind));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(kinds[0].1, EntryKind::Directory);
+    }
+
+    #[test]
+    fn zip_symlink_reports_its_target_not_its_bytes() {
+        // A zip stores a symlink's target as the entry's content,
+        // with S_IFLNK in the external attributes. The malware
+        // gate's archive.anomaly rule reads link_target, so the
+        // target has to arrive there and not as file bytes.
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("link.zip");
+        std::fs::write(
+            &archive,
+            zip_with_mode("etc-passwd", b"/etc/passwd", 0o120777),
+        )
+        .unwrap();
+
+        let mut seen = Vec::new();
+        for_each_archive_entry(&archive, tmp.path(), &mut |label, meta, bytes| {
+            seen.push((label, meta, bytes));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].1.kind, EntryKind::Symlink);
+        assert_eq!(seen[0].1.link_target.as_deref(), Some("/etc/passwd"));
+        assert!(seen[0].2.is_empty());
+        // The license path drops it: no text, nothing to detect.
+        assert_eq!(collect(&archive, tmp.path()).len(), 0);
+    }
+
+    #[test]
+    fn zip_setuid_bit_survives_to_the_sink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("suid.zip");
+        std::fs::write(
+            &archive,
+            zip_with_mode("bin/helper", b"\x7fELF", 0o104755),
+        )
+        .unwrap();
+
+        let mut modes = Vec::new();
+        for_each_archive_entry(&archive, tmp.path(), &mut |_, meta, _| {
+            modes.push(meta.mode);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(modes, vec![0o4755]);
+    }
+
+    #[test]
+    fn zip_oversize_entry_contributes_its_head_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let big = vec![b'x'; MAX_SCAN_FILE_BYTES + 4096];
+        let archive = tmp.path().join("big.zip");
+        std::fs::write(
+            &archive,
+            zip_bytes(&[("blob.bin", big.as_slice()), ("after.c", b"int y;")]),
+        )
+        .unwrap();
+        let files = collect(&archive, tmp.path());
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].1.len(), MAX_SCAN_FILE_BYTES);
+        assert_eq!(files[1].0, "after.c");
+        assert_eq!(files[1].1, b"int y;");
+    }
+
+    #[test]
+    fn container_detection_covers_every_magic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cases: &[(&str, &[u8], Container)] = &[
+            ("a.gz", &[0x1f, 0x8b, 0x08, 0x00], Container::Gzip),
+            ("a.xz", &[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00], Container::Xz),
+            ("a.bz2", b"BZh9", Container::Bzip2),
+            ("a.zst", &[0x28, 0xb5, 0x2f, 0xfd], Container::Zstd),
+            ("a.zip", &[0x50, 0x4b, 0x03, 0x04], Container::Zip),
+            ("empty.zip", &[0x50, 0x4b, 0x05, 0x06], Container::Zip),
+            ("spanned.zip", &[0x50, 0x4b, 0x07, 0x08], Container::Zip),
+            ("a.tar", b"ustar ", Container::PlainTar),
+        ];
+        for (name, magic, want) in cases {
+            let p = tmp.path().join(name);
+            std::fs::write(&p, magic).unwrap();
+            assert_eq!(detect_container(&p).unwrap(), *want, "{name}");
+        }
     }
 
     #[test]

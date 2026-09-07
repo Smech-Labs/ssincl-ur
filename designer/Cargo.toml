@@ -89,6 +89,10 @@ zstd = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 lzma-rs = { version = "0.3", default-features = false }
 bzip2 = "0.4"
+# A zip is a source archive too (an `.xpi` add-on, a GitHub source
+# download), and the scan gate fails closed on anything it cannot
+# enumerate. Same pin and features as autobuilder-core's unpack stack.
+zip = { version = "2", default-features = false, features = ["deflate"] }
 base64 = { version = "0.22", default-features = false, features = ["std"] }
 # recipe_lint L12: validate [recipe].license_hint as a real SPDX
 # expression at authoring time. Same pin as autobuilder-license /
