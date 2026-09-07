@@ -33,6 +33,7 @@ mod base_sync;
 mod buildroot_config;
 mod clock;
 mod closed_check;
+mod compose_converge;
 mod compositions;
 mod config;
 mod converge_gate;
@@ -72,6 +73,10 @@ pub use attestation::{AttestationInput, emit as emit_attestation};
 pub use base_sync::{RepoSyncFailure, RepoSyncReport, SyncReport, cache_root_for, sync_all};
 pub use federation_gc::{CacheSweepReport, sweep_cache};
 pub use closed_check::{ClosedReport, check_native_closed, check_round_closed, report_round_closed};
+pub use compose_converge::{
+    Assessment, ClosureResolver, PkgResolver, Report as ComposeReport, Verdict,
+    assess as assess_composition, converge_once as compose_converge_once,
+};
 pub use compositions::{
     CompositionProblem, CompositionRef, Kind as CompositionKind, RepoRef, Scan as CompositionScan,
     scan as scan_compositions,

@@ -167,17 +167,38 @@ impl Daemon {
                 ))
             }
         };
+        // Composition dispatch is enabled only when the descriptor
+        // directory exists. A build-only host then refuses every
+        // composition by name and answers the endpoints "not configured",
+        // which reads better than an empty list that cannot distinguish
+        // "none yet" from "wrong host".
+        let compositions_root = {
+            let root = config.compositions_root();
+            if root.is_dir() {
+                Some(root)
+            } else {
+                eprintln!(
+                    "compose: {} absent; composition dispatch and the \
+                     compositions endpoints are disabled",
+                    root.display()
+                );
+                None
+            }
+        };
+
         // The scheduler shares the harness with the executor so
         // cancel_run can SIGKILL a Running job's worker; the executor's
         // wait() then transitions it to Cancelled.
-        let scheduler: Arc<dyn Scheduler> = Arc::new(
-            LocalScheduler::new(
-                config.registries.clone(),
-                config.stage_repos.clone(),
-                store.clone(),
-            )
-            .with_harness(harness.clone()),
-        );
+        let mut local = LocalScheduler::new(
+            config.registries.clone(),
+            config.stage_repos.clone(),
+            store.clone(),
+        )
+        .with_harness(harness.clone());
+        if let Some(root) = &compositions_root {
+            local = local.with_compositions_root(root.clone());
+        }
+        let scheduler: Arc<dyn Scheduler> = Arc::new(local);
         let run_record_sink: Arc<dyn crate::publisher::StageRepoPublisher> = Arc::new(
             crate::publisher_fs::FilesystemPublisher::from_stage_repo_configs(&config.stage_repos),
         );
@@ -218,6 +239,13 @@ impl Daemon {
                     .map(|p| crate::layout::LayoutWriter::new(p)),
             )),
             converge: config.converge.clone(),
+            compose: config.compose.clone(),
+            // Present only when the descriptor directory exists. A
+            // build-only host answers the compositions endpoints with "not
+            // configured", which reads better than an empty list that
+            // cannot say whether it means "none yet" or "wrong host".
+            compositions_root: compositions_root.clone(),
+            images_root: compositions_root.as_ref().map(|_| config.images_root()),
             events: bus,
             state_dir: config.state_dir.clone(),
             source_diff: Arc::new(crate::source_diff::SourceDiffCache::new(
@@ -311,6 +339,13 @@ impl Daemon {
         // recipes missing at their current N-V-R whose build-deps are
         // present. Enabled by default; see docs/design/rebuilds.md
         // "Convergence".
+        // Background composition drift sweep. Recomposes an image when its
+        // descriptor or its resolved closure has moved, rate-limited by
+        // compose.hold_off_secs. Only when the descriptor directory exists.
+        if self.config.compose.enabled && self.app_state.compositions_root.is_some() {
+            tokio::spawn(compose_converge_loop(self.app_state.clone()));
+        }
+
         if self.config.converge.enabled {
             tokio::spawn(converge_loop(self.app_state.clone()));
             // Provisional-pins reconciler. A registry pin can move with no
@@ -757,6 +792,103 @@ async fn converge_loop(app: AppState) {
             si.request_refresh();
         }
     }
+}
+
+/// Background composition drift sweep.
+///
+/// Same shape as [`converge_loop`], and for the same reason: an interval
+/// tick bounds how stale a drift check can get, and a wake on the event bus
+/// makes "a package landed in Base, so recompose" prompt without any extra
+/// plumbing -- a build completion is exactly when a closure may have moved.
+///
+/// The debounce is shared with convergence: a wave of builds finishing
+/// together should drive one pass, not one pass each.
+async fn compose_converge_loop(app: AppState) {
+    let period = std::time::Duration::from_secs(app.compose.interval_secs.max(1));
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut rx = app.events.subscribe();
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {}
+            ev = rx.recv() => match ev {
+                Ok(msg) if is_build_completion(&msg.event) => {}
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+        tokio::time::sleep(CONVERGE_EVENT_DEBOUNCE).await;
+        while rx.try_recv().is_ok() {}
+
+        let report = compose_converge_pass(&app).await;
+
+        // Log a dispatch, and also a pass that held something off or could
+        // not resolve something -- a loop quietly sitting on a suppressed
+        // composition otherwise looks identical to "all done".
+        if !report.dispatched.is_empty() || report.held_off > 0 || report.unresolvable > 0 {
+            eprintln!(
+                "compose-converge: dispatched {} composition(s) ({} held off, {} unresolvable)",
+                report.dispatched.len(),
+                report.held_off,
+                report.unresolvable
+            );
+            for a in report.assessed.iter() {
+                if let crate::compose_converge::Verdict::Unresolvable { error } = &a.verdict {
+                    eprintln!("compose-converge: {} unresolvable: {error}", a.composition);
+                }
+            }
+        }
+    }
+}
+
+/// One sweep pass, off-reactor.
+///
+/// The pass resolves a closure per composition by running `pkg compose
+/// --dry-run`, which is a subprocess and a filesystem walk -- neither
+/// belongs on the async runtime's threads.
+async fn compose_converge_pass(app: &AppState) -> crate::compose_converge::Report {
+    let Some(root) = app.compositions_root.clone() else {
+        return crate::compose_converge::Report::default();
+    };
+    let cfg = app.compose.clone();
+    let store = app.store.clone();
+    let scheduler = app.scheduler.clone();
+
+    // Fill toward the cap rather than firing the whole drifted set: a
+    // composition writes gigabytes, and two disk images at once mostly
+    // contend for the same disk.
+    let in_flight = store
+        .list_jobs(&crate::state::JobFilter {
+            state: Some(autobuilder_api::JobState::Running),
+            ..Default::default()
+        })
+        .map(|jobs| {
+            jobs.iter()
+                .filter(|j| j.kind == autobuilder_api::JobKind::Compose)
+                .count()
+        })
+        .unwrap_or(0);
+    let budget = cfg.max_in_flight.saturating_sub(in_flight);
+    if budget == 0 {
+        return crate::compose_converge::Report::default();
+    }
+
+    let now = crate::compose_converge::parse_rfc3339_epoch(&crate::clock::now_rfc3339())
+        .unwrap_or(0);
+    tokio::task::spawn_blocking(move || {
+        crate::compose_converge::converge_once(
+            &cfg,
+            &root,
+            store.as_ref(),
+            &scheduler,
+            &crate::compose_converge::PkgResolver,
+            now,
+            budget,
+        )
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Poll cadence for the event republish loop. Matched to the log-tail

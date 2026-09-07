@@ -70,6 +70,14 @@ pub struct AppState {
     /// Convergence policy (arch + concurrency cap) shared by the
     /// daemon driver and the `POST /api/v1/converge` one-shot.
     pub converge: ConvergeConfig,
+    /// Composition drift-sweep policy plus the image-store roots, shared by
+    /// the daemon's sweep and the `/api/v1/compositions` handlers.
+    pub compose: crate::config::ComposeConfig,
+    /// `<state_dir>/../compositions`. `None` on a build-only host, where
+    /// the compositions endpoints answer "not configured".
+    pub compositions_root: Option<std::path::PathBuf>,
+    /// `<state_dir>/../images`. `None` for the same reason.
+    pub images_root: Option<std::path::PathBuf>,
     pub events: Arc<crate::event_bus::EventBus>,
     /// State directory root. The `/jobs/{id}/log` handler reads
     /// `<state_dir>/logs/<job-id>.log` from here -- the same path
