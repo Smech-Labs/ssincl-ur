@@ -1,0 +1,16 @@
+[package]
+name = "fixed-point"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "The manifest content-comparison rule that decides a bootstrap fixed point: the package coordinate, the per-file content map and its files_root digest, the per-target delta, and the whole-set comparison. Shared by the dispatcher's round driver (attestation) and dispatch-tui's triple-double check."
+
+[lib]
+name = "fixed_point"
+
+[dependencies]
+pkg-format = { path = "../pkg-format" }
+sha2 = { workspace = true }
+hex = { workspace = true }
