@@ -1,10 +1,128 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/dispatch-tui.md"
-progress_pct = 85
+progress_pct = 88
 last_invocation_works = true
-last_updated = "2026-09-05"
+last_updated = "2026-09-06"
 notes = """
+2026-09-06 (the compare tab -- Buildroot-N.(a,b,c)):
+
+Fifth operation: the triple-double. `bootstrap-rebuild.md` calls a wave
+converged at N.(R-2) == N.(R-1) == N.R -- two consecutive boundaries at a
+fixed point, which is the property that makes the tip blessable, where one
+equality only says a round reproduced its predecessor.
+`buildroot-rollover.md` reduces that to "two `compare` calls over the last
+two boundaries" and, until the daemon's round driver grows past its
+two-leg `stage1`/`stage2` shape (gap G1), leaves it to be run by hand one
+pair at a time. This is the read-only half of G1: tab 5, and a `compare`
+verb whose exit status is the verdict.
+
+Nothing asks the daemon. Rounds come from topology.toml and content from
+the repo trees, the same rule the verify sweep runs under, and for the
+same reason: a round comparison is a statement about bytes on disk and
+has to stay answerable when the daemon that produced them is not. There
+is no triple endpoint to ask anyway -- POST /api/v1/round is the two-leg
+driver.
+
+The substance is that a flat divergence count is true and useless. Round
+5.5 mid-convergence holds 606 of 5.4's 1642 targets, and
+"1036 targets diverged" reads as "run another round" when the answer is
+"wait" -- an expensive wrong answer, because a round is hours. So the
+drifts are classified and only one class survives waiting:
+
+  content  both rounds built it and the bytes differ. The fixed-point
+           failure. Another round.
+  added    the later round has a target the earlier does not: the target
+           set moved mid-wave (a recipe bump landed), so the two rounds
+           are no longer the same comparison. The runbook's "both must
+           report PASSED over the same target count". Waiting does not
+           fix it; restarting the wave against one registry sha does.
+  absent   the later round has not built it yet. Ordinary.
+
+Verdict is the worst class present, content first, and the drift list is
+sorted the same way -- three genuine divergences under a thousand absents
+in coordinate order would never be read. `filling` deliberately does not
+paint its band: it is the ordinary state of every wave in progress, and a
+band that is coloured for weeks is one nobody reads by the time it means
+something.
+
+The chain check is the part that had to be redone. Three repos that are
+not a floor chain prove nothing -- two rounds built against the same floor
+agree trivially -- so the tab refuses a verdict over a broken chain. The
+first implementation read `buildroot_repo` out of the topology and
+immediately called the live gen-5 wave "not a wave chain": 5.1..5.4 are
+detached (the previous entry records them being recreated that way), so
+the topology has no floor to read. A red banner over a healthy wave, and
+the exact false positive the anchor check was fixed for.
+
+The rounds know their own lineage. Every build writes a provenance record
+whose `[buildroot]` header names the `buildroot_repo` its floor inputs
+came from (`docs/design/buildroot-attestation.md`), and that survives
+detach. The check samples 25 records per round -- spread across the
+targets by stride, not taken off the front, because a floor repointed
+part-way through a round only shows in the builds after it -- and reads
+the header. Topology is the fallback when a round has no provenance at
+all. Broken (names the wrong floor, or names two) vetoes the verdict;
+unknown and assumed annotate it and do not. Reporting the second as the
+first is what put the banner over the healthy wave.
+
+Cost forced a two-pass shape. Holding three rounds of manifests would be
+several hundred thousand file entries, so each target reduces to payload
+sha256 plus a files_root -- sha256 over its sorted NUL-separated
+path-and-content-token lines, computed exactly as
+`dispatcher::fixed_point::files_root` does, so a value here is the one
+the attestation records. The few targets that
+differ are re-read to localize, and only for the selected row. 3772
+manifests in 1.0s.
+
+`fixed_point.rs` is the authority for the comparison and this is a second
+implementation of it, for the reason `TopoRepo` was: `dispatcher` is
+api_stable = false and would drag tokio, axum and rusqlite into a binary
+whose point is to be small enough to trust. Flagged rather than resolved
+-- factoring it into a shared crate is cross-component and the
+maintainer's call.
+
+That reader is now shared inside this crate at least: `TopoRepo` and its
+`Topology` moved out of `ops/verify.rs` into `ops/topology.rs` with
+`buildroot_repo` added, rather than being copied a second time.
+
+The frame is budgeted against the lines actually drawn rather than a
+constant. Every block above the drift list is variable height -- a
+wrapped verdict, a chain explanation, an unreadable-manifest warning --
+and a frame one line too tall scrolls the terminal, which pushes the
+title off the top and tears every band below it. A test drives the worst
+case (divergence + unreadable manifest + an open detail block) at five
+terminal sizes and requires the frame plus its key line to fit. `clip` is
+the backstop for when the blocks above outgrow a short terminal on their
+own. The old 15/13/17-line constants in the other tabs are unchanged;
+this is not a drive-by.
+
+A manifest that will not parse is counted, not dropped, and vetoes a
+clean verdict: reporting a triple-double over a target set that quietly
+shrank is the wrong way to be wrong here. Same for an unreadable
+directory under `pkgs/`, which against a tree owned by the daemon's user
+would otherwise read as a round that is merely filling.
+
+Live, at the time of writing: 5.3 == 5.4 exactly over 1642 targets -- the
+first leg of the triple-double already holds -- and 5.5 is filling with
+nothing built so far differing. The wave is converging as it should:
+5.1 -> 5.2 has 249 content divergences, 5.2 -> 5.3 has 144, 5.3 -> 5.4
+has none. 5.1 -> 5.2 also carries 15 absent and 3 added, so a recipe
+moved during that round.
+
+Tests: 16 in tests/compare_ops.rs over the classification rules (filling
+vs diverged in both directions, grew, localization down to a symlink
+target, an unparseable manifest, a round with no tree at all, selection
+refusals) and the chain in all four states -- including the detached-wave
+regression, which is the one that matters. Plus 11 over the tab. Crate
+total 128.
+
+Not done: the attestation. `compare` reports, it does not write --
+emitting the signed attestation on a pass is the round driver's job and
+belongs in the dispatcher, not in a console. Cancelling a run mid-sweep,
+same as verify. And the detail block is dropped on an 80x24 terminal when
+a wrapped verdict has eaten the room; it appears as soon as there is any.
+
 2026-09-05 (the services tab):
 
 Feature 2 from the original ask: unit state and socket reachability, as a
