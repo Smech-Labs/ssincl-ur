@@ -461,3 +461,163 @@ fn interrupted_mode_change_with_every_rename_landed() {
     );
     assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
 }
+
+// ---------------------------------------------------------------------
+// The first fail point, `after-plan-write`: plan.toml is durable and
+// nothing has been renamed yet. Every id the plan names is still exactly
+// where the transaction found it, so recovery must put nothing back and,
+// crucially, must take nothing away.
+//
+// The shape that bites is an id on both sides of the transaction -- the
+// ordinary same-id upgrade. Rolling back its add means "drop the
+// manifest at installed/<rel>", but in this window that manifest is the
+// pre-commit one: the remove loop, which runs first, never moved it to
+// backup/. There is no other copy of it anywhere.
+// ---------------------------------------------------------------------
+
+fn assert_pre_upgrade(s: &pkg_state::State, why: &str) {
+    let pre = PackageId::new(PRE, "bin");
+    assert_eq!(s.list().count(), 1, "{why}: exactly the pre-state package");
+    assert_eq!(
+        s.get(&pre).map(|m| m.package.version.as_str()),
+        Some("1.0.0"),
+        "{why}: the pre-commit manifest, not the upgrade's"
+    );
+}
+
+#[test]
+fn interrupted_upgrade_before_any_rename_keeps_the_installed_manifest() {
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let mut child = sc.spawn_parked("upgrade-then-commit", Some("after-plan-write"));
+
+    let reader = pkg_state::open_readonly(state_root).expect("a reader must not need the lock");
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    assert_pre_upgrade(&reader, "plan written, no rename attempted");
+
+    let recovered = pkg_state::open(state_root).expect("writer recovery");
+    assert_pre_upgrade(&recovered, "writer recovery agrees with the reader");
+    assert!(
+        state_root
+            .join("installed/preinstalled/bin/manifest.toml")
+            .exists(),
+        "the only copy of the pre-commit manifest must still be there"
+    );
+    assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
+}
+
+#[test]
+fn interrupted_swap_before_any_rename_keeps_the_installed_manifest() {
+    // Same window, distinct ids on the two sides: nothing to drop, the
+    // removed package is still in place.
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let mut child = sc.spawn_parked("swap-then-commit", Some("after-plan-write"));
+
+    let reader = pkg_state::open_readonly(state_root).expect("a reader must not need the lock");
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    assert_pre_state(&reader, "plan written, no rename attempted");
+
+    let recovered = pkg_state::open(state_root).expect("writer recovery");
+    assert_pre_state(&recovered, "writer recovery agrees with the reader");
+    assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
+}
+
+#[test]
+fn interrupted_mode_change_before_any_rename_keeps_the_installed_manifest() {
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let mut child = sc.spawn_parked("mode-change-then-commit", Some("after-plan-write"));
+
+    let reader = pkg_state::open_readonly(state_root).expect("a reader must not need the lock");
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    assert_pre_mode(&reader, "plan written, no rename attempted");
+
+    let recovered = pkg_state::open(state_root).expect("writer recovery");
+    assert_pre_mode(&recovered, "writer recovery agrees with the reader");
+    assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
+}
+
+#[test]
+fn interrupted_upgrade_between_the_rename_loops_restores_the_old_manifest() {
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let mut child = sc.spawn_parked("upgrade-then-commit", Some("after-removes-before-adds"));
+
+    let reader = pkg_state::open_readonly(state_root).expect("a reader must not need the lock");
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    assert_pre_upgrade(&reader, "mid-commit, between the rename loops");
+
+    let recovered = pkg_state::open(state_root).expect("writer recovery");
+    assert_pre_upgrade(&recovered, "writer recovery agrees with the reader");
+    assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
+}
+
+#[test]
+fn interrupted_upgrade_with_every_rename_landed_rolls_back_to_the_old_manifest() {
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let mut child = sc.spawn_parked("upgrade-then-commit", Some("after-fsync-before-marker"));
+
+    let reader = pkg_state::open_readonly(state_root).expect("a reader must not need the lock");
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    assert_pre_upgrade(&reader, "renames done, applied marker not written");
+
+    let recovered = pkg_state::open(state_root).expect("writer recovery");
+    assert_pre_upgrade(&recovered, "writer recovery agrees with the reader");
+    assert_staging_empty(state_root, "recovery must clean up the orphan txn dir");
+}
+
+#[test]
+fn a_rollback_that_is_itself_interrupted_can_be_replayed() {
+    // roll_back_per_plan runs inside State::open and can be killed
+    // partway. Replaying it must be a no-op over what it already did:
+    // once the backed-up manifest is back at installed/<rel>, a second
+    // pass must not treat it as the add's and delete it.
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let mut child = sc.spawn_parked("upgrade-then-commit", Some("after-fsync-before-marker"));
+    child.kill().expect("SIGKILL helper");
+    let _ = child.wait();
+
+    // What an interrupted rollback leaves: the restore for the one id
+    // has completed (its backup is gone, the old manifest is back) but
+    // the txn dir has not been cleaned up, so the next open replays it.
+    let txn_dir = state_root
+        .join("installed.staging")
+        .read_dir()
+        .unwrap()
+        .next()
+        .expect("the killed commit left its txn dir")
+        .unwrap()
+        .path();
+    let backup = txn_dir.join("backup/preinstalled/bin/manifest.toml");
+    let target = state_root.join("installed/preinstalled/bin/manifest.toml");
+    std::fs::rename(&backup, &target).expect("finish the restore by hand");
+
+    let recovered = pkg_state::open(state_root).expect("replayed recovery");
+    assert_pre_upgrade(&recovered, "a replayed rollback must not undo itself");
+    assert_staging_empty(state_root, "and must still clean up the orphan txn dir");
+}

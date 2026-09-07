@@ -16,6 +16,9 @@
 //                                "crash-test:bin" in one transaction, so
 //                                both halves of the commit's rename order
 //                                are in play
+//        upgrade-then-commit  -- remove "preinstalled:bin" AND add it
+//                                back at 2.0.0, still single-instance:
+//                                one id on both sides of the commit
 //        mode-change-then-commit -- remove single-instance
 //                                "preinstalled:bin" AND add it back as a
 //                                multi-installable 2.0.0-1, in one
@@ -118,6 +121,14 @@ fn main() {
             txn.remove(&PackageId::new("preinstalled", "bin"))
                 .expect("remove");
             txn.add(manifest("crash-test", "bin")).expect("add");
+            txn.commit().expect("commit");
+        }
+        "upgrade-then-commit" => {
+            txn.remove(&PackageId::new("preinstalled", "bin"))
+                .expect("remove");
+            let mut m = manifest("preinstalled", "bin");
+            m.package.version = "2.0.0".into();
+            txn.add(m).expect("add");
             txn.commit().expect("commit");
         }
         "mode-change-then-commit" => {
