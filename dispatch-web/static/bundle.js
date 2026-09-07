@@ -16003,8 +16003,7 @@
 
   // A top-level anchor that reveals a hover menu of related siblings.
   // The anchor itself navigates (to the group's hot member); the menu
-  // holds the warm/cold siblings one hop away. convergence is omitted
-  // on purpose -- the header converge badge already deep-links to it.
+  // holds the warm/cold siblings one hop away, hottest first.
   function navGroup(anchorHref, anchorLabel, items) {
     const group = h(
       "span",
@@ -16047,10 +16046,16 @@
     return h(
       "nav",
       null,
-      navGroup("#/", "activity", [["#/audit", "audit"]]),
+      // One group for everything about a build: what a wave is doing now
+      // (convergence), what it has done (runs), and the two logs of what
+      // happened (activity, audit). Activity is still the landing view --
+      // `#/` is where the app opens -- but it no longer needs a top-level
+      // slot of its own to get back to.
       navGroup("#/builds", "builds", [
-        ["#/runs", "runs"],
         ["#/convergence", "convergence"],
+        ["#/runs", "runs"],
+        ["#/", "activity"],
+        ["#/audit", "audit"],
       ]),
       navGroup("#/designer", "designer", [
         ["#/closures", "closures"],

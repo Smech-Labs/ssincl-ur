@@ -5,6 +5,19 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-09-07"
 notes = """
+2026-09-07 (activity and audit move under builds): both are logs OF
+builds, and activity held a top-level slot mostly because it is the
+landing view. The builds group is now the whole story of a wave in
+reading order -- convergence (what it is doing), runs (what it has
+done), activity and audit (what happened) -- and `#/` still opens on
+activity, so nothing lost a way in.
+
+The nav test's route list gained #/runs, #/convergence and #/audit.
+Their being one hop inside a group is exactly what hides a dropped
+entry: the group still renders, one item shorter, and no view function
+went missing to notice. Confirmed the assertion fails with the
+convergence entry removed.
+
 2026-09-07 (activity filters a composition build apart from a package
 build): the feed already tagged them -- `eventsFromJobs` emits kind
 `compose` for a compose job and `build` for a package job -- but the

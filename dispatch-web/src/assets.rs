@@ -160,7 +160,20 @@ mod tests {
         let end = js[start..].find("\n  }").expect("buildNav ends") + start;
         let nav = &js[start..end];
 
-        for route in ["#/registries", "#/packages", "#/compositions", "#/images", "#/sets"] {
+        // #/runs, #/convergence and #/audit live one hop inside the
+        // builds group rather than at the top level, which is exactly
+        // the shape that hides a dropped entry: the group still renders,
+        // just one item shorter.
+        for route in [
+            "#/registries",
+            "#/packages",
+            "#/compositions",
+            "#/images",
+            "#/sets",
+            "#/runs",
+            "#/convergence",
+            "#/audit",
+        ] {
             assert!(nav.contains(route), "buildNav does not offer {route}");
         }
 
