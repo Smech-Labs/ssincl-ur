@@ -19,7 +19,7 @@ What's shipped (in-tree, end-to-end-tested):
 - **TokenVerifier** -- `PasetoTokenVerifier` v4 public + role hierarchy + scope glob.
 - **SigningService** -- `HotSigningService` (in-memory Ed25519 keys per role; production swap target documented).
 - **LayerExecutor** -- walks runs through layers, mode-specific failure semantics (release abort vs bootstrap continue), publishes `StateChange` events to the in-process `EventBus`.
-- **HTTP+SSE API** -- `axum` 0.8 over `tokio::net::UnixListener` at `config.socket_path`. Every endpoint from `design/autobuilder-pipeline.md` wired and tested (`GET/POST /jobs`, `GET /jobs/{id}`, `DELETE /jobs/{id}`, `GET /jobs/{id}/events` (replay + live tail via broadcast), `GET /jobs/{id}/log` (replay; `?live=true` opt-in for file-poll live tail), `GET /registries`, `GET /registries/{name}/recipes` (Viewer; lists each recipe directory under the registry's local_path), `GET /registries/{name}/recipes/{recipe}` (Viewer; verbatim recipe.toml plus a `patches` list derived from its `[[patch]]` array and a `files` list for every other file under the recipe directory), `POST /registries/{name}/refresh`, `GET /audit` (Viewer-readable in v0; see note below)).
+- **HTTP+SSE API** -- `axum` 0.8 over `tokio::net::UnixListener` at `config.socket_path`. Every endpoint from `design/autobuilder-pipeline.md` wired and tested (`GET/POST /jobs`, `GET /jobs/{id}`, `DELETE /jobs/{id}`, `GET /jobs/{id}/events` (replay + live tail via broadcast), `GET /jobs/{id}/log` (replay; `?live=true` opt-in for file-poll live tail), `GET /registries`, `GET /registries/{name}/recipes` (Viewer; lists each recipe directory under the registry's local_path), `GET /registries/{name}/recipes/{recipe}` (Viewer; verbatim recipe.toml plus a `patches` list derived from its `[[patch]]` array and a `files` list for every other file under the recipe directory), `POST /registries/{name}/refresh`, `GET /compositions` (Viewer; the descriptor scan, each entry carrying its last published build and its drift state), `GET /compositions/{name}` (Viewer; identity plus the verbatim `composition.toml` and the build history), `POST /compositions/{name}/compose` (Operator; queue a compose run, ignoring the hold-off -- a human asking is not the sweep guessing -- and audited like any privileged action), `GET /audit` (Viewer-readable in v0; see note below)).
 - **Audit log** -- `audit_append` called on every successful privileged action (dispatch / cancel / registry-refresh) with stable per-token fingerprint.
 - **Worker pipeline (demo)** -- subprocess reads config + state, synthesises a deterministic payload + minimal pkg-meta TOML, hands to publisher. Real builds replace `synthesize_artifact`.
 - **Config** -- TOML round-trip; `worker_mode = noop | subprocess`; optional `signing_key_seed_hex` per stage repo, or an authoritative `trust_key_dir` holding `<repo>.seed` (see `docs/design/topology-store.md`, "Phase 5a").
@@ -34,7 +34,7 @@ What's deferred to MVP:
 What's deferred to post-MVP (catalog-driven reframing):
 
 - Catalog-driven configuration: replace inline `registries` / `stage_repos` in the daemon TOML with a [catalog](../design/catalog.md) URL/ref pair, parsed via the [`catalog`](catalog.md) crate. Inline config remains supported during the transition; catalog wins when present.
-- Image-registry walking and composition dispatch via [`compose-registry`](compose-registry.md) and the `compose-*` backends, alongside the existing recipe-side flow.
+- Image-*registry* walking (the local and federated shapes) via [`compose-registry`](compose-registry.md). The descriptor-directory shape does not need it and is not deferred; see "Composition side" below.
 - Per-host config shape: per catalog.md, the daemon owns only `catalog.{url,ref,local_path}` and `hosts.stage_root`; everything else (which registries to walk, which trust roots to load, which signing endpoint to hit) cascades from the catalog.
 
 ## Purpose
@@ -51,11 +51,15 @@ then walks two parallel paths:
   subprocesses, publishes outputs to a
   [stage repo](../design/stage-repo.md), and drives the
   [bootstrap rebuild](../design/bootstrap-rebuild.md).
-- **Composition side.** For each `[[image_registry]]` in the catalog,
-  consumes an [image registry](../design/images.md), dispatches
-  per-image compositions in dependency order via
-  [`compose-registry`](compose-registry.md), and dispatches typed
-  `CompositionJob`s to the appropriate `compose-*` backend.
+- **Composition side.** Scans the descriptor directory at
+  `<state_dir>/compositions` ([images.md](../design/images.md),
+  "Descriptor directory"), notices when a descriptor or its resolved
+  closure has drifted, dispatches a compose job per composition, and
+  publishes the artifact to the
+  [image store](../design/image-store.md) at `<state_dir>/images`.
+  A compose job runs `pkg compose --composition=<file>` as a
+  subprocess rather than linking the `compose-*` backends; see
+  "Composition worker" below.
 
 Both paths share scheduler / worker / state / API machinery; only the
 job kind (build vs compose) and the dispatch target differ. The
@@ -126,10 +130,21 @@ post-MVP refactor decision.
 | `state`      | SQLite-backed state store: runs, jobs, layer_state,         |
 |              | log_pointers, tokens, audit, signatures. Job rows carry a   |
 |              | discriminant (build vs compose).                            |
-| `scheduler`  | Consume `BuildOrder` (from `autobuilder-deps`) or           |
-|              | `ComposeOrder` (from `compose-registry`); dispatch          |
+| `scheduler`  | Consume `BuildOrder` (from `autobuilder-deps`); dispatch    |
 |              | layer-by-layer; supervise per-layer barriers; write run     |
-|              | records. Build and compose runs are first-class peers.      |
+|              | records. Also dispatches compose jobs, which carry no       |
+|              | order (a descriptor directory has no inter-composition      |
+|              | edges) and so are one job per run. Build and compose runs   |
+|              | are first-class peers.                                      |
+| `compositions` | Scan `<state_dir>/compositions/*/composition.toml`.       |
+|              | Identity-only parse (name, description, type, arch,        |
+|              | version) plus the descriptor's content hash; unknown       |
+|              | fields ignored. An unreadable descriptor is listed with    |
+|              | its error, never fatal to the scan.                        |
+| `compose_converge` | The composition-side peer of `convergence`. Per       |
+|              | composition, compares the descriptor hash and the resolved |
+|              | closure fingerprint against the last published build;      |
+|              | dispatches on drift, subject to `compose.hold_off_secs`.   |
 | `worker`     | Spawn `dispatch worker --job <id>` subprocess               |
 |              | for both job kinds; the subcommand discriminates internally |
 |              | on the persisted job's kind. Capture stdout/stderr to log   |
@@ -143,9 +158,15 @@ post-MVP refactor decision.
 |              | under `Config.scratch_repo_root` with no TUF signer and no  |
 |              | path-immutability claim. `retract_package_nvra` is the      |
 |              | inverse of a canonical publish: drops pkg-meta files +      |
-|              | re-rolls TUF. Compose jobs write to their backend's output  |
-|              | directory; the publisher does not handle composed artifacts |
-|              | in v0.                                                      |
+|              | re-rolls TUF. Composed artifacts are not published here --  |
+|              | see `publisher_images`.                                     |
+| `publisher_images` | Image-store writes for compose jobs: stage the       |
+|              | artifact under `<state_dir>/images/<composition>/builds/`, |
+|              | write and sign `image.json`, swap `latest`, rewrite        |
+|              | `index.json`. Separate from `FilesystemPublisher` because  |
+|              | that type's whole contract is TUF roll-forward, which an   |
+|              | image has nothing to do with. See                          |
+|              | [`image-store.md`](../design/image-store.md).              |
 | `api`        | HTTP+JSON+SSE server: routes, request handlers, SSE         |
 |              | streams over `tokio::sync::broadcast`.                      |
 | `auth`       | PASETO v4 public token verification; role + scope checks.   |
@@ -271,6 +292,13 @@ pub struct Config {
     pub max_parallel_builds: usize,
     pub max_parallel_composes: usize,
     pub auth_verify_key_hex: String,
+    // Composition-side scheduler policy. Operator-owned, in
+    // /etc/dispatcher/dispatch.toml: a descriptor says WHAT to compose,
+    // this says how often the daemon is willing to. Never a descriptor
+    // field -- see ComposeConfig below.
+    pub compose: ComposeConfig,
+    // The `pkg` binary a compose job execs. Default /usr/bin/pkg.
+    pub pkg_binary: PathBuf,
     // Fleet-default seccomp deny action for every build sandbox:
     // "fatal" (default; blocked syscall -> SIGSYS + coredump), "softgap"
     // (dangerous syscalls still die, the unclassified gap tail returns
@@ -302,6 +330,24 @@ pub struct RegistryConfig { pub name: String, pub git_url: String, pub local_pat
 pub struct StageRepoConfig { pub name: String, pub root: PathBuf, pub trust_root_path: PathBuf, pub retention_days: u32 }
 pub struct GcConfig { pub enabled: bool, pub work_retention_days: u32, pub max_kept_failures: usize, pub log_retention_days: u32, pub sweep_interval_secs: u64 }
 
+/// Composition-side scheduler policy. Shaped like `ConvergeConfig`, and
+/// every field defaults, so the `[compose]` section may be omitted.
+///
+/// `hold_off_secs` is the minimum gap between two builds of one
+/// composition: drift seen inside the window is suppressed, not
+/// forgotten, and the next pass past the window dispatches it. It lives
+/// here rather than in a `composition.toml` because it is a property of
+/// the machine doing the composing, not of the thing composed -- putting
+/// it in the descriptor would mean retuning the fleet's cadence by
+/// editing files a maintainer archives in git.
+pub struct ComposeConfig {
+    pub enabled: bool,          // default true
+    pub interval_secs: u64,     // default 300
+    pub max_in_flight: usize,   // default 1
+    pub hold_off_secs: u64,     // default 3600
+    pub keep_builds: usize,     // default 5; retention, per composition
+}
+
 pub fn load_config(path: &Path) -> Result<Config, Error>;
 
 pub trait StateStore: Send + Sync {
@@ -329,8 +375,7 @@ pub struct DispatchRequest {
 }
 
 pub struct ComposeDispatchRequest {
-    pub registry: RegistryName,
-    pub image: Option<ImageName>,      // None = every image in registry
+    pub composition: CompositionName,  // one descriptor under <state_dir>/compositions
     pub trigger: Trigger,
 }
 
@@ -352,7 +397,12 @@ pub trait SigningService: Send + Sync {
     fn sign_manifest(&self, key_role: SigningKeyRole, canonical_bytes: &[u8]) -> Result<Signature, Error>;
 }
 
-pub enum SigningKeyRole { StageHot, ReleaseTarget, Attestation }
+// `Image` signs an image store's `image.json`. Distinct from every repo
+// key on purpose: a repo key attests "this package is what the build
+// produced", the image key attests "this artifact is what the composition
+// produced", and one key for both would let a compromise of either surface
+// forge the other. See docs/design/image-store.md.
+pub enum SigningKeyRole { StageHot, ReleaseTarget, Attestation, Image }
 
 pub struct Daemon { /* opaque */ }
 
@@ -580,38 +630,74 @@ re-classified.
 [end of run] write run record; emit bootstrap attestation if applicable
 ```
 
-## Data flow at MVP (composition side, post-MVP)
+## Data flow (composition side)
 
 ```
-[trigger]   image-registry update / scheduled / manual API request
+[trigger]   compose_converge pass: an interval tick, or a wake on the
+            event bus when a build completed (a publish may have landed).
+            Also a manual POST /api/v1/compositions/{name}/compose.
     |
     v
-[scheduler] resolve image-registry git sha, call compose-registry::load,
-            resolve closures against the registry's repo_snapshot via
-            pkg-resolve, call compose-registry::order, persist Run +
-            per-image Jobs (kind=Compose) in SQLite
+[compose_converge] for each descriptor under <state_dir>/compositions:
+            hash composition.toml; run `pkg compose --composition=<f>
+            --json --dry-run` to resolve the closure; fingerprint it.
+            Dispatch if either differs from the last published build AND
+            that build finished more than compose.hold_off_secs ago.
     |
     v
-[per-layer loop]
-    spawn N worker subprocesses (one per image in this layer)
-        each worker:
-            dispatch to the right compose-* backend based on image kind
-            backend runs the compose-core pipeline:
+[scheduler] persist Run + one Job (kind=Compose) in SQLite. No order:
+            a descriptor directory has no inter-composition edges.
+    |
+    v
+[worker]    spawn `dispatch worker --job <id>`, which for a compose job
+            execs `pkg compose --composition=<f> --output=<staging>`.
+            pkg dispatches on [composition].type and runs the
+            compose-core pipeline in its own user namespace:
                 verify each pkg-meta signature
                 write_files (per-file payload hash verified)
                 apply_drops
-                run_triggers (prebake for offline kinds)
-                finalize_and_sign
-            stream events back via the per-job event file
-            exit 0 on success
-    wait for all workers in layer to exit
-    record the composed artifact under output_dir
-    loop
+                run_triggers (prebake)
+                finalize
+            stdout/stderr captured to the job log as for a build.
     |
     v
-[end of run] write run record; no stage-repo publish (composition
-            outputs are terminal artifacts, not packages).
+[publisher_images] rename staging into
+            <state_dir>/images/<composition>/builds/<job-id>/;
+            write image.json (identity, provenance, the full resolved
+            closure, per-file hashes); sign it with SigningKeyRole::Image;
+            swap `latest`; rewrite index.json. Record the build in
+            composition_builds so the next drift check is one query.
+    |
+    v
+[end of run] write run record. No stage-repo publish: a composed image
+            is a terminal artifact, not a package. See
+            [`image-store.md`](../design/image-store.md).
 ```
+
+### Composition worker
+
+A compose job execs the `pkg` binary rather than linking the four
+`compose-*` backends into the daemon. Three reasons, in order of
+weight:
+
+1. It keeps the authoritative `composition.toml` parser and its
+   refusal logic in exactly one place. A second parser in the daemon
+   would drift, and the failure mode of that drift is composing
+   something other than what `pkg compose` would have composed from
+   the same file -- silently.
+2. It satisfies "subprocess work only" without a second mechanism.
+3. `pkg compose` already enters a user namespace as uid 0, which
+   extraction needs for `chown` and setuid bits, so the daemon needs
+   no privilege it does not already have.
+
+The daemon therefore parses only *identity* out of a descriptor. Repos,
+trust keys, closure resolution and backend config are the subprocess's
+business.
+
+The cost is version skew between the daemon and the `pkg` on `PATH`.
+That is why `image.json` records the composing binary's version string:
+a skewed artifact stays identifiable after the fact. `Config.pkg_binary`
+names the binary; it defaults to `/usr/bin/pkg`.
 
 The API server runs throughout, exposing job/run state in real time
 and serving SSE event/log streams to subscribed clients regardless of
@@ -649,11 +735,20 @@ job kind.
   dangle / trust-root sha mismatches. Hot-reload via
   `POST /catalog/refresh` re-validates and atomically swaps; a
   validation failure keeps the prior catalog active.
-- **Compose (post-MVP):** End-to-end against a 3-image synthetic
-  registry (one base slice + one additive on top + one pkgtar);
-  verify each artifact lands in its output directory and matches its
-  manifest. Determinism: identical inputs -> identical output bytes
-  per backend.
+- **Compose:** The descriptor scan over a tempdir: a good descriptor,
+  one with no `composition.toml`, one that does not parse -- the last
+  two listed with their error rather than failing the scan.
+  Drift detection against a stubbed closure fingerprint: no drift ->
+  no dispatch; descriptor change -> dispatch; closure change ->
+  dispatch; either, inside `hold_off_secs` -> suppressed, and
+  dispatched by a later pass past the window (the suppression must be
+  a delay, never a loss). Publish write-order: a reader following
+  `latest` never sees a build lacking `image.json.sig`, and a crash
+  before the `latest` swap leaves a reapable orphan rather than a
+  visible half-image. Retention keeps N and never reaps `latest`.
+  End-to-end against a synthetic descriptor with a stub `pkg` binary:
+  the artifact, manifest and signature land, and the recorded closure
+  round-trips.
 
 ## Acceptance criteria for MVP
 
@@ -702,9 +797,14 @@ job kind.
 - **Catalog-driven config.** Inline `registries` / `stage_repos` in
   Config remain the v0 path. Catalog-driven config is the post-MVP
   direction; the two coexist during transition.
-- **Composition dispatch.** Image registries, `compose-registry`
-  walking, and `compose-*` worker subprocesses are post-MVP; v0 is
-  build-side only.
+- **Image registries.** The local and federated registry shapes, and
+  the `compose-registry` walking they need, stay out. The
+  descriptor-directory shape is what the daemon consumes; see
+  "Composition side".
+- **Backend linkage.** The daemon never links `compose-core` or a
+  `compose-*` backend. A compose job execs `pkg compose`.
+- **Image promotion.** Moving a published image between stores, or
+  mirroring one, is not the daemon's job.
 
 ## Phase exits
 
@@ -725,9 +825,10 @@ job kind.
   and stage repos. `POST /catalog/refresh` re-validates and swaps.
   Existing inline-config paths keep working; the test matrix grows
   to cover both shapes.
-- **Catalog-driven -> compose-capable:** Add `compose-registry`
-  parsing, `ComposeDispatchRequest`, `Scheduler::dispatch_compose`,
-  per-image worker subprocess that dispatches to the right
-  `compose-*` backend, and the `kind` discriminant on Job rows.
-  Bootstrap acceptance criteria stay green for build side; new
-  acceptance criteria for composition side.
+- **Catalog-driven -> compose-capable:** Add the `compositions`
+  descriptor scan, the `kind` discriminant on Job and Run rows, a
+  `composition_builds` table, `ComposeDispatchRequest` +
+  `Scheduler::dispatch_compose`, a worker branch that execs
+  `pkg compose`, `publisher_images`, `SigningKeyRole::Image`, and the
+  `compose_converge` drift sweep. Bootstrap acceptance criteria stay
+  green for build side; new acceptance criteria for composition side.

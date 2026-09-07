@@ -117,6 +117,20 @@ one binary:
   repos -- and the detail URL is keyed the same way:
   `#/packages/<name>/<version>/<release>`. (Recipes are
   keyed by name alone; only packages take an n-v-r.)
+  `GET /local/images` enumerates the
+  [image store](../design/image-store.md) under `<data-dir>/images/`,
+  reading each composition's `index.json`, and
+  `GET /local/images/{composition}/{build}` projects one build's
+  `image.json` -- identity, provenance, the recorded closure and the
+  per-file hashes. Images are read locally for the same reason
+  packages are: the store is a projection of files under the data
+  dir, and the daemon holds nothing about a published build that the
+  build's own manifest does not already say. Compositions are the
+  other half of that pair and go the other way -- `#/compositions`
+  calls the daemon's `/api/v1/compositions`, because a descriptor's
+  drift state and its compose button are live daemon state, not
+  files. That split mirrors registries (daemon) against packages
+  (local).
   `GET /local/trust`
   reads the rest of the TUF metadata in the same directory
   (root + snapshot + timestamp + targets) and projects versions

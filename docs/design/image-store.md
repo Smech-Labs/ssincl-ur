@@ -1,0 +1,192 @@
+# Image store
+
+Where composed artifacts land, what is recorded about them, how they are
+signed, and how long they are kept.
+
+This is the composition-side peer of [`repo.md`](repo.md). That document
+specifies the published *package* tree -- TUF metadata, `pkgs/`, `data/`,
+`sources/`. This one specifies the published *image* tree. They sit beside
+each other and share nothing.
+
+[`images.md`](images.md) specifies the declarative input (a
+`composition.toml`, and the shapes a set of them can take). This document
+picks up at step 6 of that document's resolution, where an artifact exists
+and has to go somewhere.
+
+## Why not inside the repo
+
+A composed image is not a package and does not belong in `/repos/`.
+
+- **It is terminal.** Nothing resolves against it, nothing depends on it,
+  no closure walk reaches it. The repo's whole structure -- content-addressed
+  payloads shared between manifests, a name/version/release/arch index --
+  exists to answer questions about a dependency graph an image is not part of.
+- **Its trust story is different.** A package is authenticated by TUF: a
+  signed `timestamp.json` roll-forward attests to a whole consistent
+  snapshot. An image is authenticated one artifact at a time, by a
+  signature over its own manifest. Putting images under a TUF root would
+  claim a consistency property that composition does not have and does not
+  need.
+- **Its consumers are different.** A package is fetched by `pkg` against a
+  repo chain. An image is fetched by a human, an installer, or a container
+  runtime, by URL.
+
+So the store is a sibling:
+
+```
+/var/lib/dispatcher/
+  repos/          published packages, TUF-signed          (repo.md)
+  images/         published images, per-artifact signed   (this document)
+  compositions/   the descriptors images are built from   (images.md)
+```
+
+## Layout
+
+```
+/var/lib/dispatcher/images/                 0755 dispatch:dispatch
+  <composition>/
+    builds/
+      <build-id>/
+        <artifact>          the composed output; a file, or a directory for oci
+        image.json          the manifest
+        image.json.sig      detached Ed25519 over image.json, hex
+    latest -> builds/<build-id>
+    index.json              every build, newest first
+```
+
+`0755` for the same reason `repos/` is: a web server runs as its own user
+and must traverse it. The parent `/var/lib/dispatcher` stays `0750`, which is
+what keeps the rest of the state directory private.
+
+### `<build-id>`
+
+The dispatcher job id that produced the build. It is already unique, already
+in the audit trail, and already names the build's log under
+`/var/log/dispatcher/jobs/`. A separate timestamp or sequence id would be a
+second identity for one thing, and the first time the two disagreed the log
+would become unfindable.
+
+### `<artifact>`
+
+Whatever the backend produced, under its own name:
+
+| type | artifact |
+|---|---|
+| `disk` | `<composition>.qcow2` or `.img` |
+| `oci` | `<composition>/` -- an OCI image-layout directory (`oci-layout`, `index.json`, `blobs/sha256/`) |
+| `slice` | `<composition>.erofs` |
+| `pkgtar` | `<composition>.pkgtar` |
+
+`fhs` never appears here. Its target is a live `/`; there is no artifact to
+publish, and a `fhs` composition in the store is a configuration error
+rather than an empty directory.
+
+### `latest`
+
+A symlink to the newest successfully published build. It is swapped by
+atomic rename, after that build's signature is in place, and is never the
+target of retention. A consumer that always wants the current image reads
+`latest/`; a consumer that wants a specific one names its build id.
+
+### `index.json`
+
+Every build of one composition, newest first: build id, timestamps, the
+artifact's name and size, the closure fingerprint, and whether it is
+`latest`. It exists so a reader can enumerate builds with one fetch instead
+of a directory listing the web server may not offer, and so the SPA's list
+view does not have to read N manifests.
+
+## `image.json`
+
+The manifest. One object, sorted keys, trailing newline. It answers "what is
+this file, and what was it built from" without reference to any state the
+daemon holds:
+
+- **Identity.** The composition's name, description, type, arch and version,
+  copied from `[composition]`.
+- **Provenance.** Build id, run id, started and finished timestamps, the
+  sha256 of the `composition.toml` it was built from, and the version string
+  of the `pkg` binary that composed it.
+- **Inputs.** Each `[[repos]]` entry the descriptor named -- name, path or
+  URL, and trust key -- and the resolved closure as
+  `[{name, subpkg, version, release, digest}]`.
+- **Outputs.** Each file of the artifact with its sha256 and size. For an
+  `oci` layout that is every blob; for a disk image it is one entry.
+
+The closure is recorded in full rather than as a fingerprint because the
+manifest has to outlive the repo state it was resolved against. A year later
+the question asked of an image is "did this ship the glibc with that CVE",
+and a hash cannot answer it.
+
+## Signing
+
+`image.json.sig` is a detached Ed25519 signature over the exact bytes of
+`image.json`, hex-encoded.
+
+The key is the dispatcher's image-signing key, held under the same gated
+trust-key directory as the per-repo stage seeds
+(`docs/design/topology-store.md`, "Trust material -- gated"). Installing or
+revoking it is a filesystem act under whatever review the deployment
+imposes, never an API call.
+
+It is a distinct key from any repo's signing key. A repo key attests "this
+package is what the build produced"; the image key attests "this artifact is
+what the composition produced". Reusing one key for both would mean a
+compromise of either surface forged the other, and would leave a verifier
+with no way to express "I trust this host's images but fetch my packages
+from elsewhere".
+
+Signing is over the manifest, not over the artifact, and the manifest
+carries the artifact's hashes. One signature therefore covers an arbitrary
+number of output files -- which an OCI layout needs -- and verification is
+two steps: check the signature over `image.json`, then check each file
+against the hash it records.
+
+## Write order
+
+A publish is only complete when a reader following `latest` cannot see a
+partial one. The order mirrors the TUF timestamp swap in `repo-server`,
+where the last rename is the commit point:
+
+1. Compose into a staging directory outside `builds/`.
+2. Rename it into place as `builds/<build-id>/`.
+3. Write `image.json`, then `image.json.sig`, each by write-and-rename.
+4. Swap `latest` by rename onto the new build.
+5. Rewrite `index.json` by write-and-rename.
+
+A crash before step 4 leaves an unreferenced build directory, which
+retention reaps. A crash between 4 and 5 leaves `index.json` one build
+stale, which the next publish corrects. Neither is visible to a reader of
+`latest` as a broken image.
+
+## Retention
+
+The store keeps the last N builds per composition and reaps the rest,
+oldest first, in the same sweep that reclaims builder work directories
+(`docs/components/dispatcher.md`, the `gc` module). `latest` is never
+reaped, even if it is older than N newer failures would suggest -- a
+composition whose recent builds all failed keeps serving its last good
+image.
+
+Retention is per composition, not global. Compositions differ by two orders
+of magnitude in artifact size -- an OCI base layer against a 4 GiB disk
+image -- and a global count would silently let one composition's cadence
+evict another's history.
+
+## What is deliberately not here
+
+- **An OCI distribution endpoint.** The store holds OCI image-layout
+  directories, which is the shape a registry client pushes *from*, not a
+  registry. `podman pull` does not work against it; reaching an image means
+  `skopeo copy oci:...` or reading the layout directly. A read-only `/v2/`
+  surface over this store is a natural next step and does not change the
+  layout.
+- **Mirroring and promotion.** Moving an artifact from one store to
+  another, the composition-side peer of stage-to-release, is `promotion.md`
+  when it is written.
+- **Deduplication between builds.** Two builds of one composition that
+  differ in one package store two whole artifacts. Content-addressed
+  sharing is what `repos/data/` does for packages; images are large, few,
+  and short-lived enough that the bookkeeping would cost more than the
+  disk.
+- **Multi-host stores.** One host, one store. Fan-out is a mirror's job.

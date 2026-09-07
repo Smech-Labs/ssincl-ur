@@ -13,11 +13,16 @@ is the peer to [`recipes.md`](recipes.md) for the composition side.
 
 This document covers:
 
-1. The per-image directory shape (`image.toml`, optional drop-in dirs,
-   `STATUS.toml`).
-2. Image-registry shape -- how the runner enumerates N images and pins
-   them to a repo snapshot.
+1. The per-image directory shape (`composition.toml`, optional drop-in
+   dirs, `STATUS.toml`).
+2. Image-registry shape -- how the runner enumerates N images, and
+   whether it pins them to a repo snapshot or lets each descriptor
+   name its own repos.
 3. The seam into the `compose-*` backends.
+
+Where composed artifacts go once they exist -- the published store,
+its manifest, its signature and its retention -- is
+[`image-store.md`](image-store.md).
 
 Anything about a backend's internal pipeline lives in
 [`composition.md`](composition.md) and the per-component docs in
@@ -199,16 +204,56 @@ or absent directories are fine.
 
 ## Image registry
 
-Two shapes, same trade-offs as [`recipes.md`](recipes.md):
+Three shapes:
 
 | Shape | Layout | Use |
 |---|---|---|
+| **Descriptor directory** | A plain directory of `<name>/composition.toml`; no manifest | The dispatcher-managed set. Enumerated by scan; each descriptor names its own repos. |
 | **Local** | One git repo holds both `registry.toml` and `images/` | Tightly-curated bundles (GNOME desktop, cloud-base); single review surface. |
 | **Federated** | `registry.toml` lists per-image polyrepo URLs + refs | Independent cadence across many shapes maintained by different teams. |
 
-A single registry must not mix `path = "..."` (local) and
-`git_url = "..."` (federated) entries -- choose one shape per
-registry, the same rule that applies to recipe registries.
+Local and federated are the two registry shapes, and share the
+trade-offs `recipes.md` describes for recipe registries. A single
+registry must not mix `path = "..."` (local) and `git_url = "..."`
+(federated) entries -- choose one shape per registry, the same rule
+that applies to recipe registries.
+
+### Descriptor directory
+
+The shape `dispatch` consumes. A directory whose immediate children
+each hold one `composition.toml`, enumerated by scanning it:
+
+```
+/var/lib/dispatcher/compositions/
++-- container-base/
+|   +-- composition.toml
++-- generic-cloud/
+    +-- composition.toml
+    +-- seed/
+```
+
+There is no `registry.toml` and no `repo_snapshot`. Both are absent for
+the same reason: a `composition.toml` already carries `[[repos]]` with
+per-repo trust keys, so the descriptor is self-contained and a
+manifest above it would restate what the descriptor already says. The
+determinism contract is met per descriptor rather than per registry --
+the same descriptor against the same repo contents produces the same
+artifact -- and the runner records the resolved closure in each
+published image's manifest so what a given artifact was built from
+stays answerable after the fact. See
+[`image-store.md`](image-store.md).
+
+This shape trades the registry's curation surface for the ability to
+add a composition by creating a directory. That is the right trade
+while the set is small and one maintainer owns it, and the wrong one
+as soon as composition definitions need review by people who are not
+the operator -- at which point a local registry over the same
+descriptors is the upgrade, and the descriptors themselves do not
+change.
+
+The scan is not a glob over image *names* inside a manifest (see
+"Anti-patterns"): the directory is the enumeration, so there is no
+manifest that could disagree with what is on disk.
 
 ### Local registry
 
@@ -278,9 +323,14 @@ identical artifacts (modulo per-backend reproducibility, owned by
 Given an image registry, the runner produces a set of composition jobs:
 
 1. **Parse** every `composition.toml`. Cross-check against `registry.toml`
-   (name, version, presence on disk or at the federated ref).
+   (name, version, presence on disk or at the federated ref). A
+   descriptor directory has no manifest, so there is nothing to
+   cross-check: the parse is the whole of this step.
 2. **Resolve** `repo_snapshot` to a concrete TUF root via `pkg-tuf`.
-   Refuse to start if the snapshot is unreadable or unsigned.
+   Refuse to start if the snapshot is unreadable or unsigned. A
+   descriptor directory skips this: each `composition.toml` names its
+   own `[[repos]]` and trust keys, and those are resolved per
+   descriptor in step 3.
 3. **Compute closure per image.** Invoke `pkg-resolve` with
    `[packages].needed` against the snapshot. Subtract
    `[packages].excluded`. Failures (missing package, unresolvable
@@ -289,11 +339,15 @@ Given an image registry, the runner produces a set of composition jobs:
    Topo-sort; cycles are an error.
 5. **Per layer:** invoke the appropriate `compose-*` backend with the
    closure and the typed config built from `[<kind>]`.
-6. **Publish** outputs. Backend-specific: slices go to a slice store,
-   disk/oci images to artifact storage, pkgtar to file output. fhs
-   has no publish step (the live system is the artifact).
+6. **Publish** outputs to the image store, per
+   [`image-store.md`](image-store.md): the artifact, a manifest
+   recording what it was built from, and a signature over that
+   manifest. fhs has no publish step (the live system is the
+   artifact).
 
-Image-registry walking is implemented by
+Registry walking -- the local and federated shapes, with their
+manifest cross-check, snapshot pin and additive-slice topo-sort -- is
+implemented by
 [`compose-registry`](../components/compose-registry.md), the
 composition-side peer to
 [`autobuilder-deps`](../components/autobuilder-deps.md). It loads the
@@ -301,6 +355,14 @@ registry, resolves each image's closure via pkg-resolve against the
 pinned `repo_snapshot`, topo-sorts (only additive slice bases produce
 edges), and emits typed `CompositionJob`s the runner dispatches to
 the appropriate `compose-*` backend.
+
+A descriptor directory needs none of that: with no manifest to
+reconcile, no snapshot to pin and no additive slices to order, the
+enumeration is a directory scan and the jobs are one per descriptor.
+`dispatch` therefore scans directly and does not link
+`compose-registry`. The seam below is identical either way, so a set
+that outgrows the directory shape moves to a registry without its
+descriptors changing.
 
 ## Seam into compose-*
 
@@ -373,9 +435,13 @@ kind-specific table with the right defaults.
 - **Backend-specific config in `[image]` instead of `[<kind>]`.** Keep
   `[image]` to identity + kind + arch + version; everything else lives
   in the kind-specific table. Makes adding new kinds trivial.
-- **A registry that lists images by glob.** Explicit `[[image]]`
-  entries with name + version (local) or name + git_url + ref
-  (federated) keep the composition set deterministic.
+- **A registry that lists images by glob.** A `registry.toml` that
+  names its members by pattern can disagree with what is on disk, and
+  which of the two wins is then a matter of expansion order. Explicit
+  `[[image]]` entries with name + version (local) or name + git_url +
+  ref (federated) keep the composition set deterministic. A descriptor
+  directory is not this: it has no manifest, so there is nothing for
+  the directory to disagree with.
 - **Mixing local and federated entries in one registry.** Each
   `[[image]]` must be one shape; mixing makes validation harder for
   no real benefit. Mirrors the same rule for recipe registries.
@@ -428,7 +494,8 @@ Same human-gated automation pattern; different trigger.
 - **Versioning policy for images.** `[[image]] version = "..."` is
   opaque to the runner; convention is calendar-based (`2026.05`), but
   the schema doesn't enforce that.
-- **Promotion semantics.** When a registry run produces artifacts,
-  promotion of those artifacts (signing, mirroring, retention) is the
-  same shape as recipe-side promotion -- spec'd in a future
-  `promotion.md`, not here.
+- **Promotion semantics.** Where a composed artifact lands, how it is
+  signed and how long it is kept are [`image-store.md`](image-store.md).
+  *Promotion* proper -- moving an artifact between stores, mirroring it,
+  the composition-side peer of stage-to-release -- is still spec'd in a
+  future `promotion.md`, not here.

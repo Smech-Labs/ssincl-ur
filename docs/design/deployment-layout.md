@@ -47,11 +47,14 @@ single obstacle to all of it, so it is gone.
   topology.toml                  0600   machine-written
   keys/                          0700   signing seeds, verify keys, tokens
   catalog/ recipes/ repos/ state/
+                                 repos/                 0755, the published package tree
                                  repos/<stream>/<name>  a repo in a stream
                                  repos/<name>           a repo in none
                                  repos/scratch/<job-id> per-job scratch repos
   designer/ cve/ license/ malware/
-  bootstrap/ images/
+  compositions/                  0750   composition.toml descriptors, hand-curated
+  images/                        0755   the published image tree
+  bootstrap/
 
 /var/cache/dispatcher/           dispatch:dispatch 0750   regenerable
   work/<job-id>/                 per-job build trees
@@ -97,6 +100,18 @@ The practical test: `rm -rf /var/cache/dispatcher` must cost only rebuild time.
 `rm -rf /var/lib/dispatcher` loses published artifacts and signing material.
 Anything that fails that test is in the wrong directory. Per `var-regenerable`,
 the durable half is called out explicitly rather than assumed.
+
+`images/` is durable by that test even though every image in it could in
+principle be recomposed: the descriptor that produced one is not enough on
+its own, because the repos it resolved against move. Losing the store loses
+the record of what was actually shipped, which is the thing
+[`image-store.md`](image-store.md) exists to keep.
+
+`compositions/` is durable and is also the one tree here the daemon does not
+own. It holds hand-written `composition.toml` descriptors, archived in git
+outside this layout; the daemon scans it and never writes it. That is the
+same relationship `recipes/` has to a registry checkout, and the reason
+neither is `0755`: only the outputs are published, not the inputs.
 
 ### /run vs /var -- what dies at reboot
 
