@@ -1,6 +1,7 @@
 //! The console shell: a tab bar, and the signing tab's list, confirm dialog
 //! and status line.
 
+pub mod compare;
 pub mod maint;
 pub mod services;
 pub mod verify;
@@ -17,12 +18,14 @@ enum Tab {
     Services,
     Signing,
     Verify,
+    Compare,
 }
 
 pub struct App<'a> {
     api: &'a dyn MaintApi,
     tab: Tab,
     verify: verify::Verify,
+    compare: compare::Compare,
     maint: maint::Maint,
     services: services::Services,
     layout: deploy_env::Layout,
@@ -62,6 +65,7 @@ impl<'a> App<'a> {
             // they come to deliberately.
             tab: Tab::Maint,
             verify: verify::Verify::new(layout.clone()),
+            compare: compare::Compare::new(layout.clone()),
             maint: maint::Maint::new(),
             services: services::Services::new(),
             layout,
@@ -113,10 +117,11 @@ impl<'a> App<'a> {
         self.enter_tab();
         loop {
             self.verify.pump();
+            self.compare.pump();
             self.draw()?;
             // A sweep on the worker thread has to keep being serviced, so
             // input polls rather than blocks while one is running.
-            let k = if self.verify.running() {
+            let k = if self.verify.running() || self.compare.running() {
                 term::wait_key(120)?
             } else {
                 term::read_key()?
@@ -128,7 +133,8 @@ impl<'a> App<'a> {
                         Tab::Maint => Tab::Services,
                         Tab::Services => Tab::Signing,
                         Tab::Signing => Tab::Verify,
-                        Tab::Verify => Tab::Maint,
+                        Tab::Verify => Tab::Compare,
+                        Tab::Compare => Tab::Maint,
                     };
                     self.enter_tab();
                     continue;
@@ -149,6 +155,11 @@ impl<'a> App<'a> {
                 }
                 Key::Char('4') => {
                     self.tab = Tab::Verify;
+                    continue;
+                }
+                Key::Char('5') => {
+                    self.tab = Tab::Compare;
+                    self.enter_tab();
                     continue;
                 }
                 _ => {}
@@ -178,6 +189,17 @@ impl<'a> App<'a> {
                     // leave, and the run would be lost.
                     Key::Esc if !self.verify.running() => return Ok(()),
                     _ => self.verify.key(k),
+                }
+                continue;
+            }
+            if self.tab == Tab::Compare {
+                match k {
+                    Key::Char('q') => return Ok(()),
+                    // Esc quits only when idle, for the same reason the
+                    // verify tab does: mid-run it is far likelier a stray
+                    // escape sequence than an intent to leave.
+                    Key::Esc if !self.compare.running() => return Ok(()),
+                    _ => self.compare.key(k),
                 }
                 continue;
             }
@@ -215,6 +237,7 @@ impl<'a> App<'a> {
         match self.tab {
             Tab::Maint if self.maint.rows.is_empty() => self.maint.refresh(self.api),
             Tab::Services => self.services.enter(&self.layout),
+            Tab::Compare => self.compare.enter(),
             _ => {}
         }
     }
@@ -287,6 +310,11 @@ impl<'a> App<'a> {
         if self.tab == Tab::Verify {
             self.verify.frame(cols, rows, &mut s);
             s.push_str(&format!("\r\n{}\r\n", self.verify.keys(w)));
+            return s;
+        }
+        if self.tab == Tab::Compare {
+            self.compare.frame(cols, rows, &mut s);
+            s.push_str(&format!("\r\n{}\r\n", self.compare.keys(w)));
             return s;
         }
         if self.tab == Tab::Services {
@@ -435,6 +463,7 @@ impl<'a> App<'a> {
             (Tab::Services, "2 services"),
             (Tab::Signing, "3 signing"),
             (Tab::Verify, "4 verify"),
+            (Tab::Compare, "5 compare"),
         ] {
             let style = if self.tab == tab {
                 format!("{}{}", term::BOLD, term::ON_SEL)
@@ -939,6 +968,7 @@ mod tests {
         assert!(plain.contains("2 services"), "{plain}");
         assert!(plain.contains("3 signing"), "{plain}");
         assert!(plain.contains("4 verify"), "{plain}");
+        assert!(plain.contains("5 compare"), "{plain}");
     }
 
     fn status_text(a: &App) -> String {
@@ -1066,7 +1096,13 @@ mod tests {
         let mut a = app(&api);
         a.maint.refresh(&api);
         a.maint.armed = true;
-        for tab in [Tab::Maint, Tab::Services, Tab::Signing, Tab::Verify] {
+        for tab in [
+            Tab::Maint,
+            Tab::Services,
+            Tab::Signing,
+            Tab::Verify,
+            Tab::Compare,
+        ] {
             a.tab = tab;
             let f = a.frame(100, 40);
             let mut bands = 0;
@@ -1095,7 +1131,13 @@ mod tests {
         a.maint.refresh(&api);
         a.maint.armed = true;
         a.maint.key(term::Key::Char('x'), &api);
-        for tab in [Tab::Maint, Tab::Services, Tab::Signing, Tab::Verify] {
+        for tab in [
+            Tab::Maint,
+            Tab::Services,
+            Tab::Signing,
+            Tab::Verify,
+            Tab::Compare,
+        ] {
             a.tab = tab;
             for line in a.frame(80, 40).split("\r\n") {
                 assert!(
@@ -1501,6 +1543,335 @@ mod maint_tab_tests {
         for (c, r) in [(1u16, 1u16), (2, 3), (8, 10), (400, 200)] {
             let mut s = String::new();
             m.frame(c, r, &mut s);
+        }
+    }
+}
+
+#[cfg(test)]
+mod compare_tab_tests {
+    use super::compare::Compare;
+    use super::tests::strip_ansi;
+    use crate::term;
+    use pkg_format::{
+        Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
+        RegularFile, Signature,
+    };
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    /// A deployment with a gen-9 wave. `bytes` per round decides whether that
+    /// round's one target matches its neighbours; `extra` adds a second
+    /// target so a round can be short of another's.
+    fn deployment(rounds: &[(&str, &str, bool)]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let mut topo = String::new();
+        for (name, bytes, extra) in rounds {
+            let root = d.path().join("repos").join(name);
+            write_target(&root, "zstd", bytes);
+            if *extra {
+                write_target(&root, "perl", "p");
+            }
+            topo.push_str(&format!(
+                "[[stage_repos]]\nname = \"{name}\"\nroot = \"{}\"\nkind = \"native\"\n",
+                root.display()
+            ));
+        }
+        let path = deploy_env::Layout::under(d.path()).topology();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, topo).unwrap();
+        d
+    }
+
+    fn write_target(root: &Path, name: &str, bytes: &str) {
+        let dir = root.join(format!("pkgs/{name}/bin/1.0/1/x86_64"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: "bin".into(),
+                version: "1.0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: sha(bytes),
+                size: 1,
+            },
+            deps: Deps {
+                requires: BTreeMap::new(),
+                provides: BTreeMap::new(),
+                conflicts: BTreeMap::new(),
+            },
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Drops::default(),
+            license: License {
+                spdx: "MIT".into(),
+                files: vec![],
+            },
+            files: vec![FileEntry::Regular(RegularFile {
+                path: format!("/usr/bin/{name}"),
+                mode: 0o755,
+                sha256: sha(bytes),
+                size: 1,
+                uid: 0,
+                gid: 0,
+                build_id: None,
+            })],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        };
+        std::fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+    }
+
+    fn sha(s: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(s.as_bytes());
+        format!("{:x}", h.finalize())
+    }
+
+    /// Open the tab on a deployment and run one comparison to completion.
+    fn compared(dir: &tempfile::TempDir) -> Compare {
+        let mut c = Compare::new(deploy_env::Layout::under(dir.path()));
+        c.enter();
+        c.key(term::Key::Char('c'));
+        assert!(c.running(), "pressing c should start a comparison");
+        for _ in 0..2000 {
+            c.pump();
+            if !c.running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(!c.running(), "the comparison never completed");
+        c
+    }
+
+    /// The frame with colour stripped and case folded: `term::section`
+    /// upper-cases a band's title, so a heading and a status line spell the
+    /// same phrase differently and an assertion should not care which one it
+    /// landed on.
+    fn plain(c: &Compare) -> String {
+        let mut s = String::new();
+        c.frame(100, 40, &mut s);
+        strip_ansi(&s).to_lowercase()
+    }
+
+    /// The screen answers one question, so the answer has to be on it in
+    /// those words.
+    #[test]
+    fn a_converged_wave_says_the_triple_double_holds() {
+        let d = deployment(&[
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "z", true),
+        ]);
+        let p = plain(&compared(&d));
+        assert!(p.contains("triple-double holds"), "{p}");
+        assert!(p.contains("holds"), "{p}");
+        assert!(
+            p.contains("every target matched across both boundaries"),
+            "{p}"
+        );
+    }
+
+    /// The ordering the whole drift pane exists for: a round still filling
+    /// emits an `absent` per unbuilt target, and the content divergences that
+    /// actually decide the wave would be below all of them in coordinate
+    /// order.
+    #[test]
+    fn a_content_divergence_sorts_above_the_targets_that_are_merely_absent() {
+        // 9.3 rebuilt zstd differently and has not built perl at all. In
+        // coordinate order "perl" precedes "zstd".
+        let d = deployment(&[
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "DIFFERENT", false),
+        ]);
+        let c = compared(&d);
+        let drift = c.drift();
+        assert_eq!(drift.len(), 2, "{:?}", drift.iter().map(|(t, d)| (t, d.label())).collect::<Vec<_>>());
+        assert_eq!(drift[0].1.label(), "content");
+        assert_eq!(drift[1].1.label(), "absent");
+
+        let p = plain(&c);
+        let content_at = p.find("content").expect("a content row");
+        let absent_at = p.find("absent").expect("an absent row");
+        assert!(content_at < absent_at, "{p}");
+    }
+
+    /// A filling round is not an emergency and must not be dressed as one:
+    /// the answer is to wait, and the heading colour is how an operator reads
+    /// that at a glance.
+    #[test]
+    fn a_filling_round_is_not_painted_as_danger() {
+        let d = deployment(&[
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "z", false),
+        ]);
+        let c = compared(&d);
+        let mut s = String::new();
+        c.frame(100, 40, &mut s);
+        assert!(!s.contains(term::ON_DANGER), "a filling wave was painted red");
+        let p = strip_ansi(&s);
+        assert!(p.contains("filling"), "{p}");
+        assert!(p.contains("wait"), "{p}");
+    }
+
+    /// ...and a content divergence is.
+    #[test]
+    fn a_content_divergence_is_painted_as_danger() {
+        let d = deployment(&[
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "DIFFERENT", true),
+        ]);
+        let c = compared(&d);
+        let mut s = String::new();
+        c.frame(100, 40, &mut s);
+        assert!(s.contains(term::ON_DANGER), "a diverged wave was not painted");
+    }
+
+    /// The selected content drift names the file that moved. That is the only
+    /// thing on the screen an operator can act on -- everything above it says
+    /// that something moved, not what.
+    #[test]
+    fn the_selected_content_drift_names_the_file_that_moved() {
+        let d = deployment(&[
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "DIFFERENT", true),
+        ]);
+        let c = compared(&d);
+        let p = plain(&c);
+        assert!(p.contains("what moved"), "{p}");
+        assert!(p.contains("changed: /usr/bin/zstd"), "{p}");
+    }
+
+    /// These rounds have no provenance and no topology floor, so the chain is
+    /// unproven. It has to say so -- and not in red, because every settled
+    /// round in this deployment is detached and a permanent red line is one
+    /// nobody reads.
+    #[test]
+    fn a_chain_with_nothing_to_read_says_unproven_without_shouting() {
+        let d = deployment(&[
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "z", true),
+        ]);
+        let c = compared(&d);
+        let p = plain(&c);
+        assert!(p.contains("chain unproven"), "{p}");
+        assert!(p.contains("triple-double holds"), "{p}");
+    }
+
+    /// Moving the window makes the last result describe a different triple.
+    /// Leaving it on screen would label counts with rounds they were not
+    /// computed over, which is the one way this screen could lie.
+    #[test]
+    fn shifting_the_triple_drops_the_result_it_no_longer_describes() {
+        let d = deployment(&[
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "z", true),
+            ("Buildroot-9.4", "z", true),
+        ]);
+        let mut c = compared(&d);
+        assert_eq!(
+            c.selection().unwrap().names(),
+            ["Buildroot-9.2", "Buildroot-9.3", "Buildroot-9.4"],
+            "the tab opens on the tip"
+        );
+        assert!(plain(&c).contains("triple-double holds"));
+
+        c.key(term::Key::Char('['));
+        assert_eq!(
+            c.selection().unwrap().names(),
+            ["Buildroot-9.1", "Buildroot-9.2", "Buildroot-9.3"]
+        );
+        let p = plain(&c);
+        assert!(!p.contains("triple-double holds"), "a stale verdict survived: {p}");
+        assert!(p.contains("nothing compared yet"), "{p}");
+    }
+
+    /// A wave too short to carry a triple-double says why instead of showing
+    /// an empty table.
+    #[test]
+    fn a_wave_of_two_rounds_says_a_triple_double_needs_three() {
+        let d = deployment(&[("Buildroot-9.1", "z", true), ("Buildroot-9.2", "z", true)]);
+        let mut c = Compare::new(deploy_env::Layout::under(d.path()));
+        c.enter();
+        assert!(c.selection().is_none());
+        let p = plain(&c);
+        assert!(p.contains("a triple-double needs three"), "{p}");
+        // And pressing compare does nothing rather than panicking.
+        c.key(term::Key::Char('c'));
+        assert!(!c.running());
+    }
+
+    /// An unreadable topology is a different statement from a deployment with
+    /// no rounds, and the tab must not make the reassuring one.
+    #[test]
+    fn an_unreadable_topology_is_not_an_empty_wave_list() {
+        let mut c = Compare::new(deploy_env::Layout::under("/nonexistent-dispatch-tui-compare"));
+        c.enter();
+        let p = plain(&c);
+        assert!(p.contains("cannot read the topology"), "{p}");
+    }
+
+    /// A frame taller than the terminal scrolls, which pushes the top of the
+    /// screen off and tears every band. The blocks above the drift list are
+    /// variable height -- a wrapped verdict, a chain explanation, an
+    /// unreadable-manifest warning, an open detail block -- so the list has to
+    /// be budgeted against what was actually drawn. This fixture stacks all of
+    /// them at once.
+    #[test]
+    fn the_frame_never_outgrows_the_terminal() {
+        let d = deployment(&[
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "DIFFERENT", false),
+        ]);
+        // An unparseable manifest on top of the divergence, so the warning
+        // block is open too.
+        std::fs::write(
+            d.path()
+                .join("repos/Buildroot-9.2/pkgs/perl/bin/1.0/1/x86_64/pkg-meta"),
+            b"not a manifest",
+        )
+        .unwrap();
+        let c = compared(&d);
+
+        for (cols, rows) in [(80u16, 24u16), (80, 12), (100, 40), (60, 20), (200, 8)] {
+            let mut s = String::new();
+            c.frame(cols, rows, &mut s);
+            s.push_str(&format!("\r\n{}\r\n", c.keys(cols as usize)));
+            let drawn = s.matches("\r\n").count();
+            assert!(
+                drawn <= rows as usize,
+                "{drawn} rows drawn into a {rows}-row terminal at {cols} columns:\n{}",
+                strip_ansi(&s)
+            );
+        }
+    }
+
+    #[test]
+    fn no_terminal_size_makes_the_compare_tab_panic() {
+        let d = deployment(&[
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "DIFFERENT", false),
+        ]);
+        let c = compared(&d);
+        for (cols, rows) in [(1u16, 1u16), (2, 3), (20, 12), (80, 24), (400, 200)] {
+            let mut s = String::new();
+            c.frame(cols, rows, &mut s);
         }
     }
 }

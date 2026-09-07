@@ -3,6 +3,7 @@
 //! to reach them.
 
 use dispatch_tui::client::{LayoutApi, MaintApi, Uds};
+use dispatch_tui::ops::compare;
 use dispatch_tui::ops::key::{self, Need};
 use dispatch_tui::ops::maint::{self, Action};
 use dispatch_tui::ops::services;
@@ -25,6 +26,10 @@ usage: dispatch-tui [--root PATH] [<command>]
   cancel <repo>         cancel every run building into a repo
   quiesce <repo>        turn every watch flag off
   resume <repo>         turn every watch flag on
+  compare [<a> <b> <c>] triple-double check over three rounds of one
+                        generation -- `compare 5.3 5.4 5.5`, or no arguments
+                        for the newest wave's tip triple. Exits non-zero
+                        unless the triple-double holds.
   verify [quick|pins|full] [--contents]
                         verify the deployment cryptographically. quick =
                         chain + signatures over the current pins; pins =
@@ -63,6 +68,7 @@ fn main() -> ExitCode {
         Some("status") => status(&api),
         Some("reload") => reload(&api),
         Some("verify") => verify(&layout, &args[1..]),
+        Some("compare") => compare_rounds(&layout, &args[1..]),
         Some("maint") => maint_list(&api),
         Some("services") => services_list(&layout),
         Some(v @ ("detach" | "delete-repo" | "cancel" | "quiesce" | "resume")) => {
@@ -202,6 +208,126 @@ fn reload(api: &dyn LayoutApi) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The triple-double, non-interactively.
+///
+/// Exit is the verdict, so a timer or a wave script can gate on it: zero only
+/// when both boundaries are at a fixed point over a sound floor chain.
+fn compare_rounds(layout: &deploy_env::Layout, rest: &[String]) -> ExitCode {
+    let picks: Vec<String> = rest.iter().filter(|a| !a.starts_with("--")).cloned().collect();
+    let topo = match dispatch_tui::ops::topology::read(layout) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let sel = match compare::select(&topo, &picks) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let started = std::time::Instant::now();
+    let triple = compare::run(&sel, &mut |ev| {
+        if let compare::Event::Round { name, index, total } = ev {
+            eprintln!("[{}/{total}] {name}", index + 1);
+        }
+    });
+    let triple = match triple {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let names = sel.names();
+    println!(
+        "generation {}   {} -> {} -> {}",
+        triple.generation, names[0], names[1], names[2]
+    );
+    for (i, l) in triple.links.iter().enumerate() {
+        println!(
+            "CHAIN {} -> {} {}{}",
+            short(&triple.rounds[i]),
+            short(&triple.rounds[i + 1]),
+            l.label(),
+            match l {
+                compare::Link::Broken(why) => format!(": {why}"),
+                _ => String::new(),
+            }
+        );
+    }
+    for l in &triple.unreadable {
+        println!("UNREADABLE {l}");
+    }
+
+    // Same column order and widths as the console's table, so a paste of this
+    // reads like the screen it mirrors.
+    println!(
+        "\n{:<13} {:<8} {:<8} {:<8} {:<7} {:<6} VERDICT",
+        "BOUNDARY", "TARGETS", "MATCHED", "CONTENT", "ABSENT", "ADDED"
+    );
+    for b in [&triple.ab, &triple.bc] {
+        println!(
+            "{:<13} {:<8} {:<8} {:<8} {:<7} {:<6} {}",
+            format!("{} -> {}", short(&b.first), short(&b.witness)),
+            b.total,
+            b.matched,
+            b.content,
+            b.absent,
+            b.added,
+            b.verdict().label()
+        );
+    }
+
+    let mut localized = 0;
+    for b in [&triple.ab, &triple.bc] {
+        for d in b.drift.iter().filter(|d| matches!(d, compare::Drift::Content { .. })) {
+            if localized >= compare::MAX_LOCALIZED {
+                break;
+            }
+            localized += 1;
+            println!(
+                "\nCONTENT {} [{} -> {}]",
+                d.coord(),
+                short(&b.first),
+                short(&b.witness)
+            );
+            match compare::localize(d) {
+                Ok(lines) => {
+                    for l in lines {
+                        println!("  {l}");
+                    }
+                }
+                Err(e) => println!("  could not localize: {e}"),
+            }
+        }
+    }
+    let content = triple.ab.content + triple.bc.content;
+    if content > localized {
+        println!("\n... {} more content divergence(s) not localized", content - localized);
+    }
+
+    println!(
+        "\n{} manifests read in {:.1}s",
+        triple.read.iter().sum::<usize>(),
+        started.elapsed().as_secs_f64()
+    );
+    println!("{}", triple.summary());
+    if triple.holds() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn short(name: &str) -> &str {
+    name.strip_prefix("Buildroot-").unwrap_or(name)
 }
 
 fn verify(layout: &deploy_env::Layout, rest: &[String]) -> ExitCode {
