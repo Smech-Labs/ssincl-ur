@@ -2302,6 +2302,21 @@ table.converge-blocked td:first-child { font-family: var(--mono); }
   color: #fff;
 }
 
+/* On disk, gone from topology.toml. Muted like a pending row -- the repo
+   is real and its packages still read, but the daemon does not build it. */
+.retired-badge {
+  margin-left: 0.5em;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 0.8em;
+  font-family: var(--mono);
+  border: 1px solid var(--border);
+  color: var(--fg-mute);
+  white-space: nowrap;
+}
+.repo-retired td { opacity: 0.6; }
+.repo-retired-note { margin-bottom: 0.8em; }
+
 /* Proposal / attempt review diff (proposal_diff via designer-api) */
 .attempt-diff { margin: 0.4em 0 1em; }
 .attempt-diff h5 {

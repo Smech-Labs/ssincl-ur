@@ -27,6 +27,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Default)]
 pub struct LocalRepos {
     pub repo_root: Option<Arc<PathBuf>>,
+    /// The daemon's `topology.toml`, for telling a repo it still
+    /// declares from one whose tree merely outlived the layout entry.
+    /// `None` leaves every repo unlabelled.
+    pub topology_path: Option<Arc<PathBuf>>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -51,6 +55,15 @@ pub struct RepoSummaryView {
     /// (e.g. a freshly wired `Common`, or the imported `Seed`).
     #[serde(default)]
     pub pending: bool,
+    /// On disk but not declared in the daemon's `topology.toml`: a
+    /// generation's intermediates leave the layout when the wave
+    /// converges and keep their trees until someone reaps them
+    /// (`docs/design/buildroot-wave-automation.md` -- the `rm` half of
+    /// "retire generation M" is still manual). Listing them as ordinary
+    /// repos reads as "the daemon still builds these", which is exactly
+    /// wrong. Always false when there is no topology to compare against.
+    #[serde(default)]
+    pub retired: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -146,7 +159,10 @@ struct ArchiveFile {
     targets: BTreeMap<String, serde_json::Value>,
 }
 
-pub fn load_view(repo_root: &Path) -> Result<ReposView, String> {
+pub fn load_view(
+    repo_root: &Path,
+    declared: Option<&crate::topology::Declared>,
+) -> Result<ReposView, String> {
     if !repo_root.is_dir() {
         return Err(format!(
             "repo root {} does not exist",
@@ -163,8 +179,11 @@ pub fn load_view(repo_root: &Path) -> Result<ReposView, String> {
         // classes, so those signatures cover targets this mirror does not
         // have. Count what it actually holds instead -- otherwise a mirror of
         // 1165 packages reads as "pending, 0 packages".
+        let retired = is_retired(declared, repo_root, &name);
         if !targets_path.is_file() && path.join(FEDERATION_META).is_file() {
-            repos.push(summarise_mirror(&name, &path));
+            let mut s = summarise_mirror(&name, &path);
+            s.retired = retired;
+            repos.push(s);
             continue;
         }
         if !targets_path.is_file() {
@@ -181,6 +200,7 @@ pub fn load_view(repo_root: &Path) -> Result<ReposView, String> {
                     subpackages: 0,
                     versions: 0,
                     pending: true,
+                    retired,
                 });
             } else {
                 skipped.push(name);
@@ -188,7 +208,10 @@ pub fn load_view(repo_root: &Path) -> Result<ReposView, String> {
             continue;
         }
         match summarise_repo(&name, &metadata_dir, &targets_path) {
-            Ok(s) => repos.push(s),
+            Ok(mut s) => {
+                s.retired = retired;
+                repos.push(s);
+            }
             Err(_) => skipped.push(name),
         }
     }
@@ -204,7 +227,11 @@ pub fn load_view(repo_root: &Path) -> Result<ReposView, String> {
 /// Load a per-repo detail view. Returns `Err("not found:...")`
 /// when `name` is not a valid repo directory under `repo_root`;
 /// callers map that to HTTP 404.
-pub fn load_detail(repo_root: &Path, name: &str) -> Result<RepoDetailView, String> {
+pub fn load_detail(
+    repo_root: &Path,
+    name: &str,
+    declared: Option<&crate::topology::Declared>,
+) -> Result<RepoDetailView, String> {
     if !is_valid_repo_name(name) {
         return Err(format!("not found: invalid repo name '{name}'"));
     }
@@ -219,13 +246,25 @@ pub fn load_detail(repo_root: &Path, name: &str) -> Result<RepoDetailView, Strin
             "not found: '{name}' has no metadata/targets.json (is the stage repo populated?)"
         ));
     }
-    let summary = summarise_repo(name, &metadata_dir, &targets_path)?;
+    let mut summary = summarise_repo(name, &metadata_dir, &targets_path)?;
+    summary.retired = is_retired(declared, repo_root, name);
     let recent_runs = load_recent_runs(name, &stage_root);
     Ok(RepoDetailView {
         summary,
         stage_root: stage_root.display().to_string(),
         recent_runs,
     })
+}
+
+/// A repo the disk walk found that the daemon does not declare.
+/// `None` declared means no topology to compare against -- report
+/// nothing rather than labelling the whole host.
+fn is_retired(
+    declared: Option<&crate::topology::Declared>,
+    repo_root: &Path,
+    name: &str,
+) -> bool {
+    declared.is_some_and(|d| !d.contains(repo_root, name))
 }
 
 /// Every repo directory under `repo_root`, as `(display name, path)`.
@@ -444,6 +483,8 @@ fn summarise_repo(
         subpackages,
         versions,
         pending: false,
+        // Set by the caller: only it holds the topology.
+        retired: false,
     })
 }
 
@@ -493,6 +534,7 @@ fn summarise_mirror(name: &str, root: &Path) -> RepoSummaryView {
         subpackages,
         versions,
         pending: false,
+        retired: false,
     }
 }
 
@@ -681,7 +723,7 @@ mod tests {
 
     #[test]
     fn rejects_missing_repo_root() {
-        let err = load_view(Path::new("/nonexistent/repo-root")).unwrap_err();
+        let err = load_view(Path::new("/nonexistent/repo-root"), None).unwrap_err();
         assert!(err.contains("does not exist"), "got: {err}");
     }
 
@@ -690,7 +732,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         write_repo(d.path(), "stage-dev", TARGETS_HELLO);
         write_repo(d.path(), "stage-gnome", TARGETS_M4);
-        let v = load_view(d.path()).unwrap();
+        let v = load_view(d.path(), None).unwrap();
         let names: Vec<&str> = v.repos.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["stage-dev", "stage-gnome"]);
         let dev = &v.repos[0];
@@ -727,14 +769,13 @@ mod tests {
         )
         .unwrap();
 
-        let v = load_view(d.path()).unwrap();
+        let v = load_view(d.path(), None).unwrap();
         let base = &v.repos[0];
         assert_eq!(base.versions, 3, "versions count over archive history");
         assert_eq!(base.packages, 1);
         assert_eq!(base.tuf_version, 5, "tuf_version still from signed targets.json");
     }
 
-    #[test]
     /// A federated mirror carries no signed metadata of its own -- base-sync
     /// filters the debug/doc/lang classes, so upstream's targets.json covers
     /// targets it deliberately lacks. It must still report what it holds.
@@ -759,7 +800,7 @@ mod tests {
         )
         .unwrap();
 
-        let v = load_view(tmp.path()).unwrap();
+        let v = load_view(tmp.path(), None).unwrap();
         assert_eq!(v.skipped, Vec::<String>::new(), "a mirror is not skipped");
         let c = v.repos.iter().find(|r| r.name == "Common").expect("Common listed");
         assert!(!c.pending, "a synced mirror is not pending");
@@ -770,14 +811,82 @@ mod tests {
         assert_eq!(c.tuf_expires, "2026-08-30T23:26:49Z");
     }
 
+    #[test]
     fn lists_skipped_when_no_targets_json() {
         let d = tempfile::tempdir().unwrap();
         fs::create_dir_all(d.path().join("stage0")).unwrap();
         write_repo(d.path(), "stage-dev", TARGETS_HELLO);
-        let v = load_view(d.path()).unwrap();
+        let v = load_view(d.path(), None).unwrap();
         assert_eq!(v.repos.len(), 1);
         assert_eq!(v.repos[0].name, "stage-dev");
         assert_eq!(v.skipped, vec!["stage0".to_string()]);
+    }
+
+    // A wave's intermediates leave topology.toml when the generation
+    // converges and keep their trees until someone reaps them. Listed as
+    // ordinary repos they read as "the daemon still builds these".
+    #[test]
+    fn a_repo_the_topology_dropped_is_listed_retired() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "Buildroot-5.5", TARGETS_HELLO);
+        write_repo(d.path(), "Buildroot-5.1", TARGETS_M4);
+        let declared = declared_for(&d, &[("Buildroot-5.5", "Buildroot-5.5")]);
+        let v = load_view(d.path(), Some(&declared)).unwrap();
+        let by = |n: &str| v.repos.iter().find(|r| r.name == n).unwrap().retired;
+        assert!(by("Buildroot-5.1"), "dropped from the layout");
+        assert!(!by("Buildroot-5.5"), "still declared");
+    }
+
+    // The streams migration renamed the entry and left the directory:
+    // matching names alone would call the node's base repo retired.
+    #[test]
+    fn a_streamed_repo_is_not_retired_despite_the_name_skew() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "Sandcastle/Base", TARGETS_HELLO);
+        let declared = declared_for(&d, &[("Sandcastle-Base", "Sandcastle/Base")]);
+        let v = load_view(d.path(), Some(&declared)).unwrap();
+        assert_eq!(v.repos.len(), 1);
+        assert!(!v.repos[0].retired, "Sandcastle-Base is declared");
+    }
+
+    // No topology to compare against must not label the whole host.
+    #[test]
+    fn nothing_is_retired_without_a_topology() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "Buildroot-5.1", TARGETS_M4);
+        let v = load_view(d.path(), None).unwrap();
+        assert!(!v.repos[0].retired);
+    }
+
+    #[test]
+    fn the_detail_view_carries_the_same_flag() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "Buildroot-5.1", TARGETS_M4);
+        let declared = declared_for(&d, &[("Buildroot-5.5", "Buildroot-5.5")]);
+        let v = load_detail(d.path(), "Buildroot-5.1", Some(&declared)).unwrap();
+        assert!(v.summary.retired);
+        assert!(!load_detail(d.path(), "Buildroot-5.1", None).unwrap().summary.retired);
+    }
+
+    /// A topology declaring each `(name, directory)` the way the daemon
+    /// writes it: the entry's name, and the tree it points at under the
+    /// temp repo root. The two differ for a streamed repo.
+    fn declared_for(
+        d: &tempfile::TempDir,
+        entries: &[(&str, &str)],
+    ) -> crate::topology::Declared {
+        let body: String = entries
+            .iter()
+            .map(|(name, dir)| {
+                format!(
+                    "[[stage_repos]]\nname = \"{name}\"\nroot = \"{}\"\n",
+                    d.path().join(dir).display()
+                )
+            })
+            .collect();
+        let p = d.path().join("topology.toml");
+        fs::write(&p, body).unwrap();
+        crate::topology::Declared::read(Some(&p)).unwrap()
     }
 
     #[test]
@@ -790,7 +899,7 @@ mod tests {
         fs::create_dir_all(d.path().join("junk")).unwrap();
         write_repo(d.path(), "Base", TARGETS_HELLO);
 
-        let v = load_view(d.path()).unwrap();
+        let v = load_view(d.path(), None).unwrap();
         let names: Vec<&str> = v.repos.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["Base", "Common"]);
 
@@ -811,7 +920,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         fs::create_dir_all(d.path().join("scratch")).unwrap();
         write_repo(d.path(), "stage-dev", TARGETS_HELLO);
-        let v = load_view(d.path()).unwrap();
+        let v = load_view(d.path(), None).unwrap();
         assert_eq!(v.repos.len(), 1);
         assert!(v.skipped.is_empty(), "scratch is skipped silently");
     }
@@ -821,7 +930,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         write_repo(d.path(), "stage-bad", "not json");
         write_repo(d.path(), "stage-dev", TARGETS_HELLO);
-        let v = load_view(d.path()).unwrap();
+        let v = load_view(d.path(), None).unwrap();
         let names: Vec<&str> = v.repos.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["stage-dev"]);
         assert_eq!(v.skipped, vec!["stage-bad".to_string()]);
@@ -832,7 +941,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         fs::write(d.path().join("README.md"), "hi").unwrap();
         write_repo(d.path(), "stage-dev", TARGETS_HELLO);
-        let v = load_view(d.path()).unwrap();
+        let v = load_view(d.path(), None).unwrap();
         assert_eq!(v.repos.len(), 1);
         assert!(v.skipped.is_empty());
     }
@@ -841,7 +950,7 @@ mod tests {
     fn load_detail_returns_summary_for_known_repo() {
         let d = tempfile::tempdir().unwrap();
         write_repo(d.path(), "stage-dev", TARGETS_M4);
-        let v = load_detail(d.path(), "stage-dev").unwrap();
+        let v = load_detail(d.path(), "stage-dev", None).unwrap();
         assert_eq!(v.summary.name, "stage-dev");
         assert_eq!(v.summary.tuf_version, 11);
         assert_eq!(v.summary.packages, 1);
@@ -853,7 +962,7 @@ mod tests {
     fn load_detail_rejects_unknown_repo() {
         let d = tempfile::tempdir().unwrap();
         write_repo(d.path(), "stage-dev", TARGETS_M4);
-        let err = load_detail(d.path(), "stage-ghost").unwrap_err();
+        let err = load_detail(d.path(), "stage-ghost", None).unwrap_err();
         assert!(err.starts_with("not found:"), "got: {err}");
     }
 
@@ -861,7 +970,7 @@ mod tests {
     fn load_detail_rejects_traversal_names() {
         let d = tempfile::tempdir().unwrap();
         for bad in ["../etc", "stage/dev", ".", "..", ".hidden", ""] {
-            let err = load_detail(d.path(), bad).unwrap_err();
+            let err = load_detail(d.path(), bad, None).unwrap_err();
             assert!(err.starts_with("not found:"), "name={bad}, got: {err}");
         }
     }
@@ -870,7 +979,7 @@ mod tests {
     fn load_detail_rejects_repo_without_metadata() {
         let d = tempfile::tempdir().unwrap();
         fs::create_dir_all(d.path().join("stage0").join("pkgs")).unwrap();
-        let err = load_detail(d.path(), "stage0").unwrap_err();
+        let err = load_detail(d.path(), "stage0", None).unwrap_err();
         assert!(err.starts_with("not found:"), "got: {err}");
         assert!(err.contains("metadata/targets.json"), "got: {err}");
     }
@@ -892,7 +1001,7 @@ mod tests {
         fs::write(later.join("manifest.toml"), "x").unwrap();
         fs::write(later.join("manifest.sig"), "x").unwrap();
 
-        let v = load_detail(d.path(), "stage-dev").unwrap();
+        let v = load_detail(d.path(), "stage-dev", None).unwrap();
         assert_eq!(v.recent_runs.len(), 3);
         // newest first by mtime, then by run_id descending on ties.
         assert_eq!(v.recent_runs[0].run_id, "01HZ000000000000000000000C");
@@ -931,7 +1040,7 @@ state = "failed"
         let run = d.path().join("stage-dev").join("runs").join("01HZ000000000000000000000A");
         fs::create_dir_all(&run).unwrap();
         fs::write(run.join("manifest.toml"), MANIFEST_TWO_JOBS).unwrap();
-        let v = load_detail(d.path(), "stage-dev").unwrap();
+        let v = load_detail(d.path(), "stage-dev", None).unwrap();
         let r = &v.recent_runs[0];
         assert_eq!(r.recipes, vec!["filesystem".to_string(), "zlib".to_string()]);
         assert_eq!(r.recipes_total, 2);
@@ -950,7 +1059,7 @@ state = "failed"
             body.push_str(&format!("[[jobs]]\nrecipe = \"pkg-{i}\"\n"));
         }
         fs::write(run.join("manifest.toml"), body).unwrap();
-        let v = load_detail(d.path(), "stage-dev").unwrap();
+        let v = load_detail(d.path(), "stage-dev", None).unwrap();
         let r = &v.recent_runs[0];
         assert_eq!(r.recipes.len(), RECIPE_HINT_MAX);
         assert_eq!(r.recipes[0], "pkg-0");
@@ -967,7 +1076,7 @@ state = "failed"
         let bad = runs.join("01HZ000000000000000000000D");
         fs::create_dir_all(&bad).unwrap();
         fs::write(bad.join("manifest.toml"), "not toml [").unwrap();
-        let v = load_detail(d.path(), "stage-dev").unwrap();
+        let v = load_detail(d.path(), "stage-dev", None).unwrap();
         assert_eq!(v.recent_runs.len(), 2);
         for r in &v.recent_runs {
             assert!(r.recipes.is_empty());

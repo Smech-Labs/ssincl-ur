@@ -3,8 +3,38 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-09-06"
+last_updated = "2026-09-07"
 notes = """
+2026-09-07 (a repo the topology dropped is labelled, not listed as live):
+`/local/repos` and `/local/stages` are DISK views -- they walk
+`<data-dir>/repos/` and classify by directory name. That is deliberate
+and stays: it is how an operator sees a tree nothing declares any more.
+What it lacked was the other half of the sentence. A converged wave's
+intermediates leave `topology.toml` when the generation retires and keep
+their trees until someone reaps them by hand
+(`docs/design/buildroot-wave-automation.md`: the `rm` half of "retire
+generation M" is still manual), so Buildroot-5.1..5.4 sat in both tables
+rendered exactly like the repos the daemon still builds. Reported as
+"shows deleted repos", and that reading was fair.
+
+`retired` is now on both wire shapes, from `topology::Declared`.
+
+MATCHING IS BY ROOT PATH, not by name. The streams migration renamed the
+entry to `Sandcastle-Base` and left the directory at `Sandcastle/Base`;
+only the topology's `root` bridges the two without guessing. The
+normalized name is a fallback for an entry that declares no root.
+
+`None` declared means NO TOPOLOGY TO COMPARE AGAINST -- explicit-config
+mode, or an unparseable file -- and every repo reports `retired = false`.
+An empty parse is indistinguishable from a failed one, and labelling
+every repo on the host retired because the daemon was mid-write is the
+worse failure. `Declared::read` returns `None` for both.
+
+Retired repos are labelled, never dropped: they hold packages, runs and
+provenance, other repos still name them as a floor, and the drill-down
+has to keep working. `/local/packages` therefore passes `None` -- whether
+a repo is declared does not change which one `?repo=` resolves to.
+
 2026-09-06 (compositions and images: two new TLDs): #/compositions and
 #/images, with `src/images.rs` behind GET /local/images and
 GET /local/images/{composition}/{build}.

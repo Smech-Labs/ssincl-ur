@@ -309,8 +309,10 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
     // override pins one repo for the legacy /local/trust endpoint
     // and the contents drill-down, repo_root drives the new
     // multi-repo listing and the multi-repo /local/packages flow.
+    let topology_arc = resolved.topology_path.clone().map(Arc::new);
     let local_repos = LocalRepos {
         repo_root: repo_root_arc.clone(),
+        topology_path: topology_arc.clone(),
     };
     match local_repos.repo_root.as_deref() {
         Some(p) => {
@@ -334,6 +336,7 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
         owner_key_path: owner_key_arc,
         repo_root: repo_root_arc,
         blessed_path: blessed_path_arc.clone(),
+        topology_path: topology_arc.clone(),
     };
     let local_blessed = LocalBlessed {
         path: blessed_path_arc,
@@ -343,7 +346,7 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
     let local_federation = LocalFederation {
         upstream_root: resolved.upstream_root.clone().map(Arc::new),
         upstream_cache_root: resolved.upstream_cache_root.clone().map(Arc::new),
-        topology: resolved.topology_path.clone().map(Arc::new),
+        topology: topology_arc,
     };
 
     // Where things BELONG on this deployment (compiled-in constants, not a

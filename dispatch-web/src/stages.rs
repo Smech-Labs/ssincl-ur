@@ -51,6 +51,10 @@ pub struct LocalStages {
     /// blessed is a recorded fact, not a name pattern -- see
     /// [`crate::blessed`].
     pub blessed_path: Option<Arc<PathBuf>>,
+    /// The daemon's `topology.toml`. The chain is walked off the disk,
+    /// so it also finds repos the daemon no longer declares; this is
+    /// what tells the two apart. See [`StageLink::retired`].
+    pub topology_path: Option<Arc<PathBuf>>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -91,6 +95,12 @@ pub struct StageLink {
     /// kept as a permanent floor. Not derivable from the round number --
     /// gens 1 and 2 converged at `.5`, gen 3 at `.4`.
     pub blessed: bool,
+    /// On disk but no longer in the daemon's `topology.toml` -- a
+    /// converged wave's intermediates, still occupying the chain view
+    /// until their trees are reaped. Same flag as
+    /// [`crate::repos::RepoSummaryView::retired`]; always false when
+    /// there is no topology to compare against.
+    pub retired: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -248,6 +258,7 @@ pub fn load_view(
     owner_key_path: Option<&Path>,
     repo_root: Option<&Path>,
     blessed: &[String],
+    declared: Option<&crate::topology::Declared>,
 ) -> StageChainView {
     let mut names: BTreeSet<String> = BTreeSet::new();
     if let (Some(cat), Some(key)) = (catalog_root, owner_key_path) {
@@ -277,7 +288,16 @@ pub fn load_view(
     let native_base = converged_native_base(&roles, blessed);
     let links: Vec<StageLink> = roles
         .iter()
-        .map(|(name, role)| build_link(name, *role, native_base.as_deref(), repo_root, blessed))
+        .map(|(name, role)| {
+            build_link(
+                name,
+                *role,
+                native_base.as_deref(),
+                repo_root,
+                blessed,
+                declared,
+            )
+        })
         .collect();
 
     // Witness = the converged native base if it is actually built
@@ -309,6 +329,7 @@ fn build_link(
     native_base: Option<&str>,
     repo_root: Option<&Path>,
     blessed: &[String],
+    declared: Option<&crate::topology::Declared>,
 ) -> StageLink {
     let (buildroot_label, buildroot_repo) = match role {
         Role::Seed => ("upstream Fedora RPMs (seed)".to_string(), None),
@@ -348,7 +369,7 @@ fn build_link(
     };
 
     let (present, packages, latest_run_id) = match repo_root {
-        Some(root) => match crate::repos::load_detail(root, name) {
+        Some(root) => match crate::repos::load_detail(root, name, declared) {
             Ok(detail) => (
                 true,
                 detail.summary.packages,
@@ -369,6 +390,9 @@ fn build_link(
         latest_run_id,
         packages,
         blessed: blessed.iter().any(|b| b == name),
+        retired: repo_root
+            .zip(declared)
+            .is_some_and(|(root, d)| !d.contains(root, name)),
     }
 }
 
@@ -574,6 +598,41 @@ mod tests {
         .unwrap();
     }
 
+    // The chain is walked off the disk, so a converged wave's
+    // intermediates stay in it until their trees are reaped. They are
+    // still real rows -- packages, runs, a floor edge others point at --
+    // so they are labelled rather than dropped.
+    #[test]
+    fn the_chain_labels_repos_the_topology_dropped() {
+        let d = tempfile::tempdir().unwrap();
+        for r in ["Buildroot-5.4", "Buildroot-5.5"] {
+            write_repo(d.path(), r, 2);
+        }
+        let p = d.path().join("topology.toml");
+        std::fs::write(
+            &p,
+            format!(
+                "[[stage_repos]]\nname = \"Buildroot-5.5\"\nroot = \"{}\"\n",
+                d.path().join("Buildroot-5.5").display()
+            ),
+        )
+        .unwrap();
+        let declared = crate::topology::Declared::read(Some(&p)).unwrap();
+        let v = load_view(None, None, Some(d.path()), &[], Some(&declared));
+        let by = |n: &str| v.stages.iter().find(|s| s.repo_name == n).unwrap();
+        assert!(by("Buildroot-5.4").retired, "dropped from the layout");
+        assert!(by("Buildroot-5.4").present, "and still on disk");
+        assert!(!by("Buildroot-5.5").retired, "still declared");
+    }
+
+    #[test]
+    fn the_chain_labels_nothing_without_a_topology() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "Buildroot-5.4", 2);
+        let v = load_view(None, None, Some(d.path()), &[], None);
+        assert!(v.stages.iter().all(|s| !s.retired));
+    }
+
     #[test]
     fn blessed_tip_comes_from_the_record_not_the_round_number() {
         let d = tempfile::tempdir().unwrap();
@@ -583,7 +642,7 @@ mod tests {
         // Generation 3 converged at .4. Nothing named .5 exists, and the
         // tip must not be guessed from the highest round either -- the
         // record is what makes it blessed.
-        let v = load_view(None, None, Some(d.path()), &["Buildroot-3.3".to_string()]);
+        let v = load_view(None, None, Some(d.path()), &["Buildroot-3.3".to_string()], None);
         let base = v.stages.iter().find(|s| s.repo_name == "Base").unwrap();
         assert_eq!(base.buildroot_repo.as_deref(), Some("Buildroot-3.3"));
         let flagged: Vec<&str> = v
@@ -601,7 +660,7 @@ mod tests {
         for r in ["Buildroot-2.4", "Buildroot-3.1"] {
             write_repo(d.path(), r, 1);
         }
-        let v = load_view(None, None, Some(d.path()), &["Buildroot-2.4".to_string()]);
+        let v = load_view(None, None, Some(d.path()), &["Buildroot-2.4".to_string()], None);
         let r1 = v.stages.iter().find(|s| s.repo_name == "Buildroot-3.1").unwrap();
         assert_eq!(r1.buildroot_repo.as_deref(), Some("Buildroot-2.4"));
     }
@@ -612,7 +671,7 @@ mod tests {
         for r in ["Buildroot-3.2", "Buildroot-3.4", "Base"] {
             write_repo(d.path(), r, 1);
         }
-        let v = load_view(None, None, Some(d.path()), &[]);
+        let v = load_view(None, None, Some(d.path()), &[], None);
         let base = v.stages.iter().find(|s| s.repo_name == "Base").unwrap();
         assert_eq!(base.buildroot_repo.as_deref(), Some("Buildroot-3.4"));
         assert!(v.stages.iter().all(|s| !s.blessed));
@@ -625,7 +684,7 @@ mod tests {
             write_repo(d.path(), r, 1);
         }
         write_attestation_with_verifier(d.path(), "Buildroot-3.4", "Buildroot-3.3", "Buildroot-3.4");
-        let v = load_view(None, None, Some(d.path()), &["Buildroot-3.4".to_string()]);
+        let v = load_view(None, None, Some(d.path()), &["Buildroot-3.4".to_string()], None);
         let fp = v.fixed_point.expect("attestation present");
         assert_eq!(fp.stage1_repo, "Buildroot-3.3");
         assert_eq!(fp.stage2_repo, "Buildroot-3.4");
@@ -637,7 +696,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         write_repo(d.path(), "Buildroot-1.5", 1);
         write_attestation(d.path(), "Buildroot-1.5", 4, 4, 0);
-        let v = load_view(None, None, Some(d.path()), &[]);
+        let v = load_view(None, None, Some(d.path()), &[], None);
         let fp = v.fixed_point.expect("attestation present");
         assert_eq!(fp.status, "pass");
         assert!(fp.stage1_repo.is_empty());
@@ -666,7 +725,7 @@ mod tests {
         write_repo(d.path(), "scratch", 9);
         write_repo(d.path(), "stage-dev", 9);
 
-        let v = load_view(None, None, Some(d.path()), &[]);
+        let v = load_view(None, None, Some(d.path()), &[], None);
         let names: Vec<&str> = v.stages.iter().map(|s| s.repo_name.as_str()).collect();
         assert_eq!(
             names,
@@ -693,7 +752,7 @@ mod tests {
         for r in ["Buildroot-1.5", "Buildroot-2.1", "Buildroot-2.2"] {
             write_repo(d.path(), r, 3);
         }
-        let v = load_view(None, None, Some(d.path()), &[]);
+        let v = load_view(None, None, Some(d.path()), &[], None);
         let two_one = v.stages.iter().find(|s| s.repo_name == "Buildroot-2.1").unwrap();
         // Only the very first wave floors on Seed; a re-bless generation's round 1
         // floors on the prior generation's converged .5.
@@ -708,7 +767,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         write_repo(d.path(), "Buildroot-1.4", 1);
         write_repo(d.path(), "Buildroot-1.5", 1);
-        let v = load_view(None, None, Some(d.path()), &[]);
+        let v = load_view(None, None, Some(d.path()), &[], None);
         let five = v.stages.iter().find(|s| s.repo_name == "Buildroot-1.5").unwrap();
         assert_eq!(five.stage, "buildroot 1.5 (native base)");
         let four = v.stages.iter().find(|s| s.repo_name == "Buildroot-1.4").unwrap();
@@ -721,7 +780,7 @@ mod tests {
         write_repo(d.path(), "Buildroot-1.1", 5);
         write_run(d.path(), "Buildroot-1.1", "01J6AAA");
         write_run(d.path(), "Buildroot-1.1", "01J6ZZZ");
-        let v = load_view(None, None, Some(d.path()), &[]);
+        let v = load_view(None, None, Some(d.path()), &[], None);
         assert!(v.stages[0].present);
         assert_eq!(v.stages[0].packages, 5);
         assert_eq!(v.stages[0].latest_run_id.as_deref(), Some("01J6ZZZ"));
@@ -735,7 +794,7 @@ mod tests {
         write_repo(d.path(), "Base", 2);
         write_attestation(d.path(), "Buildroot-1.5", 1832, 1832, 0);
 
-        let v = load_view(None, None, Some(d.path()), &[]);
+        let v = load_view(None, None, Some(d.path()), &[], None);
         let fp = v.fixed_point.expect("fixed point");
         assert_eq!(fp.status, "pass");
         assert_eq!(fp.recipes_total, 1832);
@@ -747,7 +806,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         write_repo(d.path(), "Buildroot-1.5", 2);
         write_attestation(d.path(), "Buildroot-1.5", 198, 197, 1);
-        let v = load_view(None, None, Some(d.path()), &[]);
+        let v = load_view(None, None, Some(d.path()), &[], None);
         assert_eq!(v.fixed_point.unwrap().status, "fail");
     }
 
@@ -757,7 +816,7 @@ mod tests {
         write_repo(d.path(), "Buildroot-1.5", 2);
         // No outright failures, but pass < total (still building): not a pass.
         write_attestation(d.path(), "Buildroot-1.5", 198, 100, 0);
-        let v = load_view(None, None, Some(d.path()), &[]);
+        let v = load_view(None, None, Some(d.path()), &[], None);
         assert_eq!(v.fixed_point.unwrap().status, "fail");
     }
 
@@ -766,7 +825,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         write_repo(d.path(), "Buildroot-1.5", 2);
         write_attestation(d.path(), "Buildroot-1.5", 0, 0, 0);
-        let v = load_view(None, None, Some(d.path()), &[]);
+        let v = load_view(None, None, Some(d.path()), &[], None);
         assert_eq!(v.fixed_point.unwrap().status, "fail");
     }
 
@@ -776,7 +835,7 @@ mod tests {
         // Only early rounds built; no .5 witness yet.
         write_repo(d.path(), "Buildroot-1.1", 2);
         write_repo(d.path(), "Buildroot-1.2", 2);
-        let v = load_view(None, None, Some(d.path()), &[]);
+        let v = load_view(None, None, Some(d.path()), &[], None);
         assert!(v.fixed_point.is_none());
     }
 
@@ -806,7 +865,7 @@ mod tests {
     fn empty_when_no_chain_repos_present() {
         let d = tempfile::tempdir().unwrap();
         write_repo(d.path(), "scratch", 4);
-        let v = load_view(None, None, Some(d.path()), &[]);
+        let v = load_view(None, None, Some(d.path()), &[], None);
         assert!(v.stages.is_empty());
         assert!(v.fixed_point.is_none());
         assert_eq!(v.source.catalog_root, "(none)");

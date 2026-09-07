@@ -5626,6 +5626,23 @@
 
   // The badge every tab uses, so "blessed" reads identically in the
   // stage chain, the catalog and the graph.
+  // On disk, gone from the daemon's topology.toml. A converged wave's
+  // intermediates leave the layout and keep their trees until someone
+  // reaps them -- rendering them like live repos reads as "the daemon
+  // still builds these".
+  function retiredBadge() {
+    return h(
+      "span",
+      {
+        class: "retired-badge",
+        title:
+          "on disk but not declared in topology.toml -- the daemon no " +
+          "longer builds this repo; its tree has not been reaped",
+      },
+      "retired",
+    );
+  }
+
   function blessedBadge(name, current) {
     return h(
       "span",
@@ -6485,7 +6502,7 @@
             v.stages.map((s) =>
               h(
                 "tr",
-                null,
+                s.retired ? { class: "repo-retired" } : null,
                 h("td", null, s.stage),
                 h(
                   "td",
@@ -6498,6 +6515,7 @@
                   s.blessed
                     ? blessedBadge(s.repo_name, blessed && blessed.current)
                     : null,
+                  s.retired ? retiredBadge() : null,
                 ),
                 h(
                   "td",
@@ -11492,7 +11510,9 @@
           d.repos.map((r) =>
             h(
               "tr",
-              r.pending ? { class: "repo-pending" } : null,
+              r.pending || r.retired
+                ? { class: r.pending ? "repo-pending" : "repo-retired" }
+                : null,
               h(
                 "td",
                 null,
@@ -11503,6 +11523,7 @@
                       { class: repoIdClass(r.name), href: repoHref(r.name) },
                       r.name,
                     ),
+                r.retired ? retiredBadge() : null,
               ),
               h("td", null, r.pending ? "--" : String(r.tuf_version)),
               h(
@@ -11569,8 +11590,19 @@
     return root;
   }
 
-  function renderRepoDetail(_d, pkgRes) {
+  function renderRepoDetail(d, pkgRes) {
     const wrap = h("div", { class: "repo-detail" });
+    // Landing here from a link, the listing's badge is out of sight.
+    if (d && d.summary && d.summary.retired) {
+      wrap.appendChild(
+        h(
+          "p",
+          { class: "note repo-retired-note" },
+          "retired: this repo is on disk but not declared in topology.toml. " +
+            "The daemon no longer builds it; its tree has not been reaped.",
+        ),
+      );
+    }
     if (!pkgRes.ok) {
       wrap.appendChild(
         h(

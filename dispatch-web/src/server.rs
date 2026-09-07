@@ -1146,7 +1146,10 @@ fn enumerate_repo_metadata_dirs(
     repo_root: &Path,
     filter: Option<&str>,
 ) -> Result<Vec<(String, PathBuf)>, String> {
-    let summary = crate::repos::load_view(repo_root)
+    // Names and metadata dirs only -- whether a repo is still declared
+    // does not change which one `?repo=` resolves to, and a retired
+    // repo's packages stay readable.
+    let summary = crate::repos::load_view(repo_root, None)
         .map_err(|e| format!("read repo root {}: {e}", repo_root.display()))?;
     match filter {
         // Explicit `?repo=<name>`: retain by name even when pending, so an
@@ -1545,11 +1548,13 @@ async fn serve_local_stages(State(ls): State<LocalStages>) -> Response {
         );
     }
     let blessed = load_blessed_view(ls.blessed_path.as_deref().map(|p| p.as_path()));
+    let declared = crate::topology::Declared::read(ls.topology_path.as_deref().map(|p| p.as_path()));
     let view = load_stages_view(
         ls.catalog_root.as_deref().map(|p| p.as_path()),
         ls.owner_key_path.as_deref().map(|p| p.as_path()),
         ls.repo_root.as_deref().map(|p| p.as_path()),
         &blessed.blessed,
+        declared.as_ref(),
     );
     json_ok(&view)
 }
@@ -1664,7 +1669,8 @@ async fn serve_local_repos(State(lr): State<LocalRepos>) -> Response {
             "dispatch-web was launched without a data-dir, or <data-dir>/repos/ does not exist (has the dispatcher published any stage repos yet?)",
         );
     };
-    match load_repos_view(repo_root) {
+    let declared = crate::topology::Declared::read(lr.topology_path.as_deref().map(|p| p.as_path()));
+    match load_repos_view(repo_root, declared.as_ref()) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "repos", &reason),
     }
@@ -1681,7 +1687,8 @@ async fn serve_local_repo_detail(
             "dispatch-web was launched without a data-dir, or <data-dir>/repos/ does not exist (has the dispatcher published any stage repos yet?)",
         );
     };
-    match load_repo_detail(repo_root, &name) {
+    let declared = crate::topology::Declared::read(lr.topology_path.as_deref().map(|p| p.as_path()));
+    match load_repo_detail(repo_root, &name, declared.as_ref()) {
         Ok(v) => json_ok(&v),
         Err(reason) if reason.starts_with("not found:") => {
             json_error(StatusCode::NOT_FOUND, "repo-detail", &reason)
@@ -2009,14 +2016,14 @@ mod tests {
 
     #[tokio::test]
     async fn local_runs_without_root_is_404() {
-        let r = serve_local_runs(State(LocalRepos { repo_root: None })).await;
+        let r = serve_local_runs(State(LocalRepos { repo_root: None, topology_path: None })).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
     async fn local_repo_detail_without_root_is_404() {
         let r = serve_local_repo_detail(
-            State(LocalRepos { repo_root: None }),
+            State(LocalRepos { repo_root: None, topology_path: None }),
             axum::extract::Path("x".into()),
         )
         .await;
@@ -2027,7 +2034,7 @@ mod tests {
     async fn local_repo_detail_missing_repo_is_404() {
         let d = tempfile::tempdir().unwrap();
         let r = serve_local_repo_detail(
-            State(LocalRepos { repo_root: arc(d.path()) }),
+            State(LocalRepos { repo_root: arc(d.path()), topology_path: None }),
             axum::extract::Path("nope".into()),
         )
         .await;
@@ -2041,7 +2048,7 @@ mod tests {
         std::fs::create_dir_all(&meta).unwrap();
         std::fs::write(meta.join("targets.json"), "{ not valid json").unwrap();
         let r = serve_local_repo_detail(
-            State(LocalRepos { repo_root: arc(d.path()) }),
+            State(LocalRepos { repo_root: arc(d.path()), topology_path: None }),
             axum::extract::Path("bootstrap-stage0".into()),
         )
         .await;
