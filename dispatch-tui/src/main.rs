@@ -3,6 +3,7 @@
 //! to reach them.
 
 use dispatch_tui::client::{LayoutApi, MaintApi, Uds};
+use dispatch_tui::ops::bless;
 use dispatch_tui::ops::compare;
 use dispatch_tui::ops::key::{self, Need};
 use dispatch_tui::ops::maint::{self, Action};
@@ -26,6 +27,12 @@ usage: dispatch-tui [--root PATH] [<command>]
   cancel <repo>         cancel every run building into a repo
   quiesce <repo>        turn every watch flag off
   resume <repo>         turn every watch flag on
+  bless <generation>    finalize a converged generation: attest the tip,
+                        record it as a permanent floor, repoint the floors
+                        that still name the outgoing tip, and move the
+                        scratch and bump-watcher floors onto it. Prints the
+                        plan and stops unless --yes. --tip R overrides the
+                        auto-detected tip (still verified).
   compare [<a> <b> <c>] triple-double check over three rounds of one
                         generation -- `compare 5.3 5.4 5.5`, or no arguments
                         for the newest wave's tip triple. Exits non-zero
@@ -69,6 +76,7 @@ fn main() -> ExitCode {
         Some("reload") => reload(&api),
         Some("verify") => verify(&layout, &args[1..]),
         Some("compare") => compare_rounds(&layout, &args[1..]),
+        Some("bless") => bless_generation(&api, &layout, &args[1..]),
         Some("maint") => maint_list(&api),
         Some("services") => services_list(&layout),
         Some(v @ ("detach" | "delete-repo" | "cancel" | "quiesce" | "resume")) => {
@@ -214,6 +222,90 @@ fn reload(api: &dyn LayoutApi) -> ExitCode {
 ///
 /// Exit is the verdict, so a timer or a wave script can gate on it: zero only
 /// when both boundaries are at a fixed point over a sound floor chain.
+/// Finalize a converged generation. Dry run by default: the plan is the
+/// valuable part, because it derives what is left to do rather than making an
+/// operator rediscover it one call at a time.
+fn bless_generation(api: &Uds, layout: &deploy_env::Layout, rest: &[String]) -> ExitCode {
+    let yes = rest.iter().any(|a| a == "--yes");
+    let forced_tip = parse_after(rest, "--tip").and_then(|v| v.parse::<u32>().ok());
+    let generation = match rest
+        .iter()
+        .find(|a| !a.starts_with("--") && a.parse::<u32>().is_ok())
+    {
+        Some(g) => g.parse::<u32>().expect("checked above"),
+        None => {
+            eprintln!("dispatch-tui: bless needs a generation number, e.g. `bless 5`");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let topo = match dispatch_tui::ops::topology::read(layout) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let plan = match bless::plan(layout, &topo, generation, forced_tip) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    println!(
+        "generation {}: converged tip {} ({} == {} == {} over {} targets)",
+        plan.generation,
+        plan.tip,
+        plan.triple[0],
+        plan.triple[1],
+        plan.triple[2],
+        plan.proved_over
+    );
+    if let Some(out) = &plan.outgoing {
+        println!("replacing blessed tip {out}");
+    }
+    if plan.nothing_to_do() {
+        println!("\nalready blessed; nothing to do");
+        return ExitCode::SUCCESS;
+    }
+    println!("\nplan:");
+    for (i, s) in plan.steps.iter().enumerate() {
+        println!("  {}. {}", i + 1, s.describe());
+    }
+    if plan.needs_restart() {
+        println!(
+            "\nscratch_buildroot_repo is read only at startup, so this needs\n\
+             `systemctl restart dispatcher` afterwards to take effect."
+        );
+    }
+    if !yes {
+        println!("\ndry run. Add --yes to apply.");
+        return ExitCode::SUCCESS;
+    }
+
+    match bless::apply(api, &plan, &mut |line| println!("{line}")) {
+        Ok(done) => {
+            println!("\n{} step(s) applied", done.len());
+            if plan.needs_restart() {
+                println!("now run: systemctl restart dispatcher");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The value after `flag`, when the flag is present with one.
+fn parse_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let i = args.iter().position(|a| a == flag)?;
+    args.get(i + 1).map(String::as_str)
+}
+
 fn compare_rounds(layout: &deploy_env::Layout, rest: &[String]) -> ExitCode {
     let picks: Vec<String> = rest.iter().filter(|a| !a.starts_with("--")).cloned().collect();
     let topo = match dispatch_tui::ops::topology::read(layout) {

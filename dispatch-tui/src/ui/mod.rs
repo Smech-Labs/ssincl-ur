@@ -633,7 +633,9 @@ fn trunc(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{Converge, InFlight, LayoutApi, RepoPatch, Snapshot};
+    use crate::client::{
+        Converge, InFlight, LayoutApi, RepoCreate, RepoPatch, RoundOutcome, Snapshot,
+    };
     use std::cell::{Cell, RefCell};
     use std::path::Path;
 
@@ -880,6 +882,32 @@ mod tests {
             self.gate(name, force)?;
             self.snap.borrow_mut().repos.retain(|r| r.name != name);
             self.snapshot()
+        }
+
+        fn create_repo(&self, new: &RepoCreate) -> Result<Snapshot, Error> {
+            self.calls
+                .borrow_mut()
+                .push(format!("create {} false", new.name));
+            let mut snap = self.snap.borrow_mut();
+            snap.repos.push(serde_json::from_value(serde_json::json!({
+                "name": new.name, "root": new.root, "kind": "native",
+                "primary": new.primary, "scratch_floor": false,
+                "buildroot_repo": new.buildroot_repo,
+                "watch": {"upstream": false, "cve": false, "bump": false, "malware": false},
+                "trust": {"trust_root_path": new.trust_root_path,
+                          "has_signing_key": true, "trust_root_present": true}
+            })).expect("fixture repo parses"));
+            Ok(snap.clone())
+        }
+
+        fn round(&self, registry: &str, s1: &str, s2: &str) -> Result<RoundOutcome, Error> {
+            self.calls
+                .borrow_mut()
+                .push(format!("round {registry} {s1} {s2}"));
+            Ok(RoundOutcome::FixedPoint {
+                total: 1,
+                attestation: format!("/repos/{s2}/attestations/01TEST.toml").into(),
+            })
         }
 
         fn cancel_run(&self, job_id: &str) -> Result<(), Error> {

@@ -1,3 +1,4 @@
+pub mod bless;
 pub mod compare;
 pub mod key;
 pub mod maint;

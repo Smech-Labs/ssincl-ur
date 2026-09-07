@@ -7,7 +7,9 @@
 //! operator who learns about them from a 409 will reach for override next
 //! and fail again.
 
-use dispatch_tui::client::{Converge, InFlight, LayoutApi, MaintApi, RepoPatch, Snapshot};
+use dispatch_tui::client::{
+    Converge, InFlight, LayoutApi, MaintApi, RepoCreate, RepoPatch, RoundOutcome, Snapshot,
+};
 use dispatch_tui::error::Error;
 use dispatch_tui::ops::maint::{self, Action, RepoState};
 use std::cell::RefCell;
@@ -215,6 +217,12 @@ fn a_partial_cancel_reports_how_far_it_got() {
         }
         fn delete_repo(&self, _: &str, _: bool) -> Result<Snapshot, Error> {
             unreachable!()
+        }
+        fn create_repo(&self, _: &RepoCreate) -> Result<Snapshot, Error> {
+            unreachable!("cancel does not touch the layout")
+        }
+        fn round(&self, _: &str, _: &str, _: &str) -> Result<RoundOutcome, Error> {
+            unreachable!("cancel does not evaluate a round")
         }
         fn cancel_run(&self, _: &str) -> Result<(), Error> {
             let mut n = self.seen.borrow_mut();

@@ -140,6 +140,70 @@ pub struct RepoPatch {
     pub watch_malware: Option<bool>,
 }
 
+/// A stage repo to create. Only the fields a floor needs: the bless ceremony
+/// puts a retired round back long enough to attest against it, and a repo that
+/// realizes nothing and is not primary is exactly a floor -- nothing converges
+/// into it, so re-adding one cannot start a build.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RepoCreate {
+    pub name: String,
+    pub root: std::path::PathBuf,
+    pub trust_root_path: std::path::PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub realizes: Option<String>,
+    pub primary: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buildroot_repo: Option<String>,
+    pub watch_upstream: bool,
+    pub watch_cve: bool,
+    pub watch_bump: bool,
+}
+
+/// The daemon's answer to a round evaluation, externally tagged the way
+/// `dispatcher::round::RoundOutcome` serializes. Only the two terminal
+/// variants carry anything this crate reads; the rest are progress reports,
+/// kept so an incomplete round says which leg is still building rather than
+/// "unrecognized".
+#[derive(Debug, Clone, serde::Deserialize)]
+pub enum RoundOutcome {
+    Stage1Incomplete { built: usize, remaining: usize },
+    NotClosed(String),
+    Stage2Incomplete { built: usize, remaining: usize },
+    Diverged { fail_count: usize, report: String },
+    FixedPoint { total: usize, attestation: std::path::PathBuf },
+}
+
+impl RoundOutcome {
+    pub fn attestation(&self) -> Option<&std::path::Path> {
+        match self {
+            RoundOutcome::FixedPoint { attestation, .. } => Some(attestation),
+            _ => None,
+        }
+    }
+
+    /// One line, in the daemon's own vocabulary rather than a reworded one --
+    /// an operator who greps the daemon log for this string has to find it.
+    pub fn summary(&self) -> String {
+        match self {
+            RoundOutcome::Stage1Incomplete { built, remaining } => {
+                format!("stage1 building: {built} built, {remaining} remaining")
+            }
+            RoundOutcome::NotClosed(_) => {
+                "stage1 closure escapes the registry (not self-hosting)".to_string()
+            }
+            RoundOutcome::Stage2Incomplete { built, remaining } => {
+                format!("stage2 building: {built} built, {remaining} remaining")
+            }
+            RoundOutcome::Diverged { fail_count, .. } => {
+                format!("fixed-point FAILED: {fail_count} target(s) diverged")
+            }
+            RoundOutcome::FixedPoint { total, .. } => {
+                format!("fixed-point PASSED over {total} targets")
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Trust {
     pub trust_root_path: String,
@@ -209,13 +273,29 @@ impl Uds {
         role: Role,
         body: Option<&[u8]>,
     ) -> Result<Vec<u8>, Error> {
+        self.raw_within(method, path, role, body, Duration::from_secs(60))
+    }
+
+    /// As [`Uds::raw`], with the deadline named by the caller. One endpoint
+    /// needs it: `/api/v1/round` reads and hashes every target in two repos
+    /// before it answers, which is minutes on a real buildroot, and a client
+    /// that gives up at 60s would report a timeout over a round that went on
+    /// to pass and write its attestation.
+    fn raw_within(
+        &self,
+        method: &str,
+        path: &str,
+        role: Role,
+        body: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, Error> {
         let bearer = format!("Bearer {}", self.token(role)?);
         let mut headers: Vec<(&str, &str)> = vec![("authorization", &bearer)];
         if body.is_some() {
             headers.push(("content-type", "application/json"));
         }
         let resp = uds_http::Client::new(&self.socket)
-            .timeout(Duration::from_secs(60))
+            .timeout(timeout)
             .request(method, path, &headers, body)
             .map_err(|source| Error::Unreachable {
                 socket: self.socket.clone(),
@@ -243,6 +323,17 @@ impl Uds {
         body: Option<&[u8]>,
     ) -> Result<T, Error> {
         let bytes = self.raw(method, path, role, body)?;
+        serde_json::from_slice(&bytes).map_err(|e| Error::Wire(e.to_string()))
+    }
+
+    fn call_slow<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        role: Role,
+        body: Option<&[u8]>,
+    ) -> Result<T, Error> {
+        let bytes = self.raw_within(method, path, role, body, Duration::from_secs(30 * 60))?;
         serde_json::from_slice(&bytes).map_err(|e| Error::Wire(e.to_string()))
     }
 }
@@ -274,6 +365,15 @@ pub trait MaintApi: LayoutApi {
 
     /// `DELETE /api/v1/layout/repos/{name}`. `force` sets `?override=true`.
     fn delete_repo(&self, name: &str, force: bool) -> Result<Snapshot, Error>;
+
+    /// Add a stage repo. Used by the bless ceremony to restore a retired
+    /// round for the length of one attestation.
+    fn create_repo(&self, new: &RepoCreate) -> Result<Snapshot, Error>;
+
+    /// Evaluate one boundary and, on a pass, emit the signed attestation into
+    /// the witness repo. The daemon does the work; this only asks.
+    fn round(&self, registry: &str, stage1: &str, stage2: &str)
+    -> Result<RoundOutcome, Error>;
 
     /// `DELETE /api/v1/jobs/{id}`, which the daemon reads as "cancel the
     /// whole run this job belongs to".
@@ -358,6 +458,28 @@ impl MaintApi for Uds {
             Role::Admin,
             None,
         )
+    }
+
+    fn create_repo(&self, new: &RepoCreate) -> Result<Snapshot, Error> {
+        let body = serde_json::to_vec(new).map_err(|e| Error::Wire(e.to_string()))?;
+        self.call("POST", "/api/v1/layout/repos", Role::Admin, Some(&body))
+    }
+
+    fn round(
+        &self,
+        registry: &str,
+        stage1: &str,
+        stage2: &str,
+    ) -> Result<RoundOutcome, Error> {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "registry": registry,
+            "stage1": stage1,
+            "stage2": stage2,
+        }))
+        .map_err(|e| Error::Wire(e.to_string()))?;
+        // The daemon walks both repo trees and hashes every target, which on
+        // this deployment is minutes, not the 60s the other calls assume.
+        self.call_slow("POST", "/api/v1/round", Role::Operator, Some(&body))
     }
 
     fn cancel_run(&self, job_id: &str) -> Result<(), Error> {
