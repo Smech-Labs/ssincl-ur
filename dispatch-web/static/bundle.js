@@ -129,7 +129,10 @@
       /* non-JSON body (e.g. a proxy 502) -- fall back to raw text */
     }
     if (!r.ok) {
-      const msg = json && json.error ? json.error : text || `${r.status} ${r.statusText}`;
+      // designer-api says `error`, the dispatcher API says `message`. Read
+      // both, or one of them surfaces as a wall of raw JSON.
+      const reason = json && (json.error || json.message);
+      const msg = reason || text || `${r.status} ${r.statusText}`;
       throw new Error(`${r.status}: ${msg}`);
     }
     return json;
@@ -150,7 +153,10 @@
       /* non-JSON body */
     }
     if (!r.ok) {
-      const msg = json && json.error ? json.error : text || `${r.status} ${r.statusText}`;
+      // designer-api says `error`, the dispatcher API says `message`. Read
+      // both, or one of them surfaces as a wall of raw JSON.
+      const reason = json && (json.error || json.message);
+      const msg = reason || text || `${r.status} ${r.statusText}`;
       throw new Error(`${r.status}: ${msg}`);
     }
     return json;
@@ -172,7 +178,10 @@
       /* non-JSON body */
     }
     if (!r.ok) {
-      const msg = json && json.error ? json.error : text || `${r.status} ${r.statusText}`;
+      // designer-api says `error`, the dispatcher API says `message`. Read
+      // both, or one of them surfaces as a wall of raw JSON.
+      const reason = json && (json.error || json.message);
+      const msg = reason || text || `${r.status} ${r.statusText}`;
       throw new Error(`${r.status}: ${msg}`);
     }
     return json;
@@ -195,7 +204,10 @@
       /* non-JSON body */
     }
     if (!r.ok) {
-      const msg = json && json.error ? json.error : text || `${r.status} ${r.statusText}`;
+      // designer-api says `error`, the dispatcher API says `message`. Read
+      // both, or one of them surfaces as a wall of raw JSON.
+      const reason = json && (json.error || json.message);
+      const msg = reason || text || `${r.status} ${r.statusText}`;
       throw new Error(`${r.status}: ${msg}`);
     }
     return json;
@@ -246,7 +258,10 @@
       /* non-JSON body (e.g. a proxy 502) -- fall back to raw text */
     }
     if (!r.ok) {
-      const msg = json && json.error ? json.error : text || `${r.status} ${r.statusText}`;
+      // designer-api says `error`, the dispatcher API says `message`. Read
+      // both, or one of them surfaces as a wall of raw JSON.
+      const reason = json && (json.error || json.message);
+      const msg = reason || text || `${r.status} ${r.statusText}`;
       throw new Error(`${r.status}: ${msg}`);
     }
     return json;
@@ -5692,25 +5707,32 @@
           clear(status);
           status.appendChild(document.createTextNode("queueing..."));
           try {
-            const r = await fetch(
+            // apiPost, not a bare fetch: it attaches the operator's pasted
+            // token. Without a bearer the dispatch-web proxy injects its own
+            // VIEWER token, and composing needs Operator -- so a bare fetch
+            // is refused however privileged the operator actually is.
+            const body = await apiPost(
               `/api/v1/compositions/${encodeURIComponent(name)}/compose`,
-              { method: "POST", headers: { Accept: "application/json" } },
             );
-            const body = await r.json().catch(() => null);
-            clear(status);
-            if (!r.ok) {
-              status.appendChild(
-                h("span", { class: "cstate-bad" }, body && body.message ? body.message : r.statusText),
-              );
-              button.disabled = false;
-              return;
-            }
             // Straight to the run: the interesting thing after queueing a
             // compose is its log, and that lives on the build page.
             window.location.hash = `#/builds/${encodeURIComponent(body.run_id)}`;
           } catch (e) {
             clear(status);
-            status.appendChild(h("span", { class: "cstate-bad" }, String(e.message || e)));
+            const msg = String(e.message || e);
+            status.appendChild(h("span", { class: "cstate-bad" }, msg));
+            // Name the likely cause rather than leave "requires Operator"
+            // to be read as "your token is not good enough": when none is
+            // pasted, the proxy's Viewer token is what answered.
+            if (/^40[13]/.test(msg) && !getDesignerToken()) {
+              status.appendChild(
+                h(
+                  "span",
+                  { class: "muted" },
+                  " -- paste an Operator or Admin token in the header token box",
+                ),
+              );
+            }
             button.disabled = false;
           }
         },

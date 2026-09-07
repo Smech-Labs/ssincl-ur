@@ -28,6 +28,41 @@ pub const RECIPE_SCHEMA_JSON_CONTENT_TYPE: &str = "application/json; charset=utf
 
 #[cfg(test)]
 mod tests {
+    /// A write to the dispatcher API must go through a helper that
+    /// attaches the operator's token.
+    ///
+    /// dispatch-web's proxy injects its own VIEWER token whenever an
+    /// inbound request carries no Authorization header. So a bare `fetch`
+    /// to a privileged endpoint is not merely unauthenticated -- it is
+    /// authenticated *as Viewer*, and refused with "role Viewer does not
+    /// satisfy required Operator" no matter how privileged the operator is.
+    /// The compose button shipped exactly that way.
+    #[test]
+    fn privileged_api_writes_go_through_the_token_attaching_helper() {
+        let js = std::str::from_utf8(super::BUNDLE_JS).expect("bundle is utf-8");
+
+        // Every fetch( ... ) call site, flattened, with its arguments.
+        for (i, _) in js.match_indices("fetch(") {
+            // Skip the definitions of the helpers themselves.
+            let window = &js[i..js.len().min(i + 400)];
+            let is_write = window.contains("method: \"POST\"")
+                || window.contains("method: \"PATCH\"")
+                || window.contains("method: \"DELETE\"");
+            if !is_write {
+                continue;
+            }
+            // A write that names an /api/v1/ path inline is the bug: the
+            // helpers take the path as a parameter, so they never do.
+            assert!(
+                !window.contains("/api/v1/"),
+                "a bare fetch() writes to /api/v1/ without attaching a token; \
+                 use apiPost/apiPatch/apiDelete or the proxy answers as Viewer. \
+                 Context: {}",
+                &window[..window.len().min(200)]
+            );
+        }
+    }
+
     /// A shared utility class must not be given a layout property by a
     /// bare selector.
     ///
