@@ -162,10 +162,26 @@ impl<'a> Transaction<'a> {
         // list means "restore this from backup/ on rollback", which is
         // exactly right. It is not an applied remove: the transaction
         // still ends with the id installed, at different bytes.
+        //
+        // Asked of the store, not of the in-memory map: `State` is a
+        // snapshot taken before this transaction took the lock, and
+        // anything committed in between is invisible to it. Nothing has
+        // been renamed yet, so what is on disk here is the pre-commit
+        // truth about which manifests an add would overwrite.
+        //
+        // Compared by path rather than by id, because two ids can name
+        // one directory (see `check_no_path_alias`): a transaction that
+        // moves a package across the subpkg/variant split removes one id
+        // and adds the other, and the remove already covers the manifest.
+        let staged_out: BTreeSet<PathBuf> =
+            self.removes.keys().map(PackageId::relative_path).collect();
         let displaced: Vec<PackageId> = self
             .adds
             .keys()
-            .filter(|id| !self.removes.contains_key(*id) && self.state.get(id).is_some())
+            .filter(|id| {
+                let rel = id.relative_path();
+                !staged_out.contains(&rel) && installed.join(rel).join(MANIFEST_FILE).is_file()
+            })
             .cloned()
             .collect();
 

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -274,44 +274,44 @@ enum PreCommitStep {
 // replays them against its in-memory map.
 fn pre_commit_steps(txn_dir: &Path, plan: &Plan) -> Vec<PreCommitStep> {
     let backup_root = txn_dir.join("backup");
-    // Per removed id: is its manifest actually sitting in backup/? The
-    // manifest, not the directory -- the remove loop creates the backup
-    // directory before it renames the manifest into it, so a crash
-    // between the two leaves an empty one that has nothing to restore.
-    let backed_up: BTreeMap<PackageId, bool> = plan
-        .removes
-        .iter()
-        .map(|entry| {
-            let id = entry.id();
-            let present = backup_root
-                .join(id.relative_path())
-                .join(MANIFEST_FILE)
-                .is_file();
-            (id, present)
-        })
-        .collect();
+    // Split the removes on whether their manifest is actually sitting in
+    // backup/. The manifest, not the directory -- the remove loop
+    // creates the backup directory before it renames the manifest into
+    // it, so a crash between the two leaves an empty one that has
+    // nothing to restore.
+    let mut restores: Vec<(PackageId, PathBuf)> = Vec::new();
+    let mut not_moved: BTreeSet<PathBuf> = BTreeSet::new();
+    for entry in &plan.removes {
+        let id = entry.id();
+        let backup = backup_root.join(id.relative_path());
+        if backup.join(MANIFEST_FILE).is_file() {
+            restores.push((id, backup));
+        } else {
+            not_moved.insert(id.relative_path());
+        }
+    }
 
     let mut steps: Vec<PreCommitStep> = Vec::new();
     for entry in &plan.adds {
         let id = entry.id();
-        // An id this plan also removes, with nothing in backup/, has not
-        // been touched at all: the remove loop runs before the add loop,
-        // so if the rename-out never happened the rename-in cannot have
-        // either. The manifest at installed/<rel> is then the pre-commit
-        // one and the only copy of it -- dropping it as "the add's"
-        // destroys the package. This is also what makes replaying an
-        // interrupted rollback safe: once a restore has moved the backup
-        // back, the next pass sees the same shape and leaves it alone.
-        if backed_up.get(&id) == Some(&false) {
+        // A directory this plan also removes from, with nothing in
+        // backup/, has not been touched at all: the remove loop runs
+        // before the add loop, so if the rename-out never happened the
+        // rename-in cannot have either. The manifest at installed/<rel>
+        // is then the pre-commit one and the only copy of it -- dropping
+        // it as "the add's" destroys the package. This is also what
+        // makes replaying an interrupted rollback safe: once a restore
+        // has moved the backup back, the next pass sees the same shape
+        // and leaves it alone. Matched by path, not by id, because a
+        // transaction that moves a package across the subpkg/variant
+        // split has a different id on each side of one directory.
+        if not_moved.contains(&id.relative_path()) {
             continue;
         }
         steps.push(PreCommitStep::DropAdd(id));
     }
-    for (id, present) in backed_up {
-        if present {
-            let backup = backup_root.join(id.relative_path());
-            steps.push(PreCommitStep::RestoreBackup { id, backup });
-        }
+    for (id, backup) in restores {
+        steps.push(PreCommitStep::RestoreBackup { id, backup });
     }
     steps
 }

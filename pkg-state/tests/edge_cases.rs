@@ -685,3 +685,70 @@ fn rolling_back_an_add_over_an_installed_id_restores_what_it_displaced() {
     assert!(reopened.get(&PackageId::new("pkg-b", "bin")).is_none());
     assert_staging_empty(tmp.path(), "the inline rollback cleans up after itself");
 }
+
+#[test]
+fn a_stale_state_still_backs_up_what_its_add_overwrites() {
+    // A `State` is a snapshot taken before the transaction took the
+    // store lock: another process can commit in between, and the crate
+    // says as much (open it for a transaction, commit, drop). So "is
+    // this add overwriting an installed manifest?" cannot be answered
+    // from the in-memory map. Asked of the map, this transaction took no
+    // backup and its rollback deleted the manifest the other writer had
+    // just committed.
+    let tmp = TempDir::new().unwrap();
+    let mut stale = State::open(tmp.path()).unwrap();
+    assert_eq!(stale.list().count(), 0, "the snapshot is of an empty store");
+
+    let id = seed_v1(tmp.path());
+    assert!(stale.get(&id).is_none(), "and it stays empty");
+
+    let mut txn = stale.begin_transaction().unwrap();
+    txn.add(v2()).unwrap();
+    txn.add(manifest("pkg-b", "bin", vec![regular("/usr/bin/b")]))
+        .unwrap();
+    let txn_dir = sole_txn_dir(tmp.path());
+    fs::remove_dir_all(txn_dir.join("add/pkg-b")).unwrap();
+    txn.commit().expect_err("commit must fail mid-rename");
+
+    let reopened = State::open(tmp.path()).unwrap();
+    assert_eq!(
+        reopened.get(&id).map(|m| m.package.version.as_str()),
+        Some("1.0.0"),
+        "the manifest the other writer committed must be restored"
+    );
+}
+
+#[test]
+fn recovery_spares_an_installed_alias_the_plan_swaps_across_the_split() {
+    // A transaction that moves a package from kernel:bin/6.1.0-1 to the
+    // multi-installable kernel:bin at 6.1.0-1 removes one id and adds
+    // another, and both name installed/kernel/bin/6.1.0-1/. Interrupted
+    // before any rename, the manifest there is the pre-commit one -- so
+    // the add's rollback must recognise the plan's remove as covering
+    // it, which it can only do by path, since the two ids differ.
+    let tmp = TempDir::new().unwrap();
+    let m = manifest("kernel", "bin/6.1.0-1", vec![regular("/boot/vmlinuz")]);
+    let id = PackageId::from_manifest(&m);
+    {
+        let mut state = State::open(tmp.path()).unwrap();
+        let mut txn = state.begin_transaction().unwrap();
+        txn.add(m).unwrap();
+        txn.commit().unwrap();
+    }
+
+    let txn = tmp.path().join("installed.staging/txn-99999-77");
+    fs::create_dir_all(&txn).unwrap();
+    fs::write(
+        txn.join("plan.toml"),
+        b"[[add]]\nname = \"kernel\"\nsubpkg = \"bin\"\nvariant = \"6.1.0-1\"\n\
+          [[remove]]\nname = \"kernel\"\nsubpkg = \"bin/6.1.0-1\"\n",
+    )
+    .unwrap();
+
+    let state = State::open(tmp.path()).expect("recovery must not error");
+    assert!(
+        state.get(&id).is_some(),
+        "the pre-commit manifest is the only copy and must survive"
+    );
+    assert_staging_empty(tmp.path(), "recovery must clean up the orphan txn dir");
+}
