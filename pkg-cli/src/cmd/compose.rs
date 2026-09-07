@@ -300,8 +300,18 @@ fn print_closure(c: &pkg_resolve::Closure, json: bool, output: &Path) {
             "ok": true,
             "kind": "compose-plan",
             "output": output.display().to_string(),
+            // release and digest are here for the benefit of a caller
+            // fingerprinting the plan to decide whether anything moved.
+            // Without them a rebuild at the same version -- which is what a
+            // release bump produces, and the common case -- looks identical
+            // to no change at all. The digest is the payload sha256, so it
+            // moves on any rebuild whatsoever.
             "install": c.install.iter().map(|s| serde_json::json!({
-                "name": s.id.name, "subpkg": s.id.subpkg, "version": s.version,
+                "name": s.id.name,
+                "subpkg": s.id.subpkg,
+                "version": s.version,
+                "release": s.release,
+                "digest": s.digest,
             })).collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
