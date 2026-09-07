@@ -73,8 +73,9 @@ pub use base_sync::{RepoSyncFailure, RepoSyncReport, SyncReport, cache_root_for,
 pub use federation_gc::{CacheSweepReport, sweep_cache};
 pub use closed_check::{ClosedReport, check_native_closed, check_round_closed, report_round_closed};
 pub use compose_converge::{
-    Assessment, ClosureResolver, PkgResolver, Report as ComposeReport, Verdict,
-    assess as assess_composition, converge_once as compose_converge_once,
+    Assessment, ClosureResolver, DispatchedCompose, FailureRun, PkgResolver,
+    Report as ComposeReport, Verdict, assess as assess_composition, consecutive_failures,
+    converge_once as compose_converge_once, parse_rfc3339_epoch,
 };
 pub use compositions::{
     CompositionProblem, CompositionRef, Kind as CompositionKind, RepoRef, Scan as CompositionScan,
