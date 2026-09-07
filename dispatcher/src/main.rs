@@ -373,7 +373,7 @@ fn base_sync(args: &[String]) -> Result<(), Error> {
 }
 
 /// `federation-gc` subcommand body. Sweep the upstream blob cache
-/// (`<state_dir>/upstream-cache`) once: reap blobs no upstream view
+/// (`<cache_dir>/upstream`) once: reap blobs no upstream view
 /// references (unreferenced past the `[federation].retention_days` grace, or
 /// oldest-first under the disk-pressure floor). The manual trigger for the
 /// daemon's periodic federation GC.
@@ -386,7 +386,7 @@ fn base_sync(args: &[String]) -> Result<(), Error> {
 fn federation_gc(args: &[String]) -> Result<(), Error> {
     let layout = layout_of(args);
     let cfg = load_config(&layout)?;
-    let cache_root = cache_root_for(&cfg.state_dir);
+    let cache_root = cache_root_for(&cfg.cache_dir);
     let now = OffsetDateTime::now_utc().unix_timestamp();
     let report = sweep_cache(&cache_root, &cfg.federation, now)?;
     println!(

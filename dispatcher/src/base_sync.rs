@@ -7,7 +7,7 @@
 //! they reference into two places:
 //!
 //! - **Cache** -- payload blobs land once in a content-addressed cache
-//!   (`<state_dir>/upstream-cache/<sha[:2]>/<sha[2:4]>/<sha>`, the
+//!   (`<cache_dir>/upstream/<sha[:2]>/<sha[2:4]>/<sha>`, the
 //!   `autobuilder_core::cache_path` layout), deduped across every upstream:
 //!   a blob shared by `Base` and `Buildroot-2.5` is downloaded once.
 //! - **View** -- a per-upstream repo-shaped tree at the repo's `root`
@@ -87,9 +87,17 @@ fn now_rfc3339() -> String {
         .unwrap_or_default()
 }
 
-/// The content-addressed upstream blob cache under a daemon `state_dir`.
-pub fn cache_root_for(state_dir: &Path) -> std::path::PathBuf {
-    state_dir.join("upstream-cache")
+/// The content-addressed federated-base blob cache: `<cache_dir>/upstream`,
+/// matching `deploy_env::Layout::upstream_cache`.
+///
+/// Takes the cache root, not the state root. The blobs are re-fetchable
+/// from the federated upstream, so they are regenerable by the definition
+/// in docs/design/deployment-layout.md and belong on the cache volume --
+/// `rm -rf /var/cache/dispatcher` must cost only refetch time. Keeping
+/// them under `state_dir` also pointed `federation_gc`'s free-space floor
+/// at the wrong filesystem.
+pub fn cache_root_for(cache_dir: &Path) -> std::path::PathBuf {
+    cache_dir.join("upstream")
 }
 
 /// Per-repo outcome of a base-sync pass.
@@ -135,7 +143,7 @@ pub struct SyncReport {
 
 /// Fetch every `[[stage_repos]]` entry that declares a `url` into the shared
 /// cache + its per-upstream view. Blobs dedupe across upstreams via the
-/// content-addressed cache under `<state_dir>/upstream-cache`. When `force`
+/// content-addressed cache under `<cache_dir>/upstream`. When `force`
 /// is false, a repo whose upstream `timestamp.json` version has not advanced
 /// since the last successful sync is skipped (the cheap poll no-op).
 ///
@@ -155,7 +163,7 @@ pub fn sync_all(cfg: &Config, force: bool) -> Result<SyncReport, Error> {
                 .into(),
         });
     }
-    let cache_root = cache_root_for(&cfg.state_dir);
+    let cache_root = cache_root_for(&cfg.cache_dir);
     let mut repos = Vec::with_capacity(remotes.len());
     let mut failures = Vec::new();
     for s in remotes {

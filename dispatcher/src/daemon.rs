@@ -551,7 +551,7 @@ async fn federation_gc_loop(config: Config) {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        let cache_root = crate::base_sync::cache_root_for(&config.state_dir);
+        let cache_root = crate::base_sync::cache_root_for(&config.cache_dir);
         let fed = config.federation.clone();
         let now = now_utc().unix_timestamp();
         let outcome = tokio::task::spawn_blocking(move || {

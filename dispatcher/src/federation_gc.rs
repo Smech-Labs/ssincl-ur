@@ -1,5 +1,5 @@
 //! Garbage collection for the federated upstream blob cache
-//! (`<state_dir>/upstream-cache`).
+//! (`<cache_dir>/upstream`).
 //!
 //! Blobs land in the cache once and each upstream view hardlinks the ones
 //! it needs (see `base_sync`), so a cache blob's hardlink count IS its

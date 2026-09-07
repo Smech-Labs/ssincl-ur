@@ -4,6 +4,27 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-06"
 notes = """
+2026-09-06 (upstream blob cache leaves the durable volume): the federated
+base blob cache was `<state_dir>/upstream-cache` while
+`deploy_env::Layout::upstream_cache` names `/var/cache/dispatcher/upstream`
+and nothing called it -- the same drift shape as work/. The blobs are
+re-fetchable from the federated upstream, so they are regenerable by the
+/var/lib vs /var/cache split in docs/design/deployment-layout.md.
+
+`cache_root_for` now takes the cache dir rather than the state dir. This also
+repoints `federation_gc`'s `min_free_bytes` floor, which was calling statvfs
+on the state volume to decide whether to reap blobs living on it -- correct
+only by accident, and wrong the moment the cache moved.
+
+dispatch-web resolved the same tree independently
+(`layout.state().join("upstream-cache")`) and now calls
+`layout.upstream_cache()`, so the two cannot drift again;
+`upstream_blob_cache_is_on_the_cache_volume` pins the agreement across the
+crate boundary. `state/upstream` is separate durable state and is untouched.
+
+Migration cost on this host: none. /local/federation reports 0 bases and 0
+cache blobs, so nothing moves and nothing refetches.
+
 2026-09-06 (sandbox scratch leaves /tmp): the pivot_root scratch mountpoint
 every build sandbox allocates was landing on /tmp via std::env::temp_dir().
 That is a tmpfs with a 1M inode cap here; once test litter filled it, every

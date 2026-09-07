@@ -1306,6 +1306,20 @@ mod tests {
     /// concurrent sandbox launch with ENOSPC on a volume reporting free
     /// bytes. It must also stay out of the work root, whose entries the
     /// GC reads as job ids and reaps.
+    /// The federated-base blob cache is re-fetchable, so it is regenerable
+    /// and belongs on the cache volume -- `rm -rf /var/cache/dispatcher` has
+    /// to cost only refetch time, per docs/design/deployment-layout.md. It
+    /// also has to match `deploy_env::Layout::upstream_cache`, which
+    /// dispatch-web resolves independently to find the same tree.
+    #[test]
+    fn upstream_blob_cache_is_on_the_cache_volume() {
+        let cache = PathBuf::from("/var/cache/dispatcher");
+        assert_eq!(
+            crate::base_sync::cache_root_for(&cache),
+            deploy_env::Layout::system().upstream_cache(),
+        );
+    }
+
     #[test]
     fn sandbox_scratch_root_is_in_cache_and_outside_the_work_root() {
         let mut cfg = cfg_with(PathBuf::from("/var/lib/dispatcher/state"), None);

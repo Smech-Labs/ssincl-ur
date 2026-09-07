@@ -260,7 +260,12 @@ pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, 
     } else {
         None
     };
-    let upstream_cache_candidate = layout.state().join("upstream-cache");
+    // layout.upstream_cache() is /var/cache/dispatcher/upstream. The blob
+    // cache used to sit under state/ as "upstream-cache"; it is regenerable
+    // (re-fetchable from the federated upstream) so it lives on the cache
+    // volume now. Note this is NOT layout.state()/upstream above, which is
+    // separate durable upstream state and stays put.
+    let upstream_cache_candidate = layout.upstream_cache();
     let upstream_cache_root = if upstream_cache_candidate.is_dir() {
         Some(upstream_cache_candidate)
     } else {

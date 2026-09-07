@@ -3,8 +3,16 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-09-05"
+last_updated = "2026-09-06"
 notes = """
+2026-09-06 (upstream cache path follows deploy-env): `data_dir` resolved the
+federated blob cache as `layout.state().join("upstream-cache")`, duplicating a
+path the dispatcher also hardcoded. Both now go through
+`layout.upstream_cache()` (/var/cache/dispatcher/upstream), so the read side
+and the write side cannot drift. Resolution is still `is_dir()`-guarded, so an
+absent cache reads as "not configured" exactly as before. `state/upstream` is
+a different tree and is unchanged.
+
 2026-09-05 (the malware pages were the last four browser-chrome popups
 in the SPA):
 
