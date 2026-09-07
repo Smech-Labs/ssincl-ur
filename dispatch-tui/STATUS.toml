@@ -3,8 +3,50 @@ api_stable = false
 spec = "docs/components/dispatch-tui.md"
 progress_pct = 88
 last_invocation_works = true
-last_updated = "2026-09-06"
+last_updated = "2026-09-07"
 notes = """
+2026-09-07 (the comparison moved to the `fixed-point` crate): the
+duplication yesterday's note flagged is gone. `Coord`, the per-file
+content map, `files_root` and the per-target delta now come from
+`fixed-point/`, which the dispatcher consumes too, so "do these two
+builds match" is defined once. The maintainer approved the factoring;
+that was the only thing holding it.
+
+The new crate carries the rule and nothing else. Everything in
+`ops/compare.rs` that is POLICY stayed: `Drift` and its three classes,
+`Verdict`, `Boundary` and its ordering, `Lineage` / `Link` and the
+provenance-sampled chain check, wave and round discovery, `Selection`,
+and the two-pass shape. None of that is shared logic -- it is this
+console's reading of what a wave is doing, and the daemon has no opinion
+about it.
+
+The two-pass shape survived intact because the fingerprint went WITH the
+rule instead of staying here. Holding three rounds of manifests is
+several hundred thousand file entries, so each target still reduces to
+payload sha256 plus `files_root` and only the targets that differ are
+re-read -- but `fixed_point::Fingerprint` is that reduction, and the
+crate carries a test asserting a fingerprint match and a whole-manifest
+`compare` match are the same judgement. That test is the reason the
+shortcut is defensible: a second, private definition of "matched" living
+here is exactly how this screen could come to report a fixed point the
+attestation would not.
+
+`localize` is now `fixed_point::delta` over the two re-read manifests.
+The crate returns capped lines rather than a joined string precisely so
+this side does not have to split one apart; the 50-line cap and its
+elision line are unchanged, and `MAX_LOCALIZED` (this crate's own cap on
+how many targets the non-interactive verb localizes) stays here.
+
+Verified against the live deployment rather than by inspection. The
+gen-5 convergence legs have since been detached from `topology.toml`, so
+the comparison was pointed at a reconstructed topology naming
+Buildroot-5.1 .. 5.5 at their real repo roots, and the release binary
+from before the change and after it were run over both triples. Output
+byte-identical: 5.1 -> 5.2 1657/1390/249/15/3 diverged, 5.2 -> 5.3
+1642/1498/144/0/0 diverged, and the tip triple 5.3 == 5.4 == 5.5 over
+1642 targets with both chain links holding -- the wave has converged
+since yesterday, when 5.5 was still filling.
+
 2026-09-06 (the compare tab -- Buildroot-N.(a,b,c)):
 
 Fifth operation: the triple-double. `bootstrap-rebuild.md` calls a wave

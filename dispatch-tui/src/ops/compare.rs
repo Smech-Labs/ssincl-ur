@@ -14,15 +14,17 @@
 //! round comparison is a statement about bytes on disk and stays answerable
 //! when the daemon that produced them is not.
 //!
-//! The comparison mirrors `dispatcher::fixed_point`: the key is the full
-//! coordinate and the content is `payload.sha256` plus the per-file map,
-//! never `canonical_bytes`. Every round is signed by its own key and carries
-//! its own run-id provenance, so comparing manifest bytes would report every
-//! round as different from every other. That module is the authority and this
-//! is a second implementation of it; it lives here because `dispatcher` is
-//! `api_stable = false` and would drag tokio, axum and rusqlite into a binary
-//! whose point is to be small enough to trust. Noted in `STATUS.toml` as
-//! logic the two crates share and neither owns.
+//! The comparison itself is `fixed_point`: the key is the full coordinate and
+//! the content is `payload.sha256` plus the per-file map, never
+//! `canonical_bytes`. Every round is signed by its own key and carries its own
+//! run-id provenance, so comparing manifest bytes would report every round as
+//! different from every other. That crate is the authority for the rule and
+//! for the `files_root` a bootstrap attestation records per target; this
+//! module owns only the policy on top -- how a drift is classified, what a
+//! boundary's verdict means, and what the floor chain has to say before the
+//! answer counts. It reads the rule from a crate rather than from `dispatcher`
+//! because `dispatcher` would drag tokio, axum and rusqlite into a binary
+//! whose point is to be small enough to trust.
 //!
 //! ## Why the drift classes are separate
 //!
@@ -42,55 +44,17 @@
 
 use crate::error::Error;
 use crate::ops::topology::Topology;
-use pkg_format::{FileEntry, Manifest};
-use sha2::{Digest, Sha256};
+use pkg_format::Manifest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// Per-target file-change lines kept when localizing a content drift. A
-/// wholesale divergence (a different compressor, a global non-determinism
-/// source) would otherwise dump a package's entire file table.
-const MAX_TARGET_LINES: usize = 50;
+/// The comparison key, from the crate that defines the comparison. Re-exported
+/// because it is in `Drift`, which is this module's surface.
+pub use fixed_point::Coord;
 
 /// Content drifts localized by the non-interactive verb, which has no
 /// selection to localize against.
 pub const MAX_LOCALIZED: usize = 200;
-
-/// Package coordinate -- the comparison key, and the same one
-/// `dispatcher::fixed_point` uses. A target built in one round and absent
-/// from the next is a drift, not a match, so version and release are part of
-/// the key rather than a field to compare.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Coord {
-    pub name: String,
-    pub subpkg: String,
-    pub version: String,
-    pub release: u32,
-    pub arch: String,
-}
-
-impl Coord {
-    fn of(m: &Manifest) -> Coord {
-        let p = &m.package;
-        Coord {
-            name: p.name.clone(),
-            subpkg: p.subpkg.clone(),
-            version: p.version.clone(),
-            release: p.release,
-            arch: p.arch.clone(),
-        }
-    }
-}
-
-impl std::fmt::Display for Coord {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}/{} {}-{} {}",
-            self.name, self.subpkg, self.version, self.release, self.arch
-        )
-    }
-}
 
 /// One target's failure to match across a boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -536,8 +500,7 @@ pub enum Event {
 /// two hashes and a path answer "did this match" for every target, and the
 /// few that did not are re-read to localize.
 struct Fingerprint {
-    payload: String,
-    files_root: String,
+    content: fixed_point::Fingerprint,
     path: PathBuf,
 }
 
@@ -679,8 +642,7 @@ fn read_round(
                 out.insert(
                     Coord::of(&m),
                     Fingerprint {
-                        payload: m.payload.sha256.clone(),
-                        files_root: files_root(&m),
+                        content: fixed_point::Fingerprint::of(&m),
                         path: path.clone(),
                     },
                 );
@@ -709,13 +671,13 @@ fn boundary(
             (Some(_), None) => drift.push(Drift::Absent(k.clone())),
             (None, Some(_)) => drift.push(Drift::Added(k.clone())),
             (Some(a), Some(b)) => {
-                if a.payload == b.payload && a.files_root == b.files_root {
+                if a.content.matches(&b.content) {
                     matched += 1;
                 } else {
                     drift.push(Drift::Content {
                         coord: k.clone(),
-                        payload: (a.payload.clone(), b.payload.clone()),
-                        files_root: (a.files_root.clone(), b.files_root.clone()),
+                        payload: (a.content.payload.clone(), b.content.payload.clone()),
+                        files_root: (a.content.files_root.clone(), b.content.files_root.clone()),
                         first: a.path.clone(),
                         witness: b.path.clone(),
                     });
@@ -753,79 +715,18 @@ fn boundary(
 /// diverged target would be the largest thing in memory, and an operator
 /// reads one target at a time. The two manifests are re-read here.
 pub fn localize(drift: &Drift) -> Result<Vec<String>, Error> {
-    let Drift::Content {
-        payload,
-        first,
-        witness,
-        ..
-    } = drift
-    else {
+    let Drift::Content { first, witness, .. } = drift else {
         return Ok(Vec::new());
     };
-
-    let mut lines = Vec::new();
-    if payload.0 != payload.1 {
-        lines.push(format!("payload sha256: {} -> {}", payload.0, payload.1));
-    }
-
-    let a = read_manifest(first)?;
-    let b = read_manifest(witness)?;
-    let fa = file_map(&a);
-    let fb = file_map(&b);
-    for p in fa.keys().chain(fb.keys()).copied().collect::<BTreeSet<_>>() {
-        match (fa.get(p), fb.get(p)) {
-            (Some(_), None) => lines.push(format!("removed: {p}")),
-            (None, Some(_)) => lines.push(format!("added:   {p}")),
-            (Some(x), Some(y)) if x != y => {
-                lines.push(format!("changed: {p} ({x} -> {y})"));
-            }
-            _ => {}
-        }
-    }
-
-    if lines.len() > MAX_TARGET_LINES {
-        let dropped = lines.len() - MAX_TARGET_LINES;
-        lines.truncate(MAX_TARGET_LINES);
-        lines.push(format!("... {dropped} more file change(s) elided"));
-    }
-    Ok(lines)
+    Ok(fixed_point::delta(
+        &read_manifest(first)?,
+        &read_manifest(witness)?,
+    ))
 }
 
 fn read_manifest(path: &Path) -> Result<Manifest, Error> {
     let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
     pkg_format::parse(&bytes).map_err(|e| Error::Wire(format!("{}: {e}", path.display())))
-}
-
-/// A stable digest over the per-file content map, computed exactly as
-/// `dispatcher::fixed_point::files_root` does -- sha256 over the sorted
-/// `path\0token\n` lines -- so a value shown here is the same one the
-/// bootstrap attestation records per target.
-fn files_root(m: &Manifest) -> String {
-    let mut h = Sha256::new();
-    for (path, token) in file_map(m) {
-        h.update(path.as_bytes());
-        h.update([0u8]);
-        h.update(token.as_bytes());
-        h.update(*b"\n");
-    }
-    format!("{:x}", h.finalize())
-}
-
-/// path -> a token identifying the file's installed content. Mode and
-/// ownership drift surface through the payload sha256, which hashes the tar
-/// those bits live in; this map localizes *content* drift.
-fn file_map(m: &Manifest) -> BTreeMap<&str, String> {
-    m.files
-        .iter()
-        .map(|e| {
-            let token = match e {
-                FileEntry::Regular(r) => r.sha256.clone(),
-                FileEntry::Symlink(s) => format!("-> {}", s.target),
-                FileEntry::Directory(_) => "(dir)".to_string(),
-            };
-            (e.path(), token)
-        })
-        .collect()
 }
 
 /// Every `pkg-meta` under `pkgs/`, and every directory that could not be

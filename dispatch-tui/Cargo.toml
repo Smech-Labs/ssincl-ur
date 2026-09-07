@@ -30,6 +30,12 @@ pkg-sign = { path = "../pkg-sign" }
 # doubt. These are the formats it has to read to do that.
 pkg-tuf = { path = "../pkg-tuf" }
 pkg-format = { path = "../pkg-format" }
+# The comparison rule the triple-double runs on: the coordinate, the
+# per-file content map and its files_root, and the per-target delta.
+# Shared with the dispatcher, which records the same files_root in every
+# bootstrap attestation. Deps: pkg-format, sha2, hex -- nothing that
+# would grow this binary's trust surface.
+fixed-point = { path = "../fixed-point" }
 # Stage 4 only: per-file hashes inside a payload, via verify_only (no
 # extraction, nothing written).
 pkg-payload = { path = "../pkg-payload" }
