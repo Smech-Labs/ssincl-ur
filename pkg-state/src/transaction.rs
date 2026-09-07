@@ -127,6 +127,23 @@ impl<'a> Transaction<'a> {
         let installed = self.state.installed_dir();
         let backup_root = self.txn_dir.join("backup");
 
+        // An add whose id is already installed and not also staged for
+        // removal overwrites a manifest that exists nowhere else. The
+        // rollback's DropAdd step deletes installed/<rel>/manifest.toml
+        // whether or not the add put it there, so without a backup an
+        // interrupted in-place replacement leaves the package
+        // unregistered with its files still in the rootfs. Back it up
+        // like a remove and name it in the plan's remove list -- that
+        // list means "restore this from backup/ on rollback", which is
+        // exactly right. It is not an applied remove: the transaction
+        // still ends with the id installed, at different bytes.
+        let displaced: Vec<PackageId> = self
+            .adds
+            .keys()
+            .filter(|id| !self.removes.contains_key(*id) && self.state.get(id).is_some())
+            .cloned()
+            .collect();
+
         // Persist a plan.toml describing the operations so State::open
         // can roll the transaction back if we crash before the applied
         // marker is written. Without this, recovery has no way to know
@@ -134,7 +151,12 @@ impl<'a> Transaction<'a> {
         // already there.
         let plan = Plan {
             adds: self.adds.keys().map(PlanEntry::from).collect(),
-            removes: self.removes.keys().map(PlanEntry::from).collect(),
+            removes: self
+                .removes
+                .keys()
+                .chain(displaced.iter())
+                .map(PlanEntry::from)
+                .collect(),
         };
         plan.write_durably(&self.txn_dir.join(PLAN_FILE))?;
 
@@ -170,7 +192,7 @@ impl<'a> Transaction<'a> {
             // those off to backup/ with no plan entry naming them, and
             // the txn dir is deleted at the end of a successful commit.
             let mut applied_removes = Vec::new();
-            for id in self.removes.keys() {
+            for id in self.removes.keys().chain(displaced.iter()) {
                 let rel = id.relative_path();
                 let target = installed.join(&rel);
                 let backup = backup_root.join(&rel);
@@ -180,7 +202,9 @@ impl<'a> Transaction<'a> {
                 fs::rename(&from, &to).map_err(|e| Error::io(&from, e))?;
                 record(&mut dirs_to_fsync, backup);
                 record(&mut dirs_to_fsync, prune_if_empty(&target));
-                applied_removes.push(id.clone());
+                if self.removes.contains_key(id) {
+                    applied_removes.push(id.clone());
+                }
             }
 
             maybe_crash_at("after-removes-before-adds");

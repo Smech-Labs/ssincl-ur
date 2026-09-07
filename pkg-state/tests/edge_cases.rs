@@ -609,3 +609,79 @@ fn readonly_fails_closed_on_a_plan_it_cannot_read() {
     );
     assert!(txn.exists(), "and the reader must not clean it up");
 }
+
+// ---------------------------------------------------------------------
+// An add whose id is already installed displaces a manifest that has no
+// other copy anywhere. The rollback path has to be able to put it back,
+// which means the commit has to have backed it up.
+// ---------------------------------------------------------------------
+
+fn seed_v1(state_root: &std::path::Path) -> PackageId {
+    let mut state = State::open(state_root).unwrap();
+    let m = manifest("foo", "bin", vec![regular("/usr/bin/foo")]);
+    let id = PackageId::from_manifest(&m);
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(m).unwrap();
+    txn.commit().unwrap();
+    id
+}
+
+fn v2() -> pkg_format::Manifest {
+    let mut m = manifest("foo", "bin", vec![regular("/usr/bin/foo-v2")]);
+    m.package.version = "2.0.0".into();
+    m
+}
+
+#[test]
+fn an_add_over_an_installed_id_replaces_it_in_place() {
+    let tmp = TempDir::new().unwrap();
+    let id = seed_v1(tmp.path());
+
+    let mut state = State::open(tmp.path()).unwrap();
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(v2()).unwrap();
+    txn.commit().unwrap();
+
+    assert_eq!(state.get(&id).unwrap().package.version, "2.0.0");
+    let reopened = State::open(tmp.path()).unwrap();
+    assert_eq!(reopened.get(&id).unwrap().package.version, "2.0.0");
+    assert_eq!(reopened.list().count(), 1);
+}
+
+#[test]
+fn rolling_back_an_add_over_an_installed_id_restores_what_it_displaced() {
+    // The displaced manifest is the only copy of the pre-commit state for
+    // that id: nothing in the repo says what was installed, and the
+    // rollback's DropAdd step deletes installed/<rel>/manifest.toml
+    // whether or not the add put it there. Unless the commit backed it
+    // up, an interrupted in-place add leaves the package unregistered
+    // with its files still in the rootfs.
+    let tmp = TempDir::new().unwrap();
+    let id = seed_v1(tmp.path());
+
+    let mut state = State::open(tmp.path()).unwrap();
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(v2()).unwrap();
+    txn.add(manifest("pkg-b", "bin", vec![regular("/usr/bin/b")]))
+        .unwrap();
+
+    // "foo" sorts before "pkg-b", so the in-place add lands and then the
+    // sabotaged one fails, taking commit() into its inline rollback.
+    let txn_dir = sole_txn_dir(tmp.path());
+    fs::remove_dir_all(txn_dir.join("add/pkg-b")).unwrap();
+    txn.commit().expect_err("commit must fail mid-rename");
+
+    assert_eq!(
+        state.get(&id).map(|m| m.package.version.as_str()),
+        Some("1.0.0"),
+        "the live state must sit back at pre-commit"
+    );
+    let reopened = State::open(tmp.path()).unwrap();
+    assert_eq!(
+        reopened.get(&id).map(|m| m.package.version.as_str()),
+        Some("1.0.0"),
+        "and so must the store"
+    );
+    assert!(reopened.get(&PackageId::new("pkg-b", "bin")).is_none());
+    assert_staging_empty(tmp.path(), "the inline rollback cleans up after itself");
+}
