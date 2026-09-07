@@ -58,6 +58,18 @@ pub enum DispatchKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         closure_store: Option<PathBuf>,
     },
+    /// Compose one descriptor from `<state_dir>/compositions/<composition>`
+    /// and publish the artifact to the image store.
+    ///
+    /// One job, no layers: a descriptor directory has no inter-composition
+    /// edges to order, so there is nothing for a layer to mean here. The
+    /// run's `mode` is ignored -- `BuildMode` distinguishes bootstrap from
+    /// release *builds*, and composition has no such axis -- but the field
+    /// stays on `DispatchRequest` rather than growing a per-kind request
+    /// type for one unused value.
+    ///
+    /// See docs/design/images.md and docs/design/image-store.md.
+    Composition { composition: String },
 }
 
 /// Scheduler trait. The concrete implementation consumes

@@ -20,6 +20,7 @@ fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
         cache_dir: state_dir.join("cache"),
         state_dir,
         max_parallel_builds: 2,
+        compose: Default::default(),
         worker_mode: WorkerMode::Noop,
         auth_verify_key_hex: "ab".repeat(32),
         worker_run_pipeline: false,

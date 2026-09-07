@@ -14,6 +14,15 @@ pub enum SigningKeyRole {
     /// Bootstrap fixed-point attestation key. Distinct from any
     /// per-stage key.
     Attestation,
+    /// Image-store key: signs a published image's `image.json`.
+    ///
+    /// Distinct from every repo key on purpose. A repo key attests "this
+    /// package is what the build produced"; this one attests "this artifact
+    /// is what the composition produced". One key for both would let a
+    /// compromise of either surface forge the other, and would leave a
+    /// verifier no way to say "I trust this host's images, but I fetch my
+    /// packages from elsewhere". See docs/design/image-store.md.
+    Image,
 }
 
 /// Concrete signature bytes returned by the signing service.

@@ -5,10 +5,11 @@
 //! no manifest above it, so there is nothing that could disagree with what
 //! is on disk. See docs/design/images.md, "Descriptor directory".
 //!
-//! This module reads *identity* only -- name, description, type, arch,
-//! version -- plus the descriptor's content hash. Everything load-bearing
-//! (`[[repos]]`, trust keys, `[packages]`, the backend table) is
-//! deliberately not parsed here: a compose job execs `pkg compose`, which
+//! This module reads *identity* -- name, description, type, arch, version --
+//! plus the descriptor's content hash, and transcribes `[[repos]]` for the
+//! published manifest's provenance record. Nothing here is interpreted:
+//! `[packages]`, the backend tables, and the meaning of a repo entry are
+//! deliberately not parsed, because a compose job execs `pkg compose`, which
 //! owns the authoritative parser and its refusals. A second full parser in
 //! the daemon would drift, and the failure mode of that drift is composing
 //! something other than what `pkg compose` would have composed from the same
@@ -67,6 +68,29 @@ impl Kind {
     }
 }
 
+/// One `[[repos]]` entry, transcribed.
+///
+/// Recorded, never interpreted. The daemon does not resolve these, does not
+/// check that a path exists or that a URL answers, and does not care which
+/// of `path`/`url` is set -- `pkg compose` does all of that. They are here
+/// because a published image's manifest has to say where its packages came
+/// from, and an operator reading `image.json` should not have to go find the
+/// descriptor to learn it. A field this struct has never heard of is
+/// dropped rather than refused, same as everywhere else in this module.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoRef {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_key_file: Option<String>,
+}
+
 /// Just enough of `[composition]` to list and identify a descriptor.
 #[derive(Debug, Clone, Deserialize)]
 struct CompositionMeta {
@@ -84,6 +108,8 @@ struct CompositionMeta {
 #[derive(Debug, Clone, Deserialize)]
 struct DescriptorHead {
     composition: CompositionMeta,
+    #[serde(default)]
+    repos: Vec<RepoRef>,
 }
 
 /// One descriptor that parsed.
@@ -104,6 +130,9 @@ pub struct CompositionRef {
     /// sha256 of the descriptor's bytes. Half of the drift signal; the other
     /// half is the resolved closure.
     pub toml_sha256: String,
+    /// The descriptor's `[[repos]]`, transcribed for the published
+    /// manifest. See [`RepoRef`]: recorded, never interpreted.
+    pub repos: Vec<RepoRef>,
 }
 
 impl CompositionRef {
@@ -205,6 +234,7 @@ fn load(path: &Path, dir_name: &str) -> Result<CompositionRef, String> {
         version: head.composition.version,
         path: path.to_path_buf(),
         toml_sha256,
+        repos: head.repos,
     })
 }
 

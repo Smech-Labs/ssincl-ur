@@ -24,6 +24,7 @@ pub struct HotSigningService {
     stage_hot: Option<KeyEntry>,
     release_target: Option<KeyEntry>,
     attestation: Option<KeyEntry>,
+    image: Option<KeyEntry>,
 }
 
 struct KeyEntry {
@@ -37,6 +38,7 @@ impl std::fmt::Debug for HotSigningService {
             .field("stage_hot", &self.stage_hot.as_ref().map(|e| &e.key_id))
             .field("release_target", &self.release_target.as_ref().map(|e| &e.key_id))
             .field("attestation", &self.attestation.as_ref().map(|e| &e.key_id))
+            .field("image", &self.image.as_ref().map(|e| &e.key_id))
             .finish()
     }
 }
@@ -53,6 +55,7 @@ impl HotSigningService {
             stage_hot: None,
             release_target: None,
             attestation: None,
+            image: None,
         }
     }
 
@@ -65,6 +68,11 @@ impl HotSigningService {
 
     pub fn with_release_target_seed(mut self, seed: [u8; 32]) -> Self {
         self.release_target = Some(KeyEntry::from_seed(seed));
+        self
+    }
+
+    pub fn with_image_seed(mut self, seed: [u8; 32]) -> Self {
+        self.image = Some(KeyEntry::from_seed(seed));
         self
     }
 
@@ -91,6 +99,7 @@ impl HotSigningService {
             SigningKeyRole::StageHot => self.stage_hot.as_ref(),
             SigningKeyRole::ReleaseTarget => self.release_target.as_ref(),
             SigningKeyRole::Attestation => self.attestation.as_ref(),
+            SigningKeyRole::Image => self.image.as_ref(),
         }
     }
 }

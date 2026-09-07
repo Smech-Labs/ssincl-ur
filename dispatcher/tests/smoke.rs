@@ -397,6 +397,7 @@ fn sample_config() -> Config {
         state_dir: PathBuf::from("/var/lib/autobuilder"),
         cache_dir: PathBuf::from("/var/cache/autobuilder"),
         max_parallel_builds: 2,
+        compose: Default::default(),
         worker_mode: dispatcher::WorkerMode::Noop,
         worker_run_pipeline: false,
         auth_verify_key_hex: "00".repeat(32),

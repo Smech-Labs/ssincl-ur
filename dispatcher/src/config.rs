@@ -178,6 +178,10 @@ pub struct Config {
     /// the section may be omitted entirely. See [`FederationConfig`].
     #[serde(default)]
     pub federation: FederationConfig,
+    /// Composition drift sweep + image-store retention policy. Enabled by
+    /// default; the section may be omitted entirely. See [`ComposeConfig`].
+    #[serde(default)]
+    pub compose: ComposeConfig,
     /// Gated directory holding one `<repo-name>.seed` file per publishing
     /// stage repo -- the hex Ed25519 seed that repo signs with.
     ///
@@ -347,6 +351,98 @@ fn default_converge_arch() -> String {
     "x86_64".to_string()
 }
 
+/// Composition-side scheduler policy: how often the daemon looks for
+/// drifted compositions, how many it composes at once, how often it is
+/// willing to recompose one, and how many builds of each it keeps.
+///
+/// This is *policy about composing*, which is why it lives in the
+/// operator's `/etc/dispatcher/dispatch.toml` and not in a
+/// `composition.toml`. A descriptor says what to compose; how often the
+/// machine is willing to is a property of the machine, and burying it in
+/// the descriptor would mean retuning the fleet's cadence by editing files
+/// a maintainer archives in git. See docs/design/deployment-layout.md,
+/// "/etc vs /var/lib -- who may write".
+///
+/// Every field defaults, so the `[compose]` section may be omitted whole.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ComposeConfig {
+    /// Master switch for the background drift sweep. A manual
+    /// `POST /api/v1/compositions/{name}/compose` still works when false;
+    /// this only governs the automatic driver.
+    #[serde(default = "default_compose_enabled")]
+    pub enabled: bool,
+    /// How often, in seconds, the sweep runs. The sweep also wakes on the
+    /// event bus when a build completes, since a publish may have moved a
+    /// closure -- so this is the floor on how stale a drift check can get,
+    /// not the only time one happens.
+    #[serde(default = "default_compose_interval_secs")]
+    pub interval_secs: u64,
+    /// Cap on compose jobs in flight at once. Low by default: a disk
+    /// composition writes gigabytes and two at once mostly contend.
+    #[serde(default = "default_compose_max_in_flight")]
+    pub max_in_flight: usize,
+    /// Minimum seconds between two builds of one composition.
+    ///
+    /// Drift seen inside the window is suppressed, never forgotten: the
+    /// sweep is level-triggered, so the next pass past the window
+    /// dispatches it. Without this a busy repo would recompose an image on
+    /// every package publish that touches its closure, which for a 4 GiB
+    /// disk image is most of a build host's day.
+    #[serde(default = "default_compose_hold_off_secs")]
+    pub hold_off_secs: u64,
+    /// Builds kept per composition before the sweep reaps the oldest.
+    /// Per composition rather than global because artifacts differ by two
+    /// orders of magnitude in size, and a global count would let one
+    /// composition's cadence silently evict another's history.
+    #[serde(default = "default_compose_keep_builds")]
+    pub keep_builds: usize,
+    /// The `pkg` binary a compose job execs.
+    ///
+    /// The daemon does not link the compose-* backends: it runs
+    /// `pkg compose --composition=<file>`, which owns the authoritative
+    /// descriptor parser and enters its own user namespace as uid 0. See
+    /// docs/components/dispatcher.md, "Composition worker".
+    #[serde(default = "default_pkg_binary")]
+    pub pkg_binary: PathBuf,
+}
+
+impl Default for ComposeConfig {
+    fn default() -> Self {
+        ComposeConfig {
+            enabled: default_compose_enabled(),
+            interval_secs: default_compose_interval_secs(),
+            max_in_flight: default_compose_max_in_flight(),
+            hold_off_secs: default_compose_hold_off_secs(),
+            keep_builds: default_compose_keep_builds(),
+            pkg_binary: default_pkg_binary(),
+        }
+    }
+}
+
+fn default_compose_enabled() -> bool {
+    true
+}
+
+fn default_compose_interval_secs() -> u64 {
+    300
+}
+
+fn default_compose_max_in_flight() -> usize {
+    1
+}
+
+fn default_compose_hold_off_secs() -> u64 {
+    3600
+}
+
+fn default_compose_keep_builds() -> usize {
+    5
+}
+
+fn default_pkg_binary() -> PathBuf {
+    PathBuf::from("/usr/bin/pkg")
+}
+
 /// Federated-upstream polling + cache policy. The daemon periodically
 /// fetches each remote `[[stage_repos]]` (those with a `url`) into the
 /// content-addressed upstream cache + its per-upstream view, and GCs blobs
@@ -510,6 +606,31 @@ impl Config {
     /// is ~1 GB and `rm -rf`ing the cache root must cost only rebuild time.
     pub fn work_root(&self) -> PathBuf {
         self.cache_dir.join("work")
+    }
+
+    /// Composition descriptors: `<state_dir>/../compositions`, i.e.
+    /// `/var/lib/dispatcher/compositions`.
+    ///
+    /// Derived the same way [`Self::scratch_repo_root`] derives the scratch
+    /// repo root, because `state_dir` is `<data-root>/state` and the
+    /// descriptors are a sibling of it, not a child. Falls back to a child
+    /// when `state_dir` has no parent, which only a test path produces.
+    pub fn compositions_root(&self) -> PathBuf {
+        self.sibling_of_state("compositions")
+    }
+
+    /// The published image store: `/var/lib/dispatcher/images`. Sibling of
+    /// `repos/`, deliberately not inside it -- see
+    /// docs/design/image-store.md, "Why not inside the repo".
+    pub fn images_root(&self) -> PathBuf {
+        self.sibling_of_state("images")
+    }
+
+    fn sibling_of_state(&self, name: &str) -> PathBuf {
+        self.state_dir
+            .parent()
+            .map(|p| p.join(name))
+            .unwrap_or_else(|| self.state_dir.join(name))
     }
 
     /// Where sandbox launches create their `pivot_root` scratch
@@ -1274,6 +1395,7 @@ mod tests {
             gc: GcConfig::default(),
             interrupt_retry_cap: default_interrupt_retry_cap(),
             converge: ConvergeConfig::default(),
+            compose: crate::config::ComposeConfig::default(),
             federation: FederationConfig::default(),
             trust_key_dir: None,
         }

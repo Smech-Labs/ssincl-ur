@@ -1,0 +1,877 @@
+//! The image store: where a composed artifact lands, and what is recorded
+//! beside it.
+//!
+//! ```text
+//! <images_root>/<composition>/
+//!   builds/<build-id>/
+//!     <artifact>          a file, or a directory for oci
+//!     image.json          the manifest
+//!     image.json.sig      detached Ed25519 over image.json, hex
+//!   latest -> builds/<build-id>
+//!   index.json            every build, newest first
+//! ```
+//!
+//! Deliberately not part of [`crate::publisher_fs::FilesystemPublisher`]:
+//! that type's whole contract is TUF roll-forward inside a stage repo, and
+//! an image has nothing to do with TUF. Authoritative spec:
+//! docs/design/image-store.md.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::Error;
+use crate::compositions::{CompositionRef, RepoRef};
+use crate::signing::{SigningKeyRole, SigningService};
+
+pub const MANIFEST_FILE: &str = "image.json";
+pub const SIGNATURE_FILE: &str = "image.json.sig";
+pub const INDEX_FILE: &str = "index.json";
+pub const BUILDS_DIR: &str = "builds";
+pub const LATEST_LINK: &str = "latest";
+
+/// One package in the artifact's resolved closure.
+///
+/// Recorded in full rather than as a fingerprint because the manifest has
+/// to outlive the repo state it was resolved against. A year from now the
+/// question asked of an image is "did this ship the glibc with that CVE",
+/// and a hash cannot answer it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosureEntry {
+    pub name: String,
+    pub subpkg: String,
+    pub version: String,
+    #[serde(default)]
+    pub release: u32,
+    /// The payload's sha256. The strongest drift signal there is: it moves
+    /// on any rebuild at all, including one that keeps the same N-V-R.
+    #[serde(default)]
+    pub digest: String,
+}
+
+/// One file of the published artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactFile {
+    /// Path relative to the build directory. For a disk image that is one
+    /// entry; for an OCI layout it is every blob and index file.
+    pub path: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// `image.json`: what this artifact is, and what it was built from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageManifest {
+    /// Bumped when a reader would misread an older document. Readers should
+    /// refuse a version they do not know rather than guess at the shape.
+    pub schema: u32,
+
+    // -- identity, from [composition] --
+    pub composition: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+
+    // -- provenance --
+    pub build_id: String,
+    pub run_id: String,
+    pub started_at: String,
+    pub finished_at: String,
+    /// sha256 of the `composition.toml` this was composed from. With the
+    /// descriptor archived in git, this is what ties an artifact back to an
+    /// exact reviewable input.
+    pub composition_sha256: String,
+    /// Version string of the `pkg` binary that composed it. The daemon does
+    /// not link the compose backends, so daemon and composer can skew; this
+    /// keeps a skewed artifact identifiable after the fact.
+    #[serde(default)]
+    pub composed_by: String,
+
+    // -- inputs --
+    #[serde(default)]
+    pub repos: Vec<RepoRef>,
+    pub closure: Vec<ClosureEntry>,
+
+    // -- outputs --
+    pub artifact: String,
+    pub files: Vec<ArtifactFile>,
+    pub total_bytes: u64,
+}
+
+pub const MANIFEST_SCHEMA: u32 = 1;
+
+/// One row of `index.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexEntry {
+    pub build_id: String,
+    pub finished_at: String,
+    pub artifact: String,
+    pub total_bytes: u64,
+    pub closure_fingerprint: String,
+    pub composition_sha256: String,
+    pub latest: bool,
+}
+
+/// `index.json`: every build of one composition, newest first.
+///
+/// Exists so a reader can enumerate builds in one fetch rather than relying
+/// on a directory listing the web server may not offer, and so a list view
+/// does not have to read N manifests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Index {
+    #[serde(default)]
+    pub schema: u32,
+    #[serde(default)]
+    pub composition: String,
+    #[serde(default)]
+    pub builds: Vec<IndexEntry>,
+}
+
+/// What a caller hands the publisher after a successful compose.
+pub struct PublishRequest<'a> {
+    pub composition: &'a CompositionRef,
+    pub build_id: String,
+    pub run_id: String,
+    pub started_at: String,
+    pub finished_at: String,
+    pub composed_by: String,
+    pub closure: Vec<ClosureEntry>,
+    /// The composed output, still in its staging location. Moved, not
+    /// copied, so a 4 GiB disk image is not written twice -- which means
+    /// staging must be on the same filesystem as the store.
+    pub staged_artifact: PathBuf,
+}
+
+/// What the publisher wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishedImage {
+    pub build_dir: PathBuf,
+    pub manifest: ImageManifest,
+    pub closure_fingerprint: String,
+}
+
+/// Fingerprint a resolved closure.
+///
+/// Over the canonically-sorted `(name, subpkg, version, release, digest)`
+/// tuples, so the value does not move with resolver iteration order. This
+/// is one half of the drift signal; the descriptor hash is the other.
+pub fn closure_fingerprint(closure: &[ClosureEntry]) -> String {
+    let mut lines: Vec<String> = closure
+        .iter()
+        .map(|c| {
+            format!("{}/{} {}-{} {}", c.name, c.subpkg, c.version, c.release, c.digest)
+        })
+        .collect();
+    lines.sort();
+    lines.dedup();
+    let mut h = Sha256::new();
+    for l in &lines {
+        h.update(l.as_bytes());
+        h.update(b"\n");
+    }
+    hex(&h.finalize())
+}
+
+/// Writes composed artifacts into the image store.
+pub struct ImagePublisher {
+    root: PathBuf,
+}
+
+impl ImagePublisher {
+    pub fn new(root: PathBuf) -> Self {
+        ImagePublisher { root }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The store subtree for one composition.
+    pub fn composition_dir(&self, composition: &str) -> PathBuf {
+        self.root.join(composition)
+    }
+
+    /// Publish one composed artifact.
+    ///
+    /// Write order is the contract, and it mirrors the TUF timestamp swap in
+    /// `repo-server`: the last rename is the commit point, so a reader
+    /// following `latest` never sees a build that lacks its signature.
+    ///
+    /// 1. rename the staged artifact into `builds/<build-id>/`
+    /// 2. write `image.json`, then `image.json.sig`
+    /// 3. swap `latest`
+    /// 4. rewrite `index.json`
+    ///
+    /// A crash before (3) leaves an unreferenced build directory, which
+    /// retention reaps. A crash between (3) and (4) leaves `index.json` one
+    /// build stale, which the next publish corrects. Neither is visible
+    /// through `latest` as a broken image.
+    pub fn publish(
+        &self,
+        req: PublishRequest<'_>,
+        signer: &dyn SigningService,
+    ) -> Result<PublishedImage, Error> {
+        let c = req.composition;
+        if !c.kind.publishes_artifact() {
+            return Err(Error::CompositionInvalid {
+                name: c.dir_name.clone(),
+                message: format!(
+                    "type = \"{}\" produces no artifact; nothing to publish",
+                    c.kind.as_str()
+                ),
+            });
+        }
+
+        let comp_dir = self.composition_dir(&c.dir_name);
+        let builds = comp_dir.join(BUILDS_DIR);
+        mkdirs(&builds)?;
+
+        let build_dir = builds.join(&req.build_id);
+        if build_dir.exists() {
+            // Build ids are job ids and job ids are unique, so this means a
+            // retry over a partial publish. Clear it rather than merging
+            // into it: a half-written OCI layout plus a fresh one is not a
+            // valid image, and the manifest would hash files from both.
+            remove_any(&build_dir)?;
+        }
+        mkdirs(&build_dir)?;
+
+        let artifact_name = artifact_file_name(c, &req.staged_artifact);
+        let dest = build_dir.join(&artifact_name);
+        std::fs::rename(&req.staged_artifact, &dest).map_err(|e| Error::Publish {
+            message: format!(
+                "move composed artifact {} -> {}: {e} \
+                 (staging must share a filesystem with the image store)",
+                req.staged_artifact.display(),
+                dest.display()
+            ),
+        })?;
+
+        let files = hash_tree(&build_dir, &dest)?;
+        let total_bytes = files.iter().map(|f| f.size).sum();
+
+        let manifest = ImageManifest {
+            schema: MANIFEST_SCHEMA,
+            composition: c.dir_name.clone(),
+            description: c.description.clone(),
+            kind: c.kind.as_str().to_string(),
+            arch: c.arch.clone(),
+            version: c.version.clone(),
+            build_id: req.build_id.clone(),
+            run_id: req.run_id.clone(),
+            started_at: req.started_at.clone(),
+            finished_at: req.finished_at.clone(),
+            composition_sha256: c.toml_sha256.clone(),
+            composed_by: req.composed_by.clone(),
+            repos: c.repos.clone(),
+            closure: req.closure.clone(),
+            artifact: artifact_name.clone(),
+            files,
+            total_bytes,
+        };
+
+        // Serialize once and sign those exact bytes. Re-serializing for the
+        // signature would let a formatting difference produce a signature
+        // over something other than the file on disk.
+        let body = serde_json::to_vec_pretty(&manifest).map_err(|e| Error::Publish {
+            message: format!("serialize image manifest: {e}"),
+        })?;
+        let sig = signer.sign_manifest(SigningKeyRole::Image, &body)?;
+
+        write_atomic(&build_dir.join(MANIFEST_FILE), &body)?;
+        write_atomic(
+            &build_dir.join(SIGNATURE_FILE),
+            format!("{} {} {}\n", sig.algorithm, sig.key_id, hex(&sig.bytes)).as_bytes(),
+        )?;
+
+        swap_latest(&comp_dir, &req.build_id)?;
+
+        let fingerprint = closure_fingerprint(&manifest.closure);
+        self.rewrite_index(&c.dir_name)?;
+
+        Ok(PublishedImage {
+            build_dir,
+            manifest,
+            closure_fingerprint: fingerprint,
+        })
+    }
+
+    /// Read one build's manifest.
+    pub fn read_manifest(
+        &self,
+        composition: &str,
+        build_id: &str,
+    ) -> Result<ImageManifest, Error> {
+        let p = self
+            .composition_dir(composition)
+            .join(BUILDS_DIR)
+            .join(build_id)
+            .join(MANIFEST_FILE);
+        let bytes = std::fs::read(&p).map_err(|e| Error::Publish {
+            message: format!("read {}: {e}", p.display()),
+        })?;
+        serde_json::from_slice(&bytes).map_err(|e| Error::Publish {
+            message: format!("parse {}: {e}", p.display()),
+        })
+    }
+
+    /// Every build of one composition, newest first, rebuilt from the
+    /// manifests on disk.
+    ///
+    /// The manifests are the source of truth and `index.json` is a cache of
+    /// them, so a hand-deleted build or a crashed publish self-corrects on
+    /// the next pass instead of leaving the index lying.
+    pub fn scan_builds(&self, composition: &str) -> Vec<ImageManifest> {
+        let builds = self.composition_dir(composition).join(BUILDS_DIR);
+        let Ok(entries) = std::fs::read_dir(&builds) else {
+            return Vec::new();
+        };
+        let mut out: Vec<ImageManifest> = entries
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.to_owned();
+                self.read_manifest(composition, &name).ok()
+            })
+            .collect();
+        // Newest first. `finished_at` is RFC3339 with a fixed offset, so a
+        // lexical compare is a chronological one; the build id breaks ties
+        // so the order is total.
+        out.sort_by(|a, b| {
+            b.finished_at
+                .cmp(&a.finished_at)
+                .then_with(|| b.build_id.cmp(&a.build_id))
+        });
+        out
+    }
+
+    /// The build id `latest` points at, if the link resolves.
+    pub fn latest_build(&self, composition: &str) -> Option<String> {
+        let link = self.composition_dir(composition).join(LATEST_LINK);
+        let target = std::fs::read_link(&link).ok()?;
+        Some(target.file_name()?.to_str()?.to_owned())
+    }
+
+    /// Rewrite `index.json` from the manifests on disk.
+    pub fn rewrite_index(&self, composition: &str) -> Result<(), Error> {
+        let latest = self.latest_build(composition);
+        let index = Index {
+            schema: MANIFEST_SCHEMA,
+            composition: composition.to_string(),
+            builds: self
+                .scan_builds(composition)
+                .into_iter()
+                .map(|m| IndexEntry {
+                    latest: latest.as_deref() == Some(m.build_id.as_str()),
+                    closure_fingerprint: closure_fingerprint(&m.closure),
+                    build_id: m.build_id,
+                    finished_at: m.finished_at,
+                    artifact: m.artifact,
+                    total_bytes: m.total_bytes,
+                    composition_sha256: m.composition_sha256,
+                })
+                .collect(),
+        };
+        let body = serde_json::to_vec_pretty(&index).map_err(|e| Error::Publish {
+            message: format!("serialize image index: {e}"),
+        })?;
+        write_atomic(&self.composition_dir(composition).join(INDEX_FILE), &body)
+    }
+
+    /// Reap all but the newest `keep` builds of one composition.
+    ///
+    /// `latest` is never reaped, even when it falls outside the window: a
+    /// composition whose recent builds all failed keeps serving its last
+    /// good image. Returns the build ids removed.
+    pub fn reap(&self, composition: &str, keep: usize) -> Result<Vec<String>, Error> {
+        let keep = keep.max(1);
+        let builds = self.scan_builds(composition);
+        if builds.len() <= keep {
+            return Ok(Vec::new());
+        }
+        let latest = self.latest_build(composition);
+
+        let mut removed = Vec::new();
+        for m in builds.into_iter().skip(keep) {
+            if latest.as_deref() == Some(m.build_id.as_str()) {
+                continue;
+            }
+            let dir = self
+                .composition_dir(composition)
+                .join(BUILDS_DIR)
+                .join(&m.build_id);
+            remove_any(&dir)?;
+            removed.push(m.build_id);
+        }
+        if !removed.is_empty() {
+            self.rewrite_index(composition)?;
+        }
+        Ok(removed)
+    }
+}
+
+/// What the artifact is called inside the build directory.
+///
+/// The staged name is kept when it already carries the right extension,
+/// so `pkg compose`'s own naming survives; otherwise the composition name
+/// plus the kind's extension. An `oci` artifact is a directory and takes
+/// the composition's name bare.
+fn artifact_file_name(c: &CompositionRef, staged: &Path) -> String {
+    match c.kind.artifact_extension() {
+        Some(ext) => {
+            let staged_name = staged.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if staged_name.ends_with(&format!(".{ext}")) {
+                staged_name.to_string()
+            } else {
+                format!("{}.{ext}", c.dir_name)
+            }
+        }
+        None => c.dir_name.clone(),
+    }
+}
+
+/// Hash every file of the artifact, relative to the build directory.
+fn hash_tree(build_dir: &Path, artifact: &Path) -> Result<Vec<ArtifactFile>, Error> {
+    let mut out = Vec::new();
+    walk(artifact, &mut |p: &Path| {
+        let rel = p
+            .strip_prefix(build_dir)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .into_owned();
+        let bytes = std::fs::read(p).map_err(|e| Error::Publish {
+            message: format!("hash {}: {e}", p.display()),
+        })?;
+        let mut h = Sha256::new();
+        h.update(&bytes);
+        out.push(ArtifactFile {
+            path: rel,
+            sha256: hex(&h.finalize()),
+            size: bytes.len() as u64,
+        });
+        Ok(())
+    })?;
+    // Sorted so two publishes of identical bytes produce identical
+    // manifests -- the reproducibility claim has to survive readdir order.
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+fn walk(p: &Path, f: &mut dyn FnMut(&Path) -> Result<(), Error>) -> Result<(), Error> {
+    if p.is_dir() {
+        let entries = std::fs::read_dir(p).map_err(|e| Error::Publish {
+            message: format!("read dir {}: {e}", p.display()),
+        })?;
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for c in paths {
+            walk(&c, f)?;
+        }
+        Ok(())
+    } else {
+        f(p)
+    }
+}
+
+/// Point `<comp_dir>/latest` at `builds/<build_id>`, atomically.
+///
+/// A symlink cannot be renamed onto an existing one, so this writes a
+/// uniquely-named temporary link and renames it over -- the same trick the
+/// topology writer uses for its file. A reader that follows `latest` sees
+/// either the old target or the new one, never nothing.
+fn swap_latest(comp_dir: &Path, build_id: &str) -> Result<(), Error> {
+    let link = comp_dir.join(LATEST_LINK);
+    let tmp = comp_dir.join(format!(".{LATEST_LINK}.{build_id}.tmp"));
+    let _ = std::fs::remove_file(&tmp);
+    let target = PathBuf::from(BUILDS_DIR).join(build_id);
+    std::os::unix::fs::symlink(&target, &tmp).map_err(|e| Error::Publish {
+        message: format!("link {} -> {}: {e}", tmp.display(), target.display()),
+    })?;
+    std::fs::rename(&tmp, &link).map_err(|e| Error::Publish {
+        message: format!("swap {}: {e}", link.display()),
+    })
+}
+
+fn write_atomic(path: &Path, body: &[u8]) -> Result<(), Error> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, body).map_err(|e| Error::Publish {
+        message: format!("write {}: {e}", tmp.display()),
+    })?;
+    std::fs::rename(&tmp, path).map_err(|e| Error::Publish {
+        message: format!("rename {} -> {}: {e}", tmp.display(), path.display()),
+    })
+}
+
+fn mkdirs(p: &Path) -> Result<(), Error> {
+    std::fs::create_dir_all(p).map_err(|e| Error::Publish {
+        message: format!("create {}: {e}", p.display()),
+    })
+}
+
+fn remove_any(p: &Path) -> Result<(), Error> {
+    let r = if p.is_dir() {
+        std::fs::remove_dir_all(p)
+    } else {
+        std::fs::remove_file(p)
+    };
+    r.map_err(|e| Error::Publish {
+        message: format!("remove {}: {e}", p.display()),
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compositions::Kind;
+    use crate::signing_hot::HotSigningService;
+
+    fn comp(name: &str, kind: Kind) -> CompositionRef {
+        CompositionRef {
+            dir_name: name.to_string(),
+            declared_name: name.to_string(),
+            description: "a test composition".into(),
+            kind,
+            arch: Some("x86_64".into()),
+            version: Some("2026.09".into()),
+            path: PathBuf::from("/nowhere/composition.toml"),
+            toml_sha256: "a".repeat(64),
+            repos: vec![RepoRef {
+                name: "Sandcastle-Base".into(),
+                path: None,
+                url: Some("http://ur-build.lan/Sandcastle/Base".into()),
+                trust_key: Some("9c8084eb".into()),
+                trust_key_file: None,
+            }],
+        }
+    }
+
+    fn closure() -> Vec<ClosureEntry> {
+        vec![
+            ClosureEntry {
+                name: "glibc".into(),
+                subpkg: "lib".into(),
+                version: "2.41".into(),
+                release: 3,
+                digest: "d1".into(),
+            },
+            ClosureEntry {
+                name: "bash".into(),
+                subpkg: "bin".into(),
+                version: "5.3".into(),
+                release: 1,
+                digest: "d2".into(),
+            },
+        ]
+    }
+
+    fn signer() -> HotSigningService {
+        HotSigningService::new().with_image_seed([7u8; 32])
+    }
+
+    /// Compose into a staging dir on the same filesystem as the store, the
+    /// way the worker does.
+    fn staged(root: &Path, name: &str, body: &[u8]) -> PathBuf {
+        let dir = root.join("staging");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        std::fs::write(&p, body).unwrap();
+        p
+    }
+
+    fn req<'a>(
+        c: &'a CompositionRef,
+        build: &str,
+        artifact: PathBuf,
+        finished: &str,
+    ) -> PublishRequest<'a> {
+        PublishRequest {
+            composition: c,
+            build_id: build.to_string(),
+            run_id: format!("run-{build}"),
+            started_at: "2026-09-06T00:00:00Z".into(),
+            finished_at: finished.to_string(),
+            composed_by: "pkg 0.0.9".into(),
+            closure: closure(),
+            staged_artifact: artifact,
+        }
+    }
+
+    #[test]
+    fn a_publish_lands_artifact_manifest_signature_latest_and_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("generic-cloud", Kind::Disk);
+        let a = staged(tmp.path(), "generic-cloud.qcow2", b"disk bytes");
+
+        let out = pubr
+            .publish(req(&c, "j-1", a, "2026-09-06T01:00:00Z"), &signer())
+            .unwrap();
+
+        assert!(out.build_dir.join("generic-cloud.qcow2").is_file());
+        assert!(out.build_dir.join(MANIFEST_FILE).is_file());
+        assert!(out.build_dir.join(SIGNATURE_FILE).is_file());
+
+        let m = pubr.read_manifest("generic-cloud", "j-1").unwrap();
+        assert_eq!(m.schema, MANIFEST_SCHEMA);
+        assert_eq!(m.kind, "disk");
+        assert_eq!(m.composed_by, "pkg 0.0.9");
+        assert_eq!(m.composition_sha256, "a".repeat(64));
+        assert_eq!(m.files.len(), 1);
+        assert_eq!(m.files[0].path, "generic-cloud.qcow2");
+        assert_eq!(m.total_bytes, 10);
+        // The repos are transcribed onto the artifact so an operator reading
+        // image.json need not go find the descriptor.
+        assert_eq!(m.repos.len(), 1);
+        assert_eq!(m.repos[0].name, "Sandcastle-Base");
+        // The closure is recorded in full, not fingerprinted: a year from
+        // now the question is "did this ship the vulnerable glibc".
+        assert_eq!(m.closure.len(), 2);
+
+        assert_eq!(pubr.latest_build("generic-cloud").as_deref(), Some("j-1"));
+
+        let idx: Index = serde_json::from_slice(
+            &std::fs::read(pubr.composition_dir("generic-cloud").join(INDEX_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(idx.builds.len(), 1);
+        assert!(idx.builds[0].latest);
+        assert_eq!(idx.builds[0].closure_fingerprint, out.closure_fingerprint);
+    }
+
+    /// The signature must be over the bytes actually on disk. Signing a
+    /// re-serialization would let a formatting difference produce a
+    /// signature over something the file does not say.
+    #[test]
+    fn the_signature_verifies_against_the_manifest_file_verbatim() {
+        use ed25519_dalek::{Signature as Sig, Verifier, VerifyingKey};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("container-base", Kind::Oci);
+        let a = staged(tmp.path(), "container-base", b"");
+        std::fs::remove_file(&a).unwrap();
+        std::fs::create_dir_all(a.join("blobs/sha256")).unwrap();
+        std::fs::write(a.join("oci-layout"), b"{}").unwrap();
+        std::fs::write(a.join("blobs/sha256/deadbeef"), b"layer").unwrap();
+
+        let s = signer();
+        let out = pubr
+            .publish(req(&c, "j-1", a, "2026-09-06T01:00:00Z"), &s)
+            .unwrap();
+
+        let body = std::fs::read(out.build_dir.join(MANIFEST_FILE)).unwrap();
+        let sig_line = std::fs::read_to_string(out.build_dir.join(SIGNATURE_FILE)).unwrap();
+        let hexsig = sig_line.split_whitespace().nth(2).unwrap();
+
+        let pk = VerifyingKey::from_bytes(&s.public_key(SigningKeyRole::Image).unwrap()).unwrap();
+        let raw: Vec<u8> = (0..hexsig.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hexsig[i..i + 2], 16).unwrap())
+            .collect();
+        pk.verify(&body, &Sig::from_slice(&raw).unwrap()).expect("signature over image.json");
+    }
+
+    /// An OCI artifact is a directory, and every blob in it has to be
+    /// covered -- one signature over a manifest that hashes every file is
+    /// what makes that work.
+    #[test]
+    fn an_oci_layout_is_hashed_file_by_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("container-base", Kind::Oci);
+
+        let a = tmp.path().join("staging/container-base");
+        std::fs::create_dir_all(a.join("blobs/sha256")).unwrap();
+        std::fs::write(a.join("oci-layout"), b"{}").unwrap();
+        std::fs::write(a.join("index.json"), b"{}").unwrap();
+        std::fs::write(a.join("blobs/sha256/aa"), b"layer-a").unwrap();
+        std::fs::write(a.join("blobs/sha256/bb"), b"layer-b").unwrap();
+
+        let out = pubr
+            .publish(req(&c, "j-1", a, "2026-09-06T01:00:00Z"), &signer())
+            .unwrap();
+
+        let paths: Vec<&str> = out.manifest.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "container-base/blobs/sha256/aa",
+                "container-base/blobs/sha256/bb",
+                "container-base/index.json",
+                "container-base/oci-layout",
+            ],
+            "sorted, and relative to the build dir"
+        );
+        assert_eq!(out.manifest.artifact, "container-base");
+    }
+
+    #[test]
+    fn latest_moves_to_the_newest_publish() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("generic-cloud", Kind::Disk);
+
+        for (id, t) in [("j-1", "2026-09-06T01:00:00Z"), ("j-2", "2026-09-06T02:00:00Z")] {
+            let a = staged(tmp.path(), "generic-cloud.qcow2", id.as_bytes());
+            pubr.publish(req(&c, id, a, t), &signer()).unwrap();
+        }
+
+        assert_eq!(pubr.latest_build("generic-cloud").as_deref(), Some("j-2"));
+        // Both builds survive; latest is a pointer, not a mover.
+        assert_eq!(pubr.scan_builds("generic-cloud").len(), 2);
+        // Newest first.
+        let ids: Vec<String> =
+            pubr.scan_builds("generic-cloud").into_iter().map(|m| m.build_id).collect();
+        assert_eq!(ids, ["j-2", "j-1"]);
+    }
+
+    #[test]
+    fn retention_keeps_n_and_never_reaps_latest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("generic-cloud", Kind::Disk);
+
+        for (id, t) in [
+            ("j-1", "2026-09-06T01:00:00Z"),
+            ("j-2", "2026-09-06T02:00:00Z"),
+            ("j-3", "2026-09-06T03:00:00Z"),
+        ] {
+            let a = staged(tmp.path(), "generic-cloud.qcow2", id.as_bytes());
+            pubr.publish(req(&c, id, a, t), &signer()).unwrap();
+        }
+
+        let removed = pubr.reap("generic-cloud", 2).unwrap();
+        assert_eq!(removed, ["j-1"]);
+        assert_eq!(pubr.scan_builds("generic-cloud").len(), 2);
+        // The index is rewritten, not left claiming a build that is gone.
+        let idx: Index = serde_json::from_slice(
+            &std::fs::read(pubr.composition_dir("generic-cloud").join(INDEX_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(idx.builds.len(), 2);
+    }
+
+    /// A composition whose recent builds all failed keeps serving its last
+    /// good image, even when that build is older than the retention window.
+    #[test]
+    fn latest_survives_falling_outside_the_retention_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("generic-cloud", Kind::Disk);
+
+        for (id, t) in [
+            ("j-1", "2026-09-06T01:00:00Z"),
+            ("j-2", "2026-09-06T02:00:00Z"),
+            ("j-3", "2026-09-06T03:00:00Z"),
+        ] {
+            let a = staged(tmp.path(), "generic-cloud.qcow2", id.as_bytes());
+            pubr.publish(req(&c, id, a, t), &signer()).unwrap();
+        }
+        // Force latest back to the oldest, as if the two newer builds were
+        // published and then found bad.
+        swap_latest(&pubr.composition_dir("generic-cloud"), "j-1").unwrap();
+
+        let removed = pubr.reap("generic-cloud", 1).unwrap();
+        assert_eq!(removed, ["j-2"], "j-1 is latest and must be spared");
+        assert!(pubr.read_manifest("generic-cloud", "j-1").is_ok());
+        assert_eq!(pubr.latest_build("generic-cloud").as_deref(), Some("j-1"));
+    }
+
+    /// The manifests on disk are the source of truth; index.json caches
+    /// them. A hand-deleted build must self-correct rather than leave the
+    /// index lying about what is there.
+    #[test]
+    fn the_index_is_rebuilt_from_manifests_not_trusted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("generic-cloud", Kind::Disk);
+        for (id, t) in [("j-1", "2026-09-06T01:00:00Z"), ("j-2", "2026-09-06T02:00:00Z")] {
+            let a = staged(tmp.path(), "generic-cloud.qcow2", id.as_bytes());
+            pubr.publish(req(&c, id, a, t), &signer()).unwrap();
+        }
+
+        std::fs::remove_dir_all(
+            pubr.composition_dir("generic-cloud").join(BUILDS_DIR).join("j-1"),
+        )
+        .unwrap();
+        pubr.rewrite_index("generic-cloud").unwrap();
+
+        let idx: Index = serde_json::from_slice(
+            &std::fs::read(pubr.composition_dir("generic-cloud").join(INDEX_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(idx.builds.len(), 1);
+        assert_eq!(idx.builds[0].build_id, "j-2");
+    }
+
+    /// A retry over a half-written build must not merge into it: a partial
+    /// OCI layout plus a fresh one is not a valid image, and the manifest
+    /// would hash files from both.
+    #[test]
+    fn republishing_a_build_id_replaces_it_rather_than_merging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("container-base", Kind::Oci);
+
+        let a = tmp.path().join("staging/container-base");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::write(a.join("stale-blob"), b"x").unwrap();
+        pubr.publish(req(&c, "j-1", a, "2026-09-06T01:00:00Z"), &signer()).unwrap();
+
+        let b = tmp.path().join("staging2/container-base");
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join("fresh-blob"), b"y").unwrap();
+        let out = pubr
+            .publish(req(&c, "j-1", b, "2026-09-06T02:00:00Z"), &signer())
+            .unwrap();
+
+        let paths: Vec<&str> = out.manifest.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["container-base/fresh-blob"]);
+    }
+
+    #[test]
+    fn an_fhs_composition_is_refused_rather_than_publishing_an_empty_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("live-system", Kind::Fhs);
+        let a = staged(tmp.path(), "live-system", b"");
+
+        let err = pubr
+            .publish(req(&c, "j-1", a, "2026-09-06T01:00:00Z"), &signer())
+            .unwrap_err();
+        assert!(format!("{err}").contains("no artifact"), "{err}");
+    }
+
+    #[test]
+    fn the_closure_fingerprint_ignores_order_but_not_content() {
+        let mut reordered = closure();
+        reordered.reverse();
+        assert_eq!(closure_fingerprint(&closure()), closure_fingerprint(&reordered));
+
+        // A rebuild at the same N-V-R still moves the digest, and that is
+        // exactly the drift a version-only fingerprint would miss.
+        let mut rebuilt = closure();
+        rebuilt[0].digest = "d1-rebuilt".into();
+        assert_ne!(closure_fingerprint(&closure()), closure_fingerprint(&rebuilt));
+
+        // So does a release bump.
+        let mut bumped = closure();
+        bumped[0].release = 4;
+        assert_ne!(closure_fingerprint(&closure()), closure_fingerprint(&bumped));
+    }
+}

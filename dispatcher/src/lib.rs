@@ -49,6 +49,7 @@ mod layout;
 mod pin_reconcile;
 mod publisher;
 mod publisher_fs;
+mod publisher_images;
 mod round;
 mod scheduler;
 mod scheduler_local;
@@ -71,14 +72,14 @@ pub use base_sync::{RepoSyncFailure, RepoSyncReport, SyncReport, cache_root_for,
 pub use federation_gc::{CacheSweepReport, sweep_cache};
 pub use closed_check::{ClosedReport, check_native_closed, check_round_closed, report_round_closed};
 pub use compositions::{
-    CompositionProblem, CompositionRef, Kind as CompositionKind, Scan as CompositionScan,
+    CompositionProblem, CompositionRef, Kind as CompositionKind, RepoRef, Scan as CompositionScan,
     scan as scan_compositions,
 };
 pub use fixed_point::{Coord, Divergence, FixedPoint, compare, files_root};
 pub use round::{DispatcherRoundEnv, RoundEnv, RoundOutcome, StageProgress, run_round};
 pub use config::{
-    Config, GcConfig, RegistryConfig, SharedTopology, StageRepoConfig, StageRepoKind, Topology,
-    WorkerMode, load_config,
+    ComposeConfig, Config, GcConfig, RegistryConfig, SharedTopology, StageRepoConfig, StageRepoKind,
+    Topology, WorkerMode, load_config,
 };
 pub use pin_reconcile::{
     CheckReport, NameDrift, ReconcileStats, RepoDrift, check_all, reconcile_all,
@@ -95,6 +96,10 @@ pub use event_bus::{EventBus, EventBusHandle, EventMessage};
 pub use publisher::{PublishItem, PublishOutcome, StageRepoPublisher};
 pub use publisher_fs::{
     FilesystemPublisher, RetractOutcome, retract_package_nvra, signer_from_seed_hex,
+};
+pub use publisher_images::{
+    ArtifactFile, ClosureEntry, ImageManifest, ImagePublisher, Index, IndexEntry, PublishRequest,
+    PublishedImage, closure_fingerprint,
 };
 pub use scheduler::{DispatchKind, DispatchRequest, Scheduler};
 pub use scheduler_local::LocalScheduler;

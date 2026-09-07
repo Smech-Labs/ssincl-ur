@@ -180,6 +180,7 @@ mod tests {
             interrupt_retry_cap: 3,
             converge: Default::default(),
             federation: Default::default(),
+            compose: Default::default(),
             trust_key_dir: None,
         }
     }

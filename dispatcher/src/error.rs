@@ -40,6 +40,12 @@ pub enum Error {
     #[error("registry {0} not configured")]
     RegistryUnknown(String),
 
+    #[error("composition {0} not found under the compositions root")]
+    CompositionUnknown(String),
+
+    #[error("composition {name}: {message}")]
+    CompositionInvalid { name: String, message: String },
+
     #[error("stage repo {0} not configured")]
     StageRepoUnknown(String),
 
