@@ -515,8 +515,11 @@ fn mkdirs(p: &Path) -> Result<(), Error> {
 }
 
 fn remove_any(p: &Path) -> Result<(), Error> {
+    // remove_tree, not remove_dir_all: a composed tree carries directories
+    // a prebake trigger left 0555, and their entries cannot be unlinked
+    // until write permission comes back. See worker_compose::remove_tree.
     let r = if p.is_dir() {
-        std::fs::remove_dir_all(p)
+        crate::worker_compose::remove_tree(p)
     } else {
         std::fs::remove_file(p)
     };

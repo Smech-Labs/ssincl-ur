@@ -245,8 +245,14 @@ pub fn run_compose_job(
         signer,
     )?;
 
-    // Staging held only the artifact, which has been renamed away.
-    let _ = std::fs::remove_dir_all(&staging);
+    // What is left in staging is `pkg compose`'s intermediate tree, which
+    // it writes beside the output and does not clean up. Reported rather
+    // than ignored: a failure here leaks the better part of a gigabyte per
+    // compose into a directory the images listing deliberately hides, so
+    // nobody would ever see it accumulate.
+    if let Err(e) = remove_tree(&staging) {
+        eprintln!("worker: could not clear staging {}: {e}", staging.display());
+    }
 
     Ok(published)
 }
@@ -260,6 +266,40 @@ pub fn run_compose_job(
 /// enumerates the store's immediate children.
 pub fn staging_dir(images_root: &Path, job_id: &str) -> PathBuf {
     images_root.join(format!(".staging-{job_id}"))
+}
+
+/// `remove_dir_all`, but for a tree a prebake trigger has made read-only.
+///
+/// The ca-trust trigger leaves its store directories 0555, and a directory
+/// without write permission cannot have its entries unlinked -- so a plain
+/// `remove_dir_all` over a composed rootfs fails partway with EACCES. Walk
+/// down restoring `u+w` on each directory before descending into it.
+///
+/// Only ever pointed at a staging tree this process created, which is why
+/// widening permissions on the way down is safe here and would not be
+/// somewhere else.
+pub fn remove_tree(path: &Path) -> std::io::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    restore_write(path)?;
+    std::fs::remove_dir_all(path)
+}
+
+fn restore_write(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Ok(());
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o200 == 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o200))?;
+    }
+    for entry in std::fs::read_dir(dir)? {
+        restore_write(&entry?.path())?;
+    }
+    Ok(())
 }
 
 fn tail(s: &str, lines: usize) -> String {
@@ -393,6 +433,63 @@ EOF"#,
     /// Staging must share a filesystem with the store, because the publisher
     /// renames the artifact into place. /var/cache and /var/lib are
     /// routinely different mounts, so the work root is the wrong home.
+    /// Regression, found by a real compose. The ca-trust prebake trigger
+    /// leaves its store directories 0555, and a directory without write
+    /// permission cannot have its entries unlinked -- so `remove_dir_all`
+    /// over a composed rootfs fails partway with EACCES.
+    ///
+    /// It failed silently: the cleanup ignored its error, and the leaked
+    /// staging tree is dot-prefixed, which the images listing filters out.
+    /// A gigabyte per compose, accumulating where nobody would look.
+    #[test]
+    fn a_staging_tree_with_read_only_directories_is_still_removed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let staging = tmp.path().join(".staging-j-1");
+        let store = staging.join("rootfs/var/lib/ca-trust/store/openssl");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join("f8fc53da.0"), b"a cert").unwrap();
+        // 0555, exactly as the trigger leaves it.
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        assert!(
+            std::fs::remove_dir_all(&staging).is_err(),
+            "the plain removal must fail, or this test is asserting nothing"
+        );
+
+        remove_tree(&staging).expect("remove_tree clears it");
+        assert!(!staging.exists());
+    }
+
+    #[test]
+    fn removing_a_tree_that_is_already_gone_is_not_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        remove_tree(&tmp.path().join("never-there")).expect("absent is fine");
+    }
+
+    /// The walk must not follow a symlink out of the tree and start
+    /// chmod-ing whatever it points at.
+    #[test]
+    fn the_permission_walk_does_not_follow_symlinks_out_of_the_tree() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let staging = tmp.path().join(".staging-j-1");
+        std::fs::create_dir_all(&staging).unwrap();
+        std::os::unix::fs::symlink(&outside, staging.join("escape")).unwrap();
+
+        remove_tree(&staging).expect("removed");
+        assert!(!staging.exists());
+        // Untouched: still 0555, still there.
+        let mode = std::fs::metadata(&outside).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o555, "the target outside the tree must not be chmod'd");
+    }
+
     #[test]
     fn staging_lives_under_the_image_store_not_the_cache() {
         let images = PathBuf::from("/var/lib/dispatcher/images");
