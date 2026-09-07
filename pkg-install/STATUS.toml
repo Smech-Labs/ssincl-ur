@@ -2,8 +2,47 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-09-04"
+last_updated = "2026-09-06"
 notes = """
+2026-09-06: `still_supplied`'s soname arm answered a disk-derived
+pkg-gc blocker with manifest-derived evidence. pkg-gc reads DT_SONAME
+and DT_NEEDED off disk on both sides; the exemption asked whether some
+post-state manifest declared `provides.soname`. A post-state package
+that ships the library and declares nothing left the arm dead, and the
+split/rename it exists for (util-linux -> util-linux-lib) refused. The
+arm now also accepts path evidence -- every file the outgoing package
+shipped whose basename is the soname is still shipped at that same path
+by the post-state -- which is the base the mapped-path and .ko arms
+already use and the one docs/design/install.md line 89 names. Two new
+tests in install_apply.rs, the first in this crate to raise a real
+InstalledBinaryNeeds; elf-read/fixtures is a new dev-dependency because
+the existing fixtures are eight bytes of fake ELF that pkg-gc cannot
+read a soname out of.
+
+Reachability, measured rather than argued: across the 215 packages
+installed on the maintainer's box, 591 shipped libraries have a
+DT_SONAME and exactly one has no matching provide --
+rust/lib's /usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-*.so,
+because autobuilder-core's `scan_sonames` skips /usr/lib/rustlib/ by
+design (a proc-macro dylib's ABI is the `rustlib:` capability). Nothing
+currently DT_NEEDs it, so the arm was latent, not firing. It stops
+being latent the moment rustc is built against a dynamic libstd, which
+is upstream's default configuration.
+
+Notes for other lanes, surfaced not fixed:
+  autobuilder-core -- the /usr/lib/rustlib/ skip in `scan_sonames`
+    (pipeline.rs:1035) is a deliberate, permanent asymmetry against
+    pkg-gc's `is_library_path` (check.rs:334), which matches every
+    path ending in .so. Not a bug; just the reason pkg-install cannot
+    treat a declared provide as the only evidence.
+  pkg-lua -- `require_deps` (host_api.rs:227) forces every recipe-
+    declared provide into the `package:` namespace, so a manifest
+    produced through `emit_package` can never carry a soname provide.
+    No production `HostApi` implementor exists yet, so this is not
+    live; it would be a second producer of the same gap if one lands.
+  engine.rs -- the `replaced_not_removed` divergence from
+    docs/design/install.md is unchanged and untouched by this work.
+
 2026-09-04: quality pass over the crate (no behavior asked for; one
 behavior change landed because a reuse finding turned out to be
 load-bearing).
