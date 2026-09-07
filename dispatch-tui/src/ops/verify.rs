@@ -19,6 +19,7 @@
 //! runs when the daemon is the thing they doubt.
 
 use crate::error::Error;
+use crate::ops::topology;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -183,37 +184,12 @@ pub enum Event {
     Finding(Finding),
 }
 
-/// One stage repo, read straight out of `topology.toml`.
-///
-/// A local mirror of only the four fields this needs, rather than a
-/// dependency on `dispatcher`: that crate is `api_stable = false` and would
-/// drag tokio, axum and rusqlite into a binary whose whole point is to be
-/// small enough to trust.
-#[derive(Debug, Clone, serde::Deserialize)]
-struct TopoRepo {
-    name: String,
-    root: PathBuf,
-    #[serde(default)]
-    url: Option<String>,
-    #[serde(default)]
-    trust_root_path: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct Topology {
-    #[serde(default)]
-    stage_repos: Vec<TopoRepo>,
-}
-
 pub fn run(
     layout: &deploy_env::Layout,
     opts: &Options,
     on: &mut dyn FnMut(Event),
 ) -> Result<Report, Error> {
-    let path = layout.topology();
-    let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
-    let topo: Topology =
-        toml::from_str(&text).map_err(|e| Error::Wire(format!("{}: {e}", path.display())))?;
+    let topo = topology::read(layout)?;
 
     let mut report = Report::default();
     let total = topo.stage_repos.len();
@@ -236,7 +212,7 @@ pub fn run(
 #[allow(unused_assignments)]
 fn verify_repo(
     layout: &deploy_env::Layout,
-    repo: &TopoRepo,
+    repo: &topology::Repo,
     opts: &Options,
     on: &mut dyn FnMut(Event),
 ) -> RepoReport {
@@ -443,7 +419,7 @@ fn verify_root_chain(
 /// mirror's is the operator-pinned file the topology names.
 fn check_anchor(
     layout: &deploy_env::Layout,
-    repo: &TopoRepo,
+    repo: &topology::Repo,
     meta: &Path,
     newest: &pkg_tuf::Root,
     findings: &mut Vec<Finding>,
