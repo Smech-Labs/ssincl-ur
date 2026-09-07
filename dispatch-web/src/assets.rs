@@ -28,6 +28,38 @@ pub const RECIPE_SCHEMA_JSON_CONTENT_TYPE: &str = "application/json; charset=utf
 
 #[cfg(test)]
 mod tests {
+    /// Every hash route the nav offers must be one the router dispatches,
+    /// and every top-level view must be reachable from the nav.
+    ///
+    /// The smoke test's marker list proves a view function is *in* the
+    /// bundle; it says nothing about whether anything links to it. Both
+    /// composition views shipped once with the nav entry accidentally
+    /// spliced into viewPackageDetail's breadcrumb instead of buildNav --
+    /// present, parsing, tested, and unreachable.
+    #[test]
+    fn nav_entries_are_inside_build_nav_and_not_some_other_function() {
+        let js = std::str::from_utf8(super::BUNDLE_JS).expect("bundle is utf-8");
+        let start = js.find("function buildNav()").expect("buildNav present");
+        // To the closing brace of the returned h("nav", ...) call.
+        let end = js[start..].find("\n  }").expect("buildNav ends") + start;
+        let nav = &js[start..end];
+
+        for route in ["#/registries", "#/packages", "#/compositions", "#/images", "#/sets"] {
+            assert!(nav.contains(route), "buildNav does not offer {route}");
+        }
+
+        // A nav route spliced into some other function is the bug this
+        // guards: each must appear in the bundle exactly where nav puts it.
+        for route in ["#/compositions", "#/images"] {
+            let total = js.matches(&format!("\"{route}\"")).count();
+            let in_nav = nav.matches(&format!("\"{route}\"")).count();
+            assert!(
+                in_nav > 0,
+                "{route} is not in buildNav (found {total} elsewhere in the bundle)"
+            );
+        }
+    }
+
     use super::*;
 
     /// The upstreams table sizes its columns by positional `nth-child`

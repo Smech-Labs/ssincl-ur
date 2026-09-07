@@ -10212,7 +10212,6 @@
       "h1",
       null,
       h("a", { href: "#/packages" }, "packages"),
-      navGroup("#/compositions", "compositions", [["#/images", "images"]]),
       " / ",
       h("a", { href: nvrHref(name, version, release, requestedRepo) }, nvr),
       requestedRepo ? ` (repo: ${requestedRepo})` : null,
@@ -15855,6 +15854,7 @@
       ]),
       h("a", { href: "#/registries" }, "registries"),
       h("a", { href: "#/packages" }, "packages"),
+      navGroup("#/compositions", "compositions", [["#/images", "images"]]),
       h("a", { href: "#/sets" }, "sets"),
       h("a", { href: "#/search" }, "search"),
       navGroup("#/upstreams", "supply-chain", [
