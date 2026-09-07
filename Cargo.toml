@@ -42,6 +42,7 @@ members = [
     "dispatch-tui",
     "dispatch-web",
     "elf-read",
+    "fixed-point",
     "license-mcp",
     "malware-mcp",
     "mcp-api-client",
