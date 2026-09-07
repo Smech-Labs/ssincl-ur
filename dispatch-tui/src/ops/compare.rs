@@ -350,6 +350,61 @@ pub fn waves(topo: &Topology) -> Vec<Wave> {
         .collect()
 }
 
+/// Every generation, discovered from the repo tree as well as the topology.
+///
+/// A wave's intermediates are removed from the topology once it has settled --
+/// that is what retiring a wave means -- while their repo trees stay on disk
+/// until GC takes them. The topology alone therefore cannot see the very wave
+/// a bless is about to be performed on, and the compare screen would report
+/// "no generation has three rounds" at exactly the moment the proof matters.
+/// A directory named like a round, holding a `pkgs/`, is a round.
+///
+/// The topology still wins where it has an entry: it names the root, which
+/// need not sit under the repos directory at all, and the floor.
+pub fn waves_on_disk(layout: &deploy_env::Layout, topo: &Topology) -> Vec<Wave> {
+    let mut found: BTreeMap<u32, BTreeMap<u32, Round>> = BTreeMap::new();
+    for wave in waves(topo) {
+        for round in wave.rounds {
+            found
+                .entry(wave.generation)
+                .or_default()
+                .insert(round.number, round);
+        }
+    }
+
+    if let Ok(entries) = std::fs::read_dir(layout.repos()) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some((generation, number)) = round_number(&name) else {
+                continue;
+            };
+            let root = e.path();
+            if !root.join("pkgs").is_dir() {
+                continue;
+            }
+            found
+                .entry(generation)
+                .or_default()
+                .entry(number)
+                .or_insert(Round {
+                    name,
+                    number,
+                    root,
+                    floor: None,
+                });
+        }
+    }
+
+    found
+        .into_iter()
+        .rev()
+        .map(|(generation, rounds)| Wave {
+            generation,
+            rounds: rounds.into_values().collect(),
+        })
+        .collect()
+}
+
 /// The newest generation that could hold a triple-double. A retired
 /// generation's lone tip is in the topology forever, so "the newest wave" is
 /// not the same question as "the newest wave worth opening on".
@@ -769,8 +824,12 @@ fn walk_pkg_metas(root: &Path) -> (Vec<PathBuf>, Vec<String>) {
 /// Resolve a selection from the topology. `pick` names three rounds -- either
 /// bare (`5.3`) or in full (`Buildroot-5.3`) -- or is empty for the newest
 /// wave's tip triple.
-pub fn select(topo: &Topology, pick: &[String]) -> Result<Selection, Error> {
-    let waves = waves(topo);
+pub fn select(
+    layout: &deploy_env::Layout,
+    topo: &Topology,
+    pick: &[String],
+) -> Result<Selection, Error> {
+    let waves = waves_on_disk(layout, topo);
     if pick.is_empty() {
         let wave = default_wave(&waves).ok_or_else(|| {
             Error::refused(
@@ -792,6 +851,12 @@ pub fn select(topo: &Topology, pick: &[String]) -> Result<Selection, Error> {
         )));
     }
 
+    let known: BTreeMap<&str, &Round> = waves
+        .iter()
+        .flat_map(|w| w.rounds.iter())
+        .map(|r| (r.name.as_str(), r))
+        .collect();
+
     let mut rounds = Vec::with_capacity(3);
     for want in pick {
         let name = if want.starts_with("Buildroot-") {
@@ -799,18 +864,15 @@ pub fn select(topo: &Topology, pick: &[String]) -> Result<Selection, Error> {
         } else {
             format!("Buildroot-{want}")
         };
-        let repo = topo.get(&name).ok_or_else(|| {
-            Error::refused(format!("{name} is not a stage repo in the topology"))
+        // Named rounds resolve against the on-disk wave, not the topology: a
+        // retired round is exactly the one an operator names when checking a
+        // wave after the fact, and it is no longer in the topology.
+        let round = known.get(name.as_str()).ok_or_else(|| {
+            Error::refused(format!(
+                "{name} is neither a stage repo nor a repo tree on this machine"
+            ))
         })?;
-        let (_, number) = round_number(&name).ok_or_else(|| {
-            Error::refused(format!("{name} is not named like a wave round (Buildroot-N.M)"))
-        })?;
-        rounds.push(Round {
-            name,
-            number,
-            root: repo.root.clone(),
-            floor: repo.buildroot_repo.clone(),
-        });
+        rounds.push((*round).clone());
     }
 
     let gens: BTreeSet<u32> = rounds

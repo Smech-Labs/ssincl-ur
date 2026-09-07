@@ -32,6 +32,13 @@ impl Deployment {
         self.dir.path().join("repos").join(repo)
     }
 
+    /// Deliberately NOT where `Layout::repos()` points, so these fixtures
+    /// exercise topology-derived discovery. On-disk discovery has its own
+    /// test, which lays rounds down under the real path.
+    fn layout(&self) -> deploy_env::Layout {
+        deploy_env::Layout::under(self.dir.path())
+    }
+
     /// A round holding one target per `(name, payload)` pair. `floor` is what
     /// its provenance records claim it was built against; `None` writes no
     /// provenance at all, which is what a round whose records were never
@@ -213,9 +220,9 @@ fn sha_bytes(b: &[u8]) -> String {
     format!("{:x}", h.finalize())
 }
 
-fn run(topo: &Topology, picks: &[&str]) -> compare::Triple {
+fn run(d: &Deployment, topo: &Topology, picks: &[&str]) -> compare::Triple {
     let picks: Vec<String> = picks.iter().map(|s| s.to_string()).collect();
-    let sel = compare::select(topo, &picks).expect("a selection");
+    let sel = compare::select(&d.layout(), topo, &picks).expect("a selection");
     compare::run(&sel, &mut |_| {}).expect("a comparison")
 }
 
@@ -236,7 +243,7 @@ fn converged(d: &Deployment) -> Topology {
 fn three_identical_rounds_are_a_triple_double() {
     let d = Deployment::new();
     let topo = converged(&d);
-    let t = run(&topo, &[]);
+    let t = run(&d, &topo, &[]);
 
     assert!(t.holds(), "{}", t.summary());
     assert_eq!(t.ab.verdict(), Verdict::Holds);
@@ -259,7 +266,7 @@ fn the_default_selection_is_the_tip_of_the_newest_full_wave() {
     d.round("Buildroot-8.5", None, &[Target::new("zstd", "z")]);
     let topo = d.topology(&repos);
 
-    let sel = compare::select(&topo, &[]).unwrap();
+    let sel = compare::select(&d.layout(), &topo, &[]).unwrap();
     assert_eq!(
         sel.names(),
         ["Buildroot-9.2", "Buildroot-9.3", "Buildroot-9.4"]
@@ -285,7 +292,7 @@ fn a_round_still_building_is_filling_not_diverged() {
         ("Buildroot-9.3", Some("Buildroot-9.2")),
     ]);
 
-    let t = run(&topo, &[]);
+    let t = run(&d, &topo, &[]);
     assert_eq!(t.ab.verdict(), Verdict::Holds);
     assert_eq!(t.bc.verdict(), Verdict::Filling);
     assert_eq!(t.bc.absent, 1);
@@ -326,7 +333,7 @@ fn one_content_divergence_outranks_a_filling_round() {
         ("Buildroot-9.3", Some("Buildroot-9.2")),
     ]);
 
-    let t = run(&topo, &[]);
+    let t = run(&d, &topo, &[]);
     assert_eq!(t.bc.content, 1);
     assert_eq!(t.bc.absent, 2);
     assert_eq!(t.bc.verdict(), Verdict::Diverged);
@@ -357,7 +364,7 @@ fn a_target_set_that_grew_is_not_a_filling_round() {
         ("Buildroot-9.3", Some("Buildroot-9.2")),
     ]);
 
-    let t = run(&topo, &[]);
+    let t = run(&d, &topo, &[]);
     assert_eq!(t.bc.added, 1);
     assert_eq!(t.bc.absent, 0);
     assert_eq!(t.bc.verdict(), Verdict::Grew);
@@ -397,7 +404,7 @@ fn content_drift_localizes_to_the_file_that_moved() {
         ("Buildroot-9.3", Some("Buildroot-9.2")),
     ]);
 
-    let t = run(&topo, &[]);
+    let t = run(&d, &topo, &[]);
     assert_eq!(t.bc.content, 1, "{}", t.summary());
     let drift = t
         .bc
@@ -448,7 +455,7 @@ fn a_detached_round_still_proves_its_own_lineage() {
         ("Buildroot-9.3", None),
     ]);
 
-    let t = run(&topo, &[]);
+    let t = run(&d, &topo, &[]);
     assert_eq!(t.links[0], Link::Holds);
     assert_eq!(t.links[1], Link::Holds);
     assert!(!t.chain_unproven());
@@ -472,7 +479,7 @@ fn a_round_built_against_the_wrong_floor_breaks_the_chain() {
         ("Buildroot-9.3", None),
     ]);
 
-    let t = run(&topo, &[]);
+    let t = run(&d, &topo, &[]);
     assert!(matches!(t.links[1], Link::Broken(_)), "{:?}", t.links);
     assert!(
         !t.holds(),
@@ -502,7 +509,7 @@ fn a_round_with_nothing_to_read_is_unproven_not_broken() {
         ("Buildroot-9.3", None),
     ]);
 
-    let t = run(&topo, &[]);
+    let t = run(&d, &topo, &[]);
     assert_eq!(t.links, [Link::Unknown, Link::Unknown]);
     assert!(t.chain_unproven());
     assert!(t.broken_links().is_empty());
@@ -524,7 +531,7 @@ fn the_topology_floor_is_the_fallback_not_the_authority() {
         ("Buildroot-9.3", Some("Buildroot-9.2")),
     ]);
 
-    let t = run(&topo, &[]);
+    let t = run(&d, &topo, &[]);
     assert_eq!(t.links, [Link::Assumed, Link::Assumed]);
     assert!(t.chain_unproven(), "an assumed chain is not a proven one");
 }
@@ -555,7 +562,7 @@ fn a_round_built_against_two_floors_is_not_one_round() {
         ("Buildroot-9.3", None),
     ]);
 
-    let t = run(&topo, &[]);
+    let t = run(&d, &topo, &[]);
     match &t.links[1] {
         Link::Broken(why) => assert!(why.contains("more than one floor"), "{why}"),
         other => panic!("expected a broken link, got {other:?}"),
@@ -577,7 +584,7 @@ fn an_unparseable_manifest_prevents_a_clean_verdict() {
     )
     .unwrap();
 
-    let t = run(&topo, &[]);
+    let t = run(&d, &topo, &[]);
     assert_eq!(t.unreadable.len(), 1, "{:?}", t.unreadable);
     assert!(t.unreadable[0].starts_with("Buildroot-9.3:"), "{:?}", t.unreadable);
     assert!(!t.holds(), "a short read must not report a triple-double");
@@ -589,7 +596,7 @@ fn a_triple_is_exactly_three_rounds_of_one_generation() {
     let topo = converged(&d);
 
     let two: Vec<String> = ["9.1", "9.2"].iter().map(|s| s.to_string()).collect();
-    let e = compare::select(&topo, &two).unwrap_err().to_string();
+    let e = compare::select(&d.layout(), &topo, &two).unwrap_err().to_string();
     assert!(e.contains("exactly three"), "{e}");
 
     // Rounds of different generations read different registry shas, so they
@@ -601,11 +608,11 @@ fn a_triple_is_exactly_three_rounds_of_one_generation() {
         ("Buildroot-9.2", None),
     ]);
     let mixed: Vec<String> = ["8.5", "9.1", "9.2"].iter().map(|s| s.to_string()).collect();
-    let e = compare::select(&topo2, &mixed).unwrap_err().to_string();
+    let e = compare::select(&d.layout(), &topo2, &mixed).unwrap_err().to_string();
     assert!(e.contains("ONE generation"), "{e}");
 
     let missing: Vec<String> = ["9.1", "9.2", "9.9"].iter().map(|s| s.to_string()).collect();
-    let e = compare::select(&topo, &missing).unwrap_err().to_string();
+    let e = compare::select(&d.layout(), &topo, &missing).unwrap_err().to_string();
     assert!(e.contains("Buildroot-9.9"), "{e}");
 }
 
@@ -621,8 +628,8 @@ fn a_round_is_named_either_way() {
         .map(|s| s.to_string())
         .collect();
     assert_eq!(
-        compare::select(&topo, &bare).unwrap().names(),
-        compare::select(&topo, &full).unwrap().names()
+        compare::select(&d.layout(), &topo, &bare).unwrap().names(),
+        compare::select(&d.layout(), &topo, &full).unwrap().names()
     );
 }
 
@@ -633,7 +640,7 @@ fn a_round_with_no_repo_tree_is_an_error_not_an_empty_round() {
     let d = Deployment::new();
     let topo = converged(&d);
     std::fs::remove_dir_all(d.root("Buildroot-9.3")).unwrap();
-    let sel: Selection = compare::select(&topo, &[]).unwrap();
+    let sel: Selection = compare::select(&d.layout(), &topo, &[]).unwrap();
     let e = compare::run(&sel, &mut |_| {}).unwrap_err().to_string();
     assert!(e.contains("Buildroot-9.3"), "{e}");
     assert!(e.contains("no repo tree"), "{e}");
@@ -647,7 +654,7 @@ fn a_round_that_has_published_nothing_reads_as_empty() {
     let topo = converged(&d);
     std::fs::remove_dir_all(d.root("Buildroot-9.3").join("pkgs")).unwrap();
 
-    let t = run(&topo, &[]);
+    let t = run(&d, &topo, &[]);
     assert_eq!(t.read[2], 0);
     assert_eq!(t.bc.verdict(), Verdict::Filling);
     assert!(t.unreadable.is_empty(), "{:?}", t.unreadable);

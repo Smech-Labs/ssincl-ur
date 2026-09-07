@@ -86,7 +86,10 @@ impl Compare {
         }
         match crate::ops::topology::read(&self.layout) {
             Ok(topo) => {
-                self.waves = compare::waves(&topo);
+                // On-disk discovery, not topology alone: a settled wave has
+                // its intermediates dropped from the topology while the trees
+                // remain, and that is exactly when the proof is wanted.
+                self.waves = compare::waves_on_disk(&self.layout, &topo);
                 // Open on the newest wave that could hold a triple-double at
                 // all: a retired generation survives as a single blessed tip
                 // and stays in the topology forever, so "newest" and "newest

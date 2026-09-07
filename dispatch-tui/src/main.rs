@@ -223,7 +223,7 @@ fn compare_rounds(layout: &deploy_env::Layout, rest: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let sel = match compare::select(&topo, &picks) {
+    let sel = match compare::select(layout, &topo, &picks) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("dispatch-tui: {e}");
