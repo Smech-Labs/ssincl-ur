@@ -5,6 +5,22 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-09-07"
 notes = """
+2026-09-07 (activity filters a composition build apart from a package
+build): the feed already tagged them -- `eventsFromJobs` emits kind
+`compose` for a compose job and `build` for a package job -- but the
+kind facet had no `compose` chip, so the tag was unreachable.
+
+ADDING THE CHIP ALONE WOULD HAVE READ "compose (0)". `collectActivity`
+sliced to ACTIVITY_LIMIT before anything was filtered, so the facets
+searched a 100-event window rather than the feed. Against the live tree:
+1200 events collected, three of them compose, none inside the newest
+hundred. The cap is now a rendering cap applied after the filter, and
+the chip counts are over everything collected -- a chip that reads 0
+while three such runs exist is worse than no chip.
+
+The status line grew a third number for the case where all three differ:
+on screen, matched, collected.
+
 2026-09-07 (a repo the topology dropped is labelled, not listed as live):
 `/local/repos` and `/local/stages` are DISK views -- they walk
 `<data-dir>/repos/` and classify by directory name. That is deliberate

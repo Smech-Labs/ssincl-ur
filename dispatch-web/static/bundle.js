@@ -1542,7 +1542,10 @@
       // Top-level verbs. The match is a prefix-or-equal so
       // 'seed' covers 'seed.closure_expand', 'block' covers
       // 'block.missing_dep', etc.
-      values: ["build", "dispatch", "cancel", "seed", "attempt", "proposal", "block", "rule"],
+      // `build` is a package build and `compose` a composition build --
+      // two pipelines, one feed, and the pair is the whole reason this
+      // facet distinguishes them (see eventsFromJobs).
+      values: ["build", "compose", "dispatch", "cancel", "seed", "attempt", "proposal", "block", "rule"],
       match: (e, v) => e.kind === v || (e.kind || "").startsWith(v + "."),
     },
   ];
@@ -1686,7 +1689,8 @@
     async function refresh() {
       const events = await collectActivity();
       const counts = facetCounts(events);
-      const shown = filterEvents(events, filters);
+      const matched = filterEvents(events, filters);
+      const shown = matched.slice(0, ACTIVITY_LIMIT);
       clear(filterSlot);
       filterSlot.appendChild(renderActivityFilters(filters, counts));
       clear(slot);
@@ -1699,9 +1703,18 @@
         slot.appendChild(renderActivityList(shown));
       }
       const total = events.length;
-      const note = shown.length === total
-        ? `${total} events`
-        : `${shown.length} of ${total} events`;
+      // Three numbers, only when they differ: what is on screen, what
+      // the filters matched, what was collected.
+      let note;
+      if (matched.length === total) {
+        note = shown.length === total
+          ? `${total} events`
+          : `newest ${shown.length} of ${total} events`;
+      } else {
+        note = shown.length === matched.length
+          ? `${matched.length} of ${total} events`
+          : `newest ${shown.length} of ${matched.length} matching, ${total} events`;
+      }
       status.textContent = `${note} -- updated ${new Date().toLocaleTimeString()}`;
     }
     try {
@@ -1745,7 +1758,12 @@
     eventsFromAudit(audit, events, ctx);
     eventsFromDesigner(designer, events, ctx);
     events.sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0));
-    return events.slice(0, ACTIVITY_LIMIT);
+    // Everything collected, uncapped. ACTIVITY_LIMIT is a RENDERING cap
+    // and is applied after filtering -- slicing here filtered a window
+    // instead of the feed, so a rare kind (three compose jobs in a
+    // thousand) fell off the end and its chip read "compose (0)" while
+    // the runs existed.
+    return events;
   }
 
   // Build a name -> link resolver. Recipe names resolve to the
