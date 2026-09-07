@@ -110,9 +110,42 @@ impl State {
     }
 
     /// The current selection roots -- what the operator explicitly asked
-    /// for. Read-only; mutate via `write_roots`.
+    /// for. Read-only; mutate via `update_roots`. This is the snapshot this
+    /// `State` last read, not necessarily what is on disk now -- another
+    /// process may have written since.
     pub fn roots(&self) -> &Roots {
         &self.roots
+    }
+
+    /// Read-modify-write the selection roots under the store lock.
+    ///
+    /// The `Roots` handed to `f` is re-read from disk inside the lock, not the
+    /// snapshot `open` took -- another process may have written since. Writes
+    /// only if `f` left the set different from what was on disk. Independent of
+    /// the manifest transaction: roots record intent, the installed set records
+    /// reality, and converge reconciles the two, so a crash between a manifest
+    /// commit and a roots write leaves only a benign skew (an unrooted install
+    /// is a dependency; a root naming a not-yet-installed package is resolved
+    /// on the next converge).
+    ///
+    /// Must not be called while a `Transaction` is live on the same store:
+    /// flock is not recursive, so this would deadlock against the caller's own
+    /// lock. Within one `State` the borrow checker forbids it (`Transaction`
+    /// holds `&mut State`); across two `State`s on one root it is the caller's
+    /// contract to keep, by dropping the transaction first.
+    pub fn update_roots<T>(&mut self, f: impl FnOnce(&mut Roots) -> T) -> Result<T, Error> {
+        let _lock = StoreLock::acquire(&self.lock_path())?;
+        let path = self.root.join(ROOTS_FILE);
+        let before = Roots::load(&path)?;
+        let mut roots = before.clone();
+        let out = f(&mut roots);
+        if roots != before {
+            repo_layout::atomic_write(&path, &roots.to_toml()?.into_bytes())
+                .map_err(|e| Error::io(&path, e))?;
+            fsync_dir(&self.root)?;
+        }
+        self.roots = roots;
+        Ok(out)
     }
 
     /// Persist a new set of selection roots atomically (temp file + rename,
