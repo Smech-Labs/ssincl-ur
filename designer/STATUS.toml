@@ -4,6 +4,43 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-09-06"
 notes = """
+2026-09-06 (the scan gate can enumerate a zip): source_scan detected
+gzip/xz/bzip2/zstd and fell through to "plain tar" for everything
+else, so an .xpi -- a zip -- reached the tar reader and died on
+"numeric field did not have utf-8 text ... when getting cksum for
+PK\\x03\\x04". Both pre-build gates run through this enumerator and
+both fail closed, so browser-extensions blocked on a license_unclear
+before its first build (block 01M1WN7CB4D4BFQF8W93TRVQXG, target
+01M1WN7B4W9MVQJGZ2SVRASDKX) with an error naming a tar checksum for
+an archive that was never a tar.
+
+Added Container::Zip (the three PK signatures) and walk_zip beside
+walk_tar. Same in-memory contract: the central directory is read from
+the path because a zip keeps it at the end of the file, but nothing is
+extracted and no entry path touches the filesystem. The sinks see the
+identical (label, meta, bytes) vocabulary, so license_scan and
+malware_scan both gained zip support without a line of change.
+
+A zip carries no entry-type field, so kind comes from the unix mode's
+file-type bits and a symlink's target is its content -- read into
+link_target, with no bytes handed on, which is the shape walk_tar
+already reports. A zip written without unix modes reports mode 0
+rather than a defaulted 0o644; that is what the archive said.
+
+Verified against the real thing, not only fixtures: uBlock Origin
+1.74.0 as fetched from AMO (sha256 matches the recipe pin) walks 659
+entries and surfaces nine license files including the top-level
+LICENSE.txt. Tests 1218 -> 1224. zip's writer masks unix_permissions
+to nine bits, so the symlink and setuid cases patch the mode into the
+central directory's external-attributes field directly; without that
+neither case is constructible through the crate's API.
+
+The dep is zip 2 with default-features off and "deflate" on -- the
+same pin autobuilder-core and cve-watcher already carry, so no new
+supply-chain surface. Cargo.lock was left uncommitted: it was already
+dirty with other lanes' entries at the start of this work and staging
+it would have swept them in.
+
 2026-09-06 (rustlib no longer seeds a cascade): cascade_abi_rebuilds
 unioned classify_provides_caps over every namespace, so a rustlib
 metadata-hash move seeded every stage-repo consumer of that crate.
