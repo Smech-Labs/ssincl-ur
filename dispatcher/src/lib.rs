@@ -61,6 +61,7 @@ mod source_diff;
 mod state;
 mod state_sqlite;
 mod worker;
+mod worker_compose;
 mod worker_pipeline;
 mod worker_subprocess;
 
@@ -78,8 +79,8 @@ pub use compositions::{
 pub use fixed_point::{Coord, Divergence, FixedPoint, compare, files_root};
 pub use round::{DispatcherRoundEnv, RoundEnv, RoundOutcome, StageProgress, run_round};
 pub use config::{
-    ComposeConfig, Config, GcConfig, RegistryConfig, SharedTopology, StageRepoConfig, StageRepoKind,
-    Topology, WorkerMode, load_config,
+    ComposeConfig, Config, GcConfig, IMAGE_SIGNING_KEY, RegistryConfig, SharedTopology,
+    StageRepoConfig, StageRepoKind, Topology, WorkerMode, image_signing_seed, load_config,
 };
 pub use pin_reconcile::{
     CheckReport, NameDrift, ReconcileStats, RepoDrift, check_all, reconcile_all,
@@ -106,10 +107,11 @@ pub use scheduler_local::LocalScheduler;
 pub use signing::{Signature, SigningKeyRole, SigningService};
 pub use signing_hot::HotSigningService;
 pub use source_diff::SourceDiffCache;
-pub use state::{AuditEntry, BackoffRow, JobFilter, RunRecord, StateStore};
+pub use state::{AuditEntry, BackoffRow, CompositionBuild, JobFilter, RunRecord, StateStore};
 pub use state_sqlite::SqliteStateStore;
 pub use executor::LayerExecutor;
 pub use worker::{NoopWorkerHarness, WorkerExit, WorkerHandle, WorkerHarness};
+pub use worker_compose::{compose_descriptor, composer_version, resolve_closure, run_compose_job};
 pub use worker_pipeline::{DemoWorkerArgs, default_probes, pkg_meta_path, run_demo_worker};
 pub use worker_subprocess::{SubprocessWorkerHarness, log_path_for_job};
 

@@ -90,6 +90,77 @@ fn resolve_cve_journal(explicit_cve_dir: Option<PathBuf>) -> Option<PathBuf> {
 ///
 /// The function takes a layout so tests can exercise it against a
 /// re-rooted tree without spawning a subprocess.
+/// The compose half of the worker: resolve, compose, publish, record.
+///
+/// Records the published build in `composition_builds` before returning, so
+/// the drift sweep's next pass reads the new fingerprint and does not
+/// immediately queue the same composition again.
+fn run_compose(
+    cfg: &crate::config::Config,
+    job: &autobuilder_api::Job,
+    run: &autobuilder_api::Run,
+) -> Result<(), Error> {
+    let seed_hex = crate::config::image_signing_seed(cfg.trust_key_dir.as_deref())?
+        .ok_or_else(|| Error::Signing {
+            message: format!(
+                "no image signing key: expected a 0600 {}.seed under the gated \
+                 trust key directory (dispatch init mints one)",
+                crate::config::IMAGE_SIGNING_KEY
+            ),
+        })?;
+    let bytes = hex::decode(&seed_hex).map_err(|e| Error::ConfigInvalid {
+        message: format!("image signing seed: {e}"),
+    })?;
+    let seed: [u8; 32] = bytes.try_into().map_err(|_| Error::ConfigInvalid {
+        message: "image signing seed must be 32 bytes (64 hex chars)".to_string(),
+    })?;
+    let signer = crate::signing_hot::HotSigningService::new().with_image_seed(seed);
+
+    let published = crate::worker_compose::run_compose_job(cfg, job, run, &signer)?;
+
+    let store = SqliteStateStore::open(&cfg.state_dir)?;
+    store.record_composition_build(&crate::state::CompositionBuild {
+        build_id: published.manifest.build_id.clone(),
+        composition: published.manifest.composition.clone(),
+        run_id: published.manifest.run_id.clone(),
+        descriptor_sha256: published.manifest.composition_sha256.clone(),
+        closure_fingerprint: published.closure_fingerprint.clone(),
+        published_at: published.manifest.finished_at.clone(),
+        artifact_sha256: published
+            .manifest
+            .files
+            .first()
+            .map(|f| f.sha256.clone())
+            .unwrap_or_default(),
+    })?;
+
+    // Retention runs here rather than in the periodic GC sweep: the moment
+    // a new build lands is when the old one stops being needed, and a disk
+    // image is large enough that waiting for a timer is a real cost.
+    let reaped = crate::publisher_images::ImagePublisher::new(cfg.images_root())
+        .reap(&published.manifest.composition, cfg.compose.keep_builds)?;
+    // The index must not outlive what it indexes: a row pointing at a
+    // reaped build directory would have the drift check comparing against
+    // an image nobody can fetch.
+    for id in &reaped {
+        store.forget_composition_build(id)?;
+    }
+
+    eprintln!(
+        "worker: published {} build {} ({} file(s), {}){}",
+        published.manifest.composition,
+        published.manifest.build_id,
+        published.manifest.files.len(),
+        crate::gc::fmt_bytes(published.manifest.total_bytes),
+        if reaped.is_empty() {
+            String::new()
+        } else {
+            format!(", reaped {}", reaped.join(", "))
+        }
+    );
+    Ok(())
+}
+
 pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     let cfg = load_config(&args.layout)?;
     let buildroot_cfg =
@@ -103,6 +174,14 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     let run = store
         .get_run(&job.run_id)?
         .ok_or_else(|| Error::RunNotFound(job.run_id.as_str().to_string()))?;
+
+    // A compose job shares this entrypoint, the job row, the log file and
+    // the exit-code contract with a build, and nothing below it. Branch
+    // before any of the recipe machinery rather than threading a kind
+    // through it.
+    if job.kind == autobuilder_api::JobKind::Compose {
+        return run_compose(&cfg, &job, &run);
+    }
 
     // Two paths into the worker -- both yield an owned RecipeRef:
     //

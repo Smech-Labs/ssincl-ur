@@ -275,6 +275,26 @@ fn read_trust_key(dir: &Path, repo: &str) -> Result<Option<String>, Error> {
     Ok(Some(seed))
 }
 
+/// Read the image-store signing seed from the gated trust-key directory.
+///
+/// `<trust_key_dir>/images.seed`, under the same rules every repo seed
+/// obeys: 0600, 64 hex characters, absent means no key. Deleting the file
+/// is how the key is revoked -- installing or revoking is a filesystem act,
+/// never an API call. See docs/design/topology-store.md, "Trust material
+/// -- gated", and docs/design/image-store.md.
+///
+/// The name is deliberately not a repo name: images are not published into
+/// a repo, and a repo called `images` must not end up signing them.
+pub fn image_signing_seed(trust_key_dir: Option<&Path>) -> Result<Option<String>, Error> {
+    match trust_key_dir {
+        None => Ok(None),
+        Some(dir) => read_trust_key(dir, IMAGE_SIGNING_KEY),
+    }
+}
+
+/// Basename (minus `.seed`) of the image-store signing key.
+pub const IMAGE_SIGNING_KEY: &str = "images";
+
 /// Autonomous registry -> stage-repo convergence policy. See
 /// `docs/design/rebuilds.md` "Convergence". The driver runs a planner
 /// pass per registry on `interval_secs`, dispatching buildable recipes

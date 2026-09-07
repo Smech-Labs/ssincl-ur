@@ -8,7 +8,8 @@
 use std::path::Path;
 
 use dispatcher::{
-    ArtifactRef, AuditEntry, BuildMode, Error, Job, JobEvent, JobFilter, JobId, JobKind, JobState,
+    ArtifactRef, AuditEntry, BuildMode, CompositionBuild, Error, Job, JobEvent, JobFilter, JobId,
+    JobKind, JobState,
     RegistryName, Run, RunId, RunSummary, SqliteStateStore, StageRepoName, StateStore, Trigger,
 };
 
@@ -1080,4 +1081,90 @@ fn build_and_compose_jobs_do_not_bleed_into_each_other() {
         jobs.iter().map(|j| (j.recipe.as_str(), j.kind)).collect();
     assert!(kinds.contains(&("zlib", JobKind::Build)), "{kinds:?}");
     assert!(kinds.contains(&("container-base", JobKind::Compose)), "{kinds:?}");
+}
+
+fn build(id: &str, comp: &str, desc: &str, fp: &str, at: &str) -> CompositionBuild {
+    CompositionBuild {
+        build_id: id.into(),
+        composition: comp.into(),
+        run_id: format!("run-{id}"),
+        descriptor_sha256: desc.into(),
+        closure_fingerprint: fp.into(),
+        published_at: at.into(),
+        artifact_sha256: "cc".into(),
+    }
+}
+
+/// The drift check reads exactly one row: the newest build of one
+/// composition. Everything it needs -- the two hashes and the publish time
+/// -- is on that row, so a pass is one query per composition rather than a
+/// walk of the store.
+#[test]
+fn latest_composition_build_is_the_newest_and_scoped_to_its_composition() {
+    let store = open_in_mem();
+    store
+        .record_composition_build(&build("j-1", "container-base", "d1", "f1", "2026-09-06T01:00:00Z"))
+        .unwrap();
+    store
+        .record_composition_build(&build("j-2", "container-base", "d1", "f2", "2026-09-06T03:00:00Z"))
+        .unwrap();
+    // A different composition published in between must not be mistaken for
+    // this one's latest.
+    store
+        .record_composition_build(&build("j-3", "generic-cloud", "d9", "f9", "2026-09-06T02:00:00Z"))
+        .unwrap();
+
+    let latest = store.latest_composition_build("container-base").unwrap().unwrap();
+    assert_eq!(latest.build_id, "j-2");
+    assert_eq!(latest.closure_fingerprint, "f2");
+
+    let all = store.composition_builds("container-base").unwrap();
+    assert_eq!(all.iter().map(|b| b.build_id.as_str()).collect::<Vec<_>>(), ["j-2", "j-1"]);
+}
+
+/// A composition that has never been composed is `None`, not an error --
+/// that is the state every new descriptor starts in, and the drift check
+/// reads it as "compose it".
+#[test]
+fn a_never_composed_composition_has_no_latest_build() {
+    let store = open_in_mem();
+    assert!(store.latest_composition_build("brand-new").unwrap().is_none());
+    assert!(store.composition_builds("brand-new").unwrap().is_empty());
+}
+
+/// A build id is a job id, so a second row for one can only be a republish
+/// over a partial publish. Replace it rather than accumulate duplicates the
+/// newest-first query would then have to disambiguate.
+#[test]
+fn recording_a_build_id_twice_replaces_rather_than_duplicates() {
+    let store = open_in_mem();
+    store
+        .record_composition_build(&build("j-1", "container-base", "d1", "f1", "2026-09-06T01:00:00Z"))
+        .unwrap();
+    store
+        .record_composition_build(&build("j-1", "container-base", "d2", "f2", "2026-09-06T02:00:00Z"))
+        .unwrap();
+
+    let all = store.composition_builds("container-base").unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].closure_fingerprint, "f2");
+}
+
+/// Retention reaps a build directory; the row must go with it, or the drift
+/// check compares against an image nobody can fetch.
+#[test]
+fn forgetting_a_build_moves_latest_back_to_the_one_still_on_disk() {
+    let store = open_in_mem();
+    store
+        .record_composition_build(&build("j-1", "container-base", "d1", "f1", "2026-09-06T01:00:00Z"))
+        .unwrap();
+    store
+        .record_composition_build(&build("j-2", "container-base", "d1", "f2", "2026-09-06T02:00:00Z"))
+        .unwrap();
+
+    store.forget_composition_build("j-2").unwrap();
+    assert_eq!(
+        store.latest_composition_build("container-base").unwrap().unwrap().build_id,
+        "j-1"
+    );
 }

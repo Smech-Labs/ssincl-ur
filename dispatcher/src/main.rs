@@ -102,6 +102,19 @@ fn init(args: &[String]) -> Result<(), Error> {
     mint_seed(&auth, None)?;
     write_derived_pubkey(&auth, &keys.join("auth.pub.hex"))?;
 
+    // The image-store signing seed. Distinct from every repo key on
+    // purpose: a repo key attests "this package is what the build
+    // produced", this one attests "this artifact is what the composition
+    // produced", and one key for both would let a compromise of either
+    // surface forge the other. See docs/design/image-store.md.
+    //
+    // Its public half is written out because verifying a published image is
+    // something a consumer does off this host, and asking them to derive it
+    // from a seed they must never see is not a workable instruction.
+    let images = keys.join(format!("{}.seed", dispatcher::IMAGE_SIGNING_KEY));
+    mint_seed(&images, None)?;
+    write_derived_pubkey(&images, &keys.join("images.pub.hex"))?;
+
     let topology = layout.topology();
     if !topology.exists() {
         write_private(&topology, b"# Machine-written. Edited through the layout API, not by hand.\n", 0o600)?;

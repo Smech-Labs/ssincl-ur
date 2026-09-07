@@ -351,6 +351,43 @@ impl SqliteStateStore {
         Ok(v)
     }
 
+    /// Builds of one composition, newest first, optionally capped.
+    ///
+    /// `published_at` is RFC3339 with a fixed offset, so a lexical sort is a
+    /// chronological one; `build_id` breaks ties into a total order.
+    fn composition_build_rows(
+        &self,
+        composition: &str,
+        limit: Option<usize>,
+    ) -> Result<Vec<crate::state::CompositionBuild>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT build_id, composition, run_id, descriptor_sha256, closure_fingerprint,
+                    published_at, artifact_sha256
+             FROM composition_builds WHERE composition = ?1
+             ORDER BY published_at DESC, build_id DESC",
+        )?;
+        let rows = stmt.query_map(params![composition], |row| {
+            Ok(crate::state::CompositionBuild {
+                build_id: row.get(0)?,
+                composition: row.get(1)?,
+                run_id: row.get(2)?,
+                descriptor_sha256: row.get(3)?,
+                closure_fingerprint: row.get(4)?,
+                published_at: row.get(5)?,
+                artifact_sha256: row.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+            if limit.is_some_and(|n| out.len() >= n) {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, Error> {
         self.conn.lock().map_err(|e| Error::State {
             message: format!("state store mutex poisoned: {e}"),
@@ -1215,6 +1252,57 @@ impl StateStore for SqliteStateStore {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    // -- Composition builds. docs/design/image-store.md. --
+
+    fn record_composition_build(
+        &self,
+        b: &crate::state::CompositionBuild,
+    ) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        // REPLACE rather than INSERT: a build id is a job id, so a second
+        // row for one can only be a republish over a partial publish -- the
+        // same case the image publisher clears the build directory for.
+        conn.execute(
+            "INSERT OR REPLACE INTO composition_builds
+                (build_id, composition, run_id, descriptor_sha256, closure_fingerprint,
+                 published_at, artifact_sha256)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                b.build_id,
+                b.composition,
+                b.run_id,
+                b.descriptor_sha256,
+                b.closure_fingerprint,
+                b.published_at,
+                b.artifact_sha256,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn latest_composition_build(
+        &self,
+        composition: &str,
+    ) -> Result<Option<crate::state::CompositionBuild>, Error> {
+        Ok(self.composition_build_rows(composition, Some(1))?.into_iter().next())
+    }
+
+    fn composition_builds(
+        &self,
+        composition: &str,
+    ) -> Result<Vec<crate::state::CompositionBuild>, Error> {
+        self.composition_build_rows(composition, None)
+    }
+
+    fn forget_composition_build(&self, build_id: &str) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM composition_builds WHERE build_id = ?1",
+            params![build_id],
+        )?;
+        Ok(())
     }
 
     fn load_topology(&self) -> Result<Option<crate::config::Topology>, Error> {

@@ -1,0 +1,406 @@
+//! The compose worker: what `dispatch worker --job <id>` does when the job
+//! is a composition.
+//!
+//! It execs `pkg compose` rather than linking the `compose-*` backends.
+//! Three reasons, in order of weight:
+//!
+//! 1. The authoritative `composition.toml` parser and its refusals stay in
+//!    one place. A second full parser in the daemon would drift, and the
+//!    failure mode of that drift is composing something other than what
+//!    `pkg compose` would have composed from the same bytes -- silently.
+//! 2. It satisfies the daemon's "subprocess work only" invariant with no
+//!    second mechanism.
+//! 3. `pkg compose` already enters a user namespace as uid 0, which
+//!    extraction needs for `chown` and setuid bits, so the daemon needs no
+//!    privilege it does not already have.
+//!
+//! The cost is version skew between the daemon and the `pkg` on disk, which
+//! is why the composing binary's version string lands in every manifest.
+//!
+//! Spec: docs/components/dispatcher.md, "Composition worker".
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use autobuilder_api::{Job, Run};
+use serde::Deserialize;
+
+use crate::Error;
+use crate::compositions::CompositionRef;
+use crate::config::{ComposeConfig, Config};
+use crate::publisher_images::{ClosureEntry, ImagePublisher, PublishRequest, PublishedImage};
+use crate::signing::SigningService;
+
+/// `pkg compose --dry-run --json` output. Only the fields the daemon reads;
+/// the rest of the document is `pkg`'s business.
+#[derive(Debug, Deserialize)]
+struct ComposePlan {
+    #[serde(default)]
+    install: Vec<PlanEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlanEntry {
+    name: String,
+    #[serde(default)]
+    subpkg: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    release: u32,
+    #[serde(default)]
+    digest: String,
+}
+
+/// Resolve a descriptor's closure without composing it.
+///
+/// This is the drift signal's other half (the descriptor hash is the
+/// first), and it is deliberately the *composer's* answer rather than a
+/// resolve of the daemon's own: a drift check that disagreed with what
+/// `pkg compose` would actually install would either recompose images that
+/// have not changed or, worse, leave a changed one alone.
+///
+/// It doubles as a cheap pre-flight -- a descriptor that cannot resolve
+/// fails here, in a second, instead of after the extraction phase.
+pub fn resolve_closure(
+    cfg: &ComposeConfig,
+    descriptor: &Path,
+) -> Result<Vec<ClosureEntry>, Error> {
+    let out = Command::new(&cfg.pkg_binary)
+        .arg("compose")
+        .arg(format!("--composition={}", descriptor.display()))
+        .arg("--json")
+        .arg("--dry-run")
+        .output()
+        .map_err(|e| Error::Publish {
+            message: format!("run {} compose --dry-run: {e}", cfg.pkg_binary.display()),
+        })?;
+
+    if !out.status.success() {
+        // stderr, not stdout: a refusal is prose and the operator needs it
+        // verbatim. Trimmed to the tail so a wall of resolver output does
+        // not bury the line that says why.
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(Error::Publish {
+            message: format!(
+                "{} compose --dry-run failed for {}: {}",
+                cfg.pkg_binary.display(),
+                descriptor.display(),
+                tail(&err, 8)
+            ),
+        });
+    }
+
+    let plan: ComposePlan =
+        serde_json::from_slice(&out.stdout).map_err(|e| Error::Publish {
+            message: format!(
+                "parse compose plan for {}: {e} (is {} recent enough to emit \
+                 --json --dry-run?)",
+                descriptor.display(),
+                cfg.pkg_binary.display()
+            ),
+        })?;
+
+    Ok(plan
+        .install
+        .into_iter()
+        .map(|p| ClosureEntry {
+            name: p.name,
+            subpkg: p.subpkg,
+            version: p.version,
+            release: p.release,
+            digest: p.digest,
+        })
+        .collect())
+}
+
+/// The composing binary's version string, for the manifest's record.
+///
+/// Best-effort: a binary that will not answer `--version` still composes,
+/// and refusing the whole run over a missing provenance string would be the
+/// wrong trade.
+pub fn composer_version(cfg: &ComposeConfig) -> String {
+    Command::new(&cfg.pkg_binary)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Compose one descriptor into `staging` and return the artifact's path.
+///
+/// stdout and stderr are inherited so the harness's log capture picks them
+/// up exactly as it does for a build.
+pub fn compose_descriptor(
+    cfg: &ComposeConfig,
+    c: &CompositionRef,
+    staging: &Path,
+) -> Result<PathBuf, Error> {
+    std::fs::create_dir_all(staging).map_err(|e| Error::Publish {
+        message: format!("create staging {}: {e}", staging.display()),
+    })?;
+
+    let output = staging.join(match c.kind.artifact_extension() {
+        Some(ext) => format!("{}.{ext}", c.dir_name),
+        None => c.dir_name.clone(),
+    });
+
+    eprintln!(
+        "worker: composing {} ({}) -> {}",
+        c.dir_name,
+        c.kind.as_str(),
+        output.display()
+    );
+
+    let status = Command::new(&cfg.pkg_binary)
+        .arg("compose")
+        .arg(format!("--composition={}", c.path.display()))
+        .arg(format!("--output={}", output.display()))
+        .status()
+        .map_err(|e| Error::Publish {
+            message: format!("run {} compose: {e}", cfg.pkg_binary.display()),
+        })?;
+
+    if !status.success() {
+        return Err(Error::Publish {
+            message: format!(
+                "{} compose failed for {} ({}); see the job log",
+                cfg.pkg_binary.display(),
+                c.dir_name,
+                status
+            ),
+        });
+    }
+
+    if !output.exists() {
+        // `pkg compose` exited 0 and produced nothing. Catch it here rather
+        // than let the publisher's rename fail with a bare ENOENT.
+        return Err(Error::Publish {
+            message: format!(
+                "{} compose reported success but wrote no artifact at {}",
+                cfg.pkg_binary.display(),
+                output.display()
+            ),
+        });
+    }
+
+    Ok(output)
+}
+
+/// Run one compose job end to end: resolve, compose, publish, record.
+///
+/// Staging lives under the image store, because the publisher *renames* the
+/// artifact into place rather than copying it and a rename cannot cross a
+/// filesystem. A 4 GiB disk image should not be written twice.
+pub fn run_compose_job(
+    config: &Config,
+    job: &Job,
+    run: &Run,
+    signer: &dyn SigningService,
+) -> Result<PublishedImage, Error> {
+    let root = config.compositions_root();
+    let scan = crate::compositions::scan(&root);
+    let name = job.recipe.as_str();
+
+    if let Some(p) = scan.problems.iter().find(|p| p.dir_name == name) {
+        return Err(Error::CompositionInvalid {
+            name: name.to_string(),
+            message: p.error.clone(),
+        });
+    }
+    let c = scan.get(name).ok_or_else(|| Error::CompositionUnknown(name.to_string()))?;
+
+    // The descriptor may have been edited between dispatch and here. Compose
+    // what is on disk now -- that is what the artifact will actually contain
+    // -- and let the manifest record the hash that matches those bytes,
+    // rather than the one the run was queued against.
+    if c.toml_sha256 != run.registry_sha {
+        eprintln!(
+            "worker: {} descriptor changed since dispatch ({} -> {}); \
+             composing the current one",
+            name,
+            short(&run.registry_sha),
+            short(&c.toml_sha256)
+        );
+    }
+
+    let started_at = crate::clock::now_rfc3339();
+    let closure = resolve_closure(&config.compose, &c.path)?;
+    let staging = staging_dir(&config.images_root(), job.id.as_str());
+    let artifact = compose_descriptor(&config.compose, c, &staging)?;
+
+    let published = ImagePublisher::new(config.images_root()).publish(
+        PublishRequest {
+            composition: c,
+            build_id: job.id.as_str().to_string(),
+            run_id: run.id.as_str().to_string(),
+            started_at,
+            finished_at: crate::clock::now_rfc3339(),
+            composed_by: composer_version(&config.compose),
+            closure,
+            staged_artifact: artifact,
+        },
+        signer,
+    )?;
+
+    // Staging held only the artifact, which has been renamed away.
+    let _ = std::fs::remove_dir_all(&staging);
+
+    Ok(published)
+}
+
+/// Where a compose job stages its output before publication.
+///
+/// Under the image store rather than the cache work root, because the
+/// publisher renames rather than copies and a rename cannot cross a
+/// filesystem -- and `/var/cache` and `/var/lib` are routinely different
+/// mounts. The leading dot keeps it out of the composition listing, which
+/// enumerates the store's immediate children.
+pub fn staging_dir(images_root: &Path, job_id: &str) -> PathBuf {
+    images_root.join(format!(".staging-{job_id}"))
+}
+
+fn tail(s: &str, lines: usize) -> String {
+    let all: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
+    all[all.len().saturating_sub(lines)..].join("; ")
+}
+
+fn short(sha: &str) -> &str {
+    &sha[..sha.len().min(12)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stub `pkg` on PATH-free absolute paths, so the worker's contract
+    /// with the binary is testable without a real composer.
+    fn stub_pkg(dir: &Path, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        // Write-then-rename, not write-in-place. Tests run as threads of one
+        // process, and a fork+exec inherits every fd open for writing at the
+        // moment it forks -- so a sibling test still writing its own stub
+        // makes this one's exec fail with ETXTBSY. A rename hands over a
+        // file no fd refers to.
+        let tmp = dir.join("pkg-stub.tmp");
+        let p = dir.join("pkg-stub");
+        std::fs::write(&tmp, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&tmp, &p).unwrap();
+        p
+    }
+
+    fn cfg_with(pkg: PathBuf) -> ComposeConfig {
+        ComposeConfig {
+            pkg_binary: pkg,
+            ..ComposeConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_plan_becomes_a_closure_with_release_and_digest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = stub_pkg(
+            tmp.path(),
+            r#"cat <<'EOF'
+{"ok":true,"kind":"compose-plan","output":"/x",
+ "install":[{"name":"glibc","subpkg":"lib","version":"2.41","release":3,"digest":"aa"},
+            {"name":"bash","subpkg":"bin","version":"5.3","release":1,"digest":"bb"}]}
+EOF"#,
+        );
+
+        let c = resolve_closure(&cfg_with(pkg), Path::new("/x/composition.toml")).unwrap();
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0].name, "glibc");
+        // release and digest are the fields that make a same-version
+        // rebuild visible as drift; without them the sweep would sleep
+        // through exactly the bumps it exists to notice.
+        assert_eq!(c[0].release, 3);
+        assert_eq!(c[0].digest, "aa");
+    }
+
+    /// An older `pkg` emits the plan without release/digest. Read it rather
+    /// than refuse it -- but the resulting fingerprint is then weaker, which
+    /// is a property of the binary, not a bug here.
+    #[test]
+    fn a_plan_without_release_or_digest_still_parses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = stub_pkg(
+            tmp.path(),
+            r#"echo '{"ok":true,"install":[{"name":"glibc","subpkg":"lib","version":"2.41"}]}'"#,
+        );
+        let c = resolve_closure(&cfg_with(pkg), Path::new("/x/composition.toml")).unwrap();
+        assert_eq!(c[0].release, 0);
+        assert_eq!(c[0].digest, "");
+    }
+
+    #[test]
+    fn a_failed_dry_run_surfaces_the_refusal_not_just_an_exit_code() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = stub_pkg(
+            tmp.path(),
+            "echo 'noise' >&2; echo 'no trust keys; give each [[repos]] entry a trust_key' >&2; exit 2",
+        );
+        let err = resolve_closure(&cfg_with(pkg), Path::new("/x/composition.toml")).unwrap_err();
+        assert!(format!("{err}").contains("no trust keys"), "{err}");
+    }
+
+    #[test]
+    fn unparseable_plan_output_names_the_binary_that_produced_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = stub_pkg(tmp.path(), "echo 'not json'");
+        let err = resolve_closure(&cfg_with(pkg), Path::new("/x/composition.toml")).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("pkg-stub"), "{msg}");
+        assert!(msg.contains("--json --dry-run"), "{msg}");
+    }
+
+    #[test]
+    fn a_missing_pkg_binary_says_which_path_it_tried() {
+        let cfg = cfg_with(PathBuf::from("/nonexistent/pkg"));
+        let err = resolve_closure(&cfg, Path::new("/x/composition.toml")).unwrap_err();
+        assert!(format!("{err}").contains("/nonexistent/pkg"), "{err}");
+    }
+
+    #[test]
+    fn compose_exiting_zero_without_writing_an_artifact_is_an_error() {
+        // Caught here rather than left to the publisher's rename, which
+        // would report a bare ENOENT on a path nobody asked about.
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = stub_pkg(tmp.path(), "exit 0");
+        let c = crate::compositions::CompositionRef {
+            dir_name: "container-base".into(),
+            declared_name: "container-base".into(),
+            description: String::new(),
+            kind: crate::compositions::Kind::Oci,
+            arch: None,
+            version: None,
+            path: tmp.path().join("composition.toml"),
+            toml_sha256: "a".repeat(64),
+            repos: Vec::new(),
+        };
+        let err = compose_descriptor(&cfg_with(pkg), &c, &tmp.path().join("staging")).unwrap_err();
+        assert!(format!("{err}").contains("wrote no artifact"), "{err}");
+    }
+
+    #[test]
+    fn composer_version_is_best_effort_not_fatal() {
+        assert_eq!(composer_version(&cfg_with(PathBuf::from("/nonexistent/pkg"))), "");
+    }
+
+    /// Staging must share a filesystem with the store, because the publisher
+    /// renames the artifact into place. /var/cache and /var/lib are
+    /// routinely different mounts, so the work root is the wrong home.
+    #[test]
+    fn staging_lives_under_the_image_store_not_the_cache() {
+        let images = PathBuf::from("/var/lib/dispatcher/images");
+        let s = staging_dir(&images, "j-1");
+        assert!(s.starts_with(&images), "{s:?}");
+        assert!(!s.starts_with("/var/cache"), "{s:?}");
+        // Dot-prefixed so the store's listing, which enumerates immediate
+        // children, does not read it as a composition.
+        assert!(s.file_name().unwrap().to_str().unwrap().starts_with('.'));
+    }
+}

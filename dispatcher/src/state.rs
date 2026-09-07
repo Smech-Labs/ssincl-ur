@@ -60,6 +60,30 @@ pub struct BackoffRow {
     pub dep_fingerprint: String,
 }
 
+/// One published image build, as `composition_builds` records it.
+///
+/// The drift check's whole input: it compares a composition's current
+/// descriptor hash and resolved-closure fingerprint against the last row
+/// here, and the hold-off compares against `published_at`.
+///
+/// Kept in the state DB rather than read back out of the image store on
+/// every pass because a sweep runs every few minutes over every
+/// composition, and walking N build directories to answer "has anything
+/// changed" would make the cheap case expensive. The store's manifests
+/// stay the source of truth for what was published; this is an index over
+/// them.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct CompositionBuild {
+    /// The dispatcher job id that produced it.
+    pub build_id: String,
+    pub composition: String,
+    pub run_id: String,
+    pub descriptor_sha256: String,
+    pub closure_fingerprint: String,
+    pub published_at: String,
+    pub artifact_sha256: String,
+}
+
 /// The latest recorded package-check result for one N-V-R, the narrow
 /// projection [`StateStore::latest_check_result`] returns. Powers the
 /// designer review surface's baseline lookup (the repo build the
@@ -236,6 +260,31 @@ pub trait StateStore: Send + Sync {
     fn max_event_id(&self) -> Result<i64, Error>;
     fn audit_append(&self, entry: &AuditEntry) -> Result<(), Error>;
     fn audit_tail(&self, limit: usize) -> Result<Vec<AuditEntry>, Error>;
+
+    // -- Composition builds (docs/design/image-store.md). Defaulted so
+    // in-memory mocks need not implement them; SqliteStateStore overrides. --
+
+    /// Record a published image build.
+    fn record_composition_build(&self, _build: &CompositionBuild) -> Result<(), Error> {
+        Ok(())
+    }
+    /// The most recently published build of one composition, or `None` if
+    /// it has never been composed.
+    fn latest_composition_build(
+        &self,
+        _composition: &str,
+    ) -> Result<Option<CompositionBuild>, Error> {
+        Ok(None)
+    }
+    /// Every recorded build of one composition, newest first.
+    fn composition_builds(&self, _composition: &str) -> Result<Vec<CompositionBuild>, Error> {
+        Ok(Vec::new())
+    }
+    /// Drop a build's row. Called when retention reaps its directory, so
+    /// the index does not outlive what it indexes.
+    fn forget_composition_build(&self, _build_id: &str) -> Result<(), Error> {
+        Ok(())
+    }
 
     // -- Topology store (docs/design/topology-store.md). Default no-op/empty
     // so in-memory mocks need not implement it; SqliteStateStore overrides. --
