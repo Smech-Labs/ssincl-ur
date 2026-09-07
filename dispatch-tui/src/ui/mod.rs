@@ -1,6 +1,7 @@
 //! The console shell: a tab bar, and the signing tab's list, confirm dialog
 //! and status line.
 
+pub mod bless;
 pub mod compare;
 pub mod maint;
 pub mod services;
@@ -19,6 +20,7 @@ enum Tab {
     Signing,
     Verify,
     Compare,
+    Bless,
 }
 
 pub struct App<'a> {
@@ -26,6 +28,7 @@ pub struct App<'a> {
     tab: Tab,
     verify: verify::Verify,
     compare: compare::Compare,
+    bless: bless::Bless,
     maint: maint::Maint,
     services: services::Services,
     layout: deploy_env::Layout,
@@ -66,6 +69,7 @@ impl<'a> App<'a> {
             tab: Tab::Maint,
             verify: verify::Verify::new(layout.clone()),
             compare: compare::Compare::new(layout.clone()),
+            bless: bless::Bless::new(layout.clone()),
             maint: maint::Maint::new(),
             services: services::Services::new(),
             layout,
@@ -118,10 +122,12 @@ impl<'a> App<'a> {
         loop {
             self.verify.pump();
             self.compare.pump();
+            self.bless.pump();
             self.draw()?;
             // A sweep on the worker thread has to keep being serviced, so
             // input polls rather than blocks while one is running.
-            let k = if self.verify.running() || self.compare.running() {
+            let k = if self.verify.running() || self.compare.running() || self.bless.running()
+            {
                 term::wait_key(120)?
             } else {
                 term::read_key()?
@@ -134,7 +140,8 @@ impl<'a> App<'a> {
                         Tab::Services => Tab::Signing,
                         Tab::Signing => Tab::Verify,
                         Tab::Verify => Tab::Compare,
-                        Tab::Compare => Tab::Maint,
+                        Tab::Compare => Tab::Bless,
+                        Tab::Bless => Tab::Maint,
                     };
                     self.enter_tab();
                     continue;
@@ -159,6 +166,11 @@ impl<'a> App<'a> {
                 }
                 Key::Char('5') => {
                     self.tab = Tab::Compare;
+                    self.enter_tab();
+                    continue;
+                }
+                Key::Char('6') => {
+                    self.tab = Tab::Bless;
                     self.enter_tab();
                     continue;
                 }
@@ -203,6 +215,19 @@ impl<'a> App<'a> {
                 }
                 continue;
             }
+            if self.tab == Tab::Bless {
+                match k {
+                    // The dialog's own n/Esc closes it first, so a quit
+                    // keystroke can never double as consent to bless.
+                    Key::Char('q') | Key::Esc
+                        if !self.bless.running() && !self.bless.armed() =>
+                    {
+                        return Ok(());
+                    }
+                    _ => self.bless.key(k, self.api),
+                }
+                continue;
+            }
             if self.confirm.is_some() {
                 match k {
                     Key::Char('y') | Key::Char('Y') => self.commit(),
@@ -238,6 +263,7 @@ impl<'a> App<'a> {
             Tab::Maint if self.maint.rows.is_empty() => self.maint.refresh(self.api),
             Tab::Services => self.services.enter(&self.layout),
             Tab::Compare => self.compare.enter(),
+            Tab::Bless => self.bless.enter(),
             _ => {}
         }
     }
@@ -315,6 +341,11 @@ impl<'a> App<'a> {
         if self.tab == Tab::Compare {
             self.compare.frame(cols, rows, &mut s);
             s.push_str(&format!("\r\n{}\r\n", self.compare.keys(w)));
+            return s;
+        }
+        if self.tab == Tab::Bless {
+            self.bless.frame(cols, rows, &mut s);
+            s.push_str(&format!("\r\n{}\r\n", self.bless.keys(w)));
             return s;
         }
         if self.tab == Tab::Services {
@@ -464,6 +495,7 @@ impl<'a> App<'a> {
             (Tab::Signing, "3 signing"),
             (Tab::Verify, "4 verify"),
             (Tab::Compare, "5 compare"),
+            (Tab::Bless, "6 bless"),
         ] {
             let style = if self.tab == tab {
                 format!("{}{}", term::BOLD, term::ON_SEL)
@@ -997,6 +1029,7 @@ mod tests {
         assert!(plain.contains("3 signing"), "{plain}");
         assert!(plain.contains("4 verify"), "{plain}");
         assert!(plain.contains("5 compare"), "{plain}");
+        assert!(plain.contains("6 bless"), "{plain}");
     }
 
     fn status_text(a: &App) -> String {
@@ -1130,6 +1163,7 @@ mod tests {
             Tab::Signing,
             Tab::Verify,
             Tab::Compare,
+            Tab::Bless,
         ] {
             a.tab = tab;
             let f = a.frame(100, 40);
@@ -1165,6 +1199,7 @@ mod tests {
             Tab::Signing,
             Tab::Verify,
             Tab::Compare,
+            Tab::Bless,
         ] {
             a.tab = tab;
             for line in a.frame(80, 40).split("\r\n") {
@@ -1610,10 +1645,20 @@ mod compare_tab_tests {
         d
     }
 
+    /// One target's canonical `pkg-meta` bytes. Shared with the bless tab's
+    /// fixtures so both describe a round the same way.
+    pub(super) fn meta(bytes: &str) -> Vec<u8> {
+        pkg_format::write(&manifest("zstd", bytes))
+    }
+
     fn write_target(root: &Path, name: &str, bytes: &str) {
         let dir = root.join(format!("pkgs/{name}/bin/1.0/1/x86_64"));
         std::fs::create_dir_all(&dir).unwrap();
-        let m = Manifest {
+        std::fs::write(dir.join("pkg-meta"), pkg_format::write(&manifest(name, bytes))).unwrap();
+    }
+
+    fn manifest(name: &str, bytes: &str) -> Manifest {
+        Manifest {
             meta: Default::default(),
             package: PackageHeader {
                 name: name.into(),
@@ -1652,8 +1697,7 @@ mod compare_tab_tests {
                 public_key: "00".repeat(32),
                 value: "00".repeat(64),
             },
-        };
-        std::fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+        }
     }
 
     fn sha(s: &str) -> String {
@@ -1901,5 +1945,171 @@ mod compare_tab_tests {
             let mut s = String::new();
             c.frame(cols, rows, &mut s);
         }
+    }
+}
+
+#[cfg(test)]
+mod bless_tab_tests {
+    use super::bless::Bless;
+    use super::tests::{Fake, strip_ansi};
+    use crate::term::Key;
+
+    /// A converged gen-9 wave laid out where `Layout::repos()` points, with
+    /// the three config files the ceremony reads.
+    fn deployment(blessed: &str) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let layout = deploy_env::Layout::under(d.path());
+        std::fs::create_dir_all(layout.topology().parent().unwrap()).unwrap();
+        std::fs::create_dir_all(layout.config_file("x").parent().unwrap()).unwrap();
+        std::fs::write(layout.topology(), "").unwrap();
+        std::fs::write(layout.config_file("blessed-bases.list"), blessed).unwrap();
+        std::fs::write(
+            layout.config_file("dispatch.toml"),
+            "scratch_buildroot_repo = \"Buildroot-8.5\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            layout.config_file("bump-watcher.toml"),
+            "floor = \"Buildroot-8.5\"\n",
+        )
+        .unwrap();
+        for n in 1..=3 {
+            let dir = layout
+                .repos()
+                .join(format!("Buildroot-9.{n}"))
+                .join("pkgs/zstd/bin/1.0/1/x86_64");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("pkg-meta"), super::compare_tab_tests::meta("z")).unwrap();
+        }
+        d
+    }
+
+    fn planned(dir: &tempfile::TempDir) -> Bless {
+        let mut b = Bless::new(deploy_env::Layout::under(dir.path()));
+        b.enter();
+        b.key(Key::Char('p'), &Fake::stuck_buildroot());
+        for _ in 0..2000 {
+            b.pump();
+            if !b.running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(!b.running(), "planning never finished");
+        b
+    }
+
+    fn plain(b: &Bless) -> String {
+        let mut s = String::new();
+        b.frame(100, 40, &mut s);
+        strip_ansi(&s).to_lowercase()
+    }
+
+    #[test]
+    fn the_plan_names_the_tip_and_what_it_proved() {
+        let d = deployment("Buildroot-8.5\n");
+        let p = plain(&planned(&d));
+        assert!(p.contains("buildroot-9.3"), "{p}");
+        assert!(p.contains("9.1 == 9.2 == 9.3"), "{p}");
+        assert!(p.contains("replacing"), "{p}");
+        assert!(p.contains("buildroot-8.5"), "{p}");
+    }
+
+    /// Blessing is reached only through the dialog. `b` arms it; nothing else
+    /// writes, and the shell will not let `q` answer it.
+    #[test]
+    fn blessing_goes_through_a_dialog_and_nothing_else() {
+        let d = deployment("Buildroot-8.5\n");
+        let api = Fake::stuck_buildroot();
+        let mut b = planned(&d);
+        assert!(!b.armed());
+
+        b.key(Key::Char('b'), &api);
+        assert!(b.armed(), "b should arm the dialog");
+        let p = plain(&b);
+        assert!(p.contains("apply all of the above?"), "{p}");
+        assert!(b.keys(100).contains("cancel"));
+        assert!(api.calls.borrow().is_empty(), "arming wrote something");
+
+        b.key(Key::Char('n'), &api);
+        assert!(!b.armed(), "n should close the dialog");
+        assert!(api.calls.borrow().is_empty(), "cancelling wrote something");
+    }
+
+    /// Confirming runs the ceremony, and the restored round goes back out.
+    #[test]
+    fn confirming_applies_every_step() {
+        let d = deployment("Buildroot-8.5\n");
+        let api = Fake::stuck_buildroot();
+        let mut b = planned(&d);
+        b.key(Key::Char('b'), &api);
+        b.key(Key::Char('y'), &api);
+        for _ in 0..2000 {
+            b.pump();
+            if !b.running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let calls = api.calls.borrow().clone();
+        assert!(
+            calls.iter().any(|c| c.starts_with("round buildroot Buildroot-9.2")),
+            "{calls:?}"
+        );
+        let p = plain(&b);
+        assert!(p.contains("blessed"), "{p}");
+        assert!(p.contains("restart dispatcher"), "{p}");
+    }
+
+    /// A generation already blessed says so, and offers no way to do it twice.
+    #[test]
+    fn an_already_blessed_generation_offers_no_bless_key() {
+        let d = deployment("Buildroot-8.5\nBuildroot-9.3\n");
+        let layout = deploy_env::Layout::under(d.path());
+        std::fs::write(
+            layout.config_file("dispatch.toml"),
+            "scratch_buildroot_repo = \"Buildroot-9.3\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            layout.config_file("bump-watcher.toml"),
+            "floor = \"Buildroot-9.3\"\n",
+        )
+        .unwrap();
+        let dir = layout.repos().join("Buildroot-9.3").join("attestations");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("a.toml"),
+            "[attestation]\nrecipes_fail = 0\n\n[verifier]\n\
+             stage1_repo = \"Buildroot-9.2\"\nstage2_repo = \"Buildroot-9.3\"\n",
+        )
+        .unwrap();
+
+        let api = Fake::stuck_buildroot();
+        let mut b = planned(&d);
+        let p = plain(&b);
+        assert!(p.contains("already blessed"), "{p}");
+        assert!(!b.keys(100).contains("bless"), "{}", b.keys(100));
+        b.key(Key::Char('b'), &api);
+        assert!(!b.armed(), "a blessed generation must not arm");
+    }
+
+    /// An unconverged wave is refused, and says where it still moves rather
+    /// than offering a tip.
+    #[test]
+    fn an_unconverged_wave_cannot_be_blessed() {
+        let d = deployment("Buildroot-8.5\n");
+        let layout = deploy_env::Layout::under(d.path());
+        let dir = layout
+            .repos()
+            .join("Buildroot-9.3")
+            .join("pkgs/zstd/bin/1.0/1/x86_64");
+        std::fs::write(dir.join("pkg-meta"), super::compare_tab_tests::meta("MOVED")).unwrap();
+
+        let mut b = planned(&d);
+        let p = plain(&b);
+        assert!(p.contains("has not converged"), "{p}");
+        b.key(Key::Char('b'), &Fake::stuck_buildroot());
+        assert!(!b.armed(), "an unconverged wave must not arm");
     }
 }
