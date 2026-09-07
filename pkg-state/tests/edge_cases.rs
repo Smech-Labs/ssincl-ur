@@ -190,10 +190,13 @@ fn recovery_rollback_with_missing_backup_skips_restore() {
 }
 
 #[test]
-fn recovery_rollback_remove_clears_existing_target_then_restores_backup() {
+fn recovery_rollback_remove_replaces_stale_target_and_spares_the_rest() {
     // Plan a remove for foo/main, with both backup/ AND installed/ entries
-    // present. Exercises the "target.exists() -> remove first" branch of
-    // roll_back_per_plan's remove-restore loop.
+    // present: the restore has to overwrite an occupied target. It must
+    // overwrite exactly the manifest, though -- installed/foo/bin/ also
+    // holds foo/bin/nested, a package this plan never names and which has
+    // no backup to be restored from, so wiping the directory first would
+    // lose it for good.
     let tmp = TempDir::new().unwrap();
     let _seed = State::open(tmp.path()).unwrap();
 
@@ -204,7 +207,15 @@ fn recovery_rollback_remove_clears_existing_target_then_restores_backup() {
     let installed_pkg = tmp.path().join("installed/foo/bin");
     fs::create_dir_all(&installed_pkg).unwrap();
     fs::write(installed_pkg.join("manifest.toml"), b"stale-bytes").unwrap();
-    fs::write(installed_pkg.join("stray"), b"leftover").unwrap();
+
+    let nested = manifest("foo", "bin/nested", vec![regular("/usr/bin/nested")]);
+    let nested_id = PackageId::from_manifest(&nested);
+    fs::create_dir_all(installed_pkg.join("nested")).unwrap();
+    fs::write(
+        installed_pkg.join("nested/manifest.toml"),
+        pkg_format::canonical_bytes(&nested),
+    )
+    .unwrap();
 
     let txn = tmp.path().join("installed.staging/txn-99999-5");
     let backup_pkg = txn.join("backup/foo/bin");
@@ -218,9 +229,14 @@ fn recovery_rollback_remove_clears_existing_target_then_restores_backup() {
 
     let state = State::open(tmp.path()).expect("rollback must clear stale target");
     assert!(state.get(&id).is_some(), "backup must replace stale target");
+    assert_eq!(
+        fs::read(installed_pkg.join("manifest.toml")).unwrap(),
+        canonical,
+        "the stale manifest must be replaced by the backed-up one"
+    );
     assert!(
-        !installed_pkg.join("stray").exists(),
-        "stale files must be wiped before backup is restored"
+        state.get(&nested_id).is_some(),
+        "the nested package has no backup, so the restore must leave it alone"
     );
     assert!(!txn.exists());
 }

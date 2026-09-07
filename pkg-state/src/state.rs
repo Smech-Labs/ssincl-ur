@@ -282,7 +282,11 @@ fn pre_commit_steps(txn_dir: &Path, plan: &Plan) -> Vec<PreCommitStep> {
     for entry in &plan.removes {
         let id = entry.id();
         let backup = backup_root.join(id.relative_path());
-        if backup.is_dir() {
+        // The manifest, not the directory: the remove loop creates the
+        // backup directory before it renames the manifest into it, so a
+        // crash between the two leaves an empty one that has nothing to
+        // restore.
+        if backup.join(MANIFEST_FILE).is_file() {
             steps.push(PreCommitStep::RestoreBackup { id, backup });
         }
     }
@@ -322,22 +326,19 @@ pub(crate) fn roll_back_per_plan(
                     fsync_dir(&target)?;
                 }
             }
-            // Restore the backup, removing whatever's at
-            // installed/<name>/<subpkg>/ (the add rollback above may
-            // already have cleared it, or it may be there because the
-            // rename-out succeeded but the rename-in did not).
+            // Put the backed-up manifest back, replacing whatever is at
+            // installed/<rel>/manifest.toml (the add rollback above may
+            // already have cleared it, or a landed add may have
+            // overwritten it). Only that file: the directory can also
+            // hold a deeper subpkg or a variant this txn never touched,
+            // and neither has a backup to restore from.
             PreCommitStep::RestoreBackup { id, backup } => {
                 let target = installed.join(id.relative_path());
-                if target.exists() {
-                    fs::remove_dir_all(&target).map_err(|e| Error::io(&target, e))?;
-                }
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
-                }
-                fs::rename(&backup, &target).map_err(|e| Error::io(&backup, e))?;
-                if let Some(parent) = target.parent() {
-                    fsync_dir(parent)?;
-                }
+                fs::create_dir_all(&target).map_err(|e| Error::io(&target, e))?;
+                let from = backup.join(MANIFEST_FILE);
+                let to = target.join(MANIFEST_FILE);
+                fs::rename(&from, &to).map_err(|e| Error::io(&from, e))?;
+                fsync_dir(&target)?;
             }
         }
     }

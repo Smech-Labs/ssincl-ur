@@ -155,37 +155,53 @@ impl<'a> Transaction<'a> {
 
         let apply = (|| -> Result<(Vec<PackageId>, Vec<PackageId>), Error> {
             let mut dirs_to_fsync: BTreeSet<PathBuf> = BTreeSet::new();
-            let record_parent = |dirs: &mut BTreeSet<PathBuf>, p: &Path| {
-                if let Some(parent) = p.parent() {
+            let record = |dirs: &mut BTreeSet<PathBuf>, dir: PathBuf| {
+                if let Some(parent) = dir.parent() {
                     dirs.insert(parent.to_path_buf());
                 }
+                dirs.insert(dir);
             };
 
+            // Move the manifest, never the directory that holds it.
+            // `installed/<name>/<subpkg>/` is shared: a subpkg that is a
+            // path prefix of another one ("lang" vs "lang/en") nests the
+            // deeper package's directory inside this one, and so does a
+            // multi-installable variant. Renaming the directory carries
+            // those off to backup/ with no plan entry naming them, and
+            // the txn dir is deleted at the end of a successful commit.
             let mut applied_removes = Vec::new();
             for id in self.removes.keys() {
-                let target = installed.join(id.relative_path());
-                let backup = backup_root.join(id.relative_path());
-                if let Some(parent) = backup.parent() {
-                    fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
-                }
-                fs::rename(&target, &backup).map_err(|e| Error::io(&target, e))?;
-                record_parent(&mut dirs_to_fsync, &target);
-                record_parent(&mut dirs_to_fsync, &backup);
+                let rel = id.relative_path();
+                let target = installed.join(&rel);
+                let backup = backup_root.join(&rel);
+                fs::create_dir_all(&backup).map_err(|e| Error::io(&backup, e))?;
+                let from = target.join(MANIFEST_FILE);
+                let to = backup.join(MANIFEST_FILE);
+                fs::rename(&from, &to).map_err(|e| Error::io(&from, e))?;
+                record(&mut dirs_to_fsync, backup);
+                record(&mut dirs_to_fsync, prune_if_empty(&target));
                 applied_removes.push(id.clone());
             }
 
             maybe_crash_at("after-removes-before-adds");
 
+            // Symmetrically: land the manifest into the target directory
+            // rather than renaming a directory onto it. A directory
+            // rename fails outright (ENOTEMPTY) when anything else lives
+            // under the target, which is exactly the prefix-subpkg and
+            // variant case above; a file rename is still the atomic
+            // replace the commit guarantee rests on.
             let mut applied_adds = Vec::new();
             for id in self.adds.keys() {
-                let staged = self.txn_dir.join("add").join(id.relative_path());
-                let target = installed.join(id.relative_path());
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
-                }
-                fs::rename(&staged, &target).map_err(|e| Error::io(&target, e))?;
-                record_parent(&mut dirs_to_fsync, &staged);
-                record_parent(&mut dirs_to_fsync, &target);
+                let rel = id.relative_path();
+                let staged = self.txn_dir.join("add").join(&rel);
+                let target = installed.join(&rel);
+                fs::create_dir_all(&target).map_err(|e| Error::io(&target, e))?;
+                let from = staged.join(MANIFEST_FILE);
+                let to = target.join(MANIFEST_FILE);
+                fs::rename(&from, &to).map_err(|e| Error::io(&to, e))?;
+                record(&mut dirs_to_fsync, staged);
+                record(&mut dirs_to_fsync, target);
                 applied_adds.push(id.clone());
             }
 
@@ -265,6 +281,17 @@ fn untrackable(id: &PackageId) -> Result<(), Error> {
         id: id.clone(),
         reason,
     })
+}
+
+// Drop a package's directory once its manifest is gone, but only when
+// nothing else lives there -- a deeper subpkg or a variant would still
+// be inside. Returns the directory whose entries changed, which is the
+// parent when the prune happened and the directory itself otherwise.
+fn prune_if_empty(dir: &Path) -> PathBuf {
+    match (fs::remove_dir(dir).is_ok(), dir.parent()) {
+        (true, Some(parent)) => parent.to_path_buf(),
+        _ => dir.to_path_buf(),
+    }
 }
 
 fn mode_label(variant: &Option<String>) -> String {
