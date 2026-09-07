@@ -1,58 +1,151 @@
+// Random transaction sequences against a shadow model.
+//
+// Two things this asserts that the earlier version did not, both of
+// them the shape every data-loss defect this crate has had took:
+//
+//   * The store on disk is compared against the live `State` after
+//     every transaction, manifest bytes included. Each of those defects
+//     showed up as an in-memory map that still listed a package the
+//     store no longer held; a model checked only against the live view
+//     agrees with it right up to the next open.
+//
+//   * The coordinates generated actually reach the shapes where one
+//     package's directory sits inside another's. Subpkgs are drawn from
+//     a pool with prefixes of each other ("lang", "lang/en",
+//     "lang/en/US"), multi-installable variants nest a directory under
+//     the plain (name, subpkg) path, and "bin/1.0.0-1" names the same
+//     directory as the variant 1.0.0-1 of "bin". The old strategy drew
+//     a single lowercase segment and could not produce any of them.
+//
+// Transactions carry several operations rather than one, so the commit
+// loops run against each other, and an add whose id is already
+// installed is generated rather than skipped.
+
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::path::Path;
 
-use common::{manifest, regular};
+use common::{manifest, multi_installable_manifest, regular};
 use pkg_format::Manifest;
 use pkg_state::{PackageId, State};
 use proptest::prelude::*;
 use tempfile::TempDir;
 
+const NAMES: &[&str] = &["a", "ab"];
+const SUBPKGS: &[&str] = &["bin", "lang", "lang/en", "lang/en/US", "bin/1.0.0-1"];
+
+#[derive(Debug, Clone)]
+struct Coord {
+    name: &'static str,
+    subpkg: &'static str,
+    multi: bool,
+    version: u8,
+}
+
+impl Coord {
+    fn manifest(&self) -> Manifest {
+        let version = format!("{}.0.0", self.version);
+        let files = vec![regular(&format!(
+            "/usr/lib/{}-{}-{}-{}",
+            self.name,
+            self.subpkg.replace('/', "_"),
+            if self.multi { "m" } else { "s" },
+            self.version
+        ))];
+        if self.multi {
+            multi_installable_manifest(self.name, self.subpkg, &version, 1, files)
+        } else {
+            let mut m = manifest(self.name, self.subpkg, files);
+            m.package.version = version;
+            m
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Op {
-    Add(String, String),
+    Add(Coord),
     Remove(usize),
+}
+
+fn coord_strategy() -> impl Strategy<Value = Coord> {
+    (
+        prop::sample::select(NAMES),
+        prop::sample::select(SUBPKGS),
+        any::<bool>(),
+        1u8..=2,
+    )
+        .prop_map(|(name, subpkg, multi, version)| Coord {
+            name,
+            subpkg,
+            multi,
+            version,
+        })
 }
 
 fn op_strategy() -> impl Strategy<Value = Op> {
     prop_oneof![
-        ("[a-z][a-z0-9]{0,5}", "[a-z][a-z0-9]{0,4}").prop_map(|(n, s)| Op::Add(n, s)),
-        (0usize..16).prop_map(Op::Remove),
+        coord_strategy().prop_map(Op::Add),
+        (0usize..24).prop_map(Op::Remove),
     ]
 }
 
-fn file_path_for(id: &PackageId) -> String {
-    format!("/usr/bin/{}-{}", id.name, id.subpkg.replace('/', "_"))
+fn txns_strategy() -> impl Strategy<Value = Vec<Vec<Op>>> {
+    prop::collection::vec(prop::collection::vec(op_strategy(), 1..4), 0..10)
 }
 
-fn ops_strategy() -> impl Strategy<Value = Vec<Op>> {
-    prop::collection::vec(op_strategy(), 0..30)
-}
+// One transaction. Removes are staged before adds, which is the order
+// the crate requires for a package that changes mode or moves across
+// the subpkg/variant split, and the order pkg-install uses. Anything
+// the API refuses abandons the whole transaction, so the shadow only
+// ever records what actually committed.
+fn apply(state: &mut State, ops: &[Op], shadow: &mut BTreeMap<PackageId, Manifest>) {
+    let Ok(mut txn) = state.begin_transaction() else {
+        return;
+    };
 
-fn install(state: &mut State, name: &str, subpkg: &str, file: &str) -> Option<PackageId> {
-    let m = manifest(name, subpkg, vec![regular(file)]);
-    let id = PackageId::from_manifest(&m);
-    if state.get(&id).is_some() {
-        return None;
+    let mut removed: Vec<PackageId> = Vec::new();
+    for op in ops {
+        let Op::Remove(idx) = op else { continue };
+        if shadow.is_empty() {
+            continue;
+        }
+        let id = shadow.keys().nth(idx % shadow.len()).cloned().unwrap();
+        if removed.contains(&id) {
+            continue;
+        }
+        if txn.remove(&id).is_err() {
+            return;
+        }
+        removed.push(id);
     }
-    let mut txn = state.begin_transaction().ok()?;
-    txn.add(m).ok()?;
-    txn.commit().ok()?;
-    Some(id)
-}
 
-fn drop_pkg(state: &mut State, id: &PackageId) -> bool {
-    if state.get(id).is_none() {
-        return false;
+    let mut added: Vec<(PackageId, Manifest)> = Vec::new();
+    for op in ops {
+        let Op::Add(coord) = op else { continue };
+        let m = coord.manifest();
+        let id = PackageId::from_manifest(&m);
+        if added.iter().any(|(existing, _)| existing == &id) {
+            continue;
+        }
+        if txn.add(m.clone()).is_err() {
+            return;
+        }
+        added.push((id, m));
     }
-    let mut txn = state.begin_transaction().unwrap();
-    txn.remove(id).unwrap();
-    txn.commit().unwrap();
-    true
+
+    if txn.commit().is_err() {
+        return;
+    }
+    for id in removed {
+        shadow.remove(&id);
+    }
+    for (id, m) in added {
+        shadow.insert(id, m);
+    }
 }
 
-// 10_000 cases is the pkg-state MVP target. Override via env for
-// faster local iteration (e.g. PKG_STATE_PROPTEST_CASES=256).
 fn proptest_cases() -> u32 {
     std::env::var("PKG_STATE_PROPTEST_CASES")
         .ok()
@@ -67,48 +160,67 @@ proptest! {
     })]
 
     #[test]
-    fn random_sequences_preserve_invariants(ops in ops_strategy()) {
+    fn random_transactions_preserve_invariants(txns in txns_strategy()) {
         let tmp = TempDir::new().unwrap();
         let mut state = State::open(tmp.path()).unwrap();
-        let mut shadow: BTreeMap<PackageId, String> = BTreeMap::new();
+        let mut shadow: BTreeMap<PackageId, Manifest> = BTreeMap::new();
 
-        for op in ops {
-            match op {
-                Op::Add(name, subpkg) => {
-                    let probe = PackageId::new(&name, &subpkg);
-                    let file = file_path_for(&probe);
-                    if let Some(id) = install(&mut state, &name, &subpkg, &file) {
-                        shadow.insert(id, file);
-                    }
-                }
-                Op::Remove(idx) => {
-                    if shadow.is_empty() { continue; }
-                    let key: PackageId = shadow.keys().nth(idx % shadow.len()).cloned().unwrap();
-                    if drop_pkg(&mut state, &key) {
-                        shadow.remove(&key);
-                    }
-                }
-            }
-            check_consistency(&state, &shadow);
+        for ops in &txns {
+            apply(&mut state, ops, &mut shadow);
+            check_live(&state, &shadow);
+            check_store(tmp.path(), &shadow);
         }
 
-        let reopened = State::open(tmp.path()).unwrap();
-        check_consistency(&reopened, &shadow);
+        let reader = State::open_readonly(tmp.path()).expect("readable without the lock");
+        agrees("reader vs model", &reader, &shadow);
     }
 }
 
-fn check_consistency(state: &State, shadow: &BTreeMap<PackageId, String>) {
-    let live: BTreeSet<PackageId> = state.list().map(|(id, _)| id.clone()).collect();
-    let expected: BTreeSet<PackageId> = shadow.keys().cloned().collect();
-    assert_eq!(live, expected);
-    for (id, file) in shadow {
-        let m: &Manifest = state.get(id).expect("present");
-        assert_eq!(&m.package.name, &id.name);
-        assert_eq!(&m.package.subpkg, &id.subpkg);
-        assert_eq!(
-            state.owner_of(std::path::Path::new(file)),
-            Some(id),
-            "owner_of mismatch for {file}"
-        );
+// Display is ambiguous across the subpkg/variant split -- a/lang/en is
+// both (a, "lang/en") and (a, "lang", variant "en") -- so name the
+// three fields.
+fn label(id: &PackageId) -> String {
+    format!("{}:{}:{:?}", id.name, id.subpkg, id.variant)
+}
+
+fn toml_of(m: &Manifest) -> String {
+    String::from_utf8(pkg_format::canonical_bytes(m)).expect("canonical bytes are utf-8")
+}
+
+fn agrees(why: &str, state: &State, shadow: &BTreeMap<PackageId, Manifest>) {
+    let got: Vec<String> = state.list().map(|(id, _)| label(id)).collect();
+    let want: Vec<String> = shadow.keys().map(label).collect();
+    assert_eq!(got, want, "{why}: installed set");
+    for (id, m) in shadow {
+        let held = state.get(id).expect("present, per the set comparison above");
+        assert_eq!(toml_of(held), toml_of(m), "{why}: manifest for {}", label(id));
     }
+}
+
+fn check_live(state: &State, shadow: &BTreeMap<PackageId, Manifest>) {
+    agrees("live state vs model", state, shadow);
+    for (id, m) in shadow {
+        for f in &m.files {
+            assert_eq!(
+                state.owner_of(Path::new(f.path())),
+                Some(id),
+                "owner_of mismatch for {}",
+                f.path()
+            );
+        }
+    }
+}
+
+// The one the model alone cannot see: what a fresh open finds. A
+// transaction that mutated a directory it did not own committed
+// cleanly, left the live map intact, and only lost the package here.
+fn check_store(root: &Path, shadow: &BTreeMap<PackageId, Manifest>) {
+    let reopened = State::open(root).expect("the store must stay openable");
+    agrees("store vs model", &reopened, shadow);
+
+    let staging = root.join("installed.staging");
+    assert!(
+        staging.read_dir().unwrap().next().is_none(),
+        "a settled store holds no transaction directories"
+    );
 }

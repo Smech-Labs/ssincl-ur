@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc c5d4eb099e3ad77f3f5c5f5ad761842efbd9ffa7f4cb71e5d3588094a5821352 # shrinks to ops = [Add("a", "a", "/usr/bin/a"), Add("a", "b", "/usr/bin/t"), Add("a", "aa", "/usr/bin/t")]
