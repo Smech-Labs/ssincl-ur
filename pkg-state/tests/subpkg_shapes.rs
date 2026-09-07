@@ -140,3 +140,89 @@ fn removing_a_single_instance_id_spares_an_unrelated_deeper_variant_dir() {
         "the remove must not carry off a subtree it did not back up"
     );
 }
+
+// ---------------------------------------------------------------------
+// A variant is a path segment, and so is the last segment of a subpkg,
+// so two different ids can resolve to one directory: multi-installable
+// kernel:bin at 6.1.0-1 and single-instance kernel:bin/6.1.0-1 both
+// live at installed/kernel/bin/6.1.0-1/. pkg-format admits both.
+// ---------------------------------------------------------------------
+
+fn variant_form() -> pkg_format::Manifest {
+    common::multi_installable_manifest("kernel", "bin", "6.1.0", 1, vec![regular("/boot/v")])
+}
+
+fn subpkg_form() -> pkg_format::Manifest {
+    manifest("kernel", "bin/6.1.0-1", vec![regular("/boot/s")])
+}
+
+#[test]
+fn two_ids_that_name_one_directory_cannot_both_be_staged() {
+    let tmp = TempDir::new().unwrap();
+    let mut state = State::open(tmp.path()).unwrap();
+
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(subpkg_form()).unwrap();
+    let err = txn.add(variant_form()).expect_err("the second must be refused");
+    assert!(
+        matches!(err, pkg_state::Error::UntrackableId { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn adding_a_variant_over_an_installed_alias_is_refused() {
+    // The silent one: committing this overwrote the installed manifest
+    // in place. No error, no backup, and the in-memory map went on
+    // listing both packages while the store held one.
+    let tmp = TempDir::new().unwrap();
+    let mut state = State::open(tmp.path()).unwrap();
+    let installed = seed(&mut state, "kernel", "bin/6.1.0-1", "/boot/s");
+
+    let mut txn = state.begin_transaction().unwrap();
+    let err = txn.add(variant_form()).expect_err("the alias must be refused");
+    assert!(
+        matches!(err, pkg_state::Error::UntrackableId { .. }),
+        "{err:?}"
+    );
+    drop(txn);
+
+    assert_eq!(state.list().count(), 1);
+    assert!(state.get(&installed).is_some());
+}
+
+#[test]
+fn adding_a_subpkg_over_an_installed_variant_alias_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let mut state = State::open(tmp.path()).unwrap();
+    {
+        let mut txn = state.begin_transaction().unwrap();
+        txn.add(variant_form()).unwrap();
+        txn.commit().unwrap();
+    }
+
+    let mut txn = state.begin_transaction().unwrap();
+    let err = txn.add(subpkg_form()).expect_err("the alias must be refused");
+    assert!(
+        matches!(err, pkg_state::Error::UntrackableId { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn removing_the_alias_in_the_same_transaction_lets_the_split_change() {
+    let tmp = TempDir::new().unwrap();
+    let mut state = State::open(tmp.path()).unwrap();
+    let old = seed(&mut state, "kernel", "bin/6.1.0-1", "/boot/s");
+    let new = PackageId::with_variant("kernel", "bin", "6.1.0-1");
+
+    let mut txn = state.begin_transaction().unwrap();
+    txn.remove(&old).unwrap();
+    txn.add(variant_form()).unwrap();
+    txn.commit().unwrap();
+
+    let reopened = State::open(tmp.path()).unwrap();
+    assert_eq!(reopened.list().count(), 1);
+    assert!(reopened.get(&new).is_some(), "the variant form is installed");
+    assert_eq!(state.list().count(), 1, "and the live view agrees");
+}

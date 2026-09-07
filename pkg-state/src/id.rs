@@ -58,6 +58,25 @@ impl PackageId {
         }
         p
     }
+
+    // Two ids can name the same directory, because the last segment of
+    // the path is either the trailing subpkg segment or the variant:
+    // (n, "a/b", None) and (n, "a", Some("b")) both resolve to n/a/b.
+    // No other pair can collide -- name is always the first component
+    // and a variant is always a single trailing one -- so this is the
+    // whole of it. Returns the partner id, when there is one.
+    pub(crate) fn path_alias(&self) -> Option<PackageId> {
+        match &self.variant {
+            Some(v) => Some(PackageId::new(
+                self.name.clone(),
+                format!("{}/{}", self.subpkg, v),
+            )),
+            None => {
+                let (head, last) = self.subpkg.rsplit_once('/')?;
+                Some(PackageId::with_variant(self.name.clone(), head, last))
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for PackageId {

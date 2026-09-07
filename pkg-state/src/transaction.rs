@@ -48,6 +48,7 @@ impl<'a> Transaction<'a> {
         if self.adds.contains_key(&id) {
             return Err(Error::AlreadyStaged(id));
         }
+        self.check_no_path_alias(&id)?;
         self.check_no_mode_conflict(&id)?;
 
         let staged_pkg_dir = self.txn_dir.join("add").join(id.relative_path());
@@ -57,6 +58,30 @@ impl<'a> Transaction<'a> {
             .map_err(|e| Error::io(&manifest_path, e))?;
 
         self.adds.insert(id, manifest);
+        Ok(())
+    }
+
+    // A multi-installable kernel:bin at 6.1.0-1 and a single-instance
+    // kernel:bin/6.1.0-1 are different ids that resolve to the same
+    // installed/kernel/bin/6.1.0-1/, and pkg-format admits both. The
+    // second one committed silently overwrote the first's manifest --
+    // no error, no backup, and an in-memory map listing two packages
+    // where the store holds one. A removal staged in the same
+    // transaction is fine: the remove loop moves the old manifest to
+    // backup/ before the add lands, which is how a package legitimately
+    // changes which side of the split its version sits on.
+    fn check_no_path_alias(&self, id: &PackageId) -> Result<(), Error> {
+        let Some(alias) = id.path_alias() else {
+            return Ok(());
+        };
+        let claimed = self.adds.contains_key(&alias)
+            || (self.state.get(&alias).is_some() && !self.removes.contains_key(&alias));
+        if claimed {
+            return Err(Error::UntrackableId {
+                id: id.clone(),
+                reason: "a package with a different subpkg/variant split already occupies its directory",
+            });
+        }
         Ok(())
     }
 
