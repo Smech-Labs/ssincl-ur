@@ -36,6 +36,13 @@
   --c-set:      #4338d1;   /* indigo -- package sets; distinct from the azure
                               package/subpkg/recipe blues, the remote cyan,
                               and the target purple */
+  --c-composition: #b5417a; /* magenta -- a composition descriptor. Clear of
+                               the target purple and the set indigo, which are
+                               its nearest neighbours on this wheel. */
+  --c-image:    #d4708f;   /* the composition magenta, lightened: an image is
+                              what a composition produces, and the pairing
+                              should read that way at a glance -- the same
+                              relationship build/job already has. */
   --c-build:    var(--link); /* blue (canonical run; shares package blue) */
   --c-job:      #777777;   /* gray */
   --c-scratch:  #cc6a1f;   /* orange (off amber so it clears closure-yellow) */
@@ -629,6 +636,20 @@ table.runs td.run-recipes {
    and what it would have expanded to reads as a muted aside instead. */
 table.set-members .unbuilt { color: var(--fail); }
 table.set-members .muted { color: var(--fg-mute); font-style: italic; }
+
+/* Compositions: what the drift sweep would do with each one, inline in a
+   table cell. Scoped names rather than the global .ok/.err because the
+   plain .err rule is a boxed alert -- same reason table.set-members carries
+   its own inline .unbuilt. `drift` is a statement of fact, not a warning:
+   an image whose closure moved is simply due, so it reads amber and not
+   red. Red is reserved for a descriptor that cannot be read at all. */
+.cstate-ok    { color: var(--ok); }
+.cstate-drift { color: var(--c-floor); }
+.cstate-held  { color: var(--fg-mute); font-style: italic; }
+.cstate-bad   { color: var(--fail); }
+
+/* The compose button and whatever it has to say afterwards. */
+.actions { margin: 0.6em 0; display: flex; align-items: center; gap: 0.6em; }
 
 /* License corpus review. The snippet and spdx columns are the wide
    ones; both cap with a max-width + ellipsis so the table sizes to its
@@ -1229,6 +1250,8 @@ pre.log {
 .id-repo.remote   { color: var(--c-remote); }
 .id-registry      { color: var(--c-registry); }
 .id-set           { color: var(--c-set); }
+.id-composition   { color: var(--c-composition); }
+.id-image         { color: var(--c-image);   font-family: var(--mono); }
 .id-closure       { color: var(--c-closure); }
 a.id-subpkg.active { font-weight: bold; }
 .registry-meta { color: var(--fg-mute); font-family: var(--mono); margin: 0.2em 0 0.8em; }

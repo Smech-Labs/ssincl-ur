@@ -5493,6 +5493,521 @@
     );
   }
 
+  // -- Compositions and images ---------------------------------------
+  //
+  // Two TLDs, one pair, and they read from opposite sides on purpose.
+  //
+  // Compositions come from the daemon (/api/v1/compositions): a
+  // descriptor's drift state depends on what the repos currently hold, so
+  // no file can answer it. Images come from dispatch-web's own store read
+  // (/local/images): a published build is files, and its manifest already
+  // says everything there is to say about it.
+  //
+  // Same split as registries (daemon) against packages (local).
+  // See docs/design/images.md and docs/design/image-store.md.
+
+  async function fetchImages() {
+    const r = await fetch("/local/images", { headers: { Accept: "application/json" } });
+    if (r.status === 404) {
+      const detail = await r.json().catch(() => ({ reason: "not configured" }));
+      const err = new Error(detail.reason || "not configured");
+      err.notConfigured = true;
+      throw err;
+    }
+    if (!r.ok) {
+      const body = await r.json().catch(() => null);
+      throw new Error(body && body.reason ? body.reason : r.statusText);
+    }
+    return r.json();
+  }
+
+  // What the sweep would do with this composition right now. The wording
+  // is the operator's answer to "why has this not rebuilt", so it says the
+  // reason rather than a status word.
+  // Classes are scoped (`cstate-*`) rather than the global .ok/.err: the
+  // plain .err rule is a boxed alert, too loud for a table cell -- the same
+  // reason table.set-members has its own inline .unbuilt.
+  const DRIFT_LABEL = {
+    "never-built": ["cstate-drift", "never built"],
+    "descriptor-changed": ["cstate-drift", "descriptor changed"],
+    "closure-changed": ["cstate-drift", "closure changed"],
+    "held-off": ["cstate-held", "held off"],
+    "up-to-date": ["cstate-ok", "up to date"],
+    unresolvable: ["cstate-bad", "unresolvable"],
+  };
+
+  function driftCell(c) {
+    if (c.error) {
+      return h("td", null, h("span", { class: "cstate-bad", title: c.error }, "! broken"));
+    }
+    const known = DRIFT_LABEL[c.drift];
+    if (!known) return h("td", { class: "muted" }, "--");
+    const [cls, text] = known;
+    // A held-off composition has already drifted; saying only "held" would
+    // hide that, and how long is what the operator actually wants.
+    const suffix =
+      c.drift === "held-off" && c.hold_off_remaining_secs != null
+        ? ` (${fmtDuration(c.hold_off_remaining_secs)})`
+        : "";
+    return h("td", null, h("span", { class: cls }, text + suffix));
+  }
+
+  async function viewCompositions() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Compositions"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+
+    let data;
+    try {
+      data = await api("/api/v1/compositions");
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(h("p", { class: "empty" }, `compositions unavailable: ${e.message}`));
+      return root;
+    }
+    clear(slot);
+    if (!data || !data.length) {
+      slot.appendChild(
+        h(
+          "p",
+          { class: "empty" },
+          "no compositions -- add <data-dir>/compositions/<name>/composition.toml",
+        ),
+      );
+      return root;
+    }
+
+    const rows = data.map((c) =>
+      h(
+        "tr",
+        null,
+        h(
+          "td",
+          null,
+          h(
+            "a",
+            { class: "id-composition", href: `#/compositions/${encodeURIComponent(c.name)}` },
+            c.name,
+          ),
+          // The directory name wins everywhere, so a disagreeing
+          // [composition].name is cosmetic -- but it is what sends someone
+          // looking for an image under the wrong name.
+          c.name_matches_dir === false
+            ? h(
+                "span",
+                {
+                  class: "cstate-bad",
+                  title: "[composition].name disagrees with the directory",
+                },
+                " !",
+              )
+            : null,
+        ),
+        h("td", null, c.type || "--"),
+        h("td", { class: "muted" }, c.version || "--"),
+        h("td", { class: "desc", title: c.description || "" }, c.description || ""),
+        driftCell(c),
+        h(
+          "td",
+          { class: "muted", title: c.last_build ? c.last_build.published_at : "" },
+          c.last_build ? fmtAgo(c.last_build.published_at) : "never",
+        ),
+      ),
+    );
+
+    slot.appendChild(
+      h(
+        "table",
+        { class: "catalog-list" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "composition"),
+            h("th", null, "type"),
+            h("th", null, "version"),
+            h("th", null, "description"),
+            h("th", null, "state"),
+            h("th", null, "last built"),
+          ),
+        ),
+        h("tbody", null, ...rows),
+      ),
+    );
+    return root;
+  }
+
+  async function viewCompositionDetail(name) {
+    const root = h("section");
+    root.appendChild(
+      h("h1", null, h("span", { class: "id-composition" }, name)),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+
+    let d;
+    try {
+      d = await api(`/api/v1/compositions/${encodeURIComponent(name)}`);
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(h("p", { class: "empty" }, `${name}: ${e.message}`));
+      return root;
+    }
+    clear(slot);
+
+    slot.appendChild(
+      h(
+        "table",
+        { class: "meta" },
+        h("tbody", null,
+          metaRow("type", d.type || "--"),
+          metaRow("arch", d.arch || "--"),
+          metaRow("version", d.version || "--"),
+          metaRow("description", d.description || "--"),
+          metaRow("descriptor sha256", d.composition_sha256 || "--"),
+          metaRow(
+            "state",
+            (DRIFT_LABEL[d.drift] || [null, d.drift || "--"])[1] +
+              (d.drift === "held-off" && d.hold_off_remaining_secs != null
+                ? ` (${fmtDuration(d.hold_off_remaining_secs)} remaining)`
+                : ""),
+          ),
+        ),
+      ),
+    );
+
+    // The compose button. It ignores the hold-off by design -- that knob
+    // rate-limits the sweep, and a person asking is not the sweep guessing.
+    const status = h("span", { class: "muted" });
+    const button = h(
+      "button",
+      {
+        onclick: async () => {
+          button.disabled = true;
+          clear(status);
+          status.appendChild(document.createTextNode("queueing..."));
+          try {
+            const r = await fetch(
+              `/api/v1/compositions/${encodeURIComponent(name)}/compose`,
+              { method: "POST", headers: { Accept: "application/json" } },
+            );
+            const body = await r.json().catch(() => null);
+            clear(status);
+            if (!r.ok) {
+              status.appendChild(
+                h("span", { class: "cstate-bad" }, body && body.message ? body.message : r.statusText),
+              );
+              button.disabled = false;
+              return;
+            }
+            // Straight to the run: the interesting thing after queueing a
+            // compose is its log, and that lives on the build page.
+            window.location.hash = `#/builds/${encodeURIComponent(body.run_id)}`;
+          } catch (e) {
+            clear(status);
+            status.appendChild(h("span", { class: "cstate-bad" }, String(e.message || e)));
+            button.disabled = false;
+          }
+        },
+      },
+      "compose now",
+    );
+    slot.appendChild(h("div", { class: "actions" }, button, status));
+
+    slot.appendChild(h("h2", null, "composition.toml"));
+    slot.appendChild(h("pre", { class: "toml" }, d.composition_toml || ""));
+
+    slot.appendChild(h("h2", null, `builds (${(d.builds || []).length})`));
+    if (!d.builds || !d.builds.length) {
+      slot.appendChild(h("p", { class: "empty" }, "never composed"));
+      return root;
+    }
+    slot.appendChild(
+      h(
+        "table",
+        { class: "catalog-list" },
+        h(
+          "thead",
+          null,
+          h("tr", null,
+            h("th", null, "build"),
+            h("th", null, "published"),
+            h("th", null, "descriptor"),
+            h("th", null, "closure"),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          ...d.builds.map((b) =>
+            h(
+              "tr",
+              null,
+              h("td", null,
+                h(
+                  "a",
+                  {
+                    class: "id-image",
+                    href: `#/images/${encodeURIComponent(name)}/${encodeURIComponent(b.build_id)}`,
+                  },
+                  b.build_id,
+                ),
+              ),
+              whenCell(b.published_at),
+              // Shown short, and flagged when it differs from what the
+              // descriptor hashes to now -- that difference IS the drift.
+              h(
+                "td",
+                {
+                  class:
+                    b.composition_sha256 === d.composition_sha256 ? "muted" : "cstate-drift",
+                  title: b.composition_sha256,
+                },
+                short12(b.composition_sha256),
+              ),
+              h("td", { class: "muted", title: b.closure_fingerprint }, short12(b.closure_fingerprint)),
+            ),
+          ),
+        ),
+      ),
+    );
+    return root;
+  }
+
+  function short12(s) {
+    return s ? s.slice(0, 12) : "--";
+  }
+
+  async function viewImages() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Images"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+
+    let data;
+    try {
+      data = await fetchImages();
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(
+        h(
+          "p",
+          { class: "empty" },
+          e.notConfigured ? `no image store: ${e.message}` : `images failed: ${e.message}`,
+        ),
+      );
+      return root;
+    }
+    clear(slot);
+    if (!data.compositions.length) {
+      slot.appendChild(
+        h("p", { class: "empty" }, "nothing published yet -- compose something from #/compositions"),
+      );
+      return root;
+    }
+
+    slot.appendChild(
+      h(
+        "p",
+        { class: "muted" },
+        `${data.totals.compositions} composition(s), ${data.totals.builds} build(s), ` +
+          `${fmtBytes(data.totals.bytes)}`,
+      ),
+    );
+
+    for (const c of data.compositions) {
+      slot.appendChild(
+        h(
+          "h2",
+          null,
+          h(
+            "a",
+            { class: "id-composition", href: `#/compositions/${encodeURIComponent(c.name)}` },
+            c.name,
+          ),
+        ),
+      );
+      slot.appendChild(
+        h(
+          "table",
+          { class: "catalog-list" },
+          h(
+            "thead",
+            null,
+            h("tr", null,
+              h("th", null, "build"),
+              h("th", null, "published"),
+              h("th", null, "artifact"),
+              h("th", null, "size"),
+              h("th", null, ""),
+            ),
+          ),
+          h(
+            "tbody",
+            null,
+            ...c.builds.map((b) =>
+              h(
+                "tr",
+                null,
+                h("td", null,
+                  h(
+                    "a",
+                    {
+                      class: "id-image",
+                      href: `#/images/${encodeURIComponent(c.name)}/${encodeURIComponent(b.build_id)}`,
+                    },
+                    b.build_id,
+                  ),
+                ),
+                whenCell(b.finished_at),
+                h("td", { class: "muted" }, b.artifact || "--"),
+                h("td", { class: "num" }, fmtBytes(b.total_bytes)),
+                h(
+                  "td",
+                  null,
+                  b.latest ? h("span", { class: "cstate-ok" }, "latest") : null,
+                  // The store's write order makes an unsigned build
+                  // unreachable through `latest`, so one on disk means a
+                  // publish crashed. Say so rather than hide it.
+                  b.signed
+                    ? null
+                    : h("span", { class: "cstate-bad", title: "no image.json.sig" }, " unsigned"),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return root;
+  }
+
+  async function viewImageDetail(composition, buildId) {
+    const root = h("section");
+    root.appendChild(
+      h("h1", null,
+        h("span", { class: "id-composition" }, composition),
+        " ",
+        h("span", { class: "id-image" }, buildId),
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+
+    let d;
+    try {
+      const r = await fetch(
+        `/local/images/${encodeURIComponent(composition)}/${encodeURIComponent(buildId)}`,
+        { headers: { Accept: "application/json" } },
+      );
+      if (!r.ok) {
+        const body = await r.json().catch(() => null);
+        throw new Error(body && body.reason ? body.reason : r.statusText);
+      }
+      d = await r.json();
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(h("p", { class: "empty" }, `${composition}/${buildId}: ${e.message}`));
+      return root;
+    }
+    clear(slot);
+
+    const m = d.manifest || {};
+    slot.appendChild(
+      h("table", { class: "meta" },
+        h("tbody", null,
+          metaRow("type", m.type || "--"),
+          metaRow("arch", m.arch || "--"),
+          metaRow("version", m.version || "--"),
+          metaRow("run", m.run_id || "--"),
+          metaRow("started", m.started_at || "--"),
+          metaRow("finished", m.finished_at || "--"),
+          metaRow("artifact", m.artifact || "--"),
+          metaRow("size", fmtBytes(m.total_bytes || 0)),
+          metaRow("descriptor sha256", m.composition_sha256 || "--"),
+          // The daemon does not link the compose backends, so daemon and
+          // composer can skew. This is how a skewed artifact stays
+          // identifiable after the fact.
+          metaRow("composed by", m.composed_by || "(unrecorded)"),
+          metaRow("latest", d.latest ? "yes" : "no"),
+          metaRow(
+            "signature",
+            d.signed ? (d.signature || "signed") : "UNSIGNED -- publish did not complete",
+          ),
+        ),
+      ),
+    );
+
+    const repos = m.repos || [];
+    if (repos.length) {
+      slot.appendChild(h("h2", null, "repos"));
+      slot.appendChild(
+        h("table", { class: "catalog-list" },
+          h("thead", null, h("tr", null,
+            h("th", null, "repo"), h("th", null, "source"), h("th", null, "trust key"))),
+          h("tbody", null,
+            ...repos.map((r) =>
+              h("tr", null,
+                h("td", null, r.name || "--"),
+                h("td", { class: "muted" }, r.url || r.path || "--"),
+                h("td", { class: "muted", title: r.trust_key || r.trust_key_file || "" },
+                  short12(r.trust_key) || r.trust_key_file || "--"),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    // Recorded in full, not fingerprinted, so a year from now "did this
+    // ship the glibc with that CVE" is answerable off the artifact alone.
+    const closure = (m.closure || [])
+      .slice()
+      .sort((a, b) => (a.name + a.subpkg).localeCompare(b.name + b.subpkg));
+    slot.appendChild(h("h2", null, `closure (${closure.length})`));
+    slot.appendChild(
+      h("table", { class: "catalog-list" },
+        h("thead", null, h("tr", null,
+          h("th", null, "package"), h("th", null, "n-v-r"), h("th", null, "digest"))),
+        h("tbody", null,
+          ...closure.map((c) =>
+            h("tr", null,
+              h("td", null, `${c.name}/${c.subpkg}`),
+              h("td", { class: "muted" }, `${c.version}-${c.release}`),
+              h("td", { class: "muted", title: c.digest || "" }, short12(c.digest)),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    const files = m.files || [];
+    slot.appendChild(h("h2", null, `files (${files.length})`));
+    slot.appendChild(
+      h("table", { class: "catalog-list" },
+        h("thead", null, h("tr", null,
+          h("th", null, "path"), h("th", null, "size"), h("th", null, "sha256"))),
+        h("tbody", null,
+          ...files.map((f) =>
+            h("tr", null,
+              h("td", null, f.path),
+              h("td", { class: "num" }, fmtBytes(f.size || 0)),
+              h("td", { class: "muted", title: f.sha256 || "" }, short12(f.sha256)),
+            ),
+          ),
+        ),
+      ),
+    );
+    return root;
+  }
+
   // -- Package sets (curator view over registries' sets/*.toml) -------
   // dispatch-web-local endpoint (not proxied): GET /local/sets reads
   // <data-dir>/recipes/<registry>/sets/*.toml, validates each registry that
@@ -9697,6 +10212,7 @@
       "h1",
       null,
       h("a", { href: "#/packages" }, "packages"),
+      navGroup("#/compositions", "compositions", [["#/images", "images"]]),
       " / ",
       h("a", { href: nvrHref(name, version, release, requestedRepo) }, nvr),
       requestedRepo ? ` (repo: ${requestedRepo})` : null,
@@ -11428,6 +11944,11 @@
     stages: 180000,
     packages: 180000,
     repos: 180000,
+    // Both track mutable state: a composition drifts when a package
+    // publishes, and an image appears when the sweep composes one. Slow,
+    // because neither moves on a human timescale.
+    compositions: 120000,
+    images: 180000,
   };
 
   // Re-render the current view in place on its cadence. Skips the tick
@@ -14304,6 +14825,21 @@
         // Redirect so old bookmarks / links keep working.
         window.location.hash = "#/closures";
         return;
+      } else if (parts[0] === "compositions") {
+        view =
+          parts.length >= 2
+            ? await viewCompositionDetail(decodeURIComponent(parts[1]))
+            : await viewCompositions();
+      } else if (parts[0] === "images") {
+        // #/images/<composition>/<build> -- both segments, because a build
+        // id is only unique within its composition's subtree of the store.
+        view =
+          parts.length >= 3
+            ? await viewImageDetail(
+                decodeURIComponent(parts[1]),
+                decodeURIComponent(parts[2]),
+              )
+            : await viewImages();
       } else if (parts[0] === "sets") {
         view =
           parts.length >= 2
