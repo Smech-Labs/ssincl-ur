@@ -147,10 +147,21 @@ pub fn compose_descriptor(
         None => c.dir_name.clone(),
     });
 
+    // Name the composer up front. The daemon does not link the compose
+    // backends, and `pkg` is distro-packaged rather than installed by
+    // `make install`, so it can lag the workspace by a lot. When it does,
+    // the failure surfaces as a backend error from inside pkg -- which says
+    // nothing about which pkg produced it. `composed_by` records this too,
+    // but only in a manifest that a failed compose never writes.
     eprintln!(
-        "worker: composing {} ({}) -> {}",
+        "worker: composing {} ({}) with {} [{}] -> {}",
         c.dir_name,
         c.kind.as_str(),
+        cfg.pkg_binary.display(),
+        {
+            let v = composer_version(cfg);
+            if v.is_empty() { "version unknown".to_string() } else { v }
+        },
         output.display()
     );
 
