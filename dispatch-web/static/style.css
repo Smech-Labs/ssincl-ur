@@ -169,8 +169,15 @@ header .convbox .conv-buildable { color: #bbb; }
 header .convbox .conv-blocked { color: var(--blocked); }
 header .convbox .conv-err { color: var(--fail); }
 
+/* The bar spans the viewport (its panel background and divider have to
+   reach both edges, like the header's) while its ITEMS line up with the
+   page content. `main` is centred at --page-width with 1em of padding,
+   so the first nav item wants that same offset: half the leftover, plus
+   the padding. Below --page-width there is no leftover and the max()
+   floors it at a plain 1em, which is what it was. */
 nav {
-  padding: 0.5em 1em;
+  --nav-gutter: max(1em, calc((100% - var(--page-width)) / 2 + 1em));
+  padding: 0.5em var(--nav-gutter);
   border-bottom: 1px solid var(--border);
   background: var(--bg-panel);
   font-family: var(--mono);
