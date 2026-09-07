@@ -344,6 +344,85 @@ pub struct SourceAttestationInput {
     pub sig_created: Option<String>,
 }
 
+/// One composition descriptor, as the compositions listing reports it.
+///
+/// The composition-side peer of [`RegistrySummary`]. Identity comes from
+/// the descriptor; `last_build` and `drift` come from the daemon, which is
+/// why compositions are a daemon endpoint rather than a local file read:
+/// whether an image is stale is live state, not a property of the file.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CompositionSummary {
+    /// The directory name, which is the composition's identity everywhere:
+    /// the job, the store subtree, this endpoint's path.
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// `slice` | `disk` | `oci` | `pkgtar` | `fhs`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// sha256 of the `composition.toml` as it stands now.
+    pub composition_sha256: String,
+    /// False when `[composition].name` disagrees with the directory name.
+    /// Cosmetic -- the directory name wins -- but exactly the kind of
+    /// surprise that sends someone looking for an image under the wrong
+    /// name, so it is reported.
+    #[serde(default = "default_true")]
+    pub name_matches_dir: bool,
+    /// The last published build, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_build: Option<ImageBuildSummary>,
+    /// Why the sweep would or would not compose this now: `never-built`,
+    /// `descriptor-changed`, `closure-changed`, `held-off`, `up-to-date`,
+    /// or `unresolvable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<String>,
+    /// Populated when `drift` is `held-off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_off_remaining_secs: Option<u64>,
+    /// Why this descriptor could not be read, when it could not be. A
+    /// listed-with-its-error row rather than a silent omission: a directory
+    /// that vanishes from a listing is a worse diagnostic than one that
+    /// appears broken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// One published image build.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageBuildSummary {
+    /// The dispatcher job id that produced it.
+    pub build_id: String,
+    pub run_id: String,
+    pub published_at: String,
+    /// sha256 of the descriptor this was composed from. Differs from a
+    /// composition's current `composition_sha256` exactly when the
+    /// descriptor has been edited since.
+    pub composition_sha256: String,
+    pub closure_fingerprint: String,
+}
+
+/// A composition's descriptor, verbatim, plus its build history.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CompositionDetail {
+    #[serde(flatten)]
+    pub summary: CompositionSummary,
+    /// The `composition.toml` as written, for display. Verbatim rather than
+    /// re-serialized: the file is hand-maintained and its comments carry
+    /// most of the reasoning.
+    pub composition_toml: String,
+    /// Every recorded build, newest first.
+    #[serde(default)]
+    pub builds: Vec<ImageBuildSummary>,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RegistrySummary {
     pub name: RegistryName,

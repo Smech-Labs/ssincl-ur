@@ -293,6 +293,39 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
     };
     m.insert(s("RegistrySummary"), Shape::Object(keys(&reg)));
 
+    let build = ImageBuildSummary {
+        build_id: "j-1".into(),
+        run_id: "r-1".into(),
+        published_at: "2026-09-06T00:00:00Z".into(),
+        composition_sha256: "d".into(),
+        closure_fingerprint: "f".into(),
+    };
+    m.insert(s("ImageBuildSummary"), Shape::Object(keys(&build)));
+
+    let csum = CompositionSummary {
+        name: "container-base".into(),
+        description: "d".into(),
+        kind: "oci".into(),
+        arch: Some("x86_64".into()),
+        version: Some("2026.09".into()),
+        composition_sha256: "s".into(),
+        name_matches_dir: true,
+        last_build: Some(build.clone()),
+        drift: Some("up-to-date".into()),
+        hold_off_remaining_secs: Some(1),
+        error: Some("e".into()),
+    };
+    m.insert(s("CompositionSummary"), Shape::Object(keys(&csum)));
+
+    // CompositionDetail flattens the summary, so its own schema declares
+    // only the two fields it adds; `keys` on the Rust type would see the
+    // flattened set. Spelled out here rather than derived, matching what
+    // the spec document says the schema is.
+    m.insert(
+        s("CompositionDetail"),
+        Shape::Object(["composition_toml".to_string(), "builds".to_string()].into_iter().collect()),
+    );
+
     let rsum = RecipeSummary {
         name: "m4".into(),
         version: "1".into(),

@@ -99,6 +99,76 @@ paths:
             text/event-stream:
               schema: { $ref: '#/components/schemas/JobEvent' }
 
+  /api/v1/compositions:
+    get:
+      summary: List composition descriptors
+      description: >
+        Every descriptor under the daemon's compositions directory, with its
+        last published build. A descriptor that will not parse is a row
+        carrying its error rather than an omission. 404 when the host has no
+        compositions directory at all.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/CompositionSummary' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/compositions/{name}:
+    parameters:
+      - in: path
+        name: name
+        required: true
+        schema: { type: string }
+        description: The descriptor's directory name.
+    get:
+      summary: One composition, its descriptor and its build history
+      description: >
+        Assesses drift for real, which costs a closure resolve -- unlike the
+        list view, which does the free half only.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompositionDetail' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422':
+          description: >
+            The descriptor is present but could not be read. Distinct from
+            404 on purpose: reporting it absent would send someone hunting
+            for a directory that is right there.
+
+  /api/v1/compositions/{name}/compose:
+    parameters:
+      - in: path
+        name: name
+        required: true
+        schema: { type: string }
+    post:
+      summary: Queue a compose run now
+      description: >
+        Operator role. Ignores the configured hold-off: that knob exists to
+        stop the automatic sweep from recomposing on every publish, and a
+        human asking for a build is not the sweep guessing.
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [run_id]
+                properties:
+                  run_id: { $ref: '#/components/schemas/RunId' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422':
+          description: The descriptor is present but unusable.
+
   /api/v1/registries:
     get:
       summary: List registries
@@ -527,6 +597,90 @@ components:
           nullable: true
         closure_store: { type: string, nullable: true, description: Per-closure package store (scratch dispatch only). }
         mode: { $ref: '#/components/schemas/BuildMode' }
+
+    ImageBuildSummary:
+      type: object
+      description: One published image build.
+      required: [build_id, run_id, published_at, composition_sha256, closure_fingerprint]
+      properties:
+        build_id:
+          type: string
+          description: The dispatcher job id that produced it.
+        run_id: { type: string }
+        published_at: { type: string, format: date-time }
+        composition_sha256:
+          type: string
+          description: >
+            sha256 of the descriptor this was composed from. Differs from the
+            composition's current composition_sha256 exactly when the
+            descriptor has been edited since.
+        closure_fingerprint: { type: string }
+
+    CompositionSummary:
+      type: object
+      description: >
+        One composition descriptor. Identity comes from the file; last_build
+        and drift come from the daemon, which is why compositions are a
+        daemon endpoint and not a local file read -- whether an image is
+        stale is live state.
+      required: [name, type, composition_sha256]
+      properties:
+        name:
+          type: string
+          description: >
+            The directory name, which is the composition's identity
+            everywhere: the job, the image-store subtree, this path.
+        description: { type: string }
+        type:
+          type: string
+          enum: [slice, disk, oci, pkgtar, fhs]
+        arch: { type: string, nullable: true }
+        version: { type: string, nullable: true }
+        composition_sha256:
+          type: string
+          description: sha256 of the composition.toml as it stands now.
+        name_matches_dir:
+          type: boolean
+          default: true
+          description: >
+            False when [composition].name disagrees with the directory name.
+            Cosmetic -- the directory name wins -- but the kind of surprise
+            that sends someone looking for an image under the wrong name.
+        last_build:
+          allOf:
+            - $ref: '#/components/schemas/ImageBuildSummary'
+          nullable: true
+        drift:
+          type: string
+          nullable: true
+          enum: [never-built, descriptor-changed, closure-changed, held-off, up-to-date, unresolvable]
+          description: Why the sweep would or would not compose this now.
+        hold_off_remaining_secs:
+          type: integer
+          format: int64
+          nullable: true
+          description: Set when drift is held-off.
+        error:
+          type: string
+          nullable: true
+          description: Why this descriptor could not be read, when it could not be.
+
+    CompositionDetail:
+      type: object
+      description: >
+        A CompositionSummary (flattened) plus the descriptor verbatim and
+        every recorded build, newest first.
+      required: [name, type, composition_sha256, composition_toml]
+      properties:
+        composition_toml:
+          type: string
+          description: >
+            The composition.toml as written. Verbatim rather than
+            re-serialized: the file is hand-maintained and its comments carry
+            most of the reasoning.
+        builds:
+          type: array
+          items: { $ref: '#/components/schemas/ImageBuildSummary' }
 
     RegistrySummary:
       type: object

@@ -23,8 +23,9 @@
 use std::sync::Arc;
 
 use autobuilder_api::{
-    ApiError, BuildMode, ERR_BAD_REQUEST, ERR_CONFLICT, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
-    ERR_NOT_IMPLEMENTED, ERR_SOURCE_NOT_CACHED, ERR_UNAUTHORIZED, Job, JobState, JobSubmitRequest,
+    ApiError, BuildMode, CompositionDetail, CompositionSummary, ERR_BAD_REQUEST, ERR_CONFLICT,
+    ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND, ERR_NOT_IMPLEMENTED, ERR_SOURCE_NOT_CACHED,
+    ERR_UNAUTHORIZED, ImageBuildSummary, Job, JobState, JobSubmitRequest,
     RecipeDetail, RecipeFile, RecipeName, RecipeSummary, RegistryName, RegistrySummary, Role, Run,
     RunId, SourceDiffFile, SourceDiffStat, TokenClaims,
     Trigger,
@@ -148,6 +149,9 @@ pub fn routes(state: AppState) -> Router {
             axum::routing::patch(patch_repo).delete(delete_repo),
         )
         .route("/api/v1/layout/repos/{name}/trust-root", post(pin_trust_root))
+        .route("/api/v1/compositions", get(list_compositions))
+        .route("/api/v1/compositions/{name}", get(get_composition))
+        .route("/api/v1/compositions/{name}/compose", post(compose_now))
         .route("/api/v1/registries", get(list_registries))
         .route(
             "/api/v1/registries/{name}/recipes",
@@ -217,9 +221,19 @@ impl From<Error> for ApiErr {
             Error::JobNotFound(_) | Error::RunNotFound(_) => {
                 ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, e.to_string())
             }
-            Error::RegistryUnknown(_) | Error::StageRepoUnknown(_) => {
+            Error::RegistryUnknown(_)
+            | Error::StageRepoUnknown(_)
+            | Error::CompositionUnknown(_) => {
                 ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, e.to_string())
             }
+            // Present but unusable, so 422 rather than 404 or 400: the name
+            // resolved, the descriptor is the problem, and "not found"
+            // would send someone hunting for a directory that is right there.
+            Error::CompositionInvalid { .. } => ApiErr::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ERR_BAD_REQUEST,
+                e.to_string(),
+            ),
             Error::SourceDiffPathMissing { .. } => {
                 ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, e.to_string())
             }
@@ -2585,6 +2599,241 @@ async fn layout_audit(
     let limit = q.limit.unwrap_or(50).min(1000);
     let entries = app.store.layout_audit_tail(limit).map_err(ApiErr::from)?;
     Ok(Json(entries))
+}
+
+// -- Compositions (docs/design/images.md, image-store.md) -----------
+//
+// The composition-side peer of the registries surface, and a daemon
+// endpoint rather than a local file read for one reason: whether an image
+// is stale is live state -- it depends on what the repos currently hold --
+// and only the daemon can answer it. The published images themselves are
+// files, and dispatch-web reads those directly.
+
+/// The compositions root, or a 404 explaining that this host has none.
+fn compositions_root(app: &AppState) -> Result<&std::path::Path, ApiErr> {
+    app.compositions_root.as_deref().ok_or_else(|| {
+        ApiErr::new(
+            StatusCode::NOT_FOUND,
+            ERR_NOT_FOUND,
+            format!(
+                "no composition directory on this host (expected {}); \
+                 create it and restart, or this is a build-only builder",
+                std::path::Path::new("<state_dir>/../compositions").display()
+            ),
+        )
+    })
+}
+
+/// Project one descriptor plus what the daemon knows about it.
+fn summarize_composition(
+    app: &AppState,
+    c: &crate::compositions::CompositionRef,
+    assess: bool,
+) -> CompositionSummary {
+    let last = app
+        .store
+        .latest_composition_build(&c.dir_name)
+        .ok()
+        .flatten()
+        .map(|b| ImageBuildSummary {
+            build_id: b.build_id,
+            run_id: b.run_id,
+            published_at: b.published_at,
+            composition_sha256: b.descriptor_sha256,
+            closure_fingerprint: b.closure_fingerprint,
+        });
+
+    // Assessing costs a `pkg compose --dry-run` per composition, so the
+    // list view does the free half only. The drift a listing shows is
+    // therefore "descriptor moved" or "never built"; a closure that moved
+    // shows up on the detail view, which assesses for real.
+    let (drift, hold_off_remaining_secs) = if assess {
+        match crate::compose_converge::assess(
+            &app.compose,
+            c,
+            app.store.as_ref(),
+            &crate::compose_converge::PkgResolver,
+            crate::compose_converge::parse_rfc3339_epoch(&crate::clock::now_rfc3339())
+                .unwrap_or(0),
+        ) {
+            Ok(crate::compose_converge::Verdict::HeldOff { seconds_remaining }) => (
+                Some("held-off".to_string()),
+                Some(seconds_remaining),
+            ),
+            Ok(v) => (Some(v.as_str().to_string()), None),
+            Err(_) => (None, None),
+        }
+    } else {
+        match &last {
+            None => (Some("never-built".to_string()), None),
+            Some(b) if b.composition_sha256 != c.toml_sha256 => {
+                (Some("descriptor-changed".to_string()), None)
+            }
+            Some(_) => (None, None),
+        }
+    };
+
+    CompositionSummary {
+        name: c.dir_name.clone(),
+        description: c.description.clone(),
+        kind: c.kind.as_str().to_string(),
+        arch: c.arch.clone(),
+        version: c.version.clone(),
+        composition_sha256: c.toml_sha256.clone(),
+        name_matches_dir: c.name_matches_dir(),
+        last_build: last,
+        drift,
+        hold_off_remaining_secs,
+        error: None,
+    }
+}
+
+/// GET /api/v1/compositions -- every descriptor, with its last build.
+///
+/// Descriptors that will not parse are rows carrying their error, not
+/// omissions: a directory that vanishes from a listing is a worse
+/// diagnostic than one that shows up broken.
+async fn list_compositions(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<CompositionSummary>>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    let root = compositions_root(&app)?.to_path_buf();
+
+    let scan = tokio::task::spawn_blocking(move || crate::compositions::scan(&root))
+        .await
+        .map_err(|e| {
+            ApiErr::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ERR_INTERNAL,
+                format!("scan compositions: {e}"),
+            )
+        })?;
+
+    let mut out: Vec<CompositionSummary> = scan
+        .compositions
+        .iter()
+        .map(|c| summarize_composition(&app, c, false))
+        .collect();
+    out.extend(scan.problems.iter().map(|p| CompositionSummary {
+        name: p.dir_name.clone(),
+        description: String::new(),
+        kind: String::new(),
+        arch: None,
+        version: None,
+        composition_sha256: String::new(),
+        name_matches_dir: true,
+        last_build: None,
+        drift: None,
+        hold_off_remaining_secs: None,
+        error: Some(p.error.clone()),
+    }));
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(Json(out))
+}
+
+/// GET /api/v1/compositions/{name} -- the descriptor verbatim, its build
+/// history, and a real drift assessment.
+async fn get_composition(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Result<Json<CompositionDetail>, ApiErr> {
+    let _ = require_role(&app, &headers, Role::Viewer)?;
+    let root = compositions_root(&app)?.to_path_buf();
+    let scan_name = name.clone();
+
+    let scan = tokio::task::spawn_blocking(move || crate::compositions::scan(&root))
+        .await
+        .map_err(|e| {
+            ApiErr::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ERR_INTERNAL,
+                format!("scan compositions: {e}"),
+            )
+        })?;
+
+    if let Some(p) = scan.problems.iter().find(|p| p.dir_name == scan_name) {
+        // Present but unreadable. 422 rather than 404: reporting it absent
+        // would send someone hunting for a directory that is right there.
+        return Err(ApiErr::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ERR_BAD_REQUEST,
+            format!("{}: {}", p.path.display(), p.error),
+        ));
+    }
+    let c = scan.get(&scan_name).ok_or_else(|| {
+        ApiErr::new(
+            StatusCode::NOT_FOUND,
+            ERR_NOT_FOUND,
+            format!("no composition '{scan_name}'"),
+        )
+    })?;
+
+    // Verbatim, not re-serialized: the file is hand-maintained and its
+    // comments carry most of the reasoning.
+    let composition_toml = std::fs::read_to_string(&c.path).unwrap_or_default();
+
+    let builds = app
+        .store
+        .composition_builds(&c.dir_name)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|b| ImageBuildSummary {
+            build_id: b.build_id,
+            run_id: b.run_id,
+            published_at: b.published_at,
+            composition_sha256: b.descriptor_sha256,
+            closure_fingerprint: b.closure_fingerprint,
+        })
+        .collect();
+
+    Ok(Json(CompositionDetail {
+        summary: summarize_composition(&app, c, true),
+        composition_toml,
+        builds,
+    }))
+}
+
+/// POST /api/v1/compositions/{name}/compose -- queue a compose run now.
+///
+/// Deliberately ignores `hold_off_secs`. That knob exists to stop the
+/// automatic sweep from recomposing on every publish; a human asking for a
+/// build is not the sweep guessing, and being told to wait 40 minutes for
+/// a rate limit meant for a robot would be absurd.
+async fn compose_now(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiErr> {
+    // Role only, no scope check. A token's scopes name a registry or a
+    // stage repo, and a composition is neither -- it belongs to no registry
+    // and publishes to no stage repo. Narrowing an Operator by composition
+    // needs a scope kind the token model does not have yet; until it does,
+    // pretending to check one by passing (None, None) would read as a
+    // constraint while enforcing nothing.
+    let claims = require_role(&app, &headers, Role::Operator)?;
+    compositions_root(&app)?;
+
+    let run_id = app
+        .scheduler
+        .dispatch_run(crate::scheduler::DispatchRequest {
+            kind: crate::scheduler::DispatchKind::Composition {
+                composition: name.clone(),
+            },
+            mode: autobuilder_api::BuildMode::Release,
+            trigger: Trigger::Manual {
+                operator: claims.sub.clone(),
+            },
+            attestations: Vec::new(),
+        })
+        .map_err(ApiErr::from)?;
+
+    audit_action(&app, &claims, "composition-compose", &format!("composition/{name}"));
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({ "run_id": run_id.as_str() })),
+    ))
 }
 
 async fn list_registries(

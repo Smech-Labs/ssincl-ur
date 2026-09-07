@@ -169,10 +169,26 @@ struct Fixture {
 }
 
 fn build_fixture() -> Fixture {
+    build_fixture_with_compositions(&[])
+}
+
+/// A fixture whose compositions root holds `(dir, composition.toml body)`
+/// for each entry. An empty slice still creates the root, so the endpoints
+/// answer "none" rather than "not configured".
+fn build_fixture_with_compositions(descriptors: &[(&str, &str)]) -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
     write_registry(&registry_path);
+
+    // <state_dir>/../compositions, matching Config::compositions_root.
+    let compositions = tmp.path().join("compositions");
+    fs::create_dir_all(&compositions).unwrap();
+    for (dir, body) in descriptors {
+        let d = compositions.join(dir);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("composition.toml"), body).unwrap();
+    }
 
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
@@ -186,11 +202,14 @@ fn build_fixture() -> Fixture {
         closure: None,
     }];
     let stage_repos = vec![api_stage_repo("test-stage", tmp.path().join("stage"), "test", true)];
-    let scheduler = Arc::new(LocalScheduler::new(
-        registries.clone(),
-        stage_repos.clone(),
-        store.clone() as Arc<dyn StateStore>,
-    ));
+    let scheduler = Arc::new(
+        LocalScheduler::new(
+            registries.clone(),
+            stage_repos.clone(),
+            store.clone() as Arc<dyn StateStore>,
+        )
+        .with_compositions_root(compositions.clone()),
+    );
     let (_, pk) = keypair();
     let verifier = Arc::new(PasetoTokenVerifier::from_hex_key(&hex::encode(pk)).unwrap());
     let bus = Arc::new(dispatcher::EventBus::default());
@@ -210,8 +229,8 @@ fn build_fixture() -> Fixture {
         layout: Arc::new(LayoutControl::new(None)),
         converge: Default::default(),
         compose: Default::default(),
-        compositions_root: None,
-        images_root: None,
+        compositions_root: Some(compositions),
+        images_root: Some(tmp.path().join("images")),
         source_diff: Arc::new(SourceDiffCache::new(&state_dir)),
         attestation_key_seed_hex: None,
         search_index: None,
@@ -4072,4 +4091,175 @@ async fn layout_reports_whether_the_pinned_anchor_exists() {
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let remote = v["repos"].as_array().unwrap().iter().find(|r| r["name"] == "Remote").unwrap();
     assert_eq!(remote["trust"]["trust_root_present"], true, "after pin: {remote}");
+}
+
+// -- Compositions ---------------------------------------------------
+
+const OCI_TOML: &str = "[composition]\n\
+                        name = \"container-base\"\n\
+                        description = \"The container floor\"\n\
+                        type = \"oci\"\n\
+                        arch = \"x86_64\"\n\
+                        version = \"2026.09\"\n";
+
+async fn get_as(fx: &Fixture, uri: &str, role: Role) -> (StatusCode, Vec<u8>) {
+    let (name, value) = auth_header(role);
+    let req = Request::builder().uri(uri).header(name, value).body(Body::empty()).unwrap();
+    send(fx.router.clone(), req).await
+}
+
+#[tokio::test]
+async fn list_compositions_needs_auth() {
+    let fx = build_fixture_with_compositions(&[("container-base", OCI_TOML)]);
+    let req = Request::builder().uri("/api/v1/compositions").body(Body::empty()).unwrap();
+    let (status, _) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn list_compositions_projects_identity_and_never_built_drift() {
+    let fx = build_fixture_with_compositions(&[("container-base", OCI_TOML)]);
+    let (status, body) = get_as(&fx, "/api/v1/compositions", Role::Viewer).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    assert_eq!(v[0]["name"], "container-base");
+    assert_eq!(v[0]["type"], "oci");
+    assert_eq!(v[0]["arch"], "x86_64");
+    assert_eq!(v[0]["composition_sha256"].as_str().unwrap().len(), 64);
+    // Never composed, so the listing says so without needing a resolve.
+    assert_eq!(v[0]["drift"], "never-built");
+    assert!(v[0]["last_build"].is_null());
+}
+
+/// A descriptor that will not parse is a row carrying its error, not an
+/// omission: a directory that vanishes from a listing is a worse
+/// diagnostic than one that shows up broken.
+#[tokio::test]
+async fn an_unparseable_descriptor_is_listed_with_its_error() {
+    let fx = build_fixture_with_compositions(&[
+        ("container-base", OCI_TOML),
+        ("broken", "[composition\n"),
+    ]);
+    let (status, body) = get_as(&fx, "/api/v1/compositions", Role::Viewer).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let names: Vec<&str> = v.as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["broken", "container-base"]);
+    let broken = &v.as_array().unwrap()[0];
+    assert!(broken["error"].as_str().unwrap().contains("parse"), "{broken}");
+}
+
+/// Present-but-unreadable is 422, not 404. Reporting it absent would send
+/// someone hunting for a directory that is right there.
+#[tokio::test]
+async fn getting_an_unparseable_descriptor_is_unprocessable_not_missing() {
+    let fx = build_fixture_with_compositions(&[("broken", "[composition\n")]);
+    let (status, body) = get_as(&fx, "/api/v1/compositions/broken", Role::Viewer).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", String::from_utf8_lossy(&body));
+}
+
+#[tokio::test]
+async fn getting_an_absent_composition_is_404() {
+    let fx = build_fixture_with_compositions(&[("container-base", OCI_TOML)]);
+    let (status, _) = get_as(&fx, "/api/v1/compositions/nope", Role::Viewer).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// The detail view carries the descriptor verbatim -- the file is
+/// hand-maintained and its comments carry most of the reasoning, so
+/// re-serializing it would throw away the useful half.
+#[tokio::test]
+async fn composition_detail_returns_the_descriptor_verbatim() {
+    let fx = build_fixture_with_compositions(&[("container-base", OCI_TOML)]);
+    let (status, body) = get_as(&fx, "/api/v1/compositions/container-base", Role::Viewer).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["composition_toml"], OCI_TOML);
+    // The summary is flattened in, so a client reads one object.
+    assert_eq!(v["name"], "container-base");
+    assert_eq!(v["builds"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn composition_detail_reports_the_build_history() {
+    let fx = build_fixture_with_compositions(&[("container-base", OCI_TOML)]);
+    fx.state
+        .record_composition_build(&dispatcher::CompositionBuild {
+            build_id: "j-1".into(),
+            composition: "container-base".into(),
+            run_id: "r-1".into(),
+            descriptor_sha256: "d1".into(),
+            closure_fingerprint: "f1".into(),
+            published_at: "2026-09-06T01:00:00Z".into(),
+            artifact_sha256: "cc".into(),
+        })
+        .unwrap();
+
+    let (status, body) = get_as(&fx, "/api/v1/compositions/container-base", Role::Viewer).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["builds"].as_array().unwrap().len(), 1);
+    assert_eq!(v["builds"][0]["build_id"], "j-1");
+    assert_eq!(v["last_build"]["build_id"], "j-1");
+    // The stored descriptor hash is a placeholder, so the real one differs:
+    // that IS descriptor drift, and the assessment must say so.
+    assert_eq!(v["drift"], "descriptor-changed");
+}
+
+#[tokio::test]
+async fn composing_requires_operator_not_viewer() {
+    let fx = build_fixture_with_compositions(&[("container-base", OCI_TOML)]);
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/compositions/container-base/compose")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn composing_queues_a_run_and_audits_it() {
+    let fx = build_fixture_with_compositions(&[("container-base", OCI_TOML)]);
+    let (name, value) = auth_header(Role::Operator);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/compositions/container-base/compose")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{}", String::from_utf8_lossy(&body));
+
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let run_id = v["run_id"].as_str().unwrap();
+    let run = fx.state.get_run(&dispatcher::RunId::from(run_id)).unwrap().unwrap();
+    assert_eq!(run.kind, JobKind::Compose);
+
+    let audit = fx.state.audit_tail(10).unwrap();
+    assert!(
+        audit.iter().any(|a| a.action == "composition-compose"
+            && a.target == "composition/container-base"),
+        "{audit:?}"
+    );
+}
+
+#[tokio::test]
+async fn composing_an_absent_composition_is_refused() {
+    let fx = build_fixture_with_compositions(&[]);
+    let (name, value) = auth_header(Role::Operator);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/compositions/nope/compose")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
