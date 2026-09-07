@@ -148,22 +148,6 @@ impl State {
         Ok(out)
     }
 
-    /// Persist a new set of selection roots atomically (temp file + rename,
-    /// parent-dir fsync), then adopt them in memory. Independent of the
-    /// manifest transaction: roots record intent, the installed set records
-    /// reality, and converge reconciles the two, so a crash between a
-    /// manifest commit and a roots write leaves only a benign skew (an
-    /// unrooted install is a dependency; a root naming a not-yet-installed
-    /// package is resolved on the next converge).
-    pub fn write_roots(&mut self, roots: &Roots) -> Result<(), Error> {
-        let path = self.root.join(ROOTS_FILE);
-        let bytes = roots.to_toml()?.into_bytes();
-        repo_layout::atomic_write(&path, &bytes).map_err(|e| Error::io(&path, e))?;
-        fsync_dir(&self.root)?;
-        self.roots = roots.clone();
-        Ok(())
-    }
-
     pub fn begin_transaction(&mut self) -> Result<Transaction<'_>, Error> {
         Transaction::begin(self)
     }
