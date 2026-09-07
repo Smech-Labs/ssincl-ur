@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use pkg_format::Manifest;
 
 use crate::Error;
-use crate::fixed_point::{FixedPoint, files_root};
+use fixed_point::{FixedPoint, files_root};
 use crate::signing::{Signature, SigningKeyRole, SigningService};
 
 /// Everything an attestation records about a round. Borrowed -- the
@@ -166,7 +166,7 @@ fn esc(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixed_point::compare;
+    use fixed_point::compare;
     use crate::signing_hot::HotSigningService;
     use ed25519_dalek::{Verifier, VerifyingKey};
     use pkg_format::{

@@ -2,8 +2,36 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-09-06"
+last_updated = "2026-09-07"
 notes = """
+2026-09-07 (fixed_point.rs moved to the `fixed-point` crate): the
+comparison rule that decides a bootstrap fixed point -- `Coord`,
+`Divergence`, `FixedPoint`, `compare`, `files_root`, the per-file content
+map, the per-target delta -- now lives in `fixed-point/` and this crate
+re-exports it. `pub use fixed_point::{Coord, Divergence, FixedPoint,
+compare, files_root}` at the same line of lib.rs it was on; the path it
+resolves to changed, the public surface did not, so api_stable is
+untouched. `attestation.rs` and `round.rs` import from the crate instead
+of the module and are otherwise unchanged.
+
+The reason is dispatch-tui. Its triple-double check (`ops/compare.rs`)
+was a second implementation of the same rule, written there rather than
+by depending on this crate because linking `dispatcher` drags tokio, axum
+and rusqlite into a binary whose point is to be small enough to trust --
+the same argument that keeps its topology reader local. Two copies of
+"do these two builds match" is one copy too many when one of them defines
+the `files_root` every bootstrap attestation records per target. The
+maintainer approved the factoring; the new crate carries the rule and
+both sides consume it.
+
+Nothing here changed behaviour and nothing here was rewritten to suit the
+other caller. The one shape change is in the crate, not in this one: the
+per-target delta produces lines and this crate joins them where its
+private `target_delta` used to, so the console can draw rows without
+splitting a joined string apart. The 10 tests that lived in
+`fixed_point.rs` moved with it (this crate's unit count drops by 10 and
+the new crate's is 18).
+
 2026-09-06 (compositions and images: the composition pipeline lands): the
 daemon now scans composition descriptors, notices when one has drifted,
 composes it by running `pkg compose`, and publishes the artifact to an

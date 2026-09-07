@@ -43,7 +43,6 @@ mod error;
 mod event_bus;
 mod executor;
 mod federation_gc;
-mod fixed_point;
 mod floor_cache;
 mod gc;
 mod layout;

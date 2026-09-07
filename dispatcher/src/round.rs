@@ -30,7 +30,7 @@ use pkg_format::Manifest;
 use serde::Serialize;
 
 use crate::Error;
-use crate::fixed_point::{FixedPoint, compare};
+use fixed_point::{FixedPoint, compare};
 
 /// How far a stage's registry has converged against its output repo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

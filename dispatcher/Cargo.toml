@@ -43,6 +43,10 @@ sha2 = { workspace = true }
 pkg-tuf = { path = "../pkg-tuf" }
 pkg-sign = { path = "../pkg-sign" }
 pkg-format = { path = "../pkg-format" }
+# The manifest content-comparison rule (payload sha256 + per-file map)
+# that decides a fixed point, and the files_root the attestation records
+# per target. Shared with dispatch-tui rather than reimplemented there.
+fixed-point = { path = "../fixed-point" }
 # Remote-repo transport for `dispatch base-sync`: TUF-verified metadata
 # + sha-verified content-addressed blob fetch, to mirror an upstream
 # release repo (Buildroot-N.5 / Base / Common) into a local build base.
