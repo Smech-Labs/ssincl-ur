@@ -1,0 +1,120 @@
+phase = "scaffolded"
+api_stable = false
+spec = "docs/components/compose-disk.md"
+progress_pct = 40
+last_updated = "2026-09-08"
+notes = """
+2026-09-08: crate scaffolded and implemented in one pass. Maintainer-
+directed: the live-usb image is 3.3 G written and a compressed erofs
+root would take roughly half of that off, but a compressed erofs is
+read-only, and an overlay on / can only be established before the real
+init starts. That means an initramfs, and there was none -- this crate
+is it.
+
+Why not somewhere else, since both alternatives are real:
+
+  - systemd's own systemd.volatile=overlay does the erofs-lower plus
+    overlay dance already, but backs the upper with a tmpfs. Nothing
+    survives a reboot, which is the opposite of "grow onto the stick".
+  - boot-manager is the natural owner: it already carries an [initrd]
+    tier of none|host|thin, generates a host initrd from a command
+    template with {output}/{kver}/{modules_dir}, and reports thin as
+    "configured but not yet implemented". It lives in a separate git
+    repo, so it is not editable from this workspace. This crate is
+    shaped to be what a thin tier would invoke rather than to compete
+    with it -- see "module-free" below, which is boot-manager's own
+    stated condition for an initrd tier that may run at compose time.
+
+Module-free by construction, and that is load-bearing rather than
+minimalism for its own sake. Everything the mount path touches --
+erofs, erofs zip, overlayfs, ext4, devtmpfs, USB storage, xHCI -- is
+builtin in the kernel these images ship (verified against the 7.1.10
+config replay). So this init loads nothing, carries no module tree,
+and can therefore run in the compose pass, where boot-manager refuses
+any tier that would read modules because the compose pass extracts
+only vmlinuz and a generator would find an empty tree.
+
+Surface (src/lib.rs):
+  - cmdline::parse -> Params { root_partuuid, root_fstype,
+    persist_partuuid, persist_fstype, volatile, rootwait_secs }
+  - gpt::read_partitions / format_guid / block_devices /
+    partition_node
+  - resolve::find / wait_for -- PARTUUID to device node
+  - mount::{mount, move_mount, overlay, tmpfs,
+    mount_api_filesystems, switch_root}
+  - choose_upper(params, found, mount_failed) -> Upper
+  - run(sys_block, dev) -> Result<Infallible, Error>
+
+Two decisions worth writing down because they are the ones a future
+reader will want to argue with:
+
+  1. PARTUUID is resolved by reading each disk's GPT here rather than
+     via /dev/disk/by-partuuid, because that path is made by udev and
+     an initramfs has none. LABEL= and a bare /dev/sdaN are refused
+     outright rather than best-effort supported: a label needs a
+     filesystem probe this init does not carry, and a kernel device
+     name is not stable across the USB enumeration order that made an
+     initramfs necessary in the first place. Accepting either yields
+     an image that boots on the machine it was tested on and not the
+     next one.
+  2. Every failure with a working weaker outcome takes it. A
+     persistence partition that is absent, unfindable or unmountable
+     degrades to a tmpfs upper and a forgetful boot, not to no boot;
+     Upper::VolatileFallback carries the reason so the console says
+     which of the four cases happened. Only a missing or unmountable
+     lower is fatal, because there is nothing to run without it.
+
+Tests: 36 green (34 unit + 2 integration). The GPT reader is the part
+worth trusting least -- the mixed-endian GUID encoding produces a
+plausible-looking string when read wrongly -- so it is cross-checked
+two ways beyond its own unit tests:
+
+  - tests/gpt_against_sgdisk.rs has sgdisk write a table with
+    deliberately non-sequential, mixed-case GUIDs, then asserts the
+    reader and `sgdisk -i` agree. Skips cleanly when gptfdisk is
+    absent, matching compose-slice's treatment of a missing
+    mkfs.erofs.
+  - checked by hand against the published live-usb.img: all three
+    partition GUIDs and first sectors match sgdisk exactly, including
+    that partition 3 is PARTUUID ...0002, which is what that image's
+    own cmdline names as root.
+
+Static-pie links clean with -C target-feature=+crt-static: 1.5 MB
+unstripped, no dynamic dependencies. The two glibc static-link
+warnings are getaddrinfo (std lookup_host) and getpwuid_r (std
+home_dir), neither of which this binary reaches.
+
+What is NOT done, and none of it is guesswork about whether it works:
+
+  [x] Crate builds standalone (verified with a temporary [workspace]
+      block, then removed; the isolated members commit lands
+      separately per CLAUDE.md).
+  [x] Unit + integration suite green.
+  [ ] Never booted. Not once, not in qemu. Every mount syscall in
+      mount.rs is unexercised except for the one negative test that
+      proves a failure surfaces as an errno. run() as a whole has no
+      test at all -- it ends in execv.
+  [ ] No cpio assembly. Something has to turn this binary into an
+      initramfs and put it on the ESP; that is compose-disk's side of
+      the work and is not written yet.
+  [ ] Not packaged. compose-disk.md says the initramfs comes from the
+      package closure, so this eventually needs a recipe and a
+      promotion, which is maintainer-gated.
+  [ ] Coverage not measured (cargo llvm-cov not yet run).
+
+No docs/components/live-init.md exists and none was written: docs/ is
+a shared tree and CLAUDE.md requires maintainer approval to touch it.
+`spec` therefore points at compose-disk.md, which is the doc that
+currently describes the initramfs contract ("Kernel and initramfs come
+from the package closure"; "ESP contains bootloader binary + kernel +
+initramfs"). That doc needs an entry for this crate, and this crate's
+existence is a divergence from it until it gets one -- FLAGGED for
+maintainer reconciliation, not silently absorbed.
+
+progress_pct 40: the parsing, resolution and policy are done and
+tested; the 60% remaining is a real boot, the cpio, and packaging.
+"""
+
+[blockers]
+internal = []
+external = []

@@ -1,0 +1,20 @@
+[package]
+name = "live-init"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Module-free initramfs init for Ur Project live images: mounts a compressed erofs root read-only, overlays a writable persistence partition on top, and switch_roots into it."
+
+[lib]
+
+[[bin]]
+name = "live-init"
+path = "src/main.rs"
+
+[dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
