@@ -44,6 +44,7 @@ members = [
     "elf-read",
     "fixed-point",
     "license-mcp",
+    "live-init",
     "malware-mcp",
     "mcp-api-client",
     "mcp-stdio",
