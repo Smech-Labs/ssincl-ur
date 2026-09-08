@@ -105,8 +105,15 @@ daemon holds:
 - **Identity.** The composition's name, description, type, arch and version,
   copied from `[composition]`.
 - **Provenance.** Build id, run id, started and finished timestamps, the
-  sha256 of the `composition.toml` it was built from, and the version string
-  of the `pkg` binary that composed it.
+  sha256 of the descriptor directory it was built from, and the version
+  string of the `pkg` binary that composed it.
+
+  The whole directory, not just `composition.toml`. A disk composition
+  carries a `seed/` beside its descriptor, and `seed/user-data` decides which
+  account the image creates and which repositories it updates from -- inputs
+  every bit as load-bearing as the package list. The digest covers each
+  regular file's path, length and content in sorted path order; dot-entries
+  are skipped, so an editor swap file is not an input.
 - **Inputs.** Each `[[repos]]` entry the descriptor named -- name, path or
   URL, and trust key -- and the resolved closure as
   `[{name, subpkg, version, release, digest}]`.

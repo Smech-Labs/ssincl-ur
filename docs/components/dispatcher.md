@@ -138,9 +138,11 @@ post-MVP refactor decision.
 |              | are first-class peers.                                      |
 | `compositions` | Scan `<state_dir>/compositions/*/composition.toml`.       |
 |              | Identity-only parse (name, description, type, arch,        |
-|              | version) plus the descriptor's content hash; unknown       |
-|              | fields ignored. An unreadable descriptor is listed with    |
-|              | its error, never fatal to the scan.                        |
+|              | version, and `[disk].format` because it names the          |
+|              | published artifact) plus a sha256 over every file in the   |
+|              | descriptor's directory -- a `seed/` is an input too.       |
+|              | Unknown fields ignored. An unreadable descriptor is        |
+|              | listed with its error, never fatal to the scan.            |
 | `compose_converge` | The composition-side peer of `convergence`. Per       |
 |              | composition, compares the descriptor hash and the resolved |
 |              | closure fingerprint against the last published build;      |
