@@ -3082,6 +3082,29 @@ fn sole_unpinned_nvr(stage_repo: &Path, name: &str) -> Result<Option<(String, u3
     Ok(sole.and_then(|(v, r)| r.parse::<u32>().ok().map(|r| (v, r))))
 }
 
+/// Print `line` to stderr the first time this process is asked to.
+///
+/// [`subpackages_of`] is called from three passes per job that share one
+/// pin map and one repo chain -- the floor resolve plus
+/// [`build_pinned_candidate_index`] twice (the runtime-requires closure and
+/// the pkgconfig SysBuild pass) -- so an unsuppressed warning is emitted
+/// once per pass over the same on-disk state. One worker process is one
+/// job (`SubprocessWorkerHarness`), so process-wide is exactly per-job.
+/// Returns whether the line was actually printed.
+fn warn_once(line: String) -> bool {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    let fresh = match seen.lock() {
+        Ok(mut g) => g.insert(line.clone()),
+        Err(_) => true,
+    };
+    if fresh {
+        eprintln!("{line}");
+    }
+    fresh
+}
+
 /// `pin` names the exact `(version, release)` to enumerate subpackages
 /// at (named-pointer selection); `None` keeps the legacy newest-build
 /// behaviour.
@@ -3149,16 +3172,39 @@ fn subpackages_of(
     };
 
     let mut out: Vec<String> = Vec::new();
+    let mut stale_langs: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for (logical, vr) in builds {
         if vr.contains(&newest) {
             out.push(logical);
         } else if let Some((v, r)) = vr.iter().max_by(|a, b| build_cmp(a, b)) {
-            eprintln!(
-                "worker: {name}: skipping stale subpkg {logical} \
-                 (newest {v}-{r}, recipe build is {}-{})",
-                newest.0, newest.1,
-            );
+            // A dropped locale is rarely interesting one at a time, and a
+            // framework that stops shipping translations drops them by the
+            // hundred (knotifications 6.29.0-1: 102 lines). Roll the set up
+            // into one line per stale build so the count is the signal.
+            if logical.starts_with("lang/") {
+                stale_langs.entry((v.clone(), r.clone())).or_default().push(logical);
+            } else {
+                warn_once(format!(
+                    "worker: {name}: skipping stale subpkg {logical} \
+                     (newest {v}-{r}, recipe build is {}-{})",
+                    newest.0, newest.1,
+                ));
+            }
         }
+    }
+    // A handful of dropped locales is worth naming (gettext 1.0 retiring
+    // en@boldquot / en@quot); a hundred is only worth counting.
+    for ((v, r), langs) in stale_langs {
+        let which = if langs.len() <= 4 {
+            langs.join(", ")
+        } else {
+            format!("{} locales", langs.len())
+        };
+        warn_once(format!(
+            "worker: {name}: skipping stale lang subpkgs last built at {v}-{r} \
+             ({which}; recipe build is {}-{})",
+            newest.0, newest.1,
+        ));
     }
     out.sort();
     Ok(out)
@@ -4334,6 +4380,40 @@ mod tests {
             pins.iter().filter(|(k, _)| k.as_str() != "rust").map(|(k, v)| (k.clone(), v.clone())).collect();
         let resolved = install_specs_filtered(&names, &chain, host_subpkg, &stripped).unwrap();
         assert_eq!(resolved, vec!["rust/bin".to_string(), "rust/lib".to_string()]);
+    }
+
+    #[test]
+    fn warn_once_suppresses_the_repeat_passes() {
+        let line = format!("worker: warn_once probe {:?}", std::time::Instant::now());
+        assert!(warn_once(line.clone()), "first pass prints");
+        assert!(!warn_once(line.clone()), "second pass is suppressed");
+        assert!(!warn_once(line), "third pass is suppressed");
+    }
+
+    #[test]
+    fn subpackages_of_rolls_up_stale_lang_leaves_into_one_line() {
+        // knotifications 6.29.0-1 shipped no translations where 6.28.0-2
+        // shipped 102, so per-leaf warnings buried every other line in the
+        // job log. The dropped locales are still skipped; only the
+        // reporting collapses.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (subpkg, ver, rel) in [
+            ("lib", "6.28.0", 2),
+            ("lib", "6.29.0", 1),
+            ("lang/de", "6.28.0", 2),
+            ("lang/fr", "6.28.0", 2),
+            ("lang/nl", "6.28.0", 2),
+        ] {
+            let meta = repo_layout::pkgs_path(root, "knotifications", subpkg, ver, rel, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        }
+        assert_eq!(
+            subpackages_of(root, "knotifications", None).unwrap(),
+            vec!["lib".to_string()],
+            "lang leaves absent from the newest build stay skipped"
+        );
     }
 
     #[test]

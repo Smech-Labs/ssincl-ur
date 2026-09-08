@@ -4,6 +4,35 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-07"
 notes = """
+2026-09-07 (stale-subpkg warnings collapse to one line per finding):
+subpackages_of printed its skipped-leaf warning once per caller, and
+three passes per job walk the same pin map over the same repos -- the
+floor resolve, plus build_pinned_candidate_index twice, once for the
+runtime-requires closure and once for the pkgconfig SysBuild pass. A
+Sandcastle-Common job therefore emitted the identical block three
+times. Worse, the per-leaf shape meant a framework that stops shipping
+translations reported one line per locale: knotifications 6.29.0-1
+publishes no lang subpackage where 6.28.0-2 published 102, so 102 of
+the ~370 warning lines in one job log were a single fact. warn_once
+now dedupes for the life of the process (one worker process is one
+job, so process-wide is exactly per-job), and lang/ leaves roll up
+into one line per stale build -- named while there are four or fewer,
+counted above that. ~370 lines becomes ~21.
+
+Selection itself is untouched and was never wrong: every "recipe
+build" in those warnings already equalled the registry pointer, for
+all 92 base-registry recipes and for common. That includes the ones
+that read as inverted -- krdp pinned at 6.4.5-1 while 6.7.3-4 sits
+published in Common is the approved 2026-08-27 downgrade selecting a
+named pointer over a computed maximum, exactly as
+docs/design/downgrades.md specifies.
+
+Surfaced, not fixed here: knotifications 6.29.0-1 built its non-lang
+leaves identically to 6.28.0-2 (data, debug, debugsrc, dev, lib) and
+shipped zero translations, while kconfig and kcoreaddons bumped to
+6.29.0-1 in the same wave kept theirs. A recipe-side content
+regression, not a dispatcher one.
+
 2026-09-07 (the drift hash covers the descriptor directory; a raw disk
 is named .img): two defects that only surface once a composition is more
 than one file or more than one format, both found while lifting
