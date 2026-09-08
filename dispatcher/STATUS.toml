@@ -4,6 +4,47 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-07"
 notes = """
+2026-09-07 (the drift hash covers the descriptor directory; a raw disk
+is named .img): two defects that only surface once a composition is more
+than one file or more than one format, both found while lifting
+generic-cloud and live-usb into the store.
+
+The descriptor hash was over composition.toml alone. A disk composition
+carries a seed/ beside it, and seed/user-data decides which account the
+image creates and which repositories it updates from -- inputs at least
+as load-bearing as the package list. Editing the seeded account would
+never have recomposed, leaving a published image that disagrees with the
+descriptor next to it. hash_tree now walks the directory in sorted path
+order and feeds path, length and content per regular file. The length is
+not decoration: contents alone hash "xy" + "" the same as "x" + "y", so
+moving a line between two seed documents would have been invisible.
+Dot-entries are skipped at every level, matching the rule scan already
+applied to the composition directories, so an editor swap file is not a
+build trigger. Renamed toml_sha256 -> descriptor_sha256 with it; the old
+name was about to become a lie, and descriptor_sha256 is what the
+composition_builds column has been called since v19. Every existing
+composition rehashed once and recomposed once -- container-base did,
+immediately on restart -- because the digest is now over path-and-length
+framing rather than bare bytes.
+
+Kind::artifact_extension answered for the kind alone, which is enough for
+every backend but disk: live-usb sets format = "raw" because a USB stick
+takes the image byte for byte. `pkg compose` honours --output literally
+and takes the format from the descriptor, so naming by kind alone wrote
+raw bytes to a .qcow2 path and published them under that name -- readable
+by dd, rejected by anything that trusts the extension, and wrong in the
+manifest clients read. CompositionRef::artifact_extension consults
+[disk].format. That is the one backend-table field the scan looks inside,
+and only that field: sizes, firmware and filesystem stay `pkg compose`'s
+business, while format decides what the artifact IS and the store has to
+name the file it serves. An unrecognised value falls back to the kind's
+default, matching pkg-cli's own `_ => Qcow2` arm rather than inventing a
+second opinion. image-store.md had already promised "<composition>.qcow2
+or .img"; the code had not caught up.
+
+Both fixes are pinned by tests verified the way this crate expects --
+each was re-broken and the intended test observed to fail.
+
 2026-09-07 (fixed_point.rs moved to the `fixed-point` crate): the
 comparison rule that decides a bootstrap fixed point -- `Coord`,
 `Divergence`, `FixedPoint`, `compare`, `files_root`, the per-file content
