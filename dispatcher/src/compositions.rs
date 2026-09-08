@@ -105,11 +105,26 @@ struct CompositionMeta {
     version: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+struct DiskHead {
+    #[serde(default)]
+    format: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct DescriptorHead {
     composition: CompositionMeta,
     #[serde(default)]
     repos: Vec<RepoRef>,
+    /// The one backend table this module looks inside, and only for
+    /// `format`. Everything else under `[disk]` -- sizes, firmware,
+    /// filesystem -- stays `pkg compose`'s business. `format` is different
+    /// because it decides what the published artifact IS, and the store has
+    /// to name the file it serves. Getting it wrong publishes raw bytes
+    /// under a `.qcow2` name, which is a lie told to every client that
+    /// downloads it.
+    #[serde(default)]
+    disk: Option<DiskHead>,
 }
 
 /// One descriptor that parsed.
@@ -142,6 +157,8 @@ pub struct CompositionRef {
     /// The descriptor's `[[repos]]`, transcribed for the published
     /// manifest. See [`RepoRef`]: recorded, never interpreted.
     pub repos: Vec<RepoRef>,
+    /// `[disk].format`, verbatim, when the descriptor sets one.
+    pub disk_format: Option<String>,
 }
 
 impl CompositionRef {
@@ -154,6 +171,26 @@ impl CompositionRef {
     /// so it is surfaced.
     pub fn name_matches_dir(&self) -> bool {
         self.declared_name == self.dir_name
+    }
+
+    /// The extension the published artifact should carry.
+    ///
+    /// [`Kind::artifact_extension`] answers for the kind alone, which is
+    /// enough for every backend but `disk`: a disk composition chooses
+    /// between qcow2 and raw, and live-usb chooses raw because a physical
+    /// medium takes the image byte for byte. `pkg compose` honours
+    /// `--output` literally, so naming it by kind would write raw bytes to
+    /// a `.qcow2` path and publish them under that name -- readable by dd
+    /// and rejected by everything that trusts the extension.
+    ///
+    /// An unrecognised `format` falls back to the kind's default, matching
+    /// pkg-cli's own `_ => Qcow2` arm rather than inventing a second
+    /// opinion about what a bad value means.
+    pub fn artifact_extension(&self) -> Option<&'static str> {
+        match (self.kind, self.disk_format.as_deref()) {
+            (Kind::Disk, Some("raw")) => Some("img"),
+            _ => self.kind.artifact_extension(),
+        }
     }
 }
 
@@ -243,6 +280,7 @@ fn load(path: &Path, dir_name: &str) -> Result<CompositionRef, String> {
         path: path.to_path_buf(),
         descriptor_sha256,
         repos: head.repos,
+        disk_format: head.disk.and_then(|d| d.format),
     })
 }
 
@@ -478,6 +516,70 @@ type = "disk"
 
         let s = scan(tmp.path());
         assert_ne!(s.compositions[0].descriptor_sha256, s.compositions[1].descriptor_sha256);
+    }
+
+    #[test]
+    fn a_raw_disk_is_named_img_not_qcow2() {
+        // live-usb sets format = "raw" because a USB stick takes the image
+        // byte for byte. `pkg compose` honours --output literally, so naming
+        // the artifact by kind alone would write raw bytes to a .qcow2 path
+        // and publish them under that name.
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "live-usb",
+            "composition.toml",
+            "[composition]\nname=\"live-usb\"\ntype=\"disk\"\n\n[disk]\nsize_mib=14336\nformat=\"raw\"\n",
+        );
+
+        let c = &scan(tmp.path()).compositions[0];
+        assert_eq!(c.disk_format.as_deref(), Some("raw"));
+        assert_eq!(c.artifact_extension(), Some("img"));
+    }
+
+    #[test]
+    fn a_disk_with_no_format_stays_qcow2() {
+        // generic-cloud names no format, and composed a qcow2 before any of
+        // this existed. It has to keep composing one.
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "generic-cloud",
+            "composition.toml",
+            "[composition]\nname=\"generic-cloud\"\ntype=\"disk\"\n\n[disk]\nsize_mib=4096\n",
+        );
+
+        let c = &scan(tmp.path()).compositions[0];
+        assert_eq!(c.disk_format, None);
+        assert_eq!(c.artifact_extension(), Some("qcow2"));
+    }
+
+    #[test]
+    fn an_unknown_format_falls_back_to_the_kinds_default() {
+        // pkg-cli's own match ends `_ => Qcow2`. A second opinion here would
+        // mean the store naming a file the composer did not write.
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "d",
+            "composition.toml",
+            "[composition]\nname=\"d\"\ntype=\"disk\"\n\n[disk]\nformat=\"vmdk\"\n",
+        );
+
+        assert_eq!(scan(tmp.path()).compositions[0].artifact_extension(), Some("qcow2"));
+    }
+
+    #[test]
+    fn a_format_on_a_non_disk_kind_is_ignored() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "c",
+            "composition.toml",
+            "[composition]\nname=\"c\"\ntype=\"oci\"\n\n[disk]\nformat=\"raw\"\n",
+        );
+
+        assert_eq!(scan(tmp.path()).compositions[0].artifact_extension(), None);
     }
 
     #[test]

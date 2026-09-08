@@ -423,7 +423,7 @@ impl ImagePublisher {
 /// plus the kind's extension. An `oci` artifact is a directory and takes
 /// the composition's name bare.
 fn artifact_file_name(c: &CompositionRef, staged: &Path) -> String {
-    match c.kind.artifact_extension() {
+    match c.artifact_extension() {
         Some(ext) => {
             let staged_name = staged.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if staged_name.ends_with(&format!(".{ext}")) {
@@ -553,6 +553,7 @@ mod tests {
             version: Some("2026.09".into()),
             path: PathBuf::from("/nowhere/composition.toml"),
             descriptor_sha256: "a".repeat(64),
+            disk_format: None,
             repos: vec![RepoRef {
                 name: "Sandcastle-Base".into(),
                 path: None,

@@ -419,6 +419,7 @@ mod tests {
             path: PathBuf::from("/nowhere/composition.toml"),
             descriptor_sha256: sha.into(),
             repos: Vec::new(),
+            disk_format: None,
         }
     }
 

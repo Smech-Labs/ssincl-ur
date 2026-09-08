@@ -142,7 +142,7 @@ pub fn compose_descriptor(
         message: format!("create staging {}: {e}", staging.display()),
     })?;
 
-    let output = staging.join(match c.kind.artifact_extension() {
+    let output = staging.join(match c.artifact_extension() {
         Some(ext) => format!("{}.{ext}", c.dir_name),
         None => c.dir_name.clone(),
     });
@@ -441,6 +441,7 @@ EOF"#,
             path: tmp.path().join("composition.toml"),
             descriptor_sha256: "a".repeat(64),
             repos: Vec::new(),
+            disk_format: None,
         };
         let err = compose_descriptor(&cfg_with(pkg), &c, &tmp.path().join("staging")).unwrap_err();
         assert!(format!("{err}").contains("wrote no artifact"), "{err}");
@@ -483,6 +484,7 @@ EOF"#,
             path: tmp.path().join("composition.toml"),
             descriptor_sha256: "a".repeat(64),
             repos: Vec::new(),
+            disk_format: None,
         };
 
         let err = compose_descriptor(&cfg_with(pkg), &c, &staging).unwrap_err();
