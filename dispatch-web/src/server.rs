@@ -514,6 +514,9 @@ fn router(
             "/local/packages/{name}/{version}/{release}/contents",
             get(serve_local_package_contents),
         )
+        // Same state, same repo enumeration: the rustlib: graph is read
+        // from the same stage repos, out of metadata/resolve-index.
+        .route("/local/supply-chain", get(serve_local_supply_chain))
         .with_state(local_packages);
 
     // The published image store. Read locally for the same reason packages
@@ -1141,6 +1144,51 @@ async fn serve_local_packages(
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason),
     }
+}
+
+/// `GET /local/supply-chain` -- the `rustlib:` coherence gate.
+///
+/// Shares `LocalPackages` state and the same repo enumeration as
+/// `/local/packages`: identical input (a set of stage-repo metadata
+/// dirs), different projection. The single-repo `--stage-repo` override
+/// is honored for the same reason it is there.
+async fn serve_local_supply_chain(
+    State(lp): State<LocalPackages>,
+    Query(q): Query<PackagesQuery>,
+) -> Response {
+    if let Some(repo_root) = lp.repo_root.as_deref() {
+        let metadata_dirs = match enumerate_repo_metadata_dirs(repo_root, q.repo.as_deref()) {
+            Ok(dirs) => dirs,
+            Err(reason) if reason.starts_with("not found:") => {
+                return json_error(StatusCode::NOT_FOUND, "supply-chain", &reason);
+            }
+            Err(reason) => {
+                return json_error(StatusCode::UNPROCESSABLE_ENTITY, "supply-chain", &reason);
+            }
+        };
+        let specs: Vec<crate::supply_chain::RepoSpec> = metadata_dirs
+            .iter()
+            .map(|(name, dir)| crate::supply_chain::RepoSpec {
+                name: name.as_str(),
+                metadata_dir: dir.as_path(),
+            })
+            .collect();
+        return json_ok(&crate::supply_chain::load_view(&specs));
+    }
+    let Some(metadata_dir) = lp.metadata_dir.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local supply chain not configured",
+            "dispatch-web was launched without a data-dir and no --stage-repo override, so there is no stage repo to read metadata/resolve-index from",
+        );
+    };
+    let repo_name = name_from_metadata_dir(metadata_dir);
+    json_ok(&crate::supply_chain::load_view(&[
+        crate::supply_chain::RepoSpec {
+            name: &repo_name,
+            metadata_dir,
+        },
+    ]))
 }
 
 /// Map `lp.repo_root` + optional `?repo=` filter to one or more

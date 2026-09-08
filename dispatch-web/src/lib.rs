@@ -30,6 +30,7 @@ mod search;
 mod server;
 mod sets;
 mod stages;
+mod supply_chain;
 mod topology;
 mod trust;
 mod upstreams;
