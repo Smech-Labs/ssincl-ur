@@ -507,17 +507,23 @@ fn router(
             "/local/designer/targets/{id}",
             get(serve_local_designer_target),
         )
-        .with_state(local_designer);
+        .with_state(local_designer.clone());
     let local_pkg = Router::new()
         .route("/local/packages", get(serve_local_packages))
         .route(
             "/local/packages/{name}/{version}/{release}/contents",
             get(serve_local_package_contents),
         )
-        // Same state, same repo enumeration: the rustlib: graph is read
-        // from the same stage repos, out of metadata/resolve-index.
+        .with_state(local_packages.clone());
+    // Straddles two states: the rustlib: graph comes from the same stage
+    // repos /local/packages reads, and the wave heads from the same
+    // journal /local/designer reads. One view, so one route with both.
+    let local_supply = Router::new()
         .route("/local/supply-chain", get(serve_local_supply_chain))
-        .with_state(local_packages);
+        .with_state(LocalSupplyChain {
+            packages: local_packages,
+            designer: local_designer.clone(),
+        });
 
     // The published image store. Read locally for the same reason packages
     // are: it is a projection of files under the data dir, and the daemon
@@ -621,6 +627,7 @@ fn router(
         .merge(local_cat)
         .merge(local_des)
         .merge(local_pkg)
+        .merge(local_supply)
         .merge(local_img)
         .merge(local_rep)
         .merge(local_scr)
@@ -1146,16 +1153,30 @@ async fn serve_local_packages(
     }
 }
 
-/// `GET /local/supply-chain` -- the `rustlib:` coherence gate.
+/// State for `/local/supply-chain`: the stage repos the `rustlib:` graph
+/// is read from, and the designer journal the wave heads come from. The
+/// view answers one question across both, so it holds both rather than
+/// making the SPA join two endpoints.
+#[derive(Clone)]
+struct LocalSupplyChain {
+    packages: LocalPackages,
+    designer: LocalDesigner,
+}
+
+/// `GET /local/supply-chain` -- the `rustlib:` coherence gate plus wave
+/// heads.
 ///
-/// Shares `LocalPackages` state and the same repo enumeration as
-/// `/local/packages`: identical input (a set of stage-repo metadata
-/// dirs), different projection. The single-repo `--stage-repo` override
-/// is honored for the same reason it is there.
+/// Uses the same repo enumeration as `/local/packages`: identical input
+/// (a set of stage-repo metadata dirs), different projection. The
+/// single-repo `--stage-repo` override is honored for the same reason it
+/// is there. A missing journal degrades to repos-only rather than 404 --
+/// coherence is answerable without it.
 async fn serve_local_supply_chain(
-    State(lp): State<LocalPackages>,
+    State(st): State<LocalSupplyChain>,
     Query(q): Query<PackagesQuery>,
 ) -> Response {
+    let lp = st.packages;
+    let journal = st.designer.journal_path.as_deref().map(|p| p.as_path());
     if let Some(repo_root) = lp.repo_root.as_deref() {
         let metadata_dirs = match enumerate_repo_metadata_dirs(repo_root, q.repo.as_deref()) {
             Ok(dirs) => dirs,
@@ -1173,7 +1194,7 @@ async fn serve_local_supply_chain(
                 metadata_dir: dir.as_path(),
             })
             .collect();
-        return json_ok(&crate::supply_chain::load_view(&specs));
+        return json_ok(&crate::supply_chain::load_view(&specs, journal));
     }
     let Some(metadata_dir) = lp.metadata_dir.as_deref() else {
         return json_error_static(
@@ -1183,12 +1204,13 @@ async fn serve_local_supply_chain(
         );
     };
     let repo_name = name_from_metadata_dir(metadata_dir);
-    json_ok(&crate::supply_chain::load_view(&[
-        crate::supply_chain::RepoSpec {
+    json_ok(&crate::supply_chain::load_view(
+        &[crate::supply_chain::RepoSpec {
             name: &repo_name,
             metadata_dir,
-        },
-    ]))
+        }],
+        journal,
+    ))
 }
 
 /// Map `lp.repo_root` + optional `?repo=` filter to one or more
