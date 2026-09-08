@@ -473,7 +473,7 @@ impl LocalScheduler {
             // content hash is the genuine analog of a registry's git sha:
             // both name the exact input definition the run was started from.
             registry: RegistryName::from(COMPOSITION_RUN_REGISTRY),
-            registry_sha: found.toml_sha256.clone(),
+            registry_sha: found.descriptor_sha256.clone(),
             stage_repo: StageRepoName::from(COMPOSITION_RUN_STAGE_REPO),
             started_at: now_rfc3339(),
             finished_at: None,

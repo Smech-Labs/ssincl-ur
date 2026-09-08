@@ -145,7 +145,7 @@ pub fn assess(
     //
     // It is also the cheap check: a composition in backoff never pays for
     // the closure resolve below.
-    let failures = consecutive_failures(store, &c.dir_name, &c.toml_sha256)?;
+    let failures = consecutive_failures(store, &c.dir_name, &c.descriptor_sha256)?;
     if failures.count > 0 {
         if failures.count >= cfg.max_auto_retries {
             return Ok(Verdict::Suppressed { failures: failures.count });
@@ -162,10 +162,10 @@ pub fn assess(
         return Ok(Verdict::NeverBuilt);
     };
 
-    let drift = if last.descriptor_sha256 != c.toml_sha256 {
+    let drift = if last.descriptor_sha256 != c.descriptor_sha256 {
         Some(Verdict::DescriptorChanged {
             from: last.descriptor_sha256.clone(),
-            to: c.toml_sha256.clone(),
+            to: c.descriptor_sha256.clone(),
         })
     } else {
         match resolver.fingerprint(cfg, &c.path) {
@@ -417,7 +417,7 @@ mod tests {
             arch: None,
             version: None,
             path: PathBuf::from("/nowhere/composition.toml"),
-            toml_sha256: sha.into(),
+            descriptor_sha256: sha.into(),
             repos: Vec::new(),
         }
     }

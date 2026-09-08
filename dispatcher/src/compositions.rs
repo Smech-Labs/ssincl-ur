@@ -127,9 +127,18 @@ pub struct CompositionRef {
     pub version: Option<String>,
     /// Absolute path to the `composition.toml`.
     pub path: PathBuf,
-    /// sha256 of the descriptor's bytes. Half of the drift signal; the other
-    /// half is the resolved closure.
-    pub toml_sha256: String,
+    /// sha256 over every file in the descriptor's directory, not just
+    /// `composition.toml`. Half of the drift signal; the other half is the
+    /// resolved closure.
+    ///
+    /// The whole directory, because a descriptor is not always one file. A
+    /// disk composition carries `seed/user-data`, and that document decides
+    /// which account the image creates and which repositories it updates
+    /// from -- inputs at least as load-bearing as anything in the toml.
+    /// Hashing only the toml would let an operator change the seeded account
+    /// and never get a rebuild, and the drift would surface as an image that
+    /// disagrees with the descriptor beside it.
+    pub descriptor_sha256: String,
     /// The descriptor's `[[repos]]`, transcribed for the published
     /// manifest. See [`RepoRef`]: recorded, never interpreted.
     pub repos: Vec<RepoRef>,
@@ -221,9 +230,8 @@ fn load(path: &Path, dir_name: &str) -> Result<CompositionRef, String> {
     let text = std::str::from_utf8(&bytes).map_err(|e| format!("not utf-8: {e}"))?;
     let head: DescriptorHead = toml::from_str(text).map_err(|e| format!("parse: {e}"))?;
 
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let toml_sha256 = hex(&hasher.finalize());
+    let dir = path.parent().ok_or("descriptor has no parent directory")?;
+    let descriptor_sha256 = hash_tree(dir)?;
 
     Ok(CompositionRef {
         dir_name: dir_name.to_owned(),
@@ -233,9 +241,67 @@ fn load(path: &Path, dir_name: &str) -> Result<CompositionRef, String> {
         arch: head.composition.arch,
         version: head.composition.version,
         path: path.to_path_buf(),
-        toml_sha256,
+        descriptor_sha256,
         repos: head.repos,
     })
+}
+
+/// sha256 over every regular file under `dir`, path and content both.
+///
+/// Deterministic by construction: paths are collected, sorted, and fed in
+/// that order, so a rescan of unchanged bytes always yields the same digest
+/// regardless of what order the filesystem hands entries back.
+///
+/// Each file contributes its directory-relative path, its length and its
+/// bytes, with the length in between. Without it, moving a byte across a
+/// file boundary -- `seed/a` holding "xy" and `seed/b` empty, versus `a`
+/// holding "x" and `b` holding "y" -- would hash identically, and a rename
+/// that shifts content between two seed documents is exactly the edit this
+/// is meant to catch.
+///
+/// Dot-entries are skipped at every level, matching the rule `scan` applies
+/// to the composition directories themselves: an editor swap file or a
+/// `.git` next to a hand-archived descriptor is the operator's business, and
+/// letting one recompose an image would make every `vim seed/user-data`
+/// a build trigger.
+fn hash_tree(dir: &Path) -> Result<String, String> {
+    let mut files = Vec::new();
+    collect(dir, dir, &mut files)?;
+    files.sort();
+
+    let mut hasher = Sha256::new();
+    for rel in &files {
+        let bytes = std::fs::read(dir.join(rel))
+            .map_err(|e| format!("read {}: {e}", rel.display()))?;
+        hasher.update(rel.to_string_lossy().as_bytes());
+        hasher.update(b"\0");
+        hasher.update(bytes.len().to_le_bytes());
+        hasher.update(&bytes);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+fn collect(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("read dir: {e}"))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        // Symlinks are followed by `is_file`, which is what an operator who
+        // symlinks a shared seed into two descriptors would expect: the
+        // content is the input, wherever it is stored.
+        if path.is_dir() {
+            collect(root, &path, out)?;
+        } else if path.is_file() {
+            match path.strip_prefix(root) {
+                Ok(rel) => out.push(rel.to_path_buf()),
+                Err(e) => return Err(format!("relativize {}: {e}", path.display())),
+            }
+        }
+    }
+    Ok(())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -280,9 +346,9 @@ type = "disk"
 "#;
 
     fn write(root: &Path, dir: &str, file: &str, body: &str) {
-        let d = root.join(dir);
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join(file), body).unwrap();
+        let path = root.join(dir).join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
     }
 
     #[test]
@@ -302,7 +368,7 @@ type = "disk"
         assert_eq!(c.arch.as_deref(), Some("x86_64"));
         assert_eq!(c.version.as_deref(), Some("2026.09"));
         assert!(c.name_matches_dir());
-        assert_eq!(c.toml_sha256.len(), 64);
+        assert_eq!(c.descriptor_sha256.len(), 64);
     }
 
     #[test]
@@ -313,7 +379,7 @@ type = "disk"
         // the parse would make exactly the edits that matter invisible.
         let tmp = tempfile::tempdir().unwrap();
         write(tmp.path(), "c", "composition.toml", OCI);
-        let before = scan(tmp.path()).compositions[0].toml_sha256.clone();
+        let before = scan(tmp.path()).compositions[0].descriptor_sha256.clone();
 
         write(
             tmp.path(),
@@ -321,9 +387,97 @@ type = "disk"
             "composition.toml",
             &OCI.replace(r#"needed = ["filesystem", "glibc", "bash"]"#, r#"needed = ["filesystem"]"#),
         );
-        let after = scan(tmp.path()).compositions[0].toml_sha256.clone();
+        let after = scan(tmp.path()).compositions[0].descriptor_sha256.clone();
 
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn the_hash_covers_a_sibling_seed_file_not_only_the_toml() {
+        // A disk composition's seed/user-data names the account the image
+        // creates and the repositories it updates from. Hashing only the
+        // toml would let that change without ever recomposing, leaving a
+        // published image that disagrees with the descriptor beside it.
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "c", "composition.toml", OCI);
+        write(tmp.path(), "c", "seed/user-data", "#cloud-config\nhostname: a\n");
+        let before = scan(tmp.path()).compositions[0].descriptor_sha256.clone();
+
+        write(tmp.path(), "c", "seed/user-data", "#cloud-config\nhostname: b\n");
+        let after = scan(tmp.path()).compositions[0].descriptor_sha256.clone();
+
+        assert_ne!(before, after);
+    }
+
+    #[test]
+    fn adding_a_seed_file_moves_the_hash() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "c", "composition.toml", OCI);
+        let before = scan(tmp.path()).compositions[0].descriptor_sha256.clone();
+
+        write(tmp.path(), "c", "seed/meta-data", "instance-id: iid\n");
+        let after = scan(tmp.path()).compositions[0].descriptor_sha256.clone();
+
+        assert_ne!(before, after);
+    }
+
+    #[test]
+    fn moving_content_between_two_seed_files_moves_the_hash() {
+        // The length delimiter earns its place here: concatenating contents
+        // alone hashes "xy" + "" the same as "x" + "y", so a rename that
+        // shifts a line from one seed document to another would be
+        // invisible.
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "c", "composition.toml", OCI);
+        write(tmp.path(), "c", "seed/a", "xy");
+        write(tmp.path(), "c", "seed/b", "");
+        let before = scan(tmp.path()).compositions[0].descriptor_sha256.clone();
+
+        write(tmp.path(), "c", "seed/a", "x");
+        write(tmp.path(), "c", "seed/b", "y");
+        let after = scan(tmp.path()).compositions[0].descriptor_sha256.clone();
+
+        assert_ne!(before, after);
+    }
+
+    #[test]
+    fn an_editor_swap_file_does_not_move_the_hash() {
+        // Every `vim seed/user-data` would otherwise be a build trigger.
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "c", "composition.toml", OCI);
+        let before = scan(tmp.path()).compositions[0].descriptor_sha256.clone();
+
+        write(tmp.path(), "c", ".user-data.swp", "junk");
+        write(tmp.path(), "c", ".git/HEAD", "ref: refs/heads/main\n");
+        let after = scan(tmp.path()).compositions[0].descriptor_sha256.clone();
+
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn the_hash_is_stable_across_rescans() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "c", "composition.toml", OCI);
+        write(tmp.path(), "c", "seed/user-data", "a");
+        write(tmp.path(), "c", "seed/meta-data", "b");
+        write(tmp.path(), "c", "README.md", "c");
+
+        let first = scan(tmp.path()).compositions[0].descriptor_sha256.clone();
+        for _ in 0..5 {
+            assert_eq!(scan(tmp.path()).compositions[0].descriptor_sha256, first);
+        }
+    }
+
+    #[test]
+    fn two_descriptors_with_the_same_toml_differ_by_their_seeds() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "one", "composition.toml", OCI);
+        write(tmp.path(), "one", "seed/user-data", "one");
+        write(tmp.path(), "two", "composition.toml", OCI);
+        write(tmp.path(), "two", "seed/user-data", "two");
+
+        let s = scan(tmp.path());
+        assert_ne!(s.compositions[0].descriptor_sha256, s.compositions[1].descriptor_sha256);
     }
 
     #[test]

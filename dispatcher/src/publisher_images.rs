@@ -267,7 +267,7 @@ impl ImagePublisher {
             run_id: req.run_id.clone(),
             started_at: req.started_at.clone(),
             finished_at: req.finished_at.clone(),
-            composition_sha256: c.toml_sha256.clone(),
+            composition_sha256: c.descriptor_sha256.clone(),
             composed_by: req.composed_by.clone(),
             repos: c.repos.clone(),
             closure: req.closure.clone(),
@@ -552,7 +552,7 @@ mod tests {
             arch: Some("x86_64".into()),
             version: Some("2026.09".into()),
             path: PathBuf::from("/nowhere/composition.toml"),
-            toml_sha256: "a".repeat(64),
+            descriptor_sha256: "a".repeat(64),
             repos: vec![RepoRef {
                 name: "Sandcastle-Base".into(),
                 path: None,

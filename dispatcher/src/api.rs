@@ -2666,7 +2666,7 @@ fn summarize_composition(
     } else {
         match &last {
             None => (Some("never-built".to_string()), None),
-            Some(b) if b.composition_sha256 != c.toml_sha256 => {
+            Some(b) if b.composition_sha256 != c.descriptor_sha256 => {
                 (Some("descriptor-changed".to_string()), None)
             }
             Some(_) => (None, None),
@@ -2679,7 +2679,7 @@ fn summarize_composition(
         kind: c.kind.as_str().to_string(),
         arch: c.arch.clone(),
         version: c.version.clone(),
-        composition_sha256: c.toml_sha256.clone(),
+        composition_sha256: c.descriptor_sha256.clone(),
         name_matches_dir: c.name_matches_dir(),
         last_build: last,
         drift,

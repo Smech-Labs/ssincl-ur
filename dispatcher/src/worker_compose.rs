@@ -227,13 +227,13 @@ pub fn run_compose_job(
     // what is on disk now -- that is what the artifact will actually contain
     // -- and let the manifest record the hash that matches those bytes,
     // rather than the one the run was queued against.
-    if c.toml_sha256 != run.registry_sha {
+    if c.descriptor_sha256 != run.registry_sha {
         eprintln!(
             "worker: {} descriptor changed since dispatch ({} -> {}); \
              composing the current one",
             name,
             short(&run.registry_sha),
-            short(&c.toml_sha256)
+            short(&c.descriptor_sha256)
         );
     }
 
@@ -439,7 +439,7 @@ EOF"#,
             arch: None,
             version: None,
             path: tmp.path().join("composition.toml"),
-            toml_sha256: "a".repeat(64),
+            descriptor_sha256: "a".repeat(64),
             repos: Vec::new(),
         };
         let err = compose_descriptor(&cfg_with(pkg), &c, &tmp.path().join("staging")).unwrap_err();
@@ -481,7 +481,7 @@ EOF"#,
             arch: None,
             version: None,
             path: tmp.path().join("composition.toml"),
-            toml_sha256: "a".repeat(64),
+            descriptor_sha256: "a".repeat(64),
             repos: Vec::new(),
         };
 
