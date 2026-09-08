@@ -14,7 +14,10 @@
 //! restricted to `recipe.toml` under that directory, no walk and
 //! no `..` permitted.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -224,9 +227,53 @@ fn read_recipe_file(root: &Path, path: &Path) -> Result<RecipeFile, String> {
 /// name field there, only v/r.
 pub fn read_recipe_vr(recipe_path: &str) -> Option<(String, u32)> {
     let p = PathBuf::from(recipe_path);
+    let recipe_toml = checked_recipe_toml_path(&p).ok()?;
+    let md = std::fs::metadata(&recipe_toml).ok()?;
+    let mtime = md.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+    let len = md.len();
+    if let Ok(cache) = VR_CACHE.lock() {
+        if let Some(e) = cache.get(&p) {
+            if e.mtime == mtime && e.len == len {
+                return Some(e.vr.clone());
+            }
+        }
+    }
     let nvr = load_nvr(&p).ok()?;
-    Some((nvr.version, nvr.release))
+    let vr = (nvr.version, nvr.release);
+    if let Ok(mut cache) = VR_CACHE.lock() {
+        if cache.len() >= VR_CACHE_MAX_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(p, VrCacheEntry { mtime, len, vr: vr.clone() });
+    }
+    Some(vr)
 }
+
+/// Cache for [`read_recipe_vr`], keyed by recipe directory.
+///
+/// The closures list enriches every target of every un-reaped closure
+/// with its recipe's v/r, so one `GET /local/designer` opened, read and
+/// TOML-parsed a recipe.toml per target: the 2026-09-07 profile counted
+/// 3,089 such targets and ~6,400 opens per request. Candidate recipes
+/// are immutable once written (a new candidate gets a new ULID
+/// directory), so (mtime, len) is a safe validity key -- the same one
+/// `packages::payload_sizes` uses.
+///
+/// A path that cannot be read is not cached, so one that materializes
+/// later is picked up rather than pinned to the miss.
+struct VrCacheEntry {
+    mtime: SystemTime,
+    len: u64,
+    vr: (String, u32),
+}
+
+/// Entries are small and the target corpus is bounded by the journal;
+/// the cap only exists so reaped closures' paths cannot grow the map
+/// without bound across a long-lived server.
+const VR_CACHE_MAX_ENTRIES: usize = 100_000;
+
+static VR_CACHE: LazyLock<Mutex<HashMap<PathBuf, VrCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[cfg(test)]
 mod tests {
@@ -424,5 +471,40 @@ mod tests {
         let bundle = load_recipe_bundle(&dir).unwrap();
         let names: Vec<&str> = bundle.files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, vec!["recipe.toml"]);
+    }
+
+    #[test]
+    fn read_recipe_vr_reparses_when_the_recipe_is_rewritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("zlib");
+        write_recipe(&dir, "zlib", "1.3.1", 1);
+        let p = dir.to_str().unwrap();
+        assert_eq!(read_recipe_vr(p), Some(("1.3.1".into(), 1)));
+
+        // A bumped recipe changes the file length, so the identity key
+        // moves and the cached pair must not be served.
+        write_recipe(&dir, "zlib", "1.3.10", 2);
+        assert_eq!(read_recipe_vr(p), Some(("1.3.10".into(), 2)));
+        // Unchanged file: the cached pair answers.
+        assert_eq!(read_recipe_vr(p), Some(("1.3.10".into(), 2)));
+    }
+
+    #[test]
+    fn read_recipe_vr_does_not_pin_a_missing_recipe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("later");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.to_str().unwrap();
+        assert_eq!(read_recipe_vr(p), None);
+
+        // The miss is not cached, so a recipe written afterwards is
+        // picked up rather than reported missing forever.
+        write_recipe(&dir, "later", "2.0", 3);
+        assert_eq!(read_recipe_vr(p), Some(("2.0".into(), 3)));
+    }
+
+    #[test]
+    fn read_recipe_vr_rejects_a_parent_dir_escape() {
+        assert_eq!(read_recipe_vr("/var/lib/dispatcher/../etc"), None);
     }
 }

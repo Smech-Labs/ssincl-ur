@@ -5,6 +5,35 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-09-07"
 notes = """
+2026-09-07 (the closures list stops re-parsing every recipe.toml):
+follow-up to the footprint note below, and a correction to it. That
+note blamed the request's remaining file opens on load_open_blocks
+calling current_source_sha_set. Both halves were wrong:
+current_source_sha_set is only reached from the target-detail view
+(load_license_scans_for_recipe), never from /local/designer, and
+load_open_blocks filters to c.state = 'active', which is 26 rows.
+
+The actual reader is read_recipe_vr, called per target to enrich
+TargetView with v/r. load_view covers every un-reaped closure, which
+is 3,089 targets -- measured at ~57,800 openat and ~6,400 recipe.toml
+opens per request, all of it re-read and re-TOML-parsed every time.
+256 of those targets carry a recipe_path under
+/home/sofar/git/urlinux/{import-20260605,import-20260815,export-2026-0613,...},
+a clone the dispatch user cannot traverse, so they were guaranteed
+EACCES on every request.
+
+Memoized per recipe directory on (mtime, len), the same identity key
+packages::payload_sizes uses; candidate recipes are immutable once
+written, so it hits. A miss stays uncached, so a recipe that
+materializes later is picked up rather than pinned -- which also means
+the 256 unreadable paths still cost one statx each, and the fix for
+those is repointing or reaping the targets, not more code.
+
+/local/designer against the live journal, cumulative with the
+footprint cache below: 6.7s -> 0.076s -> 0.040s warm, and 57,800
+openat -> 3 (the journal, its -wal and its -shm). The endpoint is
+SQLite and nothing else now.
+
 2026-09-07 (the closures list stops re-walking every store): GET
 /local/designer enriched each closure row with
 scratch::closure_footprint, a full recursive walk of
@@ -30,14 +59,6 @@ state changes (journal.rs), never when a member publishes, so a
 footprint keyed on it would pin stale forever. Hence a 60s TTL: a live
 closure's pkgs/disk_bytes columns can trail a publish by that much.
 The spec says nothing about their freshness.
-
-Left alone deliberately: load_open_blocks calls
-current_source_sha_set per open block, which reads recipe.toml from
-each block's recorded recipe_path. Many of those point into
-/home/sofar/git/urlinux/{import-20260605,import-20260815,export-2026-0613,...},
-a clone the dispatch user cannot traverse, so they are ~513
-guaranteed-EACCES opens per 4s of scanning. That is ~4% of the request
-and the real fix is retiring the stale blocks, not the code.
 
 2026-09-07 (CVE rows read the journal by identity): the designer target
 page asked /cve/v1/groups for the default page and searched it
