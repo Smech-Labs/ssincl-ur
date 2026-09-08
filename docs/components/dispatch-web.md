@@ -31,7 +31,8 @@ one binary:
   with live event stream + live log tail, registries list,
   per-registry recipes list, recipe detail (verbatim TOML),
   audit tail, catalog (local), designer (local), packages (local,
-  stage repo), and trust (local TUF metadata). These views are
+  stage repo), rust supply chain (local), and trust (local TUF
+  metadata). These views are
   read-only; the curator approve/reject/resolve actions go through the
   authenticated designer-api / license-api RBAC proxy (see Key
   invariants), not the dashboard's Viewer-token surface.
@@ -84,6 +85,39 @@ one binary:
   carries a live count of matching events. The full router
   parses path and query separately, which also cleans up
   the prior audit-view `?limit=` special-case.
+- **Rust supply chain (`#/supply-chain`).** Three gates over the
+  `rustlib:` graph. Each one exists because it has to be run by hand
+  today, and each one is a question the existing views cannot answer.
+  **Coherence** lists every current manifest whose `rustlib:` requires
+  name a hash no current manifest provides. A rustlib require is an
+  exact hash match with no compatible fallback the way a lingering
+  `.so.N` gives one, so a dangling require is a package that can no
+  longer be rebuilt, and at promotion it is a refused flush. The count
+  is the flush predictor and zero is the only good answer.
+  **Wave heads** projects, per closure and per `plan_id`, the
+  `members` / `decided` / `complete` / `waiting_on` figures a lock
+  closure's flush holds on. A plan lands all-or-none, so the question
+  is which member the set is still waiting for; the per-state target
+  counts on the closure do not answer it, because one closure can hold
+  several plans plus unplanned targets.
+  **Recipe drift** reports, for each promoted recipe, what its content
+  lost against the predecessor commit: dropped keys, dropped sections,
+  `[[patch]]` entries and comment lines. A regenerated recipe that
+  sheds a `[deps.subpackage_requires]` block or a WHY comment builds
+  green and publishes wrong -- nothing downstream can see it, and the
+  diff against the previous commit is the only thing that does.
+  All three are read-only reporting; acting on a finding stays a
+  designer-api call through the RBAC proxy, not a button here.
+- **No epoch axis, deliberately.** "Which crates are stale against the
+  current rustc" is the obvious fourth gate and is not offered, because
+  nothing records it: the toolchain is an input to a crate's `-C
+  metadata` hash but is not recoverable from it, and no manifest field
+  carries the `rust` n-v-r a package was built against. Coherence finds
+  an epoch break only once something rehashes and strands a consumer,
+  which is after the fact. Answering it directly needs a producer-side
+  change (record the toolchain in pkg-meta), and that belongs to
+  `autobuilder-core`, not to a dashboard inferring it from release
+  numbers.
 - **Single-line lists everywhere.** Tables use a fixed layout
   with overflowed cells truncating via ellipsis; the full
   value is reachable through the cell's `title` tooltip.
@@ -131,6 +165,12 @@ one binary:
   drift state and its compose button are live daemon state, not
   files. That split mirrors registries (daemon) against packages
   (local).
+  `GET /local/supply-chain` answers the three gates above from three
+  sources it already has on disk: each stage repo's
+  `metadata/resolve-index` for the `rustlib:` graph, the designer
+  journal for wave heads, and the recipe registry's git history for
+  recipe drift. It takes `?repo=<name>` to narrow the graph to one
+  repo, the same way `/local/packages` does.
   `GET /local/trust`
   reads the rest of the TUF metadata in the same directory
   (root + snapshot + timestamp + targets) and projects versions
@@ -457,6 +497,20 @@ opaque byte streams.
   the loopback-only invariant: anyone who can reach the TCP listener
   can talk through the proxy with the daemon's Viewer token, so off-host
   exposure remains out of scope.
+- **The supply-chain graph is read from the resolution index, never
+  from the manifest tree.** A repo's `metadata/resolve-index` is one
+  zstd artifact (2.7 MiB over Common's ~19k manifests) carrying every
+  current manifest minus the `[[files]]` bulk, and
+  `pkg_format::index::decode` is its only reader. Walking
+  `pkgs/**/pkg-meta` instead would be thousands of opens per request
+  for the same answer -- the shape of the regression recorded in this
+  component's `STATUS.toml`, where a per-target `recipe.toml` re-read
+  cost ~57,800 `openat` calls per request. Reading the index is also
+  what makes the view *correct*: it is the same projection the resolver
+  itself consumes, so coherence here cannot disagree with what
+  `pkg-resolve` will do at install time. A repo with no
+  `resolve-index` reports as unavailable rather than falling back to a
+  walk.
 - **Streaming end-to-end.** SSE responses are forwarded byte-stream to
   byte-stream. The proxy must not buffer a full SSE response (it never
   ends).
