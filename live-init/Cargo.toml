@@ -17,4 +17,5 @@ path = "src/main.rs"
 libc = { workspace = true }
 
 [dev-dependencies]
+libc = { workspace = true }
 tempfile = { workspace = true }
