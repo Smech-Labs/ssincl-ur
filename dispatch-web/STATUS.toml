@@ -5,6 +5,40 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-09-07"
 notes = """
+2026-09-07 (the closures list stops re-walking every store): GET
+/local/designer enriched each closure row with
+scratch::closure_footprint, a full recursive walk of
+<closures_root>/<closure>/store, on every request. Profiled live
+during a 500+ proposal approval wave in rustc-1.98.1-epoch-common-2:
+118 closures over 79,431 files, ~190k getdents64 and ~103k openat per
+request, 6.7s cold and 0.7s warm. perf put 85% of dispatch-web's CPU
+in libc path-walk with no application frame in the top 15 -- the
+hottest symbol was ___bpf_prog_run, the seccomp filter, purely from
+syscall volume. The SPA polls /local/designer after every approval, so
+the wave paid that walk 500+ times.
+
+The footprints are memoized per closure now (scratch.rs), following
+the SIZE_CACHE idiom packages.rs already uses for payload_sizes. An
+unseen closure is still walked inline so a cold server reports real
+numbers; an aged entry is served stale while one background thread
+re-walks every expired closure at once, so no request ever blocks on
+the walk. Measured on the same tree: 4.6s cold, then 0.15s steady.
+
+There is no cheap exact validity key. closures.updated_at looked like
+one but designer only writes it on registry / stage_mode / reap /
+state changes (journal.rs), never when a member publishes, so a
+footprint keyed on it would pin stale forever. Hence a 60s TTL: a live
+closure's pkgs/disk_bytes columns can trail a publish by that much.
+The spec says nothing about their freshness.
+
+Left alone deliberately: load_open_blocks calls
+current_source_sha_set per open block, which reads recipe.toml from
+each block's recorded recipe_path. Many of those point into
+/home/sofar/git/urlinux/{import-20260605,import-20260815,export-2026-0613,...},
+a clone the dispatch user cannot traverse, so they are ~513
+guaranteed-EACCES opens per 4s of scanning. That is ~4% of the request
+and the real fix is retiring the stale blocks, not the code.
+
 2026-09-07 (CVE rows read the journal by identity): the designer target
 page asked /cve/v1/groups for the default page and searched it
 client-side for (name, version). That page is 100 rows, newest

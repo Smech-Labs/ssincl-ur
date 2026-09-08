@@ -891,10 +891,14 @@ async fn serve_local_designer(State(ld): State<LocalDesigner>) -> Response {
     match load_designer_view(journal) {
         Ok(mut v) => {
             if let Some(root) = ld.closures_root.as_deref() {
+                let names: Vec<String> =
+                    v.closures.iter().map(|c| c.name.clone()).collect();
+                let footprints = crate::scratch::closure_footprints(root, &names);
                 for c in v.closures.iter_mut() {
-                    let (pkgs, bytes) = crate::scratch::closure_footprint(root, &c.name);
-                    c.pkgs = pkgs;
-                    c.disk_bytes = bytes;
+                    if let Some(&(pkgs, bytes)) = footprints.get(&c.name) {
+                        c.pkgs = pkgs;
+                        c.disk_bytes = bytes;
+                    }
                 }
             }
             json_ok(&v)

@@ -14,10 +14,12 @@
 //! (name, subpkg, version, release, arch) tuple the canonical
 //! `/local/packages` view uses, and bucket by job-id.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -213,6 +215,117 @@ pub fn closure_footprint(closures_root: &Path, closure: &str) -> (i64, u64) {
     collect_pkg_metas(&store, &mut pkgs, &mut skipped);
     let bytes = pkgs.iter().map(|p| p.compressed).sum();
     (pkgs.len() as i64, bytes)
+}
+
+/// Memoized `closure_footprint`, keyed by closure name.
+///
+/// The walk is the whole cost of `GET /local/designer`: the 2026-09-07
+/// profile measured 118 closures over 79k files, ~190k `getdents64`
+/// and 6.7s per request, re-paid on every SPA poll. There is no cheap
+/// validity key -- `closures.updated_at` does not move when a member
+/// publishes -- so entries expire on time instead. A live closure's
+/// columns can therefore trail a publish by up to the TTL.
+const FOOTPRINT_TTL: Duration = Duration::from_secs(60);
+
+/// Reaped closures leave their entry behind. The cap only exists so
+/// that cannot grow without bound across a long-lived server.
+const FOOTPRINT_CACHE_MAX_ENTRIES: usize = 4096;
+
+struct FootprintEntry {
+    value: (i64, u64),
+    computed_at: Instant,
+}
+
+static FOOTPRINT_CACHE: LazyLock<Mutex<HashMap<String, FootprintEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+static FOOTPRINT_REFRESHING: AtomicBool = AtomicBool::new(false);
+
+/// Clears the in-flight flag even if the refresh thread unwinds, so a
+/// single panic cannot wedge every later refresh.
+struct RefreshGuard;
+
+impl Drop for RefreshGuard {
+    fn drop(&mut self) {
+        FOOTPRINT_REFRESHING.store(false, Ordering::Release);
+    }
+}
+
+/// Split `names` against `cache`: what can be answered from it now,
+/// which names have no entry at all (the caller must walk those before
+/// it can answer), and which entries have aged out (refreshed off the
+/// request path).
+fn partition_footprints(
+    cache: &HashMap<String, FootprintEntry>,
+    names: &[String],
+    now: Instant,
+    ttl: Duration,
+) -> (HashMap<String, (i64, u64)>, Vec<String>, Vec<String>) {
+    let mut ready = HashMap::new();
+    let mut missing = Vec::new();
+    let mut expired = Vec::new();
+    for name in names {
+        match cache.get(name) {
+            Some(entry) => {
+                ready.insert(name.clone(), entry.value);
+                if now.saturating_duration_since(entry.computed_at) >= ttl {
+                    expired.push(name.clone());
+                }
+            }
+            None => missing.push(name.clone()),
+        }
+    }
+    (ready, missing, expired)
+}
+
+fn store_footprint(closure: &str, value: (i64, u64)) {
+    if let Ok(mut cache) = FOOTPRINT_CACHE.lock() {
+        if cache.len() >= FOOTPRINT_CACHE_MAX_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(
+            closure.to_string(),
+            FootprintEntry { value, computed_at: Instant::now() },
+        );
+    }
+}
+
+/// Footprints for a whole closures list. Cached entries answer
+/// immediately; an unseen closure is walked inline so a cold server
+/// still reports real numbers; aged entries are served stale while one
+/// background thread re-walks them all.
+pub fn closure_footprints(
+    closures_root: &Path,
+    names: &[String],
+) -> HashMap<String, (i64, u64)> {
+    let Ok(cache) = FOOTPRINT_CACHE.lock() else {
+        return names
+            .iter()
+            .map(|n| (n.clone(), closure_footprint(closures_root, n)))
+            .collect();
+    };
+    let (mut ready, missing, expired) =
+        partition_footprints(&cache, names, Instant::now(), FOOTPRINT_TTL);
+    drop(cache);
+
+    for name in missing {
+        let value = closure_footprint(closures_root, &name);
+        store_footprint(&name, value);
+        ready.insert(name, value);
+    }
+
+    if !expired.is_empty() && !FOOTPRINT_REFRESHING.swap(true, Ordering::AcqRel) {
+        let root = closures_root.to_path_buf();
+        std::thread::spawn(move || {
+            let _guard = RefreshGuard;
+            for name in expired {
+                let value = closure_footprint(&root, &name);
+                store_footprint(&name, value);
+            }
+        });
+    }
+
+    ready
 }
 
 fn collect_pkg_metas(job_root: &Path, out: &mut Vec<ScratchPkg>, skipped: &mut u64) {
@@ -534,6 +647,98 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let closures = tmp.path().join("designer").join("closures");
         // No store dir for this closure at all.
         assert_eq!(closure_footprint(&closures, "never-built"), (0, 0));
+    }
+
+    /// Ages an entry by moving the observation time forward rather than
+    /// its `computed_at` back: `Instant` has no origin guarantee, so
+    /// subtracting from `now` can underflow on a freshly booted host.
+    fn entry(value: (i64, u64)) -> FootprintEntry {
+        FootprintEntry { value, computed_at: Instant::now() }
+    }
+
+    #[test]
+    fn partition_serves_a_fresh_entry_without_scheduling_a_walk() {
+        let mut cache = HashMap::new();
+        cache.insert("live".to_string(), entry((3, 90)));
+
+        let (ready, missing, expired) = partition_footprints(
+            &cache,
+            &["live".to_string()],
+            Instant::now() + Duration::from_secs(1),
+            Duration::from_secs(60),
+        );
+
+        assert_eq!(ready.get("live"), Some(&(3, 90)));
+        assert!(missing.is_empty());
+        assert!(expired.is_empty());
+    }
+
+    #[test]
+    fn partition_serves_an_aged_entry_stale_and_marks_it_for_refresh() {
+        let mut cache = HashMap::new();
+        cache.insert("aged".to_string(), entry((3, 90)));
+
+        let (ready, missing, expired) = partition_footprints(
+            &cache,
+            &["aged".to_string()],
+            Instant::now() + Duration::from_secs(61),
+            Duration::from_secs(60),
+        );
+
+        // Still answered from the cache -- the walk happens off the
+        // request path, so the caller never blocks on it.
+        assert_eq!(ready.get("aged"), Some(&(3, 90)));
+        assert!(missing.is_empty());
+        assert_eq!(expired, vec!["aged".to_string()]);
+    }
+
+    #[test]
+    fn partition_reports_an_unseen_closure_as_missing() {
+        let cache = HashMap::new();
+        let (ready, missing, expired) = partition_footprints(
+            &cache,
+            &["cold".to_string()],
+            Instant::now(),
+            Duration::from_secs(60),
+        );
+
+        assert!(ready.is_empty());
+        assert_eq!(missing, vec!["cold".to_string()]);
+        assert!(expired.is_empty());
+    }
+
+    #[test]
+    fn footprints_walk_on_first_call_then_serve_the_cached_value() {
+        // Distinct name: the cache is process-global, so a shared key
+        // would couple this test to any other that walks a closure.
+        let closure = "footprint-cache-hit";
+        let tmp = tempfile::tempdir().unwrap();
+        let closures = tmp.path().join("designer").join("closures");
+        let store = closures.join(closure).join("store");
+        write(&store.join("pkgs/bash/bin/5.3/6/x86_64/pkg-meta"), VALID_PKG_META);
+
+        let names = vec![closure.to_string()];
+        let first = closure_footprints(&closures, &names);
+        assert_eq!(first.get(closure), Some(&(1, 2907)));
+
+        // A second package appears; within the TTL the cached pair is
+        // served rather than re-walked.
+        write(
+            &store.join("pkgs/libxcrypt/lib/4.5.2/10/x86_64/pkg-meta"),
+            VALID_PKG_META,
+        );
+        let second = closure_footprints(&closures, &names);
+        assert_eq!(second.get(closure), Some(&(1, 2907)));
+    }
+
+    #[test]
+    fn footprints_report_zero_for_a_closure_with_no_store() {
+        let closure = "footprint-cache-no-store";
+        let tmp = tempfile::tempdir().unwrap();
+        let closures = tmp.path().join("designer").join("closures");
+
+        let got = closure_footprints(&closures, &[closure.to_string()]);
+        assert_eq!(got.get(closure), Some(&(0, 0)));
     }
 
     #[test]
