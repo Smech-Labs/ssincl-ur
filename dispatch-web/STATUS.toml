@@ -5,6 +5,19 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-09-07"
 notes = """
+2026-09-07 (CVE rows read the journal by identity): the designer target
+page asked /cve/v1/groups for the default page and searched it
+client-side for (name, version). That page is 100 rows, newest
+scanned_at first, so a batch scan pushing 100 newer groups in front of
+an older one dropped the match and the row rendered "not scanned" for a
+group that had scanned Clean -- nvme-cli 3.0 was the report. It now
+names the group in the query (cve-api grew source_name/version filters)
+and takes the single row back.
+
+The CVE groups view had the same silent cap: it buckets by status
+client-side, so the default page -- all Clean, all from the last batch
+scan -- hid the entire review queue. It asks for the corpus now.
+
 2026-09-07 (a second nav line for the object types): recipes, packages,
 sets, compositions, images -- bold, a shade larger, each in the colour
 its ids already carry everywhere else in the SPA. The five left the

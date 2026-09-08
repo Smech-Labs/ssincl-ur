@@ -8765,15 +8765,20 @@
       // review overview. Separate fetch (cve-api is a different journal);
       // viewer-gated, so it carries the operator token and degrades to an
       // "unavailable" status rather than failing the whole page.
+      //
+      // Asked for by identity, never by paging and searching: the list
+      // endpoint truncates at its default limit newest-first, so a batch
+      // scan pushing newer groups in front of this one used to drop it off
+      // the page and render a scanned group as "not scanned".
       const cve = { group: null, error: null };
       const tname = d.target && d.target.name;
       const tver =
         d.target && d.target.version != null ? String(d.target.version) : null;
       if (tname && tver) {
         try {
-          const groups = (await apiGet("/cve/v1/groups")) || [];
-          cve.group =
-            groups.find((g) => g.source_name === tname && g.version === tver) || null;
+          const q = new URLSearchParams({ source_name: tname, version: tver });
+          const groups = (await apiGet(`/cve/v1/groups?${q.toString()}`)) || [];
+          cve.group = groups.length ? groups[0] : null;
         } catch (e) {
           cve.error = String((e && e.message) || e);
         }
@@ -12859,6 +12864,10 @@
     return wrap;
   }
 
+  // Matches cve-api's own fetch cap: the CVE views want the corpus, not
+  // a page.
+  const CVE_CORPUS_LIMIT = 10000;
+
   async function viewCveGroups() {
     const root = h("section");
     root.appendChild(h("h1", null, "CVE"));
@@ -12872,7 +12881,11 @@
     exposureSlot.appendChild(renderLoading());
     const pkgMap = await cveBuildPkgMap();
     try {
-      const groups = (await apiGet("/cve/v1/groups")) || [];
+      // The whole corpus: this view buckets by status client-side and
+      // reports a total, so the endpoint's default page (100, newest
+      // first) would hide every group older than the last batch scan --
+      // including the whole review queue.
+      const groups = (await apiGet(`/cve/v1/groups?limit=${CVE_CORPUS_LIMIT}`)) || [];
       clear(reviewSlot);
       clear(auditSlot);
       const parts = renderCveGroups(groups, pkgMap);
