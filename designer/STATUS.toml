@@ -2,8 +2,45 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-09-06"
+last_updated = "2026-09-07"
 notes = """
+2026-09-07 (the promotion gate stops reopening the malware journal):
+malware_scan::promotion_gate and already_scanned each called
+mal::open_or_init per invocation. That is not a cheap open -- it
+applies migrations and upserts all 16 compiled-in rules into
+malware_rules -- and http::proposal_gates takes the gate once per
+pending proposal in the closure, with the SPA re-taking the whole
+sweep after every approval.
+
+Profiled live during a 500+ proposal approval wave in
+rustc-1.98.1-epoch-common-2: designer-api at ~1,840 opens/sec of
+/var/lib/dispatcher/malware/journal.sqlite and ~17,500 F_SETLK/sec,
+holding ~30% of a core. The failing newfstatat pairs were the
+giveaway -- 7,353 -wal and 7,353 -journal probes in 4 seconds is
+SQLite checking for sidecars on every connection open. A read path
+was issuing roughly 18,000 writes a second.
+
+One connection per journal directory is held for the life of the
+process now (GATE_JOURNALS) and shared by both read paths. A/B over
+2000 calls: 157us/call open-per-call, 5us/call shared, 31x.
+
+scan_recipe_sources deliberately keeps opening its own: it holds the
+connection across a whole scan, and sharing would park every
+concurrent gate check behind it.
+
+Holding a connection open does not pin the view -- SQLite resolves
+each query against the file's committed state -- so the scanner's and
+the backfill sweep's writes on their own connections are still
+visible. a_superseded_ruleset_does_not_count_as_covered and
+a_benign_recipe_scans_clean_and_is_not_rescanned already covered that
+incidentally; the_shared_gate_connection_sees_writes_made_on_another_one
+now names it.
+
+Not addressed: proposal_gates is O(pending) per request and the SPA
+takes it after every approval, so a wave of N approvals previews
+~N^2/2 gates. The per-call cost is now small enough that the sweep is
+no longer the bottleneck, but the shape is still quadratic.
+
 2026-09-06 (the scan gate can enumerate a zip): source_scan detected
 gzip/xz/bzip2/zstd and fell through to "plain tar" for everything
 else, so an .xpi -- a zip -- reached the tar reader and died on
