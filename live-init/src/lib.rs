@@ -48,10 +48,37 @@ pub const NEWROOT: &str = "/newroot";
 
 /// Where the lower and the persistence mount are moved to in the new root, so
 /// a booted system can still see what it is running from. Under `/run`
-/// because they are runtime state, and because `/run` is a tmpfs on the new
-/// root whose mount points cost nothing in the image.
+/// because they are runtime state and their mount points cost nothing in a
+/// read-only image.
+///
+/// That only works because this init mounts `/run` itself -- see [`RUN`].
 pub const RUN_LOWER: &str = "run/live/lower";
 pub const RUN_PERSIST: &str = "run/live/persist";
+
+/// `/run` in the new root, which this init mounts before moving anything into
+/// it.
+///
+/// Load-bearing and easy to get backwards. systemd mounts a fresh tmpfs on
+/// `/run` during early boot *unless* one is already mounted there, and a fresh
+/// one shadows everything moved in beforehand -- the mounts stay alive and
+/// become unreachable, so `/run/live/persist` simply is not there and nothing
+/// says why. Mounting it here means systemd finds `/run` already a tmpfs and
+/// adopts it.
+pub const RUN: &str = "run";
+
+/// What systemd would have mounted `/run` with, matched so that adopting ours
+/// is indistinguishable from mounting its own.
+pub const RUN_OPTIONS: &str = "mode=0755,size=20%,nr_inodes=800k";
+
+/// The disk the root and persistence partitions were found on, recorded for
+/// the booted system.
+///
+/// systemd-repart resolves its target from the block device backing the root
+/// filesystem, and an overlay has none -- it exits 76, "cannot find the root
+/// block device", which its unit counts as success. So the partition never
+/// grows and the failure is silent. This init is the one component that knows
+/// the answer, having read the GPT to find the partitions in the first place.
+pub const RUN_DISK: &str = "run/live/disk";
 
 /// The real init, exec'd after the switch.
 pub const REAL_INIT: &str = "/usr/lib/systemd/systemd";
@@ -169,7 +196,11 @@ pub fn run(sys_block: &Path, dev: &Path) -> Result<std::convert::Infallible, Err
     mount::overlay(newroot, lower, &upper_dir, &work_dir)
         .map_err(|e| Error::Io("mount overlay".into(), e))?;
 
-    carry_mounts_into(newroot, upper.is_persistent())?;
+    carry_mounts_into(
+        newroot,
+        upper.is_persistent(),
+        gpt::disk_of(&root_node).as_deref(),
+    )?;
 
     Err(Error::Io(
         "switch_root".into(),
@@ -231,8 +262,14 @@ fn prepare_upper(upper: &Upper) -> Result<(PathBuf, PathBuf), Error> {
     Ok((upper_dir, work_dir))
 }
 
-/// Move the lower and the persistence mount into the new root.
-fn carry_mounts_into(newroot: &Path, persistent: bool) -> Result<(), Error> {
+/// Move the lower and the persistence mount into the new root, on a `/run`
+/// this init mounts so that systemd adopts it rather than shadowing it.
+fn carry_mounts_into(newroot: &Path, persistent: bool, disk: Option<&Path>) -> Result<(), Error> {
+    let run = newroot.join(RUN);
+    std::fs::create_dir_all(&run).map_err(|e| Error::Io(format!("mkdir {}", run.display()), e))?;
+    mount::mount("tmpfs", &run, "tmpfs", 0, RUN_OPTIONS)
+        .map_err(|e| Error::Io(format!("mount tmpfs on {}", run.display()), e))?;
+
     let mut moves = vec![(PathBuf::from(LOWER), newroot.join(RUN_LOWER))];
     if persistent {
         moves.push((PathBuf::from(PERSIST), newroot.join(RUN_PERSIST)));
@@ -241,6 +278,16 @@ fn carry_mounts_into(newroot: &Path, persistent: bool) -> Result<(), Error> {
         std::fs::create_dir_all(&to).map_err(|e| Error::Io(format!("mkdir {}", to.display()), e))?;
         mount::move_mount(&from, &to)
             .map_err(|e| Error::Io(format!("move {} to {}", from.display(), to.display()), e))?;
+    }
+
+    // Best effort: a system that cannot grow its persistence partition still
+    // boots and still persists, it just does not get the rest of the medium.
+    if let Some(disk) = disk {
+        let path = newroot.join(RUN_DISK);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&path, format!("{}\n", disk.display()));
     }
     Ok(())
 }

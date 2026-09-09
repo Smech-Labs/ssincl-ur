@@ -168,10 +168,59 @@ pub fn partition_node(disk: &Path, index: u32) -> PathBuf {
     disk.with_file_name(format!("{name}{sep}{index}"))
 }
 
+/// The whole-disk node a partition node belongs to: the inverse of
+/// [`partition_node`].
+///
+/// Needed because the booted system has to be told which disk to repartition,
+/// and the only component that knows is this one -- systemd-repart derives its
+/// target from the block device backing the root filesystem, and an overlay
+/// root has none.
+///
+/// Returns `None` when `node` does not look like a partition, rather than
+/// guessing: naming the wrong disk to a repartitioning tool is worse than
+/// naming none.
+pub fn disk_of(node: &Path) -> Option<PathBuf> {
+    let name = node.file_name()?.to_string_lossy().into_owned();
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    if stem.len() == name.len() || stem.is_empty() {
+        return None;
+    }
+    // "nvme0n1p3" -> "nvme0n1p" -> "nvme0n1"; "sda2" -> "sda", untouched.
+    let stem = match stem.strip_suffix('p') {
+        Some(before) if before.ends_with(|c: char| c.is_ascii_digit()) => before,
+        _ => stem,
+    };
+    if stem.is_empty() {
+        return None;
+    }
+    Some(node.with_file_name(stem))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn disk_of_inverts_partition_node() {
+        for disk in ["/dev/sda", "/dev/nvme0n1", "/dev/mmcblk0", "/dev/vdb"] {
+            let d = Path::new(disk);
+            for index in [1u32, 4, 12] {
+                let part = partition_node(d, index);
+                assert_eq!(
+                    disk_of(&part).as_deref(),
+                    Some(d),
+                    "{part:?} did not map back to {disk}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_whole_disk_node_is_not_mistaken_for_a_partition() {
+        assert_eq!(disk_of(Path::new("/dev/sda")), None);
+        assert_eq!(disk_of(Path::new("/dev/loop0")), Some(PathBuf::from("/dev/loop")));
+    }
 
     /// A GPT header plus a two-entry array, laid out the way a real table is.
     fn table(entry_size: u32, guids: &[[u8; 16]]) -> Vec<u8> {
