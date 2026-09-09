@@ -174,6 +174,46 @@ pub fn recipes_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
     recipes_path(root, &sha).expect("hex of a 32-byte digest is always valid")
 }
 
+/// Compute `<root>/policies/<sha[:2]>/<sha[2:4]>/<sha>` -- the content-addressed
+/// `probes.toml` build-flag policy a build ran under, pinned by a schema-6
+/// provenance record's `probe_policy_sha256` (see
+/// `docs/design/buildroot-attestation.md` "Builder identity"). A sixth sibling
+/// of `data/`, `provenance/`, `license-refs/`, `sources/`, and `recipes/`.
+///
+/// The policy earns its own store for the reason the recipe bundle did: it is a
+/// build input that is NOT in version control (it is per-distro by design, see
+/// `docs/design/probe-config.md`), so a bare hash in the record would be a
+/// dangling reference -- a consumer could prove their policy differs and never
+/// discover how. Storing the text makes `probe_policy_sha256` resolvable.
+/// Only a policy loaded from a file is stored; a build on the compiled-in
+/// default records no sha, because that text IS in version control.
+/// Validates the sha spelling and fails closed, exactly like [`data_path`].
+pub fn policies_path(root: &Path, sha256: &str) -> Result<PathBuf, LayoutError> {
+    if !is_valid_sha256_hex(sha256) {
+        return Err(LayoutError::InvalidSha256(sha256.to_string()));
+    }
+    Ok(root.join("policies")
+        .join(&sha256[..2])
+        .join(&sha256[2..4])
+        .join(sha256))
+}
+
+/// Infallible [`policies_path`] from a raw 32-byte digest.
+pub fn policies_path_for(root: &Path, digest: &[u8; 32]) -> PathBuf {
+    let sha = hex_lower(digest);
+    policies_path(root, &sha).expect("hex of a 32-byte digest is always valid")
+}
+
+/// The URL-path form for a policy blob: `policies/<sha[:2]>/<sha[2:4]>/<sha>`.
+/// Mirrors [`recipes_target_key`] so a remote client fetches the flag contract
+/// by the same content-addressed shard the local store uses.
+pub fn policies_target_key(sha256: &str) -> Result<String, LayoutError> {
+    if !is_valid_sha256_hex(sha256) {
+        return Err(LayoutError::InvalidSha256(sha256.to_string()));
+    }
+    Ok(format!("policies/{}/{}/{}", &sha256[..2], &sha256[2..4], sha256))
+}
+
 /// The URL-path form for a recipe bundle: `recipes/<sha[:2]>/<sha[2:4]>/<sha>`.
 /// Mirrors [`sources_target_key`] so a remote client fetches a bundle by the
 /// same content-addressed shard the local store uses.
@@ -777,6 +817,52 @@ mod tests {
         for other in ["data", "provenance", "license-refs", "sources"] {
             assert!(!rp.starts_with(format!("/srv/repo/{other}")));
         }
+    }
+
+    #[test]
+    fn policies_target_key_matches_policies_path_minus_root() {
+        let key = policies_target_key(SHA).unwrap();
+        let path = policies_path(Path::new("/srv/repo"), SHA).unwrap();
+        let suffix = path
+            .strip_prefix(Path::new("/srv/repo"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(suffix, key);
+    }
+
+    #[test]
+    fn policies_path_rejects_malformed_sha_fail_closed() {
+        for bad in ["", "00", "zz", &SHA[..63], &format!("{}A", &SHA[..63])] {
+            assert_eq!(
+                policies_path(Path::new("/srv/repo"), bad),
+                Err(LayoutError::InvalidSha256(bad.to_string())),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+
+    /// The policy store is its own namespace: a policy sha and a recipe sha
+    /// that happen to collide must not resolve to the same blob.
+    #[test]
+    fn policies_path_is_a_distinct_namespace() {
+        let root = Path::new("/srv/repo");
+        assert_ne!(
+            policies_path(root, SHA).unwrap(),
+            recipes_path(root, SHA).unwrap()
+        );
+        assert!(policies_path(root, SHA)
+            .unwrap()
+            .starts_with("/srv/repo/policies"));
+    }
+
+    #[test]
+    fn policies_path_for_matches_the_hex_spelling() {
+        let digest = [0xabu8; 32];
+        assert_eq!(
+            policies_path_for(Path::new("/srv/repo"), &digest),
+            policies_path(Path::new("/srv/repo"), &"ab".repeat(32)).unwrap()
+        );
     }
 
     #[test]

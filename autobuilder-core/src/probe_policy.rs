@@ -233,6 +233,7 @@ pub struct ProbePolicy {
     hardening: BTreeMap<String, RawFlagSet>,
     probes: BTreeMap<String, ProbeSpec>,
     fingerprint: String,
+    source: String,
 }
 
 impl ProbePolicy {
@@ -286,6 +287,29 @@ impl ProbePolicy {
     /// was built under.
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    /// The policy's own source text -- the bytes `fingerprint` hashes.
+    /// Retained so the dispatcher can publish the flag contract itself into
+    /// the repo's `policies/<sha>` store, which is what makes a record's
+    /// `probe_policy_sha256` resolvable rather than merely comparable. The
+    /// file is per-distro and not in version control, so nothing else can
+    /// reconstruct it after the fact.
+    pub fn source_text(&self) -> &str {
+        &self.source
+    }
+
+    /// True when this policy is byte-identical to the compiled-in default.
+    ///
+    /// The provenance rule rides on this: a builtin-equal policy needs no
+    /// `policies/<sha>` blob and records no `probe_policy_sha256`, because its
+    /// text is already in version control at the builder version the record
+    /// names. Comparing content rather than tracking where the policy was
+    /// loaded from is deliberate -- a distro whose `probes.toml` happens to
+    /// equal the default is in exactly the same position as one with no file
+    /// at all, and should produce the same record.
+    pub fn is_builtin(&self) -> bool {
+        self.fingerprint == ProbePolicy::builtin().fingerprint
     }
 
     /// The `make -j` budget for build phases. Payload compression
@@ -356,6 +380,7 @@ impl ProbePolicy {
             hardening: raw.env.hardening,
             probes,
             fingerprint: sha256_hex(text),
+            source: text.to_string(),
         };
         policy.validate_templates()?;
         Ok(policy)
@@ -1166,6 +1191,34 @@ args = ["$jobs_flag"]
         assert_eq!(a.fingerprint().len(), 64);
         let b = ProbePolicy::parse(MINIMAL).unwrap();
         assert_ne!(a.fingerprint(), b.fingerprint());
+    }
+
+    #[test]
+    fn source_text_is_the_bytes_the_fingerprint_hashes() {
+        let a = ProbePolicy::parse(MINIMAL).unwrap();
+        assert_eq!(a.source_text(), MINIMAL);
+        // Round-trip: the retained text re-parses to the same policy, which
+        // is what makes publishing it a faithful record of the build.
+        let b = ProbePolicy::parse(a.source_text()).unwrap();
+        assert_eq!(a.fingerprint(), b.fingerprint());
+    }
+
+    #[test]
+    fn is_builtin_tracks_content_not_provenance_of_the_load() {
+        assert!(ProbePolicy::parse(DEFAULT_PROBES_TOML).unwrap().is_builtin());
+        assert!(ProbePolicy::builtin().is_builtin());
+        assert!(!ProbePolicy::parse(MINIMAL).unwrap().is_builtin());
+    }
+
+    /// A file whose bytes equal the default is builtin-equal: it needs no
+    /// policies/<sha> blob and records no probe_policy_sha256, exactly like a
+    /// clone with no probes.toml at all.
+    #[test]
+    fn a_file_equal_to_the_default_is_builtin() {
+        let td = tempfile::tempdir().unwrap();
+        let path = td.path().join("probes.toml");
+        std::fs::write(&path, DEFAULT_PROBES_TOML).unwrap();
+        assert!(ProbePolicy::load(&path).unwrap().is_builtin());
     }
 
     #[test]

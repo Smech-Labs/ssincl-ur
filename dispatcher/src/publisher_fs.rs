@@ -287,6 +287,40 @@ impl FilesystemPublisher {
         })?;
         Ok(())
     }
+
+    /// Store the build's `probes.toml` flag policy content-addressed under
+    /// `policies/<sha>`. Same model as `publish_recipe_bundle`: in-memory
+    /// bytes, idempotent, trust riding the stage-key signed provenance record
+    /// that pins this sha as `probe_policy_sha256`.
+    ///
+    /// Callers pass only a non-builtin policy. The compiled-in default is in
+    /// version control at the `builder_version` the record already names, so
+    /// storing a copy of it per repo would be dead weight.
+    pub fn publish_probe_policy(
+        &self,
+        stage_repo: &StageRepoName,
+        sha256: &str,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        let _g = self.lock()?;
+        let root = self.root(stage_repo)?;
+        ensure_root_dir(root)?;
+        let dest = repo_layout::policies_path(root, sha256).map_err(|e| Error::Publish {
+            message: format!("policies_path({sha256}): {e}"),
+        })?;
+        if dest.exists() {
+            return Ok(());
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::Publish {
+                message: format!("mkdir {}: {e}", parent.display()),
+            })?;
+        }
+        repo_layout::atomic_write(&dest, bytes).map_err(|e| Error::Publish {
+            message: format!("write probe policy {}: {e}", dest.display()),
+        })?;
+        Ok(())
+    }
 }
 
 /// Copy `src` to `dst` preferring a reflink (CoW) so a same-filesystem
@@ -767,6 +801,51 @@ mod tests {
         // Idempotent: a second publish of the same content is a no-op.
         publisher.publish_recipe_bundle(&name, &sha, bytes).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+    }
+
+    #[test]
+    fn publish_probe_policy_stores_content_addressed_and_is_idempotent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("stage");
+        let publisher = FilesystemPublisher::new([("stage".to_string(), root.clone())]);
+        let name = StageRepoName::from("stage");
+
+        let bytes = b"schema_version = 1\n[tuning]\njobs = 8\n";
+        let sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes));
+
+        publisher.publish_probe_policy(&name, &sha, bytes).unwrap();
+        let dest = repo_layout::policies_path(&root, &sha).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+
+        // Idempotent: a second publish of the same content is a no-op.
+        publisher.publish_probe_policy(&name, &sha, bytes).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+    }
+
+    /// The stored policy is the flag contract verbatim -- a consumer re-hashing
+    /// the blob must land back on the sha the record pinned, or the store is
+    /// not resolving anything.
+    #[test]
+    fn published_policy_rehashes_to_the_recorded_sha() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("stage");
+        let publisher = FilesystemPublisher::new([("stage".to_string(), root.clone())]);
+        let name = StageRepoName::from("stage");
+
+        let policy = autobuilder_core::ProbePolicy::builtin();
+        let bytes = policy.source_text().as_bytes();
+        let sha = policy.fingerprint().to_string();
+
+        publisher.publish_probe_policy(&name, &sha, bytes).unwrap();
+        let back = std::fs::read(repo_layout::policies_path(&root, &sha).unwrap()).unwrap();
+        assert_eq!(
+            format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&back)),
+            sha
+        );
+        assert!(autobuilder_core::ProbePolicy::parse(
+            std::str::from_utf8(&back).unwrap()
+        )
+        .is_ok());
     }
 
     #[test]

@@ -24,7 +24,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const KIND: &str = "buildroot-attestation";
-pub const SCHEMA: u32 = 5;
+pub const SCHEMA: u32 = 6;
 
 /// One artifact installed into the build sysroot, pinned by content
 /// hash. `payload_sha256` is the replay key (it distinguishes two
@@ -134,6 +134,31 @@ pub struct Header {
     pub published: u64,
     pub env_fingerprint: String,
     pub winning_probe: String,
+    /// Schema 6: the tool tree that produced this record (`ur`). A stable
+    /// identifier, not a version -- it names the producing implementation so a
+    /// record from some other builder is distinguishable at a glance.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub builder: String,
+    /// Schema 6: that tool tree's version -- `version_stamp::VERSION`, the
+    /// release tag or `git describe` of the workspace that built this.
+    /// `env_fingerprint` hashes pkg-build's canonical base env but not
+    /// pkg-build itself, so without this the builder's own code is the one
+    /// input present in every build that the record does not name. Diagnostic,
+    /// not a replay gate: an operator reading a divergence uses it to tell tool
+    /// skew from a genuine reproducibility failure, and `sbom-core` projects it
+    /// into the per-component tool name/version the CISA minimum elements want.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub builder_version: String,
+    /// Schema 6: sha256 (bare hex) of the `probes.toml` flag policy this build
+    /// ran under -- `ProbePolicy::fingerprint()`. The policy file is per-distro
+    /// and deliberately not in version control, so unlike the recipe and the
+    /// sources there is no external record of what it said; the text is
+    /// published content-addressed under `policies/<sha>` so this pins bytes a
+    /// consumer can actually fetch rather than a hash they can only compare.
+    /// Empty when the build ran on the compiled-in default, which IS in version
+    /// control and needs no store entry.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub probe_policy_sha256: String,
 }
 
 /// The `[recipe]` section: what was built, pinned to its registry.
@@ -333,6 +358,9 @@ mod tests {
                 published: 1751200000,
                 env_fingerprint: "sha256:envfp".into(),
                 winning_probe: "make".into(),
+                builder: "ur".into(),
+                builder_version: "v0.3.1-42-gda5cbbe3".into(),
+                probe_policy_sha256: "a".repeat(64),
             },
             recipe: RecipeSection {
                 name: "zstd".into(),
@@ -656,5 +684,65 @@ source_sha256 = \"deadbeef\"\n";
         let text = String::from_utf8(r.signed_bytes()).unwrap();
         let parsed = parse_record(&text).expect("parses");
         assert_eq!(parsed.recipe.recipe_bundle_sha256, None);
+    }
+
+    /// The schema-6 invariant that matters: a record whose builder identity is
+    /// unset must serialize exactly as a schema 1-5 record did. The record is
+    /// signed over these bytes, so a non-preserving addition would invalidate
+    /// every attestation already published.
+    #[test]
+    fn empty_builder_identity_byte_preserves_older_records() {
+        let mut r = record(Vec::new(), Vec::new());
+        r.buildroot.builder = String::new();
+        r.buildroot.builder_version = String::new();
+        r.buildroot.probe_policy_sha256 = String::new();
+        let text = String::from_utf8(r.canonical_bytes()).unwrap();
+        for field in ["builder", "builder_version", "probe_policy_sha256"] {
+            assert!(
+                !text.contains(field),
+                "unset {field} must not serialize: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn builder_identity_round_trips() {
+        let r = record(Vec::new(), Vec::new());
+        let text = String::from_utf8(r.signed_bytes()).unwrap();
+        assert!(text.contains("builder = \"ur\""));
+        assert!(text.contains("builder_version = \"v0.3.1-42-gda5cbbe3\""));
+        let parsed = parse_record(&text).expect("parses");
+        assert_eq!(parsed.buildroot.builder, "ur");
+        assert_eq!(parsed.buildroot.builder_version, "v0.3.1-42-gda5cbbe3");
+        assert_eq!(parsed.buildroot.probe_policy_sha256, "a".repeat(64));
+    }
+
+    /// A pre-schema-6 blob has none of the three fields; it must parse forward
+    /// with them empty rather than failing.
+    #[test]
+    fn schema_5_blob_parses_forward_without_builder_identity() {
+        let mut r = record(Vec::new(), Vec::new());
+        r.buildroot.schema = 5;
+        r.buildroot.builder = String::new();
+        r.buildroot.builder_version = String::new();
+        r.buildroot.probe_policy_sha256 = String::new();
+        let text = String::from_utf8(r.signed_bytes()).unwrap();
+        let parsed = parse_record(&text).expect("parses");
+        assert_eq!(parsed.buildroot.schema, 5);
+        assert!(parsed.buildroot.builder.is_empty());
+        assert!(parsed.buildroot.builder_version.is_empty());
+        assert!(parsed.buildroot.probe_policy_sha256.is_empty());
+    }
+
+    /// An empty `probe_policy_sha256` is meaningful: it says the build ran on
+    /// the compiled-in default, which is in version control. It must not be
+    /// confused with "a policy was used and we forgot to record it".
+    #[test]
+    fn builtin_policy_records_no_policy_sha() {
+        let mut r = record(Vec::new(), Vec::new());
+        r.buildroot.probe_policy_sha256 = String::new();
+        let text = String::from_utf8(r.signed_bytes()).unwrap();
+        assert!(!text.contains("probe_policy_sha256"));
+        assert!(text.contains("builder = \"ur\""), "builder identity survives");
     }
 }

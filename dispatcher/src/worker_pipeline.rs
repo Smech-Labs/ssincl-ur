@@ -1076,6 +1076,11 @@ fn run_real_pipeline(
         }
     };
 
+    let probe_policy_sha256 =
+        pin_probe_policy(autobuilder_core::ProbePolicy::active(), |sha, bytes| {
+            publisher.publish_probe_policy(publish_target, sha, bytes)
+        });
+
     let mut record = build_provenance_record(
         job_id,
         registry,
@@ -1088,6 +1093,7 @@ fn run_real_pipeline(
         source_entries,
         license_ref,
         recipe_bundle_sha256,
+        probe_policy_sha256,
     );
     // Sign the canonical body with the stage key, then store body +
     // [signature] content-addressed by the blob's own sha256.
@@ -2597,6 +2603,42 @@ fn format_installed(p: &pkg_sysroot::InstalledPackage, repo: &str) -> String {
     )
 }
 
+/// The tool tree that produces these records. Stable across versions -- it
+/// names the implementation, while `builder_version` names the build of it.
+const BUILDER: &str = "ur";
+
+/// Pin the flag contract (schema 6): the `probes.toml` this build ran under.
+/// Publishes the policy text via `publish` and returns the sha to record.
+///
+/// Unlike the recipe and the sources, the policy is not in version control (it
+/// is per-distro by design), so a sha alone would be a dangling reference --
+/// the text is published content-addressed so a consumer can fetch what the
+/// hash names.
+///
+/// Two rules, both load-bearing:
+///
+/// - A **builtin-equal** policy publishes nothing and records nothing. Its text
+///   ships in the tree at the `builder_version` the record already carries, so
+///   a per-repo copy would be dead weight.
+/// - A **publish failure records the sha anyway**, where the recipe-bundle path
+///   safely degrades to no pin. Empty here does not mean "unknown", it means
+///   "built on the compiled-in default", so degrading would make the record
+///   assert something false. An unresolvable sha is an incomplete store; an
+///   empty one is a wrong record.
+fn pin_probe_policy(
+    policy: &autobuilder_core::ProbePolicy,
+    publish: impl FnOnce(&str, &[u8]) -> Result<(), Error>,
+) -> String {
+    if policy.is_builtin() {
+        return String::new();
+    }
+    let sha = policy.fingerprint().to_string();
+    if let Err(e) = publish(&sha, policy.source_text().as_bytes()) {
+        eprintln!("provenance: probe policy publish failed, sha pinned unresolved: {e}");
+    }
+    sha
+}
+
 /// Assemble a buildroot-attestation record from the build's hashed
 /// input set, its outputs, and the assembly facts. `source_date_epoch`
 /// and `env_fingerprint` are derived from `pkg-build`'s canonical
@@ -2615,6 +2657,7 @@ fn build_provenance_record(
     sources: Vec<pkg_format::provenance::SourceEntry>,
     license_ref: Vec<pkg_format::provenance::LicenseRef>,
     recipe_bundle_sha256: Option<String>,
+    probe_policy_sha256: String,
 ) -> pkg_format::provenance::Record {
     let release = u32::try_from(recipe.release).unwrap_or(u32::MAX);
     let epoch = pkg_build::canonical_source_date_epoch(
@@ -2641,6 +2684,9 @@ fn build_provenance_record(
                 .unwrap_or(0),
             env_fingerprint,
             winning_probe: winning_probe.to_string(),
+            builder: BUILDER.to_string(),
+            builder_version: version_stamp::VERSION.to_string(),
+            probe_policy_sha256,
         },
         recipe: pkg_format::provenance::RecipeSection {
             name: recipe.name.as_str().to_string(),
@@ -4975,6 +5021,9 @@ mod tests {
                 published: 1751200000,
                 env_fingerprint: "sha256:e".into(),
                 winning_probe: "make".into(),
+                builder: "ur".into(),
+                builder_version: "v0-test".into(),
+                probe_policy_sha256: String::new(),
             },
             recipe: RecipeSection {
                 name: "zstd".into(),
@@ -5798,5 +5847,51 @@ mod tests {
             matches!(&err, Error::Publish { message } if message.contains("runtime-requires closure")),
             "got {err:?}"
         );
+    }
+
+    /// A policy byte-equal to the compiled-in default publishes nothing and
+    /// records nothing: its text is in version control at the recorded
+    /// builder_version, so an empty probe_policy_sha256 is a complete answer.
+    #[test]
+    fn builtin_policy_pins_nothing_and_publishes_nothing() {
+        let mut published = false;
+        let sha = super::pin_probe_policy(autobuilder_core::ProbePolicy::builtin(), |_, _| {
+            published = true;
+            Ok(())
+        });
+        assert_eq!(sha, "");
+        assert!(!published, "the builtin default needs no policies/ blob");
+    }
+
+    #[test]
+    fn a_custom_policy_publishes_its_own_bytes_under_its_fingerprint() {
+        let text = "schema_version = 1\norder = []\n[tuning]\njobs = 9\n";
+        let policy = autobuilder_core::ProbePolicy::parse(text)
+            .expect("a minimal policy parses");
+        let mut seen: Option<(String, Vec<u8>)> = None;
+        let sha = super::pin_probe_policy(&policy, |s, b| {
+            seen = Some((s.to_string(), b.to_vec()));
+            Ok(())
+        });
+        let (pub_sha, bytes) = seen.expect("a non-builtin policy is published");
+        assert_eq!(sha, policy.fingerprint());
+        assert_eq!(pub_sha, sha);
+        assert_eq!(bytes, text.as_bytes(), "the stored blob is the policy verbatim");
+    }
+
+    /// The asymmetry with the recipe bundle: a failed publish must still pin
+    /// the sha. Recording empty would assert "built on the default", which is
+    /// false -- an incomplete store beats a wrong record.
+    #[test]
+    fn a_failed_publish_still_pins_the_sha() {
+        let text = "schema_version = 1\norder = []\n[tuning]\njobs = 9\n";
+        let policy = autobuilder_core::ProbePolicy::parse(text).unwrap();
+        let sha = super::pin_probe_policy(&policy, |_, _| {
+            Err(crate::Error::Publish {
+                message: "disk full".into(),
+            })
+        });
+        assert_eq!(sha, policy.fingerprint());
+        assert!(!sha.is_empty());
     }
 }

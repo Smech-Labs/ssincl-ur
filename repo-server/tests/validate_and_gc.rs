@@ -108,6 +108,9 @@ fn fixture_record(input_payload_sha: &str) -> pkg_format::provenance::Record {
             published: 0,
             env_fingerprint: "e".into(),
             winning_probe: "make".into(),
+            builder: "ur".into(),
+            builder_version: "v0-test".into(),
+            probe_policy_sha256: String::new(),
         },
         recipe: RecipeSection {
             name: "z".into(),

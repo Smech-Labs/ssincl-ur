@@ -267,6 +267,9 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
             "sources_total": record.sources.len(),
             "sources_signature_verified": signed_sources,
             "sources": sources,
+            "builder": record.buildroot.builder,
+            "builder_version": record.buildroot.builder_version,
+            "probe_policy_sha256": record.buildroot.probe_policy_sha256,
         });
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
     } else {
@@ -286,8 +289,38 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
         for line in source_attestation_lines(&record.sources) {
             println!("    {line}");
         }
+        println!("  builder        {}", builder_identity(&record.buildroot));
+        println!("  probe policy   {}", policy_identity(&record.buildroot));
     }
     Ok(())
+}
+
+/// `<builder> <version>` for a schema-6 record. Pre-schema-6 records carry
+/// neither, and say so rather than rendering an empty pair: "unknown" is the
+/// honest reading, because those builds happened before anything recorded it.
+fn builder_identity(h: &pkg_format::provenance::Header) -> String {
+    match (h.builder.as_str(), h.builder_version.as_str()) {
+        ("", "") => "unknown (record predates schema 6)".to_string(),
+        (b, "") => format!("{b} (version unrecorded)"),
+        ("", v) => format!("unknown builder, version {v}"),
+        (b, v) => format!("{b} {v}"),
+    }
+}
+
+/// The flag contract a build ran under. An empty `probe_policy_sha256` on a
+/// schema-6 record means the build used the compiled-in default -- which is in
+/// version control at the recorded builder version, so there is nothing to
+/// fetch. On an older record it means nothing was recorded at all. The two
+/// must not read the same: one is a complete answer, the other is a gap.
+fn policy_identity(h: &pkg_format::provenance::Header) -> String {
+    if !h.probe_policy_sha256.is_empty() {
+        return format!("{} (policies/)", abbrev(&h.probe_policy_sha256));
+    }
+    if h.schema >= 6 {
+        "builtin default".to_string()
+    } else {
+        "unrecorded (record predates schema 6)".to_string()
+    }
 }
 
 /// Render one `verify` text line per source: `<name> <sha-abbrev>` plus
@@ -1566,6 +1599,58 @@ fn read_manifest(path: &Path) -> Result<pkg_format::Manifest, Error> {
 #[cfg(test)]
 mod tests {
 
+    fn hdr(schema: u32, builder: &str, version: &str, policy: &str) -> pkg_format::provenance::Header {
+        pkg_format::provenance::Header {
+            kind: pkg_format::provenance::KIND.into(),
+            schema,
+            build_id: "b".into(),
+            registry: "base".into(),
+            registry_sha: "0".into(),
+            buildroot_repo: "Buildroot-1.5".into(),
+            source_date_epoch: 0,
+            published: 0,
+            env_fingerprint: "sha256:0".into(),
+            winning_probe: "make".into(),
+            builder: builder.into(),
+            builder_version: version.into(),
+            probe_policy_sha256: policy.into(),
+        }
+    }
+
+    #[test]
+    fn builder_identity_renders_every_partial_state() {
+        assert_eq!(
+            super::builder_identity(&hdr(6, "ur", "v0.3.1", "")),
+            "ur v0.3.1"
+        );
+        assert_eq!(
+            super::builder_identity(&hdr(5, "", "", "")),
+            "unknown (record predates schema 6)"
+        );
+        assert_eq!(
+            super::builder_identity(&hdr(6, "ur", "", "")),
+            "ur (version unrecorded)"
+        );
+    }
+
+    /// The distinction the field exists for: "built on the default" and "we
+    /// never recorded it" are different answers and must not render alike.
+    #[test]
+    fn policy_identity_separates_builtin_from_unrecorded() {
+        assert_eq!(
+            super::policy_identity(&hdr(6, "ur", "v0.3.1", "")),
+            "builtin default"
+        );
+        assert_eq!(
+            super::policy_identity(&hdr(5, "", "", "")),
+            "unrecorded (record predates schema 6)"
+        );
+        let sha = "ab".repeat(32);
+        let shown = super::policy_identity(&hdr(6, "ur", "v0.3.1", &sha));
+        assert!(shown.contains("policies/"), "names the store: {shown}");
+        assert!(shown.starts_with(&sha[..8]), "abbreviates the sha: {shown}");
+    }
+
     fn repo_at(base: &std::path::Path, rel: &str, attests: Option<&str>) -> PathBuf {
         let dir = base.join(rel);
         std::fs::create_dir_all(dir.join("metadata")).unwrap();
@@ -1732,6 +1817,9 @@ mod tests {
                 published: 0,
                 env_fingerprint: "sha256:0".into(),
                 winning_probe: "make".into(),
+                builder: "ur".into(),
+                builder_version: "v0-test".into(),
+                probe_policy_sha256: String::new(),
             },
             recipe: RecipeSection {
                 name: "acl".into(),
@@ -2171,6 +2259,9 @@ mod tests {
                 published: 0,
                 env_fingerprint: "sha256:0".into(),
                 winning_probe: "make".into(),
+                builder: "ur".into(),
+                builder_version: "v0-test".into(),
+                probe_policy_sha256: String::new(),
             },
             recipe: RecipeSection {
                 name: "acl".into(),
