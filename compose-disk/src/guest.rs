@@ -22,7 +22,32 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::error::Error;
-use crate::gpt::ROOT_PARTUUID;
+use crate::gpt::{PERSIST_PARTUUID, ROOT_PARTUUID};
+
+/// Where the init binary and the initramfs live in the staged tree.
+///
+/// Both are inside `/usr`, so both are inside the erofs and are readable by
+/// the guest's own boot-manager after an image update -- which is why the
+/// initramfs is placed in the tree at all rather than only on the ESP.
+pub const LIVE_INIT_BIN: &str = "usr/bin/live-init";
+pub const LIVE_INITRAMFS: &str = "usr/lib/live-init/initramfs.img";
+
+/// The shape of the root filesystem.
+///
+/// One flag rather than three because the cmdline, the fstab and the repart
+/// policy have to agree: a read-only root that is described in fstab as a
+/// writable one produces a `-.mount` that fights the overlay, and a writable
+/// root that ships a repart drop-in grows a partition nothing reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootShape {
+    /// A writable ext4 filling its partition. The kernel mounts it directly
+    /// and no initramfs is involved.
+    WritableExt4,
+    /// A read-only compressed erofs with a writable overlay on top, assembled
+    /// by live-init from an initramfs, and a persistence partition that grows
+    /// onto the medium on first boot.
+    ReadOnlyErofs,
+}
 
 /// Per-image identity and policy.
 #[derive(Debug, Clone)]
@@ -52,6 +77,8 @@ pub struct GuestConfig {
     /// Without it the ESP carries no menu and firmware reports no bootable
     /// option, so this defaults on for anything that means to boot itself.
     pub seed_boot_entries: bool,
+    /// Which root shape this image boots. See [`RootShape`].
+    pub root: RootShape,
 }
 
 impl Default for GuestConfig {
@@ -68,6 +95,7 @@ impl Default for GuestConfig {
             boot_timeout: 5,
             boot_extra: 3,
             seed_boot_entries: true,
+            root: RootShape::WritableExt4,
         }
     }
 }
@@ -86,9 +114,30 @@ pub fn default_cmdline() -> String {
     )
 }
 
+/// The cmdline a read-only-root image needs.
+///
+/// `root=` still names the erofs by PARTUUID, but it is live-init that reads
+/// it, not the kernel: an initramfs has no udev, so `/dev/disk/by-partuuid`
+/// does not exist and live-init resolves the GUID by reading each disk's GPT
+/// itself. `ur.persist=` names the partition that becomes the overlay's upper.
+///
+/// If the persistence partition cannot be found or mounted, live-init falls
+/// back to a tmpfs upper and the system boots forgetful rather than not at
+/// all. `ur.volatile` asks for that deliberately.
+pub fn live_cmdline() -> String {
+    format!(
+        "root=PARTUUID={ROOT_PARTUUID} ro rootfstype=erofs \
+         ur.persist=PARTUUID={PERSIST_PARTUUID} console=ttyS0,115200 console=tty0 \
+         systemd.firstboot=off audit=0"
+    )
+}
+
 /// Write every guest fact into the staged tree.
 pub fn apply(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
     bake_boot_config(staging, cfg)?;
+    if cfg.root == RootShape::ReadOnlyErofs {
+        write_repart_drop(staging)?;
+    }
     if cfg.dhcp {
         bake_dhcp_network(staging)?;
     }
@@ -121,17 +170,24 @@ fn write(path: &Path, body: &str) -> Result<(), Error> {
 fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
     let etc = staging.join("etc");
 
-    // The root entry matches the kernel's `root=` exactly, so the fstab
-    // generator's `-.mount` describes the filesystem already mounted rather
-    // than a second name for it.
-    write(
-        &etc.join("fstab"),
-        &format!(
-            "PARTUUID={ROOT_PARTUUID}\t/\text4\tdefaults\t0 1\n\
-             LABEL={}\t/boot\tvfat\tumask=0077,shortname=winnt\t0 2\n",
-            cfg.esp_label
-        ),
-    )?;
+    let boot_line = format!(
+        "LABEL={}\t/boot\tvfat\tumask=0077,shortname=winnt\t0 2\n",
+        cfg.esp_label
+    );
+    let fstab = match cfg.root {
+        // The root entry matches the kernel's `root=` exactly, so the fstab
+        // generator's `-.mount` describes the filesystem already mounted
+        // rather than a second name for it.
+        RootShape::WritableExt4 => {
+            format!("PARTUUID={ROOT_PARTUUID}\t/\text4\tdefaults\t0 1\n{boot_line}")
+        }
+        // No root entry at all. `/` here is an overlay that live-init
+        // assembled before systemd existed, and it has no device to name: an
+        // fstab line for it would describe the erofs underneath instead, and
+        // the generator's `-.mount` would try to make that `/`.
+        RootShape::ReadOnlyErofs => boot_line,
+    };
+    write(&etc.join("fstab"), &fstab)?;
     write(&etc.join("machine-id"), &format!("{}\n", cfg.machine_id))?;
     write(&etc.join("kernel/cmdline"), &format!("{}\n", cfg.cmdline))?;
     write(
@@ -141,9 +197,62 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
              timeout = {}\n\
              extra = {}\n\
              \n\
-             [initrd]\n\
-             tier = \"none\"\n",
-            cfg.boot_timeout, cfg.boot_extra
+             {}",
+            cfg.boot_timeout,
+            cfg.boot_extra,
+            initrd_section(cfg.root, Path::new("/")),
+        ),
+    )
+}
+
+/// boot-manager's `[initrd]` section for a root shape, with paths rooted at
+/// `root`.
+///
+/// The read-only shape uses the *host* tier with a template that copies an
+/// initramfs this crate already built, rather than generating one. That is
+/// what the host tier is for -- boot-manager carries no knowledge of any
+/// specific tool, it runs the argv it is given -- and it means the initramfs
+/// reaches the ESP and the BLS `initrd` line through boot-manager's ordinary
+/// path instead of a special case.
+///
+/// `root` differs between the two callers and that is the whole reason this is
+/// a function. At compose time boot-manager runs on the build host against the
+/// staged tree, so the template must name a staging-absolute path; in the
+/// guest, on a kernel update, it must name a guest-absolute one. Getting that
+/// backwards produces a template that works exactly once.
+fn initrd_section(shape: RootShape, root: &Path) -> String {
+    match shape {
+        RootShape::WritableExt4 => "[initrd]\ntier = \"none\"\n".to_string(),
+        RootShape::ReadOnlyErofs => format!(
+            "[initrd]\ntier = \"host\"\ntemplate = [\"cp\", \"{}\", \"{{output}}\"]\n",
+            root.join(LIVE_INITRAMFS).display()
+        ),
+    }
+}
+
+/// systemd-repart policy: extend the persistence partition onto the medium.
+///
+/// This is what makes a published image smaller than the stick it is written
+/// to. The image ends a megabyte after the persistence partition; on first
+/// boot repart moves the backup GPT to the end of the actual device and grows
+/// the last partition into everything that appeared.
+///
+/// Under `/usr/lib`, not `/etc`: it is image policy, not operator
+/// configuration, and an operator who disagrees can mask it from `/etc`.
+/// Dropping the file here is also what activates the unit at all --
+/// systemd-repart.service is conditioned on one of the repart.d directories
+/// being non-empty.
+fn write_repart_drop(staging: &Path) -> Result<(), Error> {
+    write(
+        &staging.join("usr/lib/repart.d/70-persist.conf"),
+        &format!(
+            "# Grow the live persistence partition onto whatever medium this\n\
+             # image was written to. Written by compose-disk.\n\
+             [Partition]\n\
+             Type=linux-generic\n\
+             UUID={PERSIST_PARTUUID}\n\
+             Label=persist\n\
+             GrowFileSystem=yes\n"
         ),
     )
 }
@@ -297,13 +406,13 @@ pub fn seed_boot_entries(
              timeout     = {}\n\
              extra       = {}\n\
              \n\
-             [initrd]\n\
-             tier = \"none\"\n",
+             {}",
             staging.join("boot").display(),
             cfg.machine_id,
             cfg.cmdline,
             cfg.boot_timeout,
             cfg.boot_extra,
+            initrd_section(cfg.root, staging),
         ),
     )?;
 
@@ -376,6 +485,83 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn the_live_cmdline_names_both_partitions_and_the_root_filesystem_type() {
+        let c = live_cmdline();
+        assert!(c.contains(&format!("root=PARTUUID={ROOT_PARTUUID}")), "{c}");
+        assert!(
+            c.contains(&format!("ur.persist=PARTUUID={PERSIST_PARTUUID}")),
+            "live-init has no other way to find the persistence partition: {c}"
+        );
+        assert!(c.contains("rootfstype=erofs"), "{c}");
+        assert!(c.contains(" ro "), "a compressed erofs cannot be mounted rw: {c}");
+        assert!(!c.contains(" rw "), "{c}");
+    }
+
+    fn live_cfg() -> GuestConfig {
+        GuestConfig {
+            cmdline: live_cmdline(),
+            root: RootShape::ReadOnlyErofs,
+            ..GuestConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_read_only_root_gets_no_fstab_entry_for_slash() {
+        let s = Scratch::new("livefstab");
+        apply(&s.0, &live_cfg()).expect("apply");
+        let fstab = s.read("etc/fstab");
+        assert!(
+            !fstab.contains("\t/\t"),
+            "the overlay root has no device to name in fstab: {fstab}"
+        );
+        assert!(fstab.contains("/boot"), "the ESP entry must survive: {fstab}");
+        assert!(
+            s.read("etc/boot-manager.toml").contains("tier = \"host\""),
+            "a read-only root cannot boot without an initrd"
+        );
+    }
+
+    #[test]
+    fn only_a_read_only_root_ships_a_repart_drop() {
+        let plain = Scratch::new("norepart");
+        apply(&plain.0, &GuestConfig::default()).expect("apply");
+        assert!(
+            !plain.0.join("usr/lib/repart.d/70-persist.conf").exists(),
+            "a writable root would grow a partition nothing reads"
+        );
+        let live = Scratch::new("repart");
+        apply(&live.0, &live_cfg()).expect("apply");
+        let drop = live.read("usr/lib/repart.d/70-persist.conf");
+        assert!(drop.contains(&format!("UUID={PERSIST_PARTUUID}")), "{drop}");
+        assert!(drop.contains("GrowFileSystem=yes"), "{drop}");
+    }
+
+    // The two templates differ only in their root, and swapping them yields a
+    // template that works exactly once -- at compose time, or in the guest,
+    // never both.
+    #[test]
+    fn the_initrd_template_is_rooted_where_boot_manager_will_run() {
+        let guest = initrd_section(RootShape::ReadOnlyErofs, Path::new("/"));
+        assert!(guest.contains("\"/usr/lib/live-init/initramfs.img\""), "{guest}");
+        let compose = initrd_section(RootShape::ReadOnlyErofs, Path::new("/work/staging"));
+        assert!(
+            compose.contains("\"/work/staging/usr/lib/live-init/initramfs.img\""),
+            "{compose}"
+        );
+        for t in [&guest, &compose] {
+            assert!(t.contains("tier = \"host\""), "{t}");
+            assert!(t.contains("{output}"), "boot-manager needs the placeholder: {t}");
+        }
+    }
+
+    #[test]
+    fn a_writable_root_asks_for_no_initrd_at_all() {
+        let s = initrd_section(RootShape::WritableExt4, Path::new("/"));
+        assert!(s.contains("tier = \"none\""), "{s}");
+        assert!(!s.contains("template"), "{s}");
     }
 
     /// No initramfs means the root must be named by PARTUUID -- a bare kernel

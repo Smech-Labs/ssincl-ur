@@ -49,7 +49,10 @@ mod writable_root;
 pub use assemble::{assemble_raw, copy_boot_to_esp, install_bootloader};
 pub use error::Error;
 pub use initramfs::build as build_initramfs;
-pub use guest::{apply as apply_guest_config, default_cmdline, seed_boot_entries, GuestConfig};
+pub use guest::{
+    apply as apply_guest_config, default_cmdline, live_cmdline, seed_boot_entries, GuestConfig,
+    RootShape, LIVE_INITRAMFS, LIVE_INIT_BIN,
+};
 pub use selection::{expand_selection, is_runtime, NON_RUNTIME};
 pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore, RepoChain};
 pub use gpt::{
