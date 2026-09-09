@@ -19,6 +19,28 @@
 //! root (`8304`), so systemd's gpt-auto-generator can find the root without a
 //! `root=` argument once the image boots through a bootloader.
 //!
+//! ## The read-only-root shape
+//!
+//! [`GptLayout::new_with_persist`] adds a fourth partition and inverts how the
+//! root is sized:
+//!
+//! ```text
+//! | MBR | p1 ESP | p2 seed | p3 root erofs | p4 persist | free | backup GPT |
+//! ```
+//!
+//! In the writable-root shape the partition is cut first and the filesystem is
+//! built to fill it. A compressed erofs cannot work that way -- it is built
+//! from the closure and comes out whatever size it comes out -- so there the
+//! image is sized to the content instead of the content to the image.
+//!
+//! The persistence partition is created at [`GptLayout::DEFAULT_PERSIST_BYTES`]
+//! and no larger, because every block of it is a real block in the published
+//! image. systemd-repart extends it to the end of the actual medium on first
+//! boot, which is also what relocates the backup GPT: an image smaller than the
+//! stick it is written to has its backup header in the middle of the device
+//! until repart moves it. That is why the free tail above is deliberate rather
+//! than a rounding artefact.
+//!
 //! The seed partition is optional (`seed_bytes == 0` omits it entirely, and the
 //! remaining offsets are then byte-identical to the two-partition layout). It
 //! exists for images that must provision themselves with no config drive
@@ -73,6 +95,19 @@ pub const ROOT_PARTUUID: &str = "55524c49-4e55-4d00-0000-000000000002";
 const SEED_GUID: &str = "55524c49-4e55-4d00-0000-000000000003";
 const SEED_VOLUME_ID: &str = "5524c149";
 
+/// GPT type code for generic Linux filesystem data. Deliberately not one of
+/// the discoverable-partitions types: `8304` would make gpt-auto-generator
+/// treat the persistence partition as a second root, and the `/var` type would
+/// have systemd mount it at `/var` behind the overlay's back. This partition
+/// has exactly one consumer -- the init, by PARTUUID -- and systemd must leave
+/// it alone.
+const TYPE_PERSIST: &str = "8300";
+
+/// The persistence partition's GUID, and so its `PARTUUID`. The init resolves
+/// it by reading the GPT directly, because an initramfs has no udev and
+/// therefore no `/dev/disk/by-partuuid`.
+pub const PERSIST_PARTUUID: &str = "55524c49-4e55-4d00-0000-000000000004";
+
 /// Where each partition sits inside the image file.
 ///
 /// Pure arithmetic -- no I/O -- so the offsets the formatters and the mounters
@@ -83,6 +118,13 @@ pub struct GptLayout {
     esp_bytes: u64,
     /// Zero means no seed partition at all, not a zero-length one.
     seed_bytes: u64,
+    /// An explicit root size. `None` means the root fills everything between
+    /// the seed and the reserved tail -- the writable-root shape, where the
+    /// filesystem is created to fit the partition. A read-only root is the
+    /// other way round: the erofs exists first and the partition is cut to it.
+    root_bytes: Option<u64>,
+    /// Zero means no persistence partition.
+    persist_bytes: u64,
 }
 
 impl GptLayout {
@@ -94,6 +136,19 @@ impl GptLayout {
     /// reach the 4085 clusters that make it a FAT16 rather than a FAT12, and
     /// the seed documents are a few KiB in any case.
     pub const MIN_SEED_BYTES: u64 = 4 * 1024 * 1024;
+
+    /// Smallest persistence partition worth formatting. Under this an ext4's
+    /// own metadata crowds out the data blocks; it is a floor, not a target,
+    /// because this partition is created small on purpose and grown to the
+    /// medium on first boot.
+    pub const MIN_PERSIST_BYTES: u64 = 32 * 1024 * 1024;
+
+    /// What the persistence partition is created as. Deliberately tiny: every
+    /// block of it costs real bytes in the published image, and systemd-repart
+    /// extends it to the end of the actual device on first boot. Sizing it to
+    /// the image here would spend hundreds of MiB on ext4 metadata describing
+    /// space that the stick may not even have.
+    pub const DEFAULT_PERSIST_BYTES: u64 = 64 * 1024 * 1024;
 
     /// Both sizes must be whole MiB, and the root partition must have room
     /// left after the ESP and the reserved head/tail.
@@ -129,7 +184,79 @@ impl GptLayout {
             total_bytes,
             esp_bytes,
             seed_bytes,
+            root_bytes: None,
+            persist_bytes: 0,
         })
+    }
+
+    /// The read-only-root shape: a root partition cut to an exact size, and a
+    /// persistence partition after it that a live system grows onto the medium.
+    ///
+    /// The root size is an input rather than a result because a compressed
+    /// erofs is built before it is placed -- its size is a property of the
+    /// closure, not of the disk. Everything after `persist_bytes` is left
+    /// unpartitioned on purpose: that free tail is what systemd-repart claims
+    /// on first boot, and it is why the published image can be a fraction of
+    /// the medium it is written to.
+    pub fn new_with_persist(
+        total_bytes: u64,
+        esp_bytes: u64,
+        seed_bytes: u64,
+        root_bytes: u64,
+        persist_bytes: u64,
+    ) -> Result<Self, Error> {
+        if [total_bytes, esp_bytes, seed_bytes, root_bytes, persist_bytes]
+            .iter()
+            .any(|b| b % ALIGN != 0)
+        {
+            return Err(Error::Layout(format!(
+                "total ({total_bytes}), ESP ({esp_bytes}), seed ({seed_bytes}), root \
+                 ({root_bytes}) and persist ({persist_bytes}) sizes must be whole MiB"
+            )));
+        }
+        if seed_bytes != 0 && seed_bytes < Self::MIN_SEED_BYTES {
+            return Err(Error::Layout(format!(
+                "seed partition of {seed_bytes} bytes is under the {} minimum; 0 omits it entirely",
+                Self::MIN_SEED_BYTES
+            )));
+        }
+        if root_bytes == 0 {
+            return Err(Error::Layout(
+                "a read-only root partition needs an explicit non-zero size".into(),
+            ));
+        }
+        if persist_bytes < Self::MIN_PERSIST_BYTES {
+            return Err(Error::Layout(format!(
+                "persistence partition of {persist_bytes} bytes is under the {} minimum",
+                Self::MIN_PERSIST_BYTES
+            )));
+        }
+        let needed = Self::minimum_total(esp_bytes, seed_bytes, root_bytes, persist_bytes);
+        if total_bytes < needed {
+            return Err(Error::Layout(format!(
+                "total {total_bytes} is under the {needed} this layout needs for a \
+                 {esp_bytes}-byte ESP, a {seed_bytes}-byte seed, a {root_bytes}-byte root, \
+                 a {persist_bytes}-byte persistence partition and GPT overhead"
+            )));
+        }
+        Ok(GptLayout {
+            total_bytes,
+            esp_bytes,
+            seed_bytes,
+            root_bytes: Some(root_bytes),
+            persist_bytes,
+        })
+    }
+
+    /// Smallest image that holds these partitions back to back with nothing
+    /// left over. What a caller sizing an image to its content asks for.
+    pub fn minimum_total(
+        esp_bytes: u64,
+        seed_bytes: u64,
+        root_bytes: u64,
+        persist_bytes: u64,
+    ) -> u64 {
+        ALIGN * 2 + esp_bytes + seed_bytes + root_bytes + persist_bytes
     }
 
     pub fn total_bytes(&self) -> u64 {
@@ -161,10 +288,36 @@ impl GptLayout {
         ALIGN + self.esp_bytes + self.seed_bytes
     }
 
-    /// Everything between the ESP and the reserved tail, so the filesystem
-    /// fills its partition exactly.
+    /// The root partition's size: the explicit one when the root is an image
+    /// placed into the disk, otherwise everything between the seed and the
+    /// reserved tail so that a filesystem built in place fills it exactly.
     pub fn root_len(&self) -> u64 {
-        self.total_bytes - self.root_offset() - ALIGN
+        self.root_bytes
+            .unwrap_or(self.total_bytes - self.root_offset() - ALIGN)
+    }
+
+    /// True when this layout carries a persistence partition.
+    pub fn has_persist(&self) -> bool {
+        self.persist_bytes != 0
+    }
+
+    pub fn persist_offset(&self) -> u64 {
+        self.root_offset() + self.root_len()
+    }
+
+    pub fn persist_len(&self) -> u64 {
+        self.persist_bytes
+    }
+
+    /// Space past the last partition and before the reserved tail.
+    ///
+    /// Not waste: this is the room systemd-repart grows the persistence
+    /// partition into on first boot. It is normally zero in the image, because
+    /// an image sized to its own content has nothing spare -- the free space
+    /// that matters appears when the image is written to a medium larger than
+    /// itself, which is the whole point of publishing a small one.
+    pub fn free_tail(&self) -> u64 {
+        self.total_bytes - self.persist_offset() - self.persist_len() - ALIGN
     }
 
     fn esp_first_sector(&self) -> u64 {
@@ -189,6 +342,14 @@ impl GptLayout {
 
     fn root_last_sector(&self) -> u64 {
         (self.root_offset() + self.root_len()) / SECTOR - 1
+    }
+
+    fn persist_first_sector(&self) -> u64 {
+        self.persist_offset() / SECTOR
+    }
+
+    fn persist_last_sector(&self) -> u64 {
+        (self.persist_offset() + self.persist_len()) / SECTOR - 1
     }
 }
 
@@ -265,6 +426,25 @@ pub fn partition(image: &Path, layout: &GptLayout) -> Result<(), Error> {
         format!("{root_no}:root"),
         "-u".into(),
         format!("{root_no}:{ROOT_PARTUUID}"),
+    ]);
+    if layout.has_persist() {
+        let no = root_no + 1;
+        args.extend([
+            "-n".into(),
+            format!(
+                "{no}:{}:{}",
+                layout.persist_first_sector(),
+                layout.persist_last_sector()
+            ),
+            "-t".into(),
+            format!("{no}:{TYPE_PERSIST}"),
+            "-c".into(),
+            format!("{no}:persist"),
+            "-u".into(),
+            format!("{no}:{PERSIST_PARTUUID}"),
+        ]);
+    }
+    args.extend([
         "-U".into(),
         DISK_GUID.into(),
         image.display().to_string(),
@@ -731,6 +911,95 @@ mod tests {
     fn a_too_small_esp_falls_under_the_fat32_floor() {
         assert!(esp_cluster_estimate(64 * 1024 * 1024) < FAT32_MIN_CLUSTERS);
         assert!(esp_cluster_estimate(512 * 1024 * 1024) >= FAT32_MIN_CLUSTERS);
+    }
+
+    fn persisted() -> GptLayout {
+        // 1 GiB root, the shape a compressed erofs of this closure lands near.
+        GptLayout::new_with_persist(
+            4 * GIB,
+            GptLayout::DEFAULT_ESP_BYTES,
+            16 * ALIGN,
+            GIB,
+            GptLayout::DEFAULT_PERSIST_BYTES,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_persistence_partition_follows_the_root_and_leaves_the_tail_free() {
+        let l = persisted();
+        assert!(l.has_persist());
+        assert_eq!(l.root_offset() + l.root_len(), l.persist_offset());
+        assert_eq!(l.root_len(), GIB, "the root is cut to the size it was given");
+        assert_eq!(l.persist_len(), GptLayout::DEFAULT_PERSIST_BYTES);
+        assert_eq!(
+            l.persist_offset() + l.persist_len() + l.free_tail() + ALIGN,
+            l.total_bytes()
+        );
+        assert!(l.free_tail() > 0, "this layout was given room to spare");
+    }
+
+    #[test]
+    fn persist_sector_bounds_are_inclusive_and_aligned() {
+        let l = persisted();
+        assert_eq!(l.persist_first_sector(), l.root_last_sector() + 1);
+        assert_eq!(l.persist_first_sector() % (ALIGN / SECTOR), 0);
+        assert_eq!(
+            l.persist_last_sector() - l.persist_first_sector() + 1,
+            l.persist_len() / SECTOR
+        );
+    }
+
+    // The whole point of the shape: the image is sized to its content, so the
+    // published bytes do not scale with the medium.
+    #[test]
+    fn an_image_sized_to_its_content_has_no_free_tail() {
+        let esp = GptLayout::DEFAULT_ESP_BYTES;
+        let seed = 16 * ALIGN;
+        let root = GIB;
+        let persist = GptLayout::DEFAULT_PERSIST_BYTES;
+        let total = GptLayout::minimum_total(esp, seed, root, persist);
+        let l = GptLayout::new_with_persist(total, esp, seed, root, persist).unwrap();
+        assert_eq!(l.free_tail(), 0);
+        assert_eq!(l.persist_last_sector(), total / SECTOR - ALIGN / SECTOR - 1);
+    }
+
+    #[test]
+    fn a_total_under_the_minimum_is_refused() {
+        let esp = GptLayout::DEFAULT_ESP_BYTES;
+        let persist = GptLayout::DEFAULT_PERSIST_BYTES;
+        let min = GptLayout::minimum_total(esp, 0, GIB, persist);
+        assert!(GptLayout::new_with_persist(min - ALIGN, esp, 0, GIB, persist).is_err());
+        assert!(GptLayout::new_with_persist(min, esp, 0, GIB, persist).is_ok());
+    }
+
+    #[test]
+    fn a_persistence_partition_under_the_minimum_is_refused() {
+        let esp = GptLayout::DEFAULT_ESP_BYTES;
+        let under = GptLayout::MIN_PERSIST_BYTES - ALIGN;
+        assert!(GptLayout::new_with_persist(4 * GIB, esp, 0, GIB, under).is_err());
+        assert!(
+            GptLayout::new_with_persist(4 * GIB, esp, 0, GIB, GptLayout::MIN_PERSIST_BYTES).is_ok()
+        );
+    }
+
+    #[test]
+    fn a_zero_length_root_is_refused_rather_than_filling_the_disk() {
+        let esp = GptLayout::DEFAULT_ESP_BYTES;
+        assert!(
+            GptLayout::new_with_persist(4 * GIB, esp, 0, 0, GptLayout::DEFAULT_PERSIST_BYTES)
+                .is_err()
+        );
+    }
+
+    // The existing shape must be untouched by the fields the new one added.
+    #[test]
+    fn a_writable_root_layout_still_has_no_persistence_partition() {
+        let l = seeded();
+        assert!(!l.has_persist());
+        assert_eq!(l.persist_len(), 0);
+        assert_eq!(l.root_len(), l.total_bytes() - l.root_offset() - ALIGN);
+        assert_eq!(l.persist_offset() + ALIGN, l.total_bytes());
     }
 
     #[test]

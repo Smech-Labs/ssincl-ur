@@ -52,7 +52,8 @@ pub use selection::{expand_selection, is_runtime, NON_RUNTIME};
 pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore, RepoChain};
 pub use gpt::{
     build_root_ext4, create_raw, esp_copy, esp_list, esp_mkdir, format_esp, format_seed, partition,
-    seed_copy, seed_list, to_qcow2, to_raw, GptLayout, ALIGN, ROOT_PARTUUID, SECTOR,
+    seed_copy, seed_list, to_qcow2, to_raw, GptLayout, ALIGN, PERSIST_PARTUUID, ROOT_PARTUUID,
+    SECTOR,
 };
 pub use seed::{write_seed, SeedSpec, DEFAULT_SEED_BYTES, NOCLOUD_LABEL};
 pub use writable_root::{
