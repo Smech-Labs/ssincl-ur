@@ -208,18 +208,19 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
 /// boot-manager's `[initrd]` section for a root shape, with paths rooted at
 /// `root`.
 ///
-/// The read-only shape uses the *host* tier with a template that copies an
+/// The read-only shape uses the *host* tier with a template that copies the
 /// initramfs this crate already built, rather than generating one. That is
-/// what the host tier is for -- boot-manager carries no knowledge of any
-/// specific tool, it runs the argv it is given -- and it means the initramfs
-/// reaches the ESP and the BLS `initrd` line through boot-manager's ordinary
-/// path instead of a special case.
+/// what the host tier is for: boot-manager carries no knowledge of any
+/// specific tool, it runs the argv it is given.
 ///
-/// `root` differs between the two callers and that is the whole reason this is
-/// a function. At compose time boot-manager runs on the build host against the
-/// staged tree, so the template must name a staging-absolute path; in the
-/// guest, on a kernel update, it must name a guest-absolute one. Getting that
-/// backwards produces a template that works exactly once.
+/// This is the *guest's* config only. boot-manager refuses the host tier under
+/// `--offline` -- "the compose pass extracts only vmlinuz, so the module tree
+/// a generator would read is empty" -- which is right in general and wrong for
+/// a template that reads no modules, but it is not a distinction boot-manager
+/// can make from the outside. So the compose pass runs with tier `none` and
+/// [`crate::attach_initrd`] adds the initrd to the entries afterwards, while
+/// the guest, where the module tree is real, uses the host tier normally on
+/// the next kernel update.
 fn initrd_section(shape: RootShape, root: &Path) -> String {
     match shape {
         RootShape::WritableExt4 => "[initrd]\ntier = \"none\"\n".to_string(),
@@ -251,10 +252,63 @@ fn write_repart_drop(staging: &Path) -> Result<(), Error> {
              [Partition]\n\
              Type=linux-generic\n\
              UUID={PERSIST_PARTUUID}\n\
-             Label=persist\n\
-             GrowFileSystem=yes\n"
+             Label=persist\n"
         ),
-    )
+    )?;
+    write_repart_unit(staging)
+}
+
+/// The unit that actually runs repart, because the shipped one cannot.
+///
+/// `systemd-repart.service` resolves its target from the block device backing
+/// the root filesystem. An overlay root has none, so it exits 76 -- "cannot
+/// find the root block device" -- which its own unit lists under
+/// `SuccessExitStatus`. The partition never grows and nothing reports a
+/// problem; the only symptom is a stick that stays the size of the image.
+///
+/// live-init is the one component that knows the answer, having read the GPT
+/// to find the partitions in the first place, and it leaves the disk in
+/// `/run/live/disk`. Growing the filesystem is a second step rather than
+/// repart's `GrowFileSystem=`: the partition is already mounted as the
+/// overlay's upper by the time this runs, and systemd-growfs extends a mounted
+/// ext4 through the kernel's own online-resize ioctl, which is the only way to
+/// grow one that is in use.
+fn write_repart_unit(staging: &Path) -> Result<(), Error> {
+    const UNIT: &str = "live-repart.service";
+    write(
+        &staging.join("etc/systemd/system").join(UNIT),
+        "[Unit]\n\
+         Description=Grow the live persistence partition onto its medium\n\
+         Documentation=man:systemd-repart(8)\n\
+         DefaultDependencies=no\n\
+         ConditionPathExists=/run/live/disk\n\
+         ConditionPathIsMountPoint=/run/live/persist\n\
+         After=systemd-remount-fs.service\n\
+         Before=sysinit.target shutdown.target\n\
+         Conflicts=shutdown.target\n\
+         \n\
+         [Service]\n\
+         Type=oneshot\n\
+         RemainAfterExit=yes\n\
+         ExecStart=/bin/sh -c 'exec systemd-repart --dry-run=no \"$(cat /run/live/disk)\"'\n\
+         ExecStart=/usr/lib/systemd/systemd-growfs /run/live/persist\n\
+         \n\
+         [Install]\n\
+         WantedBy=sysinit.target\n",
+    )?;
+    let dir = staging.join("etc/systemd/system/sysinit.target.wants");
+    std::fs::create_dir_all(&dir).map_err(|source| Error::Io {
+        path: dir.clone(),
+        source,
+    })?;
+    let link = dir.join(UNIT);
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(format!("/etc/systemd/system/{UNIT}"), &link).map_err(|source| {
+        Error::Io {
+            path: link.clone(),
+            source,
+        }
+    })
 }
 
 /// DHCP on anything that looks like ethernet, with networkd enabled.
@@ -406,13 +460,13 @@ pub fn seed_boot_entries(
              timeout     = {}\n\
              extra       = {}\n\
              \n\
-             {}",
+             [initrd]\n\
+             tier = \"none\"\n",
             staging.join("boot").display(),
             cfg.machine_id,
             cfg.cmdline,
             cfg.boot_timeout,
             cfg.boot_extra,
-            initrd_section(cfg.root, staging),
         ),
     )?;
 
@@ -536,7 +590,17 @@ mod tests {
         apply(&live.0, &live_cfg()).expect("apply");
         let drop = live.read("usr/lib/repart.d/70-persist.conf");
         assert!(drop.contains(&format!("UUID={PERSIST_PARTUUID}")), "{drop}");
-        assert!(drop.contains("GrowFileSystem=yes"), "{drop}");
+        // The shipped systemd-repart.service cannot find a block device under
+        // an overlay root, so the growth needs a unit of its own, enabled.
+        let unit = live.read("etc/systemd/system/live-repart.service");
+        assert!(unit.contains("/run/live/disk"), "{unit}");
+        assert!(unit.contains("systemd-growfs /run/live/persist"), "{unit}");
+        assert!(
+            live.0
+                .join("etc/systemd/system/sysinit.target.wants/live-repart.service")
+                .is_symlink(),
+            "the unit is written but never pulled in"
+        );
     }
 
     // The two templates differ only in their root, and swapping them yields a
