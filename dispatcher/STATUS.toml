@@ -27,11 +27,17 @@ published in Common is the approved 2026-08-27 downgrade selecting a
 named pointer over a computed maximum, exactly as
 docs/design/downgrades.md specifies.
 
-Surfaced, not fixed here: knotifications 6.29.0-1 built its non-lang
-leaves identically to 6.28.0-2 (data, debug, debugsrc, dev, lib) and
-shipped zero translations, while kconfig and kcoreaddons bumped to
-6.29.0-1 in the same wave kept theirs. A recipe-side content
-regression, not a dispatcher one.
+Chased down afterward and NOT a defect at any layer: knotifications
+6.29.0-1 shipping zero lang leaves is upstream housekeeping. The 6.28.0
+tarball carried poqm/ with 102 catalogs, but every message in all 102
+was already #~-commented obsolete, so lrelease emitted 30-byte empty
+.qm files -- the lang subpackages existed and contained nothing.
+knotifications has no translatable strings left in src/ (the surviving
+i18n() hits are all in comments and .qdoc). KDE dropped poqm/ and the
+ecm_install_po_files_as_qm(poqm) call from CMakeLists.txt in 6.29.0;
+kconfig and kcoreaddons kept theirs because they still have live
+strings. Nothing consumes knotifications/lang coordinates in any
+composition. No recipe change wanted.
 
 2026-09-07 (the drift hash covers the descriptor directory; a raw disk
 is named .img): two defects that only surface once a composition is more
