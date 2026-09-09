@@ -39,6 +39,7 @@ use compose_core::{
 mod assemble;
 mod error;
 mod guest;
+mod initramfs;
 mod selection;
 mod repo;
 mod gpt;
@@ -47,12 +48,14 @@ mod writable_root;
 
 pub use assemble::{assemble_raw, copy_boot_to_esp, install_bootloader};
 pub use error::Error;
+pub use initramfs::build as build_initramfs;
 pub use guest::{apply as apply_guest_config, default_cmdline, seed_boot_entries, GuestConfig};
 pub use selection::{expand_selection, is_runtime, NON_RUNTIME};
 pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore, RepoChain};
 pub use gpt::{
-    build_root_ext4, create_raw, esp_copy, esp_list, esp_mkdir, format_esp, format_seed, partition,
-    seed_copy, seed_list, to_qcow2, to_raw, GptLayout, ALIGN, PERSIST_PARTUUID, ROOT_PARTUUID,
+    align_up, build_erofs_image, build_root_ext4, create_raw, esp_copy, esp_list, esp_mkdir,
+    format_esp, format_persist, format_seed, partition, place_root_image, seed_copy, seed_list,
+    to_qcow2, to_raw, GptLayout, ALIGN, DEFAULT_ROOT_COMPRESSION, PERSIST_PARTUUID, ROOT_PARTUUID,
     SECTOR,
 };
 pub use seed::{write_seed, SeedSpec, DEFAULT_SEED_BYTES, NOCLOUD_LABEL};

@@ -684,6 +684,146 @@ pub fn build_root_ext4(
     Ok(())
 }
 
+/// Round `bytes` up to the next partition alignment boundary.
+pub fn align_up(bytes: u64) -> u64 {
+    bytes.div_ceil(ALIGN) * ALIGN
+}
+
+/// Default erofs compression for a root image.
+///
+/// Measured on this distribution's own 2.3 GiB root tree, one run each:
+///
+/// ```text
+/// lz4hc          1342 MiB     6s
+/// zstd,level=3   1148 MiB     4s
+/// zstd,level=9   1123 MiB    26s
+/// zstd,level=15  1082 MiB    76s
+/// ```
+///
+/// zstd rather than lz4hc is the decision that matters, and it is free: zstd
+/// at its lowest useful level is both smaller and faster to produce than
+/// lz4hc, and decompresses faster too -- which is the cost a read-only root
+/// pays on every page fault for the life of the system, as against a
+/// compression cost paid once per build.
+///
+/// The level is a much smaller lever than it looks. Past level 3 the curve is
+/// a grind rather than a knee: 6% more for twenty times the time, because the
+/// payload is largely firmware blobs, fonts and already-compressed data. 9 is
+/// the middle -- it takes 84% of what is available for 26 seconds, which fits
+/// inside the compose budget an automatic recompose loop has.
+///
+/// Requires `CONFIG_EROFS_FS_ZIP_ZSTD` in the kernel that mounts it. That is
+/// not a given -- it is off in the upstream defconfig, and erofs-utils will
+/// happily produce an image no kernel here can read.
+pub const DEFAULT_ROOT_COMPRESSION: &str = "zstd,level=9";
+
+/// Build a compressed erofs of `staging` at `out`, returning its size.
+///
+/// Separate from placing it in the image because the size is not known until
+/// the image exists: a compressed erofs comes out whatever size the closure
+/// makes it, and the partition is cut to that. So this runs first and
+/// [`GptLayout::new_with_persist`] takes its result.
+///
+/// Determinism matches compose-slice's uncompressed build: fixed timestamp,
+/// zero UUID, uid/gid normalized. Compression does not change that -- the
+/// encoder is deterministic at a given level -- but the thread count would if
+/// it affected the output, so it is left at the tool's default rather than
+/// pinned to this host's core count.
+pub fn build_erofs_image(staging: &Path, out: &Path, compression: &str) -> Result<u64, Error> {
+    if out.exists() {
+        std::fs::remove_file(out).map_err(|e| Error::io(out, e))?;
+    }
+    let res = Command::new("mkfs.erofs")
+        .arg(format!("-z{compression}"))
+        .arg("-T1")
+        .arg("-U")
+        .arg("00000000-0000-0000-0000-000000000000")
+        .arg("--all-root")
+        .arg(out)
+        .arg(staging)
+        .output()
+        .map_err(|e| spawn_err("mkfs.erofs", e))?;
+    if !res.status.success() {
+        return Err(Error::Tool {
+            tool: "mkfs.erofs".into(),
+            code: compose_core::exit_code(&res.status),
+            stderr: String::from_utf8_lossy(&res.stderr).trim().to_string(),
+        });
+    }
+    Ok(std::fs::metadata(out).map_err(|e| Error::io(out, e))?.len())
+}
+
+/// Write a prebuilt filesystem image into the root partition.
+///
+/// The counterpart to [`build_root_ext4`] for a filesystem that cannot be
+/// built in place. Refuses an image that does not fit rather than truncating
+/// it: a short erofs mounts and then fails on the first read past the end,
+/// which surfaces as unrelated corruption much later.
+pub fn place_root_image(image: &Path, layout: &GptLayout, src: &Path) -> Result<(), Error> {
+    use std::io::{Seek, SeekFrom};
+
+    let len = std::fs::metadata(src).map_err(|e| Error::io(src, e))?.len();
+    if len > layout.root_len() {
+        return Err(Error::Layout(format!(
+            "root image of {len} bytes does not fit the {} byte root partition",
+            layout.root_len()
+        )));
+    }
+    let mut from = std::fs::File::open(src).map_err(|e| Error::io(src, e))?;
+    let mut to = std::fs::OpenOptions::new()
+        .write(true)
+        .open(image)
+        .map_err(|e| Error::io(image, e))?;
+    to.seek(SeekFrom::Start(layout.root_offset()))
+        .map_err(|e| Error::io(image, e))?;
+    std::io::copy(&mut from, &mut to).map_err(|e| Error::io(image, e))?;
+    Ok(())
+}
+
+/// Format the persistence partition in place as an empty ext4.
+///
+/// Empty and small: it holds the overlay's upper and work directories, both of
+/// which the init creates, and systemd-growfs extends the filesystem to the
+/// partition once systemd-repart has extended the partition to the medium.
+///
+/// It has to be pre-formatted here rather than left to repart's `Format=`
+/// because mke2fs is not in the image -- systemd-repart would have nothing to
+/// call. Growing needs no such tool: systemd-growfs speaks to the kernel's own
+/// online-resize ioctl.
+pub fn format_persist(image: &Path, layout: &GptLayout, label: &str) -> Result<(), Error> {
+    if !layout.has_persist() {
+        return Err(Error::Layout(
+            "format_persist on a layout with no persistence partition".into(),
+        ));
+    }
+    const BLOCK_SIZE: u64 = 4096;
+    let blocks = layout.persist_len() / BLOCK_SIZE;
+    let out = Command::new("mke2fs")
+        .arg("-q")
+        .arg("-F")
+        .arg("-t")
+        .arg("ext4")
+        .arg("-b")
+        .arg(BLOCK_SIZE.to_string())
+        .arg("-L")
+        .arg(label)
+        .arg("-U")
+        .arg("00000000-0000-0000-0000-000000000001")
+        .arg("-E")
+        .arg(format!("offset={}", layout.persist_offset()))
+        .arg(image)
+        .arg(blocks.to_string())
+        .output()
+        .map_err(|e| spawn_err("mke2fs", e))?;
+    if !out.status.success() {
+        return Err(Error::Mke2fs {
+            code: compose_core::exit_code(&out.status),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// Publish the assembled raw image as raw bytes at `out`.
 ///
 /// Raw is what a physical medium takes: `dd` and every USB writer expect the
