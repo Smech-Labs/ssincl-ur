@@ -16410,12 +16410,12 @@
       ]),
       h("a", { href: "#/search" }, "search"),
       navGroup("#/upstreams", "supply-chain", [
-        ["#/supply-chain", "rust"],
         ["#/upstreams", "upstreams"],
         ["#/tests", "tests"],
         ["#/license", "license"],
         ["#/cve", "cve"],
         ["#/malware", "malware"],
+        ["#/supply-chain", "rust"],
       ]),
       h("a", { href: "#/topology" }, "topology"),
       h("a", { href: "#/reference" }, "reference"),
