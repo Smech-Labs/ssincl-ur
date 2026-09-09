@@ -2,8 +2,37 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-09-05"
+last_updated = "2026-09-09"
 notes = """
+2026-09-09 (bare-major series dirs: the GNOME desktop was frozen on 48):
+derive_url tracked a series directory keyed by the version's major.minor
+truncation but not one keyed by the BARE major. download.gnome.org holds
+gnome-shell 48.8 under /48/, and major_minor("48.8") is "48.8", which
+never equals the "48" segment -- so a 48.8 -> 50.4 bump derived
+/48/gnome-shell-50.4.tar.xz and 404'd. New bare-major pass (major_of),
+armed only when the major actually changes, so every within-series
+derivation is bit-identical to before. Four regression tests, two of them
+confirmed failing pre-fix with the literal /48/...-50.4 url; the other two
+pin the guards (inert within a series, still shielded behind a `download`
+release-asset dir). 360 lib tests green, crate clippy-clean.
+
+Found by a 10% upstream audit (132 of 1298 rows, both registries). The
+addressing half of the same finding is curation, applied separately: 122
+index rows point at a version-pinned upstream directory and go silently
+"unchanged, failures=0" once upstream opens a new series. It had already
+fired across GNOME -- 52 of 97 rows behind, a full major cycle (48 -> 50)
+on the desktop. 20 of those (major.minor dirs) were repointed at each
+module's cache.json and verified with `check`; the remaining 32 are the
+bare-major shape this commit unblocks. Qt and Xfce carry the same latent
+trap, inert only because their newest series is still the pinned one.
+
+NOT fixed here, filed for the maintainer: index.rs `join` appends to the
+index url rather than resolving relative to it, so an index whose url is a
+file (a cache.json) reports an unusable artifact url. Harmless for the
+rows above because bump derives the url from the recipe, but it is why a
+cache.json index cannot self-heal a wrong series dir through the 404-retry
+path in watch.rs.
+
 2026-09-05 (data-corruption fix, 3e99f613..f36c528c): db.rs
 insert_if_absent bound the last two COLS columns transposed --
 rust_member into last_success and last_success into rust_member. Fixed by

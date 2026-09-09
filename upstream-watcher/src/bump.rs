@@ -606,6 +606,16 @@ fn derive_url(url: &str, pairs: &[(&str, &str)], old_version: &str, new_version:
         (Some(o), Some(n)) => Some((format!("v{o}"), format!("v{n}"), o, n)),
         _ => None,
     };
+    // Same idea one component shorter, for the layouts that key a
+    // series directory by the BARE major: download.gnome.org holds
+    // gnome-shell 48.8 under `/48/`, and 48.8's major.minor truncation
+    // is "48.8", which never matches. Only armed when the major
+    // actually changes, so a within-series bump (48.1 -> 48.8) cannot
+    // reach it and every currently-correct derivation is untouched.
+    let mj = match (major_of(old_version), major_of(new_version)) {
+        (Some(o), Some(n)) if o != n => Some((format!("v{o}"), format!("v{n}"), o, n)),
+        _ => None,
+    };
     let Some((dirs, file)) = url.rsplit_once('/') else {
         return substitute_all(url, pairs);
     };
@@ -624,11 +634,29 @@ fn derive_url(url: &str, pairs: &[(&str, &str)], old_version: &str, new_version:
                         return v_new.clone();
                     }
                 }
+                if let Some((v_old, v_new, old_mj, new_mj)) = &mj {
+                    if seg == old_mj {
+                        return new_mj.clone();
+                    }
+                    if seg == v_old {
+                        return v_new.clone();
+                    }
+                }
             }
             substitute_all(seg, pairs)
         })
         .collect();
     format!("{}/{}", rewritten.join("/"), substitute_all(file, pairs))
+}
+
+/// First dot-separated component when it is pure digits ("48.8" ->
+/// "48"); `None` when the version does not open on a number.
+fn major_of(version: &str) -> Option<String> {
+    let major = version.split('.').next()?;
+    if major.is_empty() || !major.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(major.to_string())
 }
 
 /// First two dot-separated components when both are pure digits
@@ -1036,6 +1064,82 @@ needed = [
             p.new_url,
             "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.3.tar.xz"
         );
+    }
+
+    #[test]
+    fn plan_bare_major_dir_tracks_gnome_series() {
+        // gnome-shell 48.8 -> 50.4: download.gnome.org keys the modern
+        // module dirs by the BARE major, which the major.minor pass
+        // cannot see ("48.8" never equals the "48" segment). Left
+        // unhandled this derived /48/gnome-shell-50.4.tar.xz, a 404,
+        // and the whole GNOME desktop sat on 48 reporting "unchanged".
+        let text = corpus_recipe(
+            "48.8",
+            1,
+            "https://download.gnome.org/sources/gnome-shell/48/gnome-shell-48.8.tar.xz",
+        );
+        let p = plan(&text, Path::new("r"), "50.4").unwrap().unwrap();
+        assert_eq!(
+            p.new_url,
+            "https://download.gnome.org/sources/gnome-shell/50/gnome-shell-50.4.tar.xz"
+        );
+    }
+
+    #[test]
+    fn plan_bare_major_dir_inert_within_one_series() {
+        // The bare-major pass is armed only when the major changes, so
+        // a within-series bump leaves the dir exactly as it was.
+        let text = corpus_recipe(
+            "48.1",
+            1,
+            "https://download.gnome.org/sources/gnome-shell/48/gnome-shell-48.1.tar.xz",
+        );
+        let p = plan(&text, Path::new("r"), "48.8").unwrap().unwrap();
+        assert_eq!(
+            p.new_url,
+            "https://download.gnome.org/sources/gnome-shell/48/gnome-shell-48.8.tar.xz"
+        );
+    }
+
+    #[test]
+    fn plan_bare_major_dir_tracks_a_year_keyed_series() {
+        // gweather-locations keys its dir by the year component.
+        let text = corpus_recipe(
+            "2025.1",
+            1,
+            "https://download.gnome.org/sources/gweather-locations/2025/gweather-locations-2025.1.tar.xz",
+        );
+        let p = plan(&text, Path::new("r"), "2026.2").unwrap().unwrap();
+        assert_eq!(
+            p.new_url,
+            "https://download.gnome.org/sources/gweather-locations/2026/gweather-locations-2026.2.tar.xz"
+        );
+    }
+
+    #[test]
+    fn plan_bare_major_dir_still_shielded_behind_download() {
+        // A release-asset dir carries the tag, not a truncation; the
+        // `download` guard must keep the bare-major pass out of it too.
+        let text = corpus_recipe(
+            "48.8",
+            1,
+            "https://github.com/o/r/releases/download/48/r-48.8.tar.gz",
+        );
+        let p = plan(&text, Path::new("r"), "50.4").unwrap().unwrap();
+        assert_eq!(
+            p.new_url,
+            "https://github.com/o/r/releases/download/48/r-50.4.tar.gz"
+        );
+    }
+
+    #[test]
+    fn major_of_requires_a_numeric_leading_component() {
+        assert_eq!(major_of("48.8").as_deref(), Some("48"));
+        assert_eq!(major_of("48").as_deref(), Some("48"));
+        assert_eq!(major_of("2025.1").as_deref(), Some("2025"));
+        assert_eq!(major_of(".5"), None);
+        assert_eq!(major_of("v48.8"), None);
+        assert_eq!(major_of("x"), None);
     }
 
     #[test]
