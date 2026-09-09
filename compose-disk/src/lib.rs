@@ -46,7 +46,10 @@ mod gpt;
 mod seed;
 mod writable_root;
 
-pub use assemble::{assemble_raw, copy_boot_to_esp, install_bootloader};
+pub use assemble::{
+    assemble_live_raw, assemble_raw, attach_initrd, copy_boot_to_esp, copy_tree_to_esp,
+    install_bootloader, LiveImage, PERSIST_LABEL,
+};
 pub use error::Error;
 pub use initramfs::build as build_initramfs;
 pub use guest::{
@@ -115,6 +118,10 @@ pub struct DiskImageSpec {
     /// leaving the two-partition layout byte-identical to what it was. Set it
     /// for images that boot where no config drive can be attached.
     pub seed: Option<SeedSpec>,
+    /// Which root filesystem shape to build. See [`RootShape`].
+    pub root: RootShape,
+    /// erofs compression for a read-only root. Ignored by the writable shape.
+    pub root_compression: String,
 }
 
 impl Default for DiskImageSpec {
@@ -128,6 +135,8 @@ impl Default for DiskImageSpec {
             root_label: "ur-root".to_string(),
             guest: None,
             seed: None,
+            root: RootShape::WritableExt4,
+            root_compression: DEFAULT_ROOT_COMPRESSION.to_string(),
         }
     }
 }
@@ -154,6 +163,8 @@ pub struct DiskImageComposer<'r, 's> {
     pub guest: Option<GuestConfig>,
     /// The NoCloud seed partition, written after assembly. `None` omits it.
     pub seed: Option<SeedSpec>,
+    pub root: RootShape,
+    pub root_compression: String,
     staging_dir: PathBuf,
     /// Where `finalize` writes the raw image: a sibling of `staging_dir`, so
     /// it is never nested inside the tree being imaged. Same rule as
@@ -184,6 +195,8 @@ pub fn open<'r, 's>(
         root_label: spec.root_label,
         guest: spec.guest,
         seed: spec.seed,
+        root: spec.root,
+        root_compression: spec.root_compression,
         output: raw_output_path(staging_dir),
         staging_dir: staging_dir.to_path_buf(),
         repo,
@@ -223,7 +236,13 @@ impl DiskImageComposer<'_, '_> {
     /// Lay out and fill the raw image. Shared by [`Composer::finalize`] and
     /// [`write_image`] so the two cannot drift.
     fn assemble(&self) -> Result<PathBuf, Error> {
-        let layout = self.gpt_layout()?;
+        let work = self.output.parent().unwrap_or(Path::new(".")).to_path_buf();
+
+        // The initramfs goes in before the guest facts, because boot-manager's
+        // template copies it and boot-manager runs during seeding.
+        if self.root == RootShape::ReadOnlyErofs {
+            self.stage_initramfs()?;
+        }
 
         // Guest facts and the boot menu go in before assembly, because both
         // write into <staging>/boot and the assembly mirrors that onto the ESP
@@ -232,33 +251,71 @@ impl DiskImageComposer<'_, '_> {
         if let Some(guest) = &self.guest {
             guest::apply(&self.staging_dir, guest)?;
             if guest.seed_boot_entries {
-                let work = self.output.parent().unwrap_or(Path::new("."));
-                guest::seed_boot_entries(&self.staging_dir, work, guest)?;
+                guest::seed_boot_entries(&self.staging_dir, &work, guest)?;
+                if self.root == RootShape::ReadOnlyErofs {
+                    assemble::attach_initrd(
+                        &self.staging_dir.join("boot"),
+                        &self.staging_dir.join(guest::LIVE_INITRAMFS),
+                    )?;
+                }
             }
         }
 
-        assemble::assemble_raw(
-            &self.output,
-            &layout,
-            &self.staging_dir,
-            self.bootloader,
-            &self.esp_label,
-            &self.root_label,
-        )?;
+        let layout = match self.root {
+            RootShape::WritableExt4 => {
+                let layout = self.gpt_layout()?;
+                assemble::assemble_raw(
+                    &self.output,
+                    &layout,
+                    &self.staging_dir,
+                    self.bootloader,
+                    &self.esp_label,
+                    &self.root_label,
+                )?;
+                layout
+            }
+            // No layout beforehand: the erofs has to exist before its
+            // partition can be sized, so assemble_live_raw returns the layout
+            // it resolved to rather than taking one.
+            RootShape::ReadOnlyErofs => assemble::assemble_live_raw(&assemble::LiveImage {
+                raw: &self.output,
+                staging: &self.staging_dir,
+                work: &work,
+                bootloader: self.bootloader,
+                size: self.size,
+                esp_bytes: self.esp_bytes,
+                seed_bytes: self.seed.as_ref().map_or(0, |s| s.bytes),
+                esp_label: &self.esp_label,
+                compression: &self.root_compression,
+            })?,
+        };
 
         // After assemble_raw, not inside it: the seed is provisioning input,
         // not part of the boot chain, and keeping it out of assemble_raw means
         // the seed can be rewritten on an already-built image without
         // reformatting anything else.
         if let Some(seed) = &self.seed {
-            let work = self
-                .output
-                .parent()
-                .unwrap_or(Path::new("."))
-                .join("seed-staging");
-            seed::write_seed(&self.output, &layout, &work, seed)?;
+            seed::write_seed(&self.output, &layout, &work.join("seed-staging"), seed)?;
         }
         Ok(self.output.clone())
+    }
+
+    /// Build the initramfs from the staged live-init and put it where
+    /// boot-manager's template will look for it.
+    ///
+    /// The init comes from the closure, like the bootloader and the kernel do.
+    /// A staged tree without it is refused by name rather than producing an
+    /// image that boots to a kernel panic with no init.
+    fn stage_initramfs(&self) -> Result<(), Error> {
+        let init = self.staging_dir.join(guest::LIVE_INIT_BIN);
+        if !init.exists() {
+            return Err(Error::Layout(format!(
+                "a read-only root needs an init at {}, and the staged closure has none;                  add the package that provides it to the composition",
+                init.display()
+            )));
+        }
+        initramfs::build(&self.staging_dir.join(guest::LIVE_INITRAMFS), &init)?;
+        Ok(())
     }
 
     pub fn gpt_layout(&self) -> Result<GptLayout, Error> {

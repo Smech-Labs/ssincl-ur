@@ -64,6 +64,9 @@ pub fn build(out: &Path, init: &Path) -> Result<u64, Error> {
     }
     write_entry(&mut buf, 0, TRAILER, 0, 1, &[]);
 
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+    }
     let mut f = std::fs::File::create(out).map_err(|e| Error::io(out, e))?;
     f.write_all(&buf).map_err(|e| Error::io(out, e))?;
     Ok(buf.len() as u64)

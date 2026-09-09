@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Error;
 use crate::gpt::{self, GptLayout};
-use crate::Bootloader;
+use crate::{Bootloader, DiskSize};
 
 /// Directories systemd-boot and boot-manager expect to find on the ESP.
 /// boot-manager writes loader.conf and the per-kernel entries into them.
@@ -40,10 +40,33 @@ pub fn copy_boot_to_esp(raw: &Path, layout: &GptLayout, staging: &Path) -> Resul
     if !boot.is_dir() {
         return Ok(0);
     }
+    let n = copy_tree_to_esp(raw, layout, &boot)?;
 
+    std::fs::remove_dir_all(&boot).map_err(|source| Error::Io {
+        path: boot.clone(),
+        source,
+    })?;
+    std::fs::create_dir(&boot).map_err(|source| Error::Io {
+        path: boot.clone(),
+        source,
+    })?;
+
+    Ok(n)
+}
+
+/// Copy everything under `tree` onto the ESP, preserving structure.
+///
+/// Split out from [`copy_boot_to_esp`] because the read-only shape cannot
+/// clear `/boot` and copy it in one step: the ESP does not exist yet when the
+/// boot tree has to leave the staging directory, since the image is sized to
+/// an erofs that must be built without a kernel in it.
+pub fn copy_tree_to_esp(raw: &Path, layout: &GptLayout, tree: &Path) -> Result<usize, Error> {
+    if !tree.is_dir() {
+        return Ok(0);
+    }
     let mut dirs = Vec::new();
     let mut files = Vec::new();
-    walk_boot(&boot, &boot, &mut dirs, &mut files)?;
+    walk_boot(tree, tree, &mut dirs, &mut files)?;
 
     // Parents before children: mtools' mmd does not create intermediates.
     dirs.sort();
@@ -57,16 +80,6 @@ pub fn copy_boot_to_esp(raw: &Path, layout: &GptLayout, staging: &Path) -> Resul
     for (src, dest) in &files {
         gpt::esp_copy(raw, layout, src, dest)?;
     }
-
-    std::fs::remove_dir_all(&boot).map_err(|source| Error::Io {
-        path: boot.clone(),
-        source,
-    })?;
-    std::fs::create_dir(&boot).map_err(|source| Error::Io {
-        path: boot.clone(),
-        source,
-    })?;
-
     Ok(files.len())
 }
 
@@ -120,6 +133,174 @@ pub fn assemble_raw(
     copy_boot_to_esp(raw, layout, staging)?;
     gpt::build_root_ext4(raw, layout, staging, root_label)?;
     Ok(())
+}
+
+/// Filesystem label for the persistence partition. Nothing resolves it by
+/// label -- live-init goes by PARTUUID, because an initramfs has no udev --
+/// but a labelled volume is what an operator sees when the stick is plugged
+/// into another machine.
+pub const PERSIST_LABEL: &str = "persist";
+
+/// Add an initrd to every BLS entry in `boot`, copying `initramfs` in beside
+/// each entry's kernel. Returns how many entries were amended.
+///
+/// boot-manager would normally do this through its host initrd tier, but it
+/// refuses that tier under `--offline`: the compose pass extracts only
+/// vmlinuz, so a generator would find an empty module tree. That is a sound
+/// refusal in general and an unnecessary one for a template that reads no
+/// modules, and not a distinction boot-manager can make from outside. So the
+/// compose pass asks for no initrd and this fills it in.
+///
+/// The destination is derived from each entry's own `linux` line rather than
+/// rebuilt from the machine-id and the kernel version. Those are the same
+/// thing until boot-manager changes its layout, and then only one of the two
+/// would follow.
+pub fn attach_initrd(boot: &Path, initramfs: &Path) -> Result<usize, Error> {
+    let entries = boot.join("loader/entries");
+    if !entries.is_dir() {
+        return Ok(0);
+    }
+    let mut amended = 0;
+    let mut dir: Vec<PathBuf> = std::fs::read_dir(&entries)
+        .map_err(|source| Error::Io {
+            path: entries.clone(),
+            source,
+        })?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "conf"))
+        .collect();
+    dir.sort();
+
+    for conf in dir {
+        let body = std::fs::read_to_string(&conf).map_err(|source| Error::Io {
+            path: conf.clone(),
+            source,
+        })?;
+        if body.lines().any(|l| l.starts_with("initrd")) {
+            continue;
+        }
+        let Some(kernel) = body
+            .lines()
+            .find_map(|l| l.strip_prefix("linux").map(str::trim))
+        else {
+            continue;
+        };
+        // The BLS path is ESP-absolute; the file lands beside the kernel.
+        let rel = kernel.trim_start_matches('/');
+        let dest = boot.join(rel).with_file_name("initrd");
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| Error::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        std::fs::copy(initramfs, &dest).map_err(|source| Error::Io {
+            path: dest.clone(),
+            source,
+        })?;
+        let esp_path = format!("/{}", rel.rsplit_once('/').map_or("initrd", |(d, _)| d));
+        let line = format!("initrd    {esp_path}/initrd\n");
+        let mut out = body;
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&line);
+        std::fs::write(&conf, out).map_err(|source| Error::Io {
+            path: conf.clone(),
+            source,
+        })?;
+        amended += 1;
+    }
+    Ok(amended)
+}
+
+/// Everything [`assemble_live_raw`] needs. A struct rather than nine
+/// positional arguments, four of which are sizes.
+pub struct LiveImage<'a> {
+    pub raw: &'a Path,
+    pub staging: &'a Path,
+    /// Scratch space for the intermediate erofs and the stashed boot tree.
+    /// Must not be inside `staging`, which is about to be imaged.
+    pub work: &'a Path,
+    pub bootloader: Bootloader,
+    pub size: DiskSize,
+    pub esp_bytes: u64,
+    pub seed_bytes: u64,
+    pub esp_label: &'a str,
+    pub compression: &'a str,
+}
+
+/// Assemble the read-only-root image, returning the layout it resolved to.
+///
+/// The ordering differs from [`assemble_raw`] in one structural way: there,
+/// the partitions are cut first and the root filesystem is built to fill the
+/// one it is given. Here the root filesystem is built first, because a
+/// compressed erofs is whatever size the closure makes it, and the partition
+/// is then cut to fit -- so no layout exists until the erofs does, which is
+/// also what makes [`DiskSize::Smallest`] meaningful for this shape and not
+/// for the other.
+///
+/// That forces the boot tree out of the staging directory before the ESP it
+/// belongs on has been formatted. It is set aside rather than copied, for the
+/// reason in the module note: a kernel left in `<staging>/boot` is baked into
+/// the root image and then permanently shadowed by the ESP mount.
+pub fn assemble_live_raw(img: &LiveImage) -> Result<GptLayout, Error> {
+    let boot = img.staging.join("boot");
+    let stash = img.work.join("boot-stash");
+    if stash.exists() {
+        std::fs::remove_dir_all(&stash).map_err(|source| Error::Io {
+            path: stash.clone(),
+            source,
+        })?;
+    }
+    if boot.is_dir() {
+        std::fs::create_dir_all(img.work).map_err(|source| Error::Io {
+            path: img.work.to_path_buf(),
+            source,
+        })?;
+        std::fs::rename(&boot, &stash).map_err(|source| Error::Io {
+            path: boot.clone(),
+            source,
+        })?;
+        std::fs::create_dir(&boot).map_err(|source| Error::Io {
+            path: boot.clone(),
+            source,
+        })?;
+    }
+
+    let erofs = img.work.join("root.erofs");
+    let built = gpt::build_erofs_image(img.staging, &erofs, img.compression)?;
+    let root_bytes = gpt::align_up(built);
+
+    let persist_bytes = GptLayout::DEFAULT_PERSIST_BYTES;
+    let total = match img.size {
+        DiskSize::Smallest => {
+            GptLayout::minimum_total(img.esp_bytes, img.seed_bytes, root_bytes, persist_bytes)
+        }
+        DiskSize::Bytes(n) => n,
+    };
+    let layout = GptLayout::new_with_persist(
+        total,
+        img.esp_bytes,
+        img.seed_bytes,
+        root_bytes,
+        persist_bytes,
+    )?;
+
+    gpt::create_raw(img.raw, &layout)?;
+    gpt::partition(img.raw, &layout)?;
+    gpt::format_esp(img.raw, &layout, img.esp_label)?;
+    gpt::esp_mkdir(img.raw, &layout, &ESP_DIRS)?;
+    install_bootloader(img.raw, &layout, img.staging, img.bootloader)?;
+    copy_tree_to_esp(img.raw, &layout, &stash)?;
+    gpt::place_root_image(img.raw, &layout, &erofs)?;
+    gpt::format_persist(img.raw, &layout, PERSIST_LABEL)?;
+
+    // The erofs is now in the image twice over; a gigabyte of work directory
+    // is worth reclaiming. The stash stays -- it is small, and it is what
+    // shows which kernel went on the ESP if the image turns out not to boot.
+    let _ = std::fs::remove_file(&erofs);
+    Ok(layout)
 }
 
 /// Put the bootloader on the ESP, if the staged tree carries one.
