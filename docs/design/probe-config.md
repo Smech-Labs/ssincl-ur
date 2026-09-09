@@ -66,7 +66,7 @@ ships in the Ur Project tree.
 ## Default installation and ownership
 
 The tracked **default** is the reference policy compiled into
-`autobuilder-core` at `autobuilder-core/src/default_probes.toml` (the
+`autobuilder-core` at `autobuilder-core/contrib/factory/probes.toml` (the
 engine embeds it as `ProbePolicy::builtin()` via `include_str!`).
 `make init` copies that one file into place, install-once, the way it
 generates dev keys -- not the way it regenerates `dispatch.toml`:
@@ -76,7 +76,7 @@ generates dev keys -- not the way it regenerates `dispatch.toml`:
 install_default() {
     if [ ! -f "$2" ]; then cp "$1" "$2"; echo "  installed default $2"; fi
 }
-install_default "$(REPO)/autobuilder-core/src/default_probes.toml" \
+install_default "$(REPO)/autobuilder-core/contrib/factory/probes.toml" \
                 "$(CONFIG)/probes.toml"
 ```
 
@@ -91,7 +91,7 @@ re-run would need to refresh. Install once, then hands off.
 Copying the engine's own embedded asset (rather than an inline
 Makefile heredoc or a separate `*.default` file) means there is
 exactly **one** copy of the default policy in version control --
-`default_probes.toml` -- and it is the same bytes the engine falls
+`contrib/factory/probes.toml` -- and it is the same bytes the engine falls
 back to when no per-distro file is installed. So a fresh `make init`
 install and an un-installed clone build identically; there is no drift
 surface between "what ships" and "what the code defaults to." The live
@@ -527,7 +527,7 @@ a probe renders -- and leaves the other probe crates untouched.
 
 ```rust
 impl ProbePolicy {
-    /// Parsed-once reference policy (the embedded default_probes.toml).
+    /// Parsed-once reference policy (the embedded contrib/factory/probes.toml).
     pub fn builtin() -> &'static ProbePolicy;
     /// The active policy: what a caller set, else builtin().
     pub fn active() -> &'static ProbePolicy;
@@ -597,17 +597,23 @@ Two levels, by cost:
   at startup, before any build. That line lands in the job's build
   log, so every build's audit trail names the flag contract that
   produced it.
-- **Manifest embed (deferred).** Embedding the fingerprint in the
-  emitted pkg-meta itself -- so a *consumer* of the artifact, not just
-  the build log, can read which policy built it -- needs a new
-  provenance section in the `pkg-format` wire format (`format.md` is
-  authoritative; the struct/parser/writer/canonical-bytes/conformance
-  vectors all follow). That is a foundation-crate format change, out
-  of scope for the probe work and tracked separately. The per-build
-  buildroot attestation ([`buildroot-attestation.md`](buildroot-attestation.md))
-  is the concrete home for this: its content-addressed record already
-  carries the policy hash (`floor_policy_sha`, deferred), and the
-  canonical embed is a one-line `provenance =` pointer in pkg-meta.
+- **Provenance record (done, schema 6).** The per-build buildroot
+  attestation ([`buildroot-attestation.md`](buildroot-attestation.md))
+  carries the policy hash as `probe_policy_sha256`, and the policy
+  *text* is published content-addressed under `policies/<sha>` so the
+  hash resolves to bytes rather than being merely comparable. A
+  consumer of the artifact, not just whoever holds the build log, can
+  now read and fetch the flag contract that produced it. Empty means
+  the build ran on the compiled-in default, which is in version
+  control at the record's `builder_version`.
+- **Manifest embed (deferred).** Embedding the pointer in the emitted
+  pkg-meta itself -- so the policy is reachable without first resolving
+  the provenance stub -- still needs a new provenance section in the
+  `pkg-format` wire format (`format.md` is authoritative; the
+  struct/parser/writer/canonical-bytes/conformance vectors all follow).
+  The canonical embed is a one-line `provenance =` pointer in pkg-meta.
+  Lower value now that the record carries the hash, and tracked
+  separately.
 
 A build is only reproducible *relative to* the policy it was built
 under; the audit trail must name which one.
@@ -683,7 +689,7 @@ opt-out.
 ## Migration
 
 1. **Done.** `ProbePolicy` + the templating engine + the embedded
-   `default_probes.toml` reproducing *today's* hardcoded flags
+   `contrib/factory/probes.toml` reproducing *today's* hardcoded flags
    byte-for-byte. The existing per-probe `build_plan` tests are the
    oracle: rendered plans are identical to the pre-migration ones.
 2. **Done.** The per-distro wiring: `active()`/`set_active()`/`load()`,

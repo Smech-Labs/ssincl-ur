@@ -296,7 +296,7 @@ The build side loads it: `dispatcher` calls `activate_probe_policy` for both
 the daemon and the worker, which reads `<config-dir>/probes.toml` and calls
 `ProbePolicy::set_active`. The replay side does not. `pkg provenance rebuild`
 never activates a policy, so `ProbePolicy::active()` falls through to
-`builtin()` -- the `default_probes.toml` compiled into `autobuilder-core`.
+`builtin()` -- the `contrib/factory/probes.toml` compiled into `autobuilder-core`.
 Replay therefore uses a *different flag policy than the build*, always, and
 silently.
 
@@ -314,10 +314,33 @@ restores the policy the build ran under instead of falling back to a
 compile-time default. Unlike the builder binary, this is a 13 KB text file
 that the repo can serve, so the content hash is actionable rather than merely
 diagnostic. The address is the sha256 of the file bytes (self-verifying, like
-every other store); `ProbePolicy::fingerprint()` -- which already exists, and
-whose test calls it a "provenance stamp" -- hashes the *parsed* policy and
-stays the right thing for a log line and a semantic-equality check, but the
-bytes are what replay must restore.
+every other store), which is exactly what `ProbePolicy::fingerprint()` already
+returns -- it hashes the policy's *source text*, not the parsed structure, so
+the existing provenance stamp is the content address and no second hash is
+needed. `ProbePolicy::source_text()` retains those bytes for the publisher.
+
+**Landed (schema 6).** The policy is published content-addressed under
+`policies/<sha[:2]>/<sha[2:4]>/<sha>` (`repo_layout::policies_path`, a sixth
+sibling of `data/`, `provenance/`, `license-refs/`, `sources/` and `recipes/`)
+by `FilesystemPublisher::publish_probe_policy`, and pinned by the record's
+`probe_policy_sha256`. Two rules govern the field:
+
+- **A builtin-equal policy stores nothing and records nothing.**
+  `ProbePolicy::is_builtin()` compares *content*, not where the policy was
+  loaded from, so a distro whose `probes.toml` happens to equal the default is
+  in the same position as a clone with no file at all. An empty
+  `probe_policy_sha256` on a schema-6 record therefore means "built on the
+  compiled-in default", which is in version control at the recorded
+  `builder_version` -- a complete answer, not a gap. On a schema 1-5 record the
+  same empty field means nothing was recorded. `pkg provenance verify` renders
+  the two differently for that reason.
+- **A publish failure still records the sha.** Unlike the recipe bundle, this
+  field cannot degrade to empty on error, because empty is not "unknown" here
+  -- it is a positive claim that the default was used. An unresolvable sha is
+  an incomplete store; an empty one is a false record.
+
+Replay restoring the policy from the store (rather than falling through to
+`builtin()`) is the remaining half and is not yet wired.
 
 Inlining the policy text into the record was considered and rejected for the
 same reason the recipe is a bundle rather than inlined sections: it bloats

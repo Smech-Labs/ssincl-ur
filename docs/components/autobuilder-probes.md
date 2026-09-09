@@ -84,7 +84,7 @@ Each probe crate exports a `pub fn probe() -> impl Probe`.
 
 ## Probe precedence (best-probe-wins)
 
-When more than one probe's `applies()` is true for a single source tree, exactly one wins and runs; the rest are ignored. The winner is the highest-precedence applying probe, where precedence is a fixed global total order carried by the `order` key in the `ProbePolicy` file (`autobuilder-core/src/default_probes.toml`, the same file `make init` installs to `data/config/probes.toml`):
+When more than one probe's `applies()` is true for a single source tree, exactly one wins and runs; the rest are ignored. The winner is the highest-precedence applying probe, where precedence is a fixed global total order carried by the `order` key in the `ProbePolicy` file (`autobuilder-core/contrib/factory/probes.toml`, the same file `make init` installs to `data/config/probes.toml`):
 
 ```toml
 order = [

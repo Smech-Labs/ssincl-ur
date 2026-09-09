@@ -134,7 +134,7 @@ model.
 - Best-probe-wins: when several probes `applies()`, only the
   highest-precedence one runs and the rest are ignored (since 2026-06-02;
   there is no blanket overlap-is-error). Precedence is the `order` key in
-  the probe policy (`default_probes.toml`: cargo > meson > cmake >
+  the probe policy (`contrib/factory/probes.toml`: cargo > meson > cmake >
   autotools > ... > make). A recipe overrides the default selection with a
   `[probes]` block in `recipe.toml`:
 
