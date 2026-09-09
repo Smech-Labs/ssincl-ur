@@ -3,8 +3,47 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-09-07"
+last_updated = "2026-09-08"
 notes = """
+2026-09-08 (the rust supply-chain view): #/supply-chain and GET
+/local/supply-chain, three gates over the rustlib: graph that were
+each run by hand before. Coherence reads metadata/resolve-index --
+never the manifest tree, which is the ~57,800-openat shape recorded
+below -- and reports dangling exact-hash requires, the flush
+predictor. Wave heads mirror designer's incomplete_plans, including
+that an Abandoned member leaves the denominator, and list only
+active/paused closures: a first cut listed all ten and buried the two
+live waves under eight abandoned ones.
+
+Recipe drift was specified as a diff of each promoted recipe against
+its predecessor commit in the registry git repo. It is not built that
+way. A schema-5 provenance record pins the recipe a build ran by
+recipe_bundle_sha256, and recipe_bundle::address recomputes that
+address from a tree on disk, so drift is one hash comparison per
+package with no history and no subprocess. Comparing addresses also
+covers the whole tree -- a dropped comment and a dropped patches/
+entry both count, and each has silently degraded a recipe here while
+a parsed-field comparison passed.
+
+The sweep is driven from the already-decoded index, so the release
+compared is the current one by definition. That is not incidental: a
+first pass picked "newest on disk" with a hand-rolled comparator and
+reported three false drifts, having ordered openssh 10.4p1-10 above
+10.5p1-1.
+
+Live: Common 1205 packages compared, 1084 clean, 120 unpinned (pre
+schema-5 records pin no recipe), 1 orphaned -- sqlite, whose recipe
+moved to base while the package stayed published in Common. Base is
+56 of 92 unpinned. Zero modified. Coherence: 19,701 manifests, 453
+crates, 1,490 edges, 0 dangling. Full eleven-repo request 1.6s.
+
+Two producer-side gaps this surfaced, both autobuilder-core's and
+neither actionable here: provenance writes registry_sha = "" on every
+record, so nothing joins a package to a registry revision (which is
+why "what did this recipe lose" is not a gate); and no manifest field
+carries the rust n-v-r a crate was built against, which is why there
+is no epoch axis.
+
 2026-09-07 (the closures list stops re-parsing every recipe.toml):
 follow-up to the footprint note below, and a correction to it. That
 note blamed the request's remaining file opens on load_open_blocks
