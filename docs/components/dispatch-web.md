@@ -100,12 +100,20 @@ one binary:
   is which member the set is still waiting for; the per-state target
   counts on the closure do not answer it, because one closure can hold
   several plans plus unplanned targets.
-  **Recipe drift** reports, for each promoted recipe, what its content
-  lost against the predecessor commit: dropped keys, dropped sections,
-  `[[patch]]` entries and comment lines. A regenerated recipe that
-  sheds a `[deps.subpackage_requires]` block or a WHY comment builds
-  green and publishes wrong -- nothing downstream can see it, and the
-  diff against the previous commit is the only thing that does.
+  **Recipe drift** compares, per package, the recipe tree the published
+  build was actually cut from against the registry's tree today. A
+  schema-5 provenance record pins the build's recipe by
+  `recipe_bundle_sha256`, and `recipe-bundle`'s addresser recomputes
+  that same address from a tree on disk, so the check is one hash
+  comparison per package -- no history, no diff, no subprocess. A
+  regenerated recipe that sheds a `[deps.subpackage_requires]` block or
+  a WHY comment builds green and publishes wrong, and nothing
+  downstream can see it. Rows are classed `modified`, `unbuilt` (a
+  recipe with nothing published), `orphaned` (a published package whose
+  recipe is gone) and `unreadable`. A record older than schema 5 pins
+  no recipe at all; those are counted `unpinned` rather than folded
+  into either clean or broken, because a package built before the
+  attestation upgrade is neither.
   All three are read-only reporting; acting on a finding stays a
   designer-api call through the RBAC proxy, not a button here.
 - **No epoch axis, deliberately.** "Which crates are stale against the
@@ -168,9 +176,9 @@ one binary:
   `GET /local/supply-chain` answers the three gates above from three
   sources it already has on disk: each stage repo's
   `metadata/resolve-index` for the `rustlib:` graph, the designer
-  journal for wave heads, and the recipe registry's git history for
-  recipe drift. It takes `?repo=<name>` to narrow the graph to one
-  repo, the same way `/local/packages` does.
+  journal for wave heads, and the recipe registry plus each repo's
+  provenance store for recipe drift. It takes `?repo=<name>` to narrow
+  to one repo, the same way `/local/packages` does.
   `GET /local/trust`
   reads the rest of the TUF metadata in the same directory
   (root + snapshot + timestamp + targets) and projects versions
@@ -510,7 +518,26 @@ opaque byte streams.
   itself consumes, so coherence here cannot disagree with what
   `pkg-resolve` will do at install time. A repo with no
   `resolve-index` reports as unavailable rather than falling back to a
-  walk.
+  walk. Drift is driven from the same decoded set, so the build it
+  compares is the current one by definition and no version comparator
+  of dispatch-web's own -- which could disagree with the resolver's --
+  decides which release to check.
+- **Recipe drift compares bundle addresses, not recipe content.**
+  `recipe_bundle::address` is the canonical addresser, and its input is
+  the whole tree: `recipe.toml`, `patches/`, every in-tree source. A
+  comparison written here instead would have to re-derive that, and the
+  two ways it would get it wrong are both ways this project has already
+  been bitten -- a TOML diff cannot see a dropped comment, and a
+  `recipe.toml` diff cannot see a dropped `[[patch]]`.
+- **Drift is a two-point current-state check, never a history walk.**
+  The registry is a git repo and the temptation is to diff a recipe
+  against its predecessor commit, which is what would catch content
+  silently dropped by a regenerating tool. It is not offered: a
+  provenance record's `registry_sha` is the field that would pin a
+  package to a registry revision, and `autobuilder-core` writes it
+  empty, so there is nothing to join a package to a commit with.
+  Answering "what did this recipe lose" needs that producer-side fix
+  first, not a subprocess on a request path.
 - **Streaming end-to-end.** SSE responses are forwarded byte-stream to
   byte-stream. The proxy must not buffer a full SSE response (it never
   ends).
