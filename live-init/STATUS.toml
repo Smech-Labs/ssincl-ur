@@ -1,9 +1,46 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-disk.md"
-progress_pct = 55
+progress_pct = 75
 last_updated = "2026-09-08"
 notes = """
+2026-09-08 (booted, and two silent failures fixed because of it).
+This init has now assembled a root on a real kernel under UEFI: erofs
+lower, ext4 upper on the persistence partition, overlay, switch_root,
+systemd to a login prompt in under five seconds. progress_pct 55 -> 75,
+phase scaffolded -> implementing. qemu-system-x86_64 arriving on this
+host is what unblocked it; a mount namespace cannot reach switch_root.
+
+Both bugs it found were invisible to the test suite, and both were
+silent at runtime rather than loud.
+
+The RUN_LOWER comment said the mounts go under /run because /run is a
+tmpfs on the new root. That is backwards -- systemd mounts that tmpfs
+itself during early boot, over whatever is already there. The moved
+mounts stayed alive and became unreachable, so /run/live/persist was
+simply absent with nothing anywhere saying why. Mounting /run here, with
+systemd's own options, makes systemd adopt it instead.
+
+systemd-repart resolves its target from the block device backing the
+root filesystem. An overlay root has none: repart exits 76, "cannot find
+the root block device", which systemd-repart.service lists under
+SuccessExitStatus. So the persistence partition never grew and every
+layer reported success. This init is the only component that knows the
+answer, having read the GPT to find the partitions at all, so it now
+writes the disk node to /run/live/disk; compose-disk's live-repart.service
+acts on it. Verified: 64 MiB to 2.4 GiB on a 4 GiB medium.
+
+gpt::disk_of inverts partition_node for that, returning None rather than
+guessing on anything that does not look like a partition -- naming the
+wrong disk to a repartitioning tool is worse than naming none.
+
+Unchanged blocker: nothing packages this crate. compose-disk sources the
+init from the staged closure at usr/bin/live-init, the way it sources
+the bootloader and the kernel, and refuses the shape by name when it is
+absent. The boot above used a statically linked binary placed into the
+tree by hand. A recipe and a maintainer-gated promotion are what close
+that.
+
 2026-09-08: crate scaffolded and implemented in one pass. Maintainer-
 directed: the live-usb image is 3.3 G written and a compressed erofs
 root would take roughly half of that off, but a compressed erofs is

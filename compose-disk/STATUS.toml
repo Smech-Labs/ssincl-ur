@@ -1,9 +1,82 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-disk.md"
-progress_pct = 75
-last_updated = "2026-09-04"
+progress_pct = 82
+last_updated = "2026-09-08"
 notes = """
+2026-09-08 (a read-only compressed root that grows onto its medium).
+filesystem_root = "erofs" is now real on this side: GptLayout gained a
+persistence partition and an explicit root size, gpt gained
+build_erofs_image / place_root_image / format_persist, initramfs.rs
+writes newc cpio directly, guest gained RootShape, and assemble gained
+assemble_live_raw. progress_pct 75 -> 82.
+
+The shape inverts how the root is sized. In the writable-root shape the
+partition is cut first and mke2fs fills it; a compressed erofs is
+whatever size the closure makes it, so the partition is cut to the image
+instead. That is also what finally makes DiskSize::Smallest meaningful
+-- it has been Unimplemented since the crate was scaffolded because
+sizing to content needs a measured tree, and a compressed root measures
+itself.
+
+Measured on this distribution's own live-usb closure: 1703 MiB apparent
+and 1.2 GiB on disk, against 14336 MiB apparent and 2.4 GiB for the ext4
+shape. The apparent figure is the one dispatch-web reports, and it is
+also the number a person waits on when writing a stick.
+
+The persistence partition is created at 64 MiB and grown at first boot,
+not sized to the disk. Sizing it to the disk is the obvious thing and
+costs several hundred MiB of ext4 inode tables describing space the
+medium may not have. The free tail past it is therefore deliberate, and
+so is a backup GPT sitting in the middle of the device until repart
+relocates it.
+
+Compression is zstd, measured rather than assumed. On the real root tree
+lz4hc gives 1342 MiB in 6s, zstd-3 1148 MiB in 4s, zstd-9 1123 MiB in
+26s, zstd-15 1082 MiB in 76s, zstd-19 1078 MiB in 198s. zstd beats lz4hc
+on size AND on build time AND on decompression, so the compressor choice
+is free; the level is a weak lever, and level 19 buys 4 MiB over level 15
+for two extra minutes. DEFAULT_ROOT_COMPRESSION is zstd,level=9. This
+needs CONFIG_EROFS_FS_ZIP_ZSTD, which landed in linux-kernel-stable
+7.1.10-4 -- erofs-utils will otherwise write an image no kernel here can
+mount.
+
+Three things the boot test found that no unit test could:
+
+boot-manager refuses the host initrd tier under --offline ("the compose
+pass extracts only vmlinuz, so the module tree a generator would read is
+empty"). Sound in general, unnecessary for a template that copies a
+prebuilt image and reads no modules, and not a distinction boot-manager
+can make from outside. attach_initrd fills the entries in afterwards;
+the guest's own config still uses the host tier, where the module tree is
+real.
+
+systemd-repart cannot grow anything under an overlay root. It resolves
+its target from the block device backing /, an overlay has none, and it
+exits 76 -- which its own unit counts as success. Silent. live-repart.service
+runs it against the disk live-init recorded, then growfs.
+
+FLAG for the maintainer, not fixable in this lane:
+boot-manager-modules.service fails on a read-only root with "overlay:
+filesystem on /var/lib/boot-manager/kernels/<kver>/upper not supported as
+upperdir". overlayfs will not accept an upperdir that is itself on an
+overlay, and this image's / is one. Two ways out, both outside
+compose-disk: boot-manager puts that upper on a tmpfs (it is pure runtime
+state), or the composition names linux-kernel-stable/mod so the modules
+are ordinary files in the erofs and nothing needs to be mounted at all.
+Until then a read-only-root image boots and runs but has no
+/lib/modules.
+
+Also noted rather than fixed: compose-slice::build_erofs invokes the
+same tool with the same determinism flags and no compression. The
+overlap is about ten lines and the two return different things, so a
+shared helper belongs in compose-core rather than in either crate. Cross-lane.
+
+Still open here: nothing packages live-init, so a composition asking for
+this shape is refused by name today. And pkg-cli still refuses
+filesystem_root = "erofs" at composition_toml.rs -- that half is not in
+this lane either.
+
 2026-09-04 (state recording moved to compose-core; no behaviour change).
 src/state.rs is gone; both composers call compose_core::record_installed
 instead. compose-oci had inherited the same missing-database hole from
