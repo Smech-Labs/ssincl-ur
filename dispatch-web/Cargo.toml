@@ -61,6 +61,12 @@ pkg-format = { path = "../pkg-format" }
 # names to logical; the contents renderer re-encodes before joining the
 # filesystem path. Canonical contract lives in repo-layout.
 repo-layout = { path = "../repo-layout" }
+# Recipe-drift gate (`GET /local/supply-chain`): recompute a recipe
+# tree's deterministic bundle address and compare it to the
+# `recipe_bundle_sha256` a schema-5 provenance record pinned. Using the
+# canonical addresser is the point -- a diff of my own would miss the
+# patches/ entries and comments that the address covers.
+recipe-bundle = { path = "../recipe-bundle" }
 # Local-designer read endpoint (`GET /local/designer`): open
 # designer's SQLite journal read-only, project closure / target /
 # proposal / suggestion / block counts into a flat wire shape.

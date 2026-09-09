@@ -1,8 +1,8 @@
 //! Local rust supply-chain read endpoint.
 //!
 //! `GET /local/supply-chain` -- not proxied. Three gates over the
-//! `rustlib:` graph, each one a check that is run by hand today. Two are
-//! here: **coherence** and **wave heads**. Recipe drift is still to come.
+//! `rustlib:` graph, each one a check that is run by hand today:
+//! **coherence**, **wave heads** and **recipe drift**.
 //!
 //! **Coherence.**
 //! A `rustlib:` require is an exact hash match. There is no compatible
@@ -34,8 +34,36 @@
 //! notably that an `Abandoned` member leaves the denominator, because a
 //! member the operator withdrew is a decision rather than an omission
 //! and must not hold the plan forever.
+//!
+//! **Recipe drift.**
+//! A schema-5 provenance record pins the recipe a build actually ran by
+//! `recipe_bundle_sha256`, and `recipe_bundle::address` recomputes that
+//! same address from a recipe tree on disk. Drift is therefore one hash
+//! comparison per package between the registry's current tree and the
+//! tree the published build was cut from -- no history, no diff, no
+//! subprocess.
+//!
+//! Comparing addresses rather than parsed recipes is the point. A TOML
+//! diff cannot see a dropped comment and a `recipe.toml` diff cannot see
+//! a dropped `patches/` entry, and both of those have silently degraded
+//! a recipe on this instance. The bundle address covers the whole tree,
+//! bytes included, which is exactly what a rebuild would reconstruct.
+//!
+//! A record older than schema 5 carries no `recipe_bundle_sha256` at
+//! all, so drift is not answerable for it. That is reported as its own
+//! total rather than folded into either "clean" or "unreadable": a
+//! package built before the attestation upgrade is not known-good, and
+//! it is not broken either.
+//!
+//! The registry to compare against is read from the record's own
+//! `buildroot.registry` rather than guessed from the repo name, so the
+//! mapping is self-describing. The record's `registry_sha` would pin the
+//! registry commit too, but `autobuilder-core` writes it empty today, so
+//! there is nothing to join a package to a revision with -- which is why
+//! "what was silently dropped between two revisions" is deliberately not
+//! a gate here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use pkg_format::{Manifest, Namespace};
@@ -47,6 +75,10 @@ use serde::Serialize;
 pub struct RepoSpec<'a> {
     pub name: &'a str,
     pub metadata_dir: &'a Path,
+    /// The repo root -- `metadata_dir`'s parent. Drift needs `pkgs/`,
+    /// `provenance/` and the recipe-bundle store, none of which are
+    /// under `metadata/`.
+    pub root: &'a Path,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -56,6 +88,11 @@ pub struct SupplyChainView {
     /// wired; `waves_reason` says why.
     pub waves: Vec<WaveView>,
     pub waves_reason: Option<String>,
+    /// Per repo, keyed by the same `repo` name as `repos`. Kept beside
+    /// coherence rather than nested in it because the two answer from
+    /// different sources -- coherence from the index alone, drift from
+    /// the registry and the provenance store.
+    pub drift: Vec<DriftView>,
 }
 
 /// One lock closure's plans. A closure can hold several plans plus
@@ -154,11 +191,62 @@ pub struct ProviderView {
     pub abi: String,
 }
 
+/// One repo's registry-vs-published recipe comparison.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct DriftView {
+    pub repo: String,
+    pub available: bool,
+    pub reason: Option<String>,
+    pub totals: DriftTotals,
+    /// Only the packages that are not clean. A clean sweep is an empty
+    /// list, so the SPA renders nothing rather than 1200 green rows.
+    pub rows: Vec<DriftRow>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq, Default)]
+pub struct DriftTotals {
+    /// Distinct package names in the repo's current set.
+    pub compared: u64,
+    pub clean: u64,
+    pub modified: u64,
+    pub unbuilt: u64,
+    pub orphaned: u64,
+    /// Built before schema 5, so the record pins no recipe bundle and
+    /// drift is unanswerable until the package is rebuilt. Counted, not
+    /// listed: it is a property of the build era rather than of any one
+    /// recipe, and the repair is a rebuild wave, not a per-package edit.
+    pub unpinned: u64,
+    pub unreadable: u64,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct DriftRow {
+    pub package: String,
+    /// `modified`  -- registry tree and built tree hash differently.
+    /// `unbuilt`   -- a registry recipe with nothing published.
+    /// `orphaned`  -- a published package with no registry recipe.
+    /// `unreadable`-- the provenance chain broke; `detail` says where.
+    pub class: String,
+    pub registry: Option<String>,
+    pub built_version: Option<String>,
+    pub built_release: Option<u32>,
+    pub registry_version: Option<String>,
+    pub registry_release: Option<u32>,
+    /// Bundle addresses either side of a `modified` row.
+    pub built_bundle: Option<String>,
+    pub registry_bundle: Option<String>,
+    pub detail: Option<String>,
+}
+
 /// Load + project every repo, plus the wave heads when a journal is
 /// wired. A repo that cannot be read is reported as unavailable rather
 /// than failing the request: one broken index must not hide the others,
 /// and an unreadable journal must not hide the repos.
-pub fn load_view(repos: &[RepoSpec<'_>], journal: Option<&Path>) -> SupplyChainView {
+pub fn load_view(
+    repos: &[RepoSpec<'_>],
+    journal: Option<&Path>,
+    recipes_root: Option<&Path>,
+) -> SupplyChainView {
     let (waves, waves_reason) = match journal {
         None => (Vec::new(), Some("no designer journal configured".to_string())),
         Some(p) => match load_waves(p) {
@@ -166,10 +254,18 @@ pub fn load_view(repos: &[RepoSpec<'_>], journal: Option<&Path>) -> SupplyChainV
             Err(e) => (Vec::new(), Some(e)),
         },
     };
+    let mut coherence_views = Vec::with_capacity(repos.len());
+    let mut drift_views = Vec::with_capacity(repos.len());
+    for spec in repos {
+        let (c, d) = load_repo(spec, recipes_root);
+        coherence_views.push(c);
+        drift_views.push(d);
+    }
     SupplyChainView {
-        repos: repos.iter().map(|s| load_repo(s)).collect(),
+        repos: coherence_views,
         waves,
         waves_reason,
+        drift: drift_views,
     }
 }
 
@@ -281,22 +377,39 @@ struct PlanAcc {
     waiting_on: Vec<String>,
 }
 
-fn load_repo(spec: &RepoSpec<'_>) -> RepoCoherenceView {
+fn load_repo(
+    spec: &RepoSpec<'_>,
+    recipes_root: Option<&Path>,
+) -> (RepoCoherenceView, DriftView) {
     let path = spec.metadata_dir.join("resolve-index");
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
-        Err(e) => return unavailable(spec.name, format!("{}: {e}", path.display())),
+        Err(e) => {
+            let why = format!("{}: {e}", path.display());
+            return (
+                unavailable(spec.name, why.clone()),
+                drift_unavailable(spec.name, why),
+            );
+        }
     };
     let Some(manifests) = pkg_format::index::decode(&bytes) else {
         // decode() is total: a malformed byte makes the whole blob
         // nothing rather than a partial set, so there is no half-answer
         // to report here.
-        return unavailable(
-            spec.name,
-            format!("{}: not a readable resolution index", path.display()),
+        let why = format!("{}: not a readable resolution index", path.display());
+        return (
+            unavailable(spec.name, why.clone()),
+            drift_unavailable(spec.name, why),
         );
     };
-    coherence(spec.name, &manifests)
+    let drift_view = match recipes_root {
+        None => drift_unavailable(
+            spec.name,
+            "dispatch-web has no layout, so the recipe registry root is unknown".to_string(),
+        ),
+        Some(root) => drift(spec.name, spec.root, root, &manifests),
+    };
+    (coherence(spec.name, &manifests), drift_view)
 }
 
 fn unavailable(repo: &str, reason: String) -> RepoCoherenceView {
@@ -395,6 +508,234 @@ pub(crate) fn coherence(repo: &str, manifests: &[Manifest]) -> RepoCoherenceView
         dangling,
         crates,
     }
+}
+
+fn drift_unavailable(repo: &str, reason: String) -> DriftView {
+    DriftView {
+        repo: repo.to_string(),
+        available: false,
+        reason: Some(reason),
+        totals: DriftTotals::default(),
+        rows: Vec::new(),
+    }
+}
+
+/// Compare every current package's recipe against the registry's.
+///
+/// Driven from the decoded index rather than a walk of `pkgs/`, so the
+/// version and release compared are exactly the current ones and no
+/// version comparator is needed here to pick them -- an ordering of my
+/// own could disagree with the one resolution uses, and a drift gate
+/// that compares the wrong build is worse than none.
+///
+/// Subpackages of one name share a recipe, so the sweep is per name.
+pub(crate) fn drift(
+    repo: &str,
+    repo_root: &Path,
+    recipes_root: &Path,
+    manifests: &[Manifest],
+) -> DriftView {
+    let mut current: BTreeMap<&str, &Manifest> = BTreeMap::new();
+    for m in manifests {
+        current.entry(m.package.name.as_str()).or_insert(m);
+    }
+
+    let mut totals = DriftTotals::default();
+    let mut rows = Vec::new();
+    let mut registries: BTreeSet<String> = BTreeSet::new();
+
+    for (name, m) in &current {
+        totals.compared += 1;
+        match compare_one(repo_root, recipes_root, name, m) {
+            Ok(Compared::Clean(registry)) => {
+                registries.insert(registry);
+                totals.clean += 1;
+            }
+            Ok(Compared::Unpinned(registry)) => {
+                registries.insert(registry);
+                totals.unpinned += 1;
+            }
+            Ok(Compared::Drifted(registry, row)) => {
+                registries.insert(registry);
+                let row = *row;
+                match row.class.as_str() {
+                    "modified" => totals.modified += 1,
+                    _ => totals.orphaned += 1,
+                }
+                rows.push(row);
+            }
+            Err(detail) => {
+                totals.unreadable += 1;
+                rows.push(DriftRow {
+                    package: (*name).to_string(),
+                    class: "unreadable".to_string(),
+                    registry: None,
+                    built_version: Some(m.package.version.clone()),
+                    built_release: Some(m.package.release),
+                    registry_version: None,
+                    registry_release: None,
+                    built_bundle: None,
+                    registry_bundle: None,
+                    detail: Some(detail),
+                });
+            }
+        }
+    }
+
+    // The other direction: a recipe carrying no current package at all.
+    // Only registries this repo's own builds named are swept, so a repo
+    // is never charged with recipes that were never meant for it.
+    for registry in &registries {
+        let dir = recipes_root.join(registry).join("recipes");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if current.contains_key(name.as_str()) {
+                continue;
+            }
+            if !entry.path().join("recipe.toml").is_file() {
+                continue;
+            }
+            let nvr = crate::recipe_nvr::load_nvr(&entry.path()).ok();
+            totals.unbuilt += 1;
+            rows.push(DriftRow {
+                package: name,
+                class: "unbuilt".to_string(),
+                registry: Some(registry.clone()),
+                built_version: None,
+                built_release: None,
+                registry_version: nvr.as_ref().map(|v| v.version.clone()),
+                registry_release: nvr.as_ref().map(|v| v.release),
+                built_bundle: None,
+                registry_bundle: None,
+                detail: None,
+            });
+        }
+    }
+
+    rows.sort_by(|a, b| (&a.class, &a.package).cmp(&(&b.class, &b.package)));
+    DriftView {
+        repo: repo.to_string(),
+        available: true,
+        reason: None,
+        totals,
+        rows,
+    }
+}
+
+enum Compared {
+    Clean(String),
+    Unpinned(String),
+    Drifted(String, Box<DriftRow>),
+}
+
+#[derive(serde::Deserialize)]
+struct ProvenancePointer {
+    provenance: ProvenancePointerBody,
+}
+#[derive(serde::Deserialize)]
+struct ProvenancePointerBody {
+    record: String,
+}
+
+#[derive(serde::Deserialize)]
+struct ProvenanceRecord {
+    buildroot: ProvenanceBuildroot,
+    recipe: ProvenanceRecipe,
+}
+#[derive(serde::Deserialize)]
+struct ProvenanceBuildroot {
+    registry: String,
+}
+#[derive(serde::Deserialize)]
+struct ProvenanceRecipe {
+    /// Schema 5 and up. A record older than that pins no recipe, which
+    /// is a distinct answer from a recipe that has moved.
+    recipe_bundle_sha256: Option<String>,
+}
+
+/// `<name>/<subpkg>/<version>/<release>/<arch>/provenance.toml` ->
+/// record -> `recipe_bundle_sha256` -> the registry tree's own address.
+fn compare_one(
+    repo_root: &Path,
+    recipes_root: &Path,
+    name: &str,
+    m: &Manifest,
+) -> Result<Compared, String> {
+    let pointer_path = repo_root
+        .join("pkgs")
+        .join(name)
+        .join(repo_layout::encode_subpkg_path(&m.package.subpkg))
+        .join(&m.package.version)
+        .join(m.package.release.to_string())
+        .join(&m.package.arch)
+        .join("provenance.toml");
+    let pointer: ProvenancePointer = read_toml(&pointer_path)?;
+    let sha = pointer
+        .provenance
+        .record
+        .strip_prefix("sha256:")
+        .ok_or_else(|| format!("{}: record is not sha256-addressed", pointer_path.display()))?;
+    let record: ProvenanceRecord = read_toml(&cas_path(&repo_root.join("provenance"), sha)?)?;
+
+    let registry = record.buildroot.registry;
+    let Some(built) = record.recipe.recipe_bundle_sha256 else {
+        return Ok(Compared::Unpinned(registry));
+    };
+    let tree = recipes_root.join(&registry).join("recipes").join(name);
+    if !tree.join("recipe.toml").is_file() {
+        return Ok(Compared::Drifted(
+            registry.clone(),
+            Box::new(DriftRow {
+                package: name.to_string(),
+                class: "orphaned".to_string(),
+                registry: Some(registry),
+                built_version: Some(m.package.version.clone()),
+                built_release: Some(m.package.release),
+                registry_version: None,
+                registry_release: None,
+                built_bundle: Some(built),
+                registry_bundle: None,
+                detail: Some(format!("no recipe at {}", tree.display())),
+            }),
+        ));
+    }
+    let here = recipe_bundle::address(&tree)
+        .map_err(|e| format!("address {}: {e}", tree.display()))?;
+    if here == built {
+        return Ok(Compared::Clean(registry));
+    }
+    let nvr = crate::recipe_nvr::load_nvr(&tree).ok();
+    Ok(Compared::Drifted(
+        registry.clone(),
+        Box::new(DriftRow {
+            package: name.to_string(),
+            class: "modified".to_string(),
+            registry: Some(registry),
+            built_version: Some(m.package.version.clone()),
+            built_release: Some(m.package.release),
+            registry_version: nvr.as_ref().map(|v| v.version.clone()),
+            registry_release: nvr.as_ref().map(|v| v.release),
+            built_bundle: Some(built),
+            registry_bundle: Some(here),
+            detail: None,
+        }),
+    ))
+}
+
+fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
+}
+
+fn cas_path(store: &Path, sha: &str) -> Result<std::path::PathBuf, String> {
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("{sha}: not a sha256 hex digest"));
+    }
+    Ok(store.join(&sha[0..2]).join(&sha[2..4]).join(sha))
 }
 
 fn package_of(m: &Manifest) -> String {
@@ -715,7 +1056,7 @@ mod tests {
     fn a_missing_journal_does_not_hide_the_repos() {
         // Coherence is answerable without a journal; the request must
         // still carry it, with the reason on the side.
-        let v = load_view(&[], Some(Path::new("/nonexistent/journal.sqlite")));
+        let v = load_view(&[], Some(Path::new("/nonexistent/journal.sqlite")), None);
         assert!(v.waves.is_empty());
         assert!(v.waves_reason.unwrap().contains("does not exist"));
     }
@@ -725,12 +1066,236 @@ mod tests {
         // "0 dangling" on an unreadable repo would read as a clean bill
         // of health. It has to be distinguishable.
         let dir = std::env::temp_dir().join("dw-sc-missing-index");
-        let v = load_repo(&RepoSpec {
-            name: "Common",
-            metadata_dir: &dir,
-        });
-        assert!(!v.available);
-        assert_eq!(v.totals.dangling, 0);
-        assert!(v.reason.unwrap().contains("resolve-index"));
+        let (coh, dr) = load_repo(
+            &RepoSpec {
+                name: "Common",
+                metadata_dir: &dir,
+                root: dir.parent().unwrap(),
+            },
+            None,
+        );
+        assert!(!coh.available);
+        assert_eq!(coh.totals.dangling, 0);
+        assert!(coh.reason.unwrap().contains("resolve-index"));
+        // Same for drift: an unreadable repo must not report "0 modified".
+        assert!(!dr.available);
+        assert_eq!(dr.totals.compared, 0);
+    }
+
+    /// A repo + registry pair on disk. The published package points at a
+    /// provenance record, and the record pins a recipe bundle address --
+    /// the same three-hop chain the gate walks in production.
+    struct Fixture {
+        dir: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Fixture {
+                dir: tempfile::tempdir().unwrap(),
+            }
+        }
+        fn repo(&self) -> PathBuf {
+            self.dir.path().join("repo")
+        }
+        fn recipes(&self) -> PathBuf {
+            self.dir.path().join("recipes")
+        }
+
+        fn write_recipe(&self, name: &str, body: &str) -> PathBuf {
+            let dir = self.recipes().join("common").join("recipes").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("recipe.toml"), body).unwrap();
+            dir
+        }
+
+        fn address(&self, name: &str) -> String {
+            recipe_bundle::address(&self.recipes().join("common").join("recipes").join(name))
+                .unwrap()
+        }
+
+        /// Publish `name` at `1.0-<rel>` with a schema-`schema` record
+        /// pinning `bundle` -- `None` writes a pre-5 record, which pins
+        /// no recipe at all.
+        fn publish(&self, name: &str, rel: u32, schema: u32, bundle: Option<&str>) {
+            let pin = bundle
+                .map(|b| format!("recipe_bundle_sha256 = \"{b}\"\n"))
+                .unwrap_or_default();
+            let record = format!(
+                "[buildroot]\nschema = {schema}\nregistry = \"common\"\n\n\
+                 [recipe]\nname = \"{name}\"\nversion = \"1.0\"\nrelease = {rel}\n{pin}"
+            );
+            let sha = recipe_bundle::sha256_hex(record.as_bytes());
+            let store = self
+                .repo()
+                .join("provenance")
+                .join(&sha[0..2])
+                .join(&sha[2..4]);
+            std::fs::create_dir_all(&store).unwrap();
+            std::fs::write(store.join(&sha), &record).unwrap();
+            self.point_at(name, rel, &format!("sha256:{sha}"));
+        }
+
+        fn point_at(&self, name: &str, rel: u32, record: &str) {
+            let dir = self
+                .repo()
+                .join("pkgs")
+                .join(name)
+                .join("bin")
+                .join("1.0")
+                .join(rel.to_string())
+                .join("x86_64");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("provenance.toml"),
+                format!("[provenance]\nschema = 5\nrecord = \"{record}\"\n"),
+            )
+            .unwrap();
+        }
+
+        fn run(&self, manifests: &[Manifest]) -> DriftView {
+            drift("Common", &self.repo(), &self.recipes(), manifests)
+        }
+    }
+
+    const RECIPE: &str = "[recipe]\nname = \"widget\"\nversion = \"1.0\"\nrelease = 1\n";
+
+    #[test]
+    fn a_recipe_matching_the_bundle_it_was_built_from_is_clean() {
+        let f = Fixture::new();
+        f.write_recipe("widget", RECIPE);
+        f.publish("widget", 1, 5, Some(&f.address("widget")));
+        let v = f.run(&[manifest("widget", "bin", 1)]);
+        assert_eq!(v.totals.clean, 1);
+        assert_eq!(v.totals.modified, 0);
+        assert!(v.rows.is_empty());
+    }
+
+    #[test]
+    fn a_rewritten_recipe_is_modified() {
+        let f = Fixture::new();
+        f.write_recipe("widget", RECIPE);
+        f.publish("widget", 1, 5, Some(&f.address("widget")));
+        f.write_recipe(
+            "widget",
+            "[recipe]\nname = \"widget\"\nversion = \"2.0\"\nrelease = 1\n",
+        );
+        let v = f.run(&[manifest("widget", "bin", 1)]);
+        assert_eq!(v.totals.modified, 1);
+        assert_eq!(v.rows[0].class, "modified");
+        assert_eq!(v.rows[0].registry_version.as_deref(), Some("2.0"));
+        assert_eq!(v.rows[0].built_version.as_deref(), Some("1.0"));
+        assert_ne!(v.rows[0].built_bundle, v.rows[0].registry_bundle);
+    }
+
+    #[test]
+    fn a_comment_only_edit_is_still_drift() {
+        // The ca-trust shape: a wave regenerated a recipe and dropped 28
+        // comment lines. Both my verification sweeps passed anyway --
+        // one compared parsed fields, and a TOML parse cannot see a
+        // comment. The bundle address can, because it is over bytes.
+        let f = Fixture::new();
+        f.write_recipe("widget", &format!("# why this pin exists\n{RECIPE}"));
+        f.publish("widget", 1, 5, Some(&f.address("widget")));
+        f.write_recipe("widget", RECIPE);
+        let v = f.run(&[manifest("widget", "bin", 1)]);
+        assert_eq!(v.totals.modified, 1);
+        assert_eq!(v.totals.clean, 0);
+    }
+
+    #[test]
+    fn a_dropped_patch_is_drift_even_when_recipe_toml_is_identical() {
+        // The rust-loupe shape: recipe.toml unchanged, a [[patch]] file
+        // gone from patches/. A recipe.toml comparison sees nothing.
+        let f = Fixture::new();
+        let dir = f.write_recipe("widget", RECIPE);
+        std::fs::create_dir_all(dir.join("patches")).unwrap();
+        std::fs::write(dir.join("patches").join("0001-pin.patch"), b"--- a\n+++ b\n").unwrap();
+        f.publish("widget", 1, 5, Some(&f.address("widget")));
+        std::fs::remove_file(dir.join("patches").join("0001-pin.patch")).unwrap();
+        let v = f.run(&[manifest("widget", "bin", 1)]);
+        assert_eq!(v.totals.modified, 1);
+    }
+
+    #[test]
+    fn a_pre_schema_5_record_is_unpinned_rather_than_clean() {
+        // 120 of Common's 1205 packages are schema 2. Counting them
+        // clean would report a coverage this gate does not have.
+        let f = Fixture::new();
+        f.write_recipe("widget", RECIPE);
+        f.publish("widget", 1, 2, None);
+        let v = f.run(&[manifest("widget", "bin", 1)]);
+        assert_eq!(v.totals.unpinned, 1);
+        assert_eq!(v.totals.clean, 0);
+        assert_eq!(v.totals.unreadable, 0);
+        assert!(v.rows.is_empty());
+    }
+
+    #[test]
+    fn a_published_package_with_no_registry_recipe_is_orphaned() {
+        // Live: Common ships sqlite 3.53.4-2 and the recipe was removed
+        // when sqlite moved to base.
+        let f = Fixture::new();
+        f.write_recipe("other", RECIPE);
+        f.publish("other", 1, 5, Some(&f.address("other")));
+        f.publish("widget", 1, 5, Some("0".repeat(64).as_str()));
+        let v = f.run(&[manifest("widget", "bin", 1), manifest("other", "bin", 1)]);
+        assert_eq!(v.totals.orphaned, 1);
+        let row = v.rows.iter().find(|r| r.package == "widget").unwrap();
+        assert_eq!(row.class, "orphaned");
+    }
+
+    #[test]
+    fn a_registry_recipe_with_nothing_published_is_unbuilt() {
+        let f = Fixture::new();
+        f.write_recipe("widget", RECIPE);
+        f.publish("widget", 1, 5, Some(&f.address("widget")));
+        f.write_recipe("newcomer", RECIPE);
+        let v = f.run(&[manifest("widget", "bin", 1)]);
+        assert_eq!(v.totals.unbuilt, 1);
+        let row = v.rows.iter().find(|r| r.package == "newcomer").unwrap();
+        assert_eq!(row.class, "unbuilt");
+        assert_eq!(row.built_version, None);
+    }
+
+    #[test]
+    fn a_broken_provenance_chain_is_unreadable_rather_than_clean() {
+        let f = Fixture::new();
+        f.write_recipe("widget", RECIPE);
+        f.point_at("widget", 1, &format!("sha256:{}", "a".repeat(64)));
+        let v = f.run(&[manifest("widget", "bin", 1)]);
+        assert_eq!(v.totals.unreadable, 1);
+        assert_eq!(v.totals.clean, 0);
+        assert!(v.rows[0].detail.as_ref().unwrap().contains("read "));
+    }
+
+    #[test]
+    fn drift_compares_the_current_build_not_the_highest_on_disk() {
+        // Why the sweep is driven from the resolution index: a repo
+        // keeps superseded releases on disk, and picking the "newest"
+        // by hand needs a version comparator that can disagree with the
+        // one resolution uses. Release 9 here is history; the index says
+        // release 1 is current, so release 1 is what is compared.
+        let f = Fixture::new();
+        f.write_recipe("widget", RECIPE);
+        f.publish("widget", 1, 5, Some(&f.address("widget")));
+        f.publish("widget", 9, 5, Some("0".repeat(64).as_str()));
+        let v = f.run(&[manifest("widget", "bin", 1)]);
+        assert_eq!(v.totals.clean, 1);
+        assert_eq!(v.totals.modified, 0);
+    }
+
+    #[test]
+    fn subpackages_of_one_name_are_compared_once() {
+        let f = Fixture::new();
+        f.write_recipe("widget", RECIPE);
+        f.publish("widget", 1, 5, Some(&f.address("widget")));
+        let v = f.run(&[
+            manifest("widget", "bin", 1),
+            manifest("widget", "lib", 1),
+            manifest("widget", "data", 1),
+        ]);
+        assert_eq!(v.totals.compared, 1);
+        assert_eq!(v.totals.clean, 1);
     }
 }

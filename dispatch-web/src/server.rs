@@ -523,6 +523,7 @@ fn router(
         .with_state(LocalSupplyChain {
             packages: local_packages,
             designer: local_designer.clone(),
+            paths: local_paths.clone(),
         });
 
     // The published image store. Read locally for the same reason packages
@@ -1161,6 +1162,10 @@ async fn serve_local_packages(
 struct LocalSupplyChain {
     packages: LocalPackages,
     designer: LocalDesigner,
+    /// Recipe-registry root, for the drift gate. `None` when
+    /// dispatch-web was launched without a data-dir; drift then reports
+    /// unavailable and coherence still answers.
+    paths: LocalPaths,
 }
 
 /// `GET /local/supply-chain` -- the `rustlib:` coherence gate plus wave
@@ -1177,6 +1182,7 @@ async fn serve_local_supply_chain(
 ) -> Response {
     let lp = st.packages;
     let journal = st.designer.journal_path.as_deref().map(|p| p.as_path());
+    let recipes_root = st.paths.layout.as_ref().map(|l| l.recipes());
     if let Some(repo_root) = lp.repo_root.as_deref() {
         let metadata_dirs = match enumerate_repo_metadata_dirs(repo_root, q.repo.as_deref()) {
             Ok(dirs) => dirs,
@@ -1187,14 +1193,24 @@ async fn serve_local_supply_chain(
                 return json_error(StatusCode::UNPROCESSABLE_ENTITY, "supply-chain", &reason);
             }
         };
+        let roots: Vec<PathBuf> = metadata_dirs
+            .iter()
+            .map(|(_, dir)| dir.parent().unwrap_or(dir).to_path_buf())
+            .collect();
         let specs: Vec<crate::supply_chain::RepoSpec> = metadata_dirs
             .iter()
-            .map(|(name, dir)| crate::supply_chain::RepoSpec {
+            .zip(roots.iter())
+            .map(|((name, dir), root)| crate::supply_chain::RepoSpec {
                 name: name.as_str(),
                 metadata_dir: dir.as_path(),
+                root: root.as_path(),
             })
             .collect();
-        return json_ok(&crate::supply_chain::load_view(&specs, journal));
+        return json_ok(&crate::supply_chain::load_view(
+            &specs,
+            journal,
+            recipes_root.as_deref(),
+        ));
     }
     let Some(metadata_dir) = lp.metadata_dir.as_deref() else {
         return json_error_static(
@@ -1204,12 +1220,15 @@ async fn serve_local_supply_chain(
         );
     };
     let repo_name = name_from_metadata_dir(metadata_dir);
+    let root = metadata_dir.parent().unwrap_or(metadata_dir);
     json_ok(&crate::supply_chain::load_view(
         &[crate::supply_chain::RepoSpec {
             name: &repo_name,
             metadata_dir,
+            root,
         }],
         journal,
+        recipes_root.as_deref(),
     ))
 }
 
