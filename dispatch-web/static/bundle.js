@@ -14886,6 +14886,311 @@
   // opts.soft: an auto-refresh re-render -- swap the rebuilt view in
   // only once it is ready, with no intervening loading placeholder, so
   // the current content does not blink out on every tick.
+  // -- Rust supply chain (read-only) ---------------------------------
+  // Three gates over the rustlib: graph, each one a check that has to be
+  // run by hand today. Spec: docs/components/dispatch-web.md.
+  async function fetchSupplyChain(repo) {
+    const q = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+    const r = await fetch(`/local/supply-chain${q}`, {
+      headers: { Accept: "application/json" },
+    });
+    if (r.status === 404) {
+      const detail = await r.json().catch(() => ({ reason: "not configured" }));
+      const err = new Error(detail.reason || "not configured");
+      err.notConfigured = true;
+      throw err;
+    }
+    if (!r.ok) {
+      const body = await r.json().catch(() => null);
+      throw new Error(body && body.reason ? body.reason : r.statusText);
+    }
+    return r.json();
+  }
+
+  function scTable(headers, rows) {
+    return h(
+      "table",
+      { class: "catalog-list" },
+      h("thead", null, h("tr", null, ...headers.map((t) => h("th", null, t)))),
+      h("tbody", null, ...rows),
+    );
+  }
+
+  // A count that is only interesting when it is not zero.
+  function scCount(n, badClass) {
+    return h("td", { class: "num" }, n ? h("span", { class: badClass }, String(n)) : "-");
+  }
+
+  function renderCoherence(repos) {
+    const sec = h("section");
+    sec.appendChild(h("h2", null, "Coherence"));
+    sec.appendChild(
+      h(
+        "p",
+        { class: "desc" },
+        "A rustlib: require is an exact hash match with no compatible " +
+          "fallback, so a require naming a hash nothing provides is a " +
+          "package that can no longer be rebuilt -- and at promotion it is " +
+          "a refused flush. Zero is the only good answer.",
+      ),
+    );
+    sec.appendChild(
+      scTable(
+        ["repo", "manifests", "crates", "consumers", "edges", "dangling"],
+        repos.map((r) => {
+          if (!r.available) {
+            return h(
+              "tr",
+              null,
+              h("td", null, r.repo),
+              h("td", { class: "muted", colspan: "5", title: r.reason || "" }, "no resolve-index"),
+            );
+          }
+          const t = r.totals;
+          return h(
+            "tr",
+            null,
+            h("td", null, r.repo),
+            h("td", { class: "num" }, String(t.manifests)),
+            h("td", { class: "num" }, String(t.crates_provided)),
+            h("td", { class: "num" }, String(t.consumers)),
+            h("td", { class: "num" }, String(t.edges)),
+            scCount(t.dangling, "err"),
+          );
+        }),
+      ),
+    );
+
+    const dangling = [];
+    for (const r of repos) {
+      for (const d of r.dangling || []) dangling.push([r.repo, d]);
+    }
+    if (dangling.length) {
+      sec.appendChild(h("h3", null, "Dangling requires"));
+      sec.appendChild(
+        scTable(
+          ["repo", "package", "version", "crate", "wants", "repo provides"],
+          dangling.map(([repo, d]) =>
+            h(
+              "tr",
+              null,
+              h("td", null, repo),
+              h("td", null, d.package),
+              h("td", null, `${d.version}-${d.release}`),
+              h("td", null, d.crate_name),
+              h("td", { class: "err", title: d.wants }, d.wants.slice(0, 16)),
+              h(
+                "td",
+                null,
+                d.provided.length
+                  ? d.provided.map((a) => a.slice(0, 16)).join(" ")
+                  : h("span", { class: "err" }, "nothing -- crate is gone"),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    // Two packages providing one crate name is legal (coexisting semver
+    // lines) but it is also the shape behind a --extern binding the wrong
+    // rlib, which has cost a build here. Worth seeing, not an error.
+    const shared = [];
+    for (const r of repos) {
+      for (const c of r.crates || []) {
+        const names = new Set(c.providers.map((p) => p.package.split("/")[0]));
+        if (names.size > 1) shared.push([r.repo, c, names]);
+      }
+    }
+    if (shared.length) {
+      sec.appendChild(h("h3", null, `Crates with more than one provider (${shared.length})`));
+      sec.appendChild(
+        h(
+          "p",
+          { class: "desc" },
+          "Legal when two semver lines coexist. Also how a --extern can " +
+            "bind the wrong rlib, so worth a look rather than a warning.",
+        ),
+      );
+      sec.appendChild(
+        scTable(
+          ["repo", "crate", "providers", "consumers"],
+          shared.map(([repo, c, names]) =>
+            h(
+              "tr",
+              null,
+              h("td", null, repo),
+              h("td", null, c.crate_name),
+              h("td", { title: c.providers.map((p) => `${p.package} ${p.abi}`).join(" | ") },
+                Array.from(names).join(", ")),
+              h("td", { class: "num" }, String(c.consumers)),
+            ),
+          ),
+        ),
+      );
+    }
+    return sec;
+  }
+
+  function renderWaves(data) {
+    const sec = h("section");
+    sec.appendChild(h("h2", null, "Wave heads"));
+    sec.appendChild(
+      h(
+        "p",
+        { class: "desc" },
+        "A lock closure lands all-or-none, so the question is which member " +
+          "the set is still waiting for. Abandoned members leave the " +
+          "denominator: a withdrawn member is a decision, not an omission.",
+      ),
+    );
+    if (data.waves_reason) {
+      sec.appendChild(h("p", { class: "empty" }, `no wave heads: ${data.waves_reason}`));
+      return sec;
+    }
+    if (!data.waves.length) {
+      sec.appendChild(h("p", { class: "empty" }, "no live closure holds a plan"));
+      return sec;
+    }
+    for (const w of data.waves) {
+      sec.appendChild(
+        h(
+          "h3",
+          null,
+          h("a", { class: "id-closure", href: `#/closures/${encodeURIComponent(w.closure)}` }, w.closure),
+          " ",
+          h("span", { class: "muted" }, `[${w.state}]`),
+          w.unplanned ? h("span", { class: "muted" }, ` +${w.unplanned} unplanned`) : null,
+        ),
+      );
+      sec.appendChild(
+        scTable(
+          ["plan", "decided", "members", "abandoned", "held on"],
+          w.plans.map((p) =>
+            h(
+              "tr",
+              null,
+              h("td", { title: p.plan_id }, p.plan_id),
+              h("td", { class: "num" }, String(p.decided)),
+              h("td", { class: "num" }, String(p.members)),
+              scCount(p.abandoned, "muted"),
+              p.complete
+                ? h("td", { class: "ok" }, "complete")
+                : h(
+                    "td",
+                    { class: "warn", title: p.waiting_on.join(" | ") },
+                    `${p.waiting_on.length}: ${p.waiting_on.slice(0, 6).join(", ")}` +
+                      (p.waiting_on.length > 6 ? ", ..." : ""),
+                  ),
+            ),
+          ),
+        ),
+      );
+    }
+    return sec;
+  }
+
+  function renderDrift(drift) {
+    const sec = h("section");
+    sec.appendChild(h("h2", null, "Recipe drift"));
+    sec.appendChild(
+      h(
+        "p",
+        { class: "desc" },
+        "The recipe tree a published build was cut from, against the " +
+          "registry's tree today. Compared by bundle address, so a dropped " +
+          "comment or a dropped patches/ entry counts -- neither is visible " +
+          "to a diff of parsed recipe fields.",
+      ),
+    );
+    sec.appendChild(
+      scTable(
+        ["repo", "compared", "clean", "modified", "unbuilt", "orphaned", "unpinned", "unreadable"],
+        drift.map((d) => {
+          if (!d.available) {
+            return h(
+              "tr",
+              null,
+              h("td", null, d.repo),
+              h("td", { class: "muted", colspan: "7", title: d.reason || "" }, "not comparable"),
+            );
+          }
+          const t = d.totals;
+          return h(
+            "tr",
+            null,
+            h("td", null, d.repo),
+            h("td", { class: "num" }, String(t.compared)),
+            h("td", { class: "num ok" }, String(t.clean)),
+            scCount(t.modified, "err"),
+            scCount(t.unbuilt, "warn"),
+            scCount(t.orphaned, "warn"),
+            scCount(t.unpinned, "muted"),
+            scCount(t.unreadable, "err"),
+          );
+        }),
+      ),
+    );
+
+    const rows = [];
+    for (const d of drift) {
+      for (const r of d.rows || []) rows.push([d.repo, r]);
+    }
+    if (!rows.length) {
+      sec.appendChild(h("p", { class: "empty" }, "every comparable recipe matches the build it produced"));
+      return sec;
+    }
+    const nvr = (v, r) => (v ? `${v}-${r}` : "-");
+    sec.appendChild(
+      scTable(
+        ["repo", "package", "class", "built", "registry", "detail"],
+        rows.map(([repo, r]) =>
+          h(
+            "tr",
+            null,
+            h("td", null, repo),
+            h("td", null, r.package),
+            h("td", { class: r.class === "modified" ? "err" : "warn" }, r.class),
+            h("td", null, nvr(r.built_version, r.built_release)),
+            h("td", null, nvr(r.registry_version, r.registry_release)),
+            h("td", { class: "muted", title: r.detail || "" }, (r.detail || "").slice(0, 60)),
+          ),
+        ),
+      ),
+    );
+    return sec;
+  }
+
+  async function viewSupplyChain(query) {
+    const repo = query ? query.get("repo") : null;
+    const root = h("section");
+    root.appendChild(h("h1", null, "Rust supply chain"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    let data;
+    try {
+      data = await fetchSupplyChain(repo);
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(
+        h(
+          "p",
+          { class: "empty" },
+          e.notConfigured
+            ? `no supply chain: ${e.message}`
+            : `supply chain failed: ${e.message}`,
+        ),
+      );
+      return root;
+    }
+    clear(slot);
+    slot.appendChild(renderCoherence(data.repos));
+    slot.appendChild(renderWaves(data));
+    slot.appendChild(renderDrift(data.drift));
+    return root;
+  }
+
   async function route(opts) {
     const keepScroll = opts && opts.keepScroll === true;
     const soft = opts && opts.soft === true;
@@ -14961,6 +15266,8 @@
         view = await viewAudit();
       } else if (parts[0] === "catalog") {
         view = await viewCatalog();
+      } else if (parts[0] === "supply-chain") {
+        view = await viewSupplyChain(query);
       } else if (parts[0] === "closures") {
         view =
           parts.length >= 2
@@ -16103,6 +16410,7 @@
       ]),
       h("a", { href: "#/search" }, "search"),
       navGroup("#/upstreams", "supply-chain", [
+        ["#/supply-chain", "rust"],
         ["#/upstreams", "upstreams"],
         ["#/tests", "tests"],
         ["#/license", "license"],
