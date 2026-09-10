@@ -223,43 +223,62 @@ semantics are the registry-pin model from [`repo.md`](repo.md) ("The pin
 is a named pointer"); this section only records who supplies the map and
 when it is re-rolled.
 
-- **The dispatcher supplies the map, gated on built-ness.** repo-server
-  records the supplied map verbatim; it never chooses versions. The
-  dispatcher holds the registry context, and clamps each registry pin to
-  what the repo has actually built so the pointer never advertises an
-  unbuilt N-V-R (one that would `404`). For a name `N` the registry pins
-  at `(V, R)`:
+- **Publishing is what moves a pin.** repo-server records the supplied
+  map verbatim; it never chooses versions. The dispatcher holds the
+  registry context and supplies the map, merged forward onto the pointer
+  already on disk rather than recomputed from the registry. A name enters
+  the pointer when a build publishes it and leaves only when the registry
+  drops it or its N-V-R leaves the archive. For a name `N` the registry
+  still carries:
 
   ```
-  (V, R)        if (V, R) is built                # registry pins N at (V, R)
-  (V, max r)    else if V is built at release r   # the lag: pinned version, latest built release
-  omit N        else                              # pinned version not built here yet
+  published[N]   if this roll published N                  # the only advance
+  registry[N]    else if registry[N] is in the archive      # explicit re-pin / revert
+  observed[N]    else if observed[N] is in the archive      # hold
+  omit N         else                                       # never built here
   ```
 
-  The built set is the repo's own signed `targets.json` (`pkgs/` keys).
-  Omitting (rather than falling back to a different built version) keeps
-  the invariant that the pointer never names a version other than the
-  registry's current pin.
+  `observed` is the pointer already on disk; the archive is the repo's
+  `archive.json` (`pkgs/` keys), which holds every N-V-R the repo still
+  has, current or superseded. Note that `targets.json` carries only the
+  *current* set, so it is not the authority for what is built.
+
+- **A registry N-V-R is build intent, not a pointer.** The registry pin
+  moves the moment a recipe is committed, long before anything is built.
+  It may therefore only move the pointer once that exact N-V-R is in the
+  archive. Treating intent as the pointer is a correctness bug, not a
+  cosmetic lag: every roll is a full replace, and `targets.json`'s `pkgs/`
+  keys and the resolve-index are both derived from this map, so a name
+  whose bump has not built yet loses its entire current set -- and the
+  next publish of **any** unrelated package into the repo is enough to do
+  it. A constraint-based resolve (`soname:...`, a versioned require) draws
+  candidates only from the current set and is not permitted to fall back
+  to the archive, so the name becomes unsatisfiable while its own build is
+  still running.
 
 - **Not max-over-repo.** A stage repo routinely holds a higher `N-V-R`
   than the current pin (a newer build that the registry has not pinned,
   or an old build lingering before GC -- see [Retention](#retention)).
-  The pin is the registry's authoritative pointer clamped to a built
-  release, never `max(pkgs/<N>/...)`.
+  The pointer is what was last published for a name, never
+  `max(pkgs/<N>/...)`. A lost or hand-edited `provisional_pins.json`
+  therefore cannot be rebuilt from the registry; reconstructing it from
+  the archive is max-over-repo and stays an explicit operator action.
 
-- **Re-rolled on a registry-pin change, not only on a publish.** A pin
-  can move with no new artifact (re-pin to a version already built,
-  including a downgrade). The dispatcher therefore re-emits the map on
-  either trigger and calls the empty-layer reconcile above. This is a
-  level-triggered reconcile over `(registry pin AND built set)` -- the
-  same shape as the bump-watcher ABI reconciler.
+- **Re-rolled without a publish, for three reasons only.** An explicit
+  re-pin to an N-V-R the archive already holds (including a revert, though
+  in practice a revert is a `-release` bump with reverted content); a name
+  the registry dropped; and an N-V-R retracted out of the archive from
+  under the pointer. The dispatcher re-emits on those triggers and calls
+  the empty-layer reconcile above -- a level-triggered reconcile over
+  `(registry membership AND archive)`, the same shape as the bump-watcher
+  ABI reconciler. It never advances a name, because only a publish can.
 
 - **Deletion clears, it does not linger.** Each roll is a full replace
   of `provisional_pins.json`, so a name dropped from the registry (or
   whose builds were all retracted) disappears from the pointer. If the
   set empties entirely, the pointer is rewritten to an empty map so it
-  never advertises a deleted package -- but only when the built set is
-  authoritatively empty (a readable `targets.json`); an unreadable one
+  never advertises a deleted package -- but only when the archive is
+  authoritatively empty (a readable `archive.json`); an unreadable one
   is left untouched rather than clearing a good pointer.
 
 - **Stage-key only.** `provisional_pins.json` stands behind the stage
