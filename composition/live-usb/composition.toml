@@ -97,6 +97,15 @@ needed = [
     "wireplumber",
     "power-profiles-daemon",
 
+    # The console keymap and font tools. systemd-vconsole-setup.service
+    # execs `loadkeys` and `setfont` unconditionally and fails without them,
+    # which is both a `degraded` boot and a VT stuck on the kernel's built-in
+    # us layout -- there is no way to type a non-US character at the console,
+    # and no `localectl set-keymap` to fix it with. xkeyboard-config and
+    # xkbcomp already come with gdm-login and cover the Wayland session only;
+    # they do nothing for a VT.
+    "kbd",
+
     # Enough shell to work in when the desktop is not the answer.
     # shell-defaults supplies /etc/profile, /etc/bashrc, /etc/inputrc and
     # /etc/skel as factory content, which the tmpfiles trigger copies into
