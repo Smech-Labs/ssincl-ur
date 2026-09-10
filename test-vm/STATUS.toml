@@ -2,8 +2,18 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/test-vm.md"
 progress_pct = 98
-last_updated = "2026-08-11"
+last_updated = "2026-09-09"
 notes = """
+2026-09-09 (cloud_seed names its composition): the descriptors moved out of
+this repo into the dispatcher's compositions/ store, so seed_dir()'s fallback
+to <workspace>/composition/generic-cloud pointed at nothing. The store's own
+path cannot replace it either -- 0750 dispatch:dispatch, unreadable by the
+developer running the test -- so TEST_VM_COMPOSITION became a second gate
+beside TEST_VM_CLOUD_IMAGE rather than a default: unset skips with a line
+saying what to set, set-but-holding-no-seed/ panics instead of presenting an
+empty seed as a pass. The 2026-08-11 note below still describes the property
+being preserved; only the way the path is supplied changed.
+
 2026-08-11 (libvirt + committed seeds): the harness can now leave a VM behind
 instead of only proving one boots.
 
