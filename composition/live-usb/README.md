@@ -68,8 +68,8 @@ of `boot-manager --offline`, whose output lands on the ESP and persists.
 
 Being a separate partition also means the seed is editable. Plug the stick into
 any machine and `cidata` mounts as its own volume with `user-data` at the top
-of it -- change the username, add an ssh key, grant sudo, and reboot the stick.
-No rebuild.
+of it -- change the username, add an ssh key, tighten the sudo grant, and
+reboot the stick. No rebuild.
 
 ## Logging in
 
@@ -107,10 +107,15 @@ Enabling gdm needs nothing at all, which looks like an omission and is not:
 `Wants=display-manager.service`. The alias the preset pass writes at install
 time *is* the enablement.
 
-The account has no password, no ssh key and no sudo grant. It is reached by
-sitting at the machine. A password shared by every stick built from this image
-is not a credential; add one to `seed/user-data` if you want escalation that
-asks for something.
+The account has no password and no ssh key -- it is reached by sitting at the
+machine, and a password shared by every stick built from this image is not a
+credential. It does have full passwordless sudo (`sudo: ALL=(ALL)
+NOPASSWD:ALL` in `seed/user-data`, plus `wheel`), because installing,
+partitioning, inspecting and repairing the machine the stick was carried to is
+the whole job and all of it is root's. `ALL=(ALL) ALL` would prompt for a
+password this account does not have, which is not a stricter policy but a
+broken one. The boundary that matters here is physical possession of the
+stick: anyone who can boot their own medium already owns the machine.
 
 ## Known gaps
 

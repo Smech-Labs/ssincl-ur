@@ -28,17 +28,23 @@ users:
     # is the physical screen. A password baked into an image every stick
     # shares is a shared credential, not a credential.
     #
-    # It is also why there is no `sudo:` line. There is no default escalation
-    # grant; an account gets one only because this file asks. An
-    # unauthenticated auto-login session with passwordless root would mean
-    # anyone holding the stick owns any machine it is booted on. Add
+    # NOPASSWD follows from that. This is the live image's administrative
+    # account: the whole point of the stick is to install, partition, inspect
+    # and repair the machine it was carried to, and every one of those is
+    # root's work. `ALL=(ALL) ALL` would prompt for a password this account
+    # does not have, which is not a stricter policy, only a broken one.
     #
-    #     sudo: ALL=(ALL) ALL
+    # The security boundary here is physical possession of the stick, not the
+    # sudoers file. Anyone who can boot their own medium on a machine already
+    # owns it; withholding escalation from the session that boot produces buys
+    # nothing and costs the operator the tool they came for.
     #
-    # plus a `passwd:` hash if you want escalation that asks for something.
-    # `wheel` is here so that adding the sudo line is the only edit needed;
-    # membership alone grants nothing without a sudoers rule naming it.
+    # `wheel` is redundant alongside the drop-in instance-setup writes and is
+    # kept because it is what `id` should say about an administrator, and what
+    # any policy an operator adds later will name.
     #
+    sudo: ALL=(ALL) NOPASSWD:ALL
+
     # video, audio and input are belt-and-braces. logind grants a local
     # session device access by ACL on the seat, not by group, so on a machine
     # where seat assignment works these change nothing -- they matter when it
