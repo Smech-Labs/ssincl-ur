@@ -658,6 +658,23 @@ fn load_pinned_policy(
 ) -> Result<autobuilder_core::ProbePolicy, Error> {
     let path = repo_layout::policies_path(root, sha)
         .map_err(|e| prov(format!("probe policy path for {sha}: {e}")))?;
+    // A bare I/O error here is unhelpful: the reader has no way to know the
+    // missing file is a flag policy, why a rebuild needs it, or what to do. This
+    // is the dangling-pin case `repo_server` reports as AuxStoreReport::missing,
+    // and it is the most likely failure of the whole path -- the record travels
+    // with the package, the policy blob only exists in the repo that built it.
+    if !path.exists() {
+        return Err(prov(format!(
+            "record pins probe policy {sha} but {} is absent. That policy is the \
+             flag contract the build ran under; rebuilding without it would compile \
+             with different flags than the record attests, so this refuses rather \
+             than falling back to the built-in default. Fetch the blob from the \
+             repo that published this record (policies/{}/{}/{sha}).",
+            path.display(),
+            &sha[..2],
+            &sha[2..4]
+        )));
+    }
     let bytes = read(&path)?;
     let actual = recipe_bundle::sha256_hex(&bytes);
     if actual != sha {
@@ -1740,11 +1757,22 @@ mod tests {
         assert!(err.contains(&sha), "names the pinned sha: {err}");
     }
 
+    /// The most likely failure of the whole path: the record travels with the
+    /// package, the policy blob only exists in the repo that built it. The
+    /// message has to say what is missing and why it is fatal, or the reader
+    /// gets a bare ENOENT on a sharded path they cannot interpret.
     #[test]
-    fn load_pinned_policy_reports_an_absent_blob() {
+    fn load_pinned_policy_explains_an_absent_blob() {
         let td = tempfile::tempdir().unwrap();
         let sha = "ab".repeat(32);
-        assert!(super::load_pinned_policy(td.path(), &sha).is_err());
+        let err = err_of(super::load_pinned_policy(td.path(), &sha));
+        assert!(err.contains(&sha), "names the pinned sha: {err}");
+        assert!(err.contains("flag contract"), "says what it is: {err}");
+        assert!(err.contains("policies/ab/ab/"), "says where to get it: {err}");
+        assert!(
+            err.contains("refuses rather than falling back"),
+            "says why it is fatal: {err}"
+        );
     }
 
     #[test]
