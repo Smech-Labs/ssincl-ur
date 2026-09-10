@@ -4,6 +4,27 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-09-09"
 notes = """
+2026-09-09 (cleared the stale plans out of common-bumps): the 127 plan
+members that 3f68c288 stops NEW plans from creating were still sitting in
+the bump closure, so the ordinary version-bump queue stayed unreviewable.
+All 127 abandoned via target_abandon (per-target: there is no bulk verb,
+and abandoning the closure would have taken the 305 unplanned targets with
+it). rustplan:3148e22b69eadaa5 (rsvg, 106 members, open since 2026-07-25),
+:7123594b4e200fff (18) and :cc0d364602ec4a48 (3) are now 100% decided, so
+none of them holds a flush any more. Every abandon reported empty
+reopened/reverted/stale_promoted dependents, and the blocks on the 34
+blocked members were resolved as a side effect -- the 102 open blocks left
+in common-bumps all belong to unplanned targets and predate this. The 305
+unplanned targets are untouched and still split 171 promoted / 79 blocked
+/ 48 proposed / 7 abandoned exactly as before.
+
+Consequence to be aware of: librsvg/rsvg-convert last_seen is already at
+2.62.3, so nothing re-plans them into the new rustplan- closure by itself.
+That needs a regenerate on the upstream row (dispatch-web
+/local/upstreams/<name>/regenerate), and only AFTER a watcher carrying
+3f68c288 is deployed to /usr/bin -- against the older binary a regenerate
+files straight back into common-bumps.
+
 2026-09-09 (rust_plan was filing into the registry bump closure):
 submit_rust_plan passed entry.closure, so a root's whole regenerated crate
 closure landed in `common-bumps` next to ordinary version bumps. That
