@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! cargo run -p test-vm --bin ur-vm -- \
-//!     --composition composition/generic-cloud \
+//!     --composition /var/lib/dispatcher/compositions/generic-cloud \
 //!     --image /var/tmp/generic-cloud.qcow2
 //!
 //! virsh --connect qemu:///system start ur-cloud

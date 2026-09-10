@@ -16,22 +16,24 @@
 //! sshd answering as the seeded user is not a convenience: it is the assertion.
 //! Nothing else could have created that account.
 //!
-//! The seed documents come from `composition/generic-cloud/seed/` -- the
-//! committed ones the maintainer edits and the VM actually boots with, not a
-//! private copy. Only the authorized key differs: the test generates a keypair
-//! per run and substitutes it for the placeholder, because a key committed
-//! anywhere would let this pass against an image that had it baked in, which is
-//! exactly the failure being excluded.
+//! The seed documents come from the composition `TEST_VM_COMPOSITION` names --
+//! the ones the maintainer edits and the VM actually boots with, not a private
+//! copy. Only the authorized key differs: the test generates a keypair per run
+//! and substitutes it for the placeholder, because a key committed anywhere
+//! would let this pass against an image that had it baked in, which is exactly
+//! the failure being excluded.
 //!
-//! Gated: inert unless `TEST_VM_CLOUD_IMAGE` names a composed qcow2. Build one
-//! with:
+//! Gated twice, and inert unless both are set: `TEST_VM_CLOUD_IMAGE` names a
+//! composed qcow2, `TEST_VM_COMPOSITION` the descriptor directory whose `seed/`
+//! built it. Build one with:
 //!
 //! ```text
-//! unshare -Ur cargo run -p pkg-cli --bin pkg -- compose \
-//!     --composition=composition/generic-cloud/composition.toml \
+//! cargo run -p pkg-cli --bin pkg -- compose \
+//!     --composition=<descriptor-dir>/composition.toml \
 //!     --output=/var/tmp/generic-cloud.qcow2
 //!
 //! TEST_VM_CLOUD_IMAGE=/var/tmp/generic-cloud.qcow2 \
+//! TEST_VM_COMPOSITION=<descriptor-dir> \
 //! TEST_VM_FIRMWARE=/usr/share/edk2/ovmf/OVMF_CODE.fd \
 //! cargo test -p test-vm --test cloud_seed -- --nocapture
 //! ```
@@ -78,20 +80,20 @@ fn keypair(dir: &Path) -> (PathBuf, String) {
     (key, pubkey)
 }
 
-/// The composition whose seed is under test. The committed one, not a copy:
-/// a test that asserts against its own private document proves only that the
-/// test agrees with itself, and the point here is that what the maintainer
-/// edits is what gets validated.
-fn seed_dir() -> PathBuf {
-    std::env::var_os("TEST_VM_COMPOSITION")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .expect("workspace root")
-                .join("composition/generic-cloud")
-        })
-        .join("seed")
+/// The composition whose seed is under test. Named, never defaulted: the
+/// descriptors live in the dispatcher's `compositions/` store rather than in
+/// this repo, so there is no in-tree path that could stand in for the one the
+/// maintainer actually edits -- and a private copy would prove only that the
+/// test agrees with itself.
+fn seed_dir() -> Option<PathBuf> {
+    match std::env::var_os("TEST_VM_COMPOSITION").map(PathBuf::from) {
+        Some(p) if p.join("seed").is_dir() => Some(p.join("seed")),
+        Some(p) => panic!("TEST_VM_COMPOSITION={} holds no seed/", p.display()),
+        None => {
+            eprintln!("skip: set TEST_VM_COMPOSITION to a composition directory holding seed/");
+            None
+        }
+    }
 }
 
 fn stdout(vm: &mut Vm, cmd: &str) -> String {
@@ -110,11 +112,12 @@ fn stdout(vm: &mut Vm, cmd: &str) -> String {
 /// itself from it.
 fn provisions_from(layout: Layout) {
     let Some(image) = image() else { return };
+    let Some(seed_dir) = seed_dir() else { return };
 
     let dir = tempfile::tempdir().expect("temp dir");
     let (key, pubkey) = keypair(dir.path());
     let seed_iso = dir.path().join("seed.iso");
-    let mut seed = Seed::from_dir(&seed_dir(), layout).expect("read the composition's seed");
+    let mut seed = Seed::from_dir(&seed_dir, layout).expect("read the composition's seed");
     // The seed is the maintainer's to edit, so check up front that it still
     // describes what the assertions below look for. Failing here says "the
     // seed and the test drifted"; failing thirty lines down says "hostname is
@@ -124,7 +127,7 @@ fn provisions_from(layout: Layout) {
         assert!(
             doc.contains(&expected),
             "{} no longer says {expected:?}; update the consts in this test to match",
-            seed_dir().display()
+            seed_dir.display()
         );
     }
     assert!(
