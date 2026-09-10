@@ -2,8 +2,24 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-09-07"
+last_updated = "2026-09-09"
 notes = """
+2026-09-09 (a multi-bin root is named for its package):
+plan_from_metadata named a binary root after its bin TARGET, taking the
+first bin cargo reports. cargo metadata sorts `targets`
+alphabetically rather than by manifest order, so a crate with several
+[[bin]] entries got an arbitrary one: cve-mcp would have filed as
+`cve-api`, license-mcp as `license-api`, upstream-resolver as
+`upstream-resolver-api`. The bin-target name is kept only where it is
+unambiguous -- exactly one bin, which is the case the rename exists for
+(pkg-cli ships pkg, dispatcher ships dispatch). With several, no single
+bin names the package and one recipe now builds all of them, so the
+package name is the crate's.
+
+docs/design/rust-packaging.md still says a lib+bin root splits into "the
+binary under its [[bin]] target name", singular; that sentence needs the
+multi-bin case added. Maintainer's call -- docs/ is not this lane.
+
 2026-09-07 (the promotion gate stops reopening the malware journal):
 malware_scan::promotion_gate and already_scanned each called
 mal::open_or_init per invocation. That is not a cheap open -- it

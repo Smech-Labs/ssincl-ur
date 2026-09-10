@@ -893,17 +893,26 @@ pub fn plan_from_metadata(
         let is_bin = if is_root { has_bin } else { has_bin && !has_lib };
         // For a lib+bin dependency, force the probe's lib routing.
         let crate_type_lib = !is_root && has_lib && has_bin && !is_proc_macro;
-        // Only a binary root keeps a bare (non-`rust-`) name, and it is the
-        // BIN TARGET's name, not the package's: that is what lands in
-        // /usr/bin, and cargo lets them differ (`pkg-cli` ships `pkg`). A
-        // rustlib-only root ships a `rustlib` subpackage and no bin, so it
-        // takes the `rust-` prefix like any dependency library (see
+        // Only a binary root keeps a bare (non-`rust-`) name. With ONE bin
+        // target that name is the BIN TARGET's, not the package's: that is
+        // what lands in /usr/bin, and cargo lets them differ (`pkg-cli` ships
+        // `pkg`). With SEVERAL it is the package's, because no single bin
+        // names the package any more -- one recipe builds all of them, and
+        // cargo metadata sorts `targets` alphabetically rather than by
+        // manifest order, so picking the first would name the cve-mcp package
+        // `cve-api`. A rustlib-only root ships a `rustlib` subpackage and no
+        // bin, so it takes the `rust-` prefix like any dependency library (see
         // docs/design/rust-packaging.md).
-        let bin_target = pkg
+        let bin_targets: Vec<&str> = pkg
             .targets
             .iter()
-            .find(|t| t.kind.iter().any(|k| k == "bin"))
-            .map(|t| t.name.clone());
+            .filter(|t| t.kind.iter().any(|k| k == "bin"))
+            .map(|t| t.name.as_str())
+            .collect();
+        let bin_target = match bin_targets.as_slice() {
+            [only] => Some((*only).to_string()),
+            _ => None,
+        };
         let package_name = match (is_root && is_bin, &bin_target) {
             (true, Some(bin)) => bin.clone(),
             (true, None) => pkg.name.clone(),
@@ -2289,6 +2298,37 @@ mod tests {
 
     fn ws_sums() -> BTreeMap<String, String> {
         [("cfg-if 1.0.4".to_string(), "c".repeat(64))].into_iter().collect()
+    }
+
+    // cve-mcp's shape: one package, two executables, neither of which is the
+    // first entry cargo reports (it sorts `targets` alphabetically, so
+    // "cve-api" comes back ahead of "cve-mcp").
+    const MULTIBIN_META: &str = r#"{
+      "workspace_root":"/w",
+      "packages":[
+        {"name":"cve-mcp","version":"0.3.0","id":"cve-mcp 0.3.0 (path+file:///w/cve-mcp)","source":null,
+         "manifest_path":"/w/cve-mcp/Cargo.toml",
+         "targets":[{"kind":["lib"],"name":"cve_mcp"},{"kind":["bin"],"name":"cve-api"},{"kind":["bin"],"name":"cve-mcp"}],
+         "description":"CVE services.","license":"GPL-3.0-or-later"}
+      ],
+      "resolve":{
+        "root":"cve-mcp 0.3.0 (path+file:///w/cve-mcp)",
+        "nodes":[
+          {"id":"cve-mcp 0.3.0 (path+file:///w/cve-mcp)","features":[],"deps":[]}
+        ]
+      }
+    }"#;
+
+    #[test]
+    fn a_multi_bin_root_is_named_for_its_package_not_an_arbitrary_bin() {
+        let plan = plan_from_metadata(MULTIBIN_META, &BTreeMap::new()).unwrap();
+        // Not "cve-api": with several bins no single one names the package,
+        // and the alphabetical first is not even the primary tool.
+        let bin = plan.packages.iter().find(|p| p.is_root && p.is_bin).unwrap();
+        assert_eq!(bin.package_name, "cve-mcp");
+        assert_eq!(bin.subdir.as_deref(), Some("cve-mcp"));
+        // The library half still splits out under the rust- prefix.
+        assert!(plan.packages.iter().any(|p| p.package_name == "rust-cve-mcp"));
     }
 
     #[test]
