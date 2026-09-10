@@ -825,6 +825,137 @@ mod tests {
         b
     }
 
+    const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    /// A registry at `<root>/<name>/` pinning each recipe at `version-release`.
+    fn write_registry(root: &Path, name: &str, recipes: &[(&str, &str, u32)]) -> std::path::PathBuf {
+        let dir = root.join(name);
+        let entries: String = recipes
+            .iter()
+            .map(|(r, _, _)| format!("\n[[recipe]]\npath = \"recipes/{r}\"\n"))
+            .collect();
+        let write = |p: &Path, body: &str| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        write(
+            &dir.join("registry.toml"),
+            &format!(
+                "[registry]\nname = \"{name}\"\nseed = \"stub\"\nrequire_pins = false\n{entries}"
+            ),
+        );
+        for (r, v, rel) in recipes {
+            write(
+                &dir.join("recipes").join(r).join("recipe.toml"),
+                &format!(
+                    "[recipe]\nname = \"{r}\"\nversion = \"{v}\"\nrelease = {rel}\nlicense_hint = \"MIT\"\n\n[[source]]\nname = \"main\"\nurl = \"https://e.invalid/{r}.tgz\"\nsha256 = \"{SHA}\"\nunpack_to = \".\"\n"
+                ),
+            );
+        }
+        dir
+    }
+
+    fn write_archive(root: &Path, entries: &[(&str, &str, u32)]) {
+        let targets: serde_json::Map<String, serde_json::Value> = entries
+            .iter()
+            .map(|(n, v, r)| {
+                (
+                    format!("pkgs/{n}/bin/{v}/{r}/x86_64/pkg-meta"),
+                    serde_json::json!({}),
+                )
+            })
+            .collect();
+        let path = root.join(repo_server::ARCHIVE_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            serde_json::to_vec(&serde_json::json!({"schema": 1, "targets": targets})).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn config(registries: Vec<crate::config::RegistryConfig>, stage_repos: Vec<crate::StageRepoConfig>) -> Config {
+        Config {
+            socket_path: std::path::PathBuf::from("/tmp/api.sock"),
+            state_dir: std::path::PathBuf::from("/tmp/state"),
+            cache_dir: std::path::PathBuf::from("/tmp/cache"),
+            max_parallel_builds: 1,
+            worker_mode: crate::WorkerMode::Noop,
+            worker_run_pipeline: false,
+            auth_verify_key_hex: "00".repeat(32),
+            registries,
+            stage_repos,
+            scratch_buildroot_repo: "stage0".into(),
+            attestation_key_seed_hex: None,
+            scratch_repo_root: None,
+            license_reference_dir: None,
+            seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
+            gc: Default::default(),
+            interrupt_retry_cap: 3,
+            converge: Default::default(),
+            federation: Default::default(),
+            compose: Default::default(),
+            trust_key_dir: None,
+        }
+    }
+
+    /// A registry pinning `acl` at 2.4.0-1 with only 2.3.2-7 in the archive and
+    /// the pointer already on 2.3.2-7: the live samba shape, end to end through
+    /// the config-driven entry point.
+    fn mid_bump_cfg(tmp: &Path) -> (Config, std::path::PathBuf) {
+        let reg_dir = write_registry(tmp, "base-reg", &[("acl", "2.4.0", 1)]);
+        let repo_root = tmp.join("Base");
+        write_archive(&repo_root, &[("acl", "2.3.2", 7)]);
+        write_pins_with_facts(&repo_root, &[("acl", "2.3.2", 7)], "", "Base", &[]);
+        let cfg = config(
+            vec![crate::config::RegistryConfig {
+                name: "base".into(),
+                git_url: "https://example.invalid/r".into(),
+                local_path: reg_dir,
+                default_mode: crate::BuildMode::Release,
+                closure: None,
+            }],
+            vec![crate::StageRepoConfig {
+                name: "Base".into(),
+                root: repo_root.clone(),
+                trust_root_path: std::path::PathBuf::from("/t.root.json"),
+                realizes: Some("base".into()),
+                primary: true,
+                ..Default::default()
+            }],
+        );
+        (cfg, repo_root)
+    }
+
+    #[test]
+    fn desired_pointer_holds_the_built_nvr_the_registry_has_moved_past() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, repo_root) = mid_bump_cfg(tmp.path());
+        assert_eq!(
+            desired_pointer(&cfg, "base", &repo_root).unwrap(),
+            pin_map(&[("acl", "2.3.2", 7)]),
+            "the registry is at 2.4.0-1 with nothing built; the pointer holds"
+        );
+    }
+
+    // The whole point: a mid-bump name is steady state, not drift. A sweep that
+    // reported it would re-roll the pointer on every pass for the life of the
+    // build, and before the merge-forward it re-rolled it to nothing.
+    #[test]
+    fn a_mid_bump_name_is_not_drift_and_the_sweep_stays_quiet() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, _) = mid_bump_cfg(tmp.path());
+        assert_eq!(check_all(&cfg).drifted(), 0);
+
+        let pub_ = FakePublisher::default();
+        let stats = reconcile_all(&cfg, &pub_);
+        assert_eq!(stats.unchanged, 1);
+        assert_eq!(stats.rerolled, 0);
+        assert_eq!(stats.cleared, 0, "a bump in flight must never clear a name");
+        assert!(pub_.pins_calls.lock().unwrap().is_empty());
+        assert!(pub_.clear_calls.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn advance_takes_what_the_roll_published() {
         let out = advance_pins(
@@ -942,6 +1073,18 @@ mod tests {
         // not an error -- so a fresh repo holds nothing and stays in sync.
         let tmp = tempfile::tempdir().unwrap();
         assert!(built_nvrs(tmp.path()).unwrap().is_empty());
+    }
+
+    // Only a MISSING archive.json means "fresh repo, nothing built". Any other
+    // read failure must surface as an error: a caller that takes it for an empty
+    // archive writes a pointer holding nothing but the current roll's own names.
+    #[test]
+    fn built_nvrs_unreadable_archive_is_an_error_not_a_fresh_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A directory where the file belongs: read(2) fails with EISDIR, which
+        // is emphatically not NotFound.
+        std::fs::create_dir_all(tmp.path().join(repo_server::ARCHIVE_FILE)).unwrap();
+        assert!(built_nvrs(tmp.path()).is_err());
     }
 
     #[test]

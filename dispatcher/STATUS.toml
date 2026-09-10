@@ -55,6 +55,23 @@ set gated everything away and the early return wrote nothing. It now
 returns without writing, and a test corrupts archive.json and asserts the
 pointer bytes are untouched.
 
+Mutation-tested the file (cargo mutants, 64 mutants): advance_pins,
+observed_pins, diff_pins and reconcile_repo all caught. Two misses in the
+blast radius got tests. built_nvrs' NotFound match guard was missed, and it
+matters for exactly the reason above -- the mutant makes every read error
+look like a fresh repo, which is the destructive Ok(empty) path -- so a test
+now puts a directory where archive.json belongs (EISDIR, emphatically not
+NotFound) and asserts it errors. desired_pointer had no coverage because it
+needs a Config; it now has two, one asserting it holds the built N-V-R the
+registry has moved past, and one asserting a mid-bump name reads as steady
+state rather than drift, so the sweep neither re-rolls nor clears while a
+build is in flight.
+
+Still missed and pre-existing, NOT introduced here: reconcile_all,
+check_all and the CheckReport accessors. They need a Config and had no
+unit tests before this change either; the new Config fixture in the test
+module is the seam to close them through if someone picks that up.
+
 Noted in passing, not acted on: NVR-NAMED-POINTER-FIXES.md lists
 `dispatcher/pin_reconcile.rs::gate_pins` under "audited and confirmed
 correct -- do not touch". That audit was looking for max-over-repo and
