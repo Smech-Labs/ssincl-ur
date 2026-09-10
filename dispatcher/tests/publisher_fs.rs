@@ -1350,6 +1350,47 @@ fn publish_provisional_pins_honours_a_repin_to_an_archived_nvr() {
     assert_eq!(doc["pins"]["acl"]["release"].as_u64(), Some(7));
 }
 
+// An unreadable archive.json must not look like "nothing is built". The merge
+// consults the archive to decide what the pointer may keep holding, so treating
+// a read failure as an empty archive would write a pointer carrying only this
+// roll's own names and silently drop every other one.
+#[test]
+fn publish_provisional_pins_leaves_the_pointer_alone_when_the_archive_is_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let repo = StageRepoName::from("test");
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+
+    p.publish_layer(
+        &repo,
+        &[item("acl", "bin", "2.3.2", 7, b"acl-manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    p.publish_provisional_pins(
+        &repo,
+        &pin_map(&[("acl", "2.3.2", 7)]),
+        &pin_map(&[("acl", "2.3.2", 7)]),
+    )
+    .unwrap();
+    let before = fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap();
+
+    fs::write(root.join(repo_server::ARCHIVE_FILE), b"{not json").unwrap();
+    p.publish_provisional_pins(
+        &repo,
+        &pin_map(&[("attr", "2.5.2", 3)]),
+        &pin_map(&[("attr", "2.5.2", 3)]),
+    )
+    .unwrap();
+
+    assert_eq!(
+        fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap(),
+        before,
+        "a corrupt archive must not rewrite the pointer"
+    );
+}
+
 #[test]
 fn clear_provisional_pins_retracts_to_empty_but_keeps_pkgs_targets() {
     let dir = tempfile::tempdir().unwrap();

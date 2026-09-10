@@ -423,9 +423,16 @@ impl StageRepoPublisher for FilesystemPublisher {
         // roll published -- never recomputed from the registry's declared
         // N-V-Rs, which move at recipe-commit time and would evict every
         // mid-bump name on an unrelated package's publish (see
-        // crate::pin_reconcile::advance_pins). An unreadable archive.json ->
-        // empty built set -> only this roll's own names advertised.
-        let built = crate::pin_reconcile::built_nvrs(root).unwrap_or_default();
+        // crate::pin_reconcile::advance_pins).
+        //
+        // An unreadable archive.json is NOT "nothing built": with the merge
+        // reading it to decide what the pointer may still hold, treating a read
+        // failure as an empty archive would write a pointer carrying only this
+        // roll's own names and drop every other one. Write nothing instead and
+        // leave the good pointer standing, the way the recompute did.
+        let Ok(built) = crate::pin_reconcile::built_nvrs(root) else {
+            return Ok(());
+        };
         let observed = crate::pin_reconcile::observed_pins(root);
         let pins = crate::pin_reconcile::advance_pins(&observed, published, registry, &built);
         if pins.is_empty() {

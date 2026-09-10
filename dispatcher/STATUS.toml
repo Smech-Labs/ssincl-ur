@@ -46,6 +46,15 @@ rebuilt from the registry. Reconstructing it from the archive is
 max-over-repo, which the design forbids, so it stays an explicit operator
 action. No repair subcommand exists yet.
 
+One regression caught in self-review before the fix shipped: the merge
+reads archive.json to decide what the pointer may keep holding, so the old
+`unwrap_or_default()` on an unreadable archive would have written a pointer
+carrying only the current roll's names and dropped every other one. Under
+the recompute that same default was a safe no-op, because an empty built
+set gated everything away and the early return wrote nothing. It now
+returns without writing, and a test corrupts archive.json and asserts the
+pointer bytes are untouched.
+
 Noted in passing, not acted on: NVR-NAMED-POINTER-FIXES.md lists
 `dispatcher/pin_reconcile.rs::gate_pins` under "audited and confirmed
 correct -- do not touch". That audit was looking for max-over-repo and
