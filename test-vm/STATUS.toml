@@ -4,6 +4,48 @@ spec = "docs/components/test-vm.md"
 progress_pct = 98
 last_updated = "2026-09-09"
 notes = """
+2026-09-09 (cloud_seed stops asserting a seeded repo chain): the repositories
+left the seed. pkg-repo-sandcastle is in every composition's package list now
+and ships /etc/pkg/repos.d/{10-sandcastle-base,20-sandcastle-common}.toml plus
+the two anchors they name, so the chain is part of what was composed and the
+seed's repos: block was writing a second, differently-named copy of the same
+two repositories beside it. Three consequences here:
+
+- substitute_repo_base_url is no longer required to match. It was a hard
+  assert, and the reasoning behind it ("the seed carries no placeholder, so the
+  repositories are whatever the document says literally") stopped being a
+  drift signal the moment no seed configured repositories at all. Still
+  substituted when a placeholder IS present, since an unsubstituted
+  @REPO_BASE_URL@ on a config drive is a broken repository rather than an
+  absent one.
+- The drop-ins and anchors are no longer asserted by filename. The old names
+  (10-base.toml, /etc/pkg/base.root.json) were derived by instance-setup from
+  the seed's repo names; the packaged ones are not. What is checked instead is
+  the property: every drop-in names a tuf_root, every tuf_root is a real TUF
+  root, and pkg repo list shows every configured name. toml_strings() parses
+  them out of the concatenated drop-ins.
+- alias_repo_hosts() writes one /etc/hosts line per host the drop-ins name,
+  pointing it at 10.0.2.2. The packaged chain names ur-build.lan, which
+  resolves to the build host's LAN address, and -netdev user has no route to
+  it -- confirmed live, where `pkg update` did not fail but HUNG until killed.
+  Deliberately an alias and not a rewrite of the drop-ins: those are the
+  composed configuration under test, anchors included.
+
+toml_strings() and repo_hosts() are pure and have ungated tests, because they
+parse whatever the image happens to ship and are the one part of this file
+that can be wrong with no VM to say so. 124 unit + 4 in cloud_seed (2 new).
+
+PROVEN LIVE, though not through this test -- the box has no xorriso, so
+write_iso cannot run here. Same substance, by hand: the dispatcher-published
+generic-cloud.qcow2 (build 01M24S38NNSM430VMF0VTGH581, closure carrying
+pkg-repo-sandcastle/data 2026.09.09-2) booted under SLIRP with a cidata vfat
+seed built from the new user-data. ssh in as operator on the seeded key,
+hostname ur-cloud, system state running. /etc/pkg/repos.d held exactly the two
+packaged drop-ins and no seed-written ones; `pkg repo list` loaded both. Before
+the /etc/hosts alias `pkg update` hung; after it, `pkg update` completed and
+`pkg install nano` fetched and installed nano/bin + nano/data 9.2-1 over the
+chain, verified back to the packaged anchors.
+
 2026-09-09 (cloud_seed names its composition): the descriptors moved out of
 this repo into the dispatcher's compositions/ store, so seed_dir()'s fallback
 to <workspace>/composition/generic-cloud pointed at nothing. The store's own

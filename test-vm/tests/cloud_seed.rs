@@ -23,6 +23,13 @@
 //! would let this pass against an image that had it baked in, which is exactly
 //! the failure being excluded.
 //!
+//! The repositories are no longer seeded at all: `pkg-repo-sandcastle` ships
+//! the drop-ins and the trust anchors they name, so the chain is part of what
+//! was composed. Those drop-ins name `ur-build.lan`, which resolves to an
+//! address a SLIRP guest has no route to, so the test adds an `/etc/hosts`
+//! alias after boot rather than rewriting the configuration it exists to
+//! check.
+//!
 //! Gated twice, and inert unless both are set: `TEST_VM_CLOUD_IMAGE` names a
 //! composed qcow2, `TEST_VM_COMPOSITION` the descriptor directory whose `seed/`
 //! built it. Build one with:
@@ -48,10 +55,11 @@ use test_vm::{ImageBoot, Layout, Seed, Vm};
 
 const HOSTNAME: &str = "ur-cloud";
 const ADMIN: &str = "operator";
-/// The host, as a SLIRP guest sees it, plus the port the rootless nginx over
-/// `/data/repo` listens on. `-netdev user` has no route to the host's LAN
-/// address, so this is the only spelling that works from inside these VMs.
-const SLIRP_HOST_REPO_URL: &str = "http://10.0.2.2:8082";
+/// The host, as a SLIRP guest sees it. `-netdev user` puts the guest on a
+/// private 10.0.2.0/24 and maps the machine running qemu to 10.0.2.2. It has
+/// no route to that machine's LAN address -- which is exactly what the name
+/// the packaged repository drop-ins carry resolves to.
+const SLIRP_HOST: &str = "10.0.2.2";
 
 fn image() -> Option<PathBuf> {
     match std::env::var_os("TEST_VM_CLOUD_IMAGE").map(PathBuf::from) {
@@ -108,6 +116,100 @@ fn stdout(vm: &mut Vm, cmd: &str) -> String {
     String::from_utf8_lossy(&r.stdout).trim().to_string()
 }
 
+/// The quoted values of every `<key> = "..."` line in a set of concatenated
+/// repo drop-ins, in file order.
+fn toml_strings(bodies: &str, key: &str) -> Vec<String> {
+    bodies
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix(key))
+        .filter(|r| r.trim_start().starts_with('='))
+        .filter_map(|r| r.split('"').nth(1))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Point every host the repo drop-ins name at the SLIRP gateway.
+///
+/// The packaged chain names `ur-build.lan`, which resolves to the build host's
+/// LAN address -- and `-netdev user` gives the guest no route to it. The same
+/// server answers on 10.0.2.2, on the same port and the same paths, so one
+/// /etc/hosts line per name is the whole fix.
+///
+/// Deliberately not a rewrite of the drop-ins. Those are the composed
+/// configuration under test, anchors included; a test that edits them before
+/// asserting on them is asserting against something the image does not ship.
+fn alias_repo_hosts(vm: &mut Vm, urls: &[String]) {
+    let hosts = repo_hosts(urls);
+    for host in &hosts {
+        stdout(
+            vm,
+            &format!("sudo -n sh -c \"echo {SLIRP_HOST} {host} >> /etc/hosts\""),
+        );
+    }
+    eprintln!("aliased to {SLIRP_HOST}: {hosts:?}");
+}
+
+/// The distinct hostnames a set of repo URLs name, port stripped, in order.
+fn repo_hosts(urls: &[String]) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for url in urls {
+        let Some(rest) = url.split("//").nth(1) else {
+            continue;
+        };
+        let host = rest.split('/').next().unwrap_or(rest);
+        let host = host.split(':').next().unwrap_or(host);
+        if !host.is_empty() && !hosts.iter().any(|h| h == host) {
+            hosts.push(host.to_string());
+        }
+    }
+    hosts
+}
+
+/// The two parsers above run against whatever the image happens to ship, so
+/// they are the one part of this file that can be wrong without a VM to say
+/// so. These run on every `cargo test -p test-vm`, gates or no gates.
+#[test]
+fn drop_in_values_are_read_by_key_and_not_by_position() {
+    let bodies = concat!(
+        "# a comment mentioning name = \"decoy\"\n",
+        "name = \"Sandcastle-Base\"\n",
+        "url = \"http://ur-build.lan/Sandcastle/Base\"\n",
+        "tuf_root = \"/etc/pkg/sandcastle-base.root.json\"\n",
+        "priority = 10\n",
+        "  name = \"Sandcastle-Common\"\n",
+        "url = \"http://ur-build.lan:8082/Sandcastle/Common\"\n",
+        "tuf_root = \"/etc/pkg/sandcastle-common.root.json\"\n",
+        "consumes = [\"Sandcastle-Base\"]\n",
+    );
+    assert_eq!(
+        toml_strings(bodies, "name"),
+        ["Sandcastle-Base", "Sandcastle-Common"]
+    );
+    assert_eq!(
+        toml_strings(bodies, "tuf_root"),
+        [
+            "/etc/pkg/sandcastle-base.root.json",
+            "/etc/pkg/sandcastle-common.root.json"
+        ]
+    );
+    // `name` must not also answer for `[[name]]`-shaped neighbours: the key is
+    // matched with its `=`, so `consumes` and the comment contribute nothing.
+    assert_eq!(toml_strings(bodies, "consumes"), ["Sandcastle-Base"]);
+}
+
+#[test]
+fn one_alias_per_host_however_many_repos_name_it() {
+    let urls: Vec<String> = toml_strings(
+        "url = \"http://ur-build.lan/Sandcastle/Base\"\n\
+         url = \"http://ur-build.lan:8082/Sandcastle/Common\"\n\
+         url = \"http://other.lan/X\"\n",
+        "url",
+    );
+    // Deduplicated and port-stripped: two /etc/hosts lines for one name would
+    // be harmless, but a `ur-build.lan:8082` line is not a hostname at all.
+    assert_eq!(repo_hosts(&urls), ["ur-build.lan", "other.lan"]);
+}
+
 /// Boot `image` with a seed in `layout` and assert the guest provisioned
 /// itself from it.
 fn provisions_from(layout: Layout) {
@@ -137,16 +239,14 @@ fn provisions_from(layout: Layout) {
          exists to exclude",
         test_vm::seed::SSH_KEY_PLACEHOLDER
     );
-    // SLIRP, not the libvirt gateway: `-netdev user` puts the host at 10.0.2.2
-    // from inside the guest, which is a different address than the one
-    // `ur-vm` derives for the same repository server on the same machine.
-    assert!(
-        seed.substitute_repo_base_url(SLIRP_HOST_REPO_URL),
-        "the seed carries no {} placeholder, so the repositories it configures \
-         are whatever the document says literally -- which will not be \
-         reachable from a SLIRP guest",
-        test_vm::seed::REPO_BASE_URL_PLACEHOLDER
-    );
+    // Not asserted, unlike the key above. A seed that carries no
+    // @REPO_BASE_URL@ is the current shape rather than drift: the repositories
+    // moved out of the seed and into pkg-repo-sandcastle. It is still
+    // substituted when present, because an unsubstituted placeholder on the
+    // config drive is a broken repository rather than an absent one, and
+    // reaching the packaged URL from SLIRP is handled after boot instead --
+    // see `alias_repo_hosts`.
+    seed.substitute_repo_base_url(&format!("http://{SLIRP_HOST}"));
     seed.write_iso(&seed_iso).expect("write seed iso");
 
     let firmware = std::env::var_os("TEST_VM_FIRMWARE").map(PathBuf::from);
@@ -263,22 +363,42 @@ fn provisions_from(layout: Layout) {
         stdout(&mut vm, "pkg --version")
     );
 
-    // The repositories the seed asked for, and the trust anchors that make them
-    // usable. This is the difference between an instance that can update itself
-    // and one that boots with a complete database and no way to ever change it:
-    // with no repo in the chain, `pkg update` holds every package it has.
-    let dropins = stdout(&mut vm, "sudo -n ls /etc/pkg/repos.d/");
-    for want in ["10-base.toml", "20-common.toml"] {
-        assert!(dropins.contains(want), "no {want} in /etc/pkg/repos.d: {dropins}");
-    }
-    // The anchor's bytes, not just its name: instance-setup carries the content
-    // through the seed and writes the file, and a truncated or mangled anchor
+    // The repositories, and the trust anchors that make them usable. This is
+    // the difference between an instance that can update itself and one that
+    // boots with a complete database and no way to ever change it: with no
+    // repo in the chain, `pkg update` holds every package it has.
+    //
+    // Nothing below is asserted by filename. The chain used to come from the
+    // seed, which named its drop-ins after the repos it was given (`Base` ->
+    // 10-base.toml); it comes from pkg-repo-sandcastle now, which ships
+    // 10-sandcastle-base.toml and 20-sandcastle-common.toml. Which mechanism
+    // supplied it is not this test's business. That every drop-in names an
+    // anchor, that every anchor is a real TUF root, and that pkg loads the
+    // whole set, is.
+    let dropins = stdout(&mut vm, "sudo -n sh -c \"cat /etc/pkg/repos.d/*.toml\"");
+    let names = toml_strings(&dropins, "name");
+    assert!(
+        !names.is_empty(),
+        "no repo configured in /etc/pkg/repos.d, so this instance cannot \
+         update itself:\n{}",
+        stdout(&mut vm, "sudo -n ls -la /etc/pkg/repos.d/")
+    );
+    // The anchors' bytes, not just their names: a truncated or mangled anchor
     // fails later, at fetch time, as something that reads like a network fault.
-    for repo in ["base", "common"] {
-        let anchor = stdout(&mut vm, &format!("sudo -n cat /etc/pkg/{repo}.root.json"));
+    let anchors = toml_strings(&dropins, "tuf_root");
+    assert_eq!(
+        anchors.len(),
+        names.len(),
+        "{} repos but {} tuf_root lines: a repo without an anchor is one pkg \
+         will refuse to load:\n{dropins}",
+        names.len(),
+        anchors.len()
+    );
+    for anchor in &anchors {
+        let body = stdout(&mut vm, &format!("sudo -n cat {anchor}"));
         assert!(
-            anchor.contains("\"_type\":\"root\"") && anchor.contains("\"signatures\""),
-            "/etc/pkg/{repo}.root.json is not a TUF root: {anchor}"
+            body.contains("\"_type\":\"root\"") && body.contains("\"signatures\""),
+            "{anchor} is not a TUF root: {body}"
         );
     }
 
@@ -288,14 +408,16 @@ fn provisions_from(layout: Layout) {
     // outright, so a zero exit here means the whole set loaded, not just that
     // files exist.
     let repos = stdout(&mut vm, "sudo -n pkg repo list");
-    for want in ["Base", "Common"] {
-        assert!(repos.contains(want), "pkg does not see {want}: {repos}");
+    for want in &names {
+        assert!(repos.contains(want.as_str()), "pkg does not see {want}: {repos}");
     }
     eprintln!("[{}] repos:\n{repos}", layout.label());
 
+    alias_repo_hosts(&mut vm, &toml_strings(&dropins, "url"));
+
     // The end of the thread this whole item was pulled for: resolve against the
-    // configured repositories over real HTTP, verifying back to the seeded
-    // anchor. Before this, every one of the image's packages came back "held
+    // configured repositories over real HTTP, verifying back to the anchors
+    // above. Before this, every one of the image's packages came back "held
     // (no repo in the chain pins these)".
     let update = stdout(&mut vm, "sudo -n pkg update 2>&1");
     assert!(
