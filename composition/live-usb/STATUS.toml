@@ -1,8 +1,40 @@
 phase = "implementing"
 api_stable = false
 progress_pct = 85
-last_updated = "2026-08-31"
+last_updated = "2026-09-09"
 notes = """
+2026-09-09 (three gaps a remote agent hit while testing this image).
+
+1. The seeded account had no sudo grant, by an earlier decision this file's
+   seed spelled out at length. Reversed: `sudo: ALL=(ALL) NOPASSWD:ALL`. A
+   live image exists to install, partition, inspect and repair the machine it
+   was carried to, and all of that is root's work. `ALL=(ALL) ALL` would have
+   prompted for a password the account does not have, which is not a stricter
+   policy but a broken one. The boundary here is physical possession of the
+   stick; withholding escalation from the session that boot produces buys
+   nothing.
+
+2. `kbd` was absent, so systemd-vconsole-setup.service had no `loadkeys` or
+   `setfont` to exec -- a `degraded` boot and a VT pinned to the kernel's
+   built-in us layout with no `localectl set-keymap` to change it.
+   xkeyboard-config and xkbcomp come with gdm-login and cover only the
+   Wayland session. Added.
+
+3. No GNOME interface font was installed. Reported as "missing Cantarell
+   11", which is the pre-47 default; gsettings-desktop-schemas 48.0 actually
+   defaults font-name, document-font-name and monospace-font-name to
+   'Adwaita Sans 11' / 'Adwaita Mono 11', and nothing in the tree packaged
+   either family, so fontconfig substituted the DejaVu that gdm-login carries.
+   `adwaita-fonts` 48.2 is filed in closure live-usb-gaps-20260909 and built
+   pass on the first attempt; it is `proposed`, and promotion is the
+   maintainer's. It belongs in the `gdm-login` set rather than named here --
+   the greeter reads the same gsettings default before any session exists --
+   so this composition needs no font line once that lands. Working notes and
+   the proposed set file: adwaita-fonts-20260909/.
+
+   Still unpackaged and not filed: no emoji font anywhere in the tree, and no
+   CJK/Arabic/Hebrew/Indic coverage beyond what DejaVu carries.
+
 2026-08-31 (phase correction only; no composition change). phase "design"
 -> "implementing".
 
