@@ -69,14 +69,10 @@ pub struct CargoManifest {
     /// dir. `None` means cargo's default (`src/lib.rs`). Resolve with
     /// `crate_root_rel`.
     pub lib_path: Option<String>,
-    /// The first `[[bin]].name` -- the executable's target name, which may
-    /// differ from the package name (pkg-cli's `[[bin]] name = "pkg"`). `None`
-    /// means cargo's default (the package name). Drives the `/usr/bin/<name>`
-    /// output stem for a bin build.
-    pub bin_name: Option<String>,
-    /// The first `[[bin]].path` -- the bin crate root relative to the crate dir.
-    /// `None` means cargo's default detection (src/main.rs, else src/bin/*.rs).
-    pub bin_path: Option<String>,
+    /// Every `[[bin]]` target, in manifest order. Empty means the manifest
+    /// declares none, which is cargo's default of one bin named for the
+    /// package. Read it through [`CargoManifest::bin_targets`].
+    pub bins: Vec<BinTarget>,
     /// `[features]` -- feature name -> the features/deps it enables. Drives the
     /// `--cfg feature="X"` set and which optional deps link (see `features`).
     pub features: BTreeMap<String, Vec<String>>,
@@ -84,6 +80,19 @@ pub struct CargoManifest {
     /// target triple or `cfg(...)` predicate. Unresolved as parsed; fold the
     /// matching ones into `deps`/`build_deps` with `resolve_target`.
     pub target_deps: Vec<TargetDeps>,
+}
+
+/// One `[[bin]]` target: its executable name and explicit crate root, both as
+/// the manifest wrote them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinTarget {
+    /// `[[bin]].name` -- the executable's target name, which may differ from
+    /// the package name (pkg-cli's `[[bin]] name = "pkg"`). `None` means
+    /// cargo's default (the package name).
+    pub name: Option<String>,
+    /// `[[bin]].path` -- the bin crate root relative to the crate dir. `None`
+    /// means cargo's default detection (src/bin/<name>.rs, else src/main.rs).
+    pub path: Option<String>,
 }
 
 /// One `[target.<spec>]` table: its condition and the deps it contributes.
@@ -100,6 +109,21 @@ impl CargoManifest {
     /// set, else cargo's default `src/lib.rs`.
     pub fn crate_root_rel(&self) -> &str {
         self.lib_path.as_deref().unwrap_or("src/lib.rs")
+    }
+
+    /// Every executable this package builds, as (name, explicit `[[bin]].path`).
+    /// A manifest declaring no `[[bin]]` yields cargo's default: one bin named
+    /// for the package. Cargo builds *all* of a package's bin targets, and so
+    /// do we -- the producer stack packs several per crate (designer ships
+    /// designer, designer-mcp and designer-api).
+    pub fn bin_targets(&self) -> Vec<(String, Option<String>)> {
+        if self.bins.is_empty() {
+            return vec![(self.name.clone(), None)];
+        }
+        self.bins
+            .iter()
+            .map(|b| (b.name.clone().unwrap_or_else(|| self.name.clone()), b.path.clone()))
+            .collect()
     }
 
     /// Fold the `[target.<spec>]` deps whose condition holds for `arch` into
@@ -469,8 +493,11 @@ pub fn plan_single_crate_with_externs(
 /// statically linked).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinCratePlan {
-    /// The output binary's basename (the package name, e.g. `ca-trust`).
-    pub bin_name: String,
+    /// Every executable the package builds, in manifest order. One entry for
+    /// the common single-bin case; several when the crate declares several
+    /// `[[bin]]` targets. The rustc argument vector is shared -- only the
+    /// output path and the crate root differ per bin.
+    pub bins: Vec<PlannedBin>,
     /// The rustc argument vector, minus `-o <path>` and the source path the
     /// executor supplies.
     pub args: Vec<String>,
@@ -478,6 +505,17 @@ pub struct BinCratePlan {
     pub build_script_args: Vec<String>,
     /// `rustlib:<dep>` build-provenance requires, each at the dep's exact token.
     pub requires: Vec<(Capability, String)>,
+}
+
+/// One executable in a [`BinCratePlan`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedBin {
+    /// The output binary's basename -- the `[[bin]]` target name, else the
+    /// package name (e.g. `ca-trust`).
+    pub name: String,
+    /// `[[bin]].path` when the manifest names one. `None` leaves the crate root
+    /// to the caller's file-existence detection.
+    pub path: Option<String>,
 }
 
 /// Plan a binary crate package build. Resolves features and links dependency
@@ -591,8 +629,12 @@ pub fn plan_bin_crate_with_externs(
         .map(|d| (Capability::rustlib(&d.artifact.ident), d.artifact.token.clone()))
         .collect();
 
-    let bin_name = manifest.bin_name.clone().unwrap_or_else(|| manifest.name.clone());
-    Ok(BinCratePlan { bin_name, args, build_script_args, requires })
+    let bins = manifest
+        .bin_targets()
+        .into_iter()
+        .map(|(name, path)| PlannedBin { name, path })
+        .collect();
+    Ok(BinCratePlan { bins, args, build_script_args, requires })
 }
 
 /// Parse the planner-relevant subset of a `Cargo.toml`.
@@ -798,8 +840,11 @@ pub fn parse_manifest_in_workspace(
         build_script,
         links: raw.package.links,
         lib_path: raw.lib.and_then(|l| l.path),
-        bin_name: raw.bin.first().and_then(|b| b.name.clone()),
-        bin_path: raw.bin.first().and_then(|b| b.path.clone()),
+        bins: raw
+            .bin
+            .into_iter()
+            .map(|b| BinTarget { name: b.name, path: b.path })
+            .collect(),
         features: raw.features,
         target_deps,
     })
@@ -1253,7 +1298,7 @@ only-aarch64 = "1"
         .unwrap();
         let plan =
             plan_bin_crate(&m, &avail(&[("cfg_if", "deadbeefdeadbeef")]), &[], true, &opts()).unwrap();
-        assert_eq!(plan.bin_name, "my-tool");
+        assert_eq!(plan.bins, vec![PlannedBin { name: "my-tool".into(), path: None }]);
         // crate-type bin, capped lints, links cfg-if by its rlib.
         assert!(plan.args.windows(2).any(|w| w[0] == "--crate-type" && w[1] == "bin"));
         assert!(plan.args.iter().any(|a| a.starts_with("cfg_if=") && a.ends_with("libcfg_if-deadbeefdeadbeef.rlib")));
@@ -1272,10 +1317,15 @@ only-aarch64 = "1"
             "[package]\nname = \"pkg-cli\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[[bin]]\nname = \"pkg\"\npath = \"src/main.rs\"\n\n[dependencies]\nclap = \"4\"\n",
         )
         .unwrap();
-        assert_eq!(m.bin_name.as_deref(), Some("pkg"));
-        assert_eq!(m.bin_path.as_deref(), Some("src/main.rs"));
+        assert_eq!(
+            m.bin_targets(),
+            vec![("pkg".to_string(), Some("src/main.rs".to_string()))]
+        );
         let plan = plan_bin_crate(&m, &avail(&[("clap", "abcdabcdabcdabcd")]), &[], true, &opts()).unwrap();
-        assert_eq!(plan.bin_name, "pkg");
+        assert_eq!(
+            plan.bins,
+            vec![PlannedBin { name: "pkg".into(), path: Some("src/main.rs".into()) }]
+        );
     }
 
     #[test]
@@ -1284,9 +1334,50 @@ only-aarch64 = "1"
             "[package]\nname = \"my-tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
         )
         .unwrap();
-        assert_eq!(m.bin_name, None);
+        assert!(m.bins.is_empty());
         let plan = plan_bin_crate(&m, &avail(&[]), &[], true, &opts()).unwrap();
-        assert_eq!(plan.bin_name, "my-tool");
+        assert_eq!(plan.bins, vec![PlannedBin { name: "my-tool".into(), path: None }]);
+    }
+
+    #[test]
+    fn every_bin_target_is_planned_not_just_the_first() {
+        // designer's shape: one package, three executables, each with its own
+        // explicit path under src/bin/. Taking only the first left
+        // designer-mcp and designer-api unbuildable at any recipe name.
+        let m = parse_manifest(
+            "[package]\nname = \"designer\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lib]\n\n[[bin]]\nname = \"designer\"\npath = \"src/bin/designer.rs\"\n\n[[bin]]\nname = \"designer-mcp\"\npath = \"src/bin/designer-mcp.rs\"\n\n[[bin]]\nname = \"designer-api\"\npath = \"src/bin/designer-api.rs\"\n",
+        )
+        .unwrap();
+        let plan = plan_bin_crate(&m, &avail(&[]), &[], true, &opts()).unwrap();
+        assert_eq!(
+            plan.bins,
+            vec![
+                PlannedBin {
+                    name: "designer".into(),
+                    path: Some("src/bin/designer.rs".into())
+                },
+                PlannedBin {
+                    name: "designer-mcp".into(),
+                    path: Some("src/bin/designer-mcp.rs".into())
+                },
+                PlannedBin {
+                    name: "designer-api".into(),
+                    path: Some("src/bin/designer-api.rs".into())
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bin_target_without_a_name_falls_back_to_the_package_name() {
+        let m = parse_manifest(
+            "[package]\nname = \"my-tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[bin]]\npath = \"src/other.rs\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            m.bin_targets(),
+            vec![("my-tool".to_string(), Some("src/other.rs".to_string()))]
+        );
     }
 
     #[test]

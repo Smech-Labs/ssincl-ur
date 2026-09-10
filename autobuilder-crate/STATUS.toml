@@ -2,8 +2,25 @@ phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
 progress_pct = 85
-last_updated = "2026-09-01"
+last_updated = "2026-09-09"
 notes = """
+2026-09-09 (every [[bin]] target is planned, not just the first):
+CargoManifest carried bin_name/bin_path from raw.bin.first(), so a
+crate declaring several [[bin]] targets could only ever build the
+first one -- and no recipe knob could select another, because the
+probe reads the manifest, not the recipe name. The producer stack
+packs several bins per crate (designer ships designer, designer-mcp
+and designer-api; cve-mcp, license-mcp, malware-mcp and
+upstream-resolver each ship two), so 6 of its 19 executables were
+unbuildable at any recipe name: a recipe named designer-api still
+emitted /usr/bin/designer and collided with the designer package.
+Replaced by `bins: Vec<BinTarget>` plus CargoManifest::bin_targets(),
+which applies cargo's default (one bin named for the package) when the
+manifest declares none. BinCratePlan.bin_name likewise becomes
+`bins: Vec<PlannedBin>`; the rustc argument vector is shared and only
+the output path and crate root differ per bin, so a single-bin plan is
+unchanged.
+
 2026-09-01 (first mutation run -- this crate had never been mutated):
 163 mutants: 94 caught, 26 missed, 27 unviable, 16 timeouts. 78.3%
 kill rate -- BELOW the >=80% gate.

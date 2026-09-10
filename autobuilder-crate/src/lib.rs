@@ -30,8 +30,8 @@ pub use graph::{CrateGraph, FeatureMap, ResolvedCrate, resolve};
 pub use lockfile::{CrateSource, DepRef, LockedCrate, parse as parse_lockfile};
 pub use plan::{CompilePlan, CrateType, PlanOptions, compile_plan, lib_stem};
 pub use single::{
-    BinCratePlan, CargoDep, CargoManifest, DepArtifact, SingleCratePlan, TargetDeps,
-    WorkspacePackage, find_workspace_package, parse_manifest, parse_manifest_in_workspace,
+    BinCratePlan, BinTarget, CargoDep, CargoManifest, DepArtifact, PlannedBin, SingleCratePlan,
+    TargetDeps, WorkspacePackage, find_workspace_package, parse_manifest, parse_manifest_in_workspace,
     parse_workspace_package, plan_bin_crate, plan_bin_crate_with_externs, plan_single_crate,
     plan_single_crate_with_externs,
 };

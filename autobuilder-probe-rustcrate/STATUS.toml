@@ -2,8 +2,25 @@ phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
 progress_pct = 95
-last_updated = "2026-09-01"
+last_updated = "2026-09-09"
 notes = """
+2026-09-09 (one compile per [[bin]] target):
+bin_build_plan emitted a single `-o /usr/bin/<name>` from
+plan.bin_name. It now walks BinCratePlan.bins and emits one output per
+target. Without a build.rs each bin is its own Phase::Build, so the
+single-bin invocation stays byte-identical and the phase log names each
+executable; with a build.rs the orchestration stays ONE phase -- the
+prologue runs the script once and its captured cfg/link/env feed every
+following rustc line, exactly as cargo does it (buildrs_script now
+takes `outs: &[(out_value, crate_root)]` instead of a single pair).
+
+bin_crate_root_rel checks src/bin/<name>.rs BEFORE src/main.rs. The old
+order short-circuited on src/main.rs, which for a multi-bin crate would
+have compiled that one crate root under every name. Single-bin recipes
+are unaffected: pkg-cli has src/main.rs and no src/bin/pkg.rs,
+boot-manager has src/bin/boot-manager.rs and no src/main.rs, and cargo
+cannot produce both for the same name.
+
 2026-09-01 (first mutation run -- this crate had never been mutated):
 79 mutants: 60 caught, 9 missed, 6 unviable, 4 timeouts. 87.0% kill
 rate, passes. Two survivors worth more than the number, both on

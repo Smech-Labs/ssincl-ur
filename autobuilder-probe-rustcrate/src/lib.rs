@@ -49,20 +49,23 @@ fn has_lib_target(source_tree: &Path, text: &str) -> bool {
         || text.lines().any(|l| l.trim_start().starts_with("[lib]"))
 }
 
-/// The bin target's crate-root path relative to the crate dir. Cargo's default
-/// bin is `src/main.rs`; a package that ships `src/bin/<name>.rs` (commonly a
-/// thin CLI wrapping its own `[lib]`, e.g. boot-manager) names the bin after
-/// the file. Detected against the host source tree at plan time; the caller
-/// re-joins the returned relative path onto the in-sandbox source tree for the
-/// rustc invocation. Falls back to `src/main.rs` so a missing target surfaces
-/// as a loud rustc "file not found" rather than a silent mis-plan.
+/// The bin target's crate-root path relative to the crate dir. A package that
+/// ships `src/bin/<name>.rs` names each bin after its file (designer's three
+/// executables, boot-manager's thin CLI over its own `[lib]`); cargo's other
+/// default is `src/main.rs`. The per-name file is checked FIRST: with several
+/// bin targets, short-circuiting on `src/main.rs` would compile the same crate
+/// root under every name. Detected against the host source tree at plan time;
+/// the caller re-joins the returned relative path onto the in-sandbox source
+/// tree for the rustc invocation. Falls back to `src/main.rs` so a missing
+/// target surfaces as a loud rustc "file not found" rather than a silent
+/// mis-plan.
 fn bin_crate_root_rel(host_src: &Path, bin_name: &str) -> String {
-    if host_src.join("src/main.rs").is_file() {
-        return "src/main.rs".to_string();
-    }
     let named = format!("src/bin/{bin_name}.rs");
     if host_src.join(&named).is_file() {
         return named;
+    }
+    if host_src.join("src/main.rs").is_file() {
+        return "src/main.rs".to_string();
     }
     if let Ok(entries) = fs::read_dir(host_src.join("src/bin")) {
         let mut rs: Vec<String> = entries
@@ -412,11 +415,14 @@ fn buildrs_prologue(
 }
 
 /// The full `sh -c` orchestration for a build with a build script: the
-/// [`buildrs_prologue`] (compile + run build.rs, capture cfg/link/env) then the
-/// crate compile with the base args plus the captured `@cfg.args`. `out_flag` /
-/// `out_value` are the output spec, which is the only thing that differs
-/// between the two consumers: `--out-dir <rustlib dir>` for a library,
-/// `-o <staging>/usr/bin/<name>` for a binary.
+/// [`buildrs_prologue`] (compile + run build.rs, capture cfg/link/env) then one
+/// crate compile per output with the base args plus the captured `@cfg.args`.
+/// `out_flag` is the output spec's flag, which is what differs between the two
+/// consumers: `--out-dir <rustlib dir>` for a library, `-o
+/// <staging>/usr/bin/<name>` for a binary. `outs` pairs each output value with
+/// the crate root that produces it -- one entry for a library, one per
+/// `[[bin]]` target for a binary. The build script runs ONCE and its captured
+/// cfg/link/env apply to every compile, exactly as cargo does it.
 #[allow(clippy::too_many_arguments)]
 fn buildrs_script(
     base_args: &[String],
@@ -426,8 +432,7 @@ fn buildrs_script(
     triple: &str,
     bs_path: &str,
     out_flag: &str,
-    out_value: &str,
-    crate_root: &str,
+    outs: &[(String, String)],
     manifest_dir: &str,
 ) -> String {
     let mut s = buildrs_prologue(
@@ -445,13 +450,15 @@ fn buildrs_script(
         .map(|a| shq(a))
         .collect::<Vec<_>>()
         .join(" ");
-    s.push_str(&format!(
-        "/usr/bin/rustc {} @\"$BS/cfg.args\" {} {} {}\n",
-        base,
-        out_flag,
-        shq(out_value),
-        shq(crate_root),
-    ));
+    for (out_value, crate_root) in outs {
+        s.push_str(&format!(
+            "/usr/bin/rustc {} @\"$BS/cfg.args\" {} {} {}\n",
+            base,
+            out_flag,
+            shq(out_value),
+            shq(crate_root),
+        ));
+    }
     s
 }
 
@@ -496,18 +503,25 @@ impl RustcrateProbe {
             Err(e) => return failing_plan(source_tree, env, format!("plan bin crate: {e}")),
         };
         let bindir = env.staging.join("usr/bin");
-        let binpath = bindir.join(&plan.bin_name).display().to_string();
         let mkdir = Command::new("/usr/bin/mkdir")
             .arg("-p")
             .arg(bindir.display().to_string());
-        // Bin crate root: an explicit `[[bin]].path`, else src/main.rs (cargo's
-        // default), else src/bin/<name>.rs for a lib+bin package (boot-manager).
+        // One (output, crate root) pair per `[[bin]]` target. Crate root: an
+        // explicit `[[bin]].path`, else src/bin/<name>.rs for a lib+bin package
+        // (boot-manager, designer), else src/main.rs (cargo's default).
         // Detected on the host tree, baked as the in-sandbox path.
-        let crate_root_rel = manifest
-            .bin_path
-            .clone()
-            .unwrap_or_else(|| bin_crate_root_rel(host_src, &plan.bin_name));
-        let crate_root = source_tree.join(&crate_root_rel).display().to_string();
+        let outs: Vec<(String, String)> = plan
+            .bins
+            .iter()
+            .map(|b| {
+                let binpath = bindir.join(&b.name).display().to_string();
+                let rel = b
+                    .path
+                    .clone()
+                    .unwrap_or_else(|| bin_crate_root_rel(host_src, &b.name));
+                (binpath, source_tree.join(&rel).display().to_string())
+            })
+            .collect();
         // The in-sandbox crate dir: build.rs cwd + CARGO_MANIFEST_DIR + the
         // build-script scratch root. Under `[build] subdir` this is
         // /build/<subdir>, not the /build mount root.
@@ -515,8 +529,14 @@ impl RustcrateProbe {
         // A build script must be compiled and run before the crate compile so
         // its rustc-cfg/link/env directives reach rustc. Static phases cannot
         // pipe between commands, so that becomes one sh orchestration -- the
-        // same one the library path uses.
-        let build = match build_script_rel(manifest, host_src) {
+        // same one the library path uses, and the one place every bin target
+        // shares a single build.rs run.
+        //
+        // Without a build script each bin is its own static phase: the plain
+        // rustc Command keeps the single-bin invocation byte-identical to what
+        // it was before multi-bin support, and the phase log names each
+        // executable as it is compiled.
+        let builds: Vec<Phase> = match build_script_rel(manifest, host_src) {
             Some(bs_rel) => {
                 let bs_path = source_tree.join(&bs_rel).display().to_string();
                 let script = buildrs_script(
@@ -527,19 +547,23 @@ impl RustcrateProbe {
                     triple,
                     &bs_path,
                     "-o",
-                    &binpath,
-                    &crate_root,
+                    &outs,
                     &manifest_dir,
                 );
-                Phase::Build(Command::new("/bin/sh").arg("-c").arg(script))
+                vec![Phase::Build(Command::new("/bin/sh").arg("-c").arg(script))]
             }
-            None => Phase::Build(
-                Command::new("/usr/bin/rustc")
-                    .args(plan.args)
-                    .arg("-o")
-                    .arg(binpath)
-                    .arg(crate_root),
-            ),
+            None => outs
+                .iter()
+                .map(|(binpath, crate_root)| {
+                    Phase::Build(
+                        Command::new("/usr/bin/rustc")
+                            .args(plan.args.clone())
+                            .arg("-o")
+                            .arg(binpath)
+                            .arg(crate_root),
+                    )
+                })
+                .collect(),
         };
         // CARGO_PKG_*/CARGO_CFG_*/etc. ride in the plan-level env for the same
         // reason the library path puts them there: the build script's OWN
@@ -547,9 +571,11 @@ impl RustcrateProbe {
         // orchestration cannot retroactively supply.
         let mut plan_env = canonical_env(env);
         plan_env.extend(cargo_build_env(manifest, &env.arch, triple, &manifest_dir));
+        let mut phases = vec![Phase::Configure(mkdir)];
+        phases.extend(builds);
         BuildPlan {
             source_tree: source_tree.to_path_buf(),
-            phases: vec![Phase::Configure(mkdir), build],
+            phases,
             env: plan_env,
             net: NetMode::None,
             sysroot: env.sysroot.clone(),
@@ -757,8 +783,8 @@ impl Probe for RustcrateProbe {
                     &triple,
                     &bs_path,
                     &out_flag,
-                    &out_value,
-                    &crate_root,
+                    // A library has exactly one output.
+                    &[(out_value.clone(), crate_root.clone())],
                     &manifest_dir,
                 );
                 Phase::Build(Command::new("/bin/sh").arg("-c").arg(script))
@@ -1140,7 +1166,7 @@ mod tests {
     }
 
     #[test]
-    fn bin_crate_root_prefers_src_main_then_named_src_bin() {
+    fn bin_crate_root_prefers_the_named_src_bin_file_then_src_main() {
         let td = TempDir::new().unwrap();
         // src/bin/<name>.rs with no src/main.rs -> the named file.
         write(&td.path().join("src/bin/boot-tool.rs"), "fn main() {}\n");
@@ -1148,9 +1174,16 @@ mod tests {
             bin_crate_root_rel(td.path(), "boot-tool"),
             "src/bin/boot-tool.rs"
         );
-        // src/main.rs, when present, always wins.
+        // The named file keeps winning once src/main.rs exists too: with
+        // several bin targets, short-circuiting on src/main.rs would compile
+        // that one crate root under every name.
         write(&td.path().join("src/main.rs"), "fn main() {}\n");
-        assert_eq!(bin_crate_root_rel(td.path(), "boot-tool"), "src/main.rs");
+        assert_eq!(
+            bin_crate_root_rel(td.path(), "boot-tool"),
+            "src/bin/boot-tool.rs"
+        );
+        // A name with no file of its own still falls back to src/main.rs.
+        assert_eq!(bin_crate_root_rel(td.path(), "other-tool"), "src/main.rs");
     }
 
     #[test]
@@ -1935,6 +1968,104 @@ mod tests {
             "should be a direct rustc call"
         );
         assert!(build.args.iter().any(|a| a == "-o"));
+    }
+
+    #[test]
+    fn every_bin_target_gets_its_own_compile() {
+        // designer's shape: one crate, three executables under src/bin/. Only
+        // the first `[[bin]]` used to be built, which left designer-mcp and
+        // designer-api unbuildable at any recipe name -- a recipe named for
+        // either one still emitted /usr/bin/designer and collided with the
+        // designer package.
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname = \"designer\"\nversion = \"1.0.0\"\nedition = \"2021\"\n\n[lib]\n\n[[bin]]\nname = \"designer\"\npath = \"src/bin/designer.rs\"\n\n[[bin]]\nname = \"designer-mcp\"\npath = \"src/bin/designer-mcp.rs\"\n\n[[bin]]\nname = \"designer-api\"\npath = \"src/bin/designer-api.rs\"\n",
+        );
+        write(&td.path().join("src/lib.rs"), "pub fn f() {}\n");
+        for b in ["designer", "designer-mcp", "designer-api"] {
+            write(
+                &td.path().join(format!("src/bin/{b}.rs")),
+                "fn main() {}\n",
+            );
+        }
+
+        let sysroot = TempDir::new().unwrap();
+        let staging = TempDir::new().unwrap();
+        let mut env = env_with_sysroot(sysroot.path(), staging.path());
+        // [lib] + [[bin]] auto-detects as a bin; be explicit anyway.
+        env.rust_crate_type = Some(RustCrateType::Bin);
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+
+        let builds: Vec<&Command> = plan
+            .phases
+            .iter()
+            .filter_map(|p| match p {
+                Phase::Build(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(builds.len(), 3, "one compile per bin target");
+        for (i, b) in ["designer", "designer-mcp", "designer-api"].iter().enumerate() {
+            let joined = builds[i].args.join(" ");
+            assert!(
+                builds[i]
+                    .args
+                    .iter()
+                    .any(|a| a.ends_with(&format!("usr/bin/{b}"))),
+                "bin {b} not emitted: {joined}"
+            );
+            assert!(
+                builds[i]
+                    .args
+                    .iter()
+                    .any(|a| a.ends_with(&format!("src/bin/{b}.rs"))),
+                "bin {b} compiled from the wrong crate root: {joined}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_multi_bin_crate_runs_its_build_rs_once_for_all_bins() {
+        // The build script's captured cfg/link/env apply to every bin, exactly
+        // as cargo does it -- so the orchestration stays one phase with one
+        // prologue and N rustc lines, not N prologues.
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname = \"two\"\nversion = \"1.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n\n[[bin]]\nname = \"one\"\npath = \"src/bin/one.rs\"\n\n[[bin]]\nname = \"two\"\npath = \"src/bin/two.rs\"\n",
+        );
+        write(&td.path().join("src/bin/one.rs"), "fn main() {}\n");
+        write(&td.path().join("src/bin/two.rs"), "fn main() {}\n");
+        write(&td.path().join("build.rs"), "fn main() {}\n");
+
+        let sysroot = TempDir::new().unwrap();
+        let staging = TempDir::new().unwrap();
+        let env = env_with_sysroot(sysroot.path(), staging.path());
+        let plan = RustcrateProbe.build_plan(td.path(), &env);
+
+        let builds: Vec<&Command> = plan
+            .phases
+            .iter()
+            .filter_map(|p| match p {
+                Phase::Build(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(builds.len(), 1, "one sh orchestration, not one per bin");
+        let script = builds[0].args.last().cloned().unwrap_or_default();
+        assert_eq!(
+            script.matches("build_script_build").count(),
+            1,
+            "build.rs compiled more than once: {script}"
+        );
+        for b in ["one", "two"] {
+            let binpath = staging.path().join("usr/bin").join(b).display().to_string();
+            assert!(
+                script.contains(&format!("-o '{binpath}'")),
+                "bin {b} not emitted: {script}"
+            );
+        }
     }
 
     #[test]
