@@ -648,6 +648,80 @@ fn load_recipe_from_bundle(
     Ok((tree, scratch))
 }
 
+/// Read the policy a record pins from the local `policies/<sha>` store,
+/// re-verify its content address, and parse it. Split from
+/// [`restore_probe_policy`] so every failure mode is testable without touching
+/// the set-once process-global that activation writes.
+fn load_pinned_policy(
+    root: &Path,
+    sha: &str,
+) -> Result<autobuilder_core::ProbePolicy, Error> {
+    let path = repo_layout::policies_path(root, sha)
+        .map_err(|e| prov(format!("probe policy path for {sha}: {e}")))?;
+    let bytes = read(&path)?;
+    let actual = recipe_bundle::sha256_hex(&bytes);
+    if actual != sha {
+        return Err(prov(format!(
+            "probe policy at {} hashes to {actual}, record pins {sha}",
+            path.display()
+        )));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| prov(format!("probe policy {sha} is not valid UTF-8: {e}")))?;
+    autobuilder_core::ProbePolicy::parse(text)
+        .map_err(|e| prov(format!("probe policy {sha} does not parse: {e}")))
+}
+
+/// Restore the flag policy the build ran under, so replay compiles with the
+/// same contract instead of falling through to the compiled-in default.
+///
+/// Without this the replayer is guaranteed to diverge from the build whenever
+/// the operator's `probes.toml` differs from the builtin -- silently, because
+/// `ProbePolicy::active()` has a safe default and never reports that it was
+/// used in place of something. That is the hazard
+/// `docs/design/buildroot-attestation.md` documents ("Probe policy is an
+/// unpinned input, and it is already diverged").
+///
+/// The three cases are distinct and only one is an error:
+///
+/// - **A pinned sha** -- read `policies/<sha>`, re-verify the content address,
+///   parse and activate. A missing or corrupt blob is fatal: the record says
+///   which flags built this, and quietly compiling with different ones is the
+///   exact bug this exists to close.
+/// - **Empty on a schema-6 record** -- the build used the compiled-in default,
+///   which is what `active()` already returns. Correct, silent, nothing to do.
+/// - **Empty on an older record** -- nothing was ever recorded. Replay may
+///   diverge and cannot know; warn rather than fail, because those records are
+///   still worth rebuilding and refusing them helps no one.
+fn restore_probe_policy(root: &Path, header: &pkg_format::provenance::Header) -> Result<(), Error> {
+    let sha = header.probe_policy_sha256.as_str();
+    if sha.is_empty() {
+        if header.schema < 6 {
+            eprintln!(
+                "rebuild: record predates schema 6 and pins no probe policy -- replaying with \
+                 the compiled-in default, which may differ from the flags this was built with"
+            );
+        }
+        return Ok(());
+    }
+
+    let policy = load_pinned_policy(root, sha)?;
+
+    // Set-once per process. pkg-cli never activates a policy elsewhere, so a
+    // refusal means this ran twice; treat it as a bug rather than replaying
+    // under whichever policy happened to win.
+    if !autobuilder_core::ProbePolicy::set_active(policy) {
+        let active = autobuilder_core::ProbePolicy::active().fingerprint();
+        if active != sha {
+            return Err(prov(format!(
+                "probe policy already active ({active}) and differs from the pinned {sha}"
+            )));
+        }
+    }
+    eprintln!("rebuild: restored probe policy {} from policies/", abbrev(sha));
+    Ok(())
+}
+
 pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     // Target is a pkg-meta PATH when it names an existing file, else an
     // installed package NAME whose build we locate -- locally under --repo, or
@@ -665,6 +739,11 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
         record_sha,
         signed_by,
     } = load_verified_record(root, meta_path)?;
+
+    // Restore the flag contract before anything reads a build plan: every probe
+    // renders through ProbePolicy::active(), so activating late would leave the
+    // earlier reads on the default.
+    restore_probe_policy(root, &record.buildroot)?;
 
     // The recipe tree supplies the source-archive pins and build spec. Prefer
     // the bundle the record pins by content address (schema 5) so no recipe
@@ -1615,6 +1694,102 @@ mod tests {
             builder_version: version.into(),
             probe_policy_sha256: policy.into(),
         }
+    }
+
+    fn write_policy(root: &std::path::Path, bytes: &[u8]) -> String {
+        let sha = recipe_bundle::sha256_hex(bytes);
+        let path = repo_layout::policies_path(root, &sha).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        sha
+    }
+
+    /// `ProbePolicy` has no `Debug`, so `unwrap_err` is unavailable -- match
+    /// instead of adding a derive to another crate's type for a test's sake.
+    fn err_of<E: std::fmt::Display>(
+        r: Result<autobuilder_core::ProbePolicy, E>,
+    ) -> String {
+        match r {
+            Ok(_) => panic!("expected an error"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    const TINY_POLICY: &str = "schema_version = 1\norder = []\n[tuning]\njobs = 9\n";
+
+    #[test]
+    fn load_pinned_policy_returns_the_stored_contract() {
+        let td = tempfile::tempdir().unwrap();
+        let sha = write_policy(td.path(), TINY_POLICY.as_bytes());
+        let policy = super::load_pinned_policy(td.path(), &sha).expect("loads");
+        assert_eq!(policy.fingerprint(), sha);
+        assert_eq!(policy.source_text(), TINY_POLICY);
+    }
+
+    /// The store is self-verifying. A blob whose bytes drifted from the sha the
+    /// record pinned must not be used -- replaying under an unknown flag
+    /// contract is the failure this whole path exists to prevent.
+    #[test]
+    fn load_pinned_policy_rejects_a_content_address_mismatch() {
+        let td = tempfile::tempdir().unwrap();
+        let sha = write_policy(td.path(), TINY_POLICY.as_bytes());
+        let path = repo_layout::policies_path(td.path(), &sha).unwrap();
+        std::fs::write(&path, "schema_version = 1\norder = []\n[tuning]\njobs = 1\n").unwrap();
+        let err = err_of(super::load_pinned_policy(td.path(), &sha));
+        assert!(err.contains("hashes to"), "{err}");
+        assert!(err.contains(&sha), "names the pinned sha: {err}");
+    }
+
+    #[test]
+    fn load_pinned_policy_reports_an_absent_blob() {
+        let td = tempfile::tempdir().unwrap();
+        let sha = "ab".repeat(32);
+        assert!(super::load_pinned_policy(td.path(), &sha).is_err());
+    }
+
+    #[test]
+    fn load_pinned_policy_rejects_an_unparseable_blob() {
+        let td = tempfile::tempdir().unwrap();
+        let sha = write_policy(td.path(), b"this is not a probes.toml");
+        let err = err_of(super::load_pinned_policy(td.path(), &sha));
+        assert!(err.contains("does not parse"), "{err}");
+    }
+
+    #[test]
+    fn load_pinned_policy_rejects_non_utf8() {
+        let td = tempfile::tempdir().unwrap();
+        let sha = write_policy(td.path(), &[0xff, 0xfe, 0x00]);
+        let err = err_of(super::load_pinned_policy(td.path(), &sha));
+        assert!(err.contains("not valid UTF-8"), "{err}");
+    }
+
+    /// An empty pin on a schema-6 record is a complete answer: the build used
+    /// the compiled-in default, which is what active() already returns. No
+    /// store read, no activation, no error.
+    #[test]
+    fn restore_is_a_noop_for_a_schema_6_builtin_build() {
+        let td = tempfile::tempdir().unwrap();
+        super::restore_probe_policy(td.path(), &hdr(6, "ur", "v0.3.1", ""))
+            .expect("builtin needs no restore");
+    }
+
+    /// An empty pin on an older record means nothing was recorded. Replay may
+    /// diverge, but refusing to rebuild those records helps no one -- warn and
+    /// continue.
+    #[test]
+    fn restore_warns_but_succeeds_for_a_pre_schema_6_record() {
+        let td = tempfile::tempdir().unwrap();
+        super::restore_probe_policy(td.path(), &hdr(5, "", "", ""))
+            .expect("an unrecorded policy is not fatal");
+    }
+
+    /// A pinned policy whose blob is gone is fatal. Falling back to the default
+    /// would compile with different flags than the record attests, silently.
+    #[test]
+    fn restore_fails_when_a_pinned_policy_is_missing() {
+        let td = tempfile::tempdir().unwrap();
+        let h = hdr(6, "ur", "v0.3.1", &"cd".repeat(32));
+        assert!(super::restore_probe_policy(td.path(), &h).is_err());
     }
 
     #[test]
