@@ -1,0 +1,256 @@
+# Bootable images
+
+[`images.md`](images.md) specifies the descriptor: what a `composition.toml`
+may say and how the runner reads it. This doc is the other half -- the facts
+about a `type = "disk"` composition that are not in the schema and that a
+descriptor gets wrong silently. Every one of them was found by composing an
+image and booting it.
+
+Two shapes anchor the discussion, because their differences are all forced:
+
+| | headless cloud image | live USB image |
+|---|---|---|
+| target | a hypervisor that attaches a config drive | a machine nobody enumerated in advance |
+| format | qcow2 | raw |
+| root device | virtio, present when the kernel looks | USB, enumerated asynchronously |
+| last `console=` | `ttyS0` | `tty0` |
+| seed arrives | attached by the hypervisor | a third GPT partition in the image |
+
+## The cmdline
+
+### The last `console=` is the one that matters
+
+The kernel prints to every console named on the cmdline, but `/dev/console` --
+what PID 1 and every unit with `StandardOutput=journal+console` writes to -- is
+the **last** one. So the order is not cosmetic: it decides where the
+provisioning report, and every failure in it, comes out.
+
+A headless instance has nothing but the serial port, so `console=ttyS0,115200`
+goes last. A laptop usually has no serial port at all, so ending with `ttyS0`
+sends the whole boot report somewhere nobody can read, and `console=tty0` goes
+last instead. Both are listed either way; only the order changes.
+
+This matters most on an image with a locked root, where the console is the only
+channel that can report a failed seed.
+
+`[guest].cmdline` is also written to `/etc/kernel/cmdline` in the image, so
+`boot-manager update` restamps it into the BLS entry on the next kernel and the
+ordering is not quietly lost at upgrade time.
+
+### `rootwait` on any removable root
+
+These images carry no initramfs, so the kernel opens the root device itself.
+USB enumeration is asynchronous and slower than the kernel takes to reach that
+point, so without `rootwait` the boot ends at `VFS: Unable to mount root fs`
+before the stick exists. A SATA or NVMe root never needs it; a USB root always
+does.
+
+No initramfs is a deliberate choice and it holds because the USB root path is
+builtin rather than modular -- `USB_XHCI_HCD`, `USB_STORAGE`, `USB_UAS`, `SCSI`,
+`BLK_DEV_SD`, `EXT4_FS`, `EFI_PARTITION`. Verify that in the kernel package's
+payload, not in a config fragment: a fragment names what it sets, not what it
+inherited.
+
+## The kernel is one file
+
+`linux-kernel-stable/data` ships the whole kernel as
+`/usr/lib/kernels/<kver>.erofs`: `vmlinuz`, `System.map`, `config` and the
+depmod'd module tree in a single image. The loose deliveries are still
+supported -- `boot` for the files under `/boot`, `mod` for the tree under
+`/usr/lib/modules` -- and anything that reads a path rather than mounting an
+image wants them.
+
+A disk image usually wants the erofs instead, for two reasons: `/boot` is the
+ESP mount point, so a copy on the root filesystem is shadowed the moment the ESP
+mounts, and boot-manager serves the modules out of the erofs anyway.
+
+Two things unpack it, at opposite ends of the image's life:
+
+| when | what | result |
+|---|---|---|
+| compose time | `boot-manager update --offline` | kernel copied onto the ESP, BLS entry written, erofs imported under `/var/lib/boot-manager/kernels/<kver>/` |
+| every boot | `boot-manager-modules.service` | erofs loop-mounted read-only, overlay stacked, bound onto `/lib/modules/<kver>` |
+
+Both halves are required. `update` leaves its work in the composing process's
+mount table, which a reboot discards, so an image that names `data` without the
+per-boot unit comes up with `/lib/modules/<kver>` empty -- and then every
+`modprobe`, every udev `MODALIAS` hotplug and every in-kernel `request_module`
+fails. Check that the unit is enabled in the composed artifact, not that the
+package is installed.
+
+## The seed
+
+`instance-setup` finds its seed as a block device, by filesystem label under
+`/dev/disk/by-label`, before the network is up. Everything below follows from
+that.
+
+### It cannot be baked into the root
+
+instance-setup writes what it reads into `/run/credstore`, a tmpfs recreated
+empty on every boot. That is the opposite of `boot-manager --offline`, whose
+output lands on the ESP and persists. A seed staged into the root filesystem at
+compose time is therefore not a shortcut around attaching one.
+
+A corollary worth stating plainly: the administrator is a credential-backed
+user record, not an `/etc/passwd` entry, the credentials live in `/run`, and the
+unit carries no `ConditionFirstBoot`. The seed is re-read on every boot, so it
+has to stay attached for the account to keep existing.
+
+### A hypervisor attaches one; a USB stick has to carry one
+
+Nothing attaches a config drive to a stick, so the seed travels inside the image
+as its own FAT partition labelled `cidata`. That also makes it editable without
+a rebuild: plug the stick into any machine and the volume mounts with
+`user-data` at the top of it.
+
+`seed/` beside a descriptor is layout-neutral source, not a config drive.
+Whichever tool builds the volume arranges the documents into the layout the
+guest expects -- NoCloud (`cidata`: `user-data`, `meta-data`) or OpenStack
+(`config-2`: `meta_data.json`). Same facts, two spellings.
+
+### What is substituted and what is not
+
+Placeholders in a seed are substituted when the volume is built.
+`@SSH_AUTHORIZED_KEY@` and `@REPO_BASE_URL@` are the two in use. Both must be
+quoted in YAML: `@` is a reserved indicator and a plain scalar may not begin
+with one.
+
+The repository **URL** is a placeholder because it is a fact about the network
+the guest was booted on, not about the seed: libvirt's default network puts the
+host at one address and SLIRP puts it at `10.0.2.2`. Derive it from the network
+rather than hardcoding, or editing the network leaves the seed pointing
+somewhere unreachable.
+
+The trust **anchors** are deliberately literal. An anchor is a pin. It belongs
+in a document that can be reviewed, and a repository that rotates its root
+should fail loudly rather than have the new one substituted in behind you.
+
+`repos` in a seed carries the anchor's *content* where
+[`pkg-repos.d(5)`](../man/pkg/pkg-repos.d.5) takes a path, because a seed cannot
+name a file that does not exist on the target yet: instance-setup writes the
+bytes to `/etc/pkg/<name>.root.json` and puts that path in the drop-in. A config
+drive is out-of-band with respect to the repository URL, which is exactly what
+an anchor requires -- one fetched over the URL it authenticates proves nothing.
+
+## Identity and posture
+
+### The generic image bakes nobody
+
+No user, no password, no ssh key, no hostname. One artifact serves every
+instance and the seed is the only thing that differs between them. Root is
+locked and there is no autologin, so an image whose seed provisions nobody has
+no way in. That is the property: an image that bakes an administrator is not a
+generic image, it is a shared credential.
+
+A consequence that reads as a defect and is not: both consoles carry everything
+and neither can be logged into, because a seeded account gets an ssh key and no
+password. The consoles are for watching the firmware, the boot menu, the kernel
+and the provisioning report. Getting *in* is ssh. Opting out means putting a
+password hash in the seed (`lock-passwd: false` plus `passwd:`), which is a hash
+in whatever git repo the seed is archived in.
+
+### The live image is the opposite, for a reason
+
+A live account has no password and no ssh key -- it is reached by sitting at the
+machine, and a password shared by every stick built from one image is not a
+credential. It does get full passwordless sudo, because installing,
+partitioning, inspecting and repairing the machine the stick was carried to is
+the whole job and all of it is root's. `ALL=(ALL) ALL` would prompt for a
+password the account does not have, which is not a stricter policy but a broken
+one.
+
+The boundary that matters here is physical possession: anyone who can boot their
+own medium already owns the machine.
+
+### Autologin costs one duplicated fact
+
+The account is created in the seed; the display manager is pointed at it by
+`[guest].graphical_autologin`, which bakes `/etc/gdm/custom.conf`. Two files
+have to agree. They are separate only because the published `instance-setup`
+cannot write files yet -- pointing gdm at an account is a `write_files` job -- and
+the `[guest]` setting goes away once a release implementing that keyword is
+promoted.
+
+Until then a seed must not carry the `write_files` block anyway: the keyword is
+recognised and reported as unimplemented, so the file would never appear and the
+image would stop at a login prompt for an account with no password.
+
+Enabling gdm itself needs nothing, which looks like an omission and is not.
+`gdm.service` carries `[Install] Alias=display-manager.service` and no
+`WantedBy=`, and systemd's `graphical.target` has
+`Wants=display-manager.service`. The alias the preset pass writes at install
+time *is* the enablement; nothing needs a `.wants` symlink.
+
+## Composing one
+
+`pkg compose` puts itself in a user namespace as uid 0 before it does anything,
+so no `unshare -Ur` wrapper is needed. Forgetting the wrapper used not to fail:
+it produced an image whose whole `/usr` was owned by the invoking user and whose
+setuid binaries were not setuid, which looks fine until it is booted.
+
+**Never fakeroot.** It makes `getuid()` report 0 while the process is genuinely
+unprivileged, after which `unshare(CLONE_NEWUSER)` writes an identity uid_map
+that the kernel refuses, and every prebake trigger dies at spawn with `EPERM`.
+
+Size a physical-medium image to the medium, not to its nominal capacity. An
+image larger than the device does not fail loudly, because what falls off the
+end is the GPT backup header: the medium still boots off the primary header and
+the damage surfaces much later. Leave margin.
+
+Write a raw image to the whole device, not to a partition on it, with nothing on
+it mounted:
+
+```
+dd if=<image> of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
+## Verify in the artifact, not in the log
+
+A compose that exits 0 has resolved a closure and written bytes. It has not
+shown that the bytes boot. The checks that have actually caught things:
+
+- image size in bytes against the intended size, and the partition table against
+  the design;
+- `BOOTX64.EFI` at the removable-media fallback path, which is what makes a
+  stick boot on a machine that has never seen it, plus `loader.conf` and a BLS
+  entry;
+- the BLS entry's `options` line: `rootwait` present where required, the
+  intended `console=` last, and its `root=PARTUUID` matching the root
+  partition's actual unique GUID read out of the table, not the descriptor;
+- the seed partition's label, since the label is the entire mechanism
+  instance-setup uses;
+- `display-manager.service` resolving to the intended unit, and
+  `boot-manager-modules.service` enabled;
+- the package database the image ships, read the way the shipped client reads it
+  by default. An image where only an explicit `--state-root` answers boots and
+  serves perfectly well while reporting that nothing is installed, and has no
+  baseline for `pkg upgrade` to diff against;
+- for a driver bump, the modules themselves out of the payload. Kernel 7.x
+  splits `SND_HDA_CODEC_REALTEK` into per-ALC modules and moved the HDA tree
+  from `kernel/sound/pci/hda/` to `kernel/sound/hda/`, so a grep for the old
+  name or the old path finds nothing and means nothing.
+
+## Standing gaps
+
+Not defects in any one descriptor; each needs work elsewhere before a descriptor
+can close it.
+
+- **No root filesystem growth.** `systemd-repart` and `systemd-growfs-root` ship
+  but neither is enabled and there is no `repart.d` config, so a root filesystem
+  stays at its composed size on a larger disk. instance-setup deliberately does
+  no disk fixing.
+- **No Intel CPU microcode.** `linux-firmware` carries `amd-ucode` and no
+  `intel-ucode`; Intel publishes it from a separate repository that is not
+  packaged here. Closing it needs a recipe *and* an early-cpio initrd (or
+  `CONFIG_EXTRA_FIRMWARE`), because `CONFIG_MICROCODE_LATE_LOADING` is off.
+- **Secure Boot must be off.** Our systemd-boot is unsigned and enrolled in no
+  vendor chain, so firmware with Secure Boot enabled refuses it.
+- **No installer.** A live image is a live system only; nothing composes to a
+  target disk.
+- **`runcmd` / `fbootcmd` are inert.** They are seeded into
+  `/run/instance-setup/commands.json` and the commands unit runs, but the
+  published instance-setup reports the keyword as unimplemented.
+- **Compose writes no `/etc/pkg`.** `pkg-repos.d(5)` describes that layout as
+  "what an image bake writes", and compose-disk writes none. Repository
+  configuration reaches an instance through the seed instead, so the doc still
+  claims a compose behaviour the code does not have.

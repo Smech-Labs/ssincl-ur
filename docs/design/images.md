@@ -29,6 +29,11 @@ Anything about a backend's internal pipeline lives in
 `docs/components/compose-*.md`. Those are authoritative for backend
 behavior; this doc only specifies the declarative input.
 
+What a `type = "disk"` descriptor has to get right beyond the schema --
+console ordering, `rootwait`, where the kernel modules come from, how a
+seed reaches the guest -- is
+[`bootable-images.md`](bootable-images.md).
+
 ## Per-image directory shape
 
 ```
