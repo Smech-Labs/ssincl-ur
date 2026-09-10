@@ -64,6 +64,17 @@ This decouples the manifest's `subpkg` field (logical, POSIX-locale-friendly) fr
 - **The retention clock is the build's `published` wall-clock time** (a field on the provenance record's `[buildroot]` header), NOT `source_date_epoch` -- the latter is a canonical/artificial epoch pinned for reproducibility and says nothing about when the build was published. The package's license (the `spdx` on each `[[source]]` entry) is what classifies copyleft vs other, captured on the record at publish so a source stays classifiable after every package built from it is gone.
 - **Published by reflink.** The dispatcher's fetch cache is already `<sha[:2]>/<sha[2:4]>/<sha>`-sharded, so publishing a source is a reflink-or-copy of an identical relative path (near-free on a CoW filesystem, a full copy otherwise). In-tree recipe sources (patches, local files) are not published here; they live in the recipe tree.
 
+## Record-rooted auxiliary stores
+
+`recipes/`, `license-refs/` and `policies/` share the same `<store>/<sha[:2]>/<sha[2:4]>/<sha>` shard, the same "sha is address and integrity check" trust model, and the same non-TUF-target status as `sources/`. What they share with each other and *not* with `sources/` is their liveness rule, which is why they are one mechanism (`repo_server::AuxStoreReport`) rather than three:
+
+- **GC roots = whatever the provenance records pin**, one extractor per store: `recipes/` from `[recipe].recipe_bundle_sha256` (schema 5), `license-refs/` from `[[license_ref]].sha256` (schema 2), `policies/` from `[buildroot].probe_policy_sha256` (schema 6). A blob no record on disk pins is an orphan.
+- **No license dimension, so no long window.** These are build *inputs* -- a recipe bundle, a reference licence text, a flag contract -- not the corresponding source of a distributed binary. They reap on the short `min_age` window like `data/` orphans, and the 2-year/6-month retention that holds a copyleft tarball has nothing to say about them.
+- **An empty pin is not a pin.** `probe_policy_sha256` is empty when the build ran on the compiled-in default policy, which is in version control. It must not become a GC root and is not a dangling reference; `validate()` treats the two cases separately.
+- **Missing is reported, not just orphaned.** A record pinning a blob the store cannot produce is surfaced as `AuxStoreReport::missing`. That is the failure an offline `pkg provenance rebuild` hits, so it is worth seeing before someone tries.
+
+As with `sources/`, roots come only from records that *parse*, and a record being reaped in the same pass still roots its blobs for that pass -- the blob orphans and reaps on a following one.
+
 ## Pins, the current set, and the archive split
 
 `targets.json` originally enumerated *every* published `<name>/<subpkg>/<ver>/<rel>/<arch>` as a signed target. That set grows without bound: every rebuild bumps a release and appends a key (acl alone reached ~150). Because `targets.json` sits on the client's update hot path, unbounded growth there is a scaling defect. The layout therefore splits the signed target set into a small hot **current set** and a cold **archive**, and adds an explicit **pins** pointer.

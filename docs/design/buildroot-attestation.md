@@ -339,8 +339,16 @@ by `FilesystemPublisher::publish_probe_policy`, and pinned by the record's
   -- it is a positive claim that the default was used. An unresolvable sha is
   an incomplete store; an empty one is a false record.
 
-Replay restoring the policy from the store (rather than falling through to
-`builtin()`) is the remaining half and is not yet wired.
+**Replay restores it (landed).** `pkg provenance rebuild` reads
+`policies/<sha>`, re-verifies the content address, parses and activates the
+policy before any build plan is rendered -- `ProbePolicy::active()` is what
+every probe renders through, so a late activation would leave earlier reads on
+the default. The three cases are deliberately distinct: a pinned sha whose blob
+is missing or corrupt is **fatal** (compiling under a different contract than
+the record attests is the exact bug this closes); an empty pin on a schema-6
+record is silent and correct (the build used the default, which is what
+`active()` already returns); an empty pin on an older record warns, because
+nothing was ever recorded and replay cannot know whether it diverges.
 
 Inlining the policy text into the record was considered and rejected for the
 same reason the recipe is a bundle rather than inlined sections: it bloats
