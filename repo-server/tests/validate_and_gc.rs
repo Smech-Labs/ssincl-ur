@@ -145,6 +145,161 @@ fn fixture_record(input_payload_sha: &str) -> pkg_format::provenance::Record {
     }
 }
 
+/// Write a blob into one of the record-rooted auxiliary stores.
+fn write_aux_blob(root: &Path, store: &str, bytes: &[u8]) -> (String, PathBuf) {
+    let sha = sha256_hex(bytes);
+    let dir = root.join(store).join(&sha[..2]).join(&sha[2..4]);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(&sha);
+    std::fs::write(&p, bytes).unwrap();
+    (sha, p)
+}
+
+fn aux<'a>(
+    report: &'a repo_server::ValidateReport,
+    store: &str,
+) -> &'a repo_server::AuxStoreReport {
+    report
+        .aux_stores
+        .iter()
+        .find(|a| a.store == store)
+        .unwrap_or_else(|| panic!("no report for {store}"))
+}
+
+/// Publish one record with a stub, so it is not itself a provenance orphan.
+fn publish_record(root: &Path, rec: &pkg_format::provenance::Record) -> PathBuf {
+    let payload = b"pkg-payload";
+    let psha = sha256_hex(payload);
+    let meta = write_pkg_meta(root, &fixture_manifest("libz", "1.0.0", &psha, payload.len() as u64));
+    write_data_blob(root, &psha, payload);
+    let (rsha, blob) = write_provenance_blob(root, &rec.signed_bytes());
+    std::fs::write(
+        meta.with_file_name("provenance.toml"),
+        pkg_format::provenance::stub_bytes("b", &format!("sha256:{rsha}")),
+    )
+    .unwrap();
+    blob
+}
+
+/// A pinned policy is rooted by the record and survives gc; an unpinned blob in
+/// the same store is an orphan and reaps on the short window. This is the whole
+/// point of the sweep: before it, neither ever reaped.
+#[test]
+fn a_pinned_policy_is_rooted_and_an_unpinned_one_reaps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+
+    let pinned = b"schema_version = 1\norder = []\n[tuning]\njobs = 9\n";
+    let (pinned_sha, pinned_path) = write_aux_blob(root, "policies", pinned);
+    let (stale_sha, stale_path) = write_aux_blob(root, "policies", b"schema_version = 1\n");
+    set_mtime_seconds_ago(&pinned_path, 100_000);
+    set_mtime_seconds_ago(&stale_path, 100_000);
+
+    let mut rec = fixture_record("in");
+    rec.buildroot.probe_policy_sha256 = pinned_sha.clone();
+    publish_record(root, &rec);
+
+    let repo = Repo::open(root).unwrap();
+    let report = repo.validate().unwrap();
+    let a = aux(&report, "policies");
+    assert_eq!(a.blobs, 2);
+    assert_eq!(a.referenced, 1);
+    assert!(a.missing.is_empty(), "{:?}", a.missing);
+    assert_eq!(a.orphans.len(), 1);
+    assert_eq!(a.orphans[0].sha256, stale_sha);
+
+    repo.gc(Duration::from_secs(0)).unwrap();
+    assert!(pinned_path.is_file(), "a record still pins this policy");
+    assert!(!stale_path.exists(), "an unpinned policy reaps");
+}
+
+/// An empty `probe_policy_sha256` means "built on the compiled-in default". It
+/// must not become a root, and must not be reported as a dangling pin.
+#[test]
+fn a_builtin_policy_build_roots_nothing_and_reports_no_gap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (_, stale) = write_aux_blob(root, "policies", b"schema_version = 1\n");
+    set_mtime_seconds_ago(&stale, 100_000);
+
+    let rec = fixture_record("in"); // probe_policy_sha256 is empty
+    publish_record(root, &rec);
+
+    let repo = Repo::open(root).unwrap();
+    let report = repo.validate().unwrap();
+    let a = aux(&report, "policies");
+    assert_eq!(a.referenced, 0, "an empty pin is not a root");
+    assert!(a.missing.is_empty(), "an empty pin is not a dangling reference");
+    assert_eq!(a.orphans.len(), 1);
+}
+
+/// A record pinning a policy whose blob is gone is exactly the dangling
+/// reference the store exists to prevent -- `pkg provenance rebuild` fails on
+/// it, so validate must surface it rather than staying quiet.
+#[test]
+fn a_pinned_policy_with_no_blob_is_reported_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut rec = fixture_record("in");
+    rec.buildroot.probe_policy_sha256 = "ab".repeat(32);
+    publish_record(root, &rec);
+
+    let repo = Repo::open(root).unwrap();
+    let report = repo.validate().unwrap();
+    let a = aux(&report, "policies");
+    assert_eq!(a.blobs, 0);
+    assert_eq!(a.missing.len(), 1);
+    assert_eq!(a.missing[0].sha256, "ab".repeat(32));
+}
+
+/// The same sweep covers the two stores that were unswept before this landed.
+#[test]
+fn recipe_bundles_and_license_refs_sweep_on_the_same_rules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+
+    let (bundle_sha, bundle_path) = write_aux_blob(root, "recipes", b"recipe-bundle-tar");
+    let (lic_sha, lic_path) = write_aux_blob(root, "license-refs", b"GPL text");
+    let (_, stale_bundle) = write_aux_blob(root, "recipes", b"old-bundle");
+    for p in [&bundle_path, &lic_path, &stale_bundle] {
+        set_mtime_seconds_ago(p, 100_000);
+    }
+
+    let mut rec = fixture_record("in");
+    rec.recipe.recipe_bundle_sha256 = Some(bundle_sha);
+    rec.license_ref = vec![pkg_format::provenance::LicenseRef {
+        spdx: "GPL-2.0-only".into(),
+        sha256: lic_sha,
+    }];
+    publish_record(root, &rec);
+
+    let repo = Repo::open(root).unwrap();
+    let report = repo.validate().unwrap();
+    assert_eq!(aux(&report, "recipes").orphans.len(), 1);
+    assert_eq!(aux(&report, "license-refs").orphans.len(), 0);
+    assert_eq!(aux(&report, "license-refs").referenced, 1);
+
+    repo.gc(Duration::from_secs(0)).unwrap();
+    assert!(bundle_path.is_file(), "the pinned recipe bundle survives");
+    assert!(lic_path.is_file(), "the pinned license text survives");
+    assert!(!stale_bundle.exists(), "an unpinned recipe bundle reaps");
+}
+
+/// A repo that never published to these stores has no directories, which is
+/// not an error.
+#[test]
+fn absent_aux_store_directories_report_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let report = repo.validate().unwrap();
+    assert_eq!(report.aux_stores.len(), 3);
+    for a in &report.aux_stores {
+        assert_eq!(a.blobs, 0, "{}", a.store);
+        assert!(a.orphans.is_empty(), "{}", a.store);
+        assert!(a.missing.is_empty(), "{}", a.store);
+    }
+}
+
 #[test]
 fn record_input_roots_a_local_payload_so_gc_keeps_it() {
     let tmp = tempfile::tempdir().unwrap();

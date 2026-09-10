@@ -199,6 +199,9 @@ pub struct ValidateReport {
     /// corresponding source is unavailable. Legacy (schema 1/2) records, whose
     /// primary source predates the `sources/` store, are not flagged here.
     pub missing_sources: Vec<MissingSource>,
+    /// Record-rooted auxiliary stores: `recipes/`, `license-refs/`,
+    /// `policies/`. Empty vectors when a store has no directory yet.
+    pub aux_stores: Vec<AuxStoreReport>,
     /// Whether [`RESOLVE_INDEX_FILE`] agrees with the manifests it summarizes.
     /// `None` for a repo that publishes no index (it predates one, or has
     /// never rolled). See [`ResolveIndexCheck`].
@@ -243,6 +246,29 @@ pub struct MissingSource {
     pub sha256: String,
     /// One provenance record that pins this source but whose blob is absent.
     pub referenced_by: PathBuf,
+}
+
+/// One content-addressed auxiliary store, rooted only by provenance records.
+///
+/// `recipes/`, `license-refs/` and `policies/` share a shape that differs from
+/// `data/` and `sources/`: a blob is live exactly while some record on disk
+/// pins it, with no license dimension and so no long retention window. They are
+/// reported together rather than as three near-identical field triples, which
+/// also means a seventh store costs a root-extractor and nothing else.
+#[derive(Debug, Clone)]
+pub struct AuxStoreReport {
+    /// Store subdirectory: `recipes`, `license-refs`, `policies`.
+    pub store: &'static str,
+    /// Blobs present under the store.
+    pub blobs: usize,
+    /// Distinct shas the records pin.
+    pub referenced: usize,
+    /// Blobs no record pins -- reapable on the short window, like `data/`.
+    pub orphans: Vec<OrphanBlob>,
+    /// Shas a record pins whose blob is absent. A dangling pin: the record
+    /// promises bytes the store cannot produce, which is what breaks an offline
+    /// `pkg provenance rebuild`.
+    pub missing: Vec<MissingSource>,
 }
 
 #[derive(Debug, Clone)]
@@ -591,6 +617,27 @@ impl Repo {
             }
         }
 
+        // Record-rooted auxiliary stores. Same shape three times, so the roots
+        // are the only thing that differs: a recipe bundle, the license
+        // reference texts, and the flag policy each record pins.
+        let aux_stores = vec![
+            self.aux_store("recipes", &parsed, |rec, out| {
+                if let Some(sha) = &rec.recipe.recipe_bundle_sha256 {
+                    out.push(sha.clone());
+                }
+            })?,
+            self.aux_store("license-refs", &parsed, |rec, out| {
+                out.extend(rec.license_ref.iter().map(|l| l.sha256.clone()));
+            })?,
+            self.aux_store("policies", &parsed, |rec, out| {
+                // Empty is the common case and means "built on the compiled-in
+                // default", not a pin -- it must not become a root.
+                if !rec.buildroot.probe_policy_sha256.is_empty() {
+                    out.push(rec.buildroot.probe_policy_sha256.clone());
+                }
+            })?,
+        ];
+
         Ok(ValidateReport {
             manifests: manifests.len(),
             referenced_blobs: referenced.len(),
@@ -609,6 +656,7 @@ impl Repo {
             referenced_sources: source_roots.len(),
             orphan_sources,
             missing_sources,
+            aux_stores,
             resolve_index: self.check_resolve_index(),
         })
     }
@@ -928,6 +976,58 @@ impl Repo {
         })
     }
 
+    /// Scan one record-rooted auxiliary store: walk its sharded blobs, collect
+    /// the shas the records pin via `roots`, and split the result into orphans
+    /// (on disk, unpinned) and missing (pinned, absent).
+    ///
+    /// A store directory that does not exist yields an empty report rather than
+    /// an error -- a repo that has never published a recipe bundle or a custom
+    /// policy is not broken, it just has nothing there.
+    fn aux_store(
+        &self,
+        store: &'static str,
+        parsed: &[(PathBuf, pkg_format::provenance::Record)],
+        roots: impl Fn(&pkg_format::provenance::Record, &mut Vec<String>),
+    ) -> Result<AuxStoreReport, Error> {
+        let blobs = walk_sharded_blobs(&self.root, store)?;
+        let on_disk: BTreeSet<&String> = blobs.iter().map(|b| &b.sha256).collect();
+
+        let mut referenced: BTreeSet<String> = BTreeSet::new();
+        let mut missing = Vec::new();
+        for (rpath, rec) in parsed {
+            let mut shas = Vec::new();
+            roots(rec, &mut shas);
+            for sha in shas {
+                if !on_disk.contains(&sha) {
+                    missing.push(MissingSource {
+                        sha256: sha.clone(),
+                        referenced_by: rpath.clone(),
+                    });
+                }
+                referenced.insert(sha);
+            }
+        }
+
+        let orphans = blobs
+            .iter()
+            .filter(|b| !referenced.contains(&b.sha256))
+            .map(|b| OrphanBlob {
+                sha256: b.sha256.clone(),
+                path: b.path.clone(),
+                mtime: b.mtime,
+                size: b.size,
+            })
+            .collect();
+
+        Ok(AuxStoreReport {
+            store,
+            blobs: blobs.len(),
+            referenced: referenced.len(),
+            orphans,
+            missing,
+        })
+    }
+
     /// Sweep orphan blobs: `data/` payloads referenced by no pkg-meta
     /// (and no local buildroot-attestation record's input) and
     /// `provenance/` records pointed at by no stub. `min_age` is a
@@ -974,7 +1074,23 @@ impl Repo {
         // short window. A source is an orphan only when no record roots it, so
         // any blob a record still needs is never here; the long license window
         // lives on the record (below), not the blob.
-        for orphan in report.orphan_blobs.iter().chain(report.orphan_sources.iter()) {
+        //
+        // The record-rooted auxiliary stores (recipes/, license-refs/,
+        // policies/) join the same window. They carry no license dimension --
+        // a recipe bundle or a flag policy is a build input, not distributable
+        // source -- so the long retention that holds a copyleft tarball has
+        // nothing to say about them. Like sources, an entry here is already
+        // known to be unpinned by any record on disk.
+        let aux_orphans = report
+            .aux_stores
+            .iter()
+            .flat_map(|a| a.orphans.iter());
+        for orphan in report
+            .orphan_blobs
+            .iter()
+            .chain(report.orphan_sources.iter())
+            .chain(aux_orphans)
+        {
             reap_orphan(orphan, now, min_age, &mut stats)?;
         }
 
