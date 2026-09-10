@@ -2,8 +2,17 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-09-06"
+last_updated = "2026-09-09"
 notes = """
+2026-09-09 (rustlib provenance follows the bin target names):
+crate_bin_name returned the PACKAGE name, so the /usr/bin/<name> lookup
+that decides which subpackage carries a bin crate's build-provenance
+`rustlib:` requires missed every crate whose executable is not named
+for its package -- pkg-cli installs /usr/bin/pkg, so pkg has been
+shipping without them. Now crate_bin_names, over
+CargoManifest::bin_targets(), matching any of the crate's executables.
+Multi-bin crates are covered by the same change.
+
 2026-09-06 (RunConfig.scratch_base): new field naming the host directory the
 sandbox pivot scratch is created under, threaded to
 pkg_sandbox::SandboxSpec::scratch_base via pkg-build. None keeps

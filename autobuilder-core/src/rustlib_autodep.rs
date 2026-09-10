@@ -64,26 +64,38 @@ pub fn apply_rustlib_autodep(
     // /usr/bin executable instead (build-provenance -- the install resolver
     // skips them; the binary is statically linked).
     if !stamped_provide && !requires.is_empty() {
-        if let Some(bin_name) = crate_bin_name(source_root) {
-            let bin_path = format!("/usr/bin/{bin_name}");
-            for m in manifests.iter_mut() {
-                if m.files.iter().any(|f| f.path() == bin_path) {
-                    for (cap, tok) in &requires {
-                        m.deps.requires.entry(cap.clone()).or_insert_with(|| tok.clone());
-                    }
-                    break;
+        let bin_paths: Vec<String> = crate_bin_names(source_root)
+            .iter()
+            .map(|n| format!("/usr/bin/{n}"))
+            .collect();
+        for m in manifests.iter_mut() {
+            if m.files.iter().any(|f| bin_paths.iter().any(|p| p == f.path())) {
+                for (cap, tok) in &requires {
+                    m.deps.requires.entry(cap.clone()).or_insert_with(|| tok.clone());
                 }
+                break;
             }
         }
     }
 }
 
-/// The crate's binary basename (the package name), read from `Cargo.toml`.
-/// `None` when the manifest is missing/unparseable.
-fn crate_bin_name(source_root: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(source_root.join("Cargo.toml")).ok()?;
+/// The crate's executable basenames, read from `Cargo.toml`: every `[[bin]]`
+/// target name, else the package name when the manifest declares none. Empty
+/// when the manifest is missing/unparseable.
+///
+/// The `[[bin]]` names are what matter, not the package name: pkg-cli installs
+/// `/usr/bin/pkg`, and a multi-bin crate installs one path per target, so
+/// matching on the package name alone found no manifest and silently dropped
+/// the provenance requires.
+fn crate_bin_names(source_root: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(source_root.join("Cargo.toml")) else {
+        return Vec::new();
+    };
     let ws = find_workspace_package(source_root);
-    parse_manifest_in_workspace(&text, ws.as_ref()).ok().map(|m| m.name)
+    match parse_manifest_in_workspace(&text, ws.as_ref()) {
+        Ok(m) => m.bin_targets().into_iter().map(|(n, _)| n).collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// A `rustlib:` provide from a staged artifact path, or `None` if the path is
@@ -253,6 +265,34 @@ mod tests {
             Some("bbbb2222bbbb2222")
         );
         assert!(manifests[1].deps.requires.is_empty());
+    }
+
+    #[test]
+    fn bin_requires_follow_the_bin_target_names_not_the_package_name() {
+        // pkg-cli installs /usr/bin/pkg and designer installs three
+        // executables, none of them named for their package. Matching the
+        // package name alone found no manifest, so the provenance requires
+        // were silently dropped.
+        let src = TempDir::new().unwrap();
+        std::fs::write(
+            src.path().join("Cargo.toml"),
+            "[package]\nname=\"pkg-cli\"\nversion=\"0.1.0\"\n\n[[bin]]\nname=\"pkg\"\npath=\"src/main.rs\"\n\n[dependencies]\nserde_derive=\"1\"\n",
+        )
+        .unwrap();
+        let sysroot = TempDir::new().unwrap();
+        let rl = sysroot.path().join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib");
+        std::fs::create_dir_all(&rl).unwrap();
+        std::fs::write(rl.join("libserde_derive-bbbb2222bbbb2222.rlib"), b"").unwrap();
+
+        let mut manifests =
+            vec![manifest("data", &["/usr/share/doc/x"]), manifest("bin", &["/usr/bin/pkg"])];
+        apply_rustlib_autodep(&mut manifests, src.path(), Some(sysroot.path()), "x86_64", &[], true);
+
+        assert!(manifests[0].deps.requires.is_empty());
+        assert_eq!(
+            manifests[1].deps.requires.get(&Capability::rustlib("serde_derive")).map(String::as_str),
+            Some("bbbb2222bbbb2222")
+        );
     }
 
     #[test]
