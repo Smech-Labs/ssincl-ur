@@ -525,13 +525,15 @@ fn submit_rust_plan(
         path: app_dir.clone(),
         source,
     })?;
+    // A plan gets its own closure, never the registry's bump closure --
+    // see `rust_plan_closure` for why sharing one breaks the flush.
+    let plan_closure = crate::reconcile::rust_plan_closure(name, &plan.new_version, &registry);
     progress(&format!(
-        "rust_plan {} -> closure {} (registry {registry})",
+        "rust_plan {} -> closure {plan_closure} (registry {registry})",
         app_dir.display(),
-        entry.closure
     ));
     let receipt = handoff_to.rust_plan(&RustPlanSubmission {
-        closure: entry.closure.clone(),
+        closure: plan_closure.clone(),
         registry,
         app_dir,
         app_url: plan.new_url.clone(),
@@ -543,7 +545,7 @@ fn submit_rust_plan(
     })?;
     // Do not leave a freshly created closure paused: build the filed
     // targets without a manual resume step.
-    handoff_to.resume_closure(&entry.closure)?;
+    handoff_to.resume_closure(&plan_closure)?;
     store.set_last_seen(name, &observed.raw)?;
     progress(&format!(
         "planned:  {} crate(s), {} filed",
@@ -2224,13 +2226,23 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         assert_eq!(h.plan_count(), 1);
         assert_eq!(h.count(), 0);
         let plan = h.last_plan();
-        assert_eq!(plan.closure, "upstream-bumps-common");
+        // The plan gets its OWN closure, keyed by root and release. Never
+        // the registry's bump closure: rust-packaging.md requires that
+        // plans not share a closure with each other or with unplanned
+        // targets, because a plan flushes only once every member is
+        // decided.
+        assert_eq!(plan.closure, "rustplan-ca-trust-2.0.0-common");
+        assert_ne!(plan.closure, e.closure, "must not reuse the bump closure");
         assert_eq!(plan.registry, "common");
         assert!(plan.app_url.ends_with("ca-trust-2.0.0.tar.gz"), "{}", plan.app_url);
         assert!(plan.app_dir.is_absolute());
         assert!(plan.app_dir.join("Cargo.lock").is_file());
-        // The closure was resumed (never left paused).
-        assert_eq!(*h.resumed.lock().unwrap(), vec!["upstream-bumps-common".to_string()]);
+        // The plan's own closure was resumed (never left paused), and the
+        // bump closure was not touched.
+        assert_eq!(
+            *h.resumed.lock().unwrap(),
+            vec!["rustplan-ca-trust-2.0.0-common".to_string()]
+        );
         // last_seen advanced.
         assert_eq!(
             load(&e.config.state_root, "ca-trust").unwrap().unwrap().last_seen,

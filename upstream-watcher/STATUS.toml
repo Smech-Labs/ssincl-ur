@@ -4,6 +4,32 @@ spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
 last_updated = "2026-09-09"
 notes = """
+2026-09-09 (rust_plan was filing into the registry bump closure):
+submit_rust_plan passed entry.closure, so a root's whole regenerated crate
+closure landed in `common-bumps` next to ordinary version bumps. That
+violates rust-packaging.md ("plans do not hold each other or unplanned
+targets in the same closure"): a plan flushes only once every member is
+decided, so one wedged crate stalls every bump beside it, and two plans in
+one closure hold each other. docs/components/upstream-watcher.md said
+"into the root's registry closure" -- the two docs contradicted each other
+and the code followed the wrong one; the component doc is corrected here.
+
+Plans now route to rust_plan_closure(root, version, registry) ->
+`rustplan-<root>-<version>-<registry>`, spelled in reconcile.rs beside the
+`<name>-bumps` rule. Keyed by root and release so a re-plan of one release
+returns to its own closure and a new release opens a fresh one. The
+prefix matters because designer's submit_plan creates a closure only when
+the name is absent -- an unprefixed name would silently merge a plan into
+an existing hand-cut wave closure (loupe-48.2-common,
+rustc-1.98.1-epoch-common) or a bump closure. Tested against those names
+plus rustplan-smoke; none of the 382 closures in the journal collide.
+
+The pre-existing damage is NOT migrated by this commit: common-bumps holds
+3 plans (127 members) alongside 305 unplanned targets, and
+rustplan:3148e22b69eadaa5 (the rsvg plan) has had 0 of its members decided
+since 2026-07-25. Moving them is live journal state and the maintainer's
+call.
+
 2026-09-09 (bare-major series dirs: the GNOME desktop was frozen on 48):
 derive_url tracked a series directory keyed by the version's major.minor
 truncation but not one keyed by the BARE major. download.gnome.org holds

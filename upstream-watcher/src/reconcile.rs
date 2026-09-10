@@ -144,6 +144,27 @@ fn watched_registry_of(r: &RegLite) -> WatchedRegistry {
     }
 }
 
+/// The closure a Rust root's `rust_plan` regeneration files into.
+///
+/// Deliberately NOT the registry's `<name>-bumps` closure. Model R's unit
+/// of change is the whole lock closure, and
+/// [`rust-packaging.md`](../../docs/design/rust-packaging.md) requires that
+/// "plans do not hold each other or unplanned targets in the same closure":
+/// a plan flushes only once every member is decided, so one wedged crate in
+/// a shared closure stalls the ordinary version bumps sitting beside it --
+/// and two plans in one closure hold each other. Routing every plan to its
+/// own closure is what keeps that invariant true.
+///
+/// Keyed by root and release so a re-plan of the same release lands back in
+/// its own closure and a new release opens a fresh one. The `rustplan-`
+/// prefix keeps these clear of both `*-bumps` and the hand-cut wave
+/// closures (`loupe-48.2-common`, `rustc-1.98.1-epoch-common`), which
+/// `submit_plan` would otherwise silently merge into -- it creates a
+/// closure only when the name is absent.
+pub fn rust_plan_closure(root: &str, version: &str, registry: &str) -> String {
+    format!("rustplan-{root}-{version}-{registry}")
+}
+
 /// The registry that owns `recipe` (its `<local_path>/recipes/<recipe>` dir
 /// exists), with that registry's recipe-root and bump closure. Used by the
 /// one-shot `bump` path (cve-watcher hands a recipe name and the topology; the
@@ -980,6 +1001,44 @@ mod tests {
         );
         // Unresolvable path -> the fallback closure.
         assert_eq!(d.closure_for("/r/x"), "upstream-bumps");
+    }
+
+    #[test]
+    fn rust_plan_closure_is_per_root_release_and_never_a_bump_closure() {
+        assert_eq!(
+            rust_plan_closure("librsvg", "2.62.3", "common"),
+            "rustplan-librsvg-2.62.3-common"
+        );
+        // A new release opens a fresh closure; the same release re-plans
+        // back into its own.
+        assert_ne!(
+            rust_plan_closure("librsvg", "2.62.3", "common"),
+            rust_plan_closure("librsvg", "2.64.0", "common")
+        );
+        assert_eq!(
+            rust_plan_closure("librsvg", "2.62.3", "common"),
+            rust_plan_closure("librsvg", "2.62.3", "common")
+        );
+        // Two roots never share, even at the same version.
+        assert_ne!(
+            rust_plan_closure("loupe", "50.0", "common"),
+            rust_plan_closure("librsvg", "50.0", "common")
+        );
+        // `submit_plan` creates a closure only when the name is absent, so
+        // a collision would silently merge a plan into someone else's
+        // closure. Stay clear of the bump closures and of the hand-cut
+        // wave closures already in the journal.
+        for name in [
+            "common-bumps",
+            "upstream-bumps-common",
+            "loupe-48.2-common",
+            "librsvg-20260816-common",
+            "rustc-1.98.1-epoch-common",
+            "rustplan-smoke",
+        ] {
+            assert_ne!(rust_plan_closure("loupe", "48.2", "common"), name);
+            assert_ne!(rust_plan_closure("librsvg", "2.62.3", "common"), name);
+        }
     }
 
     #[test]
