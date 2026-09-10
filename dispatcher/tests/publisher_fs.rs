@@ -950,6 +950,7 @@ fn publish_provisional_pins_writes_pointer_and_targets_it() {
     p.publish_provisional_pins(
         &StageRepoName::from("test"),
         &pin_map(&[("acl", "2.3.2", 7), ("attr", "2.5.2", 3)]),
+        &pin_map(&[("acl", "2.3.2", 7), ("attr", "2.5.2", 3)]),
     )
     .unwrap();
 
@@ -997,7 +998,11 @@ fn edges_of(cfgs: &[dispatcher::StageRepoConfig], repo: &str) -> Vec<String> {
         &RunId::from("R1"),
     )
     .unwrap();
-    p.publish_provisional_pins(&StageRepoName::from(repo), &pin_map(&[("acl", "2.3.2", 7)]))
+    p.publish_provisional_pins(
+        &StageRepoName::from(repo),
+        &pin_map(&[("acl", "2.3.2", 7)]),
+        &pin_map(&[("acl", "2.3.2", 7)]),
+    )
         .unwrap();
     let doc: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap())
@@ -1066,6 +1071,7 @@ fn a_repo_whose_only_floor_is_filtered_clears_its_stale_edge() {
     p.publish_provisional_pins(
         &StageRepoName::from("Sandcastle-Base"),
         &pin_map(&[("acl", "2.3.2", 7)]),
+        &pin_map(&[("acl", "2.3.2", 7)]),
     )
     .unwrap();
     let doc: serde_json::Value =
@@ -1123,6 +1129,7 @@ fn the_repo_publishes_its_own_stream_and_name() {
     p.publish_provisional_pins(
         &StageRepoName::from("Sandcastle-Base"),
         &pin_map(&[("acl", "2.3.2", 7)]),
+        &pin_map(&[("acl", "2.3.2", 7)]),
     )
     .unwrap();
 
@@ -1147,7 +1154,11 @@ fn a_repo_in_no_stream_publishes_no_stream_key() {
         &RunId::from("R1"),
     )
     .unwrap();
-    p.publish_provisional_pins(&StageRepoName::from("Base"), &pin_map(&[("acl", "2.3.2", 7)]))
+    p.publish_provisional_pins(
+        &StageRepoName::from("Base"),
+        &pin_map(&[("acl", "2.3.2", 7)]),
+        &pin_map(&[("acl", "2.3.2", 7)]),
+    )
         .unwrap();
 
     let doc: serde_json::Value =
@@ -1158,33 +1169,185 @@ fn a_repo_in_no_stream_publishes_no_stream_key() {
 }
 
 #[test]
-fn publish_provisional_pins_gates_to_built_nvrs() {
+fn publish_provisional_pins_never_advertises_an_unbuilt_nvr() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
         .with_tuf_signer("test", make_signer(7));
 
-    // Only acl 2.3.2-7 is built.
+    // Only acl 2.3.2-7 is built, and it is what this roll published.
     p.publish_layer(
         &StageRepoName::from("test"),
         &[item("acl", "bin", "2.3.2", 7, b"acl-manifest")],
         &RunId::from("R1"),
     )
     .unwrap();
-
-    // Registry pins acl at an unbuilt release (8) and foo at an unbuilt
-    // version (1.0). Gate: acl clamps to the built 2.3.2-7; foo is omitted.
     p.publish_provisional_pins(
         &StageRepoName::from("test"),
-        &pin_map(&[("acl", "2.3.2", 8), ("foo", "1.0", 1)]),
+        &pin_map(&[("acl", "2.3.2", 7), ("foo", "1.0", 1)]),
+        &pin_map(&[("acl", "2.3.2", 7)]),
     )
     .unwrap();
 
     let doc: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap())
             .unwrap();
-    assert_eq!(doc["pins"]["acl"]["release"].as_u64(), Some(7), "clamped to built release");
-    assert!(doc["pins"]["foo"].is_null(), "unbuilt name omitted");
+    assert_eq!(doc["pins"]["acl"]["release"].as_u64(), Some(7));
+    // foo is pinned by the registry but has never been built here: it has no
+    // current set to advertise, so it stays out of the pointer.
+    assert!(doc["pins"]["foo"].is_null(), "never-built name omitted");
+}
+
+// The live-usb regression: a recipe bump moves the registry N-V-R at commit
+// time, long before the build lands. Every publish into the repo re-rolls the
+// whole pointer, so an UNRELATED package's publish used to evict the bumped
+// name -- and with it the name's entire current set, since targets.json's
+// pkgs/ keys and the resolve-index are both derived from this map. The bumped
+// package must keep advertising the N-V-R it last published.
+#[test]
+fn publish_provisional_pins_holds_a_mid_bump_name_across_an_unrelated_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let repo = StageRepoName::from("test");
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+
+    // samba 4.24.6-1 builds and is pinned.
+    p.publish_layer(
+        &repo,
+        &[item("samba", "lib", "4.24.6", 1, b"samba-lib-manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    p.publish_provisional_pins(
+        &repo,
+        &pin_map(&[("samba", "4.24.6", 1)]),
+        &pin_map(&[("samba", "4.24.6", 1)]),
+    )
+    .unwrap();
+
+    // The samba recipe is bumped to 4.24.7-1 and its build starts. Before it
+    // finishes, localsearch publishes. The registry now says samba 4.24.7-1.
+    p.publish_layer(
+        &repo,
+        &[item("localsearch", "bin", "3.10.0", 1, b"localsearch-manifest")],
+        &RunId::from("R2"),
+    )
+    .unwrap();
+    p.publish_provisional_pins(
+        &repo,
+        &pin_map(&[("samba", "4.24.7", 1), ("localsearch", "3.10.0", 1)]),
+        &pin_map(&[("localsearch", "3.10.0", 1)]),
+    )
+    .unwrap();
+
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap())
+            .unwrap();
+    assert_eq!(
+        doc["pins"]["samba"]["version"].as_str(),
+        Some("4.24.6"),
+        "samba must hold its last published N-V-R, not vanish"
+    );
+    assert_eq!(doc["pins"]["localsearch"]["version"].as_str(), Some("3.10.0"));
+
+    // And the current set still carries samba, which is what a composition
+    // resolving `soname:libsmbclient.so.0` draws its candidates from.
+    let bytes = fs::read(root.join("metadata/targets.json")).unwrap();
+    let signed: pkg_tuf::Signed<pkg_tuf::Targets> = pkg_tuf::Signed::parse(&bytes).unwrap();
+    assert!(
+        signed
+            .signed
+            .targets
+            .contains_key("pkgs/samba/lib/4.24.6/1/x86_64/pkg-meta"),
+        "samba dropped out of the current set during its own bump window"
+    );
+}
+
+// Once the bumped build lands, the pointer advances in that same roll: the
+// transition is 4.24.6 -> 4.24.7 with no state in between where samba is absent.
+#[test]
+fn publish_provisional_pins_advances_when_the_bumped_build_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let repo = StageRepoName::from("test");
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+
+    p.publish_layer(
+        &repo,
+        &[item("samba", "lib", "4.24.6", 1, b"samba-lib-manifest")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    p.publish_provisional_pins(
+        &repo,
+        &pin_map(&[("samba", "4.24.6", 1)]),
+        &pin_map(&[("samba", "4.24.6", 1)]),
+    )
+    .unwrap();
+
+    p.publish_layer(
+        &repo,
+        &[item("samba", "lib", "4.24.7", 1, b"samba-lib-manifest-7")],
+        &RunId::from("R2"),
+    )
+    .unwrap();
+    p.publish_provisional_pins(
+        &repo,
+        &pin_map(&[("samba", "4.24.7", 1)]),
+        &pin_map(&[("samba", "4.24.7", 1)]),
+    )
+    .unwrap();
+
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap())
+            .unwrap();
+    assert_eq!(doc["pins"]["samba"]["version"].as_str(), Some("4.24.7"));
+}
+
+// A revert is a re-pin to an N-V-R the archive still holds. It has no build of
+// its own, so only the registry side can move the pointer -- and it may,
+// because the N-V-R is there to serve.
+#[test]
+fn publish_provisional_pins_honours_a_repin_to_an_archived_nvr() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let repo = StageRepoName::from("test");
+    let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
+        .with_tuf_signer("test", make_signer(7));
+
+    p.publish_layer(
+        &repo,
+        &[item("acl", "bin", "2.3.2", 7, b"acl-7")],
+        &RunId::from("R1"),
+    )
+    .unwrap();
+    p.publish_layer(
+        &repo,
+        &[item("acl", "bin", "2.3.2", 8, b"acl-8")],
+        &RunId::from("R2"),
+    )
+    .unwrap();
+    p.publish_provisional_pins(
+        &repo,
+        &pin_map(&[("acl", "2.3.2", 8)]),
+        &pin_map(&[("acl", "2.3.2", 8)]),
+    )
+    .unwrap();
+
+    // Re-pin back to -7 with nothing published.
+    p.publish_provisional_pins(
+        &repo,
+        &pin_map(&[("acl", "2.3.2", 7)]),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap())
+            .unwrap();
+    assert_eq!(doc["pins"]["acl"]["release"].as_u64(), Some(7));
 }
 
 #[test]
@@ -1200,7 +1363,11 @@ fn clear_provisional_pins_retracts_to_empty_but_keeps_pkgs_targets() {
         &RunId::from("R1"),
     )
     .unwrap();
-    p.publish_provisional_pins(&StageRepoName::from("test"), &pin_map(&[("acl", "2.3.2", 7)]))
+    p.publish_provisional_pins(
+        &StageRepoName::from("test"),
+        &pin_map(&[("acl", "2.3.2", 7)]),
+        &pin_map(&[("acl", "2.3.2", 7)]),
+    )
         .unwrap();
     assert!(!fs::read(root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap().is_empty());
 
@@ -1236,7 +1403,11 @@ fn publish_provisional_pins_without_signer_is_a_noop() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let p = publisher_with("test", &root);
-    p.publish_provisional_pins(&StageRepoName::from("test"), &pin_map(&[("acl", "2.3.2", 7)]))
+    p.publish_provisional_pins(
+        &StageRepoName::from("test"),
+        &pin_map(&[("acl", "2.3.2", 7)]),
+        &pin_map(&[("acl", "2.3.2", 7)]),
+    )
         .unwrap();
     assert!(!root.join(repo_server::PROVISIONAL_PINS_FILE).exists());
 }
@@ -1247,7 +1418,11 @@ fn publish_provisional_pins_empty_map_writes_nothing() {
     let root = dir.path().to_path_buf();
     let p = FilesystemPublisher::new([("test".to_string(), root.clone())])
         .with_tuf_signer("test", make_signer(7));
-    p.publish_provisional_pins(&StageRepoName::from("test"), &BTreeMap::new())
+    p.publish_provisional_pins(
+        &StageRepoName::from("test"),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    )
         .unwrap();
     assert!(!root.join(repo_server::PROVISIONAL_PINS_FILE).exists());
 }

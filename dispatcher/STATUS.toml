@@ -2,8 +2,57 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-09-07"
+last_updated = "2026-09-09"
 notes = """
+2026-09-09 (a recipe bump no longer withdraws the package from the repo):
+provisional_pins.json was recomputed from the registry on every roll and
+clamped to built-ness, so a name whose recipe had been bumped but whose
+build had not landed was dropped from the pointer entirely. Every roll is
+a full replace and repo-server derives both the current targets.json
+pkgs/ keys and the resolve-index from that map, so the name lost its whole
+current set -- and since publish_provisional_pins runs after every
+publish_layer with the whole registry map, the next publish of ANY
+unrelated package was enough to do it. The archive and the history were
+never touched; what went missing is the only view a constraint-based
+resolve is allowed to draw candidates from.
+
+Seen live: samba bumped to 4.24.7-1 at 04:21 UTC, localsearch published
+at 04:27:33 and evicted it, and the scheduled live-usb compose at
+04:31:58 failed its dry-run with "gnome-control-center/bin requires
+soname:libsmbclient.so.0 >=8.1: no installed or candidate package
+provides" while samba/lib-4.24.6-1 sat in the archive. It healed itself
+when 4.24.7-1 published at 04:45:57, an 18-minute window.
+
+gate_pins is replaced by advance_pins: the pointer is merged forward onto
+what is on disk, and publishing is the only thing that advances a name. A
+registry N-V-R is build intent -- it moves at recipe-commit time -- so it
+reaches the pointer only once that exact N-V-R is in the archive, which
+still covers an explicit re-pin or revert. Names the registry drops, and
+N-V-Rs retracted out from under the pointer, are the only withdrawals
+left. No version comparison anywhere, so the clamp-direction question
+that a "fall back to the newest older build" fix would have raised does
+not arise.
+
+docs/design/stage-repo.md "Provisional pins" and docs/design/repo.md
+"Producing the provisional set" both specified the omit, with a stated
+invariant that the pointer never names a version other than the
+registry's current pin -- an invariant the release-level fallback already
+broke. Both are rewritten; the design change is the authoritative half of
+this fix. Maintainer approved the doc edit.
+
+One consequence, recorded in both docs: the pointer is state now, not a
+derivation, so a lost or hand-edited provisional_pins.json cannot be
+rebuilt from the registry. Reconstructing it from the archive is
+max-over-repo, which the design forbids, so it stays an explicit operator
+action. No repair subcommand exists yet.
+
+Noted in passing, not acted on: NVR-NAMED-POINTER-FIXES.md lists
+`dispatcher/pin_reconcile.rs::gate_pins` under "audited and confirmed
+correct -- do not touch". That audit was looking for max-over-repo and
+wrong-data-source bugs, and by the doc's stated rule gate_pins was
+correct; the rule was the defect. The function no longer exists, so that
+line is stale.
+
 2026-09-07 (stale-subpkg warnings collapse to one line per finding):
 subpackages_of printed its skipped-leaf warning once per caller, and
 three passes per job walk the same pin map over the same repos -- the

@@ -421,7 +421,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     let outcome = publisher.publish_layer(&publish_target, &[item], &job.run_id)?;
     let _ = std::fs::remove_file(&payload_path);
     publisher
-        .publish_provisional_pins(&publish_target, &dep_pins)
+        .publish_provisional_pins(&publish_target, &dep_pins, &published_nvrs(std::slice::from_ref(&artifact)))
         .map_err(|e| Error::Publish {
             message: format!("synth provisional pins: {e}"),
         })?;
@@ -950,10 +950,14 @@ fn run_real_pipeline(
             message: format!("real-pipeline publish_layer: {e}"),
         })?;
     publish_outcome_to_count("real-pipeline", outcome, count)?;
-    // Record the repo's current-version pointer from the build's registry
-    // pins (provisional_pins.json). Recorded verbatim, never max-over-repo.
+    // Advance the repo's current-version pointer (provisional_pins.json) by
+    // what this roll published. The registry map supplies membership only: its
+    // declared N-V-Rs move at recipe-commit time, so treating them as the
+    // pointer evicts every name whose build has not landed yet.
+    let rolled: Vec<autobuilder_api::ArtifactRef> =
+        items.iter().map(|i| i.artifact.clone()).collect();
     publisher
-        .publish_provisional_pins(publish_target, dep_pins)
+        .publish_provisional_pins(publish_target, dep_pins, &published_nvrs(&rolled))
         .map_err(|e| Error::Publish {
             message: format!("real-pipeline provisional pins: {e}"),
         })?;
@@ -3018,6 +3022,18 @@ fn hard_pin_unbacked(
 /// a floored repo. A floored registry that fails to load is skipped
 /// rather than failing the build: operator config is validated out of band,
 /// and the build's own registry (loaded by the caller) is the hard input.
+/// `name -> (version, release)` for the artefacts one roll published -- the
+/// only thing that advances a repo's provisional pin. Subpackages of a name
+/// share its N-V-R, so they collapse to one entry.
+pub(crate) fn published_nvrs(
+    artifacts: &[autobuilder_api::ArtifactRef],
+) -> BTreeMap<String, (String, u32)> {
+    artifacts
+        .iter()
+        .map(|a| (a.name.clone(), (a.version.clone(), a.release as u32)))
+        .collect()
+}
+
 pub(crate) fn consumed_registry_pins(
     registries: &[RegistryConfig],
     stage_repos: &[StageRepoConfig],

@@ -403,9 +403,10 @@ impl StageRepoPublisher for FilesystemPublisher {
     fn publish_provisional_pins(
         &self,
         stage_repo: &StageRepoName,
-        pins: &BTreeMap<String, (String, u32)>,
+        registry: &BTreeMap<String, (String, u32)>,
+        published: &BTreeMap<String, (String, u32)>,
     ) -> Result<(), Error> {
-        if pins.is_empty() {
+        if registry.is_empty() {
             return Ok(());
         }
         let _g = self.lock()?;
@@ -417,18 +418,20 @@ impl StageRepoPublisher for FilesystemPublisher {
         let Some(signer) = self.tuf_signers.get(stage_repo.as_str()).map(|s| s.as_ref()) else {
             return Ok(());
         };
-        // Built-ness gate: clamp the caller's registry pins to what this repo
-        // has actually built, so the pointer never advertises an unbuilt N-V-R
-        // (see crate::pin_reconcile::gate_pins). The single write choke point,
-        // so the worker (raw pins) and the reconciler both get gating here. An
-        // unreadable targets.json -> empty built set -> nothing advertised (safe
-        // no-op): we never write ungated pins.
+        // The single write choke point, so the worker and the reconciler share
+        // one merge. The pointer is carried forward and advanced by what this
+        // roll published -- never recomputed from the registry's declared
+        // N-V-Rs, which move at recipe-commit time and would evict every
+        // mid-bump name on an unrelated package's publish (see
+        // crate::pin_reconcile::advance_pins). An unreadable archive.json ->
+        // empty built set -> only this roll's own names advertised.
         let built = crate::pin_reconcile::built_nvrs(root).unwrap_or_default();
-        let gated = crate::pin_reconcile::gate_pins(pins, &built);
-        if gated.is_empty() {
+        let observed = crate::pin_reconcile::observed_pins(root);
+        let pins = crate::pin_reconcile::advance_pins(&observed, published, registry, &built);
+        if pins.is_empty() {
             return Ok(());
         }
-        let mut pinset = pins_to_pinset(&gated);
+        let mut pinset = pins_to_pinset(&pins);
         // Restate the edge on every roll we know it for; leaving it None would
         // preserve whatever is on disk, which is right for a repo we have no
         // configured edge for but wrong for one whose edge just changed.

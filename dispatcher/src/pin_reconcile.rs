@@ -1,16 +1,20 @@
 //! Standalone provisional-pins reconciler.
 //!
-//! `provisional_pins.json` is refreshed as a side effect of every publish
-//! (see [`crate::publisher_fs::FilesystemPublisher::publish_provisional_pins`]).
-//! That keeps the pointer fresh whenever a build lands. But a registry pin can
-//! move with NO new build -- a re-pin to a version already built, including a
-//! downgrade -- and until the next build the repo's pointer lags.
+//! `provisional_pins.json` advances as a side effect of every publish (see
+//! [`crate::publisher_fs::FilesystemPublisher::publish_provisional_pins`]):
+//! publishing a build is the only thing that moves a name's pointer forward.
+//! Two things can still need a roll with NO new build -- an explicit re-pin to
+//! an N-V-R the archive already holds, and a name the registry dropped or whose
+//! N-V-R has been retracted out of the archive.
 //!
 //! This module closes that gap. It is a level-triggered reconcile (the same
 //! shape as the bump-watcher ABI-drift reconciler): per registry, compute the
-//! desired current-version pin map, compare it against what the registry's
-//! primary repo currently advertises in `provisional_pins.json`, and re-roll
-//! the pointer only when they differ. It builds nothing.
+//! pointer the repo should be advertising, compare it against what the
+//! registry's primary repo currently advertises in `provisional_pins.json`, and
+//! re-roll only when they differ. It builds nothing, and it never advances a
+//! name on the strength of a registry N-V-R that has not been built here --
+//! that recompute-from-intent is what used to strand a mid-bump package with no
+//! current set at all (see [`advance_pins`]).
 //!
 //! Only each registry's PRIMARY realizing repo is reconciled. Non-primary
 //! realizations (successive buildroot legs floored on one another) and seed /
@@ -65,7 +69,7 @@ pub fn reconcile_all(cfg: &Config, publisher: &dyn StageRepoPublisher) -> Reconc
         let Some(sr) = cfg.primary_repo(&reg.name) else {
             continue;
         };
-        let desired = match desired_gated(cfg, &reg.name, &sr.root) {
+        let desired = match desired_pointer(cfg, &reg.name, &sr.root) {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("pin-reconcile: desired pins for registry '{}': {e}", reg.name);
@@ -138,7 +142,7 @@ pub fn check_all(cfg: &Config) -> CheckReport {
         let Some(sr) = cfg.primary_repo(&reg.name) else {
             continue;
         };
-        let desired = match desired_gated(cfg, &reg.name, &sr.root) {
+        let desired = match desired_pointer(cfg, &reg.name, &sr.root) {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("pin-reconcile check: desired pins for registry '{}': {e}", reg.name);
@@ -189,8 +193,8 @@ pub(crate) fn diff_pins(observed: &PinMap, desired: &PinMap) -> Vec<NameDrift> {
 ///   - otherwise               -> Rerolled to `desired`.
 ///
 /// `desired` being *authoritatively* empty is the caller's guarantee:
-/// [`desired_gated`] errors (rather than returning empty) when the built set
-/// cannot be read, so a transient `targets.json` read failure never reaches
+/// [`desired_pointer`] errors (rather than returning empty) when the built set
+/// cannot be read, so a transient `archive.json` read failure never reaches
 /// here as an empty map and clears a good pointer.
 pub(crate) fn reconcile_repo(
     publisher: &dyn StageRepoPublisher,
@@ -220,7 +224,12 @@ pub(crate) fn reconcile_repo(
         publisher.clear_provisional_pins(stage_repo)?;
         return Ok(ReconcileAction::Cleared);
     }
-    publisher.publish_provisional_pins(stage_repo, desired)?;
+    // Nothing published: a reconcile only carries the pointer forward, retracts,
+    // or restates facts. `desired` stands in for the registry map here, and
+    // re-merging it inside is a fixed point -- advance_pins already filtered it
+    // to names the registry carries and N-V-Rs the archive holds, so each entry
+    // re-selects itself.
+    publisher.publish_provisional_pins(stage_repo, desired, &PinMap::new())?;
     Ok(ReconcileAction::Rerolled)
 }
 
@@ -253,48 +262,76 @@ pub(crate) fn desired_registry_pins(cfg: &Config, registry: &str) -> Result<PinM
 }
 
 /// Built `(version, release)` pairs per package name, derived from a repo's
-/// signed `targets.json` (its `pkgs/.../pkg-meta` target keys) -- the authority
-/// for what the repo can actually serve right now.
+/// `archive.json` (its `pkgs/.../pkg-meta` target keys) -- the authority for
+/// every N-V-R the repo still holds, current or superseded.
 pub(crate) type BuiltSet = BTreeMap<String, BTreeSet<(String, u32)>>;
 
-/// The gated desired pin map for `registry` as published to `stage_root`: the
-/// registry's current pins clamped to what the repo has built ([`gate_pins`]).
-pub(crate) fn desired_gated(
+/// The pointer `stage_root` should advertise for `registry` with no build of
+/// its own landing: its on-disk pointer carried forward ([`advance_pins`] with
+/// nothing published). The reconciler computes this to decide whether a roll is
+/// owed and to report drift; the bytes are re-derived from the same inputs
+/// inside `publish_provisional_pins`.
+pub(crate) fn desired_pointer(
     cfg: &Config,
     registry: &str,
     stage_root: &Path,
 ) -> Result<PinMap, Error> {
-    let raw = desired_registry_pins(cfg, registry)?;
-    Ok(gate_pins(&raw, &built_nvrs(stage_root)?))
+    let reg = desired_registry_pins(cfg, registry)?;
+    Ok(advance_pins(
+        &observed_pins(stage_root),
+        &PinMap::new(),
+        &reg,
+        &built_nvrs(stage_root)?,
+    ))
 }
 
-/// Clamp raw registry pins to what the repo has actually built (built-ness
-/// gating). Per name `N` pinned by the registry at `(V, R)`:
+/// The pointer a roll should advertise: the repo's existing pointer merged
+/// forward, never recomputed from the registry.
 ///
-///   - `(V, R)` built           -> `(V, R)`
-///   - `(V, r)` built for some r -> `(V, max r)`   (pinned version built, older release)
-///   - else                      -> omit `N`       (pinned version not built here yet)
+/// A name enters the pointer when a build publishes it and leaves only when the
+/// registry drops it or its N-V-R leaves the archive. The registry's declared
+/// N-V-R is build *intent* -- it moves at the moment a recipe is committed, well
+/// before anything is built -- so it reaches the pointer only once that exact
+/// N-V-R is in the archive. Recomputing the map from intent is what used to
+/// evict a mid-bump name on the next publish of any unrelated package, taking
+/// its whole current set (`targets.json` keys and resolve-index both derive from
+/// this map) with it.
 ///
-/// It never advertises an unbuilt N-V-R, and never a version other than the
-/// registry's current pin (so a downgrade to an unbuilt version omits rather
-/// than falling back to a higher built version). See docs/design/repo.md
-/// "Producing the provisional set". Idempotent: gating an already-gated map
-/// against the same built set is a fixed point.
-pub(crate) fn gate_pins(raw: &PinMap, built: &BuiltSet) -> PinMap {
+/// Per name `N` the registry still carries:
+///
+/// ```text
+/// published[N]   if this roll published N                   # the only advance
+/// registry[N]    else if registry[N] is in the archive       # explicit re-pin / revert
+/// observed[N]    else if observed[N] is in the archive       # hold
+/// omit N         else
+/// ```
+///
+/// Idempotent: re-running against its own output with nothing published is a
+/// fixed point. Monotonic per name in practice, since a revert is a `-release`
+/// bump rather than a pointer moving backwards.
+pub(crate) fn advance_pins(
+    observed: &PinMap,
+    published: &PinMap,
+    registry: &PinMap,
+    built: &BuiltSet,
+) -> PinMap {
     let mut out = PinMap::new();
-    for (name, (version, release)) in raw {
+    for name in registry.keys() {
+        // A just-published N-V-R is authoritative without consulting the
+        // archive: this roll put it there.
+        if let Some(nvr) = published.get(name) {
+            out.insert(name.clone(), nvr.clone());
+            continue;
+        }
         let Some(bset) = built.get(name) else {
             continue;
         };
-        if bset.contains(&(version.clone(), *release)) {
-            out.insert(name.clone(), (version.clone(), *release));
-        } else if let Some(max_r) = bset
-            .iter()
-            .filter(|(v, _)| v == version)
-            .map(|(_, r)| *r)
-            .max()
-        {
-            out.insert(name.clone(), (version.clone(), max_r));
+        let held = [registry.get(name), observed.get(name)]
+            .into_iter()
+            .flatten()
+            .find(|nvr| bset.contains(nvr));
+        if let Some(nvr) = held {
+            out.insert(name.clone(), nvr.clone());
         }
     }
     out
@@ -444,12 +481,14 @@ mod tests {
         fn publish_provisional_pins(
             &self,
             stage_repo: &StageRepoName,
-            pins: &PinMap,
+            registry: &PinMap,
+            published: &PinMap,
         ) -> Result<(), Error> {
+            assert!(published.is_empty(), "a reconcile publishes no artefacts");
             self.pins_calls
                 .lock()
                 .unwrap()
-                .push((stage_repo.as_str().to_string(), pins.clone()));
+                .push((stage_repo.as_str().to_string(), registry.clone()));
             Ok(())
         }
         fn clear_provisional_pins(&self, stage_repo: &StageRepoName) -> Result<(), Error> {
@@ -787,42 +826,89 @@ mod tests {
     }
 
     #[test]
-    fn gate_exact_registry_pin_when_built() {
-        let raw = pin_map(&[("acl", "2.3.2", 7)]);
-        let b = built(&[("acl", "2.3.2", 7)]);
-        assert_eq!(gate_pins(&raw, &b), pin_map(&[("acl", "2.3.2", 7)]));
+    fn advance_takes_what_the_roll_published() {
+        let out = advance_pins(
+            &PinMap::new(),
+            &pin_map(&[("acl", "2.3.2", 7)]),
+            &pin_map(&[("acl", "2.3.2", 7)]),
+            &BuiltSet::new(),
+        );
+        // Not yet in the built set -- this roll is what puts it there.
+        assert_eq!(out, pin_map(&[("acl", "2.3.2", 7)]));
     }
 
     #[test]
-    fn gate_clamps_to_built_release_when_registry_release_unbuilt() {
-        // Registry pinned 2.3.2-8, repo built 2.3.2-7 -> clamp to 7 (the lag).
-        let raw = pin_map(&[("acl", "2.3.2", 8)]);
-        let b = built(&[("acl", "2.3.2", 7)]);
-        assert_eq!(gate_pins(&raw, &b), pin_map(&[("acl", "2.3.2", 7)]));
+    fn advance_holds_the_pointer_when_the_registry_bumped_past_the_build() {
+        // The samba case: registry at 2.4.0 (unbuilt), pointer at 2.3.2-7,
+        // this roll published something else entirely. Hold 2.3.2-7 -- dropping
+        // it takes the name's whole current set with it.
+        let out = advance_pins(
+            &pin_map(&[("acl", "2.3.2", 7)]),
+            &PinMap::new(),
+            &pin_map(&[("acl", "2.4.0", 1)]),
+            &built(&[("acl", "2.3.2", 7)]),
+        );
+        assert_eq!(out, pin_map(&[("acl", "2.3.2", 7)]));
     }
 
     #[test]
-    fn gate_omits_name_when_pinned_version_unbuilt() {
-        // Registry bumped to 2.4.0 (unbuilt); only 2.3.2 is built -> omit acl,
-        // never advertise a version other than the registry's current pin.
-        let raw = pin_map(&[("acl", "2.4.0", 1)]);
-        let b = built(&[("acl", "2.3.2", 7)]);
-        assert!(gate_pins(&raw, &b).is_empty());
+    fn advance_moves_to_the_registry_pin_once_that_nvr_is_archived() {
+        // A re-pin with no build of its own: the registry wins because the
+        // N-V-R is there to serve. Covers a revert to an earlier release.
+        let out = advance_pins(
+            &pin_map(&[("acl", "2.3.2", 8)]),
+            &PinMap::new(),
+            &pin_map(&[("acl", "2.3.2", 7)]),
+            &built(&[("acl", "2.3.2", 7), ("acl", "2.3.2", 8)]),
+        );
+        assert_eq!(out, pin_map(&[("acl", "2.3.2", 7)]));
     }
 
     #[test]
-    fn gate_omits_name_with_no_builds_at_all() {
-        let raw = pin_map(&[("acl", "2.3.2", 7)]);
-        assert!(gate_pins(&raw, &BuiltSet::new()).is_empty());
+    fn advance_omits_a_name_that_has_never_built_here() {
+        let out = advance_pins(
+            &PinMap::new(),
+            &PinMap::new(),
+            &pin_map(&[("acl", "2.3.2", 7)]),
+            &BuiltSet::new(),
+        );
+        assert!(out.is_empty());
     }
 
     #[test]
-    fn gate_downgrade_to_unbuilt_version_omits_not_falls_back_higher() {
-        // Registry downgraded to 2.3.2 (unbuilt); repo has a HIGHER 2.4.0
-        // built. Must omit, not advertise 2.4.0 the registry moved away from.
-        let raw = pin_map(&[("acl", "2.3.2", 1)]);
-        let b = built(&[("acl", "2.4.0", 3)]);
-        assert!(gate_pins(&raw, &b).is_empty());
+    fn advance_drops_a_name_the_registry_no_longer_carries() {
+        // Recipe deleted: membership is the registry's call, so the name goes
+        // even though the pointer and the archive still have it.
+        let out = advance_pins(
+            &pin_map(&[("acl", "2.3.2", 7)]),
+            &PinMap::new(),
+            &PinMap::new(),
+            &built(&[("acl", "2.3.2", 7)]),
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn advance_drops_a_held_nvr_that_left_the_archive() {
+        // Retracted or GC'd out from under the pointer: there is nothing to
+        // serve, so the stale pointer must not keep naming it.
+        let out = advance_pins(
+            &pin_map(&[("acl", "2.3.2", 7)]),
+            &PinMap::new(),
+            &pin_map(&[("acl", "2.4.0", 1)]),
+            &built(&[("acl", "2.5.0", 1)]),
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn advance_is_a_fixed_point_on_its_own_output() {
+        let reg = pin_map(&[("acl", "2.4.0", 1), ("attr", "2.5.2", 3)]);
+        let b = built(&[("acl", "2.3.2", 7), ("attr", "2.5.2", 3)]);
+        let once = advance_pins(&pin_map(&[("acl", "2.3.2", 7)]), &PinMap::new(), &reg, &b);
+        let twice = advance_pins(&once, &PinMap::new(), &reg, &b);
+        assert_eq!(once, twice);
+        assert_eq!(once, pin_map(&[("acl", "2.3.2", 7), ("attr", "2.5.2", 3)]));
     }
 
     #[test]
@@ -851,16 +937,16 @@ mod tests {
     }
 
     #[test]
-    fn built_nvrs_absent_targets_is_ok_empty() {
-        // Absent targets.json (fresh repo) is authoritatively "nothing built",
-        // not an error -- so a fresh repo gates to empty and stays in sync.
+    fn built_nvrs_absent_archive_is_ok_empty() {
+        // Absent archive.json (fresh repo) is authoritatively "nothing built",
+        // not an error -- so a fresh repo holds nothing and stays in sync.
         let tmp = tempfile::tempdir().unwrap();
         assert!(built_nvrs(tmp.path()).unwrap().is_empty());
     }
 
     #[test]
-    fn built_nvrs_corrupt_targets_errors_not_empty() {
-        // A present-but-unreadable targets.json must NOT look like "nothing
+    fn built_nvrs_corrupt_archive_errors_not_empty() {
+        // A present-but-unreadable archive.json must NOT look like "nothing
         // built" (that would clear a good pointer); it errors.
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("metadata")).unwrap();
