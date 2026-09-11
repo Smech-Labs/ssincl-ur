@@ -36,6 +36,8 @@ use crate::cmd::{Ctx, Error};
 /// - `ctx.repo_url` empty -> [`store::FilesystemStore`]
 ///   reading from `ctx.payload_dir` (canonical layout under
 ///   `<dir>/data/...` or flat `<dir>/<sha>.pkg-data` fallback).
+/// - a configured chain with both `path` and `url` repos ->
+///   [`store::MixedStore`], the local dirs first, then the URLs.
 ///
 /// pkg-install consumes both as `&dyn PayloadStore`; the caller
 /// boxes the chosen variant so the engine doesn't care which
@@ -81,7 +83,22 @@ pub fn payload_store_uncached(ctx: &Ctx) -> Result<Box<dyn PayloadStore>, Error>
             pkg_fetch_blob::HttpStore::new(url).map_err(|e| Error::InvalidArg(e.to_string()))?,
         );
     }
-    Ok(Box::new(store::MultiHttpStore { stores }))
+    let remote = store::MultiHttpStore { stores };
+    // `--repo-url` overrides the configured set, so this only ever sees the
+    // local repos of a configured chain that also has remote ones.
+    let dirs = local_payload_dirs(ctx);
+    if !ctx.repo_url.is_empty() || dirs.is_empty() {
+        return Ok(Box::new(remote));
+    }
+    Ok(Box::new(store::MixedStore {
+        local: store::MultiFsStore {
+            stores: dirs
+                .into_iter()
+                .map(|dir| store::FilesystemStore { dir })
+                .collect(),
+        },
+        remote,
+    }))
 }
 
 /// Human labels for the repos a lookup searches, for error messages -- the

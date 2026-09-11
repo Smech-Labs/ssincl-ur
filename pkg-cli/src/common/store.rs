@@ -196,6 +196,26 @@ impl PayloadStore for MultiHttpStore {
     }
 }
 
+/// A chain mixing local `path` repos with remote ones -- the shape a
+/// contributor's `pkg build` output repo takes once chained above the distro
+/// repos. Choosing HTTP whenever any repo had a URL left every local repo's
+/// blobs unreachable, so a closure resolved through the local repo could not
+/// be fetched. Local dirs go first: the blob is content-addressed, so order
+/// only decides cost, and a stat is cheaper than a request.
+pub struct MixedStore {
+    pub local: MultiFsStore,
+    pub remote: MultiHttpStore,
+}
+
+impl PayloadStore for MixedStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        match self.local.open(sha256) {
+            Ok(r) => Ok(r),
+            Err(_) => self.remote.open(sha256),
+        }
+    }
+}
+
 impl PayloadStore for FilesystemStore {
     fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
         let canonical = self.canonical_path(sha256)?;
@@ -298,6 +318,47 @@ mod tests {
             Err(e) => e,
         };
         assert_eq!(err.kind(), ErrorKind::NotFound);
+    }
+
+    // Port 9 (discard) is closed on any test host, so the remote side fails
+    // fast; it stands in for a distro repo that does not carry the blob.
+    fn unreachable_remote() -> MultiHttpStore {
+        MultiHttpStore {
+            stores: vec![
+                pkg_fetch_blob::HttpStore::new("http://127.0.0.1:9/".to_string()).unwrap(),
+            ],
+        }
+    }
+
+    #[test]
+    fn mixed_store_serves_a_local_repo_blob_without_the_network() {
+        let local = tempfile::tempdir().unwrap();
+        write_canonical(local.path(), SHA, b"built here");
+        let s = MixedStore {
+            local: MultiFsStore {
+                stores: vec![FilesystemStore {
+                    dir: local.path().to_path_buf(),
+                }],
+            },
+            remote: unreachable_remote(),
+        };
+        assert_eq!(read_all(s.open(SHA).unwrap()), b"built here");
+    }
+
+    #[test]
+    fn mixed_store_falls_through_to_the_remote_on_a_local_miss() {
+        let local = tempfile::tempdir().unwrap();
+        let s = MixedStore {
+            local: MultiFsStore {
+                stores: vec![FilesystemStore {
+                    dir: local.path().to_path_buf(),
+                }],
+            },
+            remote: unreachable_remote(),
+        };
+        let err = s.open(SHA).err().expect("neither side has the blob");
+        // The remote answered, not the local miss.
+        assert!(!err.to_string().contains("repo dir(s)"), "{err}");
     }
 
     #[test]
