@@ -2,8 +2,42 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-disk.md"
 progress_pct = 82
-last_updated = "2026-09-08"
+last_updated = "2026-09-11"
 notes = """
+2026-09-11 (a writable root grows onto its medium too). The ext4 shape now
+ships /usr/lib/repart.d/50-root.conf and mounts / with x-systemd.growfs, so
+size_mib is a floor rather than a target: a 4 GiB image on a 64 GB stick uses
+all 64. Until now the partition table named the last sector the image ended at
+and nothing ever moved it.
+
+Both halves are needed and the first alone is a silent half-fix, which is why
+there is a test named after it. systemd-repart grows the partition, logs
+"Growing existing partition 1", and exits 0 -- but it will not resize a
+filesystem that is already mounted, and by sysinit.target, where its unit runs,
+the root always is. Measured on a 4 GiB generic-cloud extended to 12 GiB:
+partition 3.4G -> 11.4G, df unchanged at 3.4G. x-systemd.growfs is what pulls
+in systemd-growfs-root.service, which is ordered After=systemd-repart.service
+and extends the mounted ext4 through the kernel's online-resize ioctl. With
+both present on a 20 GiB medium, one boot: repart at 2.085s, "Successfully
+resized / to 19.4G bytes" at 2.162s, df 20G.
+
+Nothing needed enabling. systemd-repart.service is already statically wanted by
+sysinit.target inside the image and was skipped for exactly one reason --
+ConditionDirectoryNotEmpty on the repart.d directories, none of which existed.
+Writing the drop-in is what switches the unit on.
+
+This is compose-disk's business and not the seed's, which was the other
+candidate: instance-setup 0.3.0 does not implement write_files, and even if it
+did it runs at ~3.4s, after both units, so a seed-written drop-in would first
+take effect on the second boot. The partition type the drop-in matches and the
+PARTUUID fstab names are both things this crate chose when it wrote the GPT.
+
+write_repart_drop is now write_persist_repart_drop, and RootShape's doc comment
+lost the clause claiming a writable root with a repart drop-in "grows a
+partition nothing reads" -- true when the persistence drop-in was the only one,
+the opposite of true now. Growth is deliberately unbounded (no SizeMaxBytes),
+asserted as such, and generic-cloud inherits all of this, being the same shape.
+
 2026-09-08 (a read-only compressed root that grows onto its medium).
 filesystem_root = "erofs" is now real on this side: GptLayout gained a
 persistence partition and an explicit root size, gpt gained

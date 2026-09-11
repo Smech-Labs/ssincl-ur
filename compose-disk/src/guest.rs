@@ -36,8 +36,9 @@ pub const LIVE_INITRAMFS: &str = "usr/lib/live-init/initramfs.img";
 ///
 /// One flag rather than three because the cmdline, the fstab and the repart
 /// policy have to agree: a read-only root that is described in fstab as a
-/// writable one produces a `-.mount` that fights the overlay, and a writable
-/// root that ships a repart drop-in grows a partition nothing reads.
+/// writable one produces a `-.mount` that fights the overlay, and the two
+/// shapes grow different partitions -- the root itself, or the persistence
+/// partition beside a root that can never grow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RootShape {
     /// A writable ext4 filling its partition. The kernel mounts it directly
@@ -135,8 +136,9 @@ pub fn live_cmdline() -> String {
 /// Write every guest fact into the staged tree.
 pub fn apply(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
     bake_boot_config(staging, cfg)?;
-    if cfg.root == RootShape::ReadOnlyErofs {
-        write_repart_drop(staging)?;
+    match cfg.root {
+        RootShape::WritableExt4 => write_root_repart_drop(staging)?,
+        RootShape::ReadOnlyErofs => write_persist_repart_drop(staging)?,
     }
     if cfg.dhcp {
         bake_dhcp_network(staging)?;
@@ -178,9 +180,12 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
         // The root entry matches the kernel's `root=` exactly, so the fstab
         // generator's `-.mount` describes the filesystem already mounted
         // rather than a second name for it.
-        RootShape::WritableExt4 => {
-            format!("PARTUUID={ROOT_PARTUUID}\t/\text4\tdefaults\t0 1\n{boot_line}")
-        }
+        //
+        // `x-systemd.growfs` is the second half of growing onto the medium;
+        // see `write_root_repart_drop`.
+        RootShape::WritableExt4 => format!(
+            "PARTUUID={ROOT_PARTUUID}\t/\text4\tdefaults,x-systemd.growfs\t0 1\n{boot_line}"
+        ),
         // No root entry at all. `/` here is an overlay that live-init
         // assembled before systemd existed, and it has no device to name: an
         // fstab line for it would describe the erofs underneath instead, and
@@ -231,6 +236,37 @@ fn initrd_section(shape: RootShape, root: &Path) -> String {
     }
 }
 
+/// systemd-repart policy: extend the root partition onto the medium.
+///
+/// Without this a writable-root image is exactly as large as it was composed:
+/// the partition table names the last sector the image ended at, so a 4 GiB
+/// image on a 64 GB stick wastes 60 of them. With it, `size_mib` becomes a
+/// floor rather than a target.
+///
+/// Two halves, and the first alone is a silent half-fix. `systemd-repart`
+/// grows the partition and reports success, but will not resize a filesystem
+/// that is already mounted -- and by `sysinit.target`, where its unit runs,
+/// the root always is. Measured: partition 3.4G -> 11.4G, `df` unchanged at
+/// 3.4G, exit 0. `x-systemd.growfs` on the root fstab entry is what pulls in
+/// systemd-growfs-root.service, which is ordered after repart and extends the
+/// mounted ext4 through the kernel's online-resize ioctl. Both run on the
+/// first boot, 78ms apart.
+///
+/// `Type=root` and nothing else: repart matches the definition to the one
+/// existing partition of that type and grows it into the free space that
+/// appeared after it, which is where the space is because root is last. The
+/// ESP and seed partitions have no definition and are left alone.
+fn write_root_repart_drop(staging: &Path) -> Result<(), Error> {
+    write(
+        &staging.join("usr/lib/repart.d/50-root.conf"),
+        "# Grow the root partition onto whatever medium this image was written\n\
+         # to. Written by compose-disk. The filesystem follows via\n\
+         # x-systemd.growfs in /etc/fstab.\n\
+         [Partition]\n\
+         Type=root\n",
+    )
+}
+
 /// systemd-repart policy: extend the persistence partition onto the medium.
 ///
 /// This is what makes a published image smaller than the stick it is written
@@ -243,7 +279,7 @@ fn initrd_section(shape: RootShape, root: &Path) -> String {
 /// Dropping the file here is also what activates the unit at all --
 /// systemd-repart.service is conditioned on one of the repart.d directories
 /// being non-empty.
-fn write_repart_drop(staging: &Path) -> Result<(), Error> {
+fn write_persist_repart_drop(staging: &Path) -> Result<(), Error> {
     write(
         &staging.join("usr/lib/repart.d/70-persist.conf"),
         &format!(
@@ -578,16 +614,23 @@ mod tests {
         );
     }
 
+    /// Each shape grows exactly one partition, and never the other one's.
+    /// Swapping these would grow a partition nothing reads while the one that
+    /// fills up stays the size of the image.
     #[test]
-    fn only_a_read_only_root_ships_a_repart_drop() {
-        let plain = Scratch::new("norepart");
+    fn each_root_shape_ships_its_own_repart_drop() {
+        let plain = Scratch::new("rootrepart");
         apply(&plain.0, &GuestConfig::default()).expect("apply");
         assert!(
             !plain.0.join("usr/lib/repart.d/70-persist.conf").exists(),
-            "a writable root would grow a partition nothing reads"
+            "a writable root has no persistence partition to grow"
         );
         let live = Scratch::new("repart");
         apply(&live.0, &live_cfg()).expect("apply");
+        assert!(
+            !live.0.join("usr/lib/repart.d/50-root.conf").exists(),
+            "the erofs root cannot grow: it is a fixed image placed in its partition"
+        );
         let drop = live.read("usr/lib/repart.d/70-persist.conf");
         assert!(drop.contains(&format!("UUID={PERSIST_PARTUUID}")), "{drop}");
         // The shipped systemd-repart.service cannot find a block device under
@@ -600,6 +643,47 @@ mod tests {
                 .join("etc/systemd/system/sysinit.target.wants/live-repart.service")
                 .is_symlink(),
             "the unit is written but never pulled in"
+        );
+    }
+
+    /// The half-fix this exists to exclude: repart grows the partition, exits
+    /// 0, and leaves a filesystem that ignores the new space, because it will
+    /// not resize one that is already mounted. Both halves or neither.
+    #[test]
+    fn a_writable_root_grows_its_partition_and_its_filesystem() {
+        let s = Scratch::new("growroot");
+        apply(&s.0, &GuestConfig::default()).expect("apply");
+
+        let drop = s.read("usr/lib/repart.d/50-root.conf");
+        assert!(
+            drop.contains("Type=root"),
+            "repart matches the existing partition by type: {drop}"
+        );
+        assert!(
+            !drop.contains("SizeMinBytes") && !drop.contains("SizeMaxBytes"),
+            "an unbounded definition is what takes the whole medium: {drop}"
+        );
+
+        let fstab = s.read("etc/fstab");
+        let root = fstab
+            .lines()
+            .find(|l| l.contains("\t/\t"))
+            .unwrap_or_default();
+        assert!(
+            root.contains("x-systemd.growfs"),
+            "without this the partition grows and the filesystem does not: {fstab}"
+        );
+        // The ESP is FAT and repart never touches it; growfs there would be a
+        // resize systemd cannot do.
+        let boot = fstab.lines().find(|l| l.contains("/boot")).unwrap_or_default();
+        assert!(!boot.contains("growfs"), "{fstab}");
+
+        // The live unit belongs to the other shape; this one needs only the
+        // drop-in, since the shipped systemd-repart.service finds a real block
+        // device behind a writable root.
+        assert!(
+            !s.0.join("etc/systemd/system/live-repart.service").exists(),
+            "the writable shape does not need a unit of its own"
         );
     }
 
