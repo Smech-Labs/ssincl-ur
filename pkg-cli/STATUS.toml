@@ -4,6 +4,17 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 89
 last_updated = "2026-09-11"
 notes = """
+2026-09-11 (pkg build resolves its own paths): `pkg build --work
+<relative>` died inside sandbox setup -- "staging must be an absolute
+path, got pkg-build-demo/work/build/staging/autotools" (pkg-build
+error.rs) -- because staging is derived from --work and pkg-build
+requires it absolute. --recipe, --out and --work are now resolved
+against the current directory before anything runs, so a contributor can
+type relative paths; the sandbox pivots regardless, which is the deeper
+reason a path relative to the caller's cwd cannot mean anything inside
+the build. Surfaced by the demo script once it started writing under
+$PWD rather than ~/.cache.
+
 2026-09-11 (a bundle signs its own metadata): bundle create embedded the
 --tuf-dir repo's targets.json verbatim. That file lists that repo's
 current set, so a bundle whose closure spans the chain -- a pkg build

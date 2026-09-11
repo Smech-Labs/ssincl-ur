@@ -9,7 +9,7 @@
 //! builds".
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use autobuilder_core::{
     BuildDeps, BuildResult, PackageIdentity, RunConfig, SeccompDenyAction, StripPolicy,
@@ -72,6 +72,7 @@ struct Artifact {
 }
 
 pub fn run(ctx: &Ctx, args: BuildArgs) -> Result<(), Error> {
+    let args = absolute_paths(args)?;
     let (key_path, key) = super::keygen::load_build_key()?;
     let public_key = pkg_sign::encode_pubkey(&key.public_key());
     let tree = UpstreamTree::load(&args.recipe)
@@ -261,6 +262,30 @@ fn build_in(
     let out = publish(&args.out, key, &built, args.replace)?;
     p.done_with(format!("{} subpackage(s)", out.len()));
     Ok(out)
+}
+
+/// Resolve the paths a build reads and writes against the current directory.
+///
+/// pkg-build requires an absolute staging path, and staging is derived from
+/// `--work`: a relative one failed inside sandbox setup ("staging must be an
+/// absolute path") rather than where the path was given. The sandbox also
+/// pivots, so a path relative to the caller's cwd means nothing once inside.
+fn absolute_paths(mut args: BuildArgs) -> Result<BuildArgs, Error> {
+    let cwd = std::env::current_dir().map_err(|source| Error::Io {
+        path: PathBuf::from("."),
+        source,
+    })?;
+    let absolute = |p: &Path| {
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            cwd.join(p)
+        }
+    };
+    args.recipe = absolute(&args.recipe);
+    args.out = absolute(&args.out);
+    args.work = args.work.as_deref().map(absolute);
+    Ok(args)
 }
 
 /// `pkgconfig:<module>` deps drive the dispatcher's separate `-sys` crate
@@ -734,6 +759,39 @@ mod tests {
                 other => panic!("unexpected goal {other:?}"),
             })
             .collect()
+    }
+
+    fn args(recipe: &str, out: &str, work: Option<&str>) -> BuildArgs {
+        BuildArgs {
+            recipe: recipe.into(),
+            out: out.into(),
+            with: Vec::new(),
+            trust_key: Vec::new(),
+            work: work.map(Into::into),
+            keep: false,
+            replace: false,
+        }
+    }
+
+    #[test]
+    fn relative_paths_resolve_against_the_current_directory() {
+        let cwd = std::env::current_dir().unwrap();
+        let got = absolute_paths(args("hello", "out", Some("w"))).unwrap();
+        assert_eq!(got.recipe, cwd.join("hello"));
+        assert_eq!(got.out, cwd.join("out"));
+        assert_eq!(got.work, Some(cwd.join("w")));
+    }
+
+    #[test]
+    fn absolute_paths_are_left_alone_and_no_work_stays_none() {
+        let got = absolute_paths(args("/a/recipe", "/a/out", Some("/a/work"))).unwrap();
+        assert_eq!(got.recipe, PathBuf::from("/a/recipe"));
+        assert_eq!(got.out, PathBuf::from("/a/out"));
+        assert_eq!(got.work, Some(PathBuf::from("/a/work")));
+        assert_eq!(
+            absolute_paths(args("/a/r", "/a/o", None)).unwrap().work,
+            None
+        );
     }
 
     #[test]
