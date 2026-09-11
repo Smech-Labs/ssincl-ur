@@ -100,15 +100,24 @@ struct RawEnv {
     #[serde(default)]
     repro: RawRepro,
     // The toolchain-flags.md floor, keyed by target arch (e.g.
-    // `x86_64`): `-march`, `-mtune`, `-fcf-protection` etc. are
-    // arch-specific, so the floor is selected per build arch; an arch
-    // with no block gets none (graceful) rather than another arch's
-    // flags. `baseline` is the always-on ISA + optimization posture
-    // (-march/-mtune/-fno-semantic-interposition); `hardening` is the
-    // security set (FORTIFY, stack/CF protection, relro/now) that a
-    // recipe can opt out of via `[build] hardening = false`.
+    // `x86_64`): `-march`, `-fcf-protection` etc. are arch-specific, so
+    // the floor is selected per build arch; an arch with no block gets
+    // none (graceful) rather than another arch's flags. Three tiers,
+    // two of which the recipe opt-out cannot reach:
+    //
+    //   baseline -- the ISA + optimization posture
+    //     (-march/-mtune/-fno-semantic-interposition).
+    //   contract -- flags whose ELF property the linker AND-merges
+    //     across every input object (-fcf-protection=full). Not
+    //     opt-outable because the opt-out would not be package-scoped:
+    //     one object without the property zeroes it for the whole link,
+    //     and glibc's crt files are inputs to every executable.
+    //   hardening -- the security set (FORTIFY, stack/clash protection,
+    //     relro/now), which `[build] hardening = false` drops.
     #[serde(default)]
     baseline: BTreeMap<String, RawFlagSet>,
+    #[serde(default)]
+    contract: BTreeMap<String, RawFlagSet>,
     #[serde(default)]
     hardening: BTreeMap<String, RawFlagSet>,
 }
@@ -124,8 +133,8 @@ struct RawRepro {
     ldflags_prepend: Vec<String>,
 }
 
-/// A CFLAGS/CXXFLAGS + LDFLAGS set (used for both the `[env.baseline]`
-/// ISA/opt floor and the `[env.hardening]` security floor).
+/// A CFLAGS/CXXFLAGS + LDFLAGS set (used for all three floor tiers:
+/// `[env.baseline]`, `[env.contract]` and `[env.hardening]`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawFlagSet {
@@ -230,6 +239,7 @@ pub struct ProbePolicy {
     env_always: BTreeMap<String, String>,
     repro: RawRepro,
     baseline: BTreeMap<String, RawFlagSet>,
+    contract: BTreeMap<String, RawFlagSet>,
     hardening: BTreeMap<String, RawFlagSet>,
     probes: BTreeMap<String, ProbeSpec>,
     fingerprint: String,
@@ -377,6 +387,7 @@ impl ProbePolicy {
             env_always: raw.env.always,
             repro: raw.env.repro,
             baseline: raw.env.baseline,
+            contract: raw.env.contract,
             hardening: raw.env.hardening,
             probes,
             fingerprint: sha256_hex(text),
@@ -406,7 +417,12 @@ impl ProbePolicy {
         {
             check(v)?;
         }
-        for h in self.baseline.values().chain(self.hardening.values()) {
+        for h in self
+            .baseline
+            .values()
+            .chain(self.contract.values())
+            .chain(self.hardening.values())
+        {
             for v in h.cflags.iter().chain(&h.ldflags) {
                 check(v)?;
             }
@@ -590,23 +606,27 @@ impl ProbePolicy {
         // The toolchain-flags.md floor applies when the probe opts in
         // (inject_floor) and the policy defines a block for this build's
         // arch (flags like -march/-fcf-protection are arch-specific; an
-        // arch with no block gets none). The ISA + opt `baseline` is
-        // always on; the `hardening` security set is additionally gated
-        // by the recipe opt-out (`[build] hardening = false`).
-        let baseline: Option<&RawFlagSet> = if spec.inject_floor {
-            self.baseline.get(&ctx.arch)
-        } else {
-            None
-        };
-        // The hardening set splits by half: `inject_floor` takes both,
+        // arch with no block gets none). `baseline` and `contract` are
+        // always on; only the `hardening` security set is gated by the
+        // recipe opt-out (`[build] hardening = false`).
+        //
+        // Tier order is load-bearing only in that all three ride after
+        // the recipe's own flags; among themselves they are disjoint.
+        let mut floor: Vec<&RawFlagSet> = Vec::new();
+        for tier in [&self.baseline, &self.contract] {
+            floor.extend(tier.get(&ctx.arch));
+        }
+        if ctx.hardening {
+            floor.extend(self.hardening.get(&ctx.arch));
+        }
+        // The floor splits by half: `inject_floor` takes both,
         // `inject_link` takes only the ldflags side.
-        let hardening: Option<&RawFlagSet> = if ctx.hardening {
-            self.hardening.get(&ctx.arch)
+        let floor_c: &[&RawFlagSet] = if spec.inject_floor { &floor } else { &[] };
+        let floor_ld: &[&RawFlagSet] = if spec.inject_floor || spec.inject_link {
+            &floor
         } else {
-            None
+            &[]
         };
-        let hardening_c = hardening.filter(|_| spec.inject_floor);
-        let hardening_ld = hardening.filter(|_| spec.inject_floor || spec.inject_link);
         // A flag override may arrive as a scalar (replace, via extra_env)
         // or an ops table (edit, via env_ops). Per recipe a key uses one
         // form or the other -- TOML cannot express both at once.
@@ -621,7 +641,7 @@ impl ProbePolicy {
             }
         };
 
-        if spec.inject_repro || spec.inject_link || baseline.is_some() || hardening_c.is_some() {
+        if spec.inject_repro || spec.inject_link || !floor_c.is_empty() {
             let user_cflags = flag_override("CFLAGS");
             let user_cxxflags = flag_override("CXXFLAGS");
             let user_ldflags = flag_override("LDFLAGS");
@@ -641,15 +661,15 @@ impl ProbePolicy {
             for (key, value) in [
                 (
                     "CFLAGS",
-                    self.compose_cflags(user_cflags, ctx, spec, baseline, hardening_c),
+                    self.compose_cflags(user_cflags, ctx, spec, floor_c),
                 ),
                 (
                     "CXXFLAGS",
-                    self.compose_cflags(user_cxxflags, ctx, spec, baseline, hardening_c),
+                    self.compose_cflags(user_cxxflags, ctx, spec, floor_c),
                 ),
                 (
                     "LDFLAGS",
-                    self.compose_ldflags(user_ldflags, ctx, spec, hardening_ld),
+                    self.compose_ldflags(user_ldflags, ctx, spec, floor_ld),
                 ),
             ] {
                 if !value.is_empty() {
@@ -689,16 +709,14 @@ impl ProbePolicy {
     }
 
     /// CFLAGS/CXXFLAGS: repro prepend (if any), then the recipe value or
-    /// the repro default tail, then the ISA/opt `baseline` and the
-    /// `hardening` floor appended last so they win (a recipe may add to
-    /// the floor but not relax it).
+    /// the repro default tail, then the floor tiers appended last so
+    /// they win (a recipe may add to the floor but not relax it).
     fn compose_cflags(
         &self,
         user: Option<EnvValue>,
         ctx: &Ctx,
         spec: &ProbeSpec,
-        baseline: Option<&RawFlagSet>,
-        hardening: Option<&RawFlagSet>,
+        floor: &[&RawFlagSet],
     ) -> String {
         let mut parts: Vec<String> = Vec::new();
         if spec.inject_repro {
@@ -720,11 +738,8 @@ impl ProbePolicy {
                 }
             }
         }
-        if let Some(b) = baseline {
-            parts.extend(self.render_list(&b.cflags, ctx));
-        }
-        if let Some(h) = hardening {
-            parts.extend(self.render_list(&h.cflags, ctx));
+        for tier in floor {
+            parts.extend(self.render_list(&tier.cflags, ctx));
         }
         join_nonempty(&parts)
     }
@@ -734,22 +749,22 @@ impl ProbePolicy {
         user: Option<EnvValue>,
         ctx: &Ctx,
         spec: &ProbeSpec,
-        hardening: Option<&RawFlagSet>,
+        floor: &[&RawFlagSet],
     ) -> String {
         let mut parts: Vec<String> = Vec::new();
         if spec.inject_repro || spec.inject_link {
             parts.extend(self.render_list(&self.repro.ldflags_prepend, ctx));
         }
         // LDFLAGS has no repro default tail, so ops edit an empty base
-        // (erase is a no-op; prepend/append add tokens). The hardening
-        // floor is still appended after and wins.
+        // (erase is a no-op; prepend/append add tokens). The floor is
+        // still appended after and wins.
         match user {
             Some(EnvValue::Set(u)) => parts.push(u),
             Some(EnvValue::Ops(ops)) => parts.push(apply_ops("", &ops)),
             None => {}
         }
-        if let Some(h) = hardening {
-            parts.extend(self.render_list(&h.ldflags, ctx));
+        for tier in floor {
+            parts.extend(self.render_list(&tier.ldflags, ctx));
         }
         join_nonempty(&parts)
     }
@@ -1822,14 +1837,94 @@ command = "/usr/bin/make"
         };
         assert!(cflags(&mk(true)).contains("-fstack-protector-strong"));
         // Opt-out drops the security floor but KEEPS the ISA/opt
-        // baseline -- the toolchain core still builds for x86-64-v2.
+        // baseline and the AND-merged link contract -- the toolchain
+        // core still builds for x86-64-v2 and still emits the CET
+        // property its crt files hand to every other package.
         let off = cflags(&mk(false));
         assert!(!off.contains("-fstack-protector-strong"));
         assert!(off.contains("-march=x86-64-v2"));
         assert_eq!(
             off,
-            "-fmacro-prefix-map=/src=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition"
+            "-fmacro-prefix-map=/src=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full"
         );
+    }
+
+    #[test]
+    fn hardening_opt_out_cannot_drop_the_link_contract() {
+        let policy = ProbePolicy::parse(
+            r#"
+schema_version = 1
+order = ["autotools"]
+[tuning]
+jobs = 4
+[env.baseline.x86_64]
+cflags = ["-march=x86-64-v2"]
+[env.contract.x86_64]
+cflags = ["-fcf-protection=full"]
+ldflags = ["-Wl,-z,cet-report=error"]
+[env.hardening.x86_64]
+cflags = ["-D_FORTIFY_SOURCE=3"]
+ldflags = ["-Wl,-z,now"]
+[probe.autotools]
+phases = ["build"]
+inject_floor = true
+[probe.autotools.build]
+command = "make"
+args = []
+"#,
+        )
+        .expect("policy parses");
+        let flags = |hardening: bool, key: &str| -> String {
+            let mut env = base_env();
+            env.hardening = hardening;
+            policy
+                .build_plan_for("autotools", &std::path::PathBuf::from("/src"), &env)
+                .env
+                .into_iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v)
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            flags(true, "CFLAGS"),
+            "-march=x86-64-v2 -fcf-protection=full -D_FORTIFY_SOURCE=3"
+        );
+        assert_eq!(flags(false, "CFLAGS"), "-march=x86-64-v2 -fcf-protection=full");
+        assert_eq!(flags(true, "LDFLAGS"), "-Wl,-z,cet-report=error -Wl,-z,now");
+        assert_eq!(flags(false, "LDFLAGS"), "-Wl,-z,cet-report=error");
+    }
+
+    #[test]
+    fn contract_ldflags_reach_an_inject_link_probe() {
+        let policy = ProbePolicy::parse(
+            r#"
+schema_version = 1
+order = ["make"]
+[tuning]
+jobs = 4
+[env.contract.x86_64]
+ldflags = ["-Wl,-z,cet-report=error"]
+[probe.make]
+phases = ["build"]
+inject_link = true
+[probe.make.build]
+command = "make"
+args = []
+"#,
+        )
+        .expect("policy parses");
+        let plan =
+            policy.build_plan_for("make", &std::path::PathBuf::from("/src"), &base_env());
+        let ldflags = plan
+            .env
+            .iter()
+            .find(|(k, _)| k == "LDFLAGS")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_default();
+        assert_eq!(ldflags, "-Wl,-z,cet-report=error");
+        // inject_link is the ldflags half only: no CFLAGS at all, or a
+        // hand-written Makefile's own `CFLAGS ?=` default is replaced.
+        assert!(!plan.env.iter().any(|(k, _)| k == "CFLAGS"));
     }
 
     #[test]

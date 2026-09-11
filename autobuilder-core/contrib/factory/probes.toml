@@ -76,15 +76,23 @@ ldflags_prepend = ["-Wl,--build-id=sha1"]
 [env.baseline.x86_64]
 cflags = ["-march=x86-64-v2", "-mtune=generic", "-fno-semantic-interposition"]
 
+# contract = flags whose ELF property the linker AND-merges across every
+# input object, so one package opting out de-hardens every consumer.
+# ALWAYS applied to inject_floor probes, like baseline: glibc's crt
+# files are inputs to every executable in the distribution, so a
+# package-scoped opt-out here would be a distribution-scoped one.
+# aarch64 adds -mbranch-protection=standard here, same reason.
+[env.contract.x86_64]
+cflags = ["-fcf-protection=full"]
+
 # hardening = the security floor. Applied to inject_floor probes UNLESS
 # the recipe sets [build] hardening = false (the bootstrap toolchain
-# escape hatch: glibc/gcc cannot FORTIFY/CET themselves).
+# escape hatch: glibc cannot FORTIFY itself).
 [env.hardening.x86_64]
 cflags = [
     "-D_FORTIFY_SOURCE=3",
     "-fstack-protector-strong",
     "-fstack-clash-protection",
-    "-fcf-protection=full",
 ]
 ldflags = ["-Wl,-z,relro", "-Wl,-z,now"]
 
