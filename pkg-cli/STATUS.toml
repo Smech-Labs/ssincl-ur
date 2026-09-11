@@ -4,6 +4,18 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 89
 last_updated = "2026-09-11"
 notes = """
+2026-09-11 (bundle create: --closure is optional): with no --closure the
+roots are every pkg-meta the --tuf-dir's signed targets.json lists --
+everything that repo currently ships, every subpkg -- so a contributor
+bundles a `pkg build` output dir without naming anything; leaving a
+package out means building into a separate dir. Each such root must
+resolve through the chain to exactly the N-V-R targets.json names, else
+the bundle is refused naming the shadowed or missing builds (the repo is
+not configured, or a higher repo wins the name). The TUF files are now
+read before the chain resolve, so a wrong --tuf-dir fails fast. Verified
+on the which output repo: all 5 which subpkgs plus glibc/lib from
+Sandcastle.
+
 2026-09-11 (bundle create fetches through the chain): it collected
 payloads from a FilesystemStore on --payload-dir (default
 /var/lib/pkg/repo), so it could bundle nothing a configured chain holds --

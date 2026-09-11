@@ -38,7 +38,8 @@ pkg compose slice  --output <path> --closure <spec>...
 pkg compose oci    --output <path> --closure <spec>...
 pkg compose image  --output <path> --closure <spec>...
 
-pkg bundle         --output <path>.pkgtar --closure <spec>...
+pkg bundle create  --output <path>.pkgtar --tuf-dir <dir> [--closure <spec>...]
+                                   # no --closure: everything <dir>'s repo ships
 pkg bundle install <bundle>.pkgtar
 
 pkg offline export-pins                    # air-gapped: -> <hostname>.pins.toml
@@ -186,7 +187,7 @@ pkg build <recipe-dir> --out <repo-dir> [--with <spec>]... [--trust-key <hex>]..
 - **The sysroot is composed, not installed.** compose-fhs materializes the closure at `<work>/sysroot`, verifying every manifest's signature against the keys that signed this system's installed packages plus any `--trust-key` -- the trust rule of `pkg offline upgrade`. `/etc/passwd` and `/etc/group` are generated from the floor's own `sysusers.d` by the host's `systemd-sysusers --root`, as the dispatcher's worker does.
 - **One build, no reproducibility gate.** The build runs the canonical `pkg-build` phases once. Proving reproduction is the farm's job and `rebuild`'s.
 - **The output is a real repo.** Every subpackage is published into `--out` through repo-server, manifests and TUF metadata signed with the build key; the first build writes `metadata/1.root.json`, and that file is the trust anchor a consumer pins. The repo's provisional pins name the built N-V-R, so the chain resolves it like any other. A second build of the same N-V-R with different bytes is refused, as a published repo must -- bump `release`, or pass `--replace` to retract the old build first.
-- **Using the output means chaining it.** A `repos.d` drop-in with `path = "<repo-dir>"`, above the distro repos and `consumes` the one it builds on, makes `install`, `compose` and `bundle create` resolve through it like any repo -- its payloads read locally, the rest fetched from the chain. A `.pkgtar` of a local build is `pkg bundle create --tuf-dir <repo-dir>/metadata --closure <name>` run against that chain: a bundle is a closure, and the output repo alone cannot supply the libc its packages need.
+- **Using the output means chaining it.** A `repos.d` drop-in with `path = "<repo-dir>"`, above the distro repos and `consumes` the one it builds on, makes `install`, `compose` and `bundle create` resolve through it like any repo -- its payloads read locally, the rest fetched from the chain. A `.pkgtar` of a local build is `pkg bundle create --tuf-dir <repo-dir>/metadata --output <file>` run against that chain. With no `--closure`, the roots are everything the output repo currently ships -- every pkg-meta its signed `targets.json` lists, every subpkg -- so the unit of "what goes in the bundle" is the repo dir; leaving something out means building into a separate one. Each root must resolve through the chain to exactly the build `targets.json` names, which is refused by name when the repo is not configured or a higher repo shadows it. Dependencies come from the rest of the chain, because a bundle is a closure and the output repo alone cannot supply the libc its packages need.
 - **Scratch lives on disk, not `/tmp`.** Sysroot, source cache and build tree go under `$XDG_CACHE_HOME/pkg/build/<name>-<version>-<release>` unless `--work` names another place. They are removed after a successful build unless `--keep`, and kept after a failed one so it can be inspected.
 
 ## Offline updates

@@ -966,7 +966,11 @@ pub enum BundleAction {
 pub struct BundleCreateArgs {
     #[arg(long, required = true)]
     pub output: PathBuf,
-    #[arg(long = "closure", required = true)]
+    #[arg(
+        long = "closure",
+        help = "Package or +set to bundle, with everything it needs from the chain. \
+                Repeatable. Omitted: every package the --tuf-dir's repo currently ships."
+    )]
     pub closure: Vec<String>,
     #[arg(long, required = true, help = "Directory holding targets.json / snapshot.json / timestamp.json")]
     pub tuf_dir: PathBuf,

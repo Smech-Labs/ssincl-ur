@@ -313,6 +313,97 @@ fn bundle_create_reads_blobs_from_a_configured_path_repo() {
 }
 
 #[test]
+fn bundle_create_without_a_closure_bundles_everything_the_repo_ships() {
+    // The contributor flow: build into one repo dir, chain it, bundle it --
+    // no --closure to spell out. A real signed repo, published the way
+    // `pkg build` publishes, so targets.json is what the roots come from.
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("local");
+    let empty = tmp.path().join("empty");
+    let repos_d = tmp.path().join("repos.d");
+    for d in [&repo_root, &empty, &repos_d] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let content = b"built-locally";
+    let (manifest, payload_bytes) = build_payload(
+        manifest_with_one_file("hello", "1.0.0", "/usr/bin/hello", content),
+        "/usr/bin/hello",
+        content,
+    );
+    let payload_path = tmp.path().join("hello.pkg-data");
+    std::fs::write(&payload_path, &payload_bytes).unwrap();
+    let item = repo_server::PublishItem {
+        name: "hello".into(),
+        subpkg: "bin".into(),
+        version: "1.0.0".into(),
+        release: 1,
+        arch: "x86_64".into(),
+        claimed_sha256: manifest.payload.sha256.clone(),
+        manifest_bytes: pkg_format::canonical_bytes(&manifest),
+        payload_path,
+    };
+    let mut current = std::collections::BTreeMap::new();
+    current.insert(
+        "hello".to_string(),
+        repo_server::Nvr {
+            version: "1.0.0".into(),
+            release: 1,
+        },
+    );
+    let (_, key) = pkg_sign::generate();
+    let signer = pkg_tuf::Signer::new(key).unwrap();
+    repo_server::Repo::open(&repo_root)
+        .unwrap()
+        .publish_layer(
+            &[item],
+            Some(&repo_server::PinSet {
+                current,
+                ..Default::default()
+            }),
+            Some(&signer),
+        )
+        .unwrap();
+    std::fs::write(
+        repos_d.join("10-local.toml"),
+        format!(
+            "name = \"local\"\npath = \"{}\"\npriority = 10\nenabled = true\n",
+            repo_root.display()
+        ),
+    )
+    .unwrap();
+
+    let out_path = tmp.path().join("all.pkgtar");
+    let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(&repos_d)
+        .args([
+            "--repo",
+            empty.to_str().unwrap(),
+            "bundle",
+            "create",
+            "--output",
+            out_path.to_str().unwrap(),
+            "--tuf-dir",
+            repo_root.join("metadata").to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn pkg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let f = std::fs::File::open(&out_path).unwrap();
+    let reader = pkg_tar::read_bundle(f).unwrap();
+    let names: Vec<String> = reader
+        .manifests()
+        .iter()
+        .map(|m| format!("{}/{}", m.package.name, m.package.subpkg))
+        .collect();
+    assert_eq!(names, ["hello/bin"]);
+}
+
+#[test]
 fn dry_run_install_with_only_repo_flag_uses_canonical_root_for_blobs() {
     // --payload-dir omitted: Ctx defaults to --repo, and the plan
     // should still surface a FetchSpec pointing at the canonical blob.
