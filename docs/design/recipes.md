@@ -497,12 +497,13 @@ autotools = ["--disable-multilib", "--enable-languages=c,c++"]
 # timeout_secs: raise pkg-build's per-phase wall-clock cap (2h
 #   default). Applies to every phase. Zero is rejected at parse time.
 # hardening (default true): apply the toolchain-flags.md SECURITY floor
-#   (FORTIFY, stack/CF protection, relro/now) for the C/C++ probes.
-#   Set false ONLY for the bootstrap toolchain core (glibc/gcc cannot
-#   FORTIFY/CET themselves); the explicit, reviewed exception
-#   toolchain-flags.md anticipates, not a per-package convenience. The
-#   ISA/opt baseline (-march=x86-64-v2 etc.) is NOT affected -- the core
-#   still builds for the CPU baseline.
+#   (FORTIFY, stack/clash protection, relro/now) for the C/C++ probes.
+#   Set false ONLY for the bootstrap toolchain core (glibc cannot
+#   FORTIFY itself); the explicit, reviewed exception
+#   toolchain-flags.md anticipates, not a per-package convenience. Two
+#   things are NOT affected: the ISA/opt baseline (-march=x86-64-v2
+#   etc.) and the link contract (-fcf-protection=full), whose ELF
+#   property AND-merges across the link and so is never package-scoped.
 # subdir: build a subdirectory of the unpacked source instead of its
 #   root (e.g. `subdir = "pkg-cli"`). Probe selection, the crate/build
 #   root, and license discovery all target `<source>/<subdir>`; the
@@ -654,11 +655,12 @@ other key it is whatever the probe set (empty if the probe sets
 nothing, so `append` then behaves as a plain set and `erase` as a
 no-op).
 
-Ops cannot touch the floors. The ISA `baseline` and the `hardening`
-security set are appended AFTER both the scalar and the ops form and
-always win -- an `erase` aimed at a floor token (e.g. `-march=...`,
-`-D_FORTIFY_SOURCE=3`) is a no-op. Relaxing the hardening floor stays
-`[build] hardening = false`; the baseline is non-negotiable.
+Ops cannot touch the floors. The ISA `baseline`, the `contract` link
+set and the `hardening` security set are appended AFTER both the scalar
+and the ops form and always win -- an `erase` aimed at a floor token
+(e.g. `-march=...`, `-D_FORTIFY_SOURCE=3`) is a no-op. Relaxing the
+hardening floor stays `[build] hardening = false`; the baseline and the
+contract are non-negotiable.
 Consequently `CFLAGS = ""` empties only the recipe/probe contribution,
 not the floors that ride after it.
 

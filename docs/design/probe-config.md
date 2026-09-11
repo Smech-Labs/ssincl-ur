@@ -154,12 +154,18 @@ ldflags_prepend = ["-Wl,--build-id=sha1"]
 [env.baseline.x86_64]
 cflags = ["-march=x86-64-v2", "-mtune=generic", "-fno-semantic-interposition"]
 
+# contract = flags whose ELF property the linker AND-merges across every
+# input object, so one package opting out de-hardens every consumer.
+# ALWAYS on for inject_floor probes, like baseline.
+[env.contract.x86_64]
+cflags = ["-fcf-protection=full"]
+
 # hardening = the security floor. On for inject_floor probes UNLESS the
 # recipe sets [build] hardening = false (the bootstrap toolchain escape
-# hatch: glibc/gcc cannot FORTIFY/CET themselves).
+# hatch: glibc cannot FORTIFY itself).
 [env.hardening.x86_64]
 cflags  = ["-D_FORTIFY_SOURCE=3", "-fstack-protector-strong",
-           "-fstack-clash-protection", "-fcf-protection=full"]
+           "-fstack-clash-protection"]
 ldflags = ["-Wl,-z,relro", "-Wl,-z,now"]
 ```
 
@@ -509,11 +515,16 @@ The CFLAGS prepend/append composition is the one place env composition
 is not plain last-wins. The **hardening opt-out** is a per-recipe
 `[build] hardening = false` (default true), threaded to the engine via
 `BuildEnv.hardening`: it drops the `[env.hardening]` security append for
-that build but **keeps the `[env.baseline]` ISA/opt floor** -- the
-toolchain core still builds for x86-64-v2. It exists for the bootstrap
-core (glibc/gcc cannot FORTIFY/CET themselves); `toolchain-flags.md`
-forbids relaxing the *hardening* floor generally, and this is the
-explicit, recorded exception that doc anticipates.
+that build but **keeps the `[env.baseline]` ISA/opt floor and the
+`[env.contract]` link contract** -- the toolchain core still builds for
+x86-64-v2 and still emits the CET property. It exists for the bootstrap
+core (glibc cannot FORTIFY itself); `toolchain-flags.md` forbids
+relaxing the *hardening* floor generally, and this is the explicit,
+recorded exception that doc anticipates.
+
+The opt-out reaching only one of the three blocks is the correction of
+a real distribution-wide failure, not a tidiness argument: see
+"Package-scoped vs link-contract flags" in `toolchain-flags.md`.
 
 ## How the pipeline and probes consume it
 
@@ -622,7 +633,7 @@ under; the audit trail must name which one.
 
 `toolchain-flags.md` mandates an x86-64-v2 ISA floor, `-O2
 -fno-semantic-interposition`, and a hardening floor -- three distinct
-categories. They are now **materialized** as two arch-keyed blocks
+categories. They are now **materialized** as three arch-keyed blocks
 applied to every C/C++ probe (autotools, cmake, meson, make) via
 `inject_floor = true`, closing the long-standing doc/code drift:
 
@@ -631,22 +642,29 @@ applied to every C/C++ probe (autotools, cmake, meson, make) via
   These are **not** hardening flags, so they live in their own block and
   are *not* subject to the `[build] hardening` opt-out -- every package,
   including the toolchain core, builds for the CPU baseline.
+- `[env.contract.<arch>]` -- flags whose ELF property the linker
+  AND-merges across every input object (`-fcf-protection=full`; on
+  aarch64, `-mbranch-protection=standard`). Also *not* opt-outable, for
+  a different reason: the opt-out would not be package-scoped. One
+  object without the property zeroes it for the whole link, and glibc's
+  crt files are inputs to every executable in the distribution.
 - `[env.hardening.<arch>]` -- the security floor (`-D_FORTIFY_SOURCE=3`,
   `-fstack-protector-strong`, `-fstack-clash-protection`,
-  `-fcf-protection=full`, `-Wl,-z,relro -Wl,-z,now`), opt-outable.
+  `-Wl,-z,relro -Wl,-z,now`), opt-outable.
 
 The values live in one place (the policy data); changing them is a data
 edit reviewed against the authoritative doc -- not a 12-crate code
 change.
 
-Both blocks are **arch-keyed**: `-march=x86-64-v2` and
+All three blocks are **arch-keyed**: `-march=x86-64-v2` and
 `-fcf-protection` (Intel CET) are x86_64-specific, so the engine selects
 the block matching the build's target arch and an arch with no block
 gets no floor (rather than another arch's invalid flags). Only `x86_64`
-is defined today; aarch64 adds `[env.baseline.aarch64]` /
-`[env.hardening.aarch64]` (its own `-march`/`-mbranch-protection`) when
-it lands -- the "architect now, build later" extension point, as a pure
-data edit.
+is defined today; aarch64 adds `[env.baseline.aarch64]` (its own
+`-march`) and `[env.contract.aarch64]`
+(`-mbranch-protection=standard`, which AND-merges exactly as CET does)
+when it lands -- the "architect now, build later" extension point, as a
+pure data edit.
 
 The `make` probe converged last, and in two steps, because a
 hand-written Makefile is not a build system the autobuilder drives the
@@ -671,20 +689,26 @@ described in `toolchain-flags.md`.
 All four C/C++ probes therefore deliver the same floor today. What
 distinguishes them is only how much help the recipe has to give.
 
-Two pieces remain future work, both noted in `toolchain-flags.md`:
+Two pieces stay outside this policy, both noted in
+`toolchain-flags.md`:
 
 - **PIE/PIC** is output-type-dependent (`-fPIE` for executables,
   `-fPIC` for shared objects) and is not expressible as a single global
-  CFLAGS token; it is omitted from the floor here, relying on the
-  toolchain's default-PIE, and tracked separately.
+  CFLAGS token, because CFLAGS does not know the output type and one
+  package produces both. It is therefore not a probe-policy flag at
+  all: the gcc driver is the only component that knows, so PIE comes
+  from `--enable-default-pie` on the toolchain. `probes.toml` stays out
+  of it deliberately -- an `inject_pie` probe knob was considered and
+  rejected, because a probe does not know the output type either.
 - **glibc-hwcaps variants** (v3/v4 optimized library builds) stay
   "architect now, build later" per that doc -- a separate output of the
   same recipe, not a flag-floor change.
 
 The bootstrap rollout is handled by the per-recipe `[build] hardening =
 false` opt-out (see "Environment layering"): the toolchain core builds
-with the floor off until it can satisfy FORTIFY/CET, then drops the
-opt-out.
+with the security floor off until it can satisfy FORTIFY, then drops
+the opt-out. It never turns off `[env.contract]`, so the CET property
+survives the bootstrap.
 
 ## Migration
 

@@ -79,14 +79,77 @@ playbook applied selectively rather than blanket.
 -fstack-protector-strong
 -fstack-clash-protection
 -fcf-protection=full
--fPIE / -fPIC          (PIE for executables, PIC for shared objects)
 -Wl,-z,relro -Wl,-z,now
 ```
+
+Plus PIE for executables and PIC for shared objects, which is not a
+CFLAGS token -- see "PIE is a driver decision" below.
 
 These match modern Fedora's hardening set. Recipe overrides may add to
 the flag set but may not remove a hardening flag; a recipe that needs to
 (e.g. a package that breaks under FORTIFY) records an explicit,
 reviewed exception rather than silently dropping the flag.
+
+#### Package-scoped vs link-contract flags
+
+The floor splits on a property that is invisible in the flag list but
+decides whether a per-recipe opt-out is safe.
+
+Most of these flags affect only the package that carries them. Build
+one package without `-D_FORTIFY_SOURCE=3` and exactly that package is
+unfortified.
+
+`-fcf-protection=full` is different. It emits
+`GNU_PROPERTY_X86_FEATURE_1_AND`, and the linker **AND-merges** that
+property across every input object. One object without it zeroes the
+result for the whole output. glibc's `crt1.o`, `crti.o` and `crtn.o`
+are linked into every executable in the distribution, so a
+*package*-scoped opt-out on glibc silently becomes a
+*distribution*-scoped one.
+
+Measured on 2026-09-10: no binary in the distribution carries IBT or
+SHSTK. `grep` built 2026-09-06 on the current floor has a property note
+with ISA fields and no CET. The cause is that chain and nothing else --
+gcc's own `crtbegin.o` does carry IBT+SHSTK, so the toolchain is
+willing; glibc's crt files, built under `[build] hardening = false`,
+are not.
+
+So `-fcf-protection=full` is **always applied**, on the same footing as
+`-march`, and is not reachable by `[build] hardening = false`.
+`probe-config.md` materializes this as a third arch-keyed block,
+`[env.contract.<arch>]`.
+
+aarch64 inherits the rule unchanged when it lands:
+`-mbranch-protection=standard` emits
+`GNU_PROPERTY_AARCH64_FEATURE_1_AND` and AND-merges identically, so it
+belongs in `[env.contract.aarch64]`, not in the hardening block.
+
+#### PIE is a driver decision, not a flag
+
+`-fPIE` and `-fPIC` are output-type-dependent, and CFLAGS does not know
+the output type: a single autotools package compiles objects for both
+an executable and a shared library. Putting `-fPIE` in the global
+CFLAGS and `-pie` in the global LDFLAGS is not a workable substitute --
+`-shared -pie` is contradictory, and the CFLAGS half only survives
+because build systems happen to append `-fPIC` later on the command
+line for shared objects.
+
+The gcc driver is the only component that knows the output type, so PIE
+is set there:
+
+```
+gcc --enable-default-pie
+```
+
+This is a deliberate exception to "flags are data". The information
+needed to make the decision does not exist at the point where the data
+is applied. The build log still records it -- `gcc -v` prints the
+configure line -- and provenance pins the builder that produced it.
+
+Measured on 2026-09-10: this gcc is configured with neither
+`--enable-default-pie` nor `--enable-cet`, and `grep` built on the
+current floor is `ET_EXEC`. Of 246 binaries in `/usr/bin`, 25 are
+`ET_DYN` and all 25 are Rust (rustc defaults to PIE) or glibc's own.
 
 **Hand-written Makefiles get the floor too, but not for free.** Every
 C/C++ probe -- autotools, cmake, meson and `make` -- injects the full
@@ -223,8 +286,10 @@ Posture: **architect now, build later.**
 
 - [`probe-config.md`](probe-config.md) -- the central probe build-flag
   policy that materializes this floor as data: the arch-keyed
-  `[env.baseline]` (ISA/opt) and `[env.hardening]` (security) blocks and
-  the per-recipe `[build] hardening` opt-out.
+  `[env.baseline]` (ISA/opt), `[env.contract]` (AND-merged link
+  contract) and `[env.hardening]` (security) blocks and the per-recipe
+  `[build] hardening` opt-out, which reaches only the last of the
+  three.
 - [`build.md`](build.md) -- sandbox, phases, reproducibility gate, the
   `/build` pivot and flag-append rule this policy rides on.
 - [`arch.md`](arch.md) -- per-subpackage arch detection; the variant
