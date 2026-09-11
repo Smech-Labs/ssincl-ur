@@ -26,6 +26,7 @@ Commands:
   sign          Sign a pkg-meta manifest
   verify-sig    Verify the signature on a pkg-meta manifest
   keygen        Create the key pkg build signs with ($XDG_CONFIG_HOME/pkg/build.key)
+  build         Build a recipe directory into a signed local repo
   set           List or inspect package sets (+name) published across the repo chain
   repo          Add, remove or list configured repos (/etc/pkg/repos.d)
   provenance    Buildroot-attestation provenance

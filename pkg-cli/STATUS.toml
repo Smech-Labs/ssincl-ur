@@ -1,9 +1,47 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
-progress_pct = 88
-last_updated = "2026-09-06"
+progress_pct = 89
+last_updated = "2026-09-11"
 notes = """
+2026-09-11 (pkg build: a recipe dir into a signed local repo): the
+contributor MVP. `pkg keygen` writes the per-contributor key
+($XDG_CONFIG_HOME/pkg/build.key, 0600, the `pkg sign --key` format);
+`pkg build <recipe-dir> --out <repo>` refuses without it. The buildroot
+resolves from the configured chain: the published +build set and
++build-<probe> (a bare member is bin/data/lib, the [floor].base rule),
+[build_deps] needed + host_only and --with (build-relevant subpkgs, dev
+included, as the dispatcher's build-dep pass stages them), plus elfutils;
+closed under runtime Requires (ResolveMode::Build), composed with
+compose-fhs, manifests verified against the keys that signed installed
+packages plus --trust-key. /etc/passwd and /etc/group come from the
+host's systemd-sysusers --root, as the dispatcher's worker does. One
+build, no repro gate. Output goes through repo_server::publish_layer
+signed with the build key; the provisional pins are merged, since an
+explicit PinSet replaces the map wholesale, and --replace retracts a
+same-N-V-R build first. repo-server moved from dev-dependency to
+dependency.
+
+End-to-end against Sandcastle-Common -> Sandcastle-Base with base/which
+2.25-9: 110-package sysroot, 5 subpackages published in about 2m. A
+second build at the same N-V-R reproduced which/bin byte-identically
+(payload d830333e...) and republished as an idempotent accept; --replace
+retracted and republished. The payload differs from the farm's
+(b3ba2461...): a different floor, and pkg build claims no reproduction.
+
+Blocked on data, not code: the published +build lacks filesystem,
+sysusers, os-release, glibc/dev, glibc/staticdev, gcc/dev and
+glibc/gconv-extras, which buildroot.toml [floor].base carries, so today a
+build needs those as --with. Without `filesystem` there is no /bin/sh;
+pkg build now says so instead of failing with a bare spawn ENOENT.
+Proposed set files are staged in build-sets-20260911/ for the maintainer
+to land in the base registry.
+
+Other lanes, noted not touched: the sysusers step duplicates
+dispatcher worker_pipeline::materialize_sysusers and belongs in
+pkg-sysroot; the dispatcher should read its floor from +build instead of
+buildroot.toml so there is one source.
+
 2026-09-06 (selection roots stop losing each other): `add_roots` and
 `drop_roots` in common/roots.rs each opened a `State`, read the roots it
 had snapshotted, and wrote the whole set back. install.rs calls

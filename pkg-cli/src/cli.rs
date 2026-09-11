@@ -191,6 +191,8 @@ pub enum Command {
     VerifySig(VerifySigArgs),
     #[command(about = "Create the key pkg build signs with ($XDG_CONFIG_HOME/pkg/build.key)")]
     Keygen(KeygenArgs),
+    #[command(about = "Build a recipe directory into a signed local repo")]
+    Build(BuildArgs),
 
     #[command(about = "List or inspect package sets (+name) published across the repo chain")]
     Set(SetArgs),
@@ -1106,4 +1108,59 @@ pub struct KeygenArgs {
                 key then needs its trust anchor re-pinned by whoever consumes it."
     )]
     pub force: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct BuildArgs {
+    #[arg(
+        required = true,
+        help = "Recipe directory: recipe.toml plus any patches/ and overrides.lua"
+    )]
+    pub recipe: PathBuf,
+
+    #[arg(
+        long,
+        required = true,
+        help = "Local repo to publish into, created on first use. Its \
+                metadata/1.root.json is the trust anchor to hand consumers."
+    )]
+    pub out: PathBuf,
+
+    #[arg(
+        long = "with",
+        value_name = "SPEC",
+        help = "Extra package to stage into the buildroot, as a [build_deps] \
+                entry would be (name or name/subpkg). Repeatable. For trying a \
+                build dep before declaring it in the recipe."
+    )]
+    pub with: Vec<String>,
+
+    #[arg(
+        long = "trust-key",
+        value_name = "HEX",
+        help = "Ed25519 public key trusted to sign buildroot manifests, beyond \
+                the keys that signed this system's installed packages. Repeatable."
+    )]
+    pub trust_key: Vec<String>,
+
+    #[arg(
+        long,
+        help = "Scratch dir for the sysroot, source cache and build tree. Defaults \
+                to $XDG_CACHE_HOME/pkg/build/<name>-<version>-<release> (else \
+                ~/.cache/pkg/build/...) -- never /tmp, which a sysroot would overflow."
+    )]
+    pub work: Option<PathBuf>,
+
+    #[arg(
+        long,
+        help = "Keep the scratch dir after a successful build; a failed build always keeps it"
+    )]
+    pub keep: bool,
+
+    #[arg(
+        long,
+        help = "Retract a build of the same N-V-R from --out before publishing, \
+                instead of refusing the new one"
+    )]
+    pub replace: bool,
 }

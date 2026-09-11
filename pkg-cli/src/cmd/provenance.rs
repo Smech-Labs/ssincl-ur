@@ -1584,7 +1584,7 @@ fn sha_named(path: &Path) -> Option<String> {
 /// frequently a small tmpfs, and a rebuild sysroot (hundreds of inputs) fills
 /// RAM instantly. Also not under the root-owned `--state-root`, so provenance
 /// works as a normal user.
-fn pkg_cache_base() -> PathBuf {
+pub(super) fn pkg_cache_base() -> PathBuf {
     if let Ok(v) = std::env::var("XDG_CACHE_HOME") {
         if !v.is_empty() {
             return PathBuf::from(v).join("pkg");

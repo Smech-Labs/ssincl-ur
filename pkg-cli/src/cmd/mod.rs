@@ -7,6 +7,7 @@ use crate::cli::{
 };
 
 mod autoremove;
+mod build;
 mod bundle;
 mod check_update;
 mod completion;
@@ -230,6 +231,7 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
         Command::Sign(a) => sign::run(ctx, a),
         Command::VerifySig(a) => verify_sig::run(ctx, a),
         Command::Keygen(a) => keygen::run(ctx, a),
+        Command::Build(a) => build::run(ctx, a),
         Command::Set(a) => match a.cmd {
             // `pkg set list` is the older spelling of `pkg list-sets --all`.
             SetCmd::List => set::list(ctx, ListSetsArgs { all: true }),

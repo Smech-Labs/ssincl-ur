@@ -119,6 +119,8 @@ seam when it builds one.
 | `repo list` | repo count, or "no configured repos" | -- | -- |
 | `provenance verify` | -- | record signed, N pinned inputs checked | each input, each `GET <url>` |
 | `provenance rebuild` | -- | sysroot floor + overlay counts, per-input cached/fetched | floor/overlay pass headers, each `sysroot +=` input |
+| `build` | key + scratch path, detect probe (winner), resolve buildroot (goal + package counts), trust key counts, compose sysroot, publish (subpackage count) | announcements | each buildroot closure member |
+| `keygen` | -- | -- | -- |
 | `triggers run` | `run N rule(s): ran, failed` + one line per trigger | the command each rule runs (`$ ...`) | each trigger's captured stdout/stderr |
 
 ## Known gaps

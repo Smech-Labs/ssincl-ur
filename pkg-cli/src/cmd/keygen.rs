@@ -38,6 +38,12 @@ fn key_path_from(xdg: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
     Some(base.join("pkg").join(KEY_FILE))
 }
 
+pub(crate) fn load_build_key() -> Result<(PathBuf, PrivateKey), Error> {
+    let path = build_key_path()?;
+    let key = read_key(&path)?;
+    Ok((path, key))
+}
+
 fn read_key(path: &Path) -> Result<PrivateKey, Error> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,

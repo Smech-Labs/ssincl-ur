@@ -1,0 +1,32 @@
+bin.name = "pkg"
+args = ["build", "--help"]
+status.code = 0
+stdout = """
+Build a recipe directory into a signed local repo
+
+Usage: pkg build [OPTIONS] --out <OUT> <RECIPE>
+
+Arguments:
+  <RECIPE>  Recipe directory: recipe.toml plus any patches/ and overrides.lua
+
+Options:
+      --json                       Emit JSON output instead of human text
+      --out <OUT>                  Local repo to publish into, created on first use. Its metadata/1.root.json is the trust anchor to hand consumers.
+      --with <SPEC>                Extra package to stage into the buildroot, as a [build_deps] entry would be (name or name/subpkg). Repeatable. For trying a build dep before declaring it in the recipe.
+  -y, --yes                        Assume yes: skip the confirmation prompt for system-modifying operations. The prompt is governed by the top-level `confirm` setting in /etc/pkg.toml (none | dangerous | destructive | all; default destructive). --yes is also how a script or --json run proceeds non-interactively, since a prompt cannot be answered without a terminal.
+      --trust-key <HEX>            Ed25519 public key trusted to sign buildroot manifests, beyond the keys that signed this system's installed packages. Repeatable.
+  -v, --verbose...                 Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.
+      --no-progress                Do not draw the download progress line. Progress is drawn on stderr while pkg waits on the network -- the per-manifest metadata walk and each payload fetch -- and is already off whenever stderr is not a terminal or --json was given, so this is for the interactive run that wants silence anyway.
+      --work <WORK>                Scratch dir for the sysroot, source cache and build tree. Defaults to $XDG_CACHE_HOME/pkg/build/<name>-<version>-<release> (else ~/.cache/pkg/build/...) -- never /tmp, which a sysroot would overflow.
+      --keep                       Keep the scratch dir after a successful build; a failed build always keeps it
+      --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/pkg]
+      --replace                    Retract a build of the same N-V-R from --out before publishing, instead of refusing the new one
+      --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/pkg/repo]
+      --payload-dir <PAYLOAD_DIR>  Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.
+      --repos-dir <REPOS_DIR>      Directory of drop-in repo definitions (*.toml), one file per repo, each carrying name, url, tuf_root, priority, enabled and optional consumes. This is the normal way to configure repos; --repo-url / --tuf-root override it entirely when given. A missing directory simply means no configured repos. [default: /etc/pkg/repos.d]
+      --repo-url <REPO_URL>        Base URL of a remote repo. When combined with --tuf-root, pkg-cli builds a TUF client that fetches + verifies signed metadata from <url>/metadata/ and fetches manifests + blobs under <url>/. Repeatable: pass one --repo-url + one --tuf-root per repo, highest precedence first. The Nth --repo-url is verified by the Nth --tuf-root. Overrides --repos-dir. Takes precedence over --payload-dir for blobs; blob fetches try each repo in turn.
+      --tuf-root <TUF_ROOT>        Path to a TUF 1.root.json file holding the operator's trust anchor for the correspondingly-positioned --repo-url. Required once per --repo-url used for manifest discovery. The root must be obtained out-of-band (with the installer, on a USB stick, baked into a release image -- not over the same URL the metadata lives at).
+      --config <CONFIG>            System client config (TOML). Top-level `confirm` (none | dangerous | destructive | all; default destructive) governs the confirmation prompt for system-modifying operations; `[install] include_subpkgs` lists extra subpackages pulled in on every install. A missing file means the defaults. [default: /etc/pkg.toml]
+  -h, --help                       Print help
+  -V, --version                    Print version
+"""
