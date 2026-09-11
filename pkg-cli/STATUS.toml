@@ -4,6 +4,23 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 89
 last_updated = "2026-09-11"
 notes = """
+2026-09-11 (a bundle carries what it names): bundle create resolved the
+named packages over their runtime requires, so bundling a 39 KB `which`
+produced 2.3 MB -- the distribution's glibc riding behind it. The common
+case is handing over what you built, to a machine that already has libc.
+
+Expansion is now --full-closure, off by default. The named set is
+bundled as the chain has it; the flag restores the self-contained shape
+for the bundle that must install where none of its dependencies exist,
+an air-gapped seed or a customer drop. The air-gap examples in
+pkg-bundle.1 carry the flag now, since a machine being seeded from media
+cannot fetch what it lacks.
+
+Verified on the which output repo: 5 manifests / 84K by default, 6 /
+2.3M with the flag. named_only takes the goals at the build the current
+index offers, with no resolver pass, so a missing dependency is simply
+not an error in the default mode -- it is the point.
+
 2026-09-11 (pkg build resolves its own paths): `pkg build --work
 <relative>` died inside sandbox setup -- "staging must be an absolute
 path, got pkg-build-demo/work/build/staging/autotools" (pkg-build

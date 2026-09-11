@@ -12,6 +12,7 @@ pkg-bundle \- produce or install an offline .pkgtar bundle
 .IR SPEC ]...
 .RB [ \-\-sign\-key
 .IR FILE ]
+.RB [ \-\-full\-closure ]
 .br
 .B pkg bundle install
 .I bundle
@@ -26,9 +27,18 @@ This is how packages cross a boundary that a repository URL cannot: an air gap,
 removable media, a machine on a network that cannot reach the repository
 server.
 .SS create
-Resolves a closure through the repository chain, collects every manifest and
-payload in it, and writes them into one archive alongside TUF metadata signed
-as the bundle is written, listing exactly the manifests it carries. That
+Collects the manifests and payloads of the packages it is told to bundle and
+writes them into one archive, alongside TUF metadata signed as the bundle is
+written, listing exactly the manifests it carries.
+.PP
+A bundle carries what it names and nothing else.
+.B \-\-full\-closure
+additionally resolves those packages' runtime requirements through the chain
+and carries whatever they reach, for the bundle that must install where none
+of its dependencies exist -- an air-gapped machine being seeded, a customer
+drop. It is off by default because the common case is handing over what you
+built: expanding a 40 KB package's closure drags the distribution's libc in
+behind it, and the machine receiving it usually has libc already. That
 metadata is what a repository populated by
 .B "bundle install"
 reads as its current set, which is why it is generated rather than copied from
@@ -164,6 +174,10 @@ reads. Defaults to the
 .BR pkg-keygen (1)
 build key.
 .TP
+.B \-\-full\-closure
+Also carry everything the named packages need at runtime, resolved through the
+chain. Without it the bundle is exactly what it names.
+.TP
 .BI \-\-closure " SPEC"
 Repeatable. The roots of the closure. Omitted: every package the
 .B \-\-tuf\-dir
@@ -184,6 +198,9 @@ writes into
 .BR \-\-repo .
 .SH EXAMPLES
 .SS Bundling a set from a bare repository directory
+Everything
+.B +console
+names, and nothing else:
 .PP
 .EX
 pkg \-\-repo /srv/repo/Common \-\-repos\-dir /nonexistent bundle create \e
@@ -202,19 +219,31 @@ pkg \-\-repo /srv/repo/Common \-\-repos\-dir /nonexistent bundle create \e
 .SS Bundling a local build
 Everything a
 .BR pkg-build (1)
-output repository ships, plus what it needs from the chain:
+output repository ships, and nothing else:
 .PP
 .EX
 pkg bundle create \-\-from\-repo\-dir ~/work/out \-\-output mywork.pkgtar
 .EE
-.SS The full air-gap round trip
-On the connected side:
+.PP
+For a machine that has none of the distribution installed, carry the
+dependencies too:
 .PP
 .EX
-pkg \-\-repo /srv/repo/Common \-\-repos\-dir /nonexistent bundle create \e
+pkg bundle create \-\-from\-repo\-dir ~/work/out \e
+    \-\-output mywork\-standalone.pkgtar \-\-full\-closure
+.EE
+.SS The full air-gap round trip
+On the connected side. The isolated machine cannot fetch what the set depends
+on, so this is a
+.B \-\-full\-closure
+bundle:
+.PP
+.EX
+pkg bundle create \e
     \-\-output /mnt/usb/console.pkgtar \e
     \-\-closure +console \e
-    \-\-tuf\-dir /srv/repo/Common/metadata
+    \-\-tuf\-dir /srv/repo/Common/metadata \e
+    \-\-full\-closure
 .EE
 .PP
 On the isolated side:

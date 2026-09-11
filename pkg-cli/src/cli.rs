@@ -989,6 +989,14 @@ pub struct BundleCreateArgs {
     )]
     pub sign_key: Option<PathBuf>,
     #[arg(
+        long = "full-closure",
+        help = "Also bundle everything the named packages need at runtime, \
+                pulled from the rest of the chain, so the bundle installs on a \
+                machine that has none of it. Off by default: a bundle carries \
+                what it names and nothing else."
+    )]
+    pub full_closure: bool,
+    #[arg(
         long = "from-repo-dir",
         value_name = "DIR",
         help = "A local repo to bundle from -- a `pkg build --out` -- put on top of \

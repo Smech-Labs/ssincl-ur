@@ -262,11 +262,15 @@ signed with the build key and lists everything the bundle carries, which is
 what lets the dependencies travel visibly with it. With no
 .BR \-\-closure ,
 the bundle holds everything the output repository currently ships -- every
-package built into it, every subpackage -- plus everything those need from the
-chain, which is what lets the bundle install on a machine that has never seen
-your repositories. The repository directory is the unit: to leave something out
-of a bundle, build it into a different
+package built into it, every subpackage -- and nothing else. The repository
+directory is the unit: to leave something out of a bundle, build it into a
+different
 .BR \-\-out .
+Pass
+.B \-\-full\-closure
+to carry what those packages need at runtime as well, for a machine that has
+none of the distribution to resolve against; see
+.BR pkg-bundle (1).
 .PP
 To bundle only part of it, name the roots with
 .BR \-\-closure ,

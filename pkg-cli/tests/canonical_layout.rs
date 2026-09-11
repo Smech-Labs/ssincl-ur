@@ -425,13 +425,24 @@ fn bundle_create_without_a_closure_bundles_everything_the_repo_ships() {
 /// Publish `<name>/bin 1.0.0-1` carrying `content` into a signed repo at
 /// `repo_root`, the way `pkg build` publishes.
 fn publish_pkg(repo_root: &std::path::Path, name: &str, content: &[u8]) {
+    publish_with_deps(repo_root, name, content, pkg_format::Deps::default());
+}
+
+/// As [`publish_pkg`], with dependency edges on the published manifest.
+fn publish_with_deps(
+    repo_root: &std::path::Path,
+    name: &str,
+    content: &[u8],
+    deps: pkg_format::Deps,
+) {
     std::fs::create_dir_all(repo_root).unwrap();
     let abs_path = format!("/usr/bin/{name}");
-    let (manifest, payload_bytes) = build_payload(
+    let (mut manifest, payload_bytes) = build_payload(
         manifest_with_one_file(name, "1.0.0", &abs_path, content),
         &abs_path,
         content,
     );
+    manifest.deps = deps;
     let payload_path = repo_root.with_extension(format!("{name}.pkg-data"));
     std::fs::write(&payload_path, &payload_bytes).unwrap();
     let item = repo_server::PublishItem {
@@ -648,6 +659,96 @@ fn a_root_the_chain_resolves_to_another_build_is_refused() {
         "stderr: {stderr}"
     );
     assert!(!out_path.exists(), "no bundle may be written");
+}
+
+#[test]
+fn a_bundle_carries_what_it_names_and_full_closure_adds_the_rest() {
+    // Handing over what you built should not ship the distribution's libc
+    // behind it, so expansion is opt-in.
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("local");
+    let other = tmp.path().join("other");
+    let empty = tmp.path().join("empty");
+    let repos_d = tmp.path().join("repos.d");
+    for d in [&empty, &repos_d] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let mut requires = std::collections::BTreeMap::new();
+    requires.insert(
+        pkg_format::Capability::soname("libdemo.so.1"),
+        String::new(),
+    );
+    publish_with_deps(
+        &local,
+        "app",
+        b"ours",
+        pkg_format::Deps {
+            requires,
+            ..Default::default()
+        },
+    );
+    let mut provides = std::collections::BTreeMap::new();
+    provides.insert(
+        pkg_format::Capability::soname("libdemo.so.1"),
+        pkg_format::ProvideAttrs::default(),
+    );
+    publish_with_deps(
+        &other,
+        "libdemo",
+        b"theirs",
+        pkg_format::Deps {
+            provides,
+            ..Default::default()
+        },
+    );
+    std::fs::write(
+        repos_d.join("10-other.toml"),
+        format!(
+            "name = \"other\"\npath = \"{}\"\npriority = 10\nenabled = true\n",
+            other.display()
+        ),
+    )
+    .unwrap();
+
+    let key = sign_key(tmp.path());
+    let bundle = |out_path: &std::path::Path, extra: &[&str]| {
+        let mut args = vec![
+            "--repo",
+            empty.to_str().unwrap(),
+            "bundle",
+            "create",
+            "--from-repo-dir",
+            local.to_str().unwrap(),
+            "--closure",
+            "app",
+            "--output",
+            out_path.to_str().unwrap(),
+            "--sign-key",
+            key.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let out = Command::new(pkg_bin())
+            .arg("--repos-dir")
+            .arg(&repos_d)
+            .args(&args)
+            .output()
+            .expect("spawn pkg");
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    let named = tmp.path().join("named.pkgtar");
+    bundle(&named, &[]);
+    assert_eq!(bundled_names(&named), ["app/bin"]);
+
+    let full = tmp.path().join("full.pkgtar");
+    bundle(&full, &["--full-closure"]);
+    let mut names = bundled_names(&full);
+    names.sort();
+    assert_eq!(names, ["app/bin", "libdemo/bin"]);
 }
 
 #[test]

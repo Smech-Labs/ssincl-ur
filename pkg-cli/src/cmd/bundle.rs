@@ -85,10 +85,18 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     let p = verbose::phase(format!("expand {} spec(s)", expansion.specs.len()));
     let goals: Vec<Goal> = expand_goals(&repo_idx, &expansion.specs, &crate::common::repo_labels(ctx), &[])?;
     p.done_with(format!("{} goal(s)", goals.len()));
-    let p = verbose::phase("resolve closure");
-    let resolved = Resolver::from_repo(&repo_idx)
-        .resolve(&goals)
-        .map_err(|e| Error::Resolve(e.to_string()))?;
+    let p = verbose::phase(if args.full_closure {
+        "resolve closure"
+    } else {
+        "collect named packages"
+    });
+    let resolved = if args.full_closure {
+        Resolver::from_repo(&repo_idx)
+            .resolve(&goals)
+            .map_err(|e| Error::Resolve(e.to_string()))?
+    } else {
+        named_only(&repo_idx, &goals)?
+    };
     p.done_with(format!("{} package(s)", resolved.install.len()));
 
     // The same store `install` fetches through: a closure resolved across a
@@ -305,6 +313,32 @@ fn with_repo_dir_on_top(ctx: &Ctx, dir: &Path) -> Result<Ctx, Error> {
         },
     );
     Ok(ctx)
+}
+
+/// Exactly the packages named, at the build the chain currently offers, with
+/// no transitive expansion.
+///
+/// The default, because a bundle of a `pkg build` output is "here is what I
+/// built" -- expanding it drags the distro's libc in behind a 39 KB package.
+/// `--full-closure` is for the bundle that has to install where none of its
+/// dependencies exist.
+fn named_only(idx: &RepoIndex, goals: &[Goal]) -> Result<pkg_resolve::Closure, Error> {
+    let mut install = Vec::with_capacity(goals.len());
+    for goal in goals {
+        let Goal::Install(spec) = goal else { continue };
+        let m = idx.candidates(&spec.id).first().ok_or_else(|| {
+            Error::Resolve(format!(
+                "{}/{} is not in the chain's current set",
+                spec.id.name, spec.id.subpkg
+            ))
+        })?;
+        install.push(pkg_resolve::Selected::from_manifest(m));
+    }
+    Ok(pkg_resolve::Closure {
+        install,
+        remove: Vec::new(),
+        upgrade: Vec::new(),
+    })
 }
 
 /// With no --closure the roots are everything the bundled repo ships now: each
@@ -585,6 +619,22 @@ mod tests {
             e.contains("which/bin 2.25-9 (the chain does not carry it)"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn named_only_takes_the_goals_and_nothing_else() {
+        let app = manifest("app", "bin", "1.0", 1, "aa");
+        let other = manifest("libdemo", "bin", "1.0", 1, "bb");
+        let idx = RepoIndex::from_manifests([app, other]);
+        let goal =
+            |name: &str| Goal::Install(pkg_resolve::PackageSpec::any(PackageId::new(name, "bin")));
+
+        let got = named_only(&idx, &[goal("app")]).unwrap();
+        assert_eq!(got.install.len(), 1);
+        assert_eq!(got.install[0].id, PackageId::new("app", "bin"));
+
+        let e = named_only(&idx, &[goal("ghost")]).unwrap_err().to_string();
+        assert!(e.contains("ghost/bin"), "{e}");
     }
 
     #[test]
