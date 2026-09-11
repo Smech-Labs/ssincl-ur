@@ -38,6 +38,8 @@ assume.
 | [`pkg-sign.1`](pkg-sign.1) | `sign` |
 | [`pkg-verify-sig.1`](pkg-verify-sig.1) | `verify-sig` |
 | [`pkg-provenance.1`](pkg-provenance.1) | `provenance verify/rebuild/download-sources` |
+| [`pkg-build.1`](pkg-build.1) | `build` |
+| [`pkg-keygen.1`](pkg-keygen.1) | `keygen` |
 | [`pkg-triggers.1`](pkg-triggers.1) | `triggers run`, `triggers list` |
 | [`pkg-completion.1`](pkg-completion.1) | `completion` |
 

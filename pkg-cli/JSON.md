@@ -528,6 +528,30 @@ A failed verification exits non-zero with the error envelope.
 An existing key without `--force` exits non-zero with the error envelope
 and leaves the key untouched.
 
+## `pkg build <recipe-dir> --out <dir>`
+
+```
+{
+  "ok": true,
+  "out":        "<dir>",
+  "root_json":  "<dir>/metadata/1.root.json",
+  "public_key": "<hex-64>",
+  "packages": [
+    {
+      "name":           "<name>",
+      "subpkg":         "<subpkg>",
+      "version":        "<version>",
+      "release":        <u32>,
+      "arch":           "<arch>",
+      "payload_sha256": "<hex-64>"
+    }
+  ]
+}
+```
+
+One entry per published subpackage. The build log goes to stderr at every
+verbosity, so stdout stays this one document.
+
 ## `pkg verify <name> [--root <dir>] [--quiet]`
 
 ```

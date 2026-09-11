@@ -1,4 +1,4 @@
-.TH PKG 1 "2026-08-28" "Ur Project" "Ur Project Manual"
+.TH PKG 1 "2026-09-11" "Ur Project" "Ur Project Manual"
 .SH NAME
 pkg \- Ur Project package and composition CLI
 .SH SYNOPSIS
@@ -290,6 +290,16 @@ bundle.
 .BR pkg-offline (1)
 Update an air-gapped system by hand-carried bundle: export its pins, build a
 delta bundle for it elsewhere, apply that bundle.
+.SS Building packages
+.TP
+.BR pkg-build (1)
+Build a recipe directory on this machine into a signed local repository, with a
+buildroot resolved from the chain.
+.TP
+.BR pkg-keygen (1)
+Create the key
+.B "pkg build"
+signs with.
 .SS Shell integration
 .TP
 .BR pkg-completion (1)
@@ -319,6 +329,25 @@ A set: a named, unversioned member list resolved chain-wide. See
 A set never takes an
 .BI @ repo
 qualifier.
+.PP
+No spec takes an
+.BI @ repo
+suffix: the chain decides which repository answers for a name. Commands that
+produce an artifact --
+.BR pkg-compose (1)
+and
+.B "pkg bundle create"
+-- refuse
+.IR name = version ,
+because an artifact is built from the chain's current set.
+.B "pkg build \-\-with"
+takes only
+.I name
+and
+.IR name / subpkg ,
+and reads a bare name by the buildroot rules of
+.BR pkg-build (1),
+not as runtime content.
 .SH FILES
 .TP
 .I /etc/pkg.toml
@@ -356,6 +385,20 @@ Scratch space for
 honouring
 .BR $XDG_CACHE_HOME .
 .TP
+.I ~/.config/pkg/build.key
+The key
+.B "pkg build"
+signs with, honouring
+.BR $XDG_CONFIG_HOME .
+Created by
+.BR pkg-keygen (1).
+.TP
+.I ~/.cache/pkg/build/
+Scratch space for
+.BR "pkg build" ,
+one directory per N-V-R, honouring
+.BR $XDG_CACHE_HOME .
+.TP
 .I ~/.cache/pkg/metadata/
 Verified TUF metadata, per user. Lets a repeated query cost one
 .I timestamp.json
@@ -371,8 +414,16 @@ Where a generated bash completion script belongs.
 .B XDG_CACHE_HOME
 Base for the verified metadata cache and the
 .B "pkg provenance rebuild"
-scratch directory. Falls back to
+and
+.B "pkg build"
+scratch directories. Falls back to
 .IR ~/.cache .
+.TP
+.B XDG_CONFIG_HOME
+Where the
+.B "pkg build"
+key lives. Falls back to
+.IR ~/.config .
 .SH EXIT STATUS
 .B pkg
 exits 0 on success and 1 on any failure. The message on stderr is the
@@ -511,6 +562,17 @@ pkg compose root \-\-output /srv/roots/minimal \e
 pkg compose image \-\-output /srv/images/ur.raw \e
     \-\-closure +console \-\-trust\-key "$PUBKEY"
 .EE
+.SS Building a package and handing it to someone
+The key once per user, then a build per recipe.
+.B \-\-from\-repo\-dir
+puts the output repository on top of the configured chain for the bundle, so
+the bundle carries the dependencies too:
+.PP
+.EX
+pkg keygen
+pkg build ./which \-\-out ~/work/out
+pkg bundle create \-\-from\-repo\-dir ~/work/out \-\-output which.pkgtar
+.EE
 .SS Seeing where the time goes
 .PP
 .EX
@@ -545,6 +607,8 @@ pkg provenance rebuild openssl
 .BR pkg-compose (1),
 .BR pkg-bundle (1),
 .BR pkg-offline (1),
+.BR pkg-build (1),
+.BR pkg-keygen (1),
 .BR pkg-sign (1),
 .BR pkg-verify-sig (1),
 .BR pkg-provenance (1),

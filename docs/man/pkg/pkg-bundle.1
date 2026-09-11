@@ -1,11 +1,15 @@
-.TH PKG\-BUNDLE 1 "2026-08-11" "Ur Project" "Ur Project Manual"
+.TH PKG\-BUNDLE 1 "2026-09-11" "Ur Project" "Ur Project Manual"
 .SH NAME
 pkg-bundle \- produce or install an offline .pkgtar bundle
 .SH SYNOPSIS
 .B pkg bundle create
 .BI \-\-output " PATH"
-.BI \-\-closure " SPEC"
-.BI \-\-tuf\-dir " DIR"
+.RB [ \-\-from\-repo\-dir
+.IR DIR ]
+.RB [ \-\-tuf\-dir
+.IR DIR ]
+.RB [ \-\-closure
+.IR SPEC ]...
 .br
 .B pkg bundle install
 .I bundle
@@ -20,8 +24,50 @@ This is how packages cross a boundary that a repository URL cannot: an air gap,
 removable media, a machine on a network that cannot reach the repository
 server.
 .SS create
-Resolves the closure from the local repository, collects every manifest and
-payload, and writes them alongside the TUF metadata into one archive.
+Resolves a closure through the repository chain, collects every manifest and
+payload in it, and writes them alongside the TUF metadata from
+.B \-\-tuf\-dir
+into one archive. The chain is the configured one, from
+.IR /etc/pkg/repos.d ;
+when nothing is configured, it is the single local repository at
+.BR \-\-repo .
+Payloads are fetched the way
+.BR pkg-install (1)
+fetches them: read from local repository directories, downloaded from remote
+ones.
+.PP
+.B \-\-from\-repo\-dir
+adds one local repository directory -- typically a
+.BR pkg-build (1)
+output -- on top of that chain for this command only, as if it had a drop-in
+with the highest priority, and takes its
+.I metadata/
+as the
+.BR \-\-tuf\-dir .
+.PP
+The closure's roots come from
+.B \-\-closure
+when it is given; see
+.BR SPECS .
+Without it, the roots are everything the repository behind
+.B \-\-tuf\-dir
+currently ships: every package manifest its signed
+.I targets.json
+lists, every subpackage. That is the form for a
+.BR pkg-build (1)
+output repository: bundle the directory, not a list of names. Each such root
+must resolve through the chain to exactly the build
+.I targets.json
+lists: the pkg-meta whose digest
+.I targets.json
+signs, not merely the same version, since two repositories routinely carry one
+version built to different bytes. When the repository is not in the chain, or
+a higher-priority repository carries the same name, the bundle is refused
+naming those packages:
+.PP
+.EX
+error: bundle: the chain does not resolve the packages /home/u/work/out/metadata lists to those builds \-\- configure that repo in repos.d, above the repos it builds on, or pass \-\-from\-repo\-dir: which/bin 2.25\-9 (the chain resolves another build: 2.25\-9)
+.EE
 .PP
 Because a bundle must be complete to be useful, a held set member -- one no
 repository in the chain pins -- is fatal, exactly as for
@@ -36,6 +82,33 @@ install anything onto the system. Follow it with
 .BR pkg-install (1)
 or
 .BR pkg-upgrade (1).
+.SH SPECS
+Each
+.B \-\-closure
+value uses the spec grammar of
+.BR pkg (1),
+with one restriction:
+.TP
+.I name
+The package's runtime content; see
+.BR pkg-subpkgs (7).
+.TP
+.IR name / subpkg
+Exactly one subpackage. The name is split at the first
+.BR / ,
+so
+.B coreutils/lang/af
+is coreutils' subpackage
+.BR lang/af .
+.TP
+.BI + set
+Every member of a set published across the chain. See
+.BR pkg-sets (7).
+.PP
+.IR name = version
+is refused. A bundle is built from the chain's current set, so a pin could only
+restate what is already current or name something the current set does not
+carry.
 .SH OPTIONS
 .SS create
 .TP
@@ -44,68 +117,83 @@ Required. The
 .I .pkgtar
 file to write.
 .TP
-.BI \-\-closure " SPEC"
-Required, repeatable. The specs forming the closure, using the grammar of
-.BR pkg-install (1),
-including
-.BI + set
-references.
+.BI \-\-from\-repo\-dir " DIR"
+A local repository to bundle from, put on top of the configured chain for this
+command only. Its
+.I metadata/
+is the
+.B \-\-tuf\-dir
+unless one is given. Cannot be combined with
+.BR \-\-repo\-url ,
+which replaces the configured chain rather than adding to it.
 .TP
 .BI \-\-tuf\-dir " DIR"
-Required. Directory holding
+Directory holding
 .IR targets.json ,
 .I snapshot.json
 and
-.IR timestamp.json
-to embed.
+.I timestamp.json
+to embed, normally a repository's
+.I metadata/
+directory. Required unless
+.B \-\-from\-repo\-dir
+is given. Without
+.BR \-\-closure ,
+its
+.I targets.json
+also supplies the roots.
+.TP
+.BI \-\-closure " SPEC"
+Repeatable. The roots of the closure. Omitted: every package the
+.B \-\-tuf\-dir
+repository currently ships.
 .SS install
 Takes one positional argument: the bundle path.
 .PP
 All global options apply; see
 .BR pkg (1).
-Note that
-.B create
-reads from
-.B \-\-repo
-and
-.BR \-\-payload\-dir ,
-and
+A configured chain takes precedence over
+.BR \-\-repo ,
+so to bundle from a bare repository directory on a machine that has
+repositories configured, pass
+.B "\-\-repos\-dir /nonexistent"
+as well.
 .B install
 writes into
 .BR \-\-repo .
 .SH EXAMPLES
-.SS Creating a bundle
+.SS Bundling a set from a bare repository directory
 .PP
 .EX
-pkg \-\-repo /data/repo/Common bundle create \e
+pkg \-\-repo /srv/repo/Common \-\-repos\-dir /nonexistent bundle create \e
     \-\-output /mnt/usb/console.pkgtar \e
     \-\-closure +console \e
-    \-\-tuf\-dir /data/repo/Common/metadata
+    \-\-tuf\-dir /srv/repo/Common/metadata
 .EE
 .SS Bundling explicit packages
 .PP
 .EX
-pkg \-\-repo /data/repo/Common bundle create \e
+pkg \-\-repo /srv/repo/Common \-\-repos\-dir /nonexistent bundle create \e
     \-\-output /mnt/usb/vim.pkgtar \e
     \-\-closure vim \-\-closure vim/man \e
-    \-\-tuf\-dir /data/repo/Common/metadata
+    \-\-tuf\-dir /srv/repo/Common/metadata
 .EE
-.SS Bundling a specific version
+.SS Bundling a local build
+Everything a
+.BR pkg-build (1)
+output repository ships, plus what it needs from the chain:
 .PP
 .EX
-pkg \-\-repo /data/repo/Common bundle create \e
-    \-\-output /mnt/usb/openssl\-3.5.4.pkgtar \e
-    \-\-closure openssl=3.5.4 \e
-    \-\-tuf\-dir /data/repo/Common/metadata
+pkg bundle create \-\-from\-repo\-dir ~/work/out \-\-output mywork.pkgtar
 .EE
 .SS The full air-gap round trip
 On the connected side:
 .PP
 .EX
-pkg \-\-repo /data/repo/Common bundle create \e
+pkg \-\-repo /srv/repo/Common \-\-repos\-dir /nonexistent bundle create \e
     \-\-output /mnt/usb/console.pkgtar \e
     \-\-closure +console \e
-    \-\-tuf\-dir /data/repo/Common/metadata
+    \-\-tuf\-dir /srv/repo/Common/metadata
 .EE
 .PP
 On the isolated side:
@@ -132,10 +220,8 @@ pkg \-\-repo /tmp/scratch\-repo verify\-sig \e
 .SS Seeing what would go in
 .PP
 .EX
-pkg \-vvv \-\-repo /data/repo/Common bundle create \e
-    \-\-output /tmp/probe.pkgtar \e
-    \-\-closure +console \e
-    \-\-tuf\-dir /data/repo/Common/metadata 2>&1 | grep 'bundle +'
+pkg \-vvv bundle create \-\-from\-repo\-dir ~/work/out \e
+    \-\-output /tmp/probe.pkgtar 2>&1 | grep 'bundle +'
 .EE
 .SS Sizing a bundle before building it
 .PP
@@ -153,9 +239,11 @@ pkg \-\-repo /var/lib/pkg/repo install +console
 .EE
 .SH EXIT STATUS
 0 on success, 1 on any failure: an unresolvable closure, a held set member, a
-missing payload, a malformed bundle, or a write error.
+version-pinned spec, a root the chain resolves to another build, a missing
+payload, a malformed bundle, or a write error.
 .SH SEE ALSO
 .BR pkg (1),
+.BR pkg-build (1),
 .BR pkg-offline (1),
 .BR pkg-compose (1),
 .BR pkg-install (1),
