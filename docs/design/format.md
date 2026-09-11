@@ -300,12 +300,14 @@ A `.pkgtar` is a tarball wrapping a closure:
 foo.pkgtar
 +-- pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta    # one or more
 +-- data/<sha[:2]>/<sha[2:4]>/<sha>                     # all referenced blobs
-+-- metadata/                                           # TUF subset, frozen at bundle time
++-- metadata/                                           # TUF subset, signed at bundle time
     +-- targets.json
     +-- snapshot.json
     +-- timestamp.json
 ```
 
 Self-contained verification unit: TUF inside verifies the manifests; manifests verify the data blobs. Use cases: air-gapped sites, archival, customer drops, bandwidth-limited deployments. Compression: zstd inside the tar (or `.pkgtar.zst`).
+
+**The metadata is written when the bundle is, signed by whoever bundles, and lists exactly the manifests inside.** It is not a repository's `targets.json` copied in: that file names one repository's current set, so a closure spanning a chain -- a locally built package plus its libc from the distribution -- would travel with its dependencies unlisted, and the repository a `bundle install` populates would not see them. A bundle states its own contents; `root.json` still never travels (see [`offline-update.md`](offline-update.md)), so that statement is a contents list, never a trust anchor.
 
 Closure-bundling falls out: "give me a bundle containing gcc and its full transitive closure" emits a single `.pkgtar` that installs cleanly on a system that has never seen the network.

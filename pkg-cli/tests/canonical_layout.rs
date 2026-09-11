@@ -190,6 +190,16 @@ fn write_valid_tuf_dir(dir: &std::path::Path) {
     std::fs::write(dir.join("timestamp.json"), timestamp.to_json_bytes().unwrap()).unwrap();
 }
 
+/// A 32-raw-byte Ed25519 key for `--sign-key`. A bundle's TUF metadata is
+/// signed as the bundle is written, so every `bundle create` needs one; the
+/// default is the `pkg keygen` build key, which a test must not depend on.
+fn sign_key(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = dir.join("bundle.key");
+    let (_, key) = pkg_sign::generate();
+    std::fs::write(&path, key.as_bytes()).unwrap();
+    path
+}
+
 #[test]
 fn bundle_create_reads_blobs_from_canonical_layout() {
     // Regression: `bundle create` must resolve payload blobs through the
@@ -214,6 +224,7 @@ fn bundle_create_reads_blobs_from_canonical_layout() {
     write_valid_tuf_dir(&tuf_dir);
 
     let out_path = tmp.path().join("hello.pkgtar");
+    let key = sign_key(tmp.path());
     let out = Command::new(pkg_bin())
         .arg("--repos-dir")
         .arg(support::empty_repos_dir())
@@ -228,6 +239,8 @@ fn bundle_create_reads_blobs_from_canonical_layout() {
             "hello",
             "--tuf-dir",
             tuf_dir.to_str().unwrap(),
+            "--sign-key",
+            key.to_str().unwrap(),
         ])
         .output()
         .expect("spawn pkg");
@@ -281,6 +294,7 @@ fn bundle_create_reads_blobs_from_a_configured_path_repo() {
     .unwrap();
 
     let out_path = tmp.path().join("hello.pkgtar");
+    let key = sign_key(tmp.path());
     let out = Command::new(pkg_bin())
         .arg("--repos-dir")
         .arg(&repos_d)
@@ -295,6 +309,8 @@ fn bundle_create_reads_blobs_from_a_configured_path_repo() {
             "hello",
             "--tuf-dir",
             tuf_dir.to_str().unwrap(),
+            "--sign-key",
+            key.to_str().unwrap(),
         ])
         .output()
         .expect("spawn pkg");
@@ -373,6 +389,7 @@ fn bundle_create_without_a_closure_bundles_everything_the_repo_ships() {
     .unwrap();
 
     let out_path = tmp.path().join("all.pkgtar");
+    let key = sign_key(tmp.path());
     let out = Command::new(pkg_bin())
         .arg("--repos-dir")
         .arg(&repos_d)
@@ -385,6 +402,8 @@ fn bundle_create_without_a_closure_bundles_everything_the_repo_ships() {
             out_path.to_str().unwrap(),
             "--tuf-dir",
             repo_root.join("metadata").to_str().unwrap(),
+            "--sign-key",
+            key.to_str().unwrap(),
         ])
         .output()
         .expect("spawn pkg");
@@ -403,19 +422,20 @@ fn bundle_create_without_a_closure_bundles_everything_the_repo_ships() {
     assert_eq!(names, ["hello/bin"]);
 }
 
-/// Publish `hello/bin 1.0.0-1` carrying `content` into a signed repo at
+/// Publish `<name>/bin 1.0.0-1` carrying `content` into a signed repo at
 /// `repo_root`, the way `pkg build` publishes.
-fn publish_hello(repo_root: &std::path::Path, content: &[u8]) {
+fn publish_pkg(repo_root: &std::path::Path, name: &str, content: &[u8]) {
     std::fs::create_dir_all(repo_root).unwrap();
+    let abs_path = format!("/usr/bin/{name}");
     let (manifest, payload_bytes) = build_payload(
-        manifest_with_one_file("hello", "1.0.0", "/usr/bin/hello", content),
-        "/usr/bin/hello",
+        manifest_with_one_file(name, "1.0.0", &abs_path, content),
+        &abs_path,
         content,
     );
-    let payload_path = repo_root.with_extension("pkg-data");
+    let payload_path = repo_root.with_extension(format!("{name}.pkg-data"));
     std::fs::write(&payload_path, &payload_bytes).unwrap();
     let item = repo_server::PublishItem {
-        name: "hello".into(),
+        name: name.into(),
         subpkg: "bin".into(),
         version: "1.0.0".into(),
         release: 1,
@@ -426,7 +446,7 @@ fn publish_hello(repo_root: &std::path::Path, content: &[u8]) {
     };
     let mut current = std::collections::BTreeMap::new();
     current.insert(
-        "hello".to_string(),
+        name.to_string(),
         repo_server::Nvr {
             version: "1.0.0".into(),
             release: 1,
@@ -466,9 +486,10 @@ fn bundle_create_from_repo_dir_needs_no_repos_d_entry() {
     for d in [&empty, &repos_d] {
         std::fs::create_dir_all(d).unwrap();
     }
-    publish_hello(&local, b"built-locally");
+    publish_pkg(&local, "hello", b"built-locally");
 
     let out_path = tmp.path().join("all.pkgtar");
+    let key = sign_key(tmp.path());
     let out = Command::new(pkg_bin())
         .arg("--repos-dir")
         .arg(&repos_d)
@@ -481,6 +502,8 @@ fn bundle_create_from_repo_dir_needs_no_repos_d_entry() {
             local.to_str().unwrap(),
             "--output",
             out_path.to_str().unwrap(),
+            "--sign-key",
+            key.to_str().unwrap(),
         ])
         .output()
         .expect("spawn pkg");
@@ -490,6 +513,89 @@ fn bundle_create_from_repo_dir_needs_no_repos_d_entry() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(bundled_names(&out_path), ["hello/bin"]);
+}
+
+#[test]
+fn a_bundle_spanning_two_repos_lists_every_manifest_in_its_metadata() {
+    // The bug: the source repo's targets.json was embedded verbatim, so a
+    // closure spanning the chain travelled with the other repo's packages
+    // unlisted -- and the repo a `bundle install` populates reads that list
+    // as its current set, leaving them invisible there.
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("local");
+    let other = tmp.path().join("other");
+    let empty = tmp.path().join("empty");
+    let repos_d = tmp.path().join("repos.d");
+    for d in [&empty, &repos_d] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    publish_pkg(&local, "hello", b"ours");
+    publish_pkg(&other, "tool", b"theirs");
+    std::fs::write(
+        repos_d.join("10-other.toml"),
+        format!(
+            "name = \"other\"\npath = \"{}\"\npriority = 10\nenabled = true\n",
+            other.display()
+        ),
+    )
+    .unwrap();
+
+    let out_path = tmp.path().join("both.pkgtar");
+    let key = sign_key(tmp.path());
+    let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(&repos_d)
+        .args([
+            "--repo",
+            empty.to_str().unwrap(),
+            "bundle",
+            "create",
+            "--from-repo-dir",
+            local.to_str().unwrap(),
+            "--closure",
+            "hello",
+            "--closure",
+            "tool",
+            "--output",
+            out_path.to_str().unwrap(),
+            "--sign-key",
+            key.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn pkg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut names = bundled_names(&out_path);
+    names.sort();
+    assert_eq!(names, ["hello/bin", "tool/bin"]);
+
+    // What the receiving side reads as its current set.
+    let extract = tmp.path().join("extracted");
+    let f = std::fs::File::open(&out_path).unwrap();
+    pkg_tar::read_bundle(f)
+        .unwrap()
+        .extract_to_repo(&extract)
+        .unwrap();
+    let targets: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(extract.join("metadata/targets.json")).unwrap())
+            .unwrap();
+    let mut listed: Vec<&str> = targets["signed"]["targets"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|k| k.as_str())
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        [
+            "pkgs/hello/bin/1.0.0/1/x86_64/pkg-meta",
+            "pkgs/tool/bin/1.0.0/1/x86_64/pkg-meta"
+        ]
+    );
 }
 
 #[test]
@@ -505,8 +611,8 @@ fn a_root_the_chain_resolves_to_another_build_is_refused() {
     for d in [&empty, &repos_d] {
         std::fs::create_dir_all(d).unwrap();
     }
-    publish_hello(&local, b"ours");
-    publish_hello(&other, b"theirs");
+    publish_pkg(&local, "hello", b"ours");
+    publish_pkg(&other, "hello", b"theirs");
     std::fs::write(
         repos_d.join("10-other.toml"),
         format!(
@@ -517,6 +623,7 @@ fn a_root_the_chain_resolves_to_another_build_is_refused() {
     .unwrap();
 
     let out_path = tmp.path().join("all.pkgtar");
+    let key = sign_key(tmp.path());
     let out = Command::new(pkg_bin())
         .arg("--repos-dir")
         .arg(&repos_d)
@@ -529,6 +636,8 @@ fn a_root_the_chain_resolves_to_another_build_is_refused() {
             local.join("metadata").to_str().unwrap(),
             "--output",
             out_path.to_str().unwrap(),
+            "--sign-key",
+            key.to_str().unwrap(),
         ])
         .output()
         .expect("spawn pkg");
@@ -538,6 +647,44 @@ fn a_root_the_chain_resolves_to_another_build_is_refused() {
         stderr.contains("hello/bin 1.0.0-1 (the chain resolves another build: 1.0.0-1)"),
         "stderr: {stderr}"
     );
+    assert!(!out_path.exists(), "no bundle may be written");
+}
+
+#[test]
+fn bundle_create_without_a_key_names_keygen() {
+    // A bundle's metadata is signed as the bundle is written, so a machine
+    // with no build key is told which command makes one -- rather than
+    // failing somewhere inside the write.
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("local");
+    let empty = tmp.path().join("empty");
+    let repos_d = tmp.path().join("repos.d");
+    let config = tmp.path().join("config");
+    for d in [&empty, &repos_d, &config] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    publish_pkg(&local, "hello", b"ours");
+
+    let out_path = tmp.path().join("all.pkgtar");
+    let out = Command::new(pkg_bin())
+        .env("XDG_CONFIG_HOME", &config)
+        .arg("--repos-dir")
+        .arg(&repos_d)
+        .args([
+            "--repo",
+            empty.to_str().unwrap(),
+            "bundle",
+            "create",
+            "--from-repo-dir",
+            local.to_str().unwrap(),
+            "--output",
+            out_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn pkg");
+    assert!(!out.status.success(), "a bundle needs a signing key");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("pkg keygen"), "stderr: {stderr}");
     assert!(!out_path.exists(), "no bundle may be written");
 }
 

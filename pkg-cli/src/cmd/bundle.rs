@@ -4,6 +4,7 @@ use std::io::{BufWriter, Read};
 use std::path::{Path, PathBuf};
 
 use pkg_resolve::{Goal, PackageId, RepoIndex, Resolver};
+use pkg_sign::PrivateKey;
 use pkg_tar::{Closure, Sha256, TufSnapshot};
 use repo_layout::PkgsTarget;
 use sha2::Digest;
@@ -34,19 +35,27 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
         }
         None => ctx,
     };
-    let tuf_dir = tuf_dir_for(&args)?;
+    // Fail before the network and the build of an index if the key is absent.
+    let (key_label, key) = signing_key(&args)?;
+    verbose::log(1, format!("sign bundle metadata with {key_label}"));
     // Current-only, not the full-history walk. A bundle is an offline
     // artifact someone unpacks and then updates, so it must carry the set the
     // pointer names -- the walk also sees every superseded subpkg still in the
     // store, and bundling those ships corpses that the first update removes.
     // BundleCreateArgs has no version-pinning flag, so nothing here wants
     // history.
+    let roots_dir = roots_dir(&args);
     // Read first, so a wrong --tuf-dir fails before a whole chain resolve.
-    let snapshot = read_tuf(&tuf_dir)?;
-    let roots = if args.closure.is_empty() {
-        repo_roots(&snapshot.targets, &tuf_dir)?
-    } else {
-        Vec::new()
+    let roots = match (&roots_dir, args.closure.is_empty()) {
+        (Some(dir), true) => repo_roots(dir)?,
+        (None, true) => {
+            return Err(Error::InvalidArg(
+                "nothing to bundle: name the roots with --closure, or point \
+                 --from-repo-dir / --tuf-dir at the repo to bundle"
+                    .into(),
+            ));
+        }
+        _ => Vec::new(),
     };
     let specs: Vec<String> = if args.closure.is_empty() {
         roots
@@ -59,7 +68,9 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     let p = verbose::phase(format!("repo local {} (current)", ctx.repo_dir.display()));
     let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
     p.done_with(format!("{} ids", repo_idx.ids().count()));
-    check_roots(&roots, &repo_idx, &tuf_dir)?;
+    if let Some(dir) = &roots_dir {
+        check_roots(&roots, &repo_idx, dir)?;
+    }
     // Expand `+name` set references. An offline bundle must be complete, so a
     // held member (no repo pins it) is fatal, as for compose.
     let expansion = expand_set_specs(ctx, &specs)?;
@@ -125,6 +136,7 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     }
 
     p.done_with(format!("{} payload(s)", data_blobs.len()));
+    let snapshot = sign_bundle_metadata(&manifests, key)?;
     let closure = Closure { manifests, data_blobs };
 
     let out = File::create(&args.output).map_err(|e| Error::Io {
@@ -160,11 +172,106 @@ pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
     Ok(())
 }
 
-fn tuf_dir_for(args: &BundleCreateArgs) -> Result<PathBuf, Error> {
+/// Where the roots are read from when `--closure` is omitted.
+fn roots_dir(args: &BundleCreateArgs) -> Option<PathBuf> {
     args.tuf_dir
         .clone()
         .or_else(|| args.from_repo_dir.as_ref().map(|d| d.join("metadata")))
-        .ok_or_else(|| Error::InvalidArg("--tuf-dir is required without --from-repo-dir".into()))
+}
+
+fn signing_key(args: &BundleCreateArgs) -> Result<(String, PrivateKey), Error> {
+    match &args.sign_key {
+        Some(path) => Ok((
+            path.display().to_string(),
+            super::keygen::read_key_file(path)?,
+        )),
+        None => {
+            let (path, key) = super::keygen::load_build_key()?;
+            Ok((path.display().to_string(), key))
+        }
+    }
+}
+
+/// The bundle's own TUF metadata, signed as the bundle is written: targets
+/// listing every manifest it carries, then snapshot and timestamp over that.
+///
+/// Not the source repo's metadata copied in. A repo's targets.json names that
+/// repo's current set, so a closure spanning a chain -- a local build plus its
+/// libc from the distribution -- would travel with its dependencies unlisted,
+/// and the repo a `bundle install` populates reads that list as its current
+/// set, leaving them invisible. See docs/design/format.md.
+///
+/// The shape mirrors what repo-server rolls for a repo; the versions are 1
+/// because a bundle is written once and never rolled forward.
+fn sign_bundle_metadata(
+    manifests: &[pkg_format::Manifest],
+    key: PrivateKey,
+) -> Result<TufSnapshot, Error> {
+    let signer =
+        pkg_tuf::Signer::new(key).map_err(|e| Error::Bundle(format!("TUF signer: {e}")))?;
+    let mut targets = pkg_tuf::Targets::new(1, BUNDLE_EXPIRES.to_string());
+    for m in manifests {
+        let bytes = pkg_format::canonical_bytes(m);
+        let mut hashes = std::collections::BTreeMap::new();
+        hashes.insert(
+            "sha256".to_string(),
+            hex::encode(sha2::Sha256::digest(&bytes)),
+        );
+        targets.targets.insert(
+            repo_layout::pkgs_target_key(
+                &m.package.name,
+                &m.package.subpkg,
+                &m.package.version,
+                u64::from(m.package.release),
+                &m.package.arch,
+            ),
+            pkg_tuf::TargetFile {
+                length: bytes.len() as u64,
+                hashes,
+                custom: None,
+            },
+        );
+    }
+    let targets = sign_role(&signer, targets)?;
+    let mut snapshot = pkg_tuf::Snapshot::new(1, BUNDLE_EXPIRES.to_string());
+    snapshot
+        .meta
+        .insert("targets.json".to_string(), meta_file(&targets));
+    let snapshot = sign_role(&signer, snapshot)?;
+    let mut timestamp = pkg_tuf::Timestamp::new(1, BUNDLE_EXPIRES.to_string());
+    timestamp
+        .meta
+        .insert("snapshot.json".to_string(), meta_file(&snapshot));
+    let timestamp = sign_role(&signer, timestamp)?;
+    Ok(TufSnapshot {
+        targets,
+        snapshot,
+        timestamp,
+    })
+}
+
+/// A bundle is an archival artifact carried by hand, so its metadata does not
+/// expire on a repo's cadence. Matches repo-server's far-future expiry.
+const BUNDLE_EXPIRES: &str = "2099-01-01T00:00:00Z";
+
+fn sign_role<T: pkg_tuf::Role>(signer: &pkg_tuf::Signer, role: T) -> Result<Vec<u8>, Error> {
+    signer
+        .sign_role(role)
+        .and_then(|signed| signed.to_json_bytes())
+        .map_err(|e| Error::Bundle(format!("sign bundle metadata: {e}")))
+}
+
+fn meta_file(bytes: &[u8]) -> pkg_tuf::MetaFile {
+    let mut hashes = std::collections::BTreeMap::new();
+    hashes.insert(
+        "sha256".to_string(),
+        hex::encode(sha2::Sha256::digest(bytes)),
+    );
+    pkg_tuf::MetaFile {
+        version: 1,
+        length: Some(bytes.len() as u64),
+        hashes: Some(hashes),
+    }
 }
 
 /// `--from-repo-dir`: the repo goes on top of the configured chain for this
@@ -203,9 +310,13 @@ fn with_repo_dir_on_top(ctx: &Ctx, dir: &Path) -> Result<Ctx, Error> {
 /// With no --closure the roots are everything the bundled repo ships now: each
 /// pkg-meta its signed targets.json lists. That file carries only the current
 /// set -- history is archive.json -- so a superseded build is never a root.
-fn repo_roots(targets: &[u8], tuf_dir: &Path) -> Result<Vec<Root>, Error> {
+fn repo_roots(tuf_dir: &Path) -> Result<Vec<Root>, Error> {
     let path = tuf_dir.join("targets.json");
-    let signed = pkg_tuf::Signed::<pkg_tuf::Targets>::parse(targets)
+    let targets = std::fs::read(&path).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let signed = pkg_tuf::Signed::<pkg_tuf::Targets>::parse(&targets)
         .map_err(|e| Error::Bundle(format!("{}: {e}", path.display())))?;
     let roots: Vec<Root> = signed
         .signed
@@ -328,6 +439,13 @@ mod tests {
         }
     }
 
+    /// A repo metadata dir whose targets.json lists `entries`.
+    fn tuf_dir(entries: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("targets.json"), targets_json(entries)).unwrap();
+        dir
+    }
+
     fn targets_json(entries: &[(&str, &str)]) -> Vec<u8> {
         let mut t = pkg_tuf::Targets::new(1, "2099-01-01T00:00:00Z".to_string());
         for (k, sha) in entries {
@@ -365,13 +483,13 @@ mod tests {
 
     #[test]
     fn the_roots_are_every_pkg_meta_targets_json_lists() {
-        let bytes = targets_json(&[
+        let dir = tuf_dir(&[
             ("pkgs/which/bin/2.25/9/x86_64/pkg-meta", "aa"),
             ("pkgs/which/lang/de/2.25/9/noarch/pkg-meta", "bb"),
             ("metadata/provisional_pins.json", "cc"),
             ("archive.json", "dd"),
         ]);
-        let roots = repo_roots(&bytes, Path::new("/r/metadata")).unwrap();
+        let roots = repo_roots(dir.path()).unwrap();
         let got: Vec<(String, &str)> = roots
             .iter()
             .map(|r| {
@@ -392,11 +510,54 @@ mod tests {
 
     #[test]
     fn a_repo_that_ships_nothing_says_to_name_a_closure() {
-        let bytes = targets_json(&[("metadata/provisional_pins.json", "cc")]);
-        let e = repo_roots(&bytes, Path::new("/r/metadata"))
-            .unwrap_err()
-            .to_string();
+        let dir = tuf_dir(&[("metadata/provisional_pins.json", "cc")]);
+        let e = repo_roots(dir.path()).unwrap_err().to_string();
         assert!(e.contains("--closure"), "{e}");
+    }
+
+    // The bug this replaced: the source repo's targets.json was embedded, and
+    // it lists that repo's current set -- so a bundle spanning a chain carried
+    // its dependencies unlisted, and the repo a `bundle install` populated
+    // could not see them.
+    #[test]
+    fn the_signed_metadata_lists_every_manifest_the_bundle_carries() {
+        let ours = manifest("hello", "bin", "1.0", 1, "aa");
+        let dep = manifest("glibc", "lib", "2.44", 2, "bb");
+        let (_, key) = pkg_sign::generate();
+        let snapshot = sign_bundle_metadata(&[ours.clone(), dep.clone()], key).unwrap();
+        pkg_tuf::validate_snapshot(&snapshot.targets, &snapshot.snapshot, &snapshot.timestamp)
+            .expect("a bundle's metadata must parse as the three roles");
+
+        let targets = pkg_tuf::Signed::<pkg_tuf::Targets>::parse(&snapshot.targets).unwrap();
+        let listed: Vec<&String> = targets.signed.targets.keys().collect();
+        assert_eq!(
+            listed,
+            [
+                "pkgs/glibc/lib/2.44/2/x86_64/pkg-meta",
+                "pkgs/hello/bin/1.0/1/x86_64/pkg-meta"
+            ]
+        );
+        let entry = &targets.signed.targets["pkgs/hello/bin/1.0/1/x86_64/pkg-meta"];
+        assert_eq!(entry.hashes["sha256"], meta_sha256(&ours));
+        assert_eq!(
+            entry.length,
+            pkg_format::canonical_bytes(&ours).len() as u64
+        );
+        assert_eq!(targets.signatures.len(), 1);
+
+        // snapshot names targets, timestamp names snapshot, each by digest.
+        let snap = pkg_tuf::Signed::<pkg_tuf::Snapshot>::parse(&snapshot.snapshot).unwrap();
+        let meta = &snap.signed.meta["targets.json"];
+        assert_eq!(
+            meta.hashes.as_ref().unwrap()["sha256"],
+            hex::encode(sha2::Sha256::digest(&snapshot.targets))
+        );
+        let ts = pkg_tuf::Signed::<pkg_tuf::Timestamp>::parse(&snapshot.timestamp).unwrap();
+        let meta = &ts.signed.meta["snapshot.json"];
+        assert_eq!(
+            meta.hashes.as_ref().unwrap()["sha256"],
+            hex::encode(sha2::Sha256::digest(&snapshot.snapshot))
+        );
     }
 
     #[test]

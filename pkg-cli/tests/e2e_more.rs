@@ -169,28 +169,31 @@ fn bundle_install_missing_file_errors() {
 }
 
 #[test]
-fn bundle_create_missing_tuf_dir_errors() {
+fn bundle_create_without_a_closure_and_no_targets_json_errors() {
+    // --tuf-dir is where the roots are read from when --closure is omitted;
+    // the bundle's own metadata is signed as it is written, never copied from
+    // there. A directory with no targets.json has no roots to offer.
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repo");
     std::fs::create_dir_all(&repo_dir).unwrap();
     write_manifest(&repo_dir, &fixture_manifest("libfoo", "1.0.0"));
-    // also need the payload blob to exist
-    let payload_dir = tmp.path().join("payloads");
-    std::fs::create_dir_all(&payload_dir).unwrap();
-    let blob = support::placeholder_digest("libfoo", "1.0.0");
-    std::fs::write(payload_dir.join(format!("{blob}.pkg-data")), b"").unwrap();
+    // Any 32 bytes are a valid Ed25519 seed; signing must not be what fails.
+    let key = tmp.path().join("bundle.key");
+    std::fs::write(&key, [7u8; 32]).unwrap();
 
     let out = run(&[
         "--repo", repo_dir.to_str().unwrap(),
-        "--payload-dir", payload_dir.to_str().unwrap(),
         "bundle", "create",
         "--output", tmp.path().join("out.pkgtar").to_str().unwrap(),
-        "--closure", "libfoo",
         "--tuf-dir", tmp.path().join("missing-tuf").to_str().unwrap(),
+        "--sign-key", key.to_str().unwrap(),
     ]);
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("targets.json") || stderr.contains("No such file"));
+    assert!(
+        stderr.contains("targets.json") || stderr.contains("No such file"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]

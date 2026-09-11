@@ -44,6 +44,12 @@ pub(crate) fn load_build_key() -> Result<(PathBuf, PrivateKey), Error> {
     Ok((path, key))
 }
 
+/// A key file named on the command line, in the same 32-raw-byte format the
+/// build key and `pkg sign --key` use.
+pub(crate) fn read_key_file(path: &Path) -> Result<PrivateKey, Error> {
+    read_key(path)
+}
+
 fn read_key(path: &Path) -> Result<PrivateKey, Error> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,

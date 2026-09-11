@@ -187,7 +187,11 @@ every manifest arrives through a verified chain. A bundle on removable media has
 none of that. `root.json` deliberately does not travel inside a `.pkgtar` -- a
 bundle that carried its own trust anchor would verify against itself, which is
 not verification -- so pkg-tar checks structure, digests and sizes, and stops
-there ([`pkg-tar.md`](../components/pkg-tar.md)).
+there ([`pkg-tar.md`](../components/pkg-tar.md)). The TUF metadata inside is
+written and signed when the bundle is, over the bundle's own contents
+([`format.md`](format.md)): it says what the bundle carries, which is what a
+receiving repository reads as its current set, and nothing about whether to
+trust it.
 
 That leaves the per-manifest signature as the only trust left on this path. It
 does *not* follow that an operator must supply the key.

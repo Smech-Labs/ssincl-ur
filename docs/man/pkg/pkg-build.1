@@ -257,7 +257,9 @@ pkg bundle create \-\-from\-repo\-dir /home/u/work/out \e
 puts the output repository on top of the configured chain for that one command
 and reads its
 .I metadata/
-as the TUF metadata to embed, so bundling needs no drop-in. With no
+for the roots, so bundling needs no drop-in. The bundle's own TUF metadata is
+signed with the build key and lists everything the bundle carries, which is
+what lets the dependencies travel visibly with it. With no
 .BR \-\-closure ,
 the bundle holds everything the output repository currently ships -- every
 package built into it, every subpackage -- plus everything those need from the

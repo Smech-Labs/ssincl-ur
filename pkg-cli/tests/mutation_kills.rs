@@ -248,6 +248,10 @@ fn bundle_create_then_install_prints_both_success_lines() {
     let tuf_dir = tmp.path().join("tuf");
     write_tuf_dir(&tuf_dir);
     let bundle = tmp.path().join("closure.pkgtar");
+    // The bundle's metadata is signed as it is written; any 32 bytes are a
+    // valid Ed25519 seed, so this need not be a generated key.
+    let key = tmp.path().join("bundle.key");
+    std::fs::write(&key, [7u8; 32]).unwrap();
 
     let create = run(&[
         "--repo",
@@ -260,6 +264,8 @@ fn bundle_create_then_install_prints_both_success_lines() {
         "hello",
         "--tuf-dir",
         tuf_dir.to_str().unwrap(),
+        "--sign-key",
+        key.to_str().unwrap(),
     ]);
     ok(&create);
     assert!(

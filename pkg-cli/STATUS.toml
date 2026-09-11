@@ -4,6 +4,33 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 89
 last_updated = "2026-09-11"
 notes = """
+2026-09-11 (a bundle signs its own metadata): bundle create embedded the
+--tuf-dir repo's targets.json verbatim. That file lists that repo's
+current set, so a bundle whose closure spans the chain -- a pkg build
+output plus its libc from Sandcastle -- travelled with its dependencies
+unlisted, and the repo `bundle install` populates reads that list as its
+current set: composing from the extracted repo failed with "no candidate
+provides soname:libc.so.6" while glibc sat on disk beside it.
+
+It now writes targets/snapshot/timestamp as the bundle is written, over
+exactly the manifests it carries, signed with the build key or
+--sign-key (32 raw bytes, the `pkg sign --key` format). --tuf-dir keeps
+one job -- supplying the roots when --closure is omitted -- and is no
+longer required with --closure; nothing is copied out of it. The shape
+mirrors repo-server's roll; the versions are 1 and the expiry is the
+same far future, since a bundle is written once. root.json still never
+travels, so the metadata says what the bundle carries, never whether to
+trust it (docs/design/format.md, offline-update.md).
+
+Verified on the which output repo: bundle install into an empty repo
+with no repos configured now lists which/bin AND glibc/lib, composes a
+root from the bundle alone, and the binary runs out of it -- through the
+loader, since a closure over runtime requires carries no `filesystem`
+and so no /lib64 -> usr/lib. Tests: the signed metadata lists every
+manifest and chains snapshot/timestamp by digest; a bundle spanning two
+configured repos lists both in its own targets.json; a machine with no
+key is told to run pkg keygen.
+
 2026-09-11 (bundle create --from-repo-dir; roots checked by the build
 they sign): `--from-repo-dir DIR` puts a local repo -- a `pkg build`
 output -- on top of the configured chain for that one command, as a

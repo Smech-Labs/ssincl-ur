@@ -974,11 +974,20 @@ pub struct BundleCreateArgs {
     pub closure: Vec<String>,
     #[arg(
         long,
-        required_unless_present = "from_repo_dir",
-        help = "Directory holding targets.json / snapshot.json / timestamp.json. \
-                Defaults to <from-repo-dir>/metadata."
+        required_unless_present_any = ["from_repo_dir", "closure"],
+        help = "Repo metadata directory the roots are read from when --closure is \
+                omitted: every package its targets.json lists. Defaults to \
+                <from-repo-dir>/metadata. The bundle's own metadata is signed at \
+                bundle time, never copied from here."
     )]
     pub tuf_dir: Option<PathBuf>,
+    #[arg(
+        long = "sign-key",
+        value_name = "FILE",
+        help = "Ed25519 private key (32 raw bytes) to sign the bundle's TUF \
+                metadata with. Defaults to the `pkg keygen` build key."
+    )]
+    pub sign_key: Option<PathBuf>,
     #[arg(
         long = "from-repo-dir",
         value_name = "DIR",

@@ -10,6 +10,8 @@ pkg-bundle \- produce or install an offline .pkgtar bundle
 .IR DIR ]
 .RB [ \-\-closure
 .IR SPEC ]...
+.RB [ \-\-sign\-key
+.IR FILE ]
 .br
 .B pkg bundle install
 .I bundle
@@ -25,9 +27,22 @@ removable media, a machine on a network that cannot reach the repository
 server.
 .SS create
 Resolves a closure through the repository chain, collects every manifest and
-payload in it, and writes them alongside the TUF metadata from
-.B \-\-tuf\-dir
-into one archive. The chain is the configured one, from
+payload in it, and writes them into one archive alongside TUF metadata signed
+as the bundle is written, listing exactly the manifests it carries. That
+metadata is what a repository populated by
+.B "bundle install"
+reads as its current set, which is why it is generated rather than copied from
+a repository: a repository's own
+.I targets.json
+names that repository's current set, so a closure spanning a chain would travel
+with its dependencies unlisted. It says what the bundle carries, never whether
+to trust it --
+.I root.json
+does not travel in a bundle. The key is the
+.BR pkg-keygen (1)
+build key unless
+.B \-\-sign\-key
+names another. The chain is the configured one, from
 .IR /etc/pkg/repos.d ;
 when nothing is configured, it is the single local repository at
 .BR \-\-repo .
@@ -128,20 +143,26 @@ unless one is given. Cannot be combined with
 which replaces the configured chain rather than adding to it.
 .TP
 .BI \-\-tuf\-dir " DIR"
-Directory holding
-.IR targets.json ,
-.I snapshot.json
-and
-.I timestamp.json
-to embed, normally a repository's
+A repository's
 .I metadata/
-directory. Required unless
-.B \-\-from\-repo\-dir
-is given. Without
-.BR \-\-closure ,
-its
+directory, whose
 .I targets.json
-also supplies the roots.
+supplies the roots when
+.B \-\-closure
+is omitted. Required unless
+.B \-\-from\-repo\-dir
+or
+.B \-\-closure
+is given. Nothing from it is embedded: the bundle's metadata is signed at
+bundle time.
+.TP
+.BI \-\-sign\-key " FILE"
+Ed25519 private key, 32 raw bytes, to sign the bundle's TUF metadata with --
+the format
+.BR pkg-sign (1)
+reads. Defaults to the
+.BR pkg-keygen (1)
+build key.
 .TP
 .BI \-\-closure " SPEC"
 Repeatable. The roots of the closure. Omitted: every package the
@@ -238,9 +259,9 @@ pkg \-\-repo /var/lib/pkg/repo bundle install /mnt/usb/console.pkgtar
 pkg \-\-repo /var/lib/pkg/repo install +console
 .EE
 .SH EXIT STATUS
-0 on success, 1 on any failure: an unresolvable closure, a held set member, a
-version-pinned spec, a root the chain resolves to another build, a missing
-payload, a malformed bundle, or a write error.
+0 on success, 1 on any failure: no signing key, an unresolvable closure, a held
+set member, a version-pinned spec, a root the chain resolves to another build,
+a missing payload, a malformed bundle, or a write error.
 .SH SEE ALSO
 .BR pkg (1),
 .BR pkg-build (1),
