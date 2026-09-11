@@ -3,7 +3,6 @@ use std::fs::File;
 use std::io::{BufWriter, Read};
 use std::path::Path;
 
-use pkg_install::PayloadStore;
 use pkg_resolve::{Goal, Resolver};
 use pkg_tar::{Closure, Sha256, TufSnapshot};
 
@@ -11,7 +10,6 @@ use crate::cli::{BundleCreateArgs, BundleInstallArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::sets::expand_set_specs;
 use crate::common::subpkg::expand_goals;
-use crate::common::store::FilesystemStore;
 use crate::common::verbose;
 
 pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
@@ -44,9 +42,10 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
         .map_err(|e| Error::Resolve(e.to_string()))?;
     p.done_with(format!("{} package(s)", resolved.install.len()));
 
-    let store = FilesystemStore {
-        dir: ctx.payload_dir.clone(),
-    };
+    // The same store `install` fetches through: a closure resolved across a
+    // chain has payloads in every repo of it, local or remote, and the bare
+    // --payload-dir holds none of a configured chain's.
+    let store = crate::common::payload_store_for(ctx)?;
     let mut manifests = Vec::with_capacity(resolved.install.len());
     let mut data_blobs: HashMap<Sha256, Vec<u8>> = HashMap::new();
     let p = verbose::phase(format!("collect {} payload(s)", resolved.install.len()));

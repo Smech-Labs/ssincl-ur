@@ -249,6 +249,70 @@ fn bundle_create_reads_blobs_from_canonical_layout() {
 }
 
 #[test]
+fn bundle_create_reads_blobs_from_a_configured_path_repo() {
+    // Regression: bundle create read blobs from --payload-dir alone, so a
+    // closure resolved through a configured chain -- a `pkg build` output
+    // repo in repos.d -- could not be bundled. --repo points at an empty
+    // dir here, which is where the old code looked.
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("local");
+    let empty = tmp.path().join("empty");
+    let repos_d = tmp.path().join("repos.d");
+    let tuf_dir = tmp.path().join("tuf");
+    for d in [&repo_root, &empty, &repos_d] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let content = b"built-locally";
+    let (manifest, payload_bytes) = build_payload(
+        manifest_with_one_file("hello", "1.0.0", "/usr/bin/hello", content),
+        "/usr/bin/hello",
+        content,
+    );
+    write_manifest_canonical(&repo_root, &manifest);
+    write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload_bytes);
+    write_valid_tuf_dir(&tuf_dir);
+    std::fs::write(
+        repos_d.join("10-local.toml"),
+        format!(
+            "name = \"local\"\npath = \"{}\"\npriority = 10\nenabled = true\n",
+            repo_root.display()
+        ),
+    )
+    .unwrap();
+
+    let out_path = tmp.path().join("hello.pkgtar");
+    let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(&repos_d)
+        .args([
+            "--repo",
+            empty.to_str().unwrap(),
+            "bundle",
+            "create",
+            "--output",
+            out_path.to_str().unwrap(),
+            "--closure",
+            "hello",
+            "--tuf-dir",
+            tuf_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn pkg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let f = std::fs::File::open(&out_path).unwrap();
+    let mut reader = pkg_tar::read_bundle(f).unwrap();
+    let extract_root = tmp.path().join("extracted");
+    std::fs::create_dir_all(&extract_root).unwrap();
+    reader.extract_to_repo(&extract_root).unwrap();
+    let blob = repo_layout::data_path(&extract_root, &manifest.payload.sha256).unwrap();
+    assert_eq!(std::fs::read(&blob).unwrap(), payload_bytes);
+}
+
+#[test]
 fn dry_run_install_with_only_repo_flag_uses_canonical_root_for_blobs() {
     // --payload-dir omitted: Ctx defaults to --repo, and the plan
     // should still surface a FetchSpec pointing at the canonical blob.

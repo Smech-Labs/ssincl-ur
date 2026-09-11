@@ -4,6 +4,18 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 89
 last_updated = "2026-09-11"
 notes = """
+2026-09-11 (bundle create fetches through the chain): it collected
+payloads from a FilesystemStore on --payload-dir (default
+/var/lib/pkg/repo), so it could bundle nothing a configured chain holds --
+not the distro repos, and not a chained `pkg build` output repo. It now
+uses payload_store_for, the store install fetches through. Verified by
+bundling base/which from a pkg build repo chained above Sandcastle: the
+.pkgtar carries which/bin from the local repo and glibc/lib from
+Sandcastle, with the local repo's TUF metadata. (pkg-tar checks that
+metadata's structure, not that it lists every manifest, so a cross-repo
+closure under one --tuf-dir is accepted as before; the per-manifest
+signature is what `offline upgrade` trusts.)
+
 2026-09-11 (pkg build: a recipe dir into a signed local repo): the
 contributor MVP. `pkg keygen` writes the per-contributor key
 ($XDG_CONFIG_HOME/pkg/build.key, 0600, the `pkg sign --key` format);
