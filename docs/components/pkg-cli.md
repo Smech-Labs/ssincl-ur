@@ -47,6 +47,10 @@ pkg offline upgrade <bundle>               # air-gapped: converge
 
 pkg sign  <pkg-meta>  --key <keyfile>
 pkg verify-sig <pkg-meta>
+
+pkg keygen [--force]                       # -> $XDG_CONFIG_HOME/pkg/build.key
+pkg build <recipe-dir> --out <repo-dir>    # local build into a signed local repo
+pkg provenance rebuild <name|pkg-meta>     # verifying replay of a published build
 ```
 
 Output: human-readable by default; `--json` for structured output (machine consumption, CI integrations, pkg-cli embedded in scripts). Tracing goes to stderr under `-v`/`-vv`/`-vvv` (outcome / progress / per-item waterfall) so stdout stays parseable at any level; the contract and the per-command map are in `pkg-cli/VERBOSITY.md`.
@@ -159,6 +163,30 @@ A `+name` spec is a **set**: a named, unversioned member list resolved against t
 - **Coverage credits, it does not subtract.** A row two sets both name is credited to both and hidden once, so a `+set` row reports the same `installed/total` member fraction `list-sets` prints for that set -- the two commands cannot disagree. The fractions therefore do not sum to the rows the collapse removed; that is the price of each number being a fact about its own set rather than about claim order.
 - **Labelling reads are cache-first and survive an unreachable repo.** The repo column and the set overlay decorate a listing; they do not decide what to install. So `repo_owners`/`repo_sets` go through the per-user metadata cache (one `timestamp.json` GET per repo when nothing rolled, down from a full refresh each), degrade per repo rather than per chain, and fall back to previously-verified bytes with a warning when a repo cannot be reached. Only transport failures qualify -- a bad signature, hash mismatch or timestamp rollback is a trust failure and still surfaces. `pkg list` used to die on a network error while answering a question about `/var/lib/pkg`, which also made a configured-but-down repo worse off than one never configured.
 - **`--collapse` is an ordered knob, not a pair of booleans.** `sets` (default) > `main` > `none`, each subsuming the one below. It is a human-presentation flag: JSON is always the flat per-subpkg list and always carries `covered_by` plus the set summaries, because attribution never removes a row and so must not depend on how a human wanted the output shaped. `--all` defaults to `main` -- your selection roots explain your machine, not the chain's catalogue.
+
+## Local builds: `pkg build`
+
+The contributor entry point: build a recipe directory on your own machine and get a signed local repo out, installable with the ordinary verbs and bundleable into a `.pkgtar`. It is not the verifying replay -- that is `pkg provenance rebuild`, which runs no policy and replays a published build's pinned inputs ([`docs/design/buildroot-attestation.md`](../design/buildroot-attestation.md)). `pkg build` runs the policy against whatever the chain resolves today and produces a new artifact.
+
+```
+pkg keygen [--force]
+pkg build <recipe-dir> --out <repo-dir> [--with <spec>]... [--trust-key <hex>]...
+                       [--work <dir>] [--keep] [--replace]
+```
+
+- **A build needs a key, and `pkg build` never invents one.** The key lives at `$XDG_CONFIG_HOME/pkg/build.key` (`~/.config/pkg/build.key`): 32 raw Ed25519 seed bytes, mode 0600, the same format `pkg sign --key` reads. `pkg build` refuses without it and names `pkg keygen`, which writes it and refuses to overwrite one without `--force`. A throwaway per-build key would make every build a new, unrelated trust root; one key per contributor is what lets a consumer pin a repo once.
+- **The buildroot resolves from the configured chain.** The sysroot is assembled from the same repos `pkg install` uses -- configured `repos.d`, or `--repo-url`/`--tuf-root` -- never from the host's `/usr`. Its goals:
+  - the published **`+build`** set -- the build floor;
+  - **`+build-<probe>`** for the recipe's winning probe, when the chain defines one (`+build-rustcrate`, `+build-pep517`); a probe with no set needs nothing past the floor;
+  - `[build_deps] needed` -- the compile-against deps -- and `--with` specs;
+  - `[build_deps] host_only`;
+  - `elfutils` whenever the build strips, as the dispatcher adds it.
+- **The subpkgs a bare name takes follow `buildroot.toml`, not install.** A bare `+build`, `+build-<probe>` or `host_only` name means host content (`bin`, `data`, `lib`), never `dev`, because the floor and host tools are executed, not compiled against; a bare `needed` or `--with` name means every build-relevant subpkg (all but `debug`, `debugsrc`, `source`, `mod`, `man`, `info`, `doc`, `lang`), `dev` included. A `name/subpkg` coordinate is taken verbatim, which is how the floor opts in `glibc/dev`. These are the dispatcher's `[floor].base` rules, so the dispatcher can read the same set.
+- **The closure is over runtime `Requires`** (`ResolveMode::Build`), resolved by named pointer like any artifact build, and a member no repo pins is fatal, as for compose. `pkgconfig:` build deps (the `-sys` crate pass) are refused for now.
+- **The sysroot is composed, not installed.** compose-fhs materializes the closure at `<work>/sysroot`, verifying every manifest's signature against the keys that signed this system's installed packages plus any `--trust-key` -- the trust rule of `pkg offline upgrade`. `/etc/passwd` and `/etc/group` are generated from the floor's own `sysusers.d` by the host's `systemd-sysusers --root`, as the dispatcher's worker does.
+- **One build, no reproducibility gate.** The build runs the canonical `pkg-build` phases once. Proving reproduction is the farm's job and `rebuild`'s.
+- **The output is a real repo.** Every subpackage is published into `--out` through repo-server, manifests and TUF metadata signed with the build key; the first build writes `metadata/1.root.json`, and that file is the trust anchor a consumer pins. The repo's provisional pins name the built N-V-R, so the chain resolves it like any other. A second build of the same N-V-R with different bytes is refused, as a published repo must -- bump `release`, or pass `--replace` to retract the old build first.
+- **Scratch lives on disk, not `/tmp`.** Sysroot, source cache and build tree go under `$XDG_CACHE_HOME/pkg/build/<name>-<version>-<release>` unless `--work` names another place. They are removed after a successful build unless `--keep`, and kept after a failed one so it can be inspected.
 
 ## Offline updates
 

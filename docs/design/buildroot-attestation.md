@@ -16,8 +16,8 @@ text, GC'd with the work dir, and not even hash-pinned, so it cannot
 distinguish two builds of the same N-V-R with different content. This
 document specifies the record that closes that gap, the content-hash DAG
 it forms, where it is stored and signed, how the seed transition retires
-the Fedora floor from steady-state builds, and how `pkg build` consumes
-the record to verify an offline reproduction.
+the Fedora floor from steady-state builds, and how `pkg provenance
+rebuild` consumes the record to verify an offline reproduction.
 
 Adjacent documents:
 
@@ -36,7 +36,7 @@ Adjacent documents:
 
 ## Goal: verifiable offline reproduction
 
-The end state is: a user runs `pkg build <recipe>` on their own machine,
+The end state is: a user runs `pkg provenance rebuild <package>` on their own machine,
 offline except for fetching signed bytes from a published repo, and gets
 a payload byte-identical to the one we published. For that to be
 possible, four things must be obtainable and pinned:
@@ -141,7 +141,7 @@ resolved floor policy, audit-only) -- are deferred to a later schema bump,
 added when a consumer needs them; none are load-bearing for replay, which
 uses the pinned `[[input]]` set. `schema = 2` adds `[[license_ref]]` (see
 "License references" below) -- the first consumer-driven bump, surfaced when
-`pkg build` reproduction showed the license-reference corpus is an
+`pkg provenance rebuild` reproduction showed the license-reference corpus is an
 unpinned input that perturbs output. `schema = 3` adds `[[source]]` (see
 "Source archives" below) -- the upstream source archives the build consumed,
 so a consumer can fetch the exact source it was built from. Older records
@@ -379,7 +379,7 @@ list until the paths became compiled-in constants; see
 ### Replay uses the input list, not the policy
 
 The load-bearing design choice: a verifier reproduces our **result**, not
-our **policy**. To rebuild, `pkg build` installs exactly the artifacts in
+our **policy**. `pkg provenance rebuild` installs exactly the artifacts in
 `[[input]]` (fetched by `payload_sha`), it does **not** re-run our floor
 resolution (`buildroot.toml` `[floor].base`, `[probe_tools]`, cross-recipe
 `needed` enumeration). `floor_policy_sha`, `winning_probe`, and the
@@ -675,16 +675,19 @@ After the transition, every `Base` build's buildroot attestation roots in
 the published, signed `Buildroot-N.R`, and the "we secretly depend on
 Fedora for routine builds" property is gone.
 
-## The consumer: `pkg build`
+## The consumer: `pkg provenance rebuild`
 
-`pkg-cli` today has no `build` subcommand and no `pkg-build` dependency;
-the hermetic local-build path (`pkg-build::build_hermetic`) is specced in
-[`buildroot.md`](buildroot.md) but unimplemented. The buildroot
-attestation is what makes a *verifying* local build tractable, because
-the consumer replays a pinned input set instead of re-deriving a floor:
+The verifying replay is `pkg provenance rebuild`. It is deliberately not
+`pkg build` ([`pkg-cli.md`](../components/pkg-cli.md), "Local builds"):
+`pkg build` builds a recipe against whatever the chain resolves today --
+it runs our *policy* (the published `+build` floor, the recipe's
+`[build_deps]`) and produces a new artifact. `rebuild` runs no policy. It
+replays a pinned input set, which is what makes a *verifying* local
+build tractable, and answers only whether a published artifact
+reproduces:
 
 ```
-pkg build <recipe> --repo-url <signed-repo> --tuf-root <root.json>
+pkg provenance rebuild <name | pkg-meta> [--recipe <dir>]
   1. Resolve the recipe N-V-R; read its provenance stub, fetch the record
      blob by SHA, verify its signature, confirm the target payload is in
      the record's [[output]].
@@ -724,8 +727,8 @@ and one from a pinned list.
    attestation a GC root; add the reproduction-completeness check.
 3. **Seed transition.** Publish a native seed with a real trust root;
    point `dev` at it; document the demotion of fc43 to genesis.
-4. **`pkg build` consumer.** Fetch-by-hash replay + verify. Depends on
-   1--3.
+4. **`pkg provenance rebuild` consumer.** Fetch-by-hash replay + verify.
+   Depends on 1--3.
 5. **License-reference pinning (schema 2).** Surface the operator
    reference texts a build used (`autobuilder-core`/`autobuilder-license`
    report them from the `LicenseReport`), emit them as `[[license_ref]]`,
@@ -736,8 +739,8 @@ and one from a pinned list.
 
 ## Anti-patterns to avoid
 
-- **Replaying the policy instead of the pinned list.** If `pkg build`
-  re-ran floor resolution, every `buildroot.toml`/`probe_tools` change
+- **Replaying the policy instead of the pinned list.** If `pkg provenance
+  rebuild` re-ran floor resolution, every `buildroot.toml`/`probe_tools` change
   would silently invalidate old attestations. Replay the recorded
   inputs; treat policy fields as audit-only.
 - **Recording names without hashes.** The existing build-log lines are
@@ -768,7 +771,7 @@ and one from a pinned list.
 
 ## Open questions (deferred, tracked here)
 
-- **Depth policy for `pkg build --verify`.** Default to Shallow (trust
+- **Depth policy for `pkg provenance rebuild`.** Default to Shallow (trust
   published inputs) with `--deep` to recurse, or default Deep? Shallow is
   the usable default; Deep is the audit mode.
 - **TUF rooting of the interim record.** Stub and record are stage-key

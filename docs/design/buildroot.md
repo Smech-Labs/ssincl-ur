@@ -53,6 +53,8 @@ The buildroot tmpdir lives on the host filesystem in a location chosen by `pkg-b
 
 The dispatcher's worker realizes this outside the `compose-fhs` path above: it materializes a floor (wholesale seed or curated `[floor].base`), layers the recipe's direct `needed`/`host_only`/probe-tool deps, then runs `pkg-resolve` to close that seed set under runtime `Requires` against the pinned overlay+floor chain -- staging any provider the floor does not already carry, with the floor treated as already-installed state (so floor-provided deps are never restaged). A provider that cannot be resolved is a hard error, never a silent omission. A build dep declared with a bare (non-coordinate) `package` capability is unsatisfiable here; the recipe linter (`deps-bare-package`) rejects it at authoring time (see [`recipes.md`](recipes.md), [`format.md`](format.md)).
 
+A contributor's `pkg build` cannot read the dispatcher's `buildroot.toml`, so the floor reaches it as a published set: `+build` carries `[floor].base`, and `+build-<probe>` carries a probe's `[probe_tools]` entry. The client resolves floor, probe tools and the recipe's build deps as one closure against its configured chain and composes it with compose-fhs ([`pkg-cli.md`](../components/pkg-cli.md), "Local builds"). Until the dispatcher reads its floor from the same sets, `buildroot.toml` and the sets are kept in step by hand.
+
 ### Floor vs build deps: two levers, different scopes
 
 `[floor].base` and a recipe's `[build_deps]` are not interchangeable, and the difference is a scope difference by design:
