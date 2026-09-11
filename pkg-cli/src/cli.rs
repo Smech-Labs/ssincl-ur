@@ -189,6 +189,8 @@ pub enum Command {
     Sign(SignArgs),
     #[command(about = "Verify the signature on a pkg-meta manifest")]
     VerifySig(VerifySigArgs),
+    #[command(about = "Create the key pkg build signs with ($XDG_CONFIG_HOME/pkg/build.key)")]
+    Keygen(KeygenArgs),
 
     #[command(about = "List or inspect package sets (+name) published across the repo chain")]
     Set(SetArgs),
@@ -1094,4 +1096,14 @@ pub struct SignArgs {
 pub struct VerifySigArgs {
     #[arg(required = true, help = "Path to a pkg-meta TOML file")]
     pub manifest: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub struct KeygenArgs {
+    #[arg(
+        long,
+        help = "Replace an existing key. Every repo already signed with the old \
+                key then needs its trust anchor re-pinned by whoever consumes it."
+    )]
+    pub force: bool,
 }

@@ -515,6 +515,19 @@ The manifest at `<path>` is rewritten in canonical form with the new
 
 A failed verification exits non-zero with the error envelope.
 
+## `pkg keygen [--force]`
+
+```
+{
+  "ok": true,
+  "path":       "<$XDG_CONFIG_HOME/pkg/build.key>",
+  "public_key": "<hex-64>"
+}
+```
+
+An existing key without `--force` exits non-zero with the error envelope
+and leaves the key untouched.
+
 ## `pkg verify <name> [--root <dir>] [--quiet]`
 
 ```

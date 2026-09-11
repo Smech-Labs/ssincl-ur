@@ -13,6 +13,7 @@ mod completion;
 mod compose;
 mod info;
 mod install;
+mod keygen;
 mod list;
 mod offline;
 mod provenance;
@@ -63,6 +64,8 @@ pub enum Error {
     Sign(String),
     #[error("provenance: {0}")]
     Provenance(String),
+    #[error("build: {0}")]
+    Build(String),
     #[error("set: {0}")]
     Set(String),
     #[error("repo: {0}")]
@@ -226,6 +229,7 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
         },
         Command::Sign(a) => sign::run(ctx, a),
         Command::VerifySig(a) => verify_sig::run(ctx, a),
+        Command::Keygen(a) => keygen::run(ctx, a),
         Command::Set(a) => match a.cmd {
             // `pkg set list` is the older spelling of `pkg list-sets --all`.
             SetCmd::List => set::list(ctx, ListSetsArgs { all: true }),
