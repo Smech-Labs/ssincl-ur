@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use pkg_resolve::{Goal, Resolver};
+use pkg_resolve::{Goal, PackageId, RepoIndex, Resolver};
 use pkg_tar::{Closure, Sha256, TufSnapshot};
 use repo_layout::PkgsTarget;
+use sha2::Digest;
 
 use crate::cli::{BundleCreateArgs, BundleInstallArgs};
 use crate::cmd::{Ctx, Error};
@@ -13,7 +14,27 @@ use crate::common::sets::expand_set_specs;
 use crate::common::subpkg::expand_goals;
 use crate::common::verbose;
 
+/// The chain name `--from-repo-dir` gives the repo it adds.
+const FROM_REPO_DIR: &str = "from-repo-dir";
+
+/// A root read from targets.json: the package it names, and the digest of
+/// the pkg-meta bytes targets.json signs for it -- the build's identity.
+#[derive(Debug)]
+struct Root {
+    target: PkgsTarget,
+    meta_sha256: String,
+}
+
 pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
+    let from_dir_ctx;
+    let ctx = match &args.from_repo_dir {
+        Some(dir) => {
+            from_dir_ctx = with_repo_dir_on_top(ctx, dir)?;
+            &from_dir_ctx
+        }
+        None => ctx,
+    };
+    let tuf_dir = tuf_dir_for(&args)?;
     // Current-only, not the full-history walk. A bundle is an offline
     // artifact someone unpacks and then updates, so it must carry the set the
     // pointer names -- the walk also sees every superseded subpkg still in the
@@ -21,16 +42,16 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     // BundleCreateArgs has no version-pinning flag, so nothing here wants
     // history.
     // Read first, so a wrong --tuf-dir fails before a whole chain resolve.
-    let snapshot = read_tuf(&args.tuf_dir)?;
+    let snapshot = read_tuf(&tuf_dir)?;
     let roots = if args.closure.is_empty() {
-        repo_roots(&snapshot.targets, &args.tuf_dir)?
+        repo_roots(&snapshot.targets, &tuf_dir)?
     } else {
         Vec::new()
     };
     let specs: Vec<String> = if args.closure.is_empty() {
         roots
             .iter()
-            .map(|t| format!("{}/{}", t.name, t.subpkg))
+            .map(|r| format!("{}/{}", r.target.name, r.target.subpkg))
             .collect()
     } else {
         args.closure.clone()
@@ -38,6 +59,7 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     let p = verbose::phase(format!("repo local {} (current)", ctx.repo_dir.display()));
     let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
     p.done_with(format!("{} ids", repo_idx.ids().count()));
+    check_roots(&roots, &repo_idx, &tuf_dir)?;
     // Expand `+name` set references. An offline bundle must be complete, so a
     // held member (no repo pins it) is fatal, as for compose.
     let expansion = expand_set_specs(ctx, &specs)?;
@@ -57,7 +79,6 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
         .resolve(&goals)
         .map_err(|e| Error::Resolve(e.to_string()))?;
     p.done_with(format!("{} package(s)", resolved.install.len()));
-    check_roots(&roots, &resolved, &args.tuf_dir)?;
 
     // The same store `install` fetches through: a closure resolved across a
     // chain has payloads in every repo of it, local or remote, and the bare
@@ -139,18 +160,63 @@ pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
     Ok(())
 }
 
+fn tuf_dir_for(args: &BundleCreateArgs) -> Result<PathBuf, Error> {
+    args.tuf_dir
+        .clone()
+        .or_else(|| args.from_repo_dir.as_ref().map(|d| d.join("metadata")))
+        .ok_or_else(|| Error::InvalidArg("--tuf-dir is required without --from-repo-dir".into()))
+}
+
+/// `--from-repo-dir`: the repo goes on top of the configured chain for this
+/// one command, as a `path` drop-in with the highest priority would. Bundling
+/// a `pkg build` output then needs no repos.d edit.
+fn with_repo_dir_on_top(ctx: &Ctx, dir: &Path) -> Result<Ctx, Error> {
+    if !ctx.repo_url.is_empty() {
+        return Err(Error::InvalidArg(
+            "--from-repo-dir adds to the configured repos and --repo-url replaces them; \
+             use one or the other"
+                .into(),
+        ));
+    }
+    let dir = std::fs::canonicalize(dir).map_err(|source| Error::Io {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let mut ctx = ctx.clone();
+    let priority = ctx.configured.iter().map(|r| r.priority).max().unwrap_or(0) + 10;
+    ctx.configured.insert(
+        0,
+        crate::common::repos::RepoConfig {
+            name: FROM_REPO_DIR.to_string(),
+            url: None,
+            tuf_root: None,
+            path: Some(dir),
+            priority,
+            enabled: true,
+            consumes: Vec::new(),
+            stream: None,
+        },
+    );
+    Ok(ctx)
+}
+
 /// With no --closure the roots are everything the bundled repo ships now: each
 /// pkg-meta its signed targets.json lists. That file carries only the current
 /// set -- history is archive.json -- so a superseded build is never a root.
-fn repo_roots(targets: &[u8], tuf_dir: &Path) -> Result<Vec<PkgsTarget>, Error> {
+fn repo_roots(targets: &[u8], tuf_dir: &Path) -> Result<Vec<Root>, Error> {
     let path = tuf_dir.join("targets.json");
     let signed = pkg_tuf::Signed::<pkg_tuf::Targets>::parse(targets)
         .map_err(|e| Error::Bundle(format!("{}: {e}", path.display())))?;
-    let roots: Vec<PkgsTarget> = signed
+    let roots: Vec<Root> = signed
         .signed
         .targets
-        .keys()
-        .filter_map(|k| repo_layout::parse_pkgs_target_key(k))
+        .iter()
+        .filter_map(|(k, tf)| {
+            Some(Root {
+                target: repo_layout::parse_pkgs_target_key(k)?,
+                meta_sha256: tf.hashes.get("sha256")?.clone(),
+            })
+        })
         .collect();
     if roots.is_empty() {
         return Err(Error::Bundle(format!(
@@ -162,27 +228,32 @@ fn repo_roots(targets: &[u8], tuf_dir: &Path) -> Result<Vec<PkgsTarget>, Error> 
     Ok(roots)
 }
 
-/// A root from targets.json names a build, not just a package, so the chain
-/// must resolve it to exactly that N-V-R. When it does not, the repo is not in
-/// the chain or a higher repo shadows the name, and the bundle would carry
-/// somebody else's build under this repo's metadata.
-fn check_roots(
-    roots: &[PkgsTarget],
-    resolved: &pkg_resolve::Closure,
-    tuf_dir: &Path,
-) -> Result<(), Error> {
+/// A root from targets.json names a build, so the chain must offer exactly
+/// that build for it: the pkg-meta whose digest targets.json signs. A matching
+/// N-V-R is not enough -- two repos routinely carry one N-V-R with different
+/// bytes. When the chain offers another build, or none, the repo is not in the
+/// chain or a higher repo shadows the name, and the bundle would carry somebody
+/// else's build under this repo's metadata.
+///
+/// Checked against the current index before resolving: it offers the one build
+/// per id a root goal resolves to, and checking first names the cause before
+/// spec expansion trips over a subpkg the shadowing repo does not ship.
+fn check_roots(roots: &[Root], idx: &RepoIndex, tuf_dir: &Path) -> Result<(), Error> {
     let off: Vec<String> = roots
         .iter()
-        .filter_map(|t| {
+        .filter_map(|r| {
+            let t = &r.target;
             let want = format!("{}/{} {}-{}", t.name, t.subpkg, t.version, t.release);
-            let got = resolved
-                .install
-                .iter()
-                .find(|s| s.id.name == t.name && s.id.subpkg == t.subpkg);
-            match got {
-                Some(s) if s.version == t.version && s.release.to_string() == t.release => None,
-                Some(s) => Some(format!("{want} (the chain resolves {})", s.nvr())),
-                None => Some(format!("{want} (not in the resolved closure)")),
+            let offered = idx.candidates(&PackageId::new(t.name.as_str(), t.subpkg.as_str()));
+            if offered.iter().any(|m| meta_sha256(m) == r.meta_sha256) {
+                return None;
+            }
+            match offered.first() {
+                Some(m) => Some(format!(
+                    "{want} (the chain resolves another build: {}-{})",
+                    m.package.version, m.package.release
+                )),
+                None => Some(format!("{want} (the chain does not carry it)")),
             }
         })
         .collect();
@@ -191,10 +262,17 @@ fn check_roots(
     }
     Err(Error::Bundle(format!(
         "the chain does not resolve the packages {} lists to those builds -- \
-         configure that repo in repos.d, above the repos it builds on: {}",
+         configure that repo in repos.d, above the repos it builds on, or pass \
+         --from-repo-dir: {}",
         tuf_dir.display(),
         off.join(", ")
     )))
+}
+
+/// Published pkg-meta bytes are the manifest's canonical form, so this is the
+/// digest targets.json signs for it.
+fn meta_sha256(m: &pkg_format::Manifest) -> String {
+    hex::encode(sha2::Sha256::digest(pkg_format::canonical_bytes(m)))
 }
 
 pub(crate) fn read_tuf(dir: &Path) -> Result<TufSnapshot, Error> {
@@ -215,16 +293,51 @@ pub(crate) fn read_tuf(dir: &Path) -> Result<TufSnapshot, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pkg_resolve::{PackageId, Selected};
+    use pkg_format::{
+        Deps, Drops, License, Manifest, MultiInstallable, PackageHeader, PayloadRef, Signature,
+    };
 
-    fn targets_json(keys: &[&str]) -> Vec<u8> {
+    fn manifest(name: &str, subpkg: &str, version: &str, release: u32, payload: &str) -> Manifest {
+        Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: subpkg.into(),
+                version: version.into(),
+                release,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: payload.repeat(32),
+                size: 0,
+            },
+            deps: Deps::default(),
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Drops::default(),
+            license: License {
+                spdx: "MIT".into(),
+                files: Vec::new(),
+            },
+            files: Vec::new(),
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        }
+    }
+
+    fn targets_json(entries: &[(&str, &str)]) -> Vec<u8> {
         let mut t = pkg_tuf::Targets::new(1, "2099-01-01T00:00:00Z".to_string());
-        for k in keys {
+        for (k, sha) in entries {
+            let mut hashes = std::collections::BTreeMap::new();
+            hashes.insert("sha256".to_string(), sha.to_string());
             t.targets.insert(
                 (*k).to_string(),
                 pkg_tuf::TargetFile {
                     length: 0,
-                    hashes: Default::default(),
+                    hashes,
                     custom: None,
                 },
             );
@@ -237,46 +350,49 @@ mod tests {
         .unwrap()
     }
 
-    fn root(name: &str, subpkg: &str, version: &str, release: &str) -> PkgsTarget {
-        PkgsTarget {
-            name: name.into(),
-            subpkg: subpkg.into(),
-            version: version.into(),
-            release: release.into(),
-            arch: "x86_64".into(),
-        }
-    }
-
-    fn closure(selected: &[(&str, &str, &str, u32)]) -> pkg_resolve::Closure {
-        pkg_resolve::Closure {
-            install: selected
-                .iter()
-                .map(|(n, s, v, r)| Selected::new(PackageId::new(*n, *s), *v, *r, "00"))
-                .collect(),
-            remove: Vec::new(),
-            upgrade: Vec::new(),
+    fn root_for(m: &Manifest, meta_sha256: String) -> Root {
+        Root {
+            target: PkgsTarget {
+                name: m.package.name.clone(),
+                subpkg: m.package.subpkg.clone(),
+                version: m.package.version.clone(),
+                release: m.package.release.to_string(),
+                arch: m.package.arch.clone(),
+            },
+            meta_sha256,
         }
     }
 
     #[test]
     fn the_roots_are_every_pkg_meta_targets_json_lists() {
         let bytes = targets_json(&[
-            "pkgs/which/bin/2.25/9/x86_64/pkg-meta",
-            "pkgs/which/lang/de/2.25/9/noarch/pkg-meta",
-            "metadata/provisional_pins.json",
-            "archive.json",
+            ("pkgs/which/bin/2.25/9/x86_64/pkg-meta", "aa"),
+            ("pkgs/which/lang/de/2.25/9/noarch/pkg-meta", "bb"),
+            ("metadata/provisional_pins.json", "cc"),
+            ("archive.json", "dd"),
         ]);
         let roots = repo_roots(&bytes, Path::new("/r/metadata")).unwrap();
-        let ids: Vec<String> = roots
+        let got: Vec<(String, &str)> = roots
             .iter()
-            .map(|t| format!("{}/{}", t.name, t.subpkg))
+            .map(|r| {
+                (
+                    format!("{}/{}", r.target.name, r.target.subpkg),
+                    r.meta_sha256.as_str(),
+                )
+            })
             .collect();
-        assert_eq!(ids, ["which/bin", "which/lang/de"]);
+        assert_eq!(
+            got,
+            [
+                ("which/bin".to_string(), "aa"),
+                ("which/lang/de".to_string(), "bb")
+            ]
+        );
     }
 
     #[test]
     fn a_repo_that_ships_nothing_says_to_name_a_closure() {
-        let bytes = targets_json(&["metadata/provisional_pins.json"]);
+        let bytes = targets_json(&[("metadata/provisional_pins.json", "cc")]);
         let e = repo_roots(&bytes, Path::new("/r/metadata"))
             .unwrap_err()
             .to_string();
@@ -284,37 +400,34 @@ mod tests {
     }
 
     #[test]
-    fn a_root_must_resolve_to_the_build_the_repo_lists() {
-        let roots = [root("which", "bin", "2.25", "9")];
-        assert!(
-            check_roots(
-                &roots,
-                &closure(&[("which", "bin", "2.25", 9)]),
-                Path::new("/r")
-            )
-            .is_ok()
-        );
+    fn a_root_must_be_the_build_the_repo_signed() {
+        let ours = manifest("which", "bin", "2.25", 9, "d8");
+        let root = [root_for(&ours, meta_sha256(&ours))];
+        let idx = RepoIndex::from_manifests([ours.clone()]);
+        assert!(check_roots(&root, &idx, Path::new("/r")).is_ok());
 
-        let shadowed = check_roots(
-            &roots,
-            &closure(&[("which", "bin", "2.25", 8)]),
-            Path::new("/r"),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            shadowed.contains("2.25-9") && shadowed.contains("2.25-8"),
-            "{shadowed}"
-        );
-
-        let missing = check_roots(&roots, &closure(&[]), Path::new("/r"))
+        // The same N-V-R from another repo, built to different bytes: the
+        // case a version comparison waves through.
+        let theirs = RepoIndex::from_manifests([manifest("which", "bin", "2.25", 9, "b3")]);
+        let e = check_roots(&root, &theirs, Path::new("/r"))
             .unwrap_err()
             .to_string();
-        assert!(missing.contains("not in the resolved closure"), "{missing}");
+        assert!(
+            e.contains("which/bin 2.25-9 (the chain resolves another build: 2.25-9)"),
+            "{e}"
+        );
+
+        let e = check_roots(&root, &RepoIndex::new(), Path::new("/r"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("which/bin 2.25-9 (the chain does not carry it)"),
+            "{e}"
+        );
     }
 
     #[test]
     fn an_explicit_closure_has_no_roots_to_check() {
-        assert!(check_roots(&[], &closure(&[("zlib", "lib", "1", 1)]), Path::new("/r")).is_ok());
+        assert!(check_roots(&[], &RepoIndex::new(), Path::new("/r")).is_ok());
     }
 }

@@ -972,8 +972,21 @@ pub struct BundleCreateArgs {
                 Repeatable. Omitted: every package the --tuf-dir's repo currently ships."
     )]
     pub closure: Vec<String>,
-    #[arg(long, required = true, help = "Directory holding targets.json / snapshot.json / timestamp.json")]
-    pub tuf_dir: PathBuf,
+    #[arg(
+        long,
+        required_unless_present = "from_repo_dir",
+        help = "Directory holding targets.json / snapshot.json / timestamp.json. \
+                Defaults to <from-repo-dir>/metadata."
+    )]
+    pub tuf_dir: Option<PathBuf>,
+    #[arg(
+        long = "from-repo-dir",
+        value_name = "DIR",
+        help = "A local repo to bundle from -- a `pkg build --out` -- put on top of \
+                the configured repos for this command only, so it needs no repos.d \
+                entry. Its metadata/ is the --tuf-dir unless one is given."
+    )]
+    pub from_repo_dir: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]

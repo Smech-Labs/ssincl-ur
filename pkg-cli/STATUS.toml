@@ -4,6 +4,25 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 89
 last_updated = "2026-09-11"
 notes = """
+2026-09-11 (bundle create --from-repo-dir; roots checked by the build
+they sign): `--from-repo-dir DIR` puts a local repo -- a `pkg build`
+output -- on top of the configured chain for that one command, as a
+highest-priority `path` drop-in would, and makes DIR/metadata the
+--tuf-dir, so bundling a local build is one command with no repos.d
+edit. It refuses --repo-url, which replaces the configured chain rather
+than adding to it.
+
+The no---closure root check compared N-V-Rs only, and two repos routinely
+carry one N-V-R with different bytes: our which 2.25-9 and Sandcastle's
+2.25-9 differ, so bundling our repo's metadata with the repo left out of
+the chain would have passed the check and shipped Sandcastle's build. It
+now compares the digest of the canonical pkg-meta bytes with the one
+targets.json signs, and runs against the current index before resolving,
+so it names every root's real cause at once ("the chain resolves another
+build", "the chain does not carry it") instead of spec expansion failing
+first on a subpkg the shadowing repo does not ship. Verified both ways on
+the which output repo.
+
 2026-09-11 (bundle create: --closure is optional): with no --closure the
 roots are every pkg-meta the --tuf-dir's signed targets.json lists --
 everything that repo currently ships, every subpkg -- so a contributor

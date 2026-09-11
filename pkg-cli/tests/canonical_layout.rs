@@ -403,6 +403,144 @@ fn bundle_create_without_a_closure_bundles_everything_the_repo_ships() {
     assert_eq!(names, ["hello/bin"]);
 }
 
+/// Publish `hello/bin 1.0.0-1` carrying `content` into a signed repo at
+/// `repo_root`, the way `pkg build` publishes.
+fn publish_hello(repo_root: &std::path::Path, content: &[u8]) {
+    std::fs::create_dir_all(repo_root).unwrap();
+    let (manifest, payload_bytes) = build_payload(
+        manifest_with_one_file("hello", "1.0.0", "/usr/bin/hello", content),
+        "/usr/bin/hello",
+        content,
+    );
+    let payload_path = repo_root.with_extension("pkg-data");
+    std::fs::write(&payload_path, &payload_bytes).unwrap();
+    let item = repo_server::PublishItem {
+        name: "hello".into(),
+        subpkg: "bin".into(),
+        version: "1.0.0".into(),
+        release: 1,
+        arch: "x86_64".into(),
+        claimed_sha256: manifest.payload.sha256.clone(),
+        manifest_bytes: pkg_format::canonical_bytes(&manifest),
+        payload_path,
+    };
+    let mut current = std::collections::BTreeMap::new();
+    current.insert(
+        "hello".to_string(),
+        repo_server::Nvr {
+            version: "1.0.0".into(),
+            release: 1,
+        },
+    );
+    let (_, key) = pkg_sign::generate();
+    let signer = pkg_tuf::Signer::new(key).unwrap();
+    repo_server::Repo::open(repo_root)
+        .unwrap()
+        .publish_layer(
+            &[item],
+            Some(&repo_server::PinSet {
+                current,
+                ..Default::default()
+            }),
+            Some(&signer),
+        )
+        .unwrap();
+}
+
+fn bundled_names(bundle: &std::path::Path) -> Vec<String> {
+    let reader = pkg_tar::read_bundle(std::fs::File::open(bundle).unwrap()).unwrap();
+    reader
+        .manifests()
+        .iter()
+        .map(|m| format!("{}/{}", m.package.name, m.package.subpkg))
+        .collect()
+}
+
+#[test]
+fn bundle_create_from_repo_dir_needs_no_repos_d_entry() {
+    // The one-step contributor flow: no drop-in, no --tuf-dir, no --closure.
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("local");
+    let empty = tmp.path().join("empty");
+    let repos_d = tmp.path().join("repos.d");
+    for d in [&empty, &repos_d] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    publish_hello(&local, b"built-locally");
+
+    let out_path = tmp.path().join("all.pkgtar");
+    let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(&repos_d)
+        .args([
+            "--repo",
+            empty.to_str().unwrap(),
+            "bundle",
+            "create",
+            "--from-repo-dir",
+            local.to_str().unwrap(),
+            "--output",
+            out_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn pkg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(bundled_names(&out_path), ["hello/bin"]);
+}
+
+#[test]
+fn a_root_the_chain_resolves_to_another_build_is_refused() {
+    // Two repos carry hello 1.0.0-1 built to different bytes. Only `other` is
+    // configured, so the chain resolves its build -- the same N-V-R as the
+    // one `local` signs, which a version comparison would have waved through.
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("local");
+    let other = tmp.path().join("other");
+    let empty = tmp.path().join("empty");
+    let repos_d = tmp.path().join("repos.d");
+    for d in [&empty, &repos_d] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    publish_hello(&local, b"ours");
+    publish_hello(&other, b"theirs");
+    std::fs::write(
+        repos_d.join("10-other.toml"),
+        format!(
+            "name = \"other\"\npath = \"{}\"\npriority = 10\nenabled = true\n",
+            other.display()
+        ),
+    )
+    .unwrap();
+
+    let out_path = tmp.path().join("all.pkgtar");
+    let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(&repos_d)
+        .args([
+            "--repo",
+            empty.to_str().unwrap(),
+            "bundle",
+            "create",
+            "--tuf-dir",
+            local.join("metadata").to_str().unwrap(),
+            "--output",
+            out_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn pkg");
+    assert!(!out.status.success(), "a shadowed root must be refused");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("hello/bin 1.0.0-1 (the chain resolves another build: 1.0.0-1)"),
+        "stderr: {stderr}"
+    );
+    assert!(!out_path.exists(), "no bundle may be written");
+}
+
 #[test]
 fn dry_run_install_with_only_repo_flag_uses_canonical_root_for_blobs() {
     // --payload-dir omitted: Ctx defaults to --repo, and the plan
