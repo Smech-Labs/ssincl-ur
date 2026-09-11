@@ -12,14 +12,22 @@
 #   cd ~/scratch && /path/to/pkg-cli/scripts/pkg-build-demo.sh
 #   HELLO_VERSION=2.12.2 DEMO_DIR=demo pkg-build-demo.sh
 #
+# Symlink it anywhere -- ~/bin, /usr/local/bin -- and it still works: it
+# resolves its own path to find the pkg built in the tree it came from. Failing
+# that it uses the pkg on PATH, so a copy outside a checkout works too, as long
+# as that pkg is new enough to have `pkg build`. PKG=/path/to/pkg overrides.
+#
 # Needs: pkg built from this tree (cargo build -p pkg-cli); repos configured
 # in /etc/pkg/repos.d whose chain publishes the +build set; curl, sha256sum,
 # zstd; and the host tools pkg build uses (unshare, systemd-sysusers).
 set -euo pipefail
 
-here=$(cd "$(dirname "$0")" && pwd)
+# $0 is wherever the script was invoked from, which may be a symlink pointing
+# into the tree from anywhere. Resolve it, so the tree this script belongs to
+# is the one searched for a built pkg -- not the directory the link sits in.
+self=$(readlink -f "$0")
+here=$(dirname "$self")
 top=$(cd "$here/../.." && pwd)
-PKG=${PKG:-$top/target/debug/pkg}
 DEMO_DIR=${DEMO_DIR:-pkg-build-demo}
 VERSION=${HELLO_VERSION:-2.12.3}
 URL=${HELLO_URL:-https://ftp.gnu.org/gnu/hello/hello-$VERSION.tar.gz}
@@ -27,18 +35,35 @@ URL=${HELLO_URL:-https://ftp.gnu.org/gnu/hello/hello-$VERSION.tar.gz}
 step() { printf '\n==> %s\n' "$*"; }
 run() { printf '$ %s\n' "$*"; "$@"; }
 
+# Which pkg to demonstrate: an explicit $PKG, else the one built in this
+# script's own tree, else whatever is installed. The last case is what makes a
+# copy of this script work outside a checkout at all.
+if [ -n "${PKG:-}" ]; then
+    PKG=$(readlink -f "$PKG")
+elif [ -x "$top/target/debug/pkg" ]; then
+    PKG=$top/target/debug/pkg
+elif command -v pkg >/dev/null 2>&1; then
+    PKG=$(readlink -f "$(command -v pkg)")
+else
+    echo "no pkg found: build one (cargo build -p pkg-cli) or set PKG=/path/to/pkg" >&2
+    exit 1
+fi
 if [ ! -x "$PKG" ]; then
-    echo "no pkg binary at $PKG; run: cargo build -p pkg-cli" >&2
+    echo "not executable: $PKG" >&2
     exit 1
 fi
 
-# Put that pkg first on PATH, so every command below reads as a contributor
-# would type it. An installed /usr/bin/pkg may predate `pkg build`, so make
-# sure the one we mean is the one that answers.
-bindir=$(cd "$(dirname "$PKG")" && pwd)
+# Put it first on PATH, so every command below reads as a contributor would
+# type it, and confirm that is the one answering.
+bindir=$(dirname "$PKG")
 export PATH="$bindir:$PATH"
-if [ "$(command -v pkg)" != "$bindir/pkg" ]; then
-    echo "pkg on PATH is $(command -v pkg), not $bindir/pkg" >&2
+if [ "$(readlink -f "$(command -v pkg)")" != "$PKG" ]; then
+    echo "pkg on PATH is $(command -v pkg), not $PKG" >&2
+    exit 1
+fi
+# An installed pkg may predate `pkg build`; say so here rather than at step 4.
+if ! pkg build --help >/dev/null 2>&1; then
+    echo "$PKG has no 'build' subcommand; build a current one: cargo build -p pkg-cli" >&2
     exit 1
 fi
 
