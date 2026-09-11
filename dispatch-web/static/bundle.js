@@ -14916,6 +14916,14 @@
     );
   }
 
+  // Verdict cell. Reuses renderOutcome so the glyph carries shape as
+  // well as color (the colorblind backup the audit rows already rely
+  // on) and no new palette enters the sheet. The word is there because
+  // a shape alone does not say what was judged.
+  function scStatus(outcome, label) {
+    return h("td", { class: "sc-status" }, renderOutcome(outcome), " ", label);
+  }
+
   // A count that is only interesting when it is not zero.
   function scCount(n, badClass) {
     return h("td", { class: "num" }, n ? h("span", { class: badClass }, String(n)) : "-");
@@ -14931,17 +14939,20 @@
         "A rustlib: require is an exact hash match with no compatible " +
           "fallback, so a require naming a hash nothing provides is a " +
           "package that can no longer be rebuilt -- and at promotion it is " +
-          "a refused flush. Zero is the only good answer.",
+          "a refused flush. Zero dangling is the only passing answer. " +
+          "Anything else: rebuild the consumer if the crate still provides " +
+          "some other hash, file the crate if it provides none.",
       ),
     );
     sec.appendChild(
       scTable(
-        ["repo", "manifests", "crates", "consumers", "edges", "dangling"],
+        ["", "repo", "manifests", "crates", "consumers", "edges", "dangling"],
         repos.map((r) => {
           if (!r.available) {
             return h(
               "tr",
               null,
+              scStatus("wait", "not measured"),
               h("td", null, r.repo),
               h("td", { class: "muted", colspan: "5", title: r.reason || "" }, "no resolve-index"),
             );
@@ -14950,6 +14961,9 @@
           return h(
             "tr",
             null,
+            t.dangling
+              ? scStatus("fail", `${t.dangling} unbuildable`)
+              : scStatus("ok", "coherent"),
             h("td", null, r.repo),
             h("td", { class: "num" }, String(t.manifests)),
             h("td", { class: "num" }, String(t.crates_provided)),
@@ -15032,6 +15046,16 @@
     return sec;
   }
 
+  // members excludes abandoned, so members === 0 means every member was
+  // withdrawn. That plan holds nothing, but it will not flush anything
+  // either -- calling it complete would promise a landing that has no
+  // content behind it.
+  function planStatus(p) {
+    if (!p.members) return scStatus("discard", `all ${p.abandoned} withdrawn`);
+    if (p.complete) return scStatus("ok", "will flush");
+    return scStatus("run", `held on ${p.waiting_on.length}`);
+  }
+
   function renderWaves(data) {
     const sec = h("section");
     sec.appendChild(h("h2", null, "Wave heads"));
@@ -15040,8 +15064,10 @@
         "p",
         { class: "desc" },
         "A lock closure lands all-or-none, so the question is which member " +
-          "the set is still waiting for. Abandoned members leave the " +
-          "denominator: a withdrawn member is a decision, not an omission.",
+          "the set is still waiting for. Read decided/members: equal means " +
+          "nothing holds the flush. Abandoned members are outside the " +
+          "denominator (withdrawing one is a decision, not an omission) and " +
+          "unplanned targets are outside the gate entirely.",
       ),
     );
     if (data.waves_reason) {
@@ -15065,17 +15091,18 @@
       );
       sec.appendChild(
         scTable(
-          ["plan", "decided", "members", "abandoned", "held on"],
+          ["", "plan", "decided", "members", "abandoned", "held on"],
           w.plans.map((p) =>
             h(
               "tr",
               null,
+              planStatus(p),
               h("td", { title: p.plan_id }, p.plan_id),
               h("td", { class: "num" }, String(p.decided)),
               h("td", { class: "num" }, String(p.members)),
               scCount(p.abandoned, "muted"),
               p.complete
-                ? h("td", { class: "ok" }, "complete")
+                ? h("td", { class: "muted" }, "-")
                 : h(
                     "td",
                     { class: "warn", title: p.waiting_on.join(" | ") },
@@ -15090,6 +15117,25 @@
     return sec;
   }
 
+  // Worst-first, because a row can be several of these at once and the
+  // verdict has to be the one that needs acting on. unpinned is last:
+  // it is missing coverage, not a defect.
+  function driftStatus(t) {
+    if (t.modified) return scStatus("fail", `${t.modified} modified`);
+    if (t.unreadable) return scStatus("fail", `${t.unreadable} unreadable`);
+    if (t.orphaned) return scStatus("warn", `${t.orphaned} orphaned`);
+    if (t.unbuilt) return scStatus("wait", `${t.unbuilt} unbuilt`);
+    if (t.unpinned) return scStatus("wait", `${t.unpinned} unpinned`);
+    return scStatus("ok", "matches");
+  }
+
+  const DRIFT_ROW_OUTCOME = {
+    modified: "fail",
+    unreadable: "fail",
+    orphaned: "warn",
+    unbuilt: "wait",
+  };
+
   function renderDrift(drift) {
     const sec = h("section");
     sec.appendChild(h("h2", null, "Recipe drift"));
@@ -15100,17 +15146,23 @@
         "The recipe tree a published build was cut from, against the " +
           "registry's tree today. Compared by bundle address, so a dropped " +
           "comment or a dropped patches/ entry counts -- neither is visible " +
-          "to a diff of parsed recipe fields.",
+          "to a diff of parsed recipe fields. modified is the alarm: what " +
+          "shipped is not what the recipe says. orphaned means a published " +
+          "package no recipe can rebuild. unpinned is not a defect but a " +
+          "blind spot -- those predate schema-5 provenance, which is the " +
+          "field that pins a build to its recipe, so drift cannot be " +
+          "answered for them until they are rebuilt.",
       ),
     );
     sec.appendChild(
       scTable(
-        ["repo", "compared", "clean", "modified", "unbuilt", "orphaned", "unpinned", "unreadable"],
+        ["", "repo", "compared", "clean", "modified", "unbuilt", "orphaned", "unpinned", "unreadable"],
         drift.map((d) => {
           if (!d.available) {
             return h(
               "tr",
               null,
+              scStatus("wait", "not measured"),
               h("td", null, d.repo),
               h("td", { class: "muted", colspan: "7", title: d.reason || "" }, "not comparable"),
             );
@@ -15119,6 +15171,7 @@
           return h(
             "tr",
             null,
+            driftStatus(t),
             h("td", null, d.repo),
             h("td", { class: "num" }, String(t.compared)),
             h("td", { class: "num ok" }, String(t.clean)),
@@ -15143,14 +15196,14 @@
     const nvr = (v, r) => (v ? `${v}-${r}` : "-");
     sec.appendChild(
       scTable(
-        ["repo", "package", "class", "built", "registry", "detail"],
+        ["", "repo", "package", "built", "registry", "detail"],
         rows.map(([repo, r]) =>
           h(
             "tr",
             null,
+            scStatus(DRIFT_ROW_OUTCOME[r.class] || "wait", r.class),
             h("td", null, repo),
             h("td", null, r.package),
-            h("td", { class: r.class === "modified" ? "err" : "warn" }, r.class),
             h("td", null, nvr(r.built_version, r.built_release)),
             h("td", null, nvr(r.registry_version, r.registry_release)),
             h("td", { class: "muted", title: r.detail || "" }, (r.detail || "").slice(0, 60)),

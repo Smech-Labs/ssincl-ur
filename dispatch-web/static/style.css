@@ -1637,6 +1637,12 @@ ul.activity-list li.activity-item {
 .activity-outcome-discard { color: var(--fg-mute); }
 .activity-outcome-none    { color: transparent; }
 ul.activity-list li.activity-item:last-child { border-bottom: none; }
+/* Supply-chain verdict cell: the outcome glyph carries shape + color,
+   the word says what was judged. Fixed glyph width keeps the words in
+   a column when the shapes differ. */
+.sc-status { white-space: nowrap; }
+.sc-status .activity-outcome { display: inline-block; width: 1em; text-align: left; }
+
 .activity-when { color: var(--fg-mute); overflow: hidden; text-overflow: ellipsis; }
 .activity-source {
   display: inline-block;
