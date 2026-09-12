@@ -233,6 +233,10 @@ impl<'r, 's> Engine<'r, 's> {
             source,
         })?;
 
+        let fsync = match opts.sync {
+            crate::SyncPolicy::PerFile => pkg_payload::Fsync::Each,
+            crate::SyncPolicy::Once => pkg_payload::Fsync::Skip,
+        };
         for fetch in &plan.fetches {
             let manifest = full_manifest(self.manifests, &fetch.selected)?;
             let reader = self
@@ -244,7 +248,7 @@ impl<'r, 's> Engine<'r, 's> {
                 })?;
             let mut payload = pkg_payload::open(reader, &manifest);
             payload
-                .extract_to(&staging)
+                .extract_to_with(&staging, fsync)
                 .map_err(|source| Error::Payload {
                     selected: fetch.selected.clone(),
                     source,
@@ -254,6 +258,17 @@ impl<'r, 's> Engine<'r, 's> {
         // All payloads extracted and hashed against their manifests.
         // Promote staged files into rootfs.
         promote_staging_to_rootfs(&staging, &self.rootfs)?;
+
+        if opts.sync == crate::SyncPolicy::Once {
+            // Covers every file and rename above, so it must precede the
+            // metadata commit that declares them installed.
+            let sync = |source| Error::Sync {
+                path: self.rootfs.clone(),
+                source,
+            };
+            let root = std::fs::File::open(&self.rootfs).map_err(sync)?;
+            rustix::fs::syncfs(&root).map_err(|e| sync(e.into()))?;
+        }
 
         maybe_crash_at("after-extract-before-commit");
 

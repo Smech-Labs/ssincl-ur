@@ -608,8 +608,8 @@ fn apply_with_skip_triggers_suppresses_post_commit_dispatch() {
         .apply_with(
             plan,
             ApplyOptions {
-                force: false,
                 skip_triggers: true,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -626,6 +626,56 @@ fn apply_with_skip_triggers_suppresses_post_commit_dispatch() {
         "skip_triggers must produce empty triggers_run, got: {:?}",
         result.triggers_run
     );
+}
+
+#[test]
+fn apply_with_sync_once_places_files_and_commits_state() {
+    // SyncPolicy::Once changes when bytes become durable, never what lands:
+    // the offline-compose path places the same file and commits the same
+    // state as the default per-file sync.
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let content = b"synced once";
+    let (manifest, payload_bytes) = build_payload(
+        manifest_with_one_file("once", "1.0.0", "/usr/bin/once", content),
+        "/usr/bin/once",
+        content,
+    );
+    let store = MapStore::new();
+    store.insert(manifest.payload.sha256.clone(), payload_bytes);
+    let repo = RepoIndex::from_manifests([manifest]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    let plan = engine
+        .plan(&[Goal::Install(PackageSpec::any(PackageId::new("once", "bin")))])
+        .unwrap();
+    let result = engine
+        .apply_with(
+            plan,
+            ApplyOptions {
+                sync: pkg_install::SyncPolicy::Once,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read(rootfs.path().join("usr/bin/once")).unwrap(),
+        content
+    );
+    assert!(
+        state_root
+            .path()
+            .join("installed/once/bin/manifest.toml")
+            .exists()
+    );
+    assert_eq!(result.installed.len(), 1);
 }
 
 #[test]
@@ -831,7 +881,7 @@ fn force_overrides_kernel_module_blocker_and_records_it() {
     assert_eq!(plan.gc_checks.len(), 1);
 
     let result = engine
-        .apply_with(plan, ApplyOptions { force: true, skip_triggers: false })
+        .apply_with(plan, ApplyOptions { force: true, ..Default::default() })
         .unwrap();
 
     // Removal happened.
@@ -916,7 +966,7 @@ fn unblocked_apply_with_force_records_no_overrides() {
         )))])
         .unwrap();
     let result = engine
-        .apply_with(plan, ApplyOptions { force: true, skip_triggers: false })
+        .apply_with(plan, ApplyOptions { force: true, ..Default::default() })
         .unwrap();
 
     assert_eq!(result.installed.len(), 1);

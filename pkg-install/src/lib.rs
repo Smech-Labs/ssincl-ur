@@ -22,7 +22,7 @@ mod store;
 pub use engine::{Engine, open, open_with_manifests};
 pub use manifests::ManifestSource;
 pub use error::Error;
-pub use options::ApplyOptions;
+pub use options::{ApplyOptions, SyncPolicy};
 pub use plan::{BlockerReason, FetchSpec, Plan, PlanOptions, RemoveBlocker, describe_blockers};
 pub use result::{NeedsReboot, NeedsRestart, TxResult};
 pub use store::PayloadStore;

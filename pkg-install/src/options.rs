@@ -27,4 +27,19 @@ pub struct ApplyOptions {
     /// passes true, or the default rules dispatch live commands against paths
     /// that are not `/`.
     pub skip_triggers: bool,
+
+    /// When extracted payload bytes are made durable. See [`SyncPolicy`].
+    pub sync: SyncPolicy,
+}
+
+/// `PerFile` fsyncs each extracted file as it lands. `Once` skips that and
+/// syncs the target root's filesystem a single time after promotion, before
+/// the metadata commit -- for composing a tree nothing observes until apply
+/// returns (a buildroot, an image staging tree), where a journal flush per
+/// file dominated wall time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SyncPolicy {
+    #[default]
+    PerFile,
+    Once,
 }

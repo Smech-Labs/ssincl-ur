@@ -37,6 +37,13 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[error("syncing the filesystem under {path}: {source}")]
+    Sync {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("payload extraction failed for {selected}: {source}")]
     Payload {
         selected: Selected,

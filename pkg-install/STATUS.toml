@@ -2,8 +2,20 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-09-06"
+last_updated = "2026-09-12"
 notes = """
+2026-09-12: `ApplyOptions.sync: SyncPolicy` (`PerFile` default, `Once`).
+`Once` extracts with `pkg_payload::Fsync::Skip` and issues one `syncfs(2)`
+on the rootfs after promotion, before the metadata commit; compose-fhs
+passes it for every offline target. Measured on the pkg build demo's
+hello buildroot (110 packages, 20,013 files, SATA SSD): per-file fsync
+was ~34s of a 54s compose. `rustix` (fs, std) is a direct dep now -- it
+was already in the graph through pkg-state with the same features --
+because `forbid(unsafe_code)` rules out `libc::syncfs`. A file promoted
+across a mount boundary is still fsynced on its own. Gap: nothing pins
+that the syncfs happens; `apply_with_sync_once_places_files_and_commits_state`
+pins only that `Once` lands the same bytes and state.
+
 2026-09-06: `still_supplied`'s soname arm answered a disk-derived
 pkg-gc blocker with manifest-derived evidence. pkg-gc reads DT_SONAME
 and DT_NEEDED off disk on both sides; the exemption asked whether some
