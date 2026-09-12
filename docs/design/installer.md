@@ -314,7 +314,7 @@ disk is one dialog away from eating it. The check belongs next to the write.
 | Device target, size probe, refusal rules | `compose-disk/` |
 | `entry_token` in the staged `boot-manager.toml` | `compose-disk/` |
 | `pkg compose --target <device>`, skip finalize | `pkg-cli/` |
-| Probe, seed authoring, GUI | `live-install` (own repo) |
+| Probe, seed authoring, GUI, polkit action | `live-install` (own repo) |
 | Recipe, runtime deps, desktop entry | registry (designer) |
 
 Cross-lane by construction; maintainer-approved as a unit. `live-install` is
@@ -349,21 +349,67 @@ coexist with, which is also when the "empty disks only" rule stops holding.
 ## Privilege
 
 The GUI never runs as root. Two privileged operations, each its own
-`pkexec` invocation:
+`pkexec` invocation, and **both re-enter the installer binary**:
 
 - `live-install probe --json` -- the full eligibility scan, including the
   signature reads that need a raw device read.
-- `pkg compose --target <device> ...` -- the install itself.
+- `live-install compose --composition <file> --target <device>` -- takes the
+  two arguments and `exec`s exactly one fixed `pkg compose -vvv`.
 
-Splitting the probe out this way is not only about privilege: it is what
-makes the whole eligibility rule set testable headlessly, against loop
-devices, with no display and no GTK. A GUI cannot carry a coverage
-requirement; a JSON-emitting subcommand can, and everything interesting
-lives there.
+### The privileged call is never `pkg`
 
-Running the whole GUI under `pkexec` was considered and rejected. Beyond
-being a root GTK client on a Wayland session, it makes the interesting logic
-reachable only through a display.
+The second one is the one worth arguing about, because `pkexec pkg compose
+--target ...` is the obvious spelling and it is wrong.
+
+`pkexec` resolves its action by **program path**: an action annotated
+`org.freedesktop.policykit.exec.path=/usr/bin/pkg` is a grant over `pkg`,
+not over this invocation of it. With `allow_active=yes` it would let every
+active local user run the package manager as root with any arguments it
+accepts -- a standing passwordless root grant, issued by the installer, over
+a binary belonging to another package. Naming the installer instead keeps
+the grant to what the installer will do with it.
+
+The same resolution rule means one action covers the **whole** binary, since
+pkexec cannot tell subcommands apart. So `live-install gui` refuses to run
+as root rather than relying on nobody trying it -- which is also the final
+answer to running the whole GUI under `pkexec`, considered and rejected:
+beyond being a root GTK client on a Wayland session, it makes the
+interesting logic reachable only through a display.
+
+### Why `allow_active=yes`, and what keeps it safe
+
+Without an action of its own, `pkexec` falls back to
+`org.freedesktop.policykit.exec`, which is `auth_admin`: a password prompt.
+There is no password to type. The live account is created by
+`instance-setup` from the seed with no credential at all, deliberately,
+because a password baked into an image every stick shares is not a
+credential. The fallback is not the more secure option here; it is an
+installer that cannot run, behind a dialog nobody can dismiss -- the same
+trap `live-desktop-defaults` avoids by disabling the screen lock for that
+same account.
+
+What makes the grant acceptable is containment, and it is worth stating as
+an obligation rather than an observation:
+
+- the policy ships **only** in the `live-install` package;
+- that package belongs to the **live composition only**, and must appear in
+  no installed-system profile;
+- on that medium the account already holds `ALL=(ALL) NOPASSWD:ALL`, and the
+  security boundary is physical possession of the stick, since anyone who
+  can boot their own medium on a machine already owns it.
+
+So it adds no authority that is not already there. On an installed system
+the same grant would be a real escalation, and there the package and its
+policy are simply absent. Nothing enforces that yet -- it is a property of
+composition descriptors that do not exist.
+
+`allow_inactive` is `no`: a session that is not the one at the machine has
+no business repartitioning its disks.
+
+Splitting the probe out is not only about privilege: it is what makes the
+whole eligibility rule set testable headlessly, against loop devices, with
+no display and no GTK. A GUI cannot carry a coverage requirement; a
+JSON-emitting subcommand can, and everything interesting lives there.
 
 ## What the GUI is
 
