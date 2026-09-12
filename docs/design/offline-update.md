@@ -13,17 +13,19 @@ transfer and are untouched by this.
 ## Why the existing primitives are not enough
 
 `pkg bundle create --closure <spec>...` already produces a self-verifying
-bundle, and `pkg bundle install` already extracts one into a repository. What
-they cannot do is *update a specific system*, because neither end knows what
-that system has.
+bundle, and `pkg bundle install` already installs one onto a system. What they
+cannot do is *update a specific system*, because neither end knows what that
+system has.
 
-Building a bundle from a guessed closure and extracting it fails in a way worth
-naming, because it is the failure this design exists to avoid. `pkg upgrade`
-converges every installed package onto the artifact its chain pins; a package
-whose name no repo in the chain pins is **held** and reported. A delta bundle
-extracted into the local repository pins only the packages that changed, so
-every unchanged package on the system becomes held -- hundreds of them,
-indistinguishable in the output from a package that genuinely lost its pin.
+Building a bundle from a guessed closure fails in a way worth naming, because
+it is the failure this design exists to avoid. `pkg bundle install` installs
+what the bundle names; it does not converge what the system already runs, and
+nothing in it can, since the bundle was assembled without knowing. Reaching for
+`pkg upgrade` afterwards does not rescue it either: upgrade converges every
+installed package onto the artifact its chain pins, and against a hand-carried
+bundle that pins only the packages someone guessed at, every other installed
+package is **held** and reported -- hundreds of them, indistinguishable in the
+output from a package that genuinely lost its pin.
 
 So the connected side has to be told what the air-gapped side already has. That
 is the pins file, and everything else follows from it.
@@ -253,8 +255,11 @@ state-derived anchors are what make it unnecessary for the flow to work today.
   change.
 - **No incremental repository on A.** The bundle is consumed in memory and
   nothing is left behind, so A accumulates no superseded N-V-Rs and never drifts
-  into a pointerless repository holding several builds of one name. An operator
-  who wants a persistent offline repository still has `pkg bundle install`.
+  into a pointerless repository holding several builds of one name. `pkg bundle
+  install` behaves the same way. An operator who wants a persistent offline
+  repository has one for free: the layout inside a `.pkgtar` *is* the repository
+  layout ([`format.md`](format.md)), so unpacking the tar into a directory
+  produces a repository, and the client never writes one.
 - **No downgrade protection beyond the pointer discipline.** If C's chain pins
   something older than what A runs, A converges onto it, because that is what a
   pin means everywhere else in this system ([`downgrades.md`](downgrades.md)).

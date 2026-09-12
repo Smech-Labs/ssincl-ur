@@ -40,7 +40,8 @@ pkg compose image  --output <path> --closure <spec>...
 
 pkg bundle create  --output <path>.pkgtar --tuf-dir <dir> [--closure <spec>...]
                                    # no --closure: everything <dir>'s repo ships
-pkg bundle install <bundle>.pkgtar
+pkg bundle install <bundle>.pkgtar [--spec <spec>]... [--full-closure]
+                                   # installs onto this system
 
 pkg offline export-pins                    # air-gapped: -> <hostname>.pins.toml
 pkg offline bundle-create --pins <file>    # connected:  -> <hostname>.pkgtar
@@ -198,7 +199,18 @@ pkg build <recipe-dir> --out <repo-dir> [--with <spec>]... [--trust-key <hex>]..
 - **The delta is decided on payload digest, per package name, and ships every resolved subpkg of a moving name.** Digest alone, because that is the rule `pkg upgrade` converges by: a release bump that reproduced byte-identically is not work, and an N-V-R-aware test would re-ship it on every round trip forever. Goals are one per installed subpkg, never the chain's full subpkg set for a name -- a system does not have the `dev` and `doc` it never asked for, and an upgrade would not install them. A pin names a name, and the receiving side derives the bundle's pin map from the bundle's own contents -- so a half-shipped name would read as a build that sheds the missing subpkg, and the untouched sibling would be removed.
 - **A name the bundle does not carry is untouched, not held.** Absence from a delta means unchanged. This is the one place the held-and-report rule does not apply, and the reason the command exists rather than being `bundle install` plus `upgrade`.
 - **The trust anchors come from the system's own installed state.** A bundle crosses the gap with no TUF transport behind it and `root.json` never travels inside a `.pkgtar`, so the per-manifest signature is the only trust left -- but every installed manifest records the key that signed it (one per repo in practice), so the system already holds those anchors and the ordinary update needs no flag. `--trust-key` is for what genuinely is a new decision: a rotated key, an unfamiliar repo, or a bare system with nothing to learn from. The pins file records the set too, but only so `bundle-create` can predict a refusal while it is still fixable -- the file crosses the same untrusted media as the bundle, so it never confers trust.
-- **Nothing is extracted to disk.** The bundle's manifests become an index and its blobs a store, both in memory, so an air-gapped system never accumulates superseded N-V-Rs. `pkg bundle install` remains the way to build a persistent offline repository.
+- **Nothing is extracted to disk.** The bundle's manifests become an index and its blobs a store, both in memory, so an air-gapped system never accumulates superseded N-V-Rs. `pkg bundle install` works the same way -- it installs, it does not leave a repository behind.
+
+## Installing a bundle: `pkg bundle install`
+
+A `.pkgtar` arrives as a file and installs onto *this system*, recorded in pkg-state like any other install, so `pkg remove` and `pkg autoremove` see it afterwards. It is `pkg install` with the bundle standing in for the chain.
+
+- **The bundle is the index and the store.** Its manifests become a `RepoIndex` and its blobs a `PayloadStore`, both in memory; nothing is written to a repository directory. A bundle carries exactly one N-V-R per id by construction, so that index needs no pointer discipline of its own.
+- **What gets installed is the bundle's base names, expanded the usual way.** Every manifest states its `name` and `subpkg` separately, so the names fall out of the bundle itself. Each becomes the runtime content of that name (plus whatever `[install] include_subpkgs` adds), exactly as `pkg install <name>` would: a bundle carrying `hello/bin`, `hello/debug` and forty-six `hello/lang/*` installs `hello/bin` and leaves the rest available but uninstalled.
+- **`--spec <spec>` narrows it** to the given specs, in the grammar of the rest of the CLI (`name`, `name/subpkg`), resolved against the bundle rather than the chain. **`--full-closure` installs every manifest the bundle carries**, debug symbols and translations included -- the "I want all of it" case, symmetrical with `bundle create --full-closure`.
+- **Trust is the per-manifest signature**, checked before anything is planned, against the keys that signed this system's installed packages plus any `--trust-key`; `root.json` never travels in a bundle. The rules and the reasoning are the same as `pkg offline upgrade`, and the code is the same code ([`docs/design/offline-update.md`](../design/offline-update.md), "Trust").
+- **The apply path is shared with `install` and `upgrade`** -- same plan, same confirmation gate, same transaction, same triggers, same staged-blob reclaim -- so a bundle install cannot drift into answering those questions differently.
+- **A bundle is not a repository.** If a persistent one is wanted, the bundle's internal layout *is* the repository layout ([`docs/design/format.md`](../design/format.md)), so unpacking the tar into a directory yields one; the client does not write repositories.
 
 ## Key invariants
 
@@ -217,7 +229,7 @@ pkg build <recipe-dir> --out <repo-dir> [--with <spec>]... [--trust-key <hex>]..
 
 - [ ] `install` / `remove` / `upgrade` / `search` / `query` work end-to-end.
 - [ ] `compose slice` works.
-- [ ] `bundle` produces a `.pkgtar`; `bundle install` consumes one.
+- [ ] `bundle create` produces a `.pkgtar`; `bundle install` installs one onto the system, recorded so `remove` and `autoremove` see it.
 - [ ] `offline` round-trips: an air-gapped system's pins become a delta bundle that converges it.
 - [ ] All subcommands have snapshot tests.
 - [ ] Coverage >=85% (presentation logic; most coverage lives in libraries).

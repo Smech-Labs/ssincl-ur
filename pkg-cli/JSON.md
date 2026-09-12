@@ -482,11 +482,18 @@ Plan output before composition runs (always emitted under `--json`):
 errors via the error envelope on failure; the success-side result envelope
 is TBD pending compose-{oci,disk} implementation.
 
-## `pkg bundle create` / `pkg bundle install`
+## `pkg bundle create`
 
 No structured success payload yet; status conveyed by exit code, with the
 error envelope on failure. To be expanded once `compose-core` and `pkg-tar`
 pin a shared bundle-result type.
+
+## `pkg bundle install <bundle> [--spec <spec>]... [--full-closure]`
+
+Installs onto this system, so it emits what the other installing commands
+emit: the plan document, then the result document, exactly as documented under
+`pkg install` / `pkg remove` / `pkg upgrade` above. `--dry-run` stops after the
+plan.
 
 ## `pkg sign <manifest> --key <key>`
 

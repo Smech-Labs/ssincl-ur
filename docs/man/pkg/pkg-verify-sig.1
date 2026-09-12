@@ -100,7 +100,7 @@ pkg verify\-sig /srv/build/gzip/bin/pkg\-meta
 .SS Auditing a bundle you were handed
 .PP
 .EX
-pkg \-\-repo /tmp/scratch bundle install /mnt/usb/console.pkgtar
+mkdir /tmp/scratch && tar \-xf /mnt/usb/console.pkgtar \-C /tmp/scratch
 find /tmp/scratch/pkgs \-name pkg\-meta \-print0 \e
   | xargs \-0 \-n1 pkg \-\-json verify\-sig | jq \-r .public_key | sort \-u
 .EE

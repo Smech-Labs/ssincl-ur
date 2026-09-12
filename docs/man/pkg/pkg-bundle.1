@@ -16,6 +16,12 @@ pkg-bundle \- produce or install an offline .pkgtar bundle
 .br
 .B pkg bundle install
 .I bundle
+.RB [ \-\-spec
+.IR SPEC ]...
+.RB [ \-\-full\-closure ]
+.RB [ \-\-trust\-key
+.IR HEX ]...
+.RB [ \-\-dry\-run ]
 .SH DESCRIPTION
 A
 .I .pkgtar
@@ -102,11 +108,47 @@ repository in the chain pins -- is fatal, exactly as for
 error: bundle: set member(s) no repo in the chain pins: bzip2, tar
 .EE
 .SS install
-Extracts a bundle into the repository. This populates a repository; it does not
-install anything onto the system. Follow it with
-.BR pkg-install (1)
-or
-.BR pkg-upgrade (1).
+Installs the bundle onto this system. The transaction is recorded in the client
+state like any other install, so
+.BR pkg-remove (1)
+and
+.BR pkg-autoremove (1)
+see those packages afterwards.
+.PP
+The bundle is its own index and its own payload store, both held in memory:
+nothing is written to a repository directory, and the machine needs no
+repository configured to accept one. Every manifest states its package name and
+its subpackage separately, so the names come out of the bundle itself; each is
+installed as its runtime content, exactly as
+.B "pkg install <name>"
+would, plus whatever
+.B "[install] include_subpkgs"
+adds. A bundle carrying
+.IR hello/bin ,
+.I hello/debug
+and forty-six
+.I hello/lang/*
+installs
+.I hello/bin
+and leaves the rest carried but uninstalled.
+.PP
+.B \-\-spec
+narrows that to the specs named;
+.B \-\-full\-closure
+widens it to every manifest the bundle carries.
+.PP
+Trust is the per-manifest signature, checked before anything is planned,
+against the keys that signed this system's installed packages plus any
+.BR \-\-trust\-key .
+.I root.json
+never travels in a bundle, so that signature is the only trust on this path --
+the same rule, and the same code, as
+.BR pkg-offline (1).
+.PP
+A bundle is not a repository. If a persistent one is wanted, the layout inside
+a
+.I .pkgtar
+is the repository layout, so unpacking the tar into a directory produces one.
 .SH SPECS
 Each
 .B \-\-closure
@@ -183,19 +225,54 @@ Repeatable. The roots of the closure. Omitted: every package the
 .B \-\-tuf\-dir
 repository currently ships.
 .SS install
-Takes one positional argument: the bundle path.
+Takes the bundle path, plus:
+.TP
+.BI \-\-spec " SPEC"
+Repeatable. Install only these, in the spec grammar of
+.BR pkg (1)
+.RI ( name ", " name / subpkg ),
+resolved against the bundle rather than the chain. Default: every name the
+bundle carries, as its runtime content.
+.TP
+.B \-\-full\-closure
+Install every manifest in the bundle, debug symbols and translations included.
+.TP
+.BI \-\-trust\-key " HEX"
+Repeatable. A key a bundled manifest may be signed with, beyond the keys that
+signed what this system already runs. For a rotated key, a repository this
+system has never installed from, or a first bundle onto a bare machine.
+.TP
+.BI \-\-trust\-key\-file " FILE"
+Repeatable. A file holding such a key.
+.TP
+.B \-\-no\-verify
+Apply without checking manifest signatures. Discards the only trust on this
+path; lab use.
+.TP
+.B \-\-dry\-run
+Print the plan and stop.
+.TP
+.B \-\-force
+Proceed past a dependency the bundle cannot satisfy, and past a pre-flight GC
+blocker. Reported, never silenced, and it makes the command confirm.
+.TP
+.B \-\-keep\-staged
+Keep payloads an earlier
+.B "pkg stage-update"
+left staged.
 .PP
 All global options apply; see
 .BR pkg (1).
-A configured chain takes precedence over
+For
+.BR create ,
+a configured chain takes precedence over
 .BR \-\-repo ,
 so to bundle from a bare repository directory on a machine that has
 repositories configured, pass
 .B "\-\-repos\-dir /nonexistent"
 as well.
 .B install
-writes into
-.BR \-\-repo .
+reads no repository at all: the bundle is the index and the store.
 .SH EXAMPLES
 .SS Bundling a set from a bare repository directory
 Everything
@@ -246,26 +323,26 @@ pkg bundle create \e
     \-\-full\-closure
 .EE
 .PP
-On the isolated side:
+On the isolated side, one step -- the bundle installs itself:
 .PP
 .EX
-pkg \-\-repo /var/lib/pkg/repo bundle install /mnt/usb/console.pkgtar
-pkg \-\-repo /var/lib/pkg/repo list \-\-all \-\-collapse main
-pkg \-\-repo /var/lib/pkg/repo install +console
+pkg bundle install /mnt/usb/console.pkgtar
+pkg list
 .EE
 .SS Checking a bundle before trusting it
+The plan says what would land, and changes nothing:
+.PP
+.EX
+pkg bundle install /mnt/usb/console.pkgtar \-\-dry\-run
+.EE
+.PP
+The bundle's layout is the repository layout, so its contents can also be read
+without pkg at all, or unpacked and inspected as a repository:
 .PP
 .EX
 tar \-tvf /mnt/usb/console.pkgtar | head
-.EE
-.PP
-Then, after installing it into a scratch repository:
-.PP
-.EX
-pkg \-\-repo /tmp/scratch\-repo bundle install /mnt/usb/console.pkgtar
-pkg \-\-repo /tmp/scratch\-repo list \-\-all
-pkg \-\-repo /tmp/scratch\-repo verify\-sig \e
-    /tmp/scratch\-repo/pkgs/bash/bin/5.3/4/x86_64/pkg\-meta
+mkdir /tmp/scratch\-repo && tar \-xf /mnt/usb/console.pkgtar \-C /tmp/scratch\-repo
+pkg verify\-sig /tmp/scratch\-repo/pkgs/bash/bin/5.3/4/x86_64/pkg\-meta
 .EE
 .SS Seeing what would go in
 .PP
@@ -281,11 +358,12 @@ pkg \-\-json compose root \-\-output /tmp/x \e
   | jq '.install | length'
 .EE
 .SS Seeding a fresh machine from media
+A bare machine has no installed package to learn a trust key from, so the first
+bundle names one:
 .PP
 .EX
-pkg \-\-repo /var/lib/pkg/repo bundle install /mnt/usb/base.pkgtar
-pkg \-\-repo /var/lib/pkg/repo bundle install /mnt/usb/console.pkgtar
-pkg \-\-repo /var/lib/pkg/repo install +console
+pkg bundle install /mnt/usb/base.pkgtar \-\-trust\-key "$PUBKEY"
+pkg bundle install /mnt/usb/console.pkgtar
 .EE
 .SH EXIT STATUS
 0 on success, 1 on any failure: no signing key, an unresolvable closure, a held

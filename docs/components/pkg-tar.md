@@ -26,9 +26,12 @@ pub struct Closure {
 
 impl<R: Read> BundleReader<R> {
     pub fn manifests(&self) -> &[Manifest];
+    pub fn closure(&self) -> Closure;
     pub fn extract_to_repo(&mut self, dest: &Path) -> Result<(), Error>;
 }
 ```
+
+**Reading a bundle is not installing one.** `closure()` hands back the manifests and blobs so a caller can serve them from memory -- an index and a `PayloadStore` -- which is how `pkg bundle install` and `pkg offline upgrade` install onto a system without writing a repository first. `extract_to_repo` is the other, rarer direction: materialize the bundle *as* a repository directory, for a mirror or an archive. The client uses `closure()`; nothing in the install path extracts.
 
 ## Key invariants
 
@@ -45,6 +48,7 @@ impl<R: Read> BundleReader<R> {
 ## Acceptance criteria for MVP
 
 - [ ] Closure-bundling: given a target package, emit a `.pkgtar` containing it + transitive closure.
-- [ ] Bundle extracts cleanly into a fresh repo directory, installable from there.
+- [ ] A bundle's closure reads back in memory: manifests as an index, blobs as a payload store, enough for a caller to install from it with no repository on disk.
+- [ ] Bundle extracts cleanly into a fresh repo directory, for the mirror/archive case.
 - [ ] Tampered bundles fail verification at the appropriate layer.
 - [ ] Coverage >=90%.

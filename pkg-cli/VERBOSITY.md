@@ -103,7 +103,7 @@ seam when it builds one.
 | `upgrade` | goals, resolve + plan, closure counts | announcements | closure members |
 | `compose` (all four backends) | expand specs, resolve closure, materialize | announcements | each goal, each closure member |
 | `bundle create` | index, expand specs, resolve closure, collect payloads | announcements | each bundled package |
-| `bundle install` | extract bundle | announcement | -- |
+| `bundle install` | read bundle (manifest + payload counts), verify manifests, goals, resolve + plan, apply | announcements | each manifest verified, each closure member, each blob served from the bundle |
 | `offline export-pins` | package + subpkg counts written | -- | -- |
 | `offline bundle-create` | converge N names, resolve closure, delta name/subpkg counts, collect payloads | announcements | each bundled package |
 | `offline upgrade` | manifest + blob counts read, verify count, how many installed subpkgs the bundle speaks for, goals, resolve + plan | announcements | closure members, each blob served from the bundle |
