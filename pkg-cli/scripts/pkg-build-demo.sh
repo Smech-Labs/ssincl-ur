@@ -121,7 +121,10 @@ unpack_to = "."
 host_only = []
 needed = []
 EOF
-cat "$recipe/recipe.toml"
+# A recipe is a directory -- recipe.toml plus any patches/ and overrides.lua --
+# so show the shape before the content.
+run ls -l "$recipe"
+run cat "$recipe/recipe.toml"
 if command -v designer >/dev/null; then
     run designer fmt --check "$recipe"
 fi
