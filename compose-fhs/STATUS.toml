@@ -2,8 +2,16 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/compose-fhs.md"
 progress_pct = 100
-last_updated = "2026-09-05"
+last_updated = "2026-09-12"
 notes = """
+2026-09-12: `finalize` passes `SyncPolicy::Once` for every offline
+target and `PerFile` when `target_root` is `/`. A buildroot or image
+staging tree is not observed until finalize returns, so one `syncfs`
+after promotion replaces a flush per extracted file -- ~34s of a 54s
+compose for the pkg build demo's hello buildroot. The existing
+buildroot and wiring tests run the `Once` path end to end; nothing
+asserts the policy choice itself.
+
 2026-09-05: /simplify quality pass. No production statement moved.
 
 Four commits (21dff1e8, 02ec4553, f5b9a26f, c9bb3c87). 18 tests

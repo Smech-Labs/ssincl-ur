@@ -202,8 +202,15 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
                 .map_err(Error::from_pkg_install)?
         };
 
+        // Nothing observes an offline tree until finalize returns, so one
+        // sync after promotion is as durable as a flush per extracted file.
         let opts = pkg_install::ApplyOptions {
             skip_triggers: !self.is_online(),
+            sync: if self.is_online() {
+                pkg_install::SyncPolicy::PerFile
+            } else {
+                pkg_install::SyncPolicy::Once
+            },
             ..Default::default()
         };
         let tx = engine
