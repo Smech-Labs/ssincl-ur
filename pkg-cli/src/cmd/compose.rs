@@ -237,7 +237,7 @@ pub fn image_with_format(
                 .map_err(|e| Error::Compose(e.to_string()))?;
             p.done_with(crate::common::units::bytes(t.bytes));
             for r in &t.overridden {
-                eprintln!("pkg: --force overrides: {} {r}", dev.display());
+                eprintln!("pkg: --force overrides on {}: {r}", dev.display());
             }
             spec.target = compose_disk::ImageTarget::Device(dev.clone());
             Some(t)

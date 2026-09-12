@@ -211,7 +211,7 @@ fn force_does_not_imply_yes() {
     );
     // And what it would have overridden is named before the prompt, so the
     // operator approves the damage rather than discovering it.
-    assert!(stderr.contains("--force overrides:"), "{stderr}");
+    assert!(stderr.contains("--force overrides on"), "{stderr}");
     assert!(stderr.contains("not a block device"), "{stderr}");
 }
 
@@ -242,7 +242,7 @@ fn force_with_yes_proceeds_and_names_every_override() {
         .output()
         .expect("spawn pkg");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("--force overrides:"), "{stderr}");
+    assert!(stderr.contains("--force overrides on"), "{stderr}");
     assert!(stderr.contains("not a block device"), "{stderr}");
     assert!(stderr.contains("ext2/3/4 signature"), "{stderr}");
     assert!(
