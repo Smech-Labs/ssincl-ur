@@ -22,8 +22,12 @@ pub fn open<R: Read>(reader: R, manifest: &Manifest) -> PayloadReader<R>;
 
 impl<R: Read> PayloadReader<R> {
     pub fn extract_to(&mut self, dest: &Path) -> Result<(), Error>;
+    // extract_to with durability chosen by the caller; extract_to is Fsync::Each
+    pub fn extract_to_with(&mut self, dest: &Path, fsync: Fsync) -> Result<(), Error>;
     pub fn verify_only(&mut self) -> Result<(), Error>;
 }
+
+pub enum Fsync { Each, Skip }
 
 // emit a payload from a staging directory
 pub fn write_payload<W: Write>(staging: &Path, manifest: &Manifest, out: W) -> Result<(), Error>;

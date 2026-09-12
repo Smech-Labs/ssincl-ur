@@ -109,6 +109,24 @@ pub struct ApplyOptions {
     /// dispatch live commands against non-`/` paths. Online installs
     /// leave this false.
     pub skip_triggers: bool,
+
+    /// When extracted payload bytes are made durable. `PerFile` fsyncs
+    /// every file as it lands. `Once` skips per-file fsync and issues a
+    /// single `syncfs(2)` on the target root after promotion, before
+    /// the metadata commit -- one journal flush instead of one per file.
+    /// Intended consumer: composition into a tree nothing observes
+    /// until the transaction returns (buildroot, image staging). Online
+    /// installs leave the default. A file promoted across a mount
+    /// boundary is still fsynced on its own, since `syncfs` on the
+    /// target root does not reach another filesystem.
+    pub sync: SyncPolicy,
+}
+
+#[derive(Default)]
+pub enum SyncPolicy {
+    #[default]
+    PerFile,
+    Once,
 }
 
 pub struct TxResult {
