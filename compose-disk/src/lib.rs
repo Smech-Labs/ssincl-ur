@@ -37,6 +37,7 @@ use compose_core::{
 };
 
 mod assemble;
+mod device;
 mod error;
 mod guest;
 mod initramfs;
@@ -50,6 +51,7 @@ pub use assemble::{
     assemble_live_raw, assemble_raw, attach_initrd, copy_boot_to_esp, copy_tree_to_esp,
     install_bootloader, LiveImage, PERSIST_LABEL,
 };
+pub use device::{inspect as inspect_device, is_block_device, open_target, DeviceTarget, Refusal};
 pub use error::Error;
 pub use initramfs::build as build_initramfs;
 pub use guest::{
@@ -87,6 +89,29 @@ pub enum Bootloader {
     Grub,
 }
 
+/// What the composer writes into.
+///
+/// A device target differs from a file target in exactly three places, and
+/// two of them are here: the backing store is never created (see
+/// [`create_raw`]) and the total size comes from the device rather than from
+/// [`DiskImageSpec::size`]. The third is the caller's -- `to_raw`/`to_qcow2`
+/// publish an intermediate at an operator's path, and a device has already
+/// been written in place, so the finalize copy is skipped.
+///
+/// Partition addressing stays offset-based either way, even though the kernel
+/// exposes real partition nodes once `sgdisk` has run: one code path is worth
+/// more than the convenience, and the offsets are what the tests assert.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ImageTarget {
+    /// A raw image file beside the staging tree, for the caller to publish.
+    #[default]
+    File,
+    /// An existing block device, written in place. Check it with
+    /// [`open_target`] before composing: the "empty disks only" rule is
+    /// enforced next to the write, not only by whatever UI chose the disk.
+    Device(PathBuf),
+}
+
 /// Partition layout. Scaffold-level: the only shape so far is the spec
 /// default (GPT + ESP + erofs /usr + writable /etc + /var). Other
 /// shapes will land as named variants as the design firms up.
@@ -122,6 +147,8 @@ pub struct DiskImageSpec {
     pub root: RootShape,
     /// erofs compression for a read-only root. Ignored by the writable shape.
     pub root_compression: String,
+    /// Where the image is written. See [`ImageTarget`].
+    pub target: ImageTarget,
 }
 
 impl Default for DiskImageSpec {
@@ -137,6 +164,7 @@ impl Default for DiskImageSpec {
             seed: None,
             root: RootShape::WritableExt4,
             root_compression: DEFAULT_ROOT_COMPRESSION.to_string(),
+            target: ImageTarget::File,
         }
     }
 }
@@ -165,6 +193,7 @@ pub struct DiskImageComposer<'r, 's> {
     pub seed: Option<SeedSpec>,
     pub root: RootShape,
     pub root_compression: String,
+    pub target: ImageTarget,
     staging_dir: PathBuf,
     /// Where `finalize` writes the raw image: a sibling of `staging_dir`, so
     /// it is never nested inside the tree being imaged. Same rule as
@@ -186,6 +215,11 @@ pub fn open<'r, 's>(
     repo: &'r RepoIndex,
     store: &'s dyn PayloadStore,
 ) -> DiskImageComposer<'r, 's> {
+    let output = match &spec.target {
+        ImageTarget::File => raw_output_path(staging_dir),
+        // The device *is* the artifact: there is no intermediate to publish.
+        ImageTarget::Device(dev) => dev.clone(),
+    };
     DiskImageComposer {
         size: spec.size,
         bootloader: spec.bootloader,
@@ -197,7 +231,8 @@ pub fn open<'r, 's>(
         seed: spec.seed,
         root: spec.root,
         root_compression: spec.root_compression,
-        output: raw_output_path(staging_dir),
+        target: spec.target,
+        output,
         staging_dir: staging_dir.to_path_buf(),
         repo,
         store,
@@ -282,7 +317,7 @@ impl DiskImageComposer<'_, '_> {
                 staging: &self.staging_dir,
                 work: &work,
                 bootloader: self.bootloader,
-                size: self.size,
+                size: self.total_size()?,
                 esp_bytes: self.esp_bytes,
                 seed_bytes: self.seed.as_ref().map_or(0, |s| s.bytes),
                 esp_label: &self.esp_label,
@@ -318,8 +353,22 @@ impl DiskImageComposer<'_, '_> {
         Ok(())
     }
 
+    /// How large the image is, which is not always what the caller asked for.
+    ///
+    /// A device target has a size of its own and `size_mib` is simply not the
+    /// answer: a 4 GiB descriptor written onto a 1 TB disk must lay its backup
+    /// GPT at the true end of the device, not 4 GiB in. So the descriptor's
+    /// size is ignored rather than checked -- `size_mib` is documented as a
+    /// floor for the file case, and a device has no such freedom.
+    fn total_size(&self) -> Result<DiskSize, Error> {
+        match &self.target {
+            ImageTarget::File => Ok(self.size),
+            ImageTarget::Device(dev) => Ok(DiskSize::Bytes(device::size_bytes(dev)?)),
+        }
+    }
+
     pub fn gpt_layout(&self) -> Result<GptLayout, Error> {
-        let total = match self.size {
+        let total = match self.total_size()? {
             DiskSize::Bytes(n) => n,
             DiskSize::Smallest => return Err(Error::Unimplemented("DiskSize::Smallest")),
         };
@@ -411,6 +460,16 @@ pub fn write_image_as(
     composer: DiskImageComposer<'_, '_>,
     format: ImageFormat,
 ) -> Result<(), Error> {
+    // A device target has already been written in place, so there is no
+    // intermediate to publish and `out` describes nothing. Refused by name:
+    // copying a whole disk to a second path is not what the caller meant.
+    if let ImageTarget::Device(dev) = &composer.target {
+        return Err(Error::Layout(format!(
+            "{} is a device target: it is written in place, so there is no image to publish at {}",
+            dev.display(),
+            out.display()
+        )));
+    }
     let raw = composer.assemble()?;
     match format {
         ImageFormat::Qcow2 => gpt::to_qcow2(&raw, out),

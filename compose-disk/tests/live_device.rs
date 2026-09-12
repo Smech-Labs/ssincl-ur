@@ -1,0 +1,511 @@
+//! Composing onto a real block device, against real loop devices.
+//!
+//! Gated on root and on the tools, and inert without either: a checkout on a
+//! machine with no `losetup` still runs the suite, it just reports the skip.
+//! The gate is deliberately narrow -- a loop device is a block device in every
+//! way these code paths care about, so this needs no spare disk.
+//!
+//! What it is here to catch is the one class of bug that unit tests cannot:
+//! `create_raw` deleting the device node, the layout being sized from
+//! `size_mib` instead of from the device, and a refusal rule that reads sysfs
+//! or `/proc` wrongly. Each of those is silent in a mock and destructive in
+//! the field.
+//!
+//! To run them for real:
+//!
+//! ```text
+//! cargo test -p compose-disk --test live_device --no-run
+//! sudo ./target/debug/deps/live_device-<hash> --test-threads=1 --nocapture
+//! ```
+//!
+//! Building first and running the produced binary under `sudo` keeps `target/`
+//! free of root-owned files.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use compose_core::Composer;
+use compose_disk::{
+    DiskImageSpec, DiskSize, Error, GptLayout, ImageTarget, Refusal, RepoIndex, RootShape,
+};
+
+const MIB: u64 = 1024 * 1024;
+
+/// One GiB of sparse backing file. Big enough for an ESP that clears the
+/// FAT32 cluster floor plus a root partition, small enough to be free.
+const DISK_BYTES: u64 = 1024 * MIB;
+
+/// An ESP over the ~258 MiB where `format_esp`'s FAT32 cluster floor starts
+/// being satisfiable. The default 512 MiB would leave too little root here.
+const ESP_BYTES: u64 = 260 * MIB;
+
+fn is_root() -> bool {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim() == "0")
+        .unwrap_or(false)
+}
+
+fn have(tool: &str, flag: &str) -> bool {
+    Command::new(tool)
+        .arg(flag)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Everything the device path shells out to. `losetup` is the one that also
+/// stands in for the privilege check being real.
+fn tools_present() -> bool {
+    have("losetup", "--version")
+        && have("sgdisk", "--version")
+        && have("mkfs.fat", "--help")
+        && have("mcopy", "-V")
+        && have("mke2fs", "-V")
+}
+
+/// `Some(())` when this test can run; `None` after printing why not.
+fn gate(what: &str) -> Option<()> {
+    if !is_root() {
+        eprintln!("skip {what}: needs root (build with --no-run and run the binary under sudo)");
+        return None;
+    }
+    if !tools_present() {
+        eprintln!("skip {what}: losetup/sgdisk/mkfs.fat/mtools/mke2fs not all present");
+        return None;
+    }
+    Some(())
+}
+
+/// Scratch on real disk, never the tmpfs `/tmp`: these backing files are
+/// sparse but a filesystem build touches enough of one to matter.
+fn scratch(tag: &str) -> PathBuf {
+    let base = std::env::var_os("COMPOSE_DISK_SCRATCH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/tmp"));
+    let d = base.join(format!("compose-disk-device-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("scratch");
+    d
+}
+
+/// A loop device over a sparse backing file, detached on drop.
+struct Loop {
+    dev: PathBuf,
+    backing: PathBuf,
+    dir: PathBuf,
+}
+
+impl Loop {
+    /// `partscan` asks the kernel to publish partition nodes, which is how the
+    /// whole-disk rule gets something to refuse.
+    fn new(tag: &str, bytes: u64, partscan: bool) -> Loop {
+        let dir = scratch(tag);
+        let backing = dir.join("backing.img");
+        let f = std::fs::File::create(&backing).expect("backing file");
+        f.set_len(bytes).expect("set_len");
+        drop(f);
+
+        let mut cmd = Command::new("losetup");
+        cmd.arg("--find").arg("--show");
+        if partscan {
+            cmd.arg("-P");
+        }
+        let out = cmd.arg(&backing).output().expect("losetup");
+        assert!(
+            out.status.success(),
+            "losetup: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let dev = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string());
+        assert!(dev.exists(), "losetup reported {dev:?}, which does not exist");
+        Loop { dev, backing, dir }
+    }
+
+    fn backing_len(&self) -> u64 {
+        std::fs::metadata(&self.backing).expect("backing").len()
+    }
+}
+
+impl Drop for Loop {
+    fn drop(&mut self) {
+        let _ = Command::new("losetup").arg("-d").arg(&self.dev).output();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn run(tool: &str, args: &[&str]) {
+    let out = Command::new(tool).args(args).output().expect(tool);
+    assert!(
+        out.status.success(),
+        "{tool} {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A minimal GPT written straight onto a path, for the tests that only need
+/// the device to look occupied.
+fn write_a_table(path: &Path) {
+    run(
+        "sgdisk",
+        &[
+            "-a",
+            "2048",
+            "-n",
+            "1:2048:10239",
+            "-t",
+            "1:8300",
+            &path.display().to_string(),
+        ],
+    );
+}
+
+fn refusals(dev: &Path) -> Vec<Refusal> {
+    compose_disk::inspect_device(dev).expect("inspect")
+}
+
+/// No payloads: assembly here works off a pre-populated staging tree.
+struct NoStore;
+
+impl compose_disk::PayloadStore for NoStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn std::io::Read + '_>> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no payload {sha256}"),
+        ))
+    }
+}
+
+/// A loop device is exactly the kind `live-install`'s probe filters out of its
+/// list, and it must still be composable: refusing on kind rather than on
+/// state would leave this whole code path with no way to be tested.
+#[test]
+fn a_blank_loop_device_is_accepted_and_sized_from_the_kernel() {
+    let Some(()) = gate("blank loop device") else {
+        return;
+    };
+    let lo = Loop::new("blank", DISK_BYTES, false);
+
+    let t = compose_disk::open_target(&lo.dev, false).expect("a blank loop device is a valid target");
+    assert_eq!(t.bytes, DISK_BYTES, "the size must come from the device");
+    assert!(t.overridden.is_empty(), "{:?}", t.overridden);
+    assert_eq!(t.path, lo.dev);
+}
+
+/// The refusal that catches the ordinary mistake: a disk that already has
+/// something on it.
+#[test]
+fn a_device_carrying_a_partition_table_is_refused_and_force_reports_it() {
+    let Some(()) = gate("partition table") else {
+        return;
+    };
+    let lo = Loop::new("table", DISK_BYTES, false);
+    write_a_table(&lo.dev);
+
+    let seen = refusals(&lo.dev);
+    assert!(
+        seen.contains(&Refusal::PartitionTable { kind: "GPT" }),
+        "{seen:?}"
+    );
+
+    let r = compose_disk::open_target(&lo.dev, false);
+    let Err(Error::DeviceRefused { detail, .. }) = &r else {
+        panic!("a disk with a GPT must be refused: {r:?}");
+    };
+    assert!(detail.contains("GPT partition table"), "{detail}");
+
+    let forced = compose_disk::open_target(&lo.dev, true).expect("--force writes it anyway");
+    assert!(
+        forced
+            .overridden
+            .contains(&Refusal::PartitionTable { kind: "GPT" }),
+        "an override that is not reported is the one install.md forbids: {:?}",
+        forced.overridden
+    );
+    assert_eq!(forced.bytes, DISK_BYTES);
+}
+
+/// The case the table check alone misses: somebody wiped the table and left
+/// the filesystem under it.
+#[test]
+fn a_filesystem_with_no_table_above_it_is_still_refused() {
+    let Some(()) = gate("bare filesystem") else {
+        return;
+    };
+    let lo = Loop::new("bare-fs", DISK_BYTES, false);
+    run("mke2fs", &["-q", "-F", "-t", "ext4", &lo.dev.display().to_string()]);
+
+    let seen = refusals(&lo.dev);
+    assert!(
+        seen.iter()
+            .any(|r| matches!(r, Refusal::Signature { name, .. } if *name == "ext2/3/4")),
+        "{seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|r| matches!(r, Refusal::PartitionTable { .. })),
+        "there is no table here, only a filesystem: {seen:?}"
+    );
+    assert!(compose_disk::open_target(&lo.dev, false).is_err());
+    assert!(compose_disk::open_target(&lo.dev, true).is_ok());
+}
+
+/// Writing a GPT into a partition produces a disk whose real table still
+/// describes something else.
+#[test]
+fn a_partition_is_refused_as_not_a_whole_disk() {
+    let Some(()) = gate("whole disk") else {
+        return;
+    };
+    let dir = scratch("partition");
+    let backing = dir.join("backing.img");
+    let f = std::fs::File::create(&backing).expect("backing");
+    f.set_len(DISK_BYTES).expect("set_len");
+    drop(f);
+    // The table goes on the file, so the partition node exists the moment the
+    // loop device is attached with -P.
+    write_a_table(&backing);
+
+    let out = Command::new("losetup")
+        .args(["--find", "--show", "-P"])
+        .arg(&backing)
+        .output()
+        .expect("losetup");
+    assert!(out.status.success());
+    let dev = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    let part = PathBuf::from(format!("{}p1", dev.display()));
+    let mut waited = 0;
+    while !part.exists() && waited < 40 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        waited += 1;
+    }
+    let exists = part.exists();
+
+    let seen = if exists { refusals(&part) } else { Vec::new() };
+    let forced = if exists {
+        compose_disk::open_target(&part, true).ok()
+    } else {
+        None
+    };
+    let refused = if exists {
+        compose_disk::open_target(&part, false).is_err()
+    } else {
+        false
+    };
+    let _ = Command::new("losetup").arg("-d").arg(&dev).output();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    if !exists {
+        eprintln!("skip whole disk: the kernel published no partition node for {part:?}");
+        return;
+    }
+    assert!(
+        seen.iter().any(|r| matches!(r, Refusal::NotWholeDisk { .. })),
+        "{seen:?}"
+    );
+    assert!(refused, "a partition must be refused as a device target");
+    let forced = forced.expect("--force writes it anyway");
+    assert!(
+        forced
+            .overridden
+            .iter()
+            .any(|r| matches!(r, Refusal::NotWholeDisk { .. })),
+        "{:?}",
+        forced.overridden
+    );
+}
+
+#[test]
+fn a_mounted_device_is_refused() {
+    let Some(()) = gate("mounted") else {
+        return;
+    };
+    if !have("mount", "--version") {
+        eprintln!("skip mounted: no mount(8)");
+        return;
+    }
+    let lo = Loop::new("mounted", DISK_BYTES, false);
+    run("mke2fs", &["-q", "-F", "-t", "ext4", &lo.dev.display().to_string()]);
+    let mnt = lo.dir.join("mnt");
+    std::fs::create_dir_all(&mnt).expect("mnt");
+    run("mount", &[&lo.dev.display().to_string(), &mnt.display().to_string()]);
+
+    let seen = refusals(&lo.dev);
+    let refused = compose_disk::open_target(&lo.dev, false).is_err();
+    let forced = compose_disk::open_target(&lo.dev, true);
+    let _ = Command::new("umount").arg(&mnt).output();
+
+    assert!(
+        seen.iter()
+            .any(|r| matches!(r, Refusal::Mounted { at, .. } if at == &mnt.display().to_string())),
+        "{seen:?}"
+    );
+    assert!(refused);
+    let forced = forced.expect("--force writes it anyway");
+    assert!(
+        forced
+            .overridden
+            .iter()
+            .any(|r| matches!(r, Refusal::Mounted { .. })),
+        "{:?}",
+        forced.overridden
+    );
+}
+
+/// A holder is something that has the device as its backing store -- a dm
+/// target here, an assembled md array or an LVM PV in the field. Nothing on
+/// the device itself says so, which is why sysfs is asked.
+#[test]
+fn a_held_device_is_refused() {
+    let Some(()) = gate("holders") else {
+        return;
+    };
+    if !have("dmsetup", "--version") {
+        eprintln!("skip holders: no dmsetup");
+        return;
+    }
+    let lo = Loop::new("held", DISK_BYTES, false);
+    let name = format!("compose-disk-test-{}", std::process::id());
+    let table = format!("0 {} linear {} 0", DISK_BYTES / 512, lo.dev.display());
+    let created = Command::new("dmsetup")
+        .args(["create", &name, "--table", &table])
+        .output()
+        .expect("dmsetup");
+    if !created.status.success() {
+        eprintln!(
+            "skip holders: dmsetup create failed: {}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+        return;
+    }
+
+    let seen = refusals(&lo.dev);
+    let refused = compose_disk::open_target(&lo.dev, false).is_err();
+    let forced = compose_disk::open_target(&lo.dev, true);
+    let _ = Command::new("dmsetup").args(["remove", &name]).output();
+
+    assert!(
+        seen.iter().any(|r| matches!(r, Refusal::Held { .. })),
+        "{seen:?}"
+    );
+    assert!(refused);
+    assert!(
+        forced
+            .expect("--force writes it anyway")
+            .overridden
+            .iter()
+            .any(|r| matches!(r, Refusal::Held { .. }))
+    );
+}
+
+/// The destructive bug this exists to prevent: `create_raw` does
+/// `remove_file` + `File::create` + `set_len`, and as root `remove_file` on a
+/// device node succeeds. Deleting the operator's `/dev/nvme0n1` would be a
+/// perfectly quiet way to fail.
+#[test]
+fn create_raw_leaves_a_block_device_alone() {
+    let Some(()) = gate("create_raw") else {
+        return;
+    };
+    let lo = Loop::new("createraw", DISK_BYTES, false);
+    // A size that has nothing to do with the device, to prove nothing is
+    // resized either.
+    let layout = GptLayout::new(4 * 1024 * MIB, ESP_BYTES).expect("layout");
+    compose_disk::create_raw(&lo.dev, &layout).expect("create_raw on a device is a no-op");
+
+    assert!(lo.dev.exists(), "the device node must survive");
+    assert_eq!(lo.backing_len(), DISK_BYTES, "nothing may be truncated");
+    assert_eq!(
+        compose_disk::open_target(&lo.dev, false).expect("still blank").bytes,
+        DISK_BYTES
+    );
+}
+
+/// The whole seam, end to end: the device is written in place, its size comes
+/// from the kernel rather than from the descriptor, and the partitions land at
+/// the offsets the layout describes.
+#[test]
+fn composing_onto_a_device_writes_it_in_place_at_the_device_s_own_size() {
+    let Some(()) = gate("compose onto a device") else {
+        return;
+    };
+    let lo = Loop::new("compose", DISK_BYTES, false);
+    let staging = lo.dir.join("staging");
+    std::fs::create_dir_all(staging.join("usr/bin")).expect("staging");
+    std::fs::write(staging.join("usr/bin/marker"), b"composed\n").expect("marker");
+
+    let spec = DiskImageSpec {
+        // Deliberately not the device's size. A descriptor's size_mib is a
+        // floor for a file and simply not the answer for a device: the backup
+        // GPT belongs at the true end of the disk.
+        size: DiskSize::Bytes(4 * 1024 * MIB),
+        esp_bytes: ESP_BYTES,
+        root: RootShape::WritableExt4,
+        target: ImageTarget::Device(lo.dev.clone()),
+        ..DiskImageSpec::default()
+    };
+    let repo = RepoIndex::new();
+    let composer = compose_disk::open(spec, &staging, &repo, &NoStore);
+    let out = composer.finalize().expect("finalize onto a device");
+
+    assert_eq!(out.artifact, lo.dev, "the device is the artifact");
+    assert!(lo.dev.exists(), "the device node must survive");
+    assert_eq!(lo.backing_len(), DISK_BYTES);
+
+    let layout = GptLayout::new(DISK_BYTES, ESP_BYTES).expect("layout");
+    let last = sgdisk_last_sector(&lo.dev, 2);
+    assert_eq!(
+        last,
+        (layout.root_offset() + layout.root_len()) / 512 - 1,
+        "the root must end at the device's end, not at the descriptor's 4 GiB"
+    );
+    assert!(
+        last * 512 < DISK_BYTES,
+        "a table past the end of the device would not have been writable at all"
+    );
+
+    let esp = compose_disk::esp_list(&lo.dev, &layout).expect("mdir");
+    assert!(esp.contains("EFI"), "the ESP was formatted and seeded: {esp}");
+
+    let listing = debugfs_ls(&lo.dev, layout.root_offset(), "/usr/bin");
+    assert!(listing.contains("marker"), "the staged tree is in the root: {listing}");
+
+    // And now it is no longer an empty disk, which is the state the refusal
+    // rules are there to notice.
+    let again = refusals(&lo.dev);
+    assert!(
+        again
+            .iter()
+            .any(|r| matches!(r, Refusal::PartitionTable { .. })),
+        "{again:?}"
+    );
+}
+
+fn sgdisk_last_sector(dev: &Path, index: u32) -> u64 {
+    let out = Command::new("sgdisk")
+        .arg("-i")
+        .arg(index.to_string())
+        .arg(dev)
+        .output()
+        .expect("sgdisk -i");
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .find_map(|l| l.strip_prefix("Last sector: "))
+        .and_then(|l| l.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no last sector in sgdisk -i {index}:\n{text}"))
+}
+
+fn debugfs_ls(dev: &Path, offset: u64, dir: &str) -> String {
+    let out = Command::new("debugfs")
+        .arg("-R")
+        .arg(format!("ls -l {dir}"))
+        .arg(format!("{}?offset={offset}", dev.display()))
+        .output()
+        .expect("debugfs");
+    String::from_utf8_lossy(&out.stdout).to_string()
+}

@@ -115,3 +115,37 @@ fn prebake_on_an_empty_tree_reports_nothing() {
     let mut c = open(spec(), t.path(), &repo, &NoStore);
     assert!(c.run_triggers(TriggerMode::Prebake).unwrap().results.is_empty());
 }
+
+/// `to_raw`/`to_qcow2` publish the intermediate a file target leaves beside
+/// the staging tree. A device has already been written in place, so there is
+/// nothing to publish and `out` describes nothing -- refused by name rather
+/// than copying a whole disk to a second path.
+#[test]
+fn publishing_a_device_target_to_a_second_path_is_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    let s = DiskImageSpec {
+        target: compose_disk::ImageTarget::Device("/dev/nonexistent-test-disk".into()),
+        ..spec()
+    };
+    let r = compose_disk::write_image(&t.path().join("out.qcow2"), open(s, t.path(), &repo, &NoStore));
+    assert!(
+        matches!(&r, Err(Error::Layout(m)) if m.contains("written in place")),
+        "{r:?}"
+    );
+}
+
+/// The device path never goes through `raw_output_path`: the device is the
+/// artifact, so there is no `<staging>.raw` sibling to publish.
+#[test]
+fn a_device_target_makes_the_device_the_output_path() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    let dev = std::path::Path::new("/dev/nonexistent-test-disk");
+    let s = DiskImageSpec {
+        target: compose_disk::ImageTarget::Device(dev.to_path_buf()),
+        ..spec()
+    };
+    assert_eq!(open(s, t.path(), &repo, &NoStore).output_path(), dev);
+    assert_ne!(open(spec(), t.path(), &repo, &NoStore).output_path(), dev);
+}

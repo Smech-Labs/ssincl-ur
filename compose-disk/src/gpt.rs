@@ -354,7 +354,15 @@ impl GptLayout {
 }
 
 /// Create (or re-create) the image file as a sparse file of the layout's size.
+///
+/// A block device is left exactly alone: it exists already, it must not be
+/// removed, and `set_len` on one is either a no-op or an error depending on
+/// the driver. Guarding here rather than at each call site means every
+/// assembly path -- both root shapes, and anything added later -- inherits it.
 pub fn create_raw(image: &Path, layout: &GptLayout) -> Result<(), Error> {
+    if crate::device::is_block_device(image) {
+        return Ok(());
+    }
     if image.exists() {
         std::fs::remove_file(image).map_err(|e| Error::io(image, e))?;
     }

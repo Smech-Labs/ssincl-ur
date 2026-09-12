@@ -66,6 +66,12 @@ pub enum Error {
         detail: String,
     },
 
+    /// A device target is not an empty whole disk. `detail` names every
+    /// reason, one per line, because an operator deciding whether to pass
+    /// `--force` needs all of them and not just the first.
+    #[error("compose-disk: refusing to compose onto {path}:\n{detail}\n  (--force writes it anyway)")]
+    DeviceRefused { path: PathBuf, detail: String },
+
     /// A filesystem operation on the partition staging tree or the image
     /// file failed.
     #[error("compose-disk: io on {path}: {source}")]
