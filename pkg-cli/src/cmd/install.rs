@@ -70,7 +70,7 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     let result = engine
         .apply_with(
             plan,
-            pkg_install::ApplyOptions { force: args.force, skip_triggers: false },
+            pkg_install::ApplyOptions { force: args.force, ..Default::default() },
         )
         .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(format!(

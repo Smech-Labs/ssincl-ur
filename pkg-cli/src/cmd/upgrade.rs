@@ -220,7 +220,7 @@ pub(crate) fn apply_goals(
     confirm::gate(ctx, confirm::Op::Upgrade, force, confirm::plan_has_changes(&plan))?;
     crate::common::progress::expect_fetches(&plan.fetches);
     let result = engine
-        .apply_with(plan, pkg_install::ApplyOptions { force, skip_triggers: false })
+        .apply_with(plan, pkg_install::ApplyOptions { force, ..Default::default() })
         .map_err(|e| Error::Install(e.to_string()))?;
     println!("{}", super::install::render_result(&result, ctx.json));
     crate::common::triggers::report(&result.triggers_run);

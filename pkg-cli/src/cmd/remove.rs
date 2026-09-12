@@ -117,7 +117,7 @@ fn remove_packages(ctx: &Ctx, args: &RemoveArgs, names: &[String]) -> Result<(),
     let result = engine
         .apply_with(
             plan,
-            pkg_install::ApplyOptions { force: args.force, skip_triggers: false },
+            pkg_install::ApplyOptions { force: args.force, ..Default::default() },
         )
         .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(format!("{} removed", result.removed.len()));

@@ -114,7 +114,7 @@ pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Resul
     confirm::gate(ctx, confirm::Op::Autoremove, force, confirm::plan_has_changes(&plan))?;
     let p = verbose::phase("apply");
     let result = engine
-        .apply_with(plan, pkg_install::ApplyOptions { force, skip_triggers: false })
+        .apply_with(plan, pkg_install::ApplyOptions { force, ..Default::default() })
         .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(format!("{} removed", result.removed.len()));
     println!("{}", super::install::render_result(&result, ctx.json));
