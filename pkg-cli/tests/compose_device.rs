@@ -343,6 +343,13 @@ impl Drop for Loop {
     fn drop(&mut self) {
         let _ = Command::new("losetup").arg("-d").arg(&self.dev).output();
         let _ = std::fs::remove_dir_all(&self.dir);
+        // pkg puts a device target's staging tree under /var/tmp, named after
+        // the device; nothing else will come back for it.
+        if let Some(name) = self.dev.file_name() {
+            let _ = std::fs::remove_dir_all(
+                PathBuf::from("/var/tmp").join(format!("pkg-compose-{}.staging", name.to_string_lossy())),
+            );
+        }
     }
 }
 
