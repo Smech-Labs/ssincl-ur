@@ -7,9 +7,9 @@
 ## Purpose
 
 The installer on the live medium. A GTK4/libadwaita window that lists the
-disks it is willing to install onto, collects a hostname and an account, and
-drives `pkg compose --target <device>` to put the distribution on the chosen
-disk. Named beside `live-init`, which is the other thing that exists only
+disks it is willing to install onto, offers a closed list of profiles,
+collects a hostname and an account, and drives `pkg compose --target
+<device>` to put the distribution on the chosen disk. Named beside `live-init`, which is the other thing that exists only
 because a live medium does.
 
 Design, and the reasoning behind every rule below, is in
@@ -32,9 +32,22 @@ Design, and the reasoning behind every rule below, is in
 ## Public API surface (planned)
 
 ```rust
+/// The profiles this medium can install, from the package's profiles.toml.
+/// Each names a complete composition.toml shipped beside it.
+pub fn profiles(dir: &Path) -> Result<Vec<Profile>, Error>;
+
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub composition: PathBuf,
+    pub default: bool,
+}
+
 /// Whole-disk enumeration and the eligibility verdict, one entry per disk
 /// present. Ineligible disks are returned, not filtered: the reason is the
-/// point.
+/// point. `floor_bytes` is measured by the chosen profile's dry run, never
+/// a constant.
 pub fn probe(floor_bytes: u64) -> Result<Vec<Disk>, Error>;
 
 pub struct Disk {
@@ -62,8 +75,18 @@ pub enum Verdict {
 /// `None` means undetermined, which disables every removable disk.
 pub fn live_device() -> Option<PathBuf>;
 
+/// crypt(3) via libxcrypt, yescrypt with a random salt. instance-setup's
+/// `passwd` is documented as "a password *hash*, never a plaintext
+/// password", and the seed partition outlives the install, so the plaintext
+/// never reaches the disk.
+pub fn hash_password(password: &str) -> Result<String, Error>;
+
 /// The NoCloud user-data the installed system provisions itself from.
-pub fn seed_user_data(hostname: &str, user: &str, password: &str) -> String;
+/// Refuses a name `instance-setup` would warn about and skip -- its rule,
+/// not one invented here: non-empty, <= 32 bytes, no leading `-` or `.`,
+/// ASCII alphanumeric plus `_-.` (cloud_config.rs::valid_account_name).
+pub fn seed_user_data(hostname: &str, user: &str, hash: &str)
+    -> Result<String, Error>;
 ```
 
 The binary carries `live-install probe --json`, which is the whole of the
@@ -80,15 +103,19 @@ privileged reads itself.
 - **Every disk present is reported.** A disk missing from the list is
   indistinguishable from a broken installer. Ineligible rows carry their
   `Verdict` and the UI renders it.
-- **The size floor is derived from the install descriptor**, never a
-  constant.
-- **Repo reachability is part of eligibility.** A network-only install that
-  discovers it has no route after the disk is partitioned is the one failure
-  mode with no recovery. It is checked before the target is touched.
+- **The size floor is measured by the profile's dry run**, never a
+  constant. A network-only install that discovers it has no route after the
+  disk is partitioned is the one failure mode with no recovery, so the same
+  dry run runs before the disk list is even drawn.
 - **No privileged work in the UI process.** Two `pkexec` calls, `probe` and
   `compose`, and nothing else.
-- **The GUI collects three fields.** Target, hostname, account. A fourth
-  belongs in the install descriptor.
+- **The GUI collects three fields and one choice.** Target, hostname,
+  account, and which declared profile. A fifth input belongs in a
+  descriptor, and a new profile is a new file in this package -- never a
+  package name typed into the installer.
+- **The profile dry run is the network pre-flight.** One
+  `pkg compose --dry-run --json` answers both whether the repos are
+  reachable and what the size floor is; nothing else probes reachability.
 - **User-visible strings carry no vendor stamp.** The desktop entry is
   `Name=Install to Disk`.
 
@@ -102,7 +129,10 @@ privileged reads itself.
 - **`live_device` both ways:** a `/run/live/disk` fixture, and the
   `st_dev` walk against a real mount.
 - **Seed round trip:** the emitted `user-data` parsed back by the same
-  reader `instance-setup` uses, asserting the account name reaches it.
+  reader `instance-setup` uses, asserting the account name reaches it and
+  that a name that reader would skip is refused here first.
+- **Profile index:** every `composition` a `profiles.toml` names exists
+  beside it, exactly one profile is `default`, and ids are unique.
 - **A real install, in qemu:** an empty virtual disk attached to a booted
   live image, install, detach the medium, boot the result to a login prompt.
   This is the only test that proves the component and it is the acceptance

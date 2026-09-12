@@ -8,7 +8,7 @@ instead of a file.
 [`bootable-images.md`](bootable-images.md) listed "no installer" as a
 standing gap. This doc closes it.
 
-## The framing: a composition with one variable
+## The framing: a composition with one variable and one choice
 
 The installer is not a partitioner, not a package picker, and not a system
 configuration tool. It is a **composition runner**. What an installed system
@@ -19,12 +19,90 @@ the person running it supplies exactly:
 - a hostname,
 - a user name and password.
 
+- and which of a small closed list of **profiles** to install.
+
 Everything else -- the package list, the partition layout, the bootloader,
 the kernel cmdline -- is fixed by the descriptor and reviewed the way every
 other composition is. This is what keeps the component small enough to be
 worth having, and it is the property to defend when the first feature
-request arrives: a knob that is not one of those three belongs in the
+request arrives: a knob that is not one of those four belongs in the
 descriptor, not in the GUI.
+
+The profile is the interesting one, and it is a choice *among descriptors*
+rather than a knob inside one -- which is what keeps the rule above intact.
+
+## Software selection
+
+Sets-based, and a closed list. The installer never shows a package name and
+has no package picker.
+
+### Profiles are whole descriptors, not a field
+
+The installer package ships one complete `composition.toml` per profile and
+a `profiles.toml` that indexes them:
+
+```toml
+[[profile]]
+id          = "desktop"
+name        = "Desktop"
+description = "The GNOME desktop this medium is running."
+composition = "desktop.toml"
+default     = true
+
+[[profile]]
+id          = "server"
+name        = "Server"
+description = "No desktop. Console, network, and the package manager."
+composition = "server.toml"
+```
+
+Each `composition.toml` is an ordinary descriptor naming ordinary sets --
+`+sys`, `+gnome`, `+firmware-pc` -- and is reviewed exactly like `live-usb`
+and `generic-cloud` are. Nothing about the composition schema changes, and
+neither `images.md` nor `pkg-cli`'s reader learns a new table. A new profile
+is a new file in the installer's recipe.
+
+The alternative -- a `[[profile]]` table inside one descriptor, with the
+package list varying by branch -- was rejected for that reason. It puts a
+conditional into a format whose whole value is being flatly declarative, and
+it makes every other consumer of `composition.toml` learn about a case only
+the installer has.
+
+The cost, accepted: the base package list is repeated across profiles rather
+than shared. Descriptors are declarative and reviewed, an include mechanism
+would be the schema change this design just avoided, and in practice a
+desktop profile and a server profile differ in most of their body anyway.
+
+### Why sets and not a package list
+
+Sets are already the project's unit of "a coherent thing to install", they
+are already maintainer-owned files, and they are already what a composition
+names. A package picker produces closures nobody has ever resolved, let
+alone booted, and it is the single feature that turns a small installer into
+a large one. A profile is a thing somebody built and booted on purpose.
+
+### What ships in the first generation
+
+Two profiles: the desktop the medium is running, and no desktop at all.
+
+Plasma is deliberately not among them despite `sets/plasma.toml` existing.
+The medium boots GNOME, so a Plasma choice installs a desktop the person in
+front of it has not seen, cannot try first, and whose packages are not in
+the medium's own closure. Offer it when there is a Plasma live medium to
+try it from. Adding it then is a file in a recipe, not a code change, which
+is the point of the shape above.
+
+### Selection comes first, and pays for the pre-flight
+
+The profile is chosen before the disk, because the closure is what sets the
+size floor and the floor is what decides which disks are eligible.
+
+Resolving it is also the network pre-flight the network-only decision
+requires. `pkg compose --dry-run --json` resolves the closure and returns
+before touching anything (`cmd/compose.rs:214`), so one call answers both
+questions: whether the repos are reachable at all, and how large the install
+is going to be. The floor is measured from the closure rather than declared
+as a constant, which is what keeps it honest as the package list grows.
 
 ## Target eligibility
 
@@ -64,10 +142,10 @@ A disk qualifies when all of these hold:
 - LBA 1 carries no valid GPT header, and the MBR at LBA 0 has no non-zero
   partition entry;
 - the first and last 64 KiB carry no filesystem, RAID or LVM signature;
-- it is at least the descriptor's `size_mib` plus GPT overhead. The floor
-  is derived, never a constant: the descriptor is what decides how big an
-  install has to be, and a hardcoded number goes stale the first time the
-  package list grows.
+- it is at least the chosen profile's resolved closure plus GPT overhead.
+  The floor is measured, never a constant: it comes from the dry run
+  described under Software selection, so it tracks the package list instead
+  of going stale behind it.
 
 The last two are the ones that need privileged reads, and they are the ones
 that catch a disk somebody already wiped the table off but not the
@@ -185,8 +263,8 @@ Consequences, stated because they are real and not hypothetical:
 
 - **No route to the repos means no install.** This is the only pre-flight
   that can fail after the person has committed to a disk, so it is checked
-  *before* the disk is touched: a repo reachability probe is part of
-  eligibility, not part of the compose.
+  *before* the disk is touched -- by the profile dry run, which cannot
+  succeed without reaching every repo in the chain.
 - **An install is not reproducible from the medium alone.** The installed
   system gets what the repo has today, not what the stick shipped. That is
   a feature -- nobody wants a fresh install that is three months stale --
@@ -287,11 +365,14 @@ reachable only through a display.
 
 ## What the GUI is
 
-Three screens, no wizard framework:
+Four screens, no wizard framework:
 
-1. **Pick a disk.** The list above. Nothing else on the screen.
-2. **Who are you.** Hostname, user name, password. Written to the seed.
-3. **Watch it happen.** `pkg compose -vvv` with its stderr streamed into a
+1. **What to install.** The profiles from `profiles.toml`, one row each,
+   default preselected. Choosing one runs the dry run, which is both the
+   network pre-flight and the size floor the next screen needs.
+2. **Pick a disk.** The list above. Nothing else on the screen.
+3. **Who are you.** Hostname, user name, password. Written to the seed.
+4. **Watch it happen.** `pkg compose -vvv` with its stderr streamed into a
    scrolling text view, and the exit status at the end.
 
 The third is the maintainer's call for the first generation and it is the
@@ -324,6 +405,9 @@ Each of these is a decision, not an oversight:
 - **BIOS / legacy boot.** The medium is UEFI-only already.
 - **RAID and LVM targets.**
 - **Localization beyond passing timezone and keymap through to the seed.**
+- **A package picker.** Profiles only, per Software selection.
+- **A Plasma profile.** Same section: not until there is a Plasma medium to
+  try it from.
 
 ## Decided
 
