@@ -246,7 +246,11 @@ can close it.
 - **Secure Boot must be off.** Our systemd-boot is unsigned and enrolled in no
   vendor chain, so firmware with Secure Boot enabled refuses it.
 - **No installer.** A live image is a live system only; nothing composes to a
-  target disk.
+  target disk. Specified but not built: [`installer.md`](installer.md) and
+  [`components/live-install.md`](../components/live-install.md). The seam is
+  a device target in compose-disk (`create_raw` skipped, size read from the
+  device, finalize copy skipped) plus `pkg compose --target`; everything
+  after `create_raw` already works on a block device unchanged.
 - **`runcmd` / `fbootcmd` are inert.** They are seeded into
   `/run/instance-setup/commands.json` and the commands unit runs, but the
   published instance-setup reports the keyword as unimplemented.
