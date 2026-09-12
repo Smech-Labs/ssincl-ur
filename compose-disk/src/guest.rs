@@ -195,14 +195,23 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
     write(&etc.join("fstab"), &fstab)?;
     write(&etc.join("machine-id"), &format!("{}\n", cfg.machine_id))?;
     write(&etc.join("kernel/cmdline"), &format!("{}\n", cfg.cmdline))?;
+    // entry_token pins the BLS namespace independently of /etc/machine-id.
+    // Without it boot-manager falls back to the machine-id at runtime, which
+    // agrees with the compose-time offline run only while the baked id is the
+    // one that run used; an installed system that regenerates its machine-id
+    // on first boot then writes its next kernel's entry under a different
+    // token and orphans the composed one on the ESP. See installer.md, "This
+    // requires pinning boot-manager's entry token first".
     write(
         &etc.join("boot-manager.toml"),
         &format!(
             "boot_root = \"/boot\"\n\
+             entry_token = \"{}\"\n\
              timeout = {}\n\
              extra = {}\n\
              \n\
              {}",
+            cfg.machine_id,
             cfg.boot_timeout,
             cfg.boot_extra,
             initrd_section(cfg.root, Path::new("/")),
@@ -733,6 +742,43 @@ mod tests {
         let fstab = s.read("etc/fstab");
         assert!(fstab.contains(&format!("PARTUUID={ROOT_PARTUUID}\t/")), "{fstab}");
         assert!(fstab.contains(&cfg.esp_label), "{fstab}");
+    }
+
+    /// The staged config pins the same entry token the compose-time offline
+    /// run used. Resolving it from /etc/machine-id instead is the defect: an
+    /// installed system that regenerates its id writes the next kernel's BLS
+    /// entry under a new namespace and orphans the composed one, which fails
+    /// as a stale boot menu one upgrade later rather than as a build error.
+    #[test]
+    fn the_staged_boot_manager_config_pins_the_same_entry_token_the_offline_run_used() {
+        let s = Scratch::new("entrytoken");
+        let cfg = GuestConfig::default();
+        apply(&s.0, &cfg).expect("apply");
+        let staged = s.read("etc/boot-manager.toml");
+        assert!(
+            staged.contains(&format!("entry_token = \"{}\"", cfg.machine_id)),
+            "{staged}"
+        );
+
+        let work = s.0.join("work");
+        std::fs::create_dir_all(&work).expect("work");
+        // No staged boot-manager binary: the run warns and declines, having
+        // already written the config this compares against.
+        seed_boot_entries(&s.0, &work, &cfg).expect("seed");
+        let offline =
+            std::fs::read_to_string(work.join("boot-manager.offline.toml")).expect("offline cfg");
+        let token = |body: &str| -> String {
+            body.lines()
+                .find(|l| l.trim_start().starts_with("entry_token"))
+                .and_then(|l| l.split_once('='))
+                .map(|(_, v)| v.trim().trim_matches('"').to_string())
+                .expect("entry_token")
+        };
+        assert_eq!(
+            token(&staged),
+            token(&offline),
+            "the image and the offline run must namespace entries the same way"
+        );
     }
 
     #[test]
