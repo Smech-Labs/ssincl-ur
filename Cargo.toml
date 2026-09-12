@@ -33,6 +33,7 @@ members = [
     "compose-disk",
     "compose-oci",
     "compose-slice",
+    "live-install",
     "deploy-env",
     "designer",
     "cve-mcp",
