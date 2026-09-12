@@ -1,0 +1,33 @@
+[package]
+name = "live-install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "The installer on the live medium: which disks are safe to write to, the seed the installed system provisions itself from, and the GTK4 window that drives pkg compose onto the chosen disk."
+
+[lib]
+
+[[bin]]
+name = "live-install"
+path = "src/main.rs"
+
+[features]
+# The GUI is not default. `cargo build --workspace` then stays green on a
+# machine with no gtk4 development files, which is most of them; the recipe
+# builds with --features gui. Everything that can fail lives in the library
+# either way -- see the crate docs.
+default = []
+gui = []
+
+[dependencies]
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+libc = { workspace = true }
