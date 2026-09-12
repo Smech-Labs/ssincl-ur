@@ -19,7 +19,7 @@ path = "src/main.rs"
 # builds with --features gui. Everything that can fail lives in the library
 # either way -- see the crate docs.
 default = []
-gui = []
+gui = ["dep:gtk4", "dep:libadwaita"]
 
 [dependencies]
 libc = { workspace = true }
@@ -27,6 +27,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
+# Pinned to the versions packaged as rust-gtk4 0.9.6 and rust-libadwaita
+# 0.7.1, with the feature sets those recipes build: the reachable API
+# ceiling is GTK 4.14 / libadwaita 1.6 even though the libraries on the
+# medium are 4.23.3 and 1.9.3. Unpinning here would compile locally against
+# API the packaged build does not have.
+gtk4 = { version = "=0.9.6", features = ["v4_14"], optional = true }
+libadwaita = { version = "=0.7.1", features = ["v1_6"], optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

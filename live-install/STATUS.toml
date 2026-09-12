@@ -1,9 +1,44 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/live-install.md"
-progress_pct = 45
+progress_pct = 60
 last_updated = "2026-09-12"
 notes = """
+2026-09-12 (the GUI compiles; 58 tests green; nothing has been installed).
+
+plan.rs and ui.rs land. plan.rs stages an install -- hash the password,
+write the two NoCloud documents, copy the profile's descriptor and repoint
+its [seed] path at them -- and builds the two argvs. The shipped descriptor
+is read-only and its seed path is relative to itself, so an install that
+wrote there would fail on the real medium while passing on a writable build
+tree; a test asserts the shipped file is untouched. Only [seed].path is
+rewritten, because everything else in the descriptor is the reviewed part.
+
+ui.rs is the four screens. It compiles against gtk4 0.9.6 / libadwaita
+0.7.1 pinned to the packaged feature ceilings, is clippy-clean, and has
+never drawn a pixel: there is no display on this host and no Xvfb, weston
+or broadway backend to make one. What is verified is that the binary links,
+GTK initialises, and `live-install gui` fails with "Failed to open display"
+and exits 1 -- which it did not at first. run() dropped app.run_with_args'
+exit code and returned Ok, so an installer that could not open a display
+exited 0. Found by running it rather than by reading it.
+
+Two UI details that are decisions, not styling:
+
+  - An ineligible disk row is NOT set_sensitive(false). That dims the
+    subtitle, and the subtitle is the reason the row was refused, which is
+    the entire point of listing it. The row stays full-contrast and
+    non-activatable instead, with a dimmed warning icon.
+  - The log follows the tail only when the reader is already at it, and the
+    buffer is capped at 5000 lines. `-vvv` is documented as an unbounded
+    per-item waterfall; an uncapped buffer makes the machine slower as the
+    install proceeds, which is the wrong direction for a progress
+    indicator.
+
+Everything the GUI could get wrong that does not need a screen is in the
+library: plan.rs builds both argvs and tests assert the dry run is
+unprivileged and names no disk, while the install is privileged and does.
+
 2026-09-12 (crate lands; 50 tests green, the GUI is not written).
 
 Maintainer-directed after the design landed in docs/design/installer.md.
@@ -74,13 +109,12 @@ duplicated.
 
 Not done:
 
-  [ ] The GUI. Not written. gtk4/dev and libadwaita/dev are now installed
-      (gtk4 4.23.3, libadwaita 1.9.3; the pkgconfig name is libadwaita-1).
-      Packaged bindings are rust-gtk4 0.9.6 (features v4_2..v4_14) and
-      rust-libadwaita 0.7.1 (v1_1..v1_6), so the reachable ceiling is GTK
-      4.14 / libadwaita 1.6 even though the libraries are newer. Cargo.toml
-      must pin those exact versions and feature sets, or a local build will
-      compile against API the packaged build does not have.
+  [ ] The GUI has never been RUN. It compiles and starts; no window has
+      been drawn, no row clicked, no dialog seen. That needs a machine with
+      a display and is the next thing a human has to do.
+  [ ] `pkg compose --target` does not exist, so the install step fails at
+      argv parsing. Deliberate and visible in the log pane rather than
+      hidden, but it means no end-to-end test is possible yet.
   [ ] Coverage NOT measured, and not measurable on this host: the packaged
       rustc 1.98.1 was built without the profiler runtime, so
       `-C instrument-coverage` fails with "can't find crate for
@@ -102,4 +136,5 @@ internal = [
 ]
 external = [
     "rustc built without the profiler runtime; cargo llvm-cov cannot run on this host for any crate",
+    "no display on this host and no Xvfb/weston/broadway; the GUI compiles and starts but cannot be exercised",
 ]

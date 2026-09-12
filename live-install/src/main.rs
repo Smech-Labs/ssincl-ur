@@ -89,7 +89,7 @@ fn profiles(json: bool, dir: Option<PathBuf>) -> Result<(), String> {
 
 #[cfg(feature = "gui")]
 fn gui() -> Result<(), String> {
-    live_install_gui::run()
+    live_install::ui::run()
 }
 
 #[cfg(not(feature = "gui"))]

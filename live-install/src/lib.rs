@@ -11,10 +11,13 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod plan;
 pub mod probe;
 pub mod profile;
 pub mod seed;
 pub mod state;
+#[cfg(feature = "gui")]
+pub mod ui;
 
 pub use probe::{Disk, Verdict};
 pub use profile::Profile;
