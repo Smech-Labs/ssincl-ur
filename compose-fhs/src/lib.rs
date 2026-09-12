@@ -203,8 +203,8 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
         };
 
         let opts = pkg_install::ApplyOptions {
-            force: false,
             skip_triggers: !self.is_online(),
+            ..Default::default()
         };
         let tx = engine
             .apply_with(plan, opts)
