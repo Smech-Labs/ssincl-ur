@@ -182,10 +182,20 @@ crates:
 - They declare no `homepage` (nothing publishes them), so the operator
   supplies the project URL once per plan.
 
-A **lib+bin root splits into two packages**: the binary under its `[[bin]]`
-target name -- which is not always the package name, `pkg-cli` ships `pkg`
--- and `rust-<crate>` for the library half the binary links. The topo sort
-then orders the library ahead of it.
+A **lib+bin root splits into two packages**: the binary package, and
+`rust-<crate>` for the library half the binary links. The topo sort then
+orders the library ahead of it. A root with no library half files the
+binary package alone.
+
+How the binary package is named depends on how many `[[bin]]` targets the
+root declares. **One** target names the package after that target, which is
+not always the package name -- `pkg-cli` ships `pkg`. **Several** name it
+after the crate, and that single package carries every executable the crate
+builds: `designer` ships `designer`, `designer-mcp` and `designer-api`.
+Naming a multi-bin package after a target would pick an arbitrary one --
+`cargo metadata` reports targets alphabetically, not in manifest order, so
+`cve-mcp` would file as `cve-api` -- and leave its siblings unreachable at
+any recipe name.
 
 `git+` dependencies, and path dependencies pointing outside the workspace,
 remain hard errors: there is no tarball to build them from.

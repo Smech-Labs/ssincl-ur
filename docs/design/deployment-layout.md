@@ -1,14 +1,24 @@
 # Deployment layout -- where the producer stack installs
 
 The producer-side stack (the `dispatch` daemon, the designer, dispatch-web, the
-license/CVE/malware services, the upstream/CVE/bump watchers) ships as one
-package and installs at fixed FHS paths. There is no configurable data root, no
-environment variable that relocates the tree, and no positional `<data-dir>`
-argument on any binary. Every path below is a compiled-in constant.
+license/CVE/malware services, the upstream/CVE/bump watchers) installs at fixed
+FHS paths. There is no configurable data root, no environment variable that
+relocates the tree, and no positional `<data-dir>` argument on any binary. Every
+path below is a compiled-in constant.
 
-This doc is the contract. `make install` implements it, the `dispatch` recipe
-packages what `make install` produces, and the two are the same bytes by
-construction.
+It ships as **one package per binary crate** -- 13 of them -- because Model R
+compiles each crate once and no package can span two workspace roots (see
+[`rust-packaging.md`](rust-packaging.md)). A root declaring several `[[bin]]`
+targets carries all of them, which is how 19 executables fit in 13 packages.
+`dispatch` is the entry point: it requires every other producer executable and
+`pkg`, so installing it brings the whole floor rather than a daemon with no
+tools to hand work to.
+
+This doc is the contract and `make install` implements it. The recipes cover
+what `make install-bin` produces. The `make install-aux` payload -- units,
+sysusers and tmpfiles drops, and the `/usr/share/factory` seeds enumerated
+below -- is not yet carried by any recipe; it is installed by hand on this
+machine.
 
 ## Why fixed paths
 
