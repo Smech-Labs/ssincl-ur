@@ -185,7 +185,7 @@ export UR_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
         seed-recipes seed-suggest init import-stage0 mcp install install-bin install-aux \
         enable restart shutdown build release install-manifest provision require-bins \
         web-auth-token designer-token gpg-cache-bootstrap license-corpus \
-        license-corpus-custom export pkg-dist clean-work clean
+        license-corpus-custom export dist clean-work clean
 
 # --- help (default) --------------------------------------------------
 
@@ -1342,7 +1342,7 @@ gpg-cache-bootstrap:
 # so import is `tar x -C <data-root>`.
 # Output: $(EXPORT_TAR); override with EXPORT_TAR=/path/foo.tar.
 
-# --- pkg-dist: release source tarball with the version baked in ------
+# --- dist: release source tarball with the version baked in ------
 #
 # `git archive` expands $Format:%(describe:tags)$ in version-stamp/src/version.txt
 # (see version-stamp/.gitattributes), so the tarball carries its own version as
@@ -1358,13 +1358,13 @@ gpg-cache-bootstrap:
 
 DIST_DIR ?= $(CURDIR)/dist
 
-pkg-dist:
+dist:
 	@v="$$(git describe --tags --always)"; \
 	mkdir -p "$(DIST_DIR)"; \
 	out="$(DIST_DIR)/dispatcher-$$v.tar.gz"; \
 	git archive --format=tar.gz --prefix="dispatcher-$$v/" -o "$$out" HEAD; \
-	echo "pkg-dist: wrote $$out"; \
-	echo "pkg-dist: baked version = $$(tar -xzOf "$$out" "dispatcher-$$v/version-stamp/src/version.txt")"
+	echo "dist: wrote $$out"; \
+	echo "dist: baked version = $$(tar -xzOf "$$out" "dispatcher-$$v/version-stamp/src/version.txt")"
 
 EXPORT_TAR ?= $(CURDIR)/export-$(shell date +%Y-%m%d).tar
 
