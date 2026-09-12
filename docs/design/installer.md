@@ -129,6 +129,53 @@ the worst possible place to keep a second implementation. The cost is a
 16 MiB partition that stays on the installed disk and an `instance-setup`
 run on every boot, which is what `generic-cloud` already does.
 
+## Identity of the machine itself
+
+The live descriptor pins `machine_id`, which is right for a stick that
+should be the same machine on every boot and wrong for an install: every
+disk this installer writes would come up claiming to be the same host.
+
+So the installed system's `/etc/machine-id` is written **empty**. A
+zero-byte `/etc/machine-id` is systemd's documented first-boot marker -- it
+is what raises `ConditionFirstBoot=yes` -- and systemd generates and commits
+a unique ID from it on the first boot. No new unit: the machinery already
+ships and already runs. The installed cmdline drops
+`systemd.firstboot=off` accordingly.
+
+### This requires pinning boot-manager's entry token first
+
+`machine_id` is not only an identity in these images. It is boot-manager's
+**entry token**, which namespaces the BLS entries and the on-`$BOOT` kernel
+directories, and the two uses are currently entangled in a way that makes
+the blanking above silently wrong:
+
+- At compose time, `guest.rs` writes `entry_token = <machine_id>` into a
+  throwaway `boot-manager.offline.toml` in the work directory, because
+  `--offline` refuses to fall back to a host machine-id that is not the
+  image's.
+- The `/etc/boot-manager.toml` that lands *in the image* carries
+  `boot_root`, `timeout`, `extra` and the `[initrd]` section, and **no
+  `entry_token`** -- so on the installed system boot-manager resolves the
+  token from `/etc/machine-id` at runtime.
+
+Today those agree only because the baked machine-id is the same value the
+offline run used. Blank the machine-id and they diverge on the first kernel
+upgrade: boot-manager resolves the token from the newly generated ID, writes
+its entries under a different namespace, and the compose-time entry is
+orphaned on the ESP. Nothing fails at install and nothing fails at first
+boot; it surfaces as a stale boot menu one upgrade later.
+
+The fix is one line in the staged config, not a change to boot-manager --
+the field already exists and is already documented as "optional; else
+`/etc/machine-id`". `compose-disk` writes `entry_token` into
+`/etc/boot-manager.toml`, pinning the namespace independently of the
+machine's identity. A token shared across every machine this installer
+produces is harmless: it namespaces entries within one ESP, and these disks
+have one OS each.
+
+Ordering, therefore: pin the entry token, then blank the machine-id. Either
+alone is a defect.
+
 ## Packages come from the network
 
 **Decided: network only.** The install composition resolves against the
@@ -187,6 +234,7 @@ disk is one dialog away from eating it. The check belongs next to the write.
 | Change | Lane |
 |---|---|
 | Device target, size probe, refusal rules | `compose-disk/` |
+| `entry_token` in the staged `boot-manager.toml` | `compose-disk/` |
 | `pkg compose --target <device>`, skip finalize | `pkg-cli/` |
 | Probe, seed authoring, GUI | `live-install/` |
 | Recipe, runtime deps, desktop entry | registry (designer) |
@@ -277,19 +325,15 @@ Each of these is a decision, not an oversight:
 - **RAID and LVM targets.**
 - **Localization beyond passing timezone and keymap through to the seed.**
 
-## Open questions
+## Decided
 
-- Whether the install composition lives in the installer package or in the
-  composition registry alongside `live-usb`. Shipping it in the package
-  makes the medium self-contained about *what* it installs while still
-  fetching the payloads; keeping it in the registry makes it reviewable the
-  way every other composition is. Leaning toward the package, since a
-  descriptor the medium does not carry is one more thing to fetch before the
-  disk is touched.
-- What the installed system does about `machine_id`. The live descriptor
-  pins one, which is correct for a stick that should be the same machine
-  every boot and wrong for an install. `systemd.firstboot=off` is on the
-  live cmdline; the installed cmdline probably drops it and lets first boot
-  generate one.
-- Whether eligibility should refuse a disk the firmware is currently booting
-  from by NVRAM order rather than only the one this session booted from.
+- **The install `composition.toml` ships in the installer package**, not in
+  the composition registry. The medium is then self-contained about *what*
+  it installs while still fetching the payloads, and there is no descriptor
+  to retrieve before the disk is touched. The cost, accepted: the descriptor
+  is reviewed as part of a recipe rather than alongside `live-usb` and
+  `generic-cloud`.
+- **`/etc/machine-id` is generated on first boot**, per the section above.
+- **Eligibility does not consult NVRAM boot order.** Only the device this
+  session booted from is refused. A machine whose firmware would rather boot
+  something else is a boot-menu problem, and the boot menu can address it.
