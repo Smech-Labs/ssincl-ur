@@ -1354,17 +1354,17 @@ gpg-cache-bootstrap:
 # Refuses a dirty tree: a released tarball must not claim a version that no
 # commit corresponds to.
 #
-# Output: dist/ur-<version>.tar.gz. Override the dir with DIST_DIR=.
+# Output: dist/dispatcher-<version>.tar.gz. Override the dir with DIST_DIR=.
 
 DIST_DIR ?= $(CURDIR)/dist
 
 pkg-dist:
 	@v="$$(git describe --tags --always)"; \
 	mkdir -p "$(DIST_DIR)"; \
-	out="$(DIST_DIR)/ur-$$v.tar.gz"; \
-	git archive --format=tar.gz --prefix="ur-$$v/" -o "$$out" HEAD; \
+	out="$(DIST_DIR)/dispatcher-$$v.tar.gz"; \
+	git archive --format=tar.gz --prefix="dispatcher-$$v/" -o "$$out" HEAD; \
 	echo "pkg-dist: wrote $$out"; \
-	echo "pkg-dist: baked version = $$(tar -xzOf "$$out" "ur-$$v/version-stamp/src/version.txt")"
+	echo "pkg-dist: baked version = $$(tar -xzOf "$$out" "dispatcher-$$v/version-stamp/src/version.txt")"
 
 EXPORT_TAR ?= $(CURDIR)/export-$(shell date +%Y-%m%d).tar
 
