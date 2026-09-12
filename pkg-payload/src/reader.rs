@@ -58,17 +58,22 @@ pub fn open<'m, R: Read>(reader: R, manifest: &'m Manifest) -> PayloadReader<'m,
 
 impl<'m, R: Read> PayloadReader<'m, R> {
     pub fn extract_to(&mut self, dest: &Path) -> Result<(), Error> {
+        self.extract_to_with(dest, Fsync::Each)
+    }
+
+    /// [`extract_to`] with durability left to the caller: `Fsync::Skip`
+    /// is for one that makes the whole tree durable at once afterwards.
+    pub fn extract_to_with(&mut self, dest: &Path, fsync: Fsync) -> Result<(), Error> {
         let reader = self.reader.take().ok_or_else(|| {
             Error::Io(std::io::Error::other("PayloadReader already consumed"))
         })?;
         std::fs::create_dir_all(dest)?;
-        // Durable: this path lands files on a real system (compose).
         // Strict: a symlink must never silently lose to an existing dir.
         let pending = process(
             reader,
             self.manifest,
             Some(dest),
-            Fsync::Each,
+            fsync,
             SymlinkDirConflict::Fail,
         )?;
         apply_directory_modes(&pending)

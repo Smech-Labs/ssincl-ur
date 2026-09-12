@@ -83,6 +83,37 @@ fn fsync_skip_extracts_identical_content_and_mode() {
 }
 
 #[test]
+fn extract_to_with_fsync_skip_still_applies_directory_modes() {
+    // Unlike the deferred-chmod variant, durability is the only thing
+    // extract_to_with changes: directory modes land before it returns.
+    let content = b"hello world";
+    let (manifest, buf, _staging) = build_payload(
+        vec![
+            directory("/usr/share/private", 0o750),
+            regular("/usr/share/private/hello", 0o644, content),
+        ],
+        &[("/usr/share/private/hello", content)],
+    );
+
+    let dest = tempdir().unwrap();
+    open(&buf[..], &manifest)
+        .extract_to_with(dest.path(), pkg_payload::Fsync::Skip)
+        .unwrap();
+
+    let extracted = std::fs::read(dest.path().join("usr/share/private/hello")).unwrap();
+    assert_eq!(extracted, content);
+    let mode = |p: &str| {
+        std::fs::metadata(dest.path().join(p))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777
+    };
+    assert_eq!(mode("usr/share/private"), 0o750);
+    assert_eq!(mode("usr/share/private/hello"), 0o644);
+}
+
+#[test]
 fn round_trip_multi_with_symlink_and_dir() {
     let lib_content: Vec<u8> = (0u8..=255).cycle().take(8000).collect();
     let bin_content = b"main binary";

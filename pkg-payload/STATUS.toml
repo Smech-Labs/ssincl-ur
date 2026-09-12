@@ -2,8 +2,17 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-payload.md"
 progress_pct = 92
-last_updated = "2026-09-02"
+last_updated = "2026-09-12"
 notes = """
+2026-09-12: `extract_to_with(dest, Fsync)` -- `extract_to` with durability
+left to the caller; `extract_to` is now `extract_to_with(dest, Fsync::Each)`.
+Consumer: pkg-install's `SyncPolicy::Once`, which extracts with
+`Fsync::Skip` and syncs the target root once. A buildroot compose had
+fsynced each of 20,013 files, ~34s of a 54s compose on a SATA SSD. Unlike
+`extract_to_deferred_dir_chmod` it keeps `SymlinkDirConflict::Fail` and
+applies directory modes before returning;
+`extract_to_with_fsync_skip_still_applies_directory_modes` pins the latter.
+
 2026-09-02 (mutation run, cargo-mutants 27.1.0):
 146 mutants: 126 caught, 13 missed, 6 unviable, 1 timeout. 90.6% kill
 rate. The 2026-09-01 transactional-commit work is well pinned:
