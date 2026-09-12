@@ -2,25 +2,54 @@ bin.name = "pkg"
 args = ["bundle", "install", "--help"]
 status.code = 0
 stdout = """
-Extract a .pkgtar bundle into the repo
+Install a .pkgtar bundle onto this system
 
 Usage: pkg bundle install [OPTIONS] <BUNDLE>
 
 Arguments:
-  <BUNDLE>  
+  <BUNDLE>  The .pkgtar to install
 
 Options:
-      --json                       Emit JSON output instead of human text
-  -y, --yes                        Assume yes: skip the confirmation prompt for system-modifying operations. The prompt is governed by the top-level `confirm` setting in /etc/pkg.toml (none | dangerous | destructive | all; default destructive). --yes is also how a script or --json run proceeds non-interactively, since a prompt cannot be answered without a terminal.
-  -v, --verbose...                 Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.
-      --no-progress                Do not draw the download progress line. Progress is drawn on stderr while pkg waits on the network -- the per-manifest metadata walk and each payload fetch -- and is already off whenever stderr is not a terminal or --json was given, so this is for the interactive run that wants silence anyway.
-      --state-root <STATE_ROOT>    Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/pkg]
-      --repo <REPO>                Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/pkg/repo]
-      --payload-dir <PAYLOAD_DIR>  Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.
-      --repos-dir <REPOS_DIR>      Directory of drop-in repo definitions (*.toml), one file per repo, each carrying name, url, tuf_root, priority, enabled and optional consumes. This is the normal way to configure repos; --repo-url / --tuf-root override it entirely when given. A missing directory simply means no configured repos. [default: /etc/pkg/repos.d]
-      --repo-url <REPO_URL>        Base URL of a remote repo. When combined with --tuf-root, pkg-cli builds a TUF client that fetches + verifies signed metadata from <url>/metadata/ and fetches manifests + blobs under <url>/. Repeatable: pass one --repo-url + one --tuf-root per repo, highest precedence first. The Nth --repo-url is verified by the Nth --tuf-root. Overrides --repos-dir. Takes precedence over --payload-dir for blobs; blob fetches try each repo in turn.
-      --tuf-root <TUF_ROOT>        Path to a TUF 1.root.json file holding the operator's trust anchor for the correspondingly-positioned --repo-url. Required once per --repo-url used for manifest discovery. The root must be obtained out-of-band (with the installer, on a USB stick, baked into a release image -- not over the same URL the metadata lives at).
-      --config <CONFIG>            System client config (TOML). Top-level `confirm` (none | dangerous | destructive | all; default destructive) governs the confirmation prompt for system-modifying operations; `[install] include_subpkgs` lists extra subpackages pulled in on every install. A missing file means the defaults. [default: /etc/pkg.toml]
-  -h, --help                       Print help
-  -V, --version                    Print version
+      --json
+          Emit JSON output instead of human text
+      --spec <SPEC>
+          Install only these, in the ordinary spec grammar (name, name/subpkg), resolved against the bundle rather than the chain. Repeatable. Default: every name the bundle carries, as its runtime content.
+      --full-closure
+          Install every manifest the bundle carries, debug symbols and translations included.
+  -y, --yes
+          Assume yes: skip the confirmation prompt for system-modifying operations. The prompt is governed by the top-level `confirm` setting in /etc/pkg.toml (none | dangerous | destructive | all; default destructive). --yes is also how a script or --json run proceeds non-interactively, since a prompt cannot be answered without a terminal.
+      --trust-key <TRUST_KEY>
+          Hex-encoded Ed25519 public key a bundled manifest may be signed with, in addition to the keys that signed what this system already runs. Repeatable. Needed only for a key this system has never installed from -- a rotated signing key, a new repo, or a first bundle onto a system with nothing installed.
+  -v, --verbose...
+          Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.
+      --no-progress
+          Do not draw the download progress line. Progress is drawn on stderr while pkg waits on the network -- the per-manifest metadata walk and each payload fetch -- and is already off whenever stderr is not a terminal or --json was given, so this is for the interactive run that wants silence anyway.
+      --trust-key-file <TRUST_KEY_FILE>
+          File holding a hex-encoded trust key. Repeatable.
+      --no-verify
+          Install without checking manifest signatures, including against the keys this system already runs software from. A bundle carries no TUF transport to vouch for it, so this discards the only trust left on that path. Lab use.
+      --state-root <STATE_ROOT>
+          Root directory holding pkg-state (installed/, installed.staging/, index/) [default: /var/lib/pkg]
+      --dry-run
+          Compute plan only; do not apply
+      --repo <REPO>
+          Directory containing pkg-meta manifests (*.pkg-meta) for the repo index [default: /var/lib/pkg/repo]
+      --force
+          I know, do it anyway. Proceeds past a dependency the bundle cannot satisfy and past a pre-flight GC blocker. Everything it overrides is reported, never silenced -- and passing it makes the command confirm.
+      --payload-dir <PAYLOAD_DIR>
+          Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.
+      --keep-staged
+          Keep payloads staged by `pkg stage-update` after they have been installed.
+      --repos-dir <REPOS_DIR>
+          Directory of drop-in repo definitions (*.toml), one file per repo, each carrying name, url, tuf_root, priority, enabled and optional consumes. This is the normal way to configure repos; --repo-url / --tuf-root override it entirely when given. A missing directory simply means no configured repos. [default: /etc/pkg/repos.d]
+      --repo-url <REPO_URL>
+          Base URL of a remote repo. When combined with --tuf-root, pkg-cli builds a TUF client that fetches + verifies signed metadata from <url>/metadata/ and fetches manifests + blobs under <url>/. Repeatable: pass one --repo-url + one --tuf-root per repo, highest precedence first. The Nth --repo-url is verified by the Nth --tuf-root. Overrides --repos-dir. Takes precedence over --payload-dir for blobs; blob fetches try each repo in turn.
+      --tuf-root <TUF_ROOT>
+          Path to a TUF 1.root.json file holding the operator's trust anchor for the correspondingly-positioned --repo-url. Required once per --repo-url used for manifest discovery. The root must be obtained out-of-band (with the installer, on a USB stick, baked into a release image -- not over the same URL the metadata lives at).
+      --config <CONFIG>
+          System client config (TOML). Top-level `confirm` (none | dangerous | destructive | all; default destructive) governs the confirmation prompt for system-modifying operations; `[install] include_subpkgs` lists extra subpackages pulled in on every install. A missing file means the defaults. [default: /etc/pkg.toml]
+  -h, --help
+          Print help
+  -V, --version
+          Print version
 """

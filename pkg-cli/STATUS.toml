@@ -4,6 +4,38 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 89
 last_updated = "2026-09-11"
 notes = """
+2026-09-11 (bundle install installs onto the system): it extracted the
+bundle into --repo and called that done, which on a machine with
+configured repos is a dead end -- the chain shadows --repo entirely, so
+the extracted packages are invisible to install and resolve. sofar hit
+exactly that: `pkg bundle install hello.pkgtar` followed by `pkg list |
+grep hello` showing nothing.
+
+The drift is traced in the docs commit that precedes this one: the
+intent in format.md ("installs cleanly on a system that has never seen
+the network") was reframed by components/pkg-tar.md into "extracts
+cleanly into a fresh repo directory, installable from there", the
+scaffold locked that surface in, and offline-update.md then wrote it
+down as settled fact.
+
+Now: the bundle is its own RepoIndex and its own PayloadStore, both in
+memory; manifests are verified against keys from installed state plus
+--trust-key (offline.rs's rule, lifted to bundle_trust_keys and shared
+rather than copied); goals are the bundle's base names as runtime
+content, --spec to narrow, --full-closure for every manifest carried;
+and the apply is upgrade::apply_goals, so plan, confirm, transaction,
+triggers and staged-blob reclaim are the same code every other install
+runs. Nothing is written to a repository, and extract_to_repo is no
+longer called from the CLI at all -- pkg-tar keeps it for the
+mirror/archive case, and a .pkgtar's layout is the repo layout anyway,
+so `tar -xf` into a directory is the repository if one is wanted.
+
+Tests plan against a fixture state root, since a real apply targets
+rootfs / : base names plan hello/bin while debug and lang/de stay out,
+--spec narrows, --full-closure takes all three, an unvouched bundle is
+refused. apply_goals' goal log gained the install count it was silently
+dropping.
+
 2026-09-11 (a bundle carries what it names): bundle create resolved the
 named packages over their runtime requires, so bundling a 39 KB `which`
 produced 2.3 MB -- the distribution's glibc riding behind it. The common

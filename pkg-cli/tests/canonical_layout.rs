@@ -428,6 +428,57 @@ fn publish_pkg(repo_root: &std::path::Path, name: &str, content: &[u8]) {
     publish_with_deps(repo_root, name, content, pkg_format::Deps::default());
 }
 
+/// Publish one named subpackage of `name` into `repo_root`, so a repo can
+/// carry several subpkgs of one package -- `bin`, `debug`, `lang/de` -- the
+/// way a real build's output does. Repeated calls accumulate: each publishes
+/// under the same name-level pin.
+fn publish_subpkg(repo_root: &std::path::Path, name: &str, subpkg: &str, content: &[u8]) {
+    std::fs::create_dir_all(repo_root).unwrap();
+    let abs_path = format!("/usr/lib/{name}/{}", subpkg.replace('/', "-"));
+    let (mut manifest, payload_bytes) = build_payload(
+        manifest_with_one_file(name, "1.0.0", &abs_path, content),
+        &abs_path,
+        content,
+    );
+    manifest.package.subpkg = subpkg.to_string();
+    // build_payload signed nothing; the bundle path verifies signatures, and
+    // these tests reach it through --no-verify or an explicit key.
+    let payload_path =
+        repo_root.with_extension(format!("{name}.{}.pkg-data", subpkg.replace('/', "-")));
+    std::fs::write(&payload_path, &payload_bytes).unwrap();
+    let item = repo_server::PublishItem {
+        name: name.into(),
+        subpkg: subpkg.into(),
+        version: "1.0.0".into(),
+        release: 1,
+        arch: "x86_64".into(),
+        claimed_sha256: manifest.payload.sha256.clone(),
+        manifest_bytes: pkg_format::canonical_bytes(&manifest),
+        payload_path,
+    };
+    let mut current = std::collections::BTreeMap::new();
+    current.insert(
+        name.to_string(),
+        repo_server::Nvr {
+            version: "1.0.0".into(),
+            release: 1,
+        },
+    );
+    let (_, key) = pkg_sign::generate();
+    let signer = pkg_tuf::Signer::new(key).unwrap();
+    repo_server::Repo::open(repo_root)
+        .unwrap()
+        .publish_layer(
+            &[item],
+            Some(&repo_server::PinSet {
+                current,
+                ..Default::default()
+            }),
+            Some(&signer),
+        )
+        .unwrap();
+}
+
 /// As [`publish_pkg`], with dependency edges on the published manifest.
 fn publish_with_deps(
     repo_root: &std::path::Path,
@@ -749,6 +800,149 @@ fn a_bundle_carries_what_it_names_and_full_closure_adds_the_rest() {
     let mut names = bundled_names(&full);
     names.sort();
     assert_eq!(names, ["app/bin", "libdemo/bin"]);
+}
+
+/// Bundle `names` out of `repo_root` into `out_path`, signed with `key`.
+fn bundle_from(repo_root: &std::path::Path, out_path: &std::path::Path, key: &std::path::Path) {
+    let repos_d = out_path.with_extension("repos.d");
+    std::fs::create_dir_all(&repos_d).unwrap();
+    let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(&repos_d)
+        .args([
+            "--repo",
+            repo_root.to_str().unwrap(),
+            "bundle",
+            "create",
+            "--from-repo-dir",
+            repo_root.to_str().unwrap(),
+            "--output",
+            out_path.to_str().unwrap(),
+            "--sign-key",
+            key.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn pkg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `bundle install`, always `--dry-run`: a real apply targets rootfs `/`, so
+/// the plan is what a test can assert. Returns stdout.
+fn install_plan(bundle: &std::path::Path, state_root: &std::path::Path, extra: &[&str]) -> String {
+    let repos_d = state_root.with_extension("repos.d");
+    std::fs::create_dir_all(&repos_d).unwrap();
+    let mut args: Vec<&str> = vec![
+        "--state-root",
+        state_root.to_str().unwrap(),
+        "bundle",
+        "install",
+        bundle.to_str().unwrap(),
+        "--no-verify",
+        "--dry-run",
+    ];
+    args.extend_from_slice(extra);
+    let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(&repos_d)
+        .args(&args)
+        .output()
+        .expect("spawn pkg");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn bundle_install_plans_the_base_names_not_every_subpkg() {
+    // The bundle carries hello/bin, hello/debug and hello/lang/de. A bare
+    // name means runtime content, so only hello/bin is installed -- the same
+    // rule `pkg install hello` follows.
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let key = sign_key(tmp.path());
+    for (subpkg, content) in [("bin", b"b".as_slice()), ("debug", b"d"), ("lang/de", b"l")] {
+        publish_subpkg(&repo, "hello", subpkg, content);
+    }
+    let bundle = tmp.path().join("hello.pkgtar");
+    bundle_from(&repo, &bundle, &key);
+    assert_eq!(bundled_names(&bundle).len(), 3, "all three travel");
+
+    let state = tmp.path().join("state");
+    let plan = install_plan(&bundle, &state, &[]);
+    assert!(plan.contains("hello/bin"), "plan: {plan}");
+    assert!(
+        !plan.contains("hello/debug"),
+        "debug is not runtime: {plan}"
+    );
+    assert!(
+        !plan.contains("lang/de"),
+        "translations are not runtime: {plan}"
+    );
+}
+
+#[test]
+fn bundle_install_spec_narrows_and_full_closure_widens() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let key = sign_key(tmp.path());
+    for (subpkg, content) in [("bin", b"b".as_slice()), ("debug", b"d"), ("lang/de", b"l")] {
+        publish_subpkg(&repo, "hello", subpkg, content);
+    }
+    let bundle = tmp.path().join("hello.pkgtar");
+    bundle_from(&repo, &bundle, &key);
+    let state = tmp.path().join("state");
+
+    let narrowed = install_plan(&bundle, &state, &["--spec", "hello/debug"]);
+    assert!(narrowed.contains("hello/debug"), "plan: {narrowed}");
+    assert!(!narrowed.contains("hello/bin"), "plan: {narrowed}");
+
+    let everything = install_plan(&bundle, &state, &["--full-closure"]);
+    for id in ["hello/bin", "hello/debug", "hello/lang/de"] {
+        assert!(everything.contains(id), "{id} missing from: {everything}");
+    }
+}
+
+#[test]
+fn bundle_install_refuses_a_manifest_no_trusted_key_signed() {
+    // Nothing installed to learn a key from, and none given: the per-manifest
+    // signature is the only trust on this path, so it stops.
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let key = sign_key(tmp.path());
+    publish_subpkg(&repo, "hello", "bin", b"ours");
+    let bundle = tmp.path().join("hello.pkgtar");
+    bundle_from(&repo, &bundle, &key);
+
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let repos_d = tmp.path().join("none");
+    std::fs::create_dir_all(&repos_d).unwrap();
+    let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(&repos_d)
+        .args([
+            "--state-root",
+            state.to_str().unwrap(),
+            "bundle",
+            "install",
+            bundle.to_str().unwrap(),
+            "--dry-run",
+        ])
+        .output()
+        .expect("spawn pkg");
+    assert!(!out.status.success(), "an unvouched bundle must be refused");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("trust-key") || stderr.contains("not signed by any trusted key"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]

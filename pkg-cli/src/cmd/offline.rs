@@ -578,15 +578,32 @@ fn trust_keys(
     args: &OfflineUpgradeArgs,
     from_state: &BTreeSet<String>,
 ) -> Result<Vec<PublicKey>, Error> {
-    let mut hex_keys = args.trust_key.clone();
-    for path in &args.trust_key_file {
+    bundle_trust_keys(
+        &args.trust_key,
+        &args.trust_key_file,
+        args.no_verify,
+        from_state,
+    )
+}
+
+/// The same rule for any hand-carried bundle, whichever command applies it:
+/// `pkg offline upgrade` converging a system, or `pkg bundle install`
+/// installing one. Shared so the two cannot drift into trusting differently.
+pub(crate) fn bundle_trust_keys(
+    trust_key: &[String],
+    trust_key_file: &[PathBuf],
+    no_verify: bool,
+    from_state: &BTreeSet<String>,
+) -> Result<Vec<PublicKey>, Error> {
+    let mut hex_keys = trust_key.to_vec();
+    for path in trust_key_file {
         let text = std::fs::read_to_string(path).map_err(|source| Error::Io {
             path: path.clone(),
             source,
         })?;
         hex_keys.push(text.trim().to_string());
     }
-    if args.no_verify {
+    if no_verify {
         if !hex_keys.is_empty() {
             return Err(Error::InvalidArg(
                 "--no-verify with a trust key given: say one or the other".into(),
@@ -633,7 +650,10 @@ fn trust_keys(
 /// Every manifest must verify under at least one trusted key, before anything
 /// is planned. A failure names the artifact, since "the bundle is bad" is not
 /// something an operator can act on.
-fn verify_manifests(manifests: &[Manifest], trusted: &[PublicKey]) -> Result<(), Error> {
+pub(crate) fn verify_manifests(
+    manifests: &[Manifest],
+    trusted: &[PublicKey],
+) -> Result<(), Error> {
     if trusted.is_empty() {
         return Ok(());
     }

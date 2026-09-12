@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{BufWriter, Read};
 use std::path::{Path, PathBuf};
 
-use pkg_resolve::{Goal, PackageId, RepoIndex, Resolver};
+use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, Resolver};
 use pkg_sign::PrivateKey;
 use pkg_tar::{Closure, Sha256, TufSnapshot};
 use repo_layout::PkgsTarget;
@@ -12,6 +12,7 @@ use sha2::Digest;
 use crate::cli::{BundleCreateArgs, BundleInstallArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::sets::expand_set_specs;
+use crate::common::store::BundleStore;
 use crate::common::subpkg::expand_goals;
 use crate::common::verbose;
 
@@ -159,25 +160,99 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     Ok(())
 }
 
+/// Install a hand-carried bundle onto this system.
+///
+/// The bundle is its own index and its own payload store, both in memory:
+/// nothing is written to a repository, and the machine needs none configured
+/// to accept one. The transaction is the ordinary one, so what lands is
+/// recorded in pkg-state and `pkg remove` sees it afterwards.
 pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
+    // The keys that signed what this system already runs -- read before the
+    // bundle, since a bundle must not get a say in what vouches for it.
+    let known = match pkg_state::open_readonly(&ctx.state_root) {
+        Ok(state) => crate::common::offline_pins::PinsFile::keys_of(state.list().map(|(_, m)| m)),
+        Err(e) => {
+            verbose::log(
+                1,
+                format!(
+                    "trust: no installed state at {}: {e}",
+                    ctx.state_root.display()
+                ),
+            );
+            std::collections::BTreeSet::new()
+        }
+    };
+    let trusted = super::offline::bundle_trust_keys(
+        &args.trust_key,
+        &args.trust_key_file,
+        args.no_verify,
+        &known,
+    )?;
+
     let f = File::open(&args.bundle).map_err(|e| Error::Io {
         path: args.bundle.clone(),
         source: e,
     })?;
-    let mut reader = pkg_tar::read_bundle(f).map_err(|e| Error::Bundle(e.to_string()))?;
-    let p = verbose::phase(format!("extract bundle into {}", ctx.repo_dir.display()));
-    reader
-        .extract_to_repo(&ctx.repo_dir)
-        .map_err(|e| Error::Bundle(e.to_string()))?;
-    p.done();
-    if !ctx.json {
-        println!(
-            "extracted bundle: {} -> {}",
-            args.bundle.display(),
-            ctx.repo_dir.display()
-        );
+    let p = verbose::phase(format!("read {}", args.bundle.display()));
+    // Structure, digests and sizes are checked on construction.
+    let reader = pkg_tar::read_bundle(f).map_err(|e| Error::Bundle(e.to_string()))?;
+    let closure = reader.closure();
+    p.done_with(format!(
+        "{} manifest(s), {} payload(s)",
+        closure.manifests.len(),
+        closure.data_blobs.len()
+    ));
+    super::offline::verify_manifests(&closure.manifests, &trusted)?;
+
+    // A bundle carries exactly one N-V-R per id by construction, so its own
+    // manifests are an unambiguous index -- and, being complete manifests,
+    // the ManifestSource the engine records into installed state.
+    let mut index = RepoIndex::new();
+    for m in &closure.manifests {
+        index.insert(m.clone());
     }
-    Ok(())
+    let goals = install_goals(&index, &args, ctx)?;
+    if goals.is_empty() {
+        println!("bundle carries nothing to install");
+        return Ok(());
+    }
+    let store = BundleStore {
+        blobs: closure.data_blobs,
+    };
+    super::upgrade::apply_goals(
+        ctx,
+        &index,
+        &index,
+        &store as &dyn pkg_install::PayloadStore,
+        goals,
+        0,
+        args.dry_run,
+        args.force,
+        args.keep_staged,
+    )
+}
+
+/// What to install out of a bundle.
+///
+/// By default its base names, each as the runtime content of that name -- the
+/// `pkg install <name>` rule, so a bundle carrying `hello/bin`, `hello/debug`
+/// and forty-six `hello/lang/*` installs the first and leaves the rest
+/// carried but uninstalled. Every manifest states name and subpkg separately,
+/// so the names come out of the bundle itself.
+fn install_goals(idx: &RepoIndex, args: &BundleInstallArgs, ctx: &Ctx) -> Result<Vec<Goal>, Error> {
+    if args.full_closure {
+        return Ok(idx
+            .ids()
+            .map(|id| Goal::Install(PackageSpec::any(id.clone())))
+            .collect());
+    }
+    let labels = [format!("the bundle {}", args.bundle.display())];
+    if !args.spec.is_empty() {
+        return expand_goals(idx, &args.spec, &labels, &ctx.include_subpkgs);
+    }
+    let names: std::collections::BTreeSet<&str> = idx.ids().map(|id| id.name.as_str()).collect();
+    let specs: Vec<String> = names.into_iter().map(str::to_string).collect();
+    expand_goals(idx, &specs, &labels, &ctx.include_subpkgs)
 }
 
 /// Where the roots are read from when `--closure` is omitted.

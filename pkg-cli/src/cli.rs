@@ -958,7 +958,7 @@ pub struct BundleArgs {
 pub enum BundleAction {
     #[command(about = "Produce a .pkgtar bundle from a closure")]
     Create(BundleCreateArgs),
-    #[command(about = "Extract a .pkgtar bundle into the repo")]
+    #[command(about = "Install a .pkgtar bundle onto this system")]
     Install(BundleInstallArgs),
 }
 
@@ -1008,8 +1008,66 @@ pub struct BundleCreateArgs {
 
 #[derive(Args, Debug)]
 pub struct BundleInstallArgs {
-    #[arg(required = true)]
+    #[arg(required = true, help = "The .pkgtar to install")]
     pub bundle: PathBuf,
+
+    #[arg(
+        long = "spec",
+        value_name = "SPEC",
+        help = "Install only these, in the ordinary spec grammar (name, \
+                name/subpkg), resolved against the bundle rather than the \
+                chain. Repeatable. Default: every name the bundle carries, as \
+                its runtime content."
+    )]
+    pub spec: Vec<String>,
+
+    #[arg(
+        long = "full-closure",
+        help = "Install every manifest the bundle carries, debug symbols and \
+                translations included."
+    )]
+    pub full_closure: bool,
+
+    #[arg(
+        long,
+        help = "Hex-encoded Ed25519 public key a bundled manifest may be signed \
+                with, in addition to the keys that signed what this system \
+                already runs. Repeatable. Needed only for a key this system has \
+                never installed from -- a rotated signing key, a new repo, or a \
+                first bundle onto a system with nothing installed."
+    )]
+    pub trust_key: Vec<String>,
+
+    #[arg(long, help = "File holding a hex-encoded trust key. Repeatable.")]
+    pub trust_key_file: Vec<PathBuf>,
+
+    #[arg(
+        long,
+        help = "Install without checking manifest signatures, including against \
+                the keys this system already runs software from. A bundle \
+                carries no TUF transport to vouch for it, so this discards the \
+                only trust left on that path. Lab use."
+    )]
+    pub no_verify: bool,
+
+    #[arg(long, help = "Compute plan only; do not apply")]
+    pub dry_run: bool,
+
+    #[arg(
+        long,
+        help = "I know, do it anyway. Proceeds past a dependency the bundle \
+                cannot satisfy and past a pre-flight GC blocker. Everything it \
+                overrides is reported, never silenced -- and passing it makes \
+                the command confirm."
+    )]
+    pub force: bool,
+
+    #[arg(
+        long,
+        help = "Keep payloads staged by `pkg stage-update` after they have been \
+                installed."
+    )]
+    pub keep_staged: bool,
 }
 
 /// The air-gap round trip: the system with no route to a repo exports what it

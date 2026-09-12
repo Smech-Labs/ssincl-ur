@@ -191,7 +191,8 @@ pub(crate) fn apply_goals(
     crate::common::verbose::log(
         1,
         format!(
-            "goals: {} converge, {} remove, {held} held",
+            "goals: {} install, {} converge, {} remove, {held} held",
+            goals.iter().filter(|g| matches!(g, Goal::Install(_))).count(),
             goals.iter().filter(|g| matches!(g, Goal::Converge(_))).count(),
             goals.iter().filter(|g| matches!(g, Goal::Remove(_))).count(),
         ),

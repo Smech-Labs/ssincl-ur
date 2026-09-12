@@ -8,7 +8,7 @@ Usage: pkg bundle [OPTIONS] <COMMAND>
 
 Commands:
   create   Produce a .pkgtar bundle from a closure
-  install  Extract a .pkgtar bundle into the repo
+  install  Install a .pkgtar bundle onto this system
   help     Print this message or the help of the given subcommand(s)
 
 Options:

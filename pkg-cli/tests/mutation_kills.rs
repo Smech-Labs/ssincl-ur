@@ -237,11 +237,14 @@ fn bundle_create_then_install_prints_both_success_lines() {
     std::fs::create_dir_all(&repo_root).unwrap();
 
     let content = b"bundle-me\n";
-    let (manifest, payload) = build_payload(
+    let (mut manifest, payload) = build_payload(
         manifest_with_one_file("hello", "1.0.0", "/usr/bin/hello", content),
         "/usr/bin/hello",
         content,
     );
+    // `bundle install` verifies every manifest against a trusted key, so the
+    // fixture has to carry a real signature rather than the zero placeholder.
+    let pubkey = sign_in_place(&mut manifest);
     write_manifest_canonical(&repo_root, &manifest);
     write_payload_canonical(&repo_root, &manifest.payload.sha256, &payload);
 
@@ -274,19 +277,25 @@ fn bundle_create_then_install_prints_both_success_lines() {
         out_str(&create)
     );
 
-    let dest_repo = tmp.path().join("dest-repo");
-    std::fs::create_dir_all(&dest_repo).unwrap();
+    // install plans against the bundle itself -- no repository is read, and
+    // no repository is written. A real apply targets rootfs `/`, so the plan
+    // is what a test can assert; see install.rs.
+    let state_root = tmp.path().join("state");
+    std::fs::create_dir_all(&state_root).unwrap();
     let install = run(&[
-        "--repo",
-        dest_repo.to_str().unwrap(),
+        "--state-root",
+        state_root.to_str().unwrap(),
         "bundle",
         "install",
         bundle.to_str().unwrap(),
+        "--trust-key",
+        &pubkey,
+        "--dry-run",
     ]);
     ok(&install);
     assert!(
-        out_str(&install).contains("extracted bundle"),
-        "bundle install must print its success line: {}",
+        out_str(&install).contains("hello/bin"),
+        "bundle install must plan the bundle's runtime content: {}",
         out_str(&install)
     );
 }
