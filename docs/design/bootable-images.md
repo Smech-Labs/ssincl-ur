@@ -245,13 +245,13 @@ can close it.
   `CONFIG_EXTRA_FIRMWARE`), because `CONFIG_MICROCODE_LATE_LOADING` is off.
 - **Secure Boot must be off.** Our systemd-boot is unsigned and enrolled in no
   vendor chain, so firmware with Secure Boot enabled refuses it.
-- **No installer.** A live image is a live system only; nothing composes to a
-  target disk. Specified in [`installer.md`](installer.md) and implemented in
-  the `live-install` repository, out of tree per
-  [`source-layout.md`](source-layout.md). The seam is
-  a device target in compose-disk (`create_raw` skipped, size read from the
-  device, finalize copy skipped) plus `pkg compose --target`; everything
-  after `create_raw` already works on a block device unchanged.
+- **No installer GUI.** A live image is a live system only. The seam is in
+  place as of 2026-09-12: `compose-disk` takes a device target (`create_raw`
+  skipped, size read from the device, finalize copy skipped) and enforces
+  the empty-disk rule, and `pkg compose --target <device>` drives it. What
+  is still missing is the probe, the seed authoring and the GUI, specified
+  in [`installer.md`](installer.md) and implemented in the `live-install`
+  repository, out of tree per [`source-layout.md`](source-layout.md).
 - **`runcmd` / `fbootcmd` are inert.** They are seeded into
   `/run/instance-setup/commands.json` and the commands unit runs, but the
   published instance-setup reports the keyword as unimplemented.
