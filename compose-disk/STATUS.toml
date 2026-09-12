@@ -1,9 +1,66 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-disk.md"
-progress_pct = 82
-last_updated = "2026-09-11"
+progress_pct = 85
+last_updated = "2026-09-12"
 notes = """
+2026-09-12 (a device target, and the entry token that has to precede it).
+compose-disk can now compose straight onto a block device, which is the seam
+docs/design/installer.md specifies: src/device.rs is new, DiskImageSpec gained
+ImageTarget, and exactly three things differ from a file target.
+
+create_raw is skipped -- it does remove_file + File::create + set_len, and as
+root remove_file on /dev/nvme0n1 succeeds, so the guard is inside create_raw
+rather than at each call site and both root shapes inherit it. The total size
+comes from the device, not from size_mib: a descriptor sized 4 GiB written onto
+a 1 TB disk must put its backup GPT at the true end of the device. SEEK_END
+reports what BLKGETSIZE64 does, so the crate keeps forbid(unsafe_code) and
+takes no libc dependency. The finalize copy is the caller's to skip;
+write_image_as refuses a device target by name rather than copying a whole disk
+to a second path.
+
+Partition addressing stays offset-based even though the kernel publishes real
+partition nodes after sgdisk. Verified on loop devices that every tool this
+crate shells out to behaves identically on a device node: sgdisk, mkfs.fat
+--offset (it warns about a block-count mismatch and exits 0; no -I needed),
+mmd/mcopy/mdir at image@@offset, and mke2fs -E offset=.
+
+The "empty disks only" rule is enforced here and not only in a GUI: refused
+when the target is not a block device, not a whole disk, mounted, held, or
+carrying a partition table or a filesystem signature. Mounts are matched by
+major:minor out of /proc/self/mountinfo, so the spelling in the mount source
+cannot fool it, and the disk's partition children are checked too -- a mounted
+/dev/sda1 refuses /dev/sda. --force is the one override per
+docs/design/install.md and everything it waives is reported on
+DeviceTarget::overridden.
+
+Refused on state, never on kind. live-install's probe excludes loop, ram, zram,
+dm-* and md* by name; that is an installer-UX rule about what to offer in a
+list, not a safety rule, and repeating it here would make the whole device path
+untestable without a spare disk. tests/live_device.rs is gated on root and the
+tools, skips cleanly without them, and covers each refusal rule, its --force
+override, and an end-to-end compose onto /dev/loopN. Run both ways on
+2026-09-12: unprivileged (8 skipped) and under sudo (8 really ran).
+
+The signature window is 128 KiB at the head, not the 64 KiB install.md names,
+because btrfs puts its superblock at 64 KiB + 64 and would sit exactly past a
+64 KiB window. The tail window is 64 KiB, where md 0.90 and 1.0 superblocks
+live -- a disk pulled out of an array looks pristine from the front.
+
+Separately and required before any of it: /etc/boot-manager.toml now carries
+entry_token. It did not, so an installed system resolved the BLS namespace from
+/etc/machine-id at runtime, which agrees with the compose-time offline run only
+while the baked id is the value that run used. installer.md blanks the
+machine-id on the installed system; once that lands, boot-manager would write
+the next kernel's entry under a different token and orphan the composed one on
+the ESP -- a stale boot menu one upgrade later, with nothing failing at install
+or at first boot. No boot-manager change: the field already exists and is
+documented as optional, else /etc/machine-id.
+
+Not measured: cargo llvm-cov does not run on this host. The packaged rustc
+1.98.1 was built without the profiler runtime, so -C instrument-coverage fails
+with "can't find crate for profiler_builtins".
+
 2026-09-11 (a writable root grows onto its medium too). The ext4 shape now
 ships /usr/lib/repart.d/50-root.conf and mounts / with x-systemd.growfs, so
 size_mib is a floor rather than a target: a 4 GiB image on a 64 GB stick uses
