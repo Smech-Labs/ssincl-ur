@@ -314,10 +314,12 @@ disk is one dialog away from eating it. The check belongs next to the write.
 | Device target, size probe, refusal rules | `compose-disk/` |
 | `entry_token` in the staged `boot-manager.toml` | `compose-disk/` |
 | `pkg compose --target <device>`, skip finalize | `pkg-cli/` |
-| Probe, seed authoring, GUI | `live-install/` |
+| Probe, seed authoring, GUI | `live-install` (own repo) |
 | Recipe, runtime deps, desktop entry | registry (designer) |
 
-Cross-lane by construction; maintainer-approved as a unit.
+Cross-lane by construction; maintainer-approved as a unit. `live-install` is
+not a workspace crate -- see [`source-layout.md`](source-layout.md) -- so its
+row is a separate repository rather than a lane on `main`.
 
 ## Scratch space
 

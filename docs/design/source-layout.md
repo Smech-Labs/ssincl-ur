@@ -5,6 +5,7 @@ Two repo shapes, deliberately chosen for different scope:
 | Scope | Shape | Where |
 |---|---|---|
 | Toolchain (format, install, build, autobuilder, composition, triggers, ops, test infra) | **monorepo** | this repo (`ur-project`) |
+| First-party applications that run on a target machine | **one repo each** | `boot-manager`, `instance-setup`, `ca-trust`, `flagger`, `live-init`, `live-install` |
 | Upstream package recipes (one per software project being packaged) | **polyrepo** -- one git repo per upstream | `ur-pkg-glibc`, `ur-pkg-gcc`, `ur-pkg-systemd`, ... (thousands at full scale) |
 
 No git submodules anywhere. The two scopes are linked by convention and tooling, not by submodule machinery.
@@ -42,6 +43,44 @@ What's NOT here: any individual upstream package's recipe.
 This is not a lane violation. The lockfile delta is the direct, mechanical consequence of an in-lane `Cargo.toml` edit, so its author owns it; bundling the two is correct, not a drive-by edit of a shared file. The failure mode is the opposite: a path-scoped component commit (`git add <crate>/`) that omits the root `Cargo.lock` leaves the regeneration uncommitted, and every later `cargo build` reproduces the same dirty diff until someone notices. A standalone `Cargo.lock: sync ...` catch-up commit is the fallback when several dep changes have already landed lockfile-less, not the intended path.
 
 The same principle covers any shared-root file a scoped change touches as a side effect: if component work adds a `docs/glossary.md` term (or any other root doc line), that line ships in the component's commit, not orphaned in the worktree.
+
+## First-party applications: one repo each
+
+Software this project writes that runs on an *installed or live machine*
+rather than on the build floor gets its own repository. Not the monorepo, and
+not `ur-pkg-*` either: these are upstreams that happen to be ours, so the
+recipe that packages one is an ordinary recipe repo pointing at an ordinary
+release tarball.
+
+The test is **which machine the code runs on**, not whether it is packaged --
+`ur-project` is packaged too. `pkg` runs on a target machine and stays here
+because it is the client half of the toolchain and is coupled to `pkg-format`
+and friends; an installer or a boot manager is coupled to nothing here.
+
+In practice the two criteria agree, and when in doubt the second decides:
+
+- **Does it depend on a workspace crate by path?** If yes, it is toolchain.
+  The monorepo exists for that coupling. If it talks to `pkg` by running it,
+  or is read as a file out of a staged closure, that is not coupling.
+- **Does it want its own release cadence?** These version and tag
+  independently (`instance-setup` 0.4.1, `boot-manager` 0.0.6) because a
+  composition names them by name and a recipe fetches
+  `<forge>/archive/<tag>.tar.gz`. A crate in this workspace versions off the
+  producer stack's `git describe` and ships inside
+  `ur-project-<version>.tar.gz`, which is wrong for something an image
+  installs on its own schedule.
+
+Shape, as the existing ones have it: flat package at the repo root, `Makefile`
+with an `install` / `install-aux` split so the packaging sandbox can stage
+everything that is not the compiled binary without cargo, `COPYING`,
+`README.md`, `SECURITY.md` where the trust model needs one, and a
+`STATUS.toml` using `[progress].summary` plus `[notes].done`/`next` rather
+than this repo's `progress_pct` and free-form `notes`.
+
+Design docs for them still live here when the design is the distribution's
+rather than the program's -- `bootable-images.md` and `installer.md` both
+specify behaviour implemented out of tree. They get no `docs/components/`
+entry, because that directory is per-component task specs for this workspace.
 
 ## Upstream package recipes: polyrepo (no submodules)
 

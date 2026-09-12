@@ -246,8 +246,9 @@ can close it.
 - **Secure Boot must be off.** Our systemd-boot is unsigned and enrolled in no
   vendor chain, so firmware with Secure Boot enabled refuses it.
 - **No installer.** A live image is a live system only; nothing composes to a
-  target disk. Specified but not built: [`installer.md`](installer.md) and
-  [`components/live-install.md`](../components/live-install.md). The seam is
+  target disk. Specified in [`installer.md`](installer.md) and implemented in
+  the `live-install` repository, out of tree per
+  [`source-layout.md`](source-layout.md). The seam is
   a device target in compose-disk (`create_raw` skipped, size read from the
   device, finalize copy skipped) plus `pkg compose --target`; everything
   after `create_raw` already works on a block device unchanged.
