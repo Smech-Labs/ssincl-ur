@@ -29,7 +29,7 @@ appended on every commit, checkout, reset and merge -- and is now first in the
 list, with the other two kept for a repo with no reflog. Remaining limitation:
 going dirty or clean in place is not a trigger, so the -dirty suffix can lag
 until the next rebuild. Release tarballs are unaffected: the version is source
-content there and no .git is consulted (verified by building the pkg-dist
+content there and no .git is consulted (verified by building the make dist
 tarball in a directory with no .git -- dispatch and pkg both report the tag).
 
 Both build paths are checked end to end: a checkout build reports

@@ -31,7 +31,7 @@ the version once at build time and every other crate reads the answer.
 1. **`src/version.txt`.** `git archive` rewrites the
    `$Format:%(describe:tags)$` placeholder in this file (the
    `export-subst` attribute in `version-stamp/.gitattributes`), so a
-   `make pkg-dist` tarball carries its own version as *source content*.
+   `make dist` tarball carries its own version as *source content*.
    A build from the tarball therefore needs no `.git` and produces the
    same bytes every time -- what the reproducibility gate requires. In a
    checkout the file still holds the literal `$Format:...$` text, which
@@ -49,7 +49,7 @@ tested without needing a git repository or a tarball to exist.
 ## Public API surface
 
 ```rust
-/// The version of this build: the release tag in a `make pkg-dist`
+/// The version of this build: the release tag in a `make dist`
 /// tarball, the `git describe` of the checkout in a dev build.
 pub const VERSION: &str;
 
@@ -117,7 +117,7 @@ are trimmed. One test asserts the *baked* `VERSION` is neither empty nor
 silently stops resolving.
 
 Both build paths are checked end to end: a checkout build reports
-`git describe`, and a build from an extracted `make pkg-dist` tarball --
+`git describe`, and a build from an extracted `make dist` tarball --
 in a directory with no `.git` anywhere above it -- reports the
 substituted tag.
 
