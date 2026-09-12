@@ -40,6 +40,12 @@ pub enum Op {
     Remove,
     Autoremove,
     Repair,
+    /// Composing onto a block device. Not an explicit deletion: the target
+    /// is refused unless it is an empty whole disk, so an unforced run has
+    /// nothing to destroy and must stay non-interactive -- the installer
+    /// invokes it through pkexec with no terminal to answer on. `--force` is
+    /// what says the disk is not empty, and that is what raises the prompt.
+    Compose,
 }
 
 impl Level {
@@ -115,7 +121,14 @@ mod tests {
 
     #[test]
     fn none_never_confirms() {
-        for op in [Op::Install, Op::Upgrade, Op::Remove, Op::Autoremove, Op::Repair] {
+        for op in [
+            Op::Install,
+            Op::Upgrade,
+            Op::Remove,
+            Op::Autoremove,
+            Op::Repair,
+            Op::Compose,
+        ] {
             assert!(!Level::None.requires(op, false));
             assert!(!Level::None.requires(op, true));
         }
@@ -138,6 +151,10 @@ mod tests {
         assert!(!Level::Destructive.requires(Op::Install, false));
         assert!(!Level::Destructive.requires(Op::Upgrade, false));
         assert!(!Level::Destructive.requires(Op::Repair, false));
+        // A device target that passed the refusal rules is an empty disk;
+        // prompting would only strand the installer, which has no terminal.
+        assert!(!Level::Destructive.requires(Op::Compose, false));
+        assert!(Level::Destructive.requires(Op::Compose, true));
         // --force always prompts at this level.
         assert!(Level::Destructive.requires(Op::Install, true));
         assert!(Level::Destructive.requires(Op::Upgrade, true));
@@ -145,7 +162,14 @@ mod tests {
 
     #[test]
     fn all_confirms_everything() {
-        for op in [Op::Install, Op::Upgrade, Op::Remove, Op::Autoremove, Op::Repair] {
+        for op in [
+            Op::Install,
+            Op::Upgrade,
+            Op::Remove,
+            Op::Autoremove,
+            Op::Repair,
+            Op::Compose,
+        ] {
             assert!(Level::All.requires(op, false));
             assert!(Level::All.requires(op, true));
         }

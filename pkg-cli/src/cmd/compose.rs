@@ -204,19 +204,63 @@ pub fn image_with(
 pub fn image_with_format(
     ctx: &Ctx,
     args: ComposeImageArgs,
-    spec: compose_disk::DiskImageSpec,
+    mut spec: compose_disk::DiskImageSpec,
     format: compose_disk::ImageFormat,
 ) -> Result<(), Error> {
     let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
-    print_closure(&closure, ctx.json, &args.output);
+    // What the plan says it produces: the device when there is one, since a
+    // device target publishes no file at all.
+    let named = args
+        .target
+        .clone()
+        .or_else(|| args.output.clone())
+        .unwrap_or_default();
+    print_closure(&closure, ctx.json, &named);
     if args.dry_run {
+        // Before the device is even looked at. A dry run is the installer's
+        // network pre-flight and its size floor, and it runs while the
+        // operator is still choosing a disk.
         return Ok(());
     }
+
+    // The device check lives in compose-disk, next to the write; this only
+    // reports what it decided. Overrides are named unconditionally -- not at
+    // a verbosity level -- because an override nobody is told about is the
+    // one install.md forbids.
+    let device = match &args.target {
+        None => None,
+        Some(dev) => {
+            let p = verbose::phase(format!("check {}", dev.display()));
+            let t = compose_disk::open_target(dev, args.force)
+                .map_err(|e| Error::Compose(e.to_string()))?;
+            p.done_with(crate::common::units::bytes(t.bytes));
+            for r in &t.overridden {
+                eprintln!("pkg: --force overrides: {} {r}", dev.display());
+            }
+            spec.target = compose_disk::ImageTarget::Device(dev.clone());
+            Some(t)
+        }
+    };
+    // --force never implies --yes: at confirm = dangerous and the default
+    // destructive, passing it is itself what raises the prompt.
+    crate::common::confirm::gate(
+        ctx,
+        crate::common::confirm::Op::Compose,
+        args.force,
+        device.is_some(),
+    )?;
+
     // The staging tree the closure materializes into, alongside the image the
-    // backend will build from it.
-    let staging = args.output.with_extension("staging");
+    // backend will build from it. A device has no directory to sit beside, so
+    // its staging tree goes under /var/tmp -- large, and deliberately not the
+    // tmpfs /tmp (installer.md, "Scratch space").
+    let staging = match (&args.target, &args.output) {
+        (Some(dev), _) => staging_for_device(dev),
+        (None, Some(out)) => out.with_extension("staging"),
+        (None, None) => return Err(Error::InvalidArg("compose image needs --output or --target".into())),
+    };
     std::fs::create_dir_all(&staging).map_err(|e| Error::Compose(e.to_string()))?;
     // Through the shared seam, not a bare FilesystemStore: that is what spans
     // every repo in a chain (a closure resolved across Base+Common has
@@ -235,6 +279,25 @@ pub fn image_with_format(
     .map_err(|e| Error::Compose(e.to_string()))?;
     p.done_with(out.artifact.display().to_string());
 
+    // A device target has already been written in place: to_raw/to_qcow2
+    // exist to publish an intermediate at an operator's path, and there is no
+    // intermediate. Copying a whole disk to a second file is not what
+    // --target asked for.
+    if let Some(dev) = &device {
+        if !ctx.json {
+            println!("composed onto {}", dev.path.display());
+            println!("  {} written in place", crate::common::units::bytes(dev.bytes));
+            for r in &dev.overridden {
+                println!("  overridden: {r}");
+            }
+        }
+        return Ok(());
+    }
+    let output = args
+        .output
+        .clone()
+        .expect("a file target has an output path");
+
     // finalize writes the raw image beside the staging tree, that being the
     // one place guaranteed not to be inside the tree it is imaging. It is an
     // intermediate: publish it at the path the operator actually asked for,
@@ -249,16 +312,32 @@ pub fn image_with_format(
     };
     let p = verbose::phase(label);
     match format {
-        compose_disk::ImageFormat::Qcow2 => compose_disk::to_qcow2(&out.artifact, &args.output),
-        compose_disk::ImageFormat::Raw => compose_disk::to_raw(&out.artifact, &args.output),
+        compose_disk::ImageFormat::Qcow2 => compose_disk::to_qcow2(&out.artifact, &output),
+        compose_disk::ImageFormat::Raw => compose_disk::to_raw(&out.artifact, &output),
     }
     .map_err(|e| Error::Compose(e.to_string()))?;
-    p.done_with(args.output.display().to_string());
+    p.done_with(output.display().to_string());
     if !ctx.json {
-        println!("composed disk image: {}", args.output.display());
+        println!("composed disk image: {}", output.display());
         println!("  raw intermediate: {}", out.artifact.display());
     }
     Ok(())
+}
+
+/// Where a device target's closure is materialized before it is imaged.
+///
+/// `/var/tmp`, not `/tmp`: the staging tree is the whole closure uncompressed
+/// -- call it 2.5 GiB for a desktop -- and `/tmp` is tmpfs. Named after the
+/// device so two concurrent installs onto different disks cannot collide.
+fn staging_for_device(dev: &Path) -> std::path::PathBuf {
+    let name = dev
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "disk".to_string());
+    std::env::var_os("PKG_COMPOSE_SCRATCH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/var/tmp"))
+        .join(format!("pkg-compose-{name}.staging"))
 }
 
 /// Read the `[seed]` documents off disk into the spec compose-disk writes.
@@ -400,17 +479,29 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
         Kind::Fhs => "root",
         Kind::Pkgtar => "pkgtar",
     };
+    // A device target publishes no file, so it takes the place of the output
+    // path entirely rather than defaulting one beside the descriptor -- which
+    // on the live medium is a read-only /usr in any case.
+    if args.target.is_some() && doc.meta.kind != Kind::Disk {
+        return Err(Error::InvalidArg(format!(
+            "{}: --target composes onto a block device, which only type = \"disk\" produces \
+             ({} here)",
+            path.display(),
+            doc.meta.kind.as_str()
+        )));
+    }
     let output = args
         .output
         .clone()
         .unwrap_or_else(|| default_output(path, &name, ext));
+    let named = args.target.clone().unwrap_or_else(|| output.clone());
 
     if !ctx.json {
         println!(
             "composition {} ({}) -> {}",
             name,
             doc.meta.kind.as_str(),
-            output.display()
+            named.display()
         );
     }
 
@@ -461,9 +552,11 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
             image_with_format(
                 ctx,
                 crate::cli::ComposeImageArgs {
-                    output,
+                    output: args.target.is_none().then_some(output),
+                    target: args.target.clone(),
                     closure,
                     trust_key: trust_key.clone(),
+                    force: args.force,
                     dry_run: args.dry_run,
                 },
                 spec,

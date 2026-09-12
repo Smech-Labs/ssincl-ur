@@ -870,10 +870,32 @@ pub struct ComposeArgs {
         help = "composition.toml describing the artifact: [composition].type names the backend, [packages].needed the selection"
     )]
     pub composition: Option<PathBuf>,
-    #[arg(long, help = "Where to write the artifact (default: beside the descriptor)")]
+    #[arg(
+        long,
+        conflicts_with = "target",
+        help = "Where to write the artifact (default: beside the descriptor)"
+    )]
     pub output: Option<PathBuf>,
+    #[arg(
+        long,
+        conflicts_with = "output",
+        help = "Compose a disk composition directly onto this block device, \
+                written in place: the device's own size is used, nothing is \
+                created or truncated, and no image file is published. The \
+                device must be an empty whole disk -- unmounted, unheld, and \
+                carrying no partition table or filesystem signature -- or \
+                pass --force. Mutually exclusive with --output."
+    )]
+    pub target: Option<PathBuf>,
     #[arg(long, help = "Hex-encoded Ed25519 public key to trust (repeatable)")]
     pub trust_key: Vec<String>,
+    #[arg(
+        long,
+        help = "Write --target even though it is not an empty whole disk. \
+                Everything overridden is named on stderr; --force never \
+                implies --yes."
+    )]
+    pub force: bool,
     #[arg(long, help = "Compute plan only; do not write")]
     pub dry_run: bool,
     /// The explicit per-backend form. Mutually exclusive with --composition.
@@ -938,12 +960,23 @@ pub struct ComposeOciArgs {
 
 #[derive(Args, Debug)]
 pub struct ComposeImageArgs {
-    #[arg(long, required = true)]
-    pub output: PathBuf,
+    // `Option` only so `--target` can stand in for it; `required_unless_present`
+    // keeps the file form's contract exactly as it was.
+    #[arg(long, required_unless_present = "target", conflicts_with = "target")]
+    pub output: Option<PathBuf>,
+    #[arg(
+        long,
+        conflicts_with = "output",
+        help = "Block device to compose onto, written in place. See \
+                `pkg compose --help`."
+    )]
+    pub target: Option<PathBuf>,
     #[arg(long = "closure", required = true)]
     pub closure: Vec<String>,
     #[arg(long, required = true)]
     pub trust_key: Vec<String>,
+    #[arg(long, help = "Write --target even though it is not an empty whole disk")]
+    pub force: bool,
     #[arg(long)]
     pub dry_run: bool,
 }
