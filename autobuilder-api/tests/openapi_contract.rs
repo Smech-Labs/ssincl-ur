@@ -286,7 +286,6 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
 
     let reg = RegistrySummary {
         name: "n".into(),
-        seed: "x".into(),
         stage_repo: "sr".into(),
         recipes_total: 1,
         git_sha: Some("g".into()),

@@ -337,7 +337,6 @@ fn dtos_round_trip() {
 
     let reg = RegistrySummary {
         name: "native".into(),
-        seed: "bootstrap-assets@abc".into(),
         stage_repo: "native".into(),
         recipes_total: 312,
         git_sha: Some("deadbeef".into()),

@@ -684,10 +684,9 @@ components:
 
     RegistrySummary:
       type: object
-      required: [name, seed, stage_repo, recipes_total]
+      required: [name, stage_repo, recipes_total]
       properties:
         name: { $ref: '#/components/schemas/RegistryName' }
-        seed: { type: string }
         stage_repo: { $ref: '#/components/schemas/StageRepoName' }
         recipes_total: { type: integer, format: int32, minimum: 0 }
         git_sha: { type: string, nullable: true }

@@ -139,7 +139,6 @@ pub struct JobSubmitRequest {
 
 pub struct RegistrySummary {
     pub name: RegistryName,
-    pub seed: String,
     pub stage_repo: StageRepoName,
     pub recipes_total: u32,
     pub git_sha: Option<String>,

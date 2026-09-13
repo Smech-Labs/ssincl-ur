@@ -2,8 +2,12 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-api.md"
 progress_pct = 95
-last_updated = "2026-07-28"
+last_updated = "2026-09-12"
 notes = """
+2026-09-12: RegistrySummary drops `seed` (Rust + openapi.yaml). dispatcher
+always sent an empty string; no client read it. Wire change: the key is
+gone from GET /api/v1/registries.
+
 2026-07-28 (review sweep, 3 BLOCKERs): openapi.yaml gained CheckCounts and the Job.check property, both of which shipped in Rust with no wire-schema counterpart. The drift detector had two blind spots that let it through: the Job fixture set check: None, and skip_serializing_if drops a None from the serialized key set the shape comparison reads, so a populated check key could never register as extra; and CheckCounts was never in rust_shapes() at all. Both fixed -- the fixture now populates check AND the nested extra map (same trap one level down). Verified by deleting the new check property from openapi.yaml and confirming the test now fails with Job: shape drift, which it did not before. General rule recorded in the component doc: a fixture must populate every optional field, or the detector is blind to it. /api/v1/audit had no Rust DTO -- openapi declared it items: {type: object}, a bare shape that never enters ref-resolution or the shape check. Added AuditEntry {ts, subject, action, target, token_claims_hash}, which is exactly the row dispatcher::state already writes and serves, and the shape docs/design/autobuilder-pipeline.md specifies. openapi now $refs it and rust_shapes() covers it. NOTE: dispatcher still defines its own identical AuditEntry in state.rs; switching it to this one is a dispatcher-lane change and was not made here. Until it does, the two shapes are kept in sync only by this crate test plus review. Component doc was frozen at Not started with an all-unchecked MVP checklist against a 95% crate that 8 others compile against. Header, checklist and the delivered-types list now match reality. Also corrected in the notes below: the consumer list named repo-server and repo-layout, neither of which depends on this crate (repo-server documents no autobuilder-api coupling as a design choice), and omitted cve-mcp, which does. The real dependents are dispatcher, designer, dispatch-cli, dispatch-token, dispatch-web, license-mcp, upstream-resolver, cve-mcp -- 8, not 9. 
 
 2026-06-24: str_newtype! macro for the transparent String wire newtypes

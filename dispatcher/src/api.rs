@@ -2867,7 +2867,6 @@ async fn list_registries(
                     .unwrap_or_default();
                 RegistrySummary {
                     name: RegistryName::from(cfg.name.as_str()),
-                    seed: String::new(),
                     stage_repo: autobuilder_api::StageRepoName::from(primary),
                     recipes_total: count_registry_recipes(&cfg.local_path),
                     git_sha: None,

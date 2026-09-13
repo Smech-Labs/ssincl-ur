@@ -426,7 +426,6 @@ pub struct CompositionDetail {
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RegistrySummary {
     pub name: RegistryName,
-    pub seed: String,
     pub stage_repo: StageRepoName,
     pub recipes_total: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
