@@ -555,8 +555,59 @@ impl Journal {
                 ),
             });
         }
+        let tx = self.conn.unchecked_transaction()?;
+        let new_id = Self::revert_acceptance_in(&tx, id, &now_rfc3339(), reverted_by, note)?;
+        tx.commit()?;
+        let target = self.get_target(id)?.ok_or_else(|| {
+            Error::NotImplemented("target disappeared between update and read")
+        })?;
+        Ok((target, new_id))
+    }
+
+    /// Back out every staged acceptance in a closure: the batch form of
+    /// [`Journal::revert_acceptance`], in one transaction so it is
+    /// all-or-none -- one member mid-promotion refuses the whole set. An
+    /// empty set is not an error. See docs/design/staged-promotion.md.
+    pub fn revert_staged_acceptances(
+        &self,
+        closure_id: &ClosureId,
+        reverted_by: &str,
+        note: Option<&str>,
+    ) -> Result<Vec<(Target, ProposalId)>, Error> {
         let now = now_rfc3339();
         let tx = self.conn.unchecked_transaction()?;
+        let ids: Vec<TargetId> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM targets WHERE closure_id = ?1 AND state = 'accepted' \
+                 ORDER BY topo_rank, name",
+            )?;
+            let rows = stmt.query_map(params![closure_id], |r| r.get(0))?;
+            rows.collect::<Result<Vec<TargetId>, rusqlite::Error>>()?
+        };
+        let mut refiled = Vec::with_capacity(ids.len());
+        for id in &ids {
+            refiled.push(Self::revert_acceptance_in(&tx, id, &now, reverted_by, note)?);
+        }
+        tx.commit()?;
+        ids.iter()
+            .zip(refiled)
+            .map(|(id, proposal)| {
+                let target = self.get_target(id)?.ok_or_else(|| {
+                    Error::NotImplemented("target disappeared between update and read")
+                })?;
+                Ok((target, proposal))
+            })
+            .collect()
+    }
+
+    /// The writes of one revert, inside the caller's transaction.
+    fn revert_acceptance_in(
+        tx: &rusqlite::Transaction<'_>,
+        id: &TargetId,
+        now: &str,
+        reverted_by: &str,
+        note: Option<&str>,
+    ) -> Result<ProposalId, Error> {
         // A promotion that has written its intent row but not yet
         // confirmed its commit is mid-flight: the commit may already
         // exist, and taking the acceptance back would leave canonical
@@ -585,7 +636,7 @@ impl Journal {
         let reverted = tx.execute(
             "UPDATE targets SET state = ?1, updated_at = ?2 \
              WHERE id = ?3 AND state = 'accepted'",
-            params![TargetState::Proposed.as_str(), &now, id],
+            params![TargetState::Proposed.as_str(), now, id],
         )?;
         if reverted == 0 {
             return Err(Error::ConfigInvalid {
@@ -619,7 +670,7 @@ impl Journal {
              WHERE id = ?5",
             params![
                 ProposalState::Withdrawn.as_str(),
-                &now,
+                now,
                 reverted_by,
                 note.unwrap_or("acceptance reverted"),
                 &old_id
@@ -639,14 +690,10 @@ impl Journal {
                 &winning_attempt_id,
                 &rationale,
                 ProposalState::Pending.as_str(),
-                &now,
+                now,
             ],
         )?;
-        tx.commit()?;
-        let target = self.get_target(id)?.ok_or_else(|| {
-            Error::NotImplemented("target disappeared between update and read")
-        })?;
-        Ok((target, new_id))
+        Ok(new_id)
     }
 
     /// True when the target's *latest* proposal still stands --
@@ -4421,6 +4468,53 @@ mod tests {
         j.advance_target_state(&t, TargetState::Proposed).unwrap();
         j.accept_proposal_advancing_target(&p, "auke", Some("ship it")).unwrap();
         (t, p)
+    }
+
+    #[test]
+    fn revert_staged_acceptances_backs_out_every_accepted_member() {
+        let j = open();
+        let c = seed_closure(&j);
+        let (a, _) = seed_accepted(&j, &c, "gnome-shell");
+        let (b, _) = seed_accepted(&j, &c, "mutter");
+        let untouched = seed_target(&j, &c, "gjs");
+        let before = j.get_target(&untouched).unwrap().unwrap().state;
+
+        let reverted = j.revert_staged_acceptances(&c, "sofar", None).unwrap();
+
+        let mut names: Vec<&str> = reverted.iter().map(|(t, _)| t.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["gnome-shell", "mutter"]);
+        for (t, p) in &reverted {
+            assert_eq!(t.state, TargetState::Proposed);
+            assert_eq!(j.get_proposal(p).unwrap().unwrap().state, ProposalState::Pending);
+        }
+        for id in [&a, &b] {
+            assert_eq!(j.get_target(id).unwrap().unwrap().state, TargetState::Proposed);
+        }
+        assert_eq!(j.get_target(&untouched).unwrap().unwrap().state, before);
+    }
+
+    #[test]
+    fn revert_staged_acceptances_is_all_or_none_when_one_is_mid_promotion() {
+        let j = open();
+        let c = seed_closure(&j);
+        let (a, _) = seed_accepted(&j, &c, "gnome-shell");
+        let (b, pb) = seed_accepted(&j, &c, "mutter");
+        j.begin_promotions(&[(b.clone(), pb)], "common", "abc123").unwrap();
+
+        let err = j.revert_staged_acceptances(&c, "sofar", None).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid { .. }), "got {err:?}");
+        for id in [&a, &b] {
+            assert_eq!(j.get_target(id).unwrap().unwrap().state, TargetState::Accepted);
+        }
+    }
+
+    #[test]
+    fn revert_staged_acceptances_with_nothing_staged_is_empty() {
+        let j = open();
+        let c = seed_closure(&j);
+        seed_target(&j, &c, "gjs");
+        assert!(j.revert_staged_acceptances(&c, "sofar", None).unwrap().is_empty());
     }
 
     #[test]

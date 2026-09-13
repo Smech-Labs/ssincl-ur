@@ -473,6 +473,11 @@ pub fn handle_request(
                 closure_flush(st, claims, name)
             })
         }
+        ("POST", ["closures", name, "revert-staged"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                closure_revert_staged(st, claims, name)
+            })
+        }
         ("POST", ["targets", id, "revert-accept"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
                 target_revert_accept(st, claims, id)
@@ -699,6 +704,38 @@ fn target_revert_accept(state: &ApiState, claims: &TokenClaims, id: &str) -> Htt
     HttpResponse::ok(json!({
         "target": { "id": t.id, "name": t.name, "state": t.state.as_str() },
         "proposal_id": proposal,
+        "designer_woken": woken,
+    }))
+}
+
+/// Back out every staged acceptance in a closure at once, all-or-none:
+/// the batch form of target_revert_accept, for a staged set found
+/// unlandable after partial review. Gated on `Curator`, like the accepts
+/// it takes back. See docs/design/staged-promotion.md.
+fn closure_revert_staged(state: &ApiState, claims: &TokenClaims, name: &str) -> HttpResponse {
+    let journal = state.journal();
+    let closure = match journal.closure_by_name(name) {
+        Ok(Some(c)) => c,
+        Ok(None) => return HttpResponse::err(404, format!("closure {name:?} not found")),
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    };
+    let reverted = match journal.revert_staged_acceptances(&closure.id, &claims.sub, None) {
+        Ok(v) => v,
+        Err(crate::error::Error::ConfigInvalid { field, reason }) => {
+            return HttpResponse::err(409, format!("{field}: {reason}"));
+        }
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    };
+    drop(journal);
+    let woken = wake_after(state);
+    HttpResponse::ok(json!({
+        "closure": name,
+        "reverted": reverted.iter().map(|(t, proposal)| json!({
+            "id": t.id,
+            "name": t.name,
+            "state": t.state.as_str(),
+            "proposal_id": proposal,
+        })).collect::<Vec<_>>(),
         "designer_woken": woken,
     }))
 }
@@ -3003,6 +3040,37 @@ mod tests {
         assert_eq!(post(&st, &path, Role::Curator, "{}").status, 200);
         // Second revert: the target is `proposed` now, not `accepted`.
         assert_eq!(post(&st, &path, Role::Curator, "{}").status, 409);
+    }
+
+    #[test]
+    fn viewer_cannot_back_out_a_staged_set() {
+        let st = state_with(Some("dev"));
+        seed_staged_member(&st, "dev-bumps", "gnome-shell");
+        let r = post(&st, "/designer/v1/closures/dev-bumps/revert-staged", Role::Viewer, "{}");
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn curator_backs_out_a_closures_staged_set() {
+        let st = state_with(Some("dev"));
+        seed_staged_member(&st, "dev-bumps", "gnome-shell");
+        let path = "/designer/v1/closures/dev-bumps/revert-staged";
+        let r = post(&st, path, Role::Curator, "{}");
+        assert_eq!(r.status, 200, "body: {:?}", r.body);
+        assert_eq!(r.body["reverted"][0]["name"], "gnome-shell");
+        assert_eq!(r.body["reverted"][0]["state"], "proposed");
+        assert!(r.body["reverted"][0]["proposal_id"].is_string());
+        // A double submit finds nothing staged, which is not a conflict.
+        let again = post(&st, path, Role::Curator, "{}");
+        assert_eq!(again.status, 200, "body: {:?}", again.body);
+        assert_eq!(again.body["reverted"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn backing_out_an_unknown_closure_is_not_found() {
+        let st = state_with(Some("dev"));
+        let r = post(&st, "/designer/v1/closures/ghost/revert-staged", Role::Curator, "{}");
+        assert_eq!(r.status, 404);
     }
 
     #[test]

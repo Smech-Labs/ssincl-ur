@@ -276,7 +276,7 @@ Endpoints (RBAC-gated; actor = token sub):
              test-verdicts/{id}/decide,
              suggestions/{id}/accept, suggestions/{id}/reject,
              closures/{name}/{create,pause,resume,abandon,reap,
-             stage-mode,flush},
+             stage-mode,flush,revert-staged},
              targets/{id}/{retry,revert-accept,abandon,attach-upstream},
              candidates/{closure}/{name}/save, candidates/submit,
              recipes/redo, rust-plan,

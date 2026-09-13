@@ -2,8 +2,17 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-09-09"
+last_updated = "2026-09-12"
 notes = """
+2026-09-12 (back out a whole staged set):
+POST closures/{name}/revert-staged and Journal::revert_staged_acceptances
+revert every Accepted member of a closure in one transaction,
+all-or-none: a member mid-promotion refuses the whole set. The writes of
+revert_acceptance moved into revert_acceptance_in so both verbs share
+them. Motivated by pkg-0.0.22-common, a pkg-only rust plan accepted 47/52
+before the rustlib-abi gate refused the rest; getting out meant one revert
+per member or a forced abandon the SPA cannot send. No MCP tool for it yet.
+
 2026-09-09 (a multi-bin root is named for its package):
 plan_from_metadata named a binary root after its bin TARGET, taking the
 first bin cargo reports. cargo metadata sorts `targets`
