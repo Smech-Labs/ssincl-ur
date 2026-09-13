@@ -141,7 +141,7 @@ fn compose_image_dry_run_prints_the_closure() {
     ok(&out);
     let s = out_str(&out);
     assert!(s.contains("compose closure"), "stdout: {s}");
-    assert!(s.contains("libfoo/bin"), "stdout: {s}");
+    assert!(s.contains("+ libfoo/bin 1.0.0-1\n"), "stdout: {s}");
 }
 
 // compose.rs root: the success line is gated on `!ctx.json`. A full

@@ -398,7 +398,7 @@ fn print_closure(c: &pkg_resolve::Closure, json: bool, output: &Path) {
     }
     println!("compose closure ({} package(s)) -> {}", c.install.len(), output.display());
     for s in &c.install {
-        println!("  + {}/{} {}", s.id.name, s.id.subpkg, s.version);
+        println!("  + {}/{} {}", s.id.name, s.id.subpkg, s.nvr());
     }
 }
 
