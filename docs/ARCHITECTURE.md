@@ -185,7 +185,7 @@ default                           -> <name>/data
 
 License discovery via askalono. Upstream tracking via release-monitoring.org -> bumped recipe candidates submitted to the designer (designer-mcp) for human-gated promotion.
 
-A **recipe registry** (see [`design/recipes.md`](design/recipes.md)) names N recipes plus a seed sysroot pin and lets an automated runner walk them in build-time-dep order. Each recipe is self-describing (its `recipe.toml` carries its name, version, release, and `[build_deps]`); the registry just references and optionally pins. The `autobuilder-deps` crate produces the topologically ordered, parallel-layer-grouped `BuildOrder` the runner consumes.
+A **recipe registry** (see [`design/recipes.md`](design/recipes.md)) names N recipes and lets an automated runner walk them in build-time-dep order. Each recipe is self-describing (its `recipe.toml` carries its name, version, release, and `[build_deps]`); the registry just references and optionally pins. The `autobuilder-deps` crate produces the topologically ordered, parallel-layer-grouped `BuildOrder` the runner consumes.
 
 The **autobuilder pipeline** (see [`design/autobuilder-pipeline.md`](design/autobuilder-pipeline.md)) is the orchestration around the per-package autobuilder: trigger model, DAG dispatch, worker supervision, reproducibility gate, signing, HTTP+SSE API, PASETO-based auth, and the CLI/TUI/web UI surfaces. The `dispatcher` crate (binary: `dispatch`) is the daemon; UIs are thin clients over one wire protocol.
 

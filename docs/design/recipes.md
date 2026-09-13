@@ -749,18 +749,14 @@ and content shas.
 |   |   +-- patches/
 |   +-- make/
 |   +-- ...
-+-- seed/                  # optional: pinned seed sysroot reference
-    +-- bootstrap-assets.toml
 ```
 
 `registry.toml`:
 
 ```toml
 [registry]
-name        = "ur-bootstrap"
-description = "Self-rebuilding bootstrap closure, fc43-seed -> stage1"
-seed        = "bootstrap-assets@2026-05-15"  # or a sha
-stage_max   = "stage2"
+name        = "base"
+description = "Recipes for the buildroot and adjacent functionality"
 
 # Whether [[recipe]] entries must carry version + sha256 pins.
 # Signed registries require it; dev/scratch registries don't.
@@ -806,8 +802,12 @@ Why a registry manifest at all (vs. just "every dir under
 - **Pinning** (when enabled). The registry cross-checks recipe
   identity and source bytes against its `[[recipe]]` block, so a
   mismatch surfaces at validation time, before the build runs.
-- **Seed pinning.** The registry pins the seed sysroot, so the
-  whole build set is reproducible end-to-end.
+
+A registry does not name its build floor. The floor comes from the
+stage repo the registry publishes into and that repo's `kind` (see
+[`bootstrap-rebuild.md`](bootstrap-rebuild.md)); the retired
+`[registry].seed` and `[registry].stage_max` keys are ignored if
+present.
 
 Two registry shapes:
 
@@ -952,13 +952,11 @@ no `[[patch]]`, no overrides, an empty or near-empty `[build_deps]`.
 
 ## Relationship to bootstrap-assets
 
-`bootstrap-assets` produces the seed sysroot from fc43 RPMs. The
-recipe registry consumes that as the stage0 sandbox rootfs. Once
-stage1 closes the toolchain core and produces native Ur Project manifests
-for binutils + gcc + glibc, the registry's `seed` field can pivot from
-`bootstrap-assets@<sha>` to `ur-stage1@<sha>` -- and from that
-point the fc43-derived seed is only needed to bisect old failures or
-re-prove the bootstrap from scratch.
+`bootstrap-assets` produces the `Seed` stage repo from fc43 RPMs.
+`Seed` is used only to forge the first native base; every build after
+that floors on a native `Buildroot-N.R`, so the fc43-derived seed is
+only needed to bisect old failures or re-prove the bootstrap from
+scratch.
 
 ## What's deliberately not here
 
