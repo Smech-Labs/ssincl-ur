@@ -242,9 +242,9 @@ write, which is exactly the surprise the mode exists to prevent.
 
 Neither direction of the toggle undoes an acceptance. The flag governs
 where future accepts land and nothing else. An operator who staged
-something they no longer want reverts that target's acceptance
-individually -- turning the mode off is not a batch undo, and must not
-read as one.
+something they no longer want reverts that target's acceptance, or
+[backs out the whole staged set](#backing-out-a-staged-set) -- turning
+the mode off is neither, and must not read as one.
 
 ## Reverting an acceptance
 
@@ -309,6 +309,29 @@ out of the existing rule and is deliberately not special-cased -- a plan
 lands all-or-none, and a member whose acceptance was taken back is
 undecided.
 
+### Backing out a staged set
+
+`revert_staged_acceptances` reverts every `Accepted` member of one
+closure at once. Each member gets exactly what a single revert does --
+`Proposed`, its approved proposal withdrawn, a fresh pending one filed --
+and nothing is written to the canonical tree.
+
+The motivating case is a planned set found unlandable only after most
+of it was reviewed: the rustlib-abi gate refuses the last few members
+because the plan never covered every consumer of the crates it rehashes,
+and the members already accepted are staged behind a flush that can never
+complete. One revert per member makes getting out cost as much as getting
+in, and a forced abandon is not the same exit -- it discards the
+decisions while leaving the rows `Accepted`, where a back-out returns
+them to review.
+
+All members revert in one transaction, so the operation is all-or-none.
+A member mid-promotion refuses the whole set with the same reason a
+single revert gives; reverting the rest would leave the operator
+guessing which part of the set is still staged. A closure with nothing
+staged is not an error -- the answer is an empty list, so a double
+submit is harmless.
+
 ## Abandoning a closure
 
 A staged target is the one state that carries reviewed, built work with
@@ -318,7 +341,8 @@ side effect of housekeeping.
 
 `abandon_closure` **refuses while the closure holds any `Accepted`
 member**, naming them and pointing at the three clean exits: flush the
-closure to land them, revert their acceptances, or withdraw them
+closure to land them, revert their acceptances (one at a time, or
+[all at once](#backing-out-a-staged-set)), or withdraw them
 individually first, since an abandoned member does not hold its plan.
 The refusal is the same on every route -- the HTTP API, the MCP tool,
 and the CLI all go through the one journal verb, so no surface can drop
@@ -358,6 +382,12 @@ not that control and must not be presented as one: turning the mode off
 leaves staged members exactly as they were. Revert is gated on
 `Curator`, the same as the accept it takes back, and names the target it
 will return to `Proposed`.
+
+Beside the flush control, a back-out control names the same count and
+presents the same member list for confirmation, then
+[backs out the whole staged set](#backing-out-a-staged-set). It is the
+exit for a set that will not land, and is gated on `Curator` like the
+flush beside it.
 
 ## Out of scope
 
