@@ -131,6 +131,14 @@ struct RawRepro {
     cflags_default: Vec<String>,
     #[serde(default)]
     ldflags_prepend: Vec<String>,
+    // The Rust half of the build-id prepend. rustc does not pass
+    // --build-id to the linker unless told, so nothing built by cargo or
+    // by the rustcrate probe carries a .note.gnu.build-id -- which is
+    // what the whole debuginfo scheme is keyed on
+    // (docs/design/debuginfo.md). Prepended, so a recipe RUSTFLAGS
+    // cannot drop it, exactly like ldflags_prepend.
+    #[serde(default)]
+    rustflags_prepend: Vec<String>,
 }
 
 /// A CFLAGS/CXXFLAGS + LDFLAGS set (used for all three floor tiers:
@@ -163,6 +171,12 @@ struct RawProbe {
     // build-id that .build-id symlinks and ELF detection key off.
     #[serde(default)]
     inject_link: bool,
+    // Compose RUSTFLAGS for this probe: the repro rustflags_prepend, then
+    // the recipe's own value. For the probes that drive a Rust link
+    // (cargo). Independent of inject_repro, whose CFLAGS/LDFLAGS half
+    // says nothing to rustc.
+    #[serde(default)]
+    inject_rustflags: bool,
     // Ordered: emitted in declaration order, so probes whose env order
     // is observable (go's GOBIN/GOFLAGS/...) stay byte-stable.
     #[serde(default)]
@@ -223,6 +237,7 @@ struct ProbeSpec {
     inject_repro: bool,
     inject_floor: bool,
     inject_link: bool,
+    inject_rustflags: bool,
     env: Vec<(String, String)>,
     // The package check suite command, rendered on demand by
     // `check_phase_for` -- deliberately NOT part of `phases` (it runs as
@@ -322,6 +337,19 @@ impl ProbePolicy {
         self.fingerprint == ProbePolicy::builtin().fingerprint
     }
 
+    /// The Rust link-flag prepend (`[env.repro] rustflags_prepend`), as
+    /// literal rustc argv tokens.
+    ///
+    /// The cargo probe delivers these through a composed `RUSTFLAGS`; a probe
+    /// that drives `rustc` directly has to put them on the command line
+    /// itself, because rustc never reads `RUSTFLAGS` -- only cargo does. Both
+    /// routes read this one list so the flag contract stays in the policy
+    /// file. No `$var` substitution: these are fixed codegen options, unlike
+    /// the C flag lists that interpolate `$src`.
+    pub fn rustflags_prepend(&self) -> &[String] {
+        &self.repro.rustflags_prepend
+    }
+
     /// The `make -j` budget for build phases. Payload compression
     /// borrows this so packaging uses the same core budget the
     /// compile ran under, never more.
@@ -367,6 +395,7 @@ impl ProbePolicy {
                     inject_repro: rp.inject_repro,
                     inject_floor: rp.inject_floor,
                     inject_link: rp.inject_link,
+                    inject_rustflags: rp.inject_rustflags,
                     env: rp.env.into_iter().map(|e| (e.key, e.value)).collect(),
                     // Retained whether or not "check" is in `phases`: the
                     // check stage is rendered on demand, not built into the
@@ -641,15 +670,25 @@ impl ProbePolicy {
             }
         };
 
-        if spec.inject_repro || spec.inject_link || !floor_c.is_empty() {
+        if spec.inject_repro || spec.inject_link || spec.inject_rustflags || !floor_c.is_empty() {
             let user_cflags = flag_override("CFLAGS");
             let user_cxxflags = flag_override("CXXFLAGS");
             let user_ldflags = flag_override("LDFLAGS");
+            // RUSTFLAGS is only folded into the composition for a probe that
+            // composes it; for any other probe it stays an ordinary key, or
+            // a recipe that sets it would have it swallowed.
+            let mut folded: Vec<&str> = FLAG_KEYS.to_vec();
+            let user_rustflags = if spec.inject_rustflags {
+                folded.push(RUSTFLAGS_KEY);
+                flag_override(RUSTFLAGS_KEY)
+            } else {
+                None
+            };
             // Non-flag scalar overrides pass through after the composed
             // flags; flag scalars are folded into the composition above.
             let other: Vec<(String, String)> = extra_env
                 .iter()
-                .filter(|(k, _)| !FLAG_KEYS.contains(&k.as_str()))
+                .filter(|(k, _)| !folded.contains(&k.as_str()))
                 .cloned()
                 .collect();
             // An empty composition means the probe injects nothing for
@@ -689,13 +728,21 @@ impl ProbePolicy {
                     out.push((key.into(), value));
                 }
             }
+            // No UR_/URLINUX_ mirror: those exist so a hand-written Makefile
+            // can reach the composed C flags, which has no Rust analogue.
+            if spec.inject_rustflags {
+                let value = self.compose_rustflags(user_rustflags, ctx);
+                if !value.is_empty() {
+                    out.push((RUSTFLAGS_KEY.into(), value));
+                }
+            }
             for (k, v) in &spec.env {
                 out.push((k.clone(), subst(v, &ctx.vars).expect("validated template")));
             }
             out.extend(other);
             // Non-flag ops edit the probe default; flag ops were folded
             // into the composition above, so skip them here.
-            apply_env_ops(&mut out, env_ops, &FLAG_KEYS);
+            apply_env_ops(&mut out, env_ops, &folded);
         } else {
             for (k, v) in &spec.env {
                 out.push((k.clone(), subst(v, &ctx.vars).expect("validated template")));
@@ -765,6 +812,20 @@ impl ProbePolicy {
         }
         for tier in floor {
             parts.extend(self.render_list(&tier.ldflags, ctx));
+        }
+        join_nonempty(&parts)
+    }
+
+    /// RUSTFLAGS: the repro prepend, then the recipe value. Shaped like
+    /// `compose_ldflags` and for the same reason -- the prepend leads, so a
+    /// recipe that sets its own RUSTFLAGS extends the contract rather than
+    /// replacing it and silently dropping the build-id.
+    fn compose_rustflags(&self, user: Option<EnvValue>, ctx: &Ctx) -> String {
+        let mut parts = self.render_list(&self.repro.rustflags_prepend, ctx);
+        match user {
+            Some(EnvValue::Set(u)) => parts.push(u),
+            Some(EnvValue::Ops(ops)) => parts.push(apply_ops("", &ops)),
+            None => {}
         }
         join_nonempty(&parts)
     }
@@ -1029,6 +1090,11 @@ fn sha256_hex(text: &str) -> String {
 /// `compose_cflags`/`compose_ldflags` (repro + recipe + floor layering).
 /// Ops on these are folded into that composition, not the generic pass.
 const FLAG_KEYS: [&str; 3] = ["CFLAGS", "CXXFLAGS", "LDFLAGS"];
+
+/// The Rust counterpart, composed by `compose_rustflags` and folded into
+/// the same machinery -- but only for a probe that opts in, since every
+/// other probe has no business rewriting a recipe's RUSTFLAGS.
+const RUSTFLAGS_KEY: &str = "RUSTFLAGS";
 
 /// Apply ops-table `[env]` edits over an already-composed env. Each op
 /// key edits its inherited value (the probe default already in `out`, or
@@ -1606,6 +1672,79 @@ command = "/usr/bin/make"
 
     fn lookup(env: &[(String, String)], key: &str) -> Option<String> {
         env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    }
+
+    fn cargo_env(env: &BuildEnv) -> Vec<(String, String)> {
+        use std::path::PathBuf;
+        ProbePolicy::builtin()
+            .build_plan_for("cargo", &PathBuf::from("/src"), env)
+            .env
+    }
+
+    #[test]
+    fn cargo_probe_exports_the_build_id_rustflag() {
+        // rustc passes no --build-id of its own, so without this every Rust
+        // binary ships with no .note.gnu.build-id: no .build-id symlink, and
+        // gdb's build-id lookup path dead for the whole package. sha1 is
+        // content-derived, so it survives the reproducibility gate; uuid
+        // would not, and must never appear here.
+        let rustflags =
+            lookup(&cargo_env(&base_env()), "RUSTFLAGS").expect("cargo probe must set RUSTFLAGS");
+        assert_eq!(rustflags, "-C link-arg=-Wl,--build-id=sha1");
+        assert!(!rustflags.contains("uuid"));
+    }
+
+    #[test]
+    fn a_recipe_rustflags_extends_the_build_id_prepend_rather_than_replacing_it() {
+        // The whole point of composing RUSTFLAGS rather than letting the
+        // recipe own the variable: a recipe that sets -C target-cpu must not
+        // silently un-do the build-id, the way a bare env var would.
+        let mut env = base_env();
+        env.extra_env = vec![("RUSTFLAGS".into(), "-C target-cpu=x86-64-v3".into())];
+        let rustflags = lookup(&cargo_env(&env), "RUSTFLAGS").expect("RUSTFLAGS present");
+        assert_eq!(
+            rustflags,
+            "-C link-arg=-Wl,--build-id=sha1 -C target-cpu=x86-64-v3"
+        );
+        // ... and exactly once, not duplicated through the generic passthrough.
+        assert_eq!(
+            cargo_env(&env).iter().filter(|(k, _)| k == "RUSTFLAGS").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_recipe_rustflags_ops_table_edits_the_composed_value() {
+        let mut env = base_env();
+        env.env_ops = vec![(
+            "RUSTFLAGS".into(),
+            EnvOps {
+                append: Some("-C debuginfo=2".into()),
+                ..Default::default()
+            },
+        )];
+        let rustflags = lookup(&cargo_env(&env), "RUSTFLAGS").expect("RUSTFLAGS present");
+        assert_eq!(
+            rustflags,
+            "-C link-arg=-Wl,--build-id=sha1 -C debuginfo=2"
+        );
+    }
+
+    #[test]
+    fn a_probe_without_inject_rustflags_leaves_a_recipe_rustflags_alone() {
+        // RUSTFLAGS is folded into the composition only for the probes that
+        // opt in. For any other probe it stays an ordinary env key -- folding
+        // it unconditionally would swallow a recipe's value on, say, a meson
+        // package that builds a Rust subproject.
+        let mut env = base_env();
+        env.extra_env = vec![("RUSTFLAGS".into(), "-C opt-level=z".into())];
+        let out = make_env(&env);
+        assert_eq!(lookup(&out, "RUSTFLAGS").as_deref(), Some("-C opt-level=z"));
+    }
+
+    #[test]
+    fn a_probe_without_inject_rustflags_exports_no_rustflags() {
+        assert_eq!(lookup(&make_env(&base_env()), "RUSTFLAGS"), None);
     }
 
     #[test]

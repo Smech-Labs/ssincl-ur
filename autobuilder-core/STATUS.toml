@@ -2,8 +2,43 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-09-09"
+last_updated = "2026-09-12"
 notes = """
+2026-09-12 (RUSTFLAGS composition + the build-id contract for Rust):
+[env.repro] gains rustflags_prepend and probes gain inject_rustflags, the
+Rust counterpart of ldflags_prepend/inject_link. rustc does not pass
+--build-id to the linker unless told and cargo adds nothing, so NOTHING this
+distribution builds in Rust carried a .note.gnu.build-id: /usr/bin/pkg,
+live-install and live-install.debug all measured with no note, while
+libglib-2.0.so.0 (C, via ldflags_prepend) has one. The build-id is the join
+key the whole debuginfo scheme rests on (docs/design/debuginfo.md), so for
+every Rust package the .build-id symlink was never written and gdb's
+build-id lookup path was dead -- which is why the separately-broken
+debuglink CRC (see pkg-strip) left gdb with nothing at all.
+
+probes.toml: rustflags_prepend = ["-C", "link-arg=-Wl,--build-id=sha1"] and
+inject_rustflags = true on [probe.cargo]. sha1 is content-derived: three
+rustc links of the same input produced identical build-ids AND identical
+binaries; --build-id=uuid differed on every link and would break the repro
+gate. Composed as a prepend, exactly like LDFLAGS, so a recipe that sets its
+own RUSTFLAGS extends the contract instead of silently dropping the
+build-id. RUSTFLAGS is folded into the flag composition only for a probe
+that opts in -- for any other probe it stays an ordinary env key, or a meson
+package with a Rust subproject would have its recipe RUSTFLAGS swallowed.
+No UR_/URLINUX_ mirror: those exist for hand-written Makefiles.
+
+ProbePolicy::rustflags_prepend() exposes the list as literal rustc argv
+tokens, because a probe that drives rustc directly cannot use RUSTFLAGS at
+all (rustc never reads it; only cargo does). autobuilder-probe-rustcrate
+consumes it -- see its STATUS. 5 new tests here; 557 lib tests green.
+
+DEPLOYMENT: /etc/dispatcher/probes.toml is the live per-distro policy and is
+a separate file from this compiled-in default (they are byte-identical as of
+today). Nothing changes on the build floor until that copy is updated from
+/usr/share/factory/etc/dispatcher/probes.toml and the dispatcher restarts.
+Every Rust package then needs a rebuild to gain a build-id; the policy
+fingerprint changes, so records will name the new flag contract.
+
 2026-09-09 (rustlib provenance follows the bin target names):
 crate_bin_name returned the PACKAGE name, so the /usr/bin/<name> lookup
 that decides which subpackage carries a bin crate's build-provenance

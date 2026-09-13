@@ -2,8 +2,25 @@ phase = "mvp"
 api_stable = false
 spec = "docs/design/rust-packaging.md"
 progress_pct = 95
-last_updated = "2026-09-09"
+last_updated = "2026-09-12"
 notes = """
+2026-09-12 (build-id on rustc-driven links): a bin or cdylib plan now
+appends ProbePolicy::active().rustflags_prepend() -- today
+`-C link-arg=-Wl,--build-id=sha1` -- to its rustc argv. This probe execs
+rustc directly and rustc never reads RUSTFLAGS (only cargo does), so the
+cargo probe's new inject_rustflags does not reach it; both routes read the
+same [env.repro] list so the flag contract keeps one home. Not applied to
+rlib plans: an rlib never links, `-C link-arg` is inert there, and adding it
+would churn every rustlib package's recorded build command for nothing.
+
+Why it matters: no Rust binary in the distribution carried a
+.note.gnu.build-id, so no /usr/lib/debug/.build-id/ symlink was ever written
+for one and gdb's build-id lookup path was dead for every Rust package. sha1
+is content-derived and byte-identical across rebuilds (verified: three links
+of the same input, same build-id and same sha256); uuid is not and must
+never be used. 3 new tests (bin carries it, cdylib carries it, rlib does
+not); 36 tests green.
+
 2026-09-09 (one compile per [[bin]] target):
 bin_build_plan emitted a single `-o /usr/bin/<name>` from
 plan.bin_name. It now walks BinCratePlan.bins and emits one output per

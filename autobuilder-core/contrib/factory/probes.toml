@@ -61,6 +61,16 @@ SOURCE_DATE_EPOCH = "$source_date_epoch"
 cflags_prepend = ["-fmacro-prefix-map=$src=.", "-frandom-seed=0"]
 cflags_default = ["-g", "-O2"]
 ldflags_prepend = ["-Wl,--build-id=sha1"]
+# The Rust counterpart of ldflags_prepend, applied to probes with
+# inject_rustflags = true. rustc does not pass --build-id to the linker
+# unless told, so before this nothing built by cargo carried a
+# .note.gnu.build-id -- and the build-id is the join key the whole
+# debuginfo scheme rests on (docs/design/debuginfo.md): no note, no
+# /usr/lib/debug/.build-id/ symlink, and gdb's build-id lookup path is
+# dead for every Rust package. sha1 is content-derived and therefore
+# byte-identical across rebuilds; --build-id=uuid would break the
+# reproducibility gate and must never be used here.
+rustflags_prepend = ["-C", "link-arg=-Wl,--build-id=sha1"]
 
 # The toolchain-flags.md floor for probes with inject_floor = true,
 # appended last to CFLAGS/CXXFLAGS/LDFLAGS so it wins (a recipe may add
@@ -339,6 +349,10 @@ args = ["test", "-C", "$build_dir", "--no-rebuild"]
 # ---- cargo (Rust) ----------------------------------------------------
 [probe.cargo]
 phases = ["build", "install"]
+# RUSTFLAGS carries the build-id link arg (see [env.repro] above). Composed
+# as a prepend, so a recipe that sets its own RUSTFLAGS extends the contract
+# instead of silently dropping the build-id.
+inject_rustflags = true
 [[probe.cargo.env]]
 key = "CARGO_TERM_COLOR"
 value = "never"

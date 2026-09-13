@@ -23,7 +23,9 @@
 use std::fs;
 use std::path::Path;
 
-use autobuilder_core::{BuildEnv, PathPattern, Probe, RustCrateType, intree_content_digest};
+use autobuilder_core::{
+    BuildEnv, PathPattern, Probe, ProbePolicy, RustCrateType, intree_content_digest,
+};
 use autobuilder_crate::{
     CargoManifest, DepArtifact, PlanOptions, find_workspace_package, insandbox_rustlib_lib_dir,
     parse_manifest_in_workspace, plan_bin_crate_with_externs, plan_single_crate_with_externs,
@@ -112,6 +114,21 @@ fn failing_plan(source_tree: &Path, env: &BuildEnv, message: String) -> BuildPla
         sysroot: env.sysroot.clone(),
         work_dir: None,
     }
+}
+
+/// Append the policy's Rust link-flag prepend to a rustc arg vector.
+///
+/// This probe drives `rustc` directly, and rustc -- unlike cargo -- never
+/// reads `RUSTFLAGS`, so the tokens the cargo probe gets through that variable
+/// have to be spelled onto the command line here. Applied only to plans that
+/// actually link (a bin, a cdylib): `-C link-arg` is silently ignored on an
+/// rlib compile, and adding it there would churn every rustlib package's
+/// recorded build command for nothing.
+///
+/// The list lives in `[env.repro] rustflags_prepend`, so the build-id contract
+/// has one home for both routes.
+fn push_rust_link_flags(args: &mut Vec<String>) {
+    args.extend(ProbePolicy::active().rustflags_prepend().iter().cloned());
 }
 
 /// Rewrite every `<flag> <from>` occurrence in a rustc arg vector to
@@ -491,7 +508,7 @@ impl RustcrateProbe {
         opts: &PlanOptions,
         host_src: &Path,
     ) -> BuildPlan {
-        let plan = match plan_bin_crate_with_externs(
+        let mut plan = match plan_bin_crate_with_externs(
             manifest,
             available,
             &env.rust_features,
@@ -502,6 +519,8 @@ impl RustcrateProbe {
             Ok(p) => p,
             Err(e) => return failing_plan(source_tree, env, format!("plan bin crate: {e}")),
         };
+        // A bin links, so it gets the build-id the debug tree is keyed on.
+        push_rust_link_flags(&mut plan.args);
         let bindir = env.staging.join("usr/bin");
         let mkdir = Command::new("/usr/bin/mkdir")
             .arg("-p")
@@ -709,6 +728,9 @@ impl Probe for RustcrateProbe {
             if let Err(e) = retarget_to_cdylib(&mut plan.args) {
                 return failing_plan(source_tree, env, e);
             }
+            // A cdylib links, so it gets the build-id too. An rlib does not
+            // link at all, so the flag would be inert there.
+            push_rust_link_flags(&mut plan.args);
             // `[rust.cdylib]` -> a versioned, sonamed shared object. Set
             // DT_SONAME at link time; the file name + symlink chain are laid
             // below.
@@ -1820,6 +1842,68 @@ mod tests {
         }
         // A bin gets no rustc --test check harness.
         assert!(RustcrateProbe.check_command(td.path(), &env).is_none());
+    }
+
+    /// The joined argv of a plan's first Build phase.
+    fn first_build(plan: &BuildPlan) -> String {
+        plan.phases
+            .iter()
+            .find_map(|p| match p {
+                Phase::Build(c) => Some(c.args.join(" ")),
+                _ => None,
+            })
+            .expect("a build phase")
+    }
+
+    #[test]
+    fn a_bin_links_with_a_content_derived_build_id() {
+        // rustc passes no --build-id of its own, so without this a Rust bin
+        // ships with no .note.gnu.build-id: no /usr/lib/debug/.build-id/
+        // symlink and gdb's build-id lookup path dead for the package. sha1 is
+        // content-derived and survives the reproducibility gate; uuid is not
+        // and must never appear.
+        let td = TempDir::new().unwrap();
+        write(
+            &td.path().join("Cargo.toml"),
+            "[package]\nname = \"my-tool\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+        );
+        write(&td.path().join("src/main.rs"), "fn main() {}\n");
+        let staging = TempDir::new().unwrap();
+        let env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
+        let compile = first_build(&RustcrateProbe.build_plan(td.path(), &env));
+        assert!(
+            compile.contains("-C link-arg=-Wl,--build-id=sha1"),
+            "{compile}"
+        );
+        assert!(!compile.contains("uuid"), "{compile}");
+    }
+
+    #[test]
+    fn a_cdylib_links_with_a_build_id_and_an_rlib_does_not_carry_the_flag() {
+        // A cdylib links, so it takes the build-id alongside its soname. An
+        // rlib never reaches the linker -- `-C link-arg` would be inert there
+        // and would only churn the recorded build command.
+        let staging = TempDir::new().unwrap();
+        let mut env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
+        env.rust_crate_type = Some(RustCrateType::Cdylib);
+        let cdylib = first_build(&RustcrateProbe.build_plan(lib_crate("").path(), &env));
+        assert!(
+            cdylib.contains("-C link-arg=-Wl,--build-id=sha1"),
+            "{cdylib}"
+        );
+
+        let rlib_env = BuildEnv {
+            staging: staging.path().to_path_buf(),
+            ..Default::default()
+        };
+        let rlib = first_build(&RustcrateProbe.build_plan(lib_crate("").path(), &rlib_env));
+        assert!(!rlib.contains("--build-id"), "{rlib}");
     }
 
     #[test]
