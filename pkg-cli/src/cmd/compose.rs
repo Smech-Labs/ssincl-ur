@@ -508,6 +508,12 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
     match doc.meta.kind {
         Kind::Disk => {
             let d = doc.disk_or_default();
+            // Validated at parse time, so anything else cannot reach here.
+            let root = match d.filesystem_root.as_str() {
+                "xfs" => compose_disk::RootShape::WritableXfs,
+                "btrfs" => compose_disk::RootShape::WritableBtrfs,
+                _ => compose_disk::RootShape::WritableExt4,
+            };
             // [guest] absent means compose the packages and nothing else. For
             // a disk that is rarely what anyone wants, but it is a real shape
             // (an image someone configures later), so it is not forced.
@@ -522,7 +528,11 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                     root_password_hash: g.root_password_hash.clone(),
                     autologin_console: g.autologin_console.clone(),
                     graphical_autologin: g.graphical_autologin.clone(),
-                    ..compose_disk::GuestConfig::default()
+                    // for_root, not default(): the root shape settles the
+                    // cmdline as much as it settles the fstab, and a btrfs
+                    // image whose cmdline does not name the @ subvolume is
+                    // refused rather than composed unbootable.
+                    ..compose_disk::GuestConfig::for_root(root)
                 };
                 if let Some(id) = &g.machine_id {
                     gc.machine_id = id.clone();
@@ -547,6 +557,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 root_label: d.root_label.clone(),
                 guest,
                 seed,
+                root,
                 ..compose_disk::DiskImageSpec::default()
             };
             image_with_format(

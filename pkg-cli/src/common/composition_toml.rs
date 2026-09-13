@@ -86,9 +86,10 @@ pub struct DiskTable {
     pub esp_mib: u64,
     pub firmware: String,
     pub bootloader: String,
-    /// `ext4` is the writable-root shape that boots today; `erofs` is the spec
-    /// layout and still scaffold, refused by name rather than silently
-    /// downgraded.
+    /// `ext4`, `xfs` or `btrfs` -- the writable-root shapes that boot today.
+    /// `btrfs` puts `/` on the `@` subvolume and `/home` on `@home`. `erofs`
+    /// is the spec layout and still scaffold, refused by name rather than
+    /// silently downgraded.
     pub filesystem_root: String,
     pub overlay_size_mib: u64,
     pub esp_label: String,
@@ -357,7 +358,7 @@ impl CompositionToml {
 
         if let Some(disk) = &self.disk {
             match disk.filesystem_root.as_str() {
-                "ext4" => {}
+                "ext4" | "xfs" | "btrfs" => {}
                 "erofs" => {
                     return Err(Error::InvalidArg(format!(
                         "{where_}: [disk].filesystem_root = \"erofs\" is the spec layout \
@@ -368,7 +369,8 @@ impl CompositionToml {
                 }
                 other => {
                     return Err(Error::InvalidArg(format!(
-                        "{where_}: [disk].filesystem_root = \"{other}\"; expected ext4 or erofs"
+                        "{where_}: [disk].filesystem_root = \"{other}\"; \
+                         expected ext4, xfs, btrfs or erofs"
                     )));
                 }
             }
@@ -742,6 +744,33 @@ layer_strategy = "merged"
         let msg = format!("{err}");
         assert!(msg.contains("erofs"), "{msg}");
         assert!(msg.contains("scaffold"), "{msg}");
+    }
+
+    fn with_root_fs(fs: &str) -> String {
+        format!(
+            "[composition]\nname = \"x\"\ntype = \"disk\"\n[packages]\nneeded = [\"bash\"]\n\
+             [disk]\nfilesystem_root = \"{fs}\"\n"
+        )
+    }
+
+    #[test]
+    fn every_writable_root_filesystem_is_accepted() {
+        for fs in ["ext4", "xfs", "btrfs"] {
+            let d = parse(&with_root_fs(fs)).unwrap_or_else(|e| panic!("{fs}: {e}"));
+            assert_eq!(d.disk_or_default().filesystem_root, fs);
+        }
+    }
+
+    /// The message has to list what is available, or the author of a rejected
+    /// descriptor has to read the source to find out.
+    #[test]
+    fn an_unknown_root_filesystem_names_every_one_that_works() {
+        let err = parse(&with_root_fs("zfs")).expect_err("refuse");
+        let msg = format!("{err}");
+        assert!(msg.contains("zfs"), "{msg}");
+        for named in ["ext4", "xfs", "btrfs", "erofs"] {
+            assert!(msg.contains(named), "{named} missing from: {msg}");
+        }
     }
 
     #[test]
