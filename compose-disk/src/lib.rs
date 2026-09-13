@@ -61,10 +61,11 @@ pub use guest::{
 pub use selection::{expand_selection, is_runtime, NON_RUNTIME};
 pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore, RepoChain};
 pub use gpt::{
-    align_up, build_erofs_image, build_root_ext4, create_raw, esp_copy, esp_list, esp_mkdir,
-    format_esp, format_persist, format_seed, partition, place_root_image, seed_copy, seed_list,
-    to_qcow2, to_raw, GptLayout, ALIGN, DEFAULT_ROOT_COMPRESSION, PERSIST_PARTUUID, ROOT_PARTUUID,
-    SECTOR,
+    align_up, build_btrfs_image, build_erofs_image, build_root_ext4, build_xfs_image, create_raw,
+    esp_copy, esp_list, esp_mkdir, format_esp, format_persist, format_seed, partition,
+    place_root_image, seed_copy, seed_list, to_qcow2, to_raw, GptLayout, ALIGN,
+    BTRFS_HOME_SUBVOL, BTRFS_ROOT_SUBVOL, DEFAULT_ROOT_COMPRESSION, PERSIST_PARTUUID,
+    ROOT_PARTUUID, ROOT_SOURCE_DATE_EPOCH, SECTOR,
 };
 pub use seed::{write_seed, SeedSpec, DEFAULT_SEED_BYTES, NOCLOUD_LABEL};
 pub use writable_root::{

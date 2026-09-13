@@ -95,6 +95,26 @@ pub const ROOT_PARTUUID: &str = "55524c49-4e55-4d00-0000-000000000002";
 const SEED_GUID: &str = "55524c49-4e55-4d00-0000-000000000003";
 const SEED_VOLUME_ID: &str = "5524c149";
 
+/// The filesystem UUID every root image carries, whatever the filesystem.
+///
+/// Pinned for the same reason the partition GUIDs above are: a UUID drawn
+/// from the kernel's entropy pool makes the image a different file on every
+/// build. Nothing resolves the root by UUID -- the cmdline names a PARTUUID,
+/// because a kernel with no initramfs cannot resolve either a label or a
+/// filesystem UUID -- so the value is free to be a constant.
+///
+/// The cost is that two disks composed by this pipeline present the same
+/// filesystem UUID. For ext4 and XFS that is a refused second mount; for
+/// btrfs it is worse, since its device scanner groups by fsid and reads two
+/// such disks as one multi-device filesystem. Anything that installs an image
+/// onto a disk it means to keep should give it a fresh one (`tune2fs -U`,
+/// `xfs_admin -U`, `btrfstune -U`) as part of the install.
+const ROOT_FS_UUID: &str = "00000000-0000-0000-0000-000000000000";
+
+/// btrfs' per-device UUID, which is a second identifier beside the fsid and
+/// is generated independently of it.
+const BTRFS_DEVICE_UUID: &str = "00000000-0000-0000-0000-000000000005";
+
 /// GPT type code for generic Linux filesystem data. Deliberately not one of
 /// the discoverable-partitions types: `8304` would make gpt-auto-generator
 /// treat the persistence partition as a second root, and the `/var` type would
@@ -674,7 +694,7 @@ pub fn build_root_ext4(
         .arg("-L")
         .arg(label)
         .arg("-U")
-        .arg("00000000-0000-0000-0000-000000000000")
+        .arg(ROOT_FS_UUID)
         .arg("-E")
         .arg(format!("offset={}", layout.root_offset()))
         .arg("-d")
@@ -759,6 +779,254 @@ pub fn build_erofs_image(staging: &Path, out: &Path, compression: &str) -> Resul
         });
     }
     Ok(std::fs::metadata(out).map_err(|e| Error::io(out, e))?.len())
+}
+
+/// Fixed timestamp for anything a root filesystem builder invents.
+///
+/// `mkfs.xfs` honours `SOURCE_DATE_EPOCH` for the inodes it creates itself and
+/// for the atime of every inode it populates, since `atime=0` asks it not to
+/// copy the source's. Left to the wall clock those move on every build. The
+/// value matches the `-T1` [`build_erofs_image`] pins.
+///
+/// `mkfs.btrfs` does not read it -- the string is not in the binary -- so the
+/// btrfs shape has no equivalent. See [`build_btrfs_image`].
+pub const ROOT_SOURCE_DATE_EPOCH: &str = "1";
+
+/// XFS refuses to make a filesystem under this, and says so in a usage dump
+/// that does not mention the partition. Checked here so the message names the
+/// number the descriptor has to change.
+const XFS_MIN_BYTES: u64 = 300 * 1024 * 1024;
+
+/// Build a standalone XFS of `bytes` at `out`, populated from `staging`.
+///
+/// Standalone and then dropped in by [`place_root_image`], because mkfs.xfs
+/// has no counterpart to `mke2fs -E offset=` and cannot address a partition
+/// inside a larger file. Size `bytes` to [`GptLayout::root_len`].
+///
+/// Population is xfsprogs' own `-p <dir>`, not the `xfs_protofile` route: the
+/// protofile generator is a Python script, and it only re-encodes the same
+/// tree walk mkfs.xfs already does natively.
+///
+/// XFS grows and never shrinks, which is what makes it safe under the
+/// `x-systemd.growfs` half of the repart policy and unusable for anything
+/// that would want the reverse. Nothing here relies on shrinking.
+///
+/// Determinism: the filesystem UUID is pinned like `build_root_ext4`'s and
+/// [`ROOT_SOURCE_DATE_EPOCH`] pins the timestamps xfsprogs invents. What is
+/// left unpinnable is `di_gen`, the per-inode generation number, which libxfs
+/// draws from `getrandom(2)` with no knob -- eight bytes per inode (`di_gen`
+/// plus the `di_crc` covering it), and a few more wherever a parent pointer
+/// records a parent's generation. Two builds of one tree differ there and
+/// nowhere else. See STATUS.toml.
+pub fn build_xfs_image(staging: &Path, out: &Path, bytes: u64, label: &str) -> Result<(), Error> {
+    if bytes < XFS_MIN_BYTES {
+        return Err(Error::Layout(format!(
+            "an XFS root needs at least {} MiB and this partition is {} MiB; \
+             grow the disk or the root",
+            XFS_MIN_BYTES / (1024 * 1024),
+            bytes / (1024 * 1024),
+        )));
+    }
+    if out.exists() {
+        std::fs::remove_file(out).map_err(|e| Error::io(out, e))?;
+    }
+    let res = Command::new("mkfs.xfs")
+        .env("SOURCE_DATE_EPOCH", ROOT_SOURCE_DATE_EPOCH)
+        .arg("-q")
+        .arg("-f")
+        .arg("-m")
+        .arg(format!("uuid={ROOT_FS_UUID}"))
+        .arg("-L")
+        .arg(label)
+        // atime=0: an access time copied from the staging tree is a timestamp
+        // that changes when something merely reads the tree.
+        .arg("-p")
+        .arg(format!("{},atime=0", staging.display()))
+        .arg("-d")
+        .arg(format!("file,name={},size={bytes}", out.display()))
+        .output()
+        .map_err(|e| spawn_err("mkfs.xfs", e))?;
+    if !res.status.success() {
+        return Err(Error::Tool {
+            tool: "mkfs.xfs".into(),
+            code: compose_core::exit_code(&res.status),
+            stderr: String::from_utf8_lossy(&res.stderr).trim().to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// The subvolume names the btrfs root shape uses.
+///
+/// Not names of our own: grub-btrfs, snapper and timeshift all look for
+/// exactly these, and spelling them differently opts out of every one of
+/// those tools for nothing.
+pub const BTRFS_ROOT_SUBVOL: &str = "@";
+pub const BTRFS_HOME_SUBVOL: &str = "@home";
+
+/// Build a standalone btrfs of `bytes` at `out` from `staging`, with
+/// [`BTRFS_ROOT_SUBVOL`] as the default subvolume and `/home` split out into
+/// [`BTRFS_HOME_SUBVOL`].
+///
+/// Standalone and then placed, for the same reason as [`build_xfs_image`]:
+/// mkfs.btrfs cannot write at an offset inside a larger file.
+///
+/// `mkfs.btrfs --subvol` names a *subdirectory of `--rootdir`*, so the tree
+/// has to be presented one level down, with `@home` beside `@` rather than
+/// inside it. The staging tree is moved there and moved back rather than
+/// copied -- two renames instead of a walk over the whole closure -- and it is
+/// restored even when mkfs fails, since the caller still owns it.
+///
+/// Determinism: the fsid and the device UUID are pinned, and neither is
+/// enough. mkfs.btrfs also generates a `chunk_tree_uuid` that it stamps into
+/// every tree-block header, and a UUID per subvolume `root_item` that is also
+/// the key of its entry in the UUID tree, both from libuuid with no knob; and
+/// it stamps the wall clock into the `ctime`/`otime` of the objects it invents,
+/// with no `SOURCE_DATE_EPOCH` support to pin. So a btrfs root is *not*
+/// byte-reproducible with btrfs-progs 7.1. Measured on a small tree: ~2.1 KiB
+/// of a 512 MiB image differs between two builds in the same second, ~2.2 KiB
+/// across a second boundary. See STATUS.toml.
+pub fn build_btrfs_image(
+    staging: &Path,
+    out: &Path,
+    bytes: u64,
+    label: &str,
+) -> Result<(), Error> {
+    let tree = SubvolTree::stage(staging)?;
+    let built = mkfs_btrfs(&tree.rootdir, out, bytes, label);
+    // Restore first and report its failure ahead of mkfs's: a staging tree
+    // left renamed away is the worse of the two problems.
+    tree.restore().and(built)
+}
+
+fn mkfs_btrfs(rootdir: &Path, out: &Path, bytes: u64, label: &str) -> Result<(), Error> {
+    if out.exists() {
+        std::fs::remove_file(out).map_err(|e| Error::io(out, e))?;
+    }
+    std::fs::File::create(out)
+        .and_then(|f| f.set_len(bytes))
+        .map_err(|e| Error::io(out, e))?;
+    let res = Command::new("mkfs.btrfs")
+        .arg("-q")
+        .arg("-f")
+        .arg("-U")
+        .arg(ROOT_FS_UUID)
+        .arg("--device-uuid")
+        .arg(BTRFS_DEVICE_UUID)
+        .arg("-L")
+        .arg(label)
+        .arg("-b")
+        .arg(bytes.to_string())
+        .arg("--rootdir")
+        .arg(rootdir)
+        .arg("--subvol")
+        .arg(format!("default:{BTRFS_ROOT_SUBVOL}"))
+        .arg("--subvol")
+        .arg(format!("rw:{BTRFS_HOME_SUBVOL}"))
+        .arg(out)
+        .output()
+        .map_err(|e| spawn_err("mkfs.btrfs", e))?;
+    if !res.status.success() {
+        return Err(Error::Tool {
+            tool: "mkfs.btrfs".into(),
+            code: compose_core::exit_code(&res.status),
+            stderr: String::from_utf8_lossy(&res.stderr).trim().to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// The staging tree, temporarily rearranged into the `@` / `@home` shape
+/// `mkfs.btrfs --subvol` reads, and the record of how to put it back.
+#[derive(Debug)]
+struct SubvolTree {
+    staging: std::path::PathBuf,
+    rootdir: std::path::PathBuf,
+    /// Whether `<staging>/home` was there before the split. Without this,
+    /// restoring a tree that had no `/home` would invent one.
+    had_home: bool,
+}
+
+impl SubvolTree {
+    fn stage(staging: &Path) -> Result<SubvolTree, Error> {
+        let parent = staging.parent().ok_or_else(|| {
+            Error::Layout(format!(
+                "a btrfs root needs scratch space beside {}, which has no parent directory",
+                staging.display()
+            ))
+        })?;
+        let name = staging.file_name().map(|n| n.to_string_lossy().into_owned());
+        let rootdir = parent.join(format!("{}.subvols", name.unwrap_or_else(|| "root".into())));
+        // Never cleared blind: a directory left behind by a crashed build has
+        // the whole closure inside it, one level down.
+        if rootdir.exists() {
+            return Err(Error::Layout(format!(
+                "{} already exists; a previous btrfs build left the staging tree inside it, \
+                 so move it back rather than letting this one delete it",
+                rootdir.display()
+            )));
+        }
+        let home = staging.join("home");
+        let had_home = match std::fs::symlink_metadata(&home) {
+            Ok(m) if m.is_dir() => true,
+            Ok(_) => {
+                return Err(Error::Layout(format!(
+                    "{} is not a directory, so it cannot become the @home subvolume",
+                    home.display()
+                )))
+            }
+            Err(_) => false,
+        };
+
+        std::fs::create_dir_all(&rootdir).map_err(|e| Error::io(&rootdir, e))?;
+        let at = rootdir.join(BTRFS_ROOT_SUBVOL);
+        std::fs::rename(staging, &at).map_err(|e| Error::io(staging, e))?;
+        let tree = SubvolTree {
+            staging: staging.to_path_buf(),
+            rootdir,
+            had_home,
+        };
+        let at_home = tree.rootdir.join(BTRFS_HOME_SUBVOL);
+        let moved = if had_home {
+            std::fs::rename(at.join("home"), &at_home)
+        } else {
+            std::fs::create_dir(&at_home)
+        }
+        // The mount point `@home` mounts onto. `@` is populated from this
+        // directory, so an absent one leaves the guest's fstab naming a path
+        // that does not exist.
+        .and_then(|()| std::fs::create_dir(at.join("home")));
+        if let Err(e) = moved {
+            let _ = tree.restore();
+            return Err(Error::io(at.join("home"), e));
+        }
+        Ok(tree)
+    }
+
+    /// Put the tree back exactly as it was found. Runs on every path,
+    /// including the failures, so `@` reaches `staging` again even when the
+    /// `@home` half cannot be undone -- that is the difference between a
+    /// failed build and a lost closure.
+    fn restore(&self) -> Result<(), Error> {
+        let at = self.rootdir.join(BTRFS_ROOT_SUBVOL);
+        let home = at.join("home");
+        let at_home = self.rootdir.join(BTRFS_HOME_SUBVOL);
+        let _ = std::fs::remove_dir(&home);
+        let mut failed = None;
+        if self.had_home && at_home.exists() {
+            if let Err(e) = std::fs::rename(&at_home, &home) {
+                failed = Some(Error::io(&at_home, e));
+            }
+        } else {
+            let _ = std::fs::remove_dir(&at_home);
+        }
+        std::fs::rename(&at, &self.staging).map_err(|e| Error::io(&at, e))?;
+        let _ = std::fs::remove_dir(&self.rootdir);
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Write a prebuilt filesystem image into the root partition.
@@ -1158,5 +1426,104 @@ mod tests {
         let l = GptLayout::new(64 * ALIGN, 16 * ALIGN).unwrap();
         create_raw(&img, &l).unwrap();
         assert_eq!(std::fs::metadata(&img).unwrap().len(), 64 * ALIGN);
+    }
+
+    fn a_tree(dir: &Path, with_home: bool) -> std::path::PathBuf {
+        let staging = dir.join("staging");
+        std::fs::create_dir_all(staging.join("usr/bin")).unwrap();
+        std::fs::write(staging.join("usr/bin/marker"), b"x").unwrap();
+        if with_home {
+            std::fs::create_dir_all(staging.join("home/live")).unwrap();
+            std::fs::write(staging.join("home/live/.profile"), b"y").unwrap();
+        }
+        staging
+    }
+
+    /// mkfs.btrfs reads `--subvol` as a subdirectory of `--rootdir`, so both
+    /// subvolumes have to be siblings one level above the tree. `/home` has
+    /// to survive as a mount point inside `@` as well, or the guest's fstab
+    /// names a path that does not exist.
+    #[test]
+    fn a_staging_tree_is_presented_as_two_sibling_subvolumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = a_tree(dir.path(), true);
+        let tree = SubvolTree::stage(&staging).unwrap();
+
+        assert!(!staging.exists(), "the tree moved into the rootdir");
+        let at = tree.rootdir.join("@");
+        assert!(at.join("usr/bin/marker").is_file());
+        assert!(
+            tree.rootdir.join("@home/live/.profile").is_file(),
+            "/home must move out of @ into @home"
+        );
+        assert!(at.join("home").is_dir(), "@ still needs /home to mount onto");
+        assert_eq!(std::fs::read_dir(at.join("home")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn restoring_leaves_the_tree_exactly_as_it_was_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = a_tree(dir.path(), true);
+        SubvolTree::stage(&staging).unwrap().restore().unwrap();
+
+        assert!(staging.join("usr/bin/marker").is_file());
+        assert!(staging.join("home/live/.profile").is_file());
+        assert!(
+            !dir.path().join("staging.subvols").exists(),
+            "the scratch directory must not outlive the build"
+        );
+    }
+
+    /// A tree with no `/home` must not come back with one: the split is
+    /// reversible or it is a mutation of the caller's closure.
+    #[test]
+    fn a_tree_without_home_gets_an_empty_subvolume_and_no_leftover() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = a_tree(dir.path(), false);
+        let tree = SubvolTree::stage(&staging).unwrap();
+        assert!(tree.rootdir.join("@home").is_dir());
+        tree.restore().unwrap();
+        assert!(staging.join("usr/bin/marker").is_file());
+        assert!(!staging.join("home").exists());
+    }
+
+    /// The scratch directory holds the whole closure while mkfs runs, so a
+    /// leftover from a crashed build is a tree to rescue, never one to clear.
+    #[test]
+    fn a_leftover_scratch_directory_is_refused_rather_than_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = a_tree(dir.path(), true);
+        let stale = dir.path().join("staging.subvols");
+        std::fs::create_dir_all(stale.join("@/usr")).unwrap();
+
+        let r = SubvolTree::stage(&staging);
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("already exists")), "{r:?}");
+        assert!(stale.join("@/usr").is_dir(), "the leftover must survive");
+        assert!(staging.is_dir(), "and so must the tree that was refused");
+    }
+
+    #[test]
+    fn a_home_that_is_not_a_directory_is_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = a_tree(dir.path(), false);
+        std::os::unix::fs::symlink("/var/home", staging.join("home")).unwrap();
+        let r = SubvolTree::stage(&staging);
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("@home")), "{r:?}");
+        assert!(staging.is_dir());
+    }
+
+    /// 300 MiB is xfsprogs' own floor. Caught here so the message names the
+    /// partition size the descriptor has to change, rather than arriving as a
+    /// mkfs usage dump.
+    #[test]
+    fn an_xfs_root_under_the_floor_is_refused_before_mkfs_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = a_tree(dir.path(), false);
+        let r = build_xfs_image(&staging, &dir.path().join("r.xfs"), 64 * ALIGN, "ur-root");
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("300 MiB")), "{r:?}");
+        assert!(
+            !dir.path().join("r.xfs").exists(),
+            "a refused build must leave no partial image"
+        );
     }
 }
