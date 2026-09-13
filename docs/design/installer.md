@@ -127,6 +127,29 @@ a broken installer, and the person in front of it has no way to find out
 which. The probing cost is identical either way; the reason string is the
 entire difference between safe and safe-plus-diagnosable.
 
+### Except devices that are not disks at all
+
+The rule above is about **disks** -- something a person could reasonably
+expect to install onto. Loopback, ramdisk, zram, device-mapper, RAID and
+optical devices are omitted from the listing entirely, not shown disabled.
+
+This is not an exception to the rule so much as the rule applied honestly. A
+live image carries around ten loop devices; listing them pushes the one disk
+that matters off the screen, which is precisely the harm that
+listing-with-reasons exists to prevent. No reason string makes a loopback
+useful to the person choosing a disk.
+
+The distinction that has to hold is **kind versus state**. A device is
+dropped only for what it *is*; a real disk refused for its *state* --
+mounted, held, already partitioned, too small, unreadable, or the live
+medium itself -- is always listed, with its reason. The filter therefore
+keys on the verdict being `ExcludedKind`, never on the device name: a
+name-based filter would look correct against a loop device and quietly start
+hiding real disks the day one is named unexpectedly.
+
+`live-install probe --all` restores the full listing, for testing and for
+working out why a device is missing.
+
 ### What "empty" means
 
 A disk qualifies when all of these hold:
