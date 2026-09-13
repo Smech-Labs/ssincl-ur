@@ -149,3 +149,71 @@ fn a_device_target_makes_the_device_the_output_path() {
     assert_eq!(open(s, t.path(), &repo, &NoStore).output_path(), dev);
     assert_ne!(open(spec(), t.path(), &repo, &NoStore).output_path(), dev);
 }
+
+/// The reproducibility line is drawn at the target, not at the filesystem.
+///
+/// An image file is something the image store can carry and a third party can
+/// rebuild, so it may only use a root that builds byte-identically. A device
+/// is the installer writing to one machine: nothing is published, so nothing
+/// has to be re-derivable.
+#[test]
+fn a_non_reproducible_root_is_refused_for_an_image_file() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    for root in [
+        compose_disk::RootShape::WritableXfs,
+        compose_disk::RootShape::WritableBtrfs,
+    ] {
+        let s = DiskImageSpec {
+            size: DiskSize::Bytes(8 * 1024 * 1024 * 1024),
+            root,
+            ..DiskImageSpec::default()
+        };
+        let c = open(s, t.path(), &repo, &NoStore);
+        let err = c.gpt_layout().expect_err("an image file must refuse it");
+        let msg = err.to_string();
+        assert!(msg.contains("not byte-reproducible"), "{msg}");
+        assert!(msg.contains("ext4 or erofs"), "says what to use instead: {msg}");
+    }
+}
+
+#[test]
+fn a_non_reproducible_root_is_allowed_for_a_device_target() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    for root in [
+        compose_disk::RootShape::WritableXfs,
+        compose_disk::RootShape::WritableBtrfs,
+    ] {
+        let s = DiskImageSpec {
+            size: DiskSize::Bytes(8 * 1024 * 1024 * 1024),
+            root,
+            target: compose_disk::ImageTarget::Device("/dev/nonexistent-test-disk".into()),
+            ..DiskImageSpec::default()
+        };
+        let c = open(s, t.path(), &repo, &NoStore);
+        // It gets past the reproducibility gate. It fails later, on the
+        // device not existing, which is a different refusal entirely.
+        if let Err(e) = c.gpt_layout() {
+            assert!(
+                !e.to_string().contains("not byte-reproducible"),
+                "a device target must not be refused for reproducibility: {e}"
+            );
+        }
+    }
+}
+
+/// ext4 and erofs are unaffected either way: they are what a published image
+/// uses today and they stay reproducible.
+#[test]
+fn a_reproducible_root_is_accepted_for_an_image_file() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    let s = DiskImageSpec {
+        size: DiskSize::Bytes(8 * 1024 * 1024 * 1024),
+        root: compose_disk::RootShape::WritableExt4,
+        ..DiskImageSpec::default()
+    };
+    let c = open(s, t.path(), &repo, &NoStore);
+    c.gpt_layout().expect("ext4 in a file is the published shape");
+}

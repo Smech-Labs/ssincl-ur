@@ -47,7 +47,10 @@ does.
 
 No initramfs is a deliberate choice and it holds because the USB root path is
 builtin rather than modular -- `USB_XHCI_HCD`, `USB_STORAGE`, `USB_UAS`, `SCSI`,
-`BLK_DEV_SD`, `EXT4_FS`, `EFI_PARTITION`. Verify that in the kernel package's
+`BLK_DEV_SD`, `EFI_PARTITION`, and the root filesystem itself: `EXT4_FS`,
+`XFS_FS`, `BTRFS_FS` and `EROFS_FS` are all `=y`. A modular root driver cannot
+be loaded before root is mounted, so any filesystem `filesystem_root` offers
+that is not builtin is an unbootable image. Verify that in the kernel package's
 payload, not in a config fragment: a fragment names what it sets, not what it
 inherited.
 

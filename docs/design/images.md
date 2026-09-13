@@ -112,7 +112,7 @@ size_mib         = 4096
 esp_mib          = 512               # holds the kernel, bootloader, BLS entries
 firmware         = "uefi"            # uefi | bios | hybrid
 bootloader       = "systemd-boot"    # systemd-boot | grub
-filesystem_root  = "ext4"            # ext4 | erofs
+filesystem_root  = "ext4"            # ext4 | xfs | btrfs | erofs
 overlay_size_mib = 256
 esp_label        = "ESP"
 root_label       = "ur-root"
@@ -167,18 +167,45 @@ directly in `[packages].needed` or transitively). `bootloader = "grub"`
 is supported only for BIOS legacy; new designs default to
 systemd-boot + UEFI.
 
-`filesystem_root` takes `ext4` or `erofs`. **`ext4` is what compose-disk
-builds today**: a single writable root, the Milestone A shape that boots.
-`erofs` is the spec layout (signed read-only `/usr` + writable `/etc`,`/var`)
-and is still scaffold, so an image asking for it is refused by name rather
-than silently given ext4. `overlay_size_mib` applies only to `erofs`.
+`filesystem_root` takes `ext4`, `xfs`, `btrfs` or `erofs`. The first three are
+**what compose-disk builds today**: a single writable root, the Milestone A
+shape that boots. `btrfs` is the one with structure -- `/` is the `@`
+subvolume and `/home` is `@home`, the names grub-btrfs, snapper and timeshift
+expect -- and it is the one whose `cmdline` must carry `rootflags=subvol=@`,
+since with no initramfs that is the only channel naming the subvolume that is
+root. `xfs` grows onto a larger medium and can never be shrunk back, which
+constrains nothing here because nothing shrinks a root. `erofs` is the spec
+layout (signed read-only `/usr` + writable `/etc`,`/var`) and is still
+scaffold, so an image asking for it is refused by name rather than silently
+given ext4. `overlay_size_mib` applies only to `erofs`.
+
+**`xfs` and `btrfs` are refused for an image file and allowed only for a
+device target.** Neither is byte-reproducible with the packaged xfsprogs
+7.1.1 and btrfs-progs 7.1, and not for want of pinning: mkfs.xfs draws every
+inode's `di_gen` from `getrandom(2)` with no knob to seed it, and mkfs.btrfs
+generates a `chunk_tree_uuid` and a UUID per subvolume and stamps the wall
+clock into the objects it invents, reading no `SOURCE_DATE_EPOCH`. Everything
+with a knob is pinned and both superblocks are stable, but roughly 2 KiB per
+512 MiB still moves between two builds of the same closure.
+
+The line is drawn at the target rather than at the filesystem because that is
+where the gate's purpose runs out. Byte-identical rebuilds exist so a third
+party can take a published artifact and confirm it matches its source; an
+image file is exactly such an artifact, and the image store carries it. An
+install is not: nobody rebuilds the disk in a laptop and diffs it, and there
+is no artifact to verify. So `pkg compose --target <device>` accepts all four,
+and a composition producing a file accepts only `ext4` and `erofs`.
+compose-disk enforces this, so a descriptor cannot opt out of it. Closing the
+gap for real needs upstream work in xfsprogs and btrfs-progs.
 
 `esp_mib` is sized independently of the disk because the ESP carries the
 kernel -- 16 MiB of it -- alongside the bootloader and the BLS entries.
 
-`cmdline` is not optional in practice for `ext4` + UEFI. These images carry no
-initramfs, and a bare kernel cannot resolve a filesystem label (that needs
-udev), so the root must be named by `PARTUUID`. `machine_id` is pinned because
+`cmdline` is not optional in practice for any writable root + UEFI. These
+images carry no initramfs, and a bare kernel cannot resolve a filesystem label
+(that needs udev), so the root must be named by `PARTUUID` -- and for `btrfs`
+the cmdline must also carry `rootflags=subvol=@`, which compose-disk refuses
+to compose without. `machine_id` is pinned because
 it is boot-manager's default entry token: leaving it to chance renames every
 BLS entry on each rebuild and breaks the reproducibility contract below.
 

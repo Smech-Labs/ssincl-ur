@@ -377,7 +377,44 @@ impl DiskImageComposer<'_, '_> {
         }
     }
 
+    /// Refuse a root filesystem that cannot be built byte-identically, when
+    /// the artifact is one somebody could publish.
+    ///
+    /// `xfs` and `btrfs` are not byte-reproducible with the packaged
+    /// xfsprogs and btrfs-progs, and not for want of pinning: mkfs.xfs draws
+    /// every inode's `di_gen` from `getrandom(2)` with no knob to seed it,
+    /// and mkfs.btrfs generates a `chunk_tree_uuid` plus a UUID per subvolume
+    /// and stamps the wall clock into the objects it invents, reading no
+    /// `SOURCE_DATE_EPOCH`. Everything that has a knob is pinned and both
+    /// superblocks are stable, but roughly 2 KiB per 512 MiB still moves.
+    ///
+    /// The gate exists so a third party can rebuild a published artifact and
+    /// get the same bytes. That argument does not reach an install: nobody
+    /// rebuilds the disk in a laptop and diffs it, and there is no artifact
+    /// to verify. So the line is drawn at the target rather than at the
+    /// filesystem -- a device is the installer writing to one machine, a file
+    /// is something the image store can carry.
+    ///
+    /// Closing it properly needs upstream work in xfsprogs and btrfs-progs.
+    fn check_reproducible_root(&self) -> Result<(), Error> {
+        let reproducible = matches!(
+            self.root,
+            RootShape::WritableExt4 | RootShape::ReadOnlyErofs
+        );
+        if reproducible || matches!(self.target, ImageTarget::Device(_)) {
+            return Ok(());
+        }
+        Err(Error::Layout(format!(
+            "{:?} is not byte-reproducible with the packaged mkfs, so it is \
+             refused for an image file, which is an artifact somebody can \
+             publish and expect to rebuild. It is allowed for a device target, \
+             where nothing is published. Use ext4 or erofs for an image.",
+            self.root
+        )))
+    }
+
     pub fn gpt_layout(&self) -> Result<GptLayout, Error> {
+        self.check_reproducible_root()?;
         let total = match self.total_size()? {
             DiskSize::Bytes(n) => n,
             DiskSize::Smallest => return Err(Error::Unimplemented("DiskSize::Smallest")),
