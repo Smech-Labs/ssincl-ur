@@ -115,6 +115,12 @@ const ROOT_FS_UUID: &str = "00000000-0000-0000-0000-000000000000";
 /// is generated independently of it.
 const BTRFS_DEVICE_UUID: &str = "00000000-0000-0000-0000-000000000005";
 
+/// XFS gets a pinned UUID of its own because it will not take the null one:
+/// the kernel refuses the mount outright with "Filesystem has null UUID -
+/// can't mount", which ext4 and btrfs both accept. Same purpose as
+/// [`ROOT_FS_UUID`] and the same caveat about two disks carrying it.
+const XFS_FS_UUID: &str = "55524c49-4e55-5846-5300-000000000000";
+
 /// GPT type code for generic Linux filesystem data. Deliberately not one of
 /// the discoverable-partitions types: `8304` would make gpt-auto-generator
 /// treat the persistence partition as a second root, and the `/var` type would
@@ -811,7 +817,8 @@ const XFS_MIN_BYTES: u64 = 300 * 1024 * 1024;
 /// `x-systemd.growfs` half of the repart policy and unusable for anything
 /// that would want the reverse. Nothing here relies on shrinking.
 ///
-/// Determinism: the filesystem UUID is pinned like `build_root_ext4`'s and
+/// Determinism: the filesystem UUID is pinned ([`XFS_FS_UUID`], since XFS is
+/// the one filesystem here that refuses a null one) and
 /// [`ROOT_SOURCE_DATE_EPOCH`] pins the timestamps xfsprogs invents. What is
 /// left unpinnable is `di_gen`, the per-inode generation number, which libxfs
 /// draws from `getrandom(2)` with no knob -- eight bytes per inode (`di_gen`
@@ -835,7 +842,7 @@ pub fn build_xfs_image(staging: &Path, out: &Path, bytes: u64, label: &str) -> R
         .arg("-q")
         .arg("-f")
         .arg("-m")
-        .arg(format!("uuid={ROOT_FS_UUID}"))
+        .arg(format!("uuid={XFS_FS_UUID}"))
         .arg("-L")
         .arg(label)
         // atime=0: an access time copied from the staging tree is a timestamp
