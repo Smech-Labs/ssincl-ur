@@ -571,8 +571,6 @@ prime-recipes:
 	atomic_write "[registry]
 	name = \"ur-dev\"
 	description = \"Dev recipe registry\"
-	seed = \"bootstrap-assets@dev-stub\"
-	stage_max = \"stage2\"
 	$$required_line
 	$$registry_recipes" "$(RECIPES)/registry.toml"
 
