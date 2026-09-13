@@ -24,9 +24,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use compose_core::Composer;
 use compose_disk::{
-    assemble_raw, build_btrfs_image, build_xfs_image, Bootloader, GptLayout, RootShape,
-    WritableImage,
+    assemble_raw, build_btrfs_image, build_xfs_image, cmdline_for, Bootloader, DiskImageSpec,
+    DiskSize, GptLayout, GuestConfig, RepoIndex, RootShape, WritableImage,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -299,6 +300,59 @@ fn a_btrfs_build_leaves_the_staging_tree_where_it_found_it() {
         !dir.join("staging.subvols").exists(),
         "the scratch rearrangement outlived the build"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// No payloads: these tests compose from a pre-populated staging tree.
+struct NoStore;
+
+impl compose_disk::PayloadStore for NoStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn std::io::Read + '_>> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no payload {sha256}"),
+        ))
+    }
+}
+
+/// The composer end to end rather than the assembly step alone: the shape
+/// dispatch, the work directory the standalone image needs, and the guest
+/// facts, which for btrfs have to agree with the subvolumes or the image
+/// boots to a root with no `/usr` in it.
+#[test]
+fn a_composed_btrfs_image_carries_the_fstab_and_cmdline_its_subvolumes_need() {
+    let Some(()) = btrfs_gate("btrfs compose") else {
+        return;
+    };
+    let dir = scratch("btrfs-compose");
+    let staging = staging_tree(&dir);
+    let spec = DiskImageSpec {
+        size: DiskSize::Bytes(DISK_BYTES),
+        esp_bytes: ESP_BYTES,
+        root: RootShape::WritableBtrfs,
+        guest: Some(GuestConfig::for_root(RootShape::WritableBtrfs)),
+        ..DiskImageSpec::default()
+    };
+    let repo = RepoIndex::new();
+    let out = compose_disk::open(spec, &staging, &repo, &NoStore)
+        .finalize()
+        .expect("finalize");
+
+    let layout = layout();
+    let m = Mounted::root(&out.artifact, &layout, "btrfs", "subvol=@");
+    let fstab = m.read("etc/fstab");
+    assert!(fstab.contains("subvol=@,x-systemd.growfs"), "{fstab}");
+    assert!(fstab.contains("/home\tbtrfs\tdefaults,subvol=@home"), "{fstab}");
+    assert_eq!(
+        m.read("etc/kernel/cmdline").trim(),
+        cmdline_for(RootShape::WritableBtrfs),
+        "the baked cmdline is what boot-manager restamps on the next kernel"
+    );
+    assert!(
+        m.read("usr/lib/repart.d/50-root.conf").contains("Type=root"),
+        "the partition growth is filesystem-agnostic and must still be there"
+    );
+    drop(m);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
