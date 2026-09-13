@@ -1,9 +1,104 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-disk.md"
-progress_pct = 85
+progress_pct = 87
 last_updated = "2026-09-12"
 notes = """
+2026-09-12 (XFS and btrfs roots). [disk] filesystem_root takes xfs and btrfs
+beside ext4 and erofs. RootShape gains WritableXfs and WritableBtrfs; the
+three writable shapes share everything that does not depend on the filesystem
+(assemble_raw dispatches, repart's 50-root.conf is written for all three,
+none asks for an initrd) and differ only in the cmdline and the fstab.
+
+Neither mkfs.xfs nor mkfs.btrfs can write at an offset the way
+mke2fs -E offset= does, so both build a standalone image sized to
+layout.root_len() and place_root_image drops it in -- the erofs pattern,
+reused rather than reinvented. Nothing is mounted at any point, which is the
+property that lets compose-disk run in the build sandbox.
+
+XFS populates through xfsprogs' own `-p <dir>`, not xfs_protofile: the
+protofile generator is a Python script re-encoding a tree walk mkfs.xfs
+already does natively. XFS also has a 300 MiB floor, refused here so the
+message names the partition size rather than arriving as a mkfs usage dump,
+and it grows but never shrinks -- fine under x-systemd.growfs, which only
+ever grows.
+
+btrfs gets `@` as the default subvolume and `@home` beside it, the names
+grub-btrfs, snapper and timeshift look for. mkfs.btrfs reads --subvol as a
+subdirectory of --rootdir, so SubvolTree moves the staging tree one level
+down and moves it back -- two renames rather than a walk over the closure --
+restoring it on every path including the failures, since the composer's
+staging directory is where every later step looks. `/home` stays in `@` as an
+empty mount point.
+
+The cmdline is where btrfs differs from every other shape: with no initramfs,
+rootflags=subvol=@ is the only channel that says which subvolume is /. A
+kernel that misses it mounts the top-level subvolume and finds @ and @home
+with no /usr between them, so a btrfs config whose cmdline does not name the
+subvolume is refused rather than composed. GuestConfig::for_root ties shape
+and cmdline together so an ordinary caller cannot get them out of step. The
+fstab is two entries over one partition, told apart by subvol=, with
+x-systemd.growfs on / alone -- both name the same filesystem, one resize
+covers every subvolume, and a second growfs unit repeats the ioctl. xfs and
+btrfs both take fstab pass 0: fsck.xfs and fsck.btrfs are stubs, and a
+non-zero pass pulls in systemd-fsck-root for them.
+
+XFS refuses a null filesystem UUID -- "Filesystem has null UUID - can't
+mount" -- which ext4 and btrfs both accept. Found by mounting a composed
+image, not by reading a manual. XFS therefore pins a non-null UUID of its
+own; the others keep the shared null one.
+
+REPRODUCIBILITY, and it is not clean. Everything that has a knob is pinned:
+the filesystem UUID for both, the device UUID for btrfs, and
+SOURCE_DATE_EPOCH for xfs (mkfs.xfs honours it; mkfs.btrfs does not have the
+string in its binary at all). Both superblocks are byte-stable as a result.
+Neither filesystem is byte-reproducible even so, and the mechanisms are:
+
+  - XFS: di_gen, the per-inode generation number, comes from getrandom(2) in
+    libxfs' xfs_ialloc with no CLI or environment knob. Eight bytes per inode
+    -- di_gen plus the di_crc covering it -- plus a few more wherever a
+    parent pointer (on by default: naming has parent=1) records a parent's
+    generation. An empty 512 MiB XFS already differs by 504 bytes across two
+    builds, which is 63 preallocated inodes times eight.
+  - btrfs: mkfs.btrfs generates a chunk_tree_uuid it stamps into every
+    tree-block header, and a UUID per subvolume root_item that is also the
+    key of that subvolume's entry in the UUID tree, both from libuuid. It
+    also stamps the wall clock into the ctime/otime of the objects it
+    invents, and reads no SOURCE_DATE_EPOCH, so two builds a second apart
+    differ by more than two in the same second.
+
+Measured on one staging tree built twice, 512 MiB each: xfs 2067 bytes
+differ, btrfs 2140 (2142 same-second, 2200 across a second boundary on a
+hand-run pair). tests/live_root_fs.rs asserts the superblocks do not move and
+bounds the residue at 1/1000 of the image, so an unpinned UUID or a timestamp
+drifting across the whole tree still fails even though the tools' own
+identifiers cannot be pinned away. Closing this needs upstream work in
+xfsprogs and btrfs-progs, not here.
+
+One operational consequence of the pinned UUIDs, for whoever writes an
+installer: two disks composed by this pipeline carry the same filesystem
+UUID. ext4 and XFS refuse the second mount; btrfs is worse, since its device
+scanner groups by fsid and reads two such disks as one multi-device
+filesystem. An install that means to keep the disk should re-uuid it
+(tune2fs -U / xfs_admin -U / btrfstune -U).
+
+tests/live_root_fs.rs is gated on root and on the tools and skips cleanly
+without either. Run as root it composes an XFS image and a btrfs image, loop
+mounts them, and checks the contents: the tree, its modes and its symlinks
+for XFS; the two subvolumes, @ being the default, /home being empty inside @
+and populated inside @home for btrfs; and one end-to-end compose whose fstab
+and baked cmdline are read back out of the mounted @. 6 tests, all passing
+under sudo on kernel 7.1.10.
+
+Also here: assemble_raw's work directory is derived from the staging tree's
+parent rather than the output's. Identical for a file target; for a device
+target the output's parent is /dev.
+
+NOT covered: no qemu boot of an xfs or btrfs image. The kernel has
+CONFIG_XFS_FS=y and CONFIG_BTRFS_FS=y (builtin, which is required -- these
+images carry no initramfs and a modular root driver cannot load before root
+is mounted), so the pieces are there, but nothing has booted one.
+
 2026-09-12 (a device target, and the entry token that has to precede it).
 compose-disk can now compose straight onto a block device, which is the seam
 docs/design/installer.md specifies: src/device.rs is new, DiskImageSpec gained
