@@ -29,7 +29,6 @@ fn write_registry(root: &Path) {
         &root.join("registry.toml"),
         r#"[registry]
 name = "test"
-seed = "bootstrap-assets@stub"
 
 [[recipe]]
 path = "recipes/m4"
@@ -818,7 +817,6 @@ fn demo_worker_real_pipeline_errors_when_no_probe_applies() {
         &registry_path.join("registry.toml"),
         r#"[registry]
 name = "test"
-seed = "bootstrap-assets@stub"
 
 [[recipe]]
 path = "recipes/nothing"
@@ -1121,7 +1119,6 @@ fn real_pipeline_builds_hello_autotools_end_to_end() {
         &registry_path.join("registry.toml"),
         r#"[registry]
 name = "test"
-seed = "bootstrap-assets@stub"
 
 [[recipe]]
 path = "recipes/hello"

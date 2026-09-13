@@ -113,7 +113,7 @@ mod tests {
             .collect();
         write(
             &dir.join("registry.toml"),
-            &format!("[registry]\nname = \"{name}\"\nseed = \"stub\"\nrequire_pins = false\n{entries}"),
+            &format!("[registry]\nname = \"{name}\"\nrequire_pins = false\n{entries}"),
         );
         for r in recipes {
             write(

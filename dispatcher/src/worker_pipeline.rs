@@ -3789,7 +3789,7 @@ mod tests {
     }
 
     fn write_registry(root: &Path, name: &str, recipes: &[(&str, &str, &str, u32)]) {
-        let mut toml = format!("[registry]\nname = \"{name}\"\nseed = \"stub\"\n");
+        let mut toml = format!("[registry]\nname = \"{name}\"\n");
         for (dir, ..) in recipes {
             toml.push_str(&format!("\n[[recipe]]\npath = \"{dir}\"\n"));
         }

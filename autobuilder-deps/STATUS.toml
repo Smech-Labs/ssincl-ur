@@ -2,8 +2,16 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
-last_updated = "2026-09-04"
+last_updated = "2026-09-12"
 notes = """
+2026-09-12: RegistryHeader loses `seed` and `stage_max`. Neither was
+read anywhere; the build floor has come from the stage repo `kind` since
+the Seed/Buildroot split. This is a breaking pub-field removal, taken
+deliberately under api_stable = true: the only constructors were
+dispatcher test/stub literals, fixed in the same commit. toml input is
+not affected -- RegistryHeader does not deny unknown fields, so a
+registry.toml still carrying the keys loads (retired_header_keys_still_load).
+
 2026-09-04 (simplification pass, quality only): internal refactor of
 registry.rs; NO public API change. api_stable = true is reaffirmed
 deliberately, not by silence -- the pub surface was captured before and

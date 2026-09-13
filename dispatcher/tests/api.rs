@@ -120,7 +120,6 @@ fn write_registry(root: &Path) {
         &root.join("registry.toml"),
         r#"[registry]
 name = "test"
-seed = "bootstrap-assets@stub"
 
 [[recipe]]
 path = "recipes/m4"
@@ -2540,7 +2539,6 @@ async fn list_registry_recipes_rejects_recipe_with_missing_license() {
         &registry_path.join("registry.toml"),
         r#"[registry]
 name = "test"
-seed = "bootstrap-assets@stub"
 
 [[recipe]]
 path = "recipes/nolicense"

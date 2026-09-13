@@ -30,7 +30,6 @@ fn write_registry(root: &Path) {
         &root.join("registry.toml"),
         r#"[registry]
 name = "test"
-seed = "bootstrap-assets@stub"
 
 [[recipe]]
 path = "recipes/m4"

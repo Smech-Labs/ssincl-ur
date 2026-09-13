@@ -195,9 +195,6 @@ pub struct RegistryHeader {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    pub seed: String,
-    #[serde(default)]
-    pub stage_max: Option<String>,
     /// When `true`, every `[[recipe]]` entry must carry both
     /// `version` and `sha256`. Used for signed registries where the
     /// signature attests to an exact build set. Defaults to `false`

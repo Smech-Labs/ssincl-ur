@@ -49,7 +49,6 @@ fn base_registry() -> TempDir {
         r#"
 [registry]
 name = "test-reg"
-seed = "bootstrap-assets@stub"
 require_pins = false
 
 [[recipe]]

@@ -1776,8 +1776,6 @@ mod tests {
                 registry: autobuilder_deps::RegistryHeader {
                     name: "bootstrap".into(),
                     description: String::new(),
-                    seed: "stub".into(),
-                    stage_max: None,
                     require_pins: false,
                     required_in_closure: None,
                 },
@@ -1869,7 +1867,7 @@ mod tests {
     fn write_non_closed_registry(root: &std::path::Path) {
         std::fs::write(
             root.join("registry.toml"),
-            "[registry]\nname = \"bootstrap\"\nseed = \"stub\"\n\n[[recipe]]\npath = \"recipes/foo\"\n",
+            "[registry]\nname = \"bootstrap\"\n\n[[recipe]]\npath = \"recipes/foo\"\n",
         )
         .unwrap();
         let d = root.join("recipes/foo");

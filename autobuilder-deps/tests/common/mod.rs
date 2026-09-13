@@ -113,8 +113,6 @@ pub fn registry(recipes: Vec<RecipeRef>) -> Registry {
             registry: RegistryHeader {
                 name: "test".into(),
                 description: String::new(),
-                seed: "stub".into(),
-                stage_max: None,
                 require_pins: false,
                 required_in_closure: None,
             },

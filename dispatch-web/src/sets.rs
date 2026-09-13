@@ -330,7 +330,7 @@ mod tests {
             .collect();
         write(
             &root.join(reg).join("registry.toml"),
-            &format!("[registry]\nname = \"{reg}\"\nseed = \"stub\"\nrequire_pins = false\n{entries}"),
+            &format!("[registry]\nname = \"{reg}\"\nrequire_pins = false\n{entries}"),
         );
         for r in recipes {
             recipe(root, reg, r);

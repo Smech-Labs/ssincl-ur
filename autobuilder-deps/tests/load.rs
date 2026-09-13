@@ -61,7 +61,6 @@ fn happy_path_with_deps_and_stage() {
             r#"
 [registry]
 name = "test-reg"
-seed = "bootstrap-assets@stub"
 require_pins = true
 
 [[recipe]]
@@ -121,6 +120,28 @@ host_only = ["autoconf"]
 }
 
 #[test]
+fn retired_header_keys_still_load() {
+    let td = TempDir::new().unwrap();
+    let root = td.path();
+    write_registry(
+        root,
+        r#"
+[registry]
+name = "legacy"
+seed = "bootstrap"
+stage_max = "stage2"
+
+[[recipe]]
+path = "recipes/m4"
+"#,
+    );
+    write_recipe(root, "m4", "1.4.21", SHA_A, "");
+    let registry = load(root).unwrap();
+    assert_eq!(registry.manifest.registry.name, "legacy");
+    assert_eq!(registry.recipes.len(), 1);
+}
+
+#[test]
 fn registry_missing_errors() {
     let td = TempDir::new().unwrap();
     match load(td.path()) {
@@ -140,7 +161,6 @@ fn recipe_directory_missing_errors() {
         r#"
 [registry]
 name = "x"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/ghost"
@@ -161,7 +181,6 @@ fn recipe_toml_missing_errors() {
         r#"
 [registry]
 name = "x"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/m4"
@@ -186,7 +205,6 @@ fn recipe_toml_malformed_errors_as_parse() {
         r#"
 [registry]
 name = "x"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/m4"
@@ -215,7 +233,6 @@ fn recipe_without_license_hint_errors() {
         r#"
 [registry]
 name = "x"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/m4"
@@ -257,7 +274,6 @@ fn recipe_with_empty_license_hint_errors() {
         r#"
 [registry]
 name = "x"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/m4"
@@ -303,7 +319,6 @@ fn sha256_pin_mismatch_errors() {
             r#"
 [registry]
 name = "x"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/m4"
@@ -337,7 +352,6 @@ fn version_pin_mismatch_errors() {
             r#"
 [registry]
 name = "x"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/m4"
@@ -372,7 +386,6 @@ fn no_pins_in_dev_registry_loads_fine() {
         r#"
 [registry]
 name = "dev"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/m4"
@@ -395,7 +408,6 @@ fn require_pins_true_demands_version() {
             r#"
 [registry]
 name = "x"
-seed = "stub"
 require_pins = true
 
 [[recipe]]
@@ -423,7 +435,6 @@ fn require_pins_true_demands_sha256() {
         r#"
 [registry]
 name = "x"
-seed = "stub"
 require_pins = true
 
 [[recipe]]
@@ -452,7 +463,6 @@ fn duplicate_canonical_name_errors() {
         r#"
 [registry]
 name = "x"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/m4a"
@@ -496,7 +506,6 @@ fn unknown_stage_min_value_errors_with_recipe_name() {
         r#"
 [registry]
 name = "x"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/m4"
@@ -530,7 +539,6 @@ fn unknown_stage_max_value_errors_with_recipe_name() {
         r#"
 [registry]
 name = "x"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/m4"
@@ -575,7 +583,6 @@ fn empty_registry_loads_to_empty_recipes() {
         r#"
 [registry]
 name = "empty"
-seed = "stub"
 "#,
     );
     let r = load(td.path()).unwrap();
@@ -593,7 +600,6 @@ fn loaded_registry_feeds_order() {
         r#"
 [registry]
 name = "tiny-bootstrap"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/m4"
@@ -633,7 +639,6 @@ fn abi_defaults_when_section_absent() {
         r#"
 [registry]
 name = "t"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/m4"
@@ -655,7 +660,6 @@ fn abi_force_rebuild_consumers_true_loads() {
         r#"
 [registry]
 name = "t"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/libstdcpp"
@@ -686,7 +690,6 @@ fn abi_with_reason_is_captured() {
         r#"
 [registry]
 name = "t"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/libstdcpp"
@@ -721,7 +724,6 @@ fn abi_force_rebuild_consumers_false_is_legal_explicit() {
         r#"
 [registry]
 name = "t"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/m4"
@@ -753,7 +755,6 @@ fn required_in_closure_absent_skips_assertion() {
         r#"
 [registry]
 name = "no-enforcement"
-seed = "stub"
 
 [[recipe]]
 path = "recipes/loner"
@@ -772,7 +773,6 @@ fn required_in_closure_satisfied_by_direct_dep() {
         r#"
 [registry]
 name = "enforced"
-seed = "stub"
 required_in_closure = "filesystem"
 
 [[recipe]]
@@ -805,7 +805,6 @@ fn required_in_closure_satisfied_transitively() {
         r#"
 [registry]
 name = "transitive"
-seed = "stub"
 required_in_closure = "filesystem"
 
 [[recipe]]
@@ -853,7 +852,6 @@ fn required_in_closure_satisfied_via_host_only() {
         r#"
 [registry]
 name = "host-only"
-seed = "stub"
 required_in_closure = "filesystem"
 
 [[recipe]]
@@ -887,7 +885,6 @@ fn required_in_closure_missing_errors_with_offender_list() {
         r#"
 [registry]
 name = "broken"
-seed = "stub"
 required_in_closure = "filesystem"
 
 [[recipe]]
@@ -922,7 +919,6 @@ fn required_in_closure_missing_lists_all_offenders_sorted() {
         r#"
 [registry]
 name = "multi-offender"
-seed = "stub"
 required_in_closure = "filesystem"
 
 [[recipe]]
@@ -970,7 +966,6 @@ fn required_in_closure_exempts_the_named_recipe_itself() {
         r#"
 [registry]
 name = "fs-only"
-seed = "stub"
 required_in_closure = "filesystem"
 
 [[recipe]]
@@ -993,7 +988,6 @@ fn required_in_closure_exempts_stage0_max_recipes() {
         r#"
 [registry]
 name = "bootstrap-exempt"
-seed = "stub"
 required_in_closure = "filesystem"
 
 [[recipe]]
@@ -1026,7 +1020,6 @@ fn required_in_closure_names_nonexistent_recipe_errors() {
         r#"
 [registry]
 name = "misconfigured"
-seed = "stub"
 required_in_closure = "filesystem"
 
 [[recipe]]
@@ -1067,7 +1060,6 @@ fn required_in_closure_is_not_checked_against_an_empty_registry() {
         r#"
 [registry]
 name = "dev"
-seed = "stub"
 required_in_closure = "filesystem"
 "#,
     );

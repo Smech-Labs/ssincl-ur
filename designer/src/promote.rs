@@ -2407,7 +2407,7 @@ mod tests {
     }
 
     const REG_WITH_REQUIRED: &str =
-        "[registry]\nname = \"dev\"\nseed = \"s\"\nrequired_in_closure = \"filesystem\"\n";
+        "[registry]\nname = \"dev\"\nrequired_in_closure = \"filesystem\"\n";
 
     #[test]
     fn guard_refuses_empty_needed_non_stage0() {
@@ -2455,7 +2455,7 @@ mod tests {
         // No required_in_closure in the registry -> guard disabled,
         // even an empty-needed recipe promotes (scratch/test registry).
         let tmp = guard_fixture(
-            "[registry]\nname = \"scratch\"\nseed = \"s\"\n",
+            "[registry]\nname = \"scratch\"\n",
             "[recipe]\nname=\"x\"\nversion=\"1.0\"\nrelease=1\n[build_deps]\nneeded=[]\n",
         );
         assert!(check_required_closure_guard(&tmp.path().join("cand"), tmp.path()).is_ok());

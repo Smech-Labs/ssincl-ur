@@ -507,7 +507,7 @@ mod tests {
     fn write_non_closed_registry(root: &Path) {
         std::fs::write(
             root.join("registry.toml"),
-            "[registry]\nname = \"x\"\nseed = \"stub\"\n\n[[recipe]]\npath = \"recipes/foo\"\n",
+            "[registry]\nname = \"x\"\n\n[[recipe]]\npath = \"recipes/foo\"\n",
         )
         .unwrap();
         let d = root.join("recipes/foo");
@@ -544,7 +544,7 @@ mod tests {
         let regdir = tempfile::tempdir().unwrap();
         std::fs::write(
             regdir.path().join("registry.toml"),
-            "[registry]\nname = \"e\"\nseed = \"stub\"\n",
+            "[registry]\nname = \"e\"\n",
         )
         .unwrap();
         let registry = autobuilder_deps::load(regdir.path()).unwrap();
