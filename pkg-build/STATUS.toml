@@ -2,8 +2,35 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/pkg-build.md"
 progress_pct = 99
-last_updated = "2026-09-06"
+last_updated = "2026-09-12"
 notes = """
+2026-09-12 (debuglink CRC ordering -- maintainer-directed fix): the strip
+pass ran eu-strip first and debugedit second, and that order silently broke
+every debug subpackage this distribution has published. eu-strip -f stamps a
+.gnu_debuglink into the stripped binary holding a CRC-32 of the .debug file
+as it stands at that instant; the debugsrc pass then ran debugedit on that
+same .debug to rewrite DW_AT_comp_dir/DW_AT_name, changing its bytes. gdb
+recomputes the CRC when it opens a debug file and silently discards a
+mismatching one -- no warning, no diagnostic, just unsymbolised frames.
+Measured on the published live-install 0.1.6: recorded 0x56822864 vs actual
+0x4735cdc8.
+
+Fixed by moving the debugsrc pass ahead of the split, which is also what
+elfutils' own find-debuginfo does: debugedit now edits the DWARF of the
+unstripped binary, so the .debug eu-strip separates already carries the
+shipped /usr/src/debug paths and the CRC it stamps is correct by
+construction. strip_staging is now scan -> debugedit -> eu-strip -> verify.
+generate_debugsrc's second parameter changed from &[StrippedBinary] to
+&[ElfScan] (pkg-strip API, api_stable = false) and the scratch .srclist now
+lands beside the binary rather than beside the .debug.
+
+New hard gate at the end of the pass: pkg_strip::verify_debug_links over the
+stripped set, any problem -> Error::DebugLinkBroken. A stale debuglink is
+indistinguishable from a good one until someone opens gdb on a crash, so it
+fails the build rather than adding another line to the warning list. A
+missing build-id stays a warning: debuginfo.md allows a prebuilt blob to ship
+debuglink-only.
+
 2026-09-06 (scratch_base threading): plumbs
 pkg_sandbox::SandboxSpec::scratch_base so the pivot scratch can leave /tmp;
 see the pkg-sandbox STATUS entry for why /tmp is a trap (fixed inode cap,

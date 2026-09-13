@@ -1,9 +1,43 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/design/debuginfo.md"
-progress_pct = 90
-last_updated = "2026-09-02"
+progress_pct = 92
+last_updated = "2026-09-12"
 notes = """
+2026-09-12 (debuglink CRC ordering + the check -- maintainer-directed):
+generate_debugsrc now runs BEFORE strip_entries, against the unstripped
+binary, and its second parameter is &[ElfScan] rather than
+&[StrippedBinary]. The old order was the defect: eu-strip -f stamps a
+.gnu_debuglink CRC over the .debug it writes, debugedit then rewrote that
+same .debug for the comp-dir, and gdb -- which recomputes the CRC and
+silently discards a mismatching debug file -- got nothing. Every debug
+subpackage published so far is in that state (live-install 0.1.6: recorded
+0x56822864, actual 0x4735cdc8). Rewriting the DWARF first makes the stamped
+CRC correct by construction; this is also elfutils find-debuginfo's order.
+The scratch .srclist now lands beside the binary, and is removed whether or
+not the list parses.
+
+New surface: crc32() (CRC-32/ISO-HDLC, chunked over the file) and
+verify_debug_links(staging, &stripped) -> Vec<StripWarning>, reporting a
+missing .gnu_debuglink, a debuglink naming the wrong file, a missing .debug,
+or a CRC that does not match. pkg-build calls it at the end of the strip pass
+and turns any problem into a hard Error::DebugLinkBroken. Reads the section
+via the new elf_read::gnu_debuglink (that crate owns the object pin).
+
+tests/debuglink.rs, 9 tests: 4 pure (CRC vectors, no-debuglink ELF, malformed
+ELF, non-ELF) and 5 that build a real binary with gcc and drive the real
+eu-strip/debugedit -- including one that reproduces the old order and asserts
+the check catches it, and one that runs the new order and asserts the
+debuglink verifies, the build-id is identical in binary and .debug, and the
+.build-id symlink resolves. All 9 green on this host. 37 tests in units.rs
+still green. The units.rs debugsrc tests moved from touch_debug to
+touch_binary for the new contract.
+
+STILL OPEN after this change: no Rust-built binary carries a
+.note.gnu.build-id at all, so even a correct debuglink is the only path gdb
+has for a Rust package. Fixed outside this crate -- see the probes.toml
+[probe.cargo] RUSTFLAGS entry and autobuilder-probe-rustcrate.
+
 2026-09-02 (mutation run, cargo-mutants 27.1.0):
 69 mutants: 68 caught, 0 missed, 1 unviable. 100% kill rate.
 Note this does NOT close the open MAJOR about the build-id join key

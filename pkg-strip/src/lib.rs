@@ -16,8 +16,19 @@
 //! subpackage ([`generate_debugsrc`]) mirrors that shape: it copies the
 //! DWARF-referenced sources into `/usr/src/debug/<name>-<version>/` and
 //! delegates the comp-dir rewrite + source-list extraction to a
-//! [`DebugEditor`] (backed by `debugedit`). The wiring of both into
-//! pkg-build's build phase is the remaining step.
+//! [`DebugEditor`] (backed by `debugedit`).
+//!
+//! A pass runs the three in a fixed order, and the order is load-bearing:
+//!
+//! ```text
+//! scan -> generate_debugsrc (rewrites DWARF) -> strip_entries (splits and
+//!         stamps the debuglink CRC) -> verify_debug_links
+//! ```
+//!
+//! The `.gnu_debuglink` CRC is computed over the `.debug` file at split time
+//! and gdb silently discards a debug file that no longer matches it, so
+//! nothing may edit the DWARF after the split. [`verify_debug_links`] is the
+//! check that fails loudly if anything does.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -221,6 +232,11 @@ pub fn strip_tree(
 /// is present -- create the `/usr/lib/debug/.build-id/<ab>/<rest>.debug`
 /// symlink pointing back at it.
 ///
+/// This is the last step that may touch a binary's DWARF. The separator
+/// stamps a `.gnu_debuglink` CRC over the `.debug` it just wrote, so any
+/// later rewrite of that file invalidates the link; [`generate_debugsrc`]
+/// therefore runs *before* this, not after.
+///
 /// The build-id is a content hash, so byte-identical binaries installed
 /// under several names (e.g. glibc's `getconf` spec helpers) share one.
 /// Their per-path `.debug` files land at distinct paths, but the
@@ -347,33 +363,51 @@ pub struct DebugsrcOutcome {
     pub warnings: Vec<StripWarning>,
 }
 
-/// Rewrites `DW_AT_comp_dir`/`DW_AT_name` in `debug_file` from `base_dir` to
+/// Rewrites `DW_AT_comp_dir`/`DW_AT_name` in `elf` from `base_dir` to
 /// `dest_dir` and writes the list of DWARF-referenced source files to
 /// `list_out`. Implemented by the caller so the actual `debugedit` process
 /// runs inside pkg-build's sandbox. Symmetric to [`Separator`].
+///
+/// `elf` is the unstripped binary, not a separated `.debug`: see
+/// [`generate_debugsrc`] for why the order cannot be the other way round.
 pub trait DebugEditor {
     fn rewrite_and_list(
         &self,
-        debug_file: &Path,
+        elf: &Path,
         base_dir: &str,
         dest_dir: &str,
         list_out: &Path,
     ) -> Result<(), Error>;
 }
 
-/// Copy the DWARF-referenced sources of every stripped binary into staging
-/// under `/usr/src/debug/<name>-<version>/`, and rewrite the comp-dir in each
-/// separated `.debug` file so the recorded paths resolve there.
+/// Copy the DWARF-referenced sources of every ELF into staging under
+/// `/usr/src/debug/<name>-<version>/`, and rewrite the comp-dir in each
+/// binary's DWARF so the recorded paths resolve there.
 ///
-/// Runs after [`strip_entries`] -- it consumes the very `.debug` files the
-/// strip pass separated. `stripped` is that pass's [`StripOutcome::stripped`].
-/// A binary whose `.debug` file is absent is skipped (nothing to mine). A
+/// **Runs before [`strip_entries`], against the unstripped binaries.** The
+/// order is load-bearing, not a preference. `eu-strip -f` stamps a
+/// `.gnu_debuglink` into the stripped binary holding a CRC-32 of the `.debug`
+/// file as it stands at that instant; gdb recomputes that CRC and silently
+/// discards a debug file that disagrees. Editing the DWARF afterwards -- which
+/// is exactly what the comp-dir rewrite does -- leaves the CRC describing
+/// bytes that no longer exist, and every `debug` subpackage built that way is
+/// unusable with no diagnostic anywhere. Rewriting first means the `.debug`
+/// eu-strip separates already carries the shipped paths, so the CRC it stamps
+/// is correct by construction. (This is also the order elfutils' own
+/// `find-debuginfo` uses.) [`verify_debug_links`] is the guard that keeps the
+/// two steps from drifting back apart.
+///
+/// The editor is invoked without `-i`, so it does not touch the build-id note:
+/// the id [`scan`] already read stays the id the stripped binary and its
+/// `.debug` both carry.
+///
+/// `binaries` is [`scan`]'s output, with the caller's exemptions applied. A
 /// referenced source that is not under `base_dir`, or that is absent on disk
 /// (generated or temporary), is skipped with a warning rather than failing the
 /// pass. Sources shared across binaries are copied once.
 pub fn generate_debugsrc(
     staging: &Path,
-    stripped: &[StrippedBinary],
+    binaries: &[ElfScan],
     editor: &dyn DebugEditor,
     config: &DebugsrcConfig,
 ) -> Result<DebugsrcOutcome, Error> {
@@ -381,15 +415,18 @@ pub fn generate_debugsrc(
     let mut outcome = DebugsrcOutcome::default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
 
-    for b in stripped {
-        let debug_abs = under(staging, &debug_file_path(&b.install_path));
-        if !debug_abs.is_file() {
+    for b in binaries {
+        let bin_abs = under(staging, &b.install_path);
+        if !bin_abs.is_file() {
             continue;
         }
-        let list_abs = srclist_path(&debug_abs);
-        editor.rewrite_and_list(&debug_abs, &config.base_dir, &dest_dir, &list_abs)?;
-        let rels = read_source_list(&list_abs)?;
+        let list_abs = srclist_path(&bin_abs);
+        editor.rewrite_and_list(&bin_abs, &config.base_dir, &dest_dir, &list_abs)?;
+        // Removed whether or not the list parses: the scratch file sits in
+        // the staging tree, and a leftover would ship.
+        let rels = read_source_list(&list_abs);
         let _ = fs::remove_file(&list_abs);
+        let rels = rels?;
 
         for rel in rels {
             // debugedit's -l lists directory entries (trailing slash) next to
@@ -424,9 +461,9 @@ pub fn generate_debugsrc(
 }
 
 /// The scratch list-file path debugedit writes the source list to, beside the
-/// `.debug` file it mines. Removed after the list is read; never ships.
-fn srclist_path(debug_abs: &Path) -> PathBuf {
-    let mut name = debug_abs.as_os_str().to_owned();
+/// binary it mines. Removed after the list is read; never ships.
+fn srclist_path(target: &Path) -> PathBuf {
+    let mut name = target.as_os_str().to_owned();
     name.push(".srclist");
     PathBuf::from(name)
 }

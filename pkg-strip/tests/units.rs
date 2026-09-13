@@ -5,7 +5,7 @@ use pkg_strip::{
     build_id_link_path, build_id_link_target, debug_file_path, debugedit_argv, debugsrc_dest_path,
     debugsrc_dir, eu_strip_argv, generate_debugsrc, is_elf, is_strip_exempt, read_build_id, scan,
     strip_entries, strip_tree, DebugEditor, DebugeditEditor, DebugsrcConfig, ElfScan,
-    EuStripSeparator, Separator, StripConfig, StrippedBinary,
+    EuStripSeparator, Separator, StripConfig,
 };
 
 /// Records the inputs it was handed and writes a placeholder debug file,
@@ -392,22 +392,24 @@ impl MockDebugEditor {
 impl DebugEditor for MockDebugEditor {
     fn rewrite_and_list(
         &self,
-        debug_file: &Path,
+        elf: &Path,
         _base_dir: &str,
         _dest_dir: &str,
         list_out: &Path,
     ) -> Result<(), pkg_strip::Error> {
-        self.calls.borrow_mut().push(debug_file.to_path_buf());
+        self.calls.borrow_mut().push(elf.to_path_buf());
         let body = format!("{}{}", self.sources.join(self.sep), self.sep);
         fs::write(list_out, body).unwrap();
         Ok(())
     }
 }
 
-fn touch_debug(staging: &Path, install_path: &str) {
-    let dbg = staging.join(debug_file_path(install_path).trim_start_matches('/'));
-    fs::create_dir_all(dbg.parent().unwrap()).unwrap();
-    fs::write(&dbg, b"debug").unwrap();
+/// The unstripped binary the debugsrc pass mines. It runs before the split,
+/// so what has to exist in staging is the binary, not a `.debug` file.
+fn touch_binary(staging: &Path, install_path: &str) {
+    let bin = staging.join(install_path.trim_start_matches('/'));
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    fs::write(&bin, b"elf").unwrap();
 }
 
 #[test]
@@ -463,7 +465,7 @@ fn debugsrc_dest_path_rejects_absolute_empty_and_traversal() {
 fn generate_debugsrc_copies_listed_sources() {
     let staging = tempfile::tempdir().unwrap();
     let build = tempfile::tempdir().unwrap();
-    touch_debug(staging.path(), "/usr/bin/foo");
+    touch_binary(staging.path(), "/usr/bin/foo");
 
     fs::create_dir_all(build.path().join("bc")).unwrap();
     fs::write(build.path().join("bc/main.c"), b"int main(){}\n").unwrap();
@@ -478,12 +480,12 @@ fn generate_debugsrc_copies_listed_sources() {
         base_dir: "/build".into(),
         source_root: build.path().to_path_buf(),
     };
-    let stripped = vec![StrippedBinary {
+    let binaries = vec![ElfScan {
         install_path: "/usr/bin/foo".into(),
         build_id: Some("abcd".into()),
     }];
 
-    let out = generate_debugsrc(staging.path(), &stripped, &editor, &cfg).unwrap();
+    let out = generate_debugsrc(staging.path(), &binaries, &editor, &cfg).unwrap();
 
     assert_eq!(out.warnings, vec![]);
     assert_eq!(
@@ -497,10 +499,15 @@ fn generate_debugsrc_copies_listed_sources() {
         fs::read_to_string(staging.path().join("usr/src/debug/bc-1.08.2/bc/main.c")).unwrap(),
         "int main(){}\n"
     );
-    // The editor saw the separated .debug file, and the scratch list was reaped.
+    // The editor was pointed at the unstripped binary -- not a .debug file,
+    // which does not exist yet at this point in the pass -- and the scratch
+    // list beside it was reaped.
     assert_eq!(out.sources.len(), 2);
-    assert_eq!(editor.calls.borrow().len(), 1);
-    let srclist = staging.path().join("usr/lib/debug/usr/bin/foo.debug.srclist");
+    assert_eq!(
+        editor.calls.borrow().as_slice(),
+        [staging.path().join("usr/bin/foo")]
+    );
+    let srclist = staging.path().join("usr/bin/foo.srclist");
     assert!(!srclist.exists(), "scratch list file removed");
 }
 
@@ -508,7 +515,7 @@ fn generate_debugsrc_copies_listed_sources() {
 fn generate_debugsrc_warns_on_absent_source() {
     let staging = tempfile::tempdir().unwrap();
     let build = tempfile::tempdir().unwrap();
-    touch_debug(staging.path(), "/usr/bin/foo");
+    touch_binary(staging.path(), "/usr/bin/foo");
 
     // One never created on disk (a generated/temporary source), and one that
     // resolves to a directory rather than a regular file. Both are skipped
@@ -521,9 +528,9 @@ fn generate_debugsrc_warns_on_absent_source() {
         base_dir: "/build".into(),
         source_root: build.path().to_path_buf(),
     };
-    let stripped = vec![StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None }];
+    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None }];
 
-    let out = generate_debugsrc(staging.path(), &stripped, &editor, &cfg).unwrap();
+    let out = generate_debugsrc(staging.path(), &binaries, &editor, &cfg).unwrap();
     assert!(out.sources.is_empty());
     assert_eq!(out.warnings.len(), 2);
     assert!(out.warnings.iter().all(|w| w.message.contains("absent on disk")));
@@ -536,7 +543,7 @@ fn generate_debugsrc_propagates_unexpected_io_error() {
     // it must abort the pass, not degrade to a warning.
     let staging = tempfile::tempdir().unwrap();
     let build = tempfile::tempdir().unwrap();
-    touch_debug(staging.path(), "/usr/bin/foo");
+    touch_binary(staging.path(), "/usr/bin/foo");
 
     fs::write(build.path().join("notadir"), b"i am a file\n").unwrap();
     let editor = MockDebugEditor::new(vec!["notadir/child.c".into()]);
@@ -546,9 +553,9 @@ fn generate_debugsrc_propagates_unexpected_io_error() {
         base_dir: "/build".into(),
         source_root: build.path().to_path_buf(),
     };
-    let stripped = vec![StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None }];
+    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None }];
 
-    assert!(generate_debugsrc(staging.path(), &stripped, &editor, &cfg).is_err());
+    assert!(generate_debugsrc(staging.path(), &binaries, &editor, &cfg).is_err());
 }
 
 #[test]
@@ -557,7 +564,7 @@ fn generate_debugsrc_warns_on_absolute_or_unsafe_listed_path() {
     // traversing entry is rejected defensively so nothing escapes dest.
     let staging = tempfile::tempdir().unwrap();
     let build = tempfile::tempdir().unwrap();
-    touch_debug(staging.path(), "/usr/bin/foo");
+    touch_binary(staging.path(), "/usr/bin/foo");
 
     let editor = MockDebugEditor::new(vec!["/usr/include/stdio.h".into(), "../escape.c".into()]);
     let cfg = DebugsrcConfig {
@@ -566,9 +573,9 @@ fn generate_debugsrc_warns_on_absolute_or_unsafe_listed_path() {
         base_dir: "/build".into(),
         source_root: build.path().to_path_buf(),
     };
-    let stripped = vec![StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None }];
+    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None }];
 
-    let out = generate_debugsrc(staging.path(), &stripped, &editor, &cfg).unwrap();
+    let out = generate_debugsrc(staging.path(), &binaries, &editor, &cfg).unwrap();
     assert!(out.sources.is_empty());
     assert_eq!(out.warnings.len(), 2);
     assert!(out.warnings.iter().all(|w| w.message.contains("unsafe or non-relative")));
@@ -580,7 +587,7 @@ fn generate_debugsrc_skips_directory_entries_silently() {
     // those are not sources and must be skipped without a warning.
     let staging = tempfile::tempdir().unwrap();
     let build = tempfile::tempdir().unwrap();
-    touch_debug(staging.path(), "/usr/bin/foo");
+    touch_binary(staging.path(), "/usr/bin/foo");
     fs::write(build.path().join("real.c"), b"int x;\n").unwrap();
 
     let editor = MockDebugEditor::new(vec!["bc/".into(), "build/lib/".into(), "real.c".into()]);
@@ -590,9 +597,9 @@ fn generate_debugsrc_skips_directory_entries_silently() {
         base_dir: "/build".into(),
         source_root: build.path().to_path_buf(),
     };
-    let stripped = vec![StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None }];
+    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None }];
 
-    let out = generate_debugsrc(staging.path(), &stripped, &editor, &cfg).unwrap();
+    let out = generate_debugsrc(staging.path(), &binaries, &editor, &cfg).unwrap();
     assert_eq!(out.sources, vec!["/usr/src/debug/p-1/real.c".to_string()]);
     assert!(out.warnings.is_empty(), "directory entries must be skipped without a warning");
 }
@@ -601,8 +608,8 @@ fn generate_debugsrc_skips_directory_entries_silently() {
 fn generate_debugsrc_dedupes_sources_shared_across_binaries() {
     let staging = tempfile::tempdir().unwrap();
     let build = tempfile::tempdir().unwrap();
-    touch_debug(staging.path(), "/usr/bin/foo");
-    touch_debug(staging.path(), "/usr/bin/bar");
+    touch_binary(staging.path(), "/usr/bin/foo");
+    touch_binary(staging.path(), "/usr/bin/bar");
 
     fs::write(build.path().join("common.c"), b"shared\n").unwrap();
 
@@ -615,22 +622,22 @@ fn generate_debugsrc_dedupes_sources_shared_across_binaries() {
         base_dir: "/build".into(),
         source_root: build.path().to_path_buf(),
     };
-    let stripped = vec![
-        StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None },
-        StrippedBinary { install_path: "/usr/bin/bar".into(), build_id: None },
+    let binaries = vec![
+        ElfScan { install_path: "/usr/bin/foo".into(), build_id: None },
+        ElfScan { install_path: "/usr/bin/bar".into(), build_id: None },
     ];
 
-    let out = generate_debugsrc(staging.path(), &stripped, &editor, &cfg).unwrap();
+    let out = generate_debugsrc(staging.path(), &binaries, &editor, &cfg).unwrap();
     assert_eq!(out.warnings, vec![]);
     assert_eq!(out.sources, vec!["/usr/src/debug/x-9/common.c".to_string()]);
     assert_eq!(editor.calls.borrow().len(), 2, "both binaries mined");
 }
 
 #[test]
-fn generate_debugsrc_skips_binary_without_debug_file() {
+fn generate_debugsrc_skips_a_binary_that_is_not_there() {
     let staging = tempfile::tempdir().unwrap();
     let build = tempfile::tempdir().unwrap();
-    // No .debug file created for this binary -> nothing to mine.
+    // Nothing at /usr/bin/foo in staging -> nothing to mine.
 
     let editor = MockDebugEditor::new(vec![]);
     let cfg = DebugsrcConfig {
@@ -639,12 +646,12 @@ fn generate_debugsrc_skips_binary_without_debug_file() {
         base_dir: "/build".into(),
         source_root: build.path().to_path_buf(),
     };
-    let stripped = vec![StrippedBinary { install_path: "/usr/bin/foo".into(), build_id: None }];
+    let binaries = vec![ElfScan { install_path: "/usr/bin/foo".into(), build_id: None }];
 
-    let out = generate_debugsrc(staging.path(), &stripped, &editor, &cfg).unwrap();
+    let out = generate_debugsrc(staging.path(), &binaries, &editor, &cfg).unwrap();
     assert!(out.sources.is_empty());
     assert!(out.warnings.is_empty());
-    assert!(editor.calls.borrow().is_empty(), "editor not invoked without a .debug");
+    assert!(editor.calls.borrow().is_empty(), "editor not invoked without a binary");
 }
 
 #[test]

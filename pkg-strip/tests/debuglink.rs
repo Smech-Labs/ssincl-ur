@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pkg_strip::{
-    crc32, scan, strip_entries, verify_debug_links, EuStripSeparator, StripConfig, StrippedBinary,
+    crc32, generate_debugsrc, read_build_id, scan, strip_entries, verify_debug_links,
+    DebugeditEditor, DebugsrcConfig, EuStripSeparator, StripConfig, StrippedBinary,
 };
 
 #[test]
@@ -192,4 +193,99 @@ fn real_verify_reports_a_missing_debug_file() {
         "{}",
         problems[0].message
     );
+}
+
+/// The defect this whole check exists for, reproduced with the real tools.
+///
+/// Running debugedit on the separated `.debug` -- the order the pass used
+/// until 2026-09-12 -- rewrites bytes that the `.gnu_debuglink` CRC already
+/// describes. Nothing fails; the binary and the debug file both look fine;
+/// gdb silently refuses to use the debug file.
+#[test]
+fn real_debugedit_after_the_split_breaks_the_debuglink() {
+    if !have("gcc") || !have("eu-strip") || !have("debugedit") {
+        eprintln!("skipping: gcc, eu-strip or debugedit unavailable");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (staging, build) = build_hello(dir.path());
+    let entries = scan(&staging).unwrap();
+    let outcome =
+        strip_entries(&staging, &entries, &EuStripSeparator, &StripConfig::default()).unwrap();
+    assert!(verify_debug_links(&staging, &outcome.stripped)
+        .unwrap()
+        .is_empty());
+
+    let debug = staging.join("usr/lib/debug/usr/bin/hello.debug");
+    let status = Command::new("debugedit")
+        .args([
+            "-b",
+            build.to_str().unwrap(),
+            "-d",
+            "/usr/src/debug/hello-1.0",
+            "-l",
+            dir.path().join("srclist").to_str().unwrap(),
+            debug.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let problems = verify_debug_links(&staging, &outcome.stripped).unwrap();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].message.contains("CRC"), "{}", problems[0].message);
+}
+
+/// The fix: with the comp-dir rewrite ahead of the split, the CRC eu-strip
+/// stamps describes the `.debug` that ships, the DWARF in it already points
+/// at `/usr/src/debug`, and the build-id survives untouched in both files.
+#[test]
+fn real_debugsrc_before_the_split_keeps_the_debuglink_intact() {
+    if !have("gcc") || !have("eu-strip") || !have("debugedit") {
+        eprintln!("skipping: gcc, eu-strip or debugedit unavailable");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (staging, build) = build_hello(dir.path());
+    let entries = scan(&staging).unwrap();
+    let before = entries[0].build_id.clone().expect("build-id");
+
+    let cfg = DebugsrcConfig {
+        name: "hello".into(),
+        version: "1.0".into(),
+        base_dir: build.to_string_lossy().into_owned(),
+        source_root: build.clone(),
+    };
+    let dout = generate_debugsrc(&staging, &entries, &DebugeditEditor, &cfg).unwrap();
+    assert_eq!(dout.sources, vec!["/usr/src/debug/hello-1.0/sub/hello.c"]);
+    assert!(staging.join("usr/src/debug/hello-1.0/sub/hello.c").is_file());
+
+    let outcome =
+        strip_entries(&staging, &entries, &EuStripSeparator, &StripConfig::default()).unwrap();
+    let problems = verify_debug_links(&staging, &outcome.stripped).unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+
+    // debugedit ran without -i, so the id scan() read is still the id both
+    // the stripped binary and its .debug carry -- the build-id lookup path
+    // and the debuglink path resolve to the same file.
+    let after = read_build_id(&std::fs::read(staging.join("usr/bin/hello")).unwrap())
+        .unwrap()
+        .expect("stripped binary keeps its build-id");
+    assert_eq!(after, before);
+    let dbg_id = read_build_id(
+        &std::fs::read(staging.join("usr/lib/debug/usr/bin/hello.debug")).unwrap(),
+    )
+    .unwrap()
+    .expect(".debug keeps the same build-id");
+    assert_eq!(dbg_id, before);
+    assert!(staging
+        .join(format!(
+            "usr/lib/debug/.build-id/{}/{}.debug",
+            &before[..2],
+            &before[2..]
+        ))
+        .is_symlink());
+
+    // No scratch source-list left behind anywhere in staging.
+    assert!(!staging.join("usr/bin/hello.srclist").exists());
 }

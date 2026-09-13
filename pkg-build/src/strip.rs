@@ -5,7 +5,12 @@
 //! build sandbox against the buildroot's toolchain. When a debugsrc request
 //! is present, `debugedit` runs at the same hook (also in-sandbox) to copy
 //! DWARF-referenced sources into `/usr/src/debug/<N>-<V>/` and rewrite the
-//! `.debug` comp-dir to point there.
+//! comp-dir to point there.
+//!
+//! Order within the pass: scan -> debugedit -> eu-strip -> verify. debugedit
+//! edits the DWARF of the *unstripped* binary, before the split, because
+//! eu-strip stamps a `.gnu_debuglink` CRC over the `.debug` file it writes
+//! and gdb silently discards a debug file that no longer matches it.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -63,8 +68,8 @@ impl StripPolicy {
 
 /// Request to generate the `debugsrc` subpackage during the strip pass.
 ///
-/// Only meaningful when strip is on (debugsrc mines the `.debug` files the
-/// strip pass separates). `name`/`version` name the shipped source dir
+/// Only meaningful when strip is on (debugsrc mines the same DWARF the strip
+/// pass separates, just ahead of it). `name`/`version` name the shipped dir
 /// `/usr/src/debug/<name>-<version>`. `required` makes a missing debugedit a
 /// hard error (like `StripPolicy::SeparateRequired` for eu-strip); otherwise
 /// its absence is a warning and no debug sources ship.
@@ -143,12 +148,11 @@ pub(crate) fn strip_staging(
         return Ok(step);
     }
 
-    let outcome = pkg_strip::strip_entries(staging_host, &entries, &sep, &StripConfig::default())
-        .map_err(Error::Strip)?;
-    for w in outcome.warnings {
-        step.warnings.push(format!("strip: {}: {}", w.install_path, w.message));
-    }
-
+    // debugsrc runs FIRST, against the unstripped binaries. eu-strip stamps a
+    // .gnu_debuglink CRC over the .debug file it writes, and gdb silently
+    // discards a debug file whose CRC disagrees -- so the comp-dir rewrite
+    // must land before the split, never after it. See pkg_strip's
+    // generate_debugsrc; verify_debug_links below is the guard.
     if let Some(req) = debugsrc {
         let editor = SandboxDebugedit {
             staging_in_sandbox: staging_in_sandbox.to_path_buf(),
@@ -163,12 +167,12 @@ pub(crate) fn strip_staging(
         };
         if !editor.debugedit_available() {
             if req.required {
-                return Err(Error::DebugsrcToolUnavailable { count: outcome.stripped.len() });
+                return Err(Error::DebugsrcToolUnavailable { count: entries.len() });
             }
             step.warnings.push(format!(
                 "debugsrc enabled but {DEBUGEDIT} is unavailable in the build environment; \
                  shipping no debug sources for {n} binary(ies)",
-                n = outcome.stripped.len()
+                n = entries.len()
             ));
         } else {
             // base_dir is the in-sandbox comp-dir (the /build pivot) debugedit
@@ -181,12 +185,30 @@ pub(crate) fn strip_staging(
                 base_dir: source_tree.to_string_lossy().into_owned(),
                 source_root: work_dir.unwrap_or(source_tree).to_path_buf(),
             };
-            let dout = pkg_strip::generate_debugsrc(staging_host, &outcome.stripped, &editor, &cfg)
+            let dout = pkg_strip::generate_debugsrc(staging_host, &entries, &editor, &cfg)
                 .map_err(Error::Strip)?;
             for w in dout.warnings {
                 step.warnings.push(format!("debugsrc: {}: {}", w.install_path, w.message));
             }
         }
+    }
+
+    let outcome = pkg_strip::strip_entries(staging_host, &entries, &sep, &StripConfig::default())
+        .map_err(Error::Strip)?;
+    for w in outcome.warnings {
+        step.warnings.push(format!("strip: {}: {}", w.install_path, w.message));
+    }
+
+    // A debug subpackage whose debuglink CRC is stale is indistinguishable
+    // from a good one until someone opens gdb on a crash, so this is a hard
+    // error rather than another line in the warning list.
+    let broken = pkg_strip::verify_debug_links(staging_host, &outcome.stripped)
+        .map_err(Error::Strip)?;
+    if let Some(first) = broken.first() {
+        return Err(Error::DebugLinkBroken {
+            count: broken.len(),
+            first: format!("{}: {}", first.install_path, first.message),
+        });
     }
     Ok(step)
 }
