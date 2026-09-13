@@ -3,8 +3,15 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-09-08"
+last_updated = "2026-09-12"
 notes = """
+2026-09-12 (back out N staged):
+The stage-mode bar grows a "back out N staged" button beside "promote N
+staged": the same member-list confirm, then POST designer-api
+closures/{name}/revert-staged. Needs the matching designer-api deploy.
+The closure Abandon dialog still never sends force, so a closure holding
+staged members 409s from the UI -- back out first, then abandon.
+
 2026-09-08 (the rust supply-chain view): #/supply-chain and GET
 /local/supply-chain, three gates over the rustlib: graph that were
 each run by hand before. Coherence reads metadata/resolve-index --

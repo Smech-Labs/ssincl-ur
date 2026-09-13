@@ -7237,7 +7237,7 @@
         () => apiPost(`/designer/v1/closures/${enc}/stage-mode`, { enabled: !on }),
         null,
         on
-          ? "resume promoting on accept; this is not an undo -- already-staged recipes stay staged until flushed, or reverted one by one"
+          ? "resume promoting on accept; this is not an undo -- already-staged recipes stay staged until flushed or backed out"
           : "hold accepted recipes so they can be promoted as one batch",
       ),
     );
@@ -7285,6 +7285,46 @@
           },
           null,
           `promote all ${staged.length} staged recipes in one transaction`,
+        ),
+      );
+      bar.appendChild(
+        decideBtn(
+          `back out ${staged.length} staged`,
+          "no",
+          async () => {
+            const list = h("div", { class: "stage-flush-list" });
+            for (const t of staged) {
+              list.appendChild(h("div", { class: "id-target" }, t.name));
+            }
+            const msg = h("div", { class: "modal-msg" });
+            msg.appendChild(
+              h(
+                "p",
+                null,
+                `Take back all ${staged.length} staged acceptances? Each returns ` +
+                  `to "proposed" with its proposal re-opened for review. Nothing ` +
+                  `is unwritten -- a staged accept never reached canonical -- and ` +
+                  `the closure can then be abandoned or reviewed again. All or ` +
+                  `nothing: if one member is mid-promotion, none are backed out.`,
+              ),
+            );
+            msg.appendChild(list);
+            const go = await modalConfirm({
+              title: `back out ${staged.length} staged acceptances`,
+              message: msg,
+              confirmLabel: `back out all ${staged.length}`,
+            });
+            if (!go) return false;
+            const r = await apiPost(`/designer/v1/closures/${enc}/revert-staged`, {});
+            const reverted = (r && r.reverted) || [];
+            await modalInfo(
+              "staged acceptances backed out",
+              `Returned ${reverted.length} of ${staged.length} to proposed.`,
+            );
+            return true;
+          },
+          null,
+          `take back all ${staged.length} staged acceptances in one transaction; nothing reaches canonical`,
         ),
       );
     }
