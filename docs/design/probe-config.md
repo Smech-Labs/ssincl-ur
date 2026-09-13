@@ -142,6 +142,11 @@ cflags_prepend  = ["-ffile-prefix-map=$src=.", "-frandom-seed=0"]
 cflags_default  = ["-g", "-O2"]
 ldflags_prepend = ["-Wl,--build-id=sha1"]
 
+# The Rust counterpart, for probes with inject_rustflags = true.
+# Prepended to RUSTFLAGS, so a recipe RUSTFLAGS extends it rather than
+# replacing it. VALUES governed by toolchain-flags.md.
+rustflags_prepend = ["-C", "link-arg=-Wl,--build-id=sha1"]
+
 # The toolchain-flags.md floor for probes with inject_floor = true,
 # appended LAST to CFLAGS/CXXFLAGS/LDFLAGS so it wins (a recipe may add
 # to it, not relax it). Keyed by target arch: -march / -fcf-protection
@@ -190,6 +195,22 @@ where exporting CFLAGS would *replace* the build system's own default
 rather than extend it -- but where the link line must still carry a
 build-id, because `pkg-strip` skips the `.build-id` symlinks without one
 and ELF detection keys off `build_id` rather than scanning files.
+
+`inject_rustflags` composes `RUSTFLAGS` from `[env.repro]`
+`rustflags_prepend` plus the recipe's own value, prepend-first, the way
+`LDFLAGS` is composed -- so a recipe that sets `RUSTFLAGS` cannot silently
+drop the build-id link arg. `cargo` is the only probe that sets it. It is
+independent of `inject_repro`, whose CFLAGS/LDFLAGS say nothing to rustc,
+and `RUSTFLAGS` is folded into the flag composition *only* for a probe that
+opts in: for any other probe it stays an ordinary env key, or a recipe's
+`RUSTFLAGS` on (say) a meson package with a Rust subproject would be
+swallowed. No `UR_*` mirror is emitted for it; the mirror exists for
+hand-written Makefiles.
+
+A probe that drives `rustc` directly cannot use `RUSTFLAGS` at all -- rustc
+never reads it, only cargo does. `autobuilder-probe-rustcrate` therefore
+appends `ProbePolicy::rustflags_prepend()` to the rustc argv for its bin
+and cdylib plans, so both routes read one list.
 
 No shipped probe sets `inject_link` today. `make` used it during the
 period when its cohort had the link half but not the compile half; once

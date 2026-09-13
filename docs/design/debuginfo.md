@@ -49,10 +49,21 @@ After install populates the staging tree and before the walk, the
 strip pass:
 
 1. walks the staging tree for ELF files;
-2. for each, separates debug data into `/usr/lib/debug/...`
-   (below) and strips the original in place;
-3. leaves a `.gnu_debuglink` and the original `.note.gnu.build-id`
-   in the stripped binary.
+2. rewrites the DWARF comp-dir of each unstripped binary, when a
+   `debugsrc` subpackage is requested (below);
+3. for each, separates debug data into `/usr/lib/debug/...`
+   (below) and strips the original in place, leaving a
+   `.gnu_debuglink` and the original `.note.gnu.build-id`;
+4. verifies that each stripped binary's `.gnu_debuglink` CRC still
+   matches the `.debug` file shipped beside it, and fails the build
+   if it does not.
+
+Step 2 before step 3 is load-bearing, not a preference. `eu-strip`
+computes the `.gnu_debuglink` CRC over the `.debug` file at the moment
+it writes it; gdb recomputes that CRC and **silently discards** a debug
+file that disagrees. Any edit to the DWARF after the split therefore
+ships a `debug` subpackage that cannot be used, with no diagnostic
+anywhere. Step 4 is the check that keeps the two from drifting apart.
 
 The existing `walk_staging` then captures the stripped binaries'
 new hashes *and* the freshly written debug tree in one pass. No
@@ -190,9 +201,10 @@ build_id = "abcdef0123...456"   # optional; present only on ELF with a build-id
 - **Already-stripped ELF** (no debug sections) -- no `.debug`
   produced; the binary is left as-is and stays in its normal
   subpackage. A no-op, not an error.
-- **ELF lacking a build-id** -- the Ur Project toolchain defaults to
-  `--build-id`, so this should not occur for anything we compile;
-  enforce it. For a prebuilt blob that slips through, fall back to
+- **ELF lacking a build-id** -- both toolchains are configured to emit
+  one (`[env.repro] ldflags_prepend` for C/C++, `rustflags_prepend`
+  for Rust; see [`toolchain-flags.md`](toolchain-flags.md)), so this
+  should not occur for anything we compile; enforce it. For a prebuilt blob that slips through, fall back to
   debuglink-only (no `.build-id` symlink) and emit an autobuilder
   `Warning` so it surfaces for review.
 - **Symlinks** -- never followed; only real ELF files are
@@ -211,15 +223,20 @@ source-level stepping.
 
 **Owned by `pkg-strip`.** Generation runs at the same pipeline hook
 as the strip pass -- after install, while the build tree is still
-present at `/build`, before `walk_staging` hashes staging -- because
-it consumes the very DWARF the strip pass just separated. For each
-stripped binary:
+present at `/build`, before `walk_staging` hashes staging -- but
+*ahead of* the debug-section split, against the unstripped binaries,
+for the CRC reason in "Where it runs" above. For each ELF:
 
-1. Enumerate the source files the `.debug` DWARF references.
+1. Enumerate the source files its DWARF references.
 2. Copy those files out of the build tree into
    `/usr/src/debug/<name>-<version>/...` in staging.
-3. Rewrite `DW_AT_comp_dir`/`DW_AT_name` in the `.debug` file so the
-   recorded paths resolve to the shipped `/usr/src/debug` location.
+3. Rewrite `DW_AT_comp_dir`/`DW_AT_name` in the binary so the recorded
+   paths resolve to the shipped `/usr/src/debug` location. `eu-strip`
+   then carries the rewritten DWARF into the `.debug` file, and the
+   `.gnu_debuglink` CRC it stamps is correct by construction.
+
+`debugedit` is invoked without `-i`, so the build-id note is untouched
+and the binary and its `.debug` keep the same id.
 
 The byte-level DWARF rewrite (step 3) and the source-list extraction
 (step 1) are delegated to **`debugedit`** (elfutils), behind a trait

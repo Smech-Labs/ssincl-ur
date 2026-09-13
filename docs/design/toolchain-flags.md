@@ -226,6 +226,20 @@ v2 floor:
 -C target-cpu=x86-64-v2
 ```
 
+rustc does not pass `--build-id` to the linker on its own, and cargo adds
+nothing, so the link arg is injected explicitly:
+
+```
+-C link-arg=-Wl,--build-id=sha1
+```
+
+This is the Rust half of the same contract `-Wl,--build-id=sha1` gives C
+packages, and it is not optional: the build-id is the join key the
+separate-debuginfo scheme rests on (see [`debuginfo.md`](debuginfo.md)), so
+without it no `.build-id` symlink is written and gdb's build-id lookup path
+is dead for the whole package. `sha1` is content-derived and survives the
+reproducibility gate; `--build-id=uuid` is not and must never be used.
+
 `-C target-feature` opt-ins for hot crates are the per-recipe analogue of
 `-O3`. Reproducibility requires care with `codegen-units` and any
 embedded build paths; the `/build` pivot covers the latter.

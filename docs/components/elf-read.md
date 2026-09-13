@@ -36,6 +36,11 @@ pub fn dynamic_deps(data: &[u8]) -> Result<DynInfo, Error>;
 pub struct DynInfo { pub needed: Vec<String>, pub soname: Option<String> }
 /// GNU build-id note (pkg-strip, pkg-build).
 pub fn build_id(data: &[u8]) -> Result<Option<Vec<u8>>, Error>;
+/// The .gnu_debuglink section: the separated debug file's basename
+/// and the CRC-32 of its contents (pkg-strip's debuginfo linkage
+/// check).
+pub fn gnu_debuglink(data: &[u8]) -> Result<Option<DebugLink>, Error>;
+pub struct DebugLink { pub name: String, pub crc: u32 }
 ```
 
 ## Consumers
