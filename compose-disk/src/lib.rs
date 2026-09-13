@@ -49,14 +49,14 @@ mod writable_root;
 
 pub use assemble::{
     assemble_live_raw, assemble_raw, attach_initrd, copy_boot_to_esp, copy_tree_to_esp,
-    install_bootloader, LiveImage, PERSIST_LABEL,
+    install_bootloader, LiveImage, WritableImage, PERSIST_LABEL,
 };
 pub use device::{inspect as inspect_device, is_block_device, open_target, DeviceTarget, Refusal};
 pub use error::Error;
 pub use initramfs::build as build_initramfs;
 pub use guest::{
-    apply as apply_guest_config, default_cmdline, live_cmdline, seed_boot_entries, GuestConfig,
-    RootShape, LIVE_INITRAMFS, LIVE_INIT_BIN,
+    apply as apply_guest_config, cmdline_for, default_cmdline, live_cmdline, seed_boot_entries,
+    GuestConfig, RootShape, LIVE_INITRAMFS, LIVE_INIT_BIN,
 };
 pub use selection::{expand_selection, is_runtime, NON_RUNTIME};
 pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore, RepoChain};
@@ -272,7 +272,14 @@ impl DiskImageComposer<'_, '_> {
     /// Lay out and fill the raw image. Shared by [`Composer::finalize`] and
     /// [`write_image`] so the two cannot drift.
     fn assemble(&self) -> Result<PathBuf, Error> {
-        let work = self.output.parent().unwrap_or(Path::new(".")).to_path_buf();
+        // Beside the staging tree, not beside the output: for a file target
+        // those are the same directory, and for a device target the output's
+        // parent is /dev, which is not somewhere an intermediate belongs.
+        let work = self
+            .staging_dir
+            .parent()
+            .unwrap_or(Path::new("."))
+            .to_path_buf();
 
         // The initramfs goes in before the guest facts, because boot-manager's
         // template copies it and boot-manager runs during seeding.
@@ -298,22 +305,24 @@ impl DiskImageComposer<'_, '_> {
         }
 
         let layout = match self.root {
-            RootShape::WritableExt4 => {
+            shape if shape.is_writable() => {
                 let layout = self.gpt_layout()?;
-                assemble::assemble_raw(
-                    &self.output,
-                    &layout,
-                    &self.staging_dir,
-                    self.bootloader,
-                    &self.esp_label,
-                    &self.root_label,
-                )?;
+                assemble::assemble_raw(&assemble::WritableImage {
+                    raw: &self.output,
+                    layout: &layout,
+                    staging: &self.staging_dir,
+                    work: &work,
+                    bootloader: self.bootloader,
+                    esp_label: &self.esp_label,
+                    root_label: &self.root_label,
+                    root: shape,
+                })?;
                 layout
             }
             // No layout beforehand: the erofs has to exist before its
             // partition can be sized, so assemble_live_raw returns the layout
             // it resolved to rather than taking one.
-            RootShape::ReadOnlyErofs => assemble::assemble_live_raw(&assemble::LiveImage {
+            _ => assemble::assemble_live_raw(&assemble::LiveImage {
                 raw: &self.output,
                 staging: &self.staging_dir,
                 work: &work,

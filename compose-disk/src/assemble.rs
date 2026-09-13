@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Error;
 use crate::gpt::{self, GptLayout};
+use crate::guest::RootShape;
 use crate::{Bootloader, DiskSize};
 
 /// Directories systemd-boot and boot-manager expect to find on the ESP.
@@ -111,28 +112,80 @@ fn walk_boot(
     Ok(())
 }
 
+/// Everything [`assemble_raw`] needs. A struct for the same reason
+/// [`LiveImage`] is one: the positional form was already at six arguments,
+/// three of them strings.
+pub struct WritableImage<'a> {
+    pub raw: &'a Path,
+    pub layout: &'a GptLayout,
+    pub staging: &'a Path,
+    /// Scratch for the shapes whose mkfs cannot write at an offset. Must not
+    /// be inside `staging`, which is about to be imaged.
+    pub work: &'a Path,
+    pub bootloader: Bootloader,
+    pub esp_label: &'a str,
+    pub root_label: &'a str,
+    /// Which writable root to build. [`RootShape::ReadOnlyErofs`] is refused:
+    /// that shape sizes its partition to the filesystem rather than the other
+    /// way round, so it cannot take a layout it did not produce.
+    pub root: RootShape,
+}
+
 /// Lay out, format and fill a raw disk image from a staged tree.
 ///
 /// The steps in order: create the backing file, write the GPT, format the ESP,
-/// mirror `/boot` onto it, then build the root filesystem in place at its
-/// partition offset. Each filesystem is written at an offset rather than built
-/// separately and copied, so a 20 GiB image costs no 20 GiB copy.
-pub fn assemble_raw(
-    raw: &Path,
-    layout: &GptLayout,
-    staging: &Path,
-    bootloader: Bootloader,
-    esp_label: &str,
-    root_label: &str,
+/// mirror `/boot` onto it, then build the root filesystem into its partition.
+pub fn assemble_raw(img: &WritableImage) -> Result<(), Error> {
+    if !img.root.is_writable() {
+        return Err(Error::Layout(format!(
+            "assemble_raw builds a writable root and was given {:?}; \
+             the read-only shape goes through assemble_live_raw",
+            img.root
+        )));
+    }
+    gpt::create_raw(img.raw, img.layout)?;
+    gpt::partition(img.raw, img.layout)?;
+    gpt::format_esp(img.raw, img.layout, img.esp_label)?;
+    gpt::esp_mkdir(img.raw, img.layout, &ESP_DIRS)?;
+    install_bootloader(img.raw, img.layout, img.staging, img.bootloader)?;
+    copy_boot_to_esp(img.raw, img.layout, img.staging)?;
+    build_root(img)
+}
+
+/// Put the root filesystem in the root partition.
+///
+/// ext4 is written straight into the image at its offset, which is what
+/// `mke2fs -E offset=` is for. Neither mkfs.xfs nor mkfs.btrfs has an
+/// equivalent, so those two go through an intermediate the size of the root
+/// partition -- sparse, and removed as soon as it is placed.
+fn build_root(img: &WritableImage) -> Result<(), Error> {
+    match img.root {
+        RootShape::WritableExt4 => {
+            gpt::build_root_ext4(img.raw, img.layout, img.staging, img.root_label)
+        }
+        RootShape::WritableXfs => place_standalone(img, |out, bytes| {
+            gpt::build_xfs_image(img.staging, out, bytes, img.root_label)
+        }),
+        RootShape::WritableBtrfs => place_standalone(img, |out, bytes| {
+            gpt::build_btrfs_image(img.staging, out, bytes, img.root_label)
+        }),
+        RootShape::ReadOnlyErofs => Err(Error::Unimplemented("erofs root through assemble_raw")),
+    }
+}
+
+fn place_standalone(
+    img: &WritableImage,
+    build: impl FnOnce(&Path, u64) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    gpt::create_raw(raw, layout)?;
-    gpt::partition(raw, layout)?;
-    gpt::format_esp(raw, layout, esp_label)?;
-    gpt::esp_mkdir(raw, layout, &ESP_DIRS)?;
-    install_bootloader(raw, layout, staging, bootloader)?;
-    copy_boot_to_esp(raw, layout, staging)?;
-    gpt::build_root_ext4(raw, layout, staging, root_label)?;
-    Ok(())
+    std::fs::create_dir_all(img.work).map_err(|source| Error::Io {
+        path: img.work.to_path_buf(),
+        source,
+    })?;
+    let out = img.work.join("root.fs");
+    let built = build(&out, img.layout.root_len())
+        .and_then(|()| gpt::place_root_image(img.raw, img.layout, &out));
+    let _ = std::fs::remove_file(&out);
+    built
 }
 
 /// Filesystem label for the persistence partition. Nothing resolves it by

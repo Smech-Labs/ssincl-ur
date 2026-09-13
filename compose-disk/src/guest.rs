@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::error::Error;
-use crate::gpt::{PERSIST_PARTUUID, ROOT_PARTUUID};
+use crate::gpt::{BTRFS_HOME_SUBVOL, BTRFS_ROOT_SUBVOL, PERSIST_PARTUUID, ROOT_PARTUUID};
 
 /// Where the init binary and the initramfs live in the staged tree.
 ///
@@ -44,10 +44,27 @@ pub enum RootShape {
     /// A writable ext4 filling its partition. The kernel mounts it directly
     /// and no initramfs is involved.
     WritableExt4,
+    /// A writable XFS filling its partition. Mounted directly like the ext4
+    /// shape; it grows onto a larger medium and, unlike ext4, can never be
+    /// shrunk back.
+    WritableXfs,
+    /// A writable btrfs filling its partition, with `/` on the `@` subvolume
+    /// and `/home` on `@home`. Mounted directly, but the kernel has to be
+    /// told which subvolume is the root -- see [`cmdline_for`].
+    WritableBtrfs,
     /// A read-only compressed erofs with a writable overlay on top, assembled
     /// by live-init from an initramfs, and a persistence partition that grows
     /// onto the medium on first boot.
     ReadOnlyErofs,
+}
+
+impl RootShape {
+    /// Whether the root is a filesystem the kernel mounts read-write and
+    /// systemd-repart grows in place. The erofs shape is the one that is not:
+    /// its root is a fixed image and the partition beside it is what grows.
+    pub fn is_writable(self) -> bool {
+        !matches!(self, RootShape::ReadOnlyErofs)
+    }
 }
 
 /// Per-image identity and policy.
@@ -82,6 +99,22 @@ pub struct GuestConfig {
     pub root: RootShape,
 }
 
+impl GuestConfig {
+    /// The default configuration for a root shape, carrying the cmdline that
+    /// shape needs.
+    ///
+    /// Shape and cmdline are one decision, not two: `GuestConfig::default()`
+    /// with `root` overwritten leaves an ext4 cmdline on a btrfs image, which
+    /// [`apply`] refuses rather than composing something that cannot boot.
+    pub fn for_root(root: RootShape) -> GuestConfig {
+        GuestConfig {
+            cmdline: cmdline_for(root),
+            root,
+            ..GuestConfig::default()
+        }
+    }
+}
+
 impl Default for GuestConfig {
     fn default() -> Self {
         GuestConfig {
@@ -109,8 +142,32 @@ impl Default for GuestConfig {
 /// works around systemd-update-utmp treating the kernel's EINVAL on an empty
 /// audit user-message as fatal; revisit if auditd ever ships.
 pub fn default_cmdline() -> String {
+    cmdline_for(RootShape::WritableExt4)
+}
+
+/// The cmdline a given root shape needs.
+///
+/// The three writable shapes differ only where the kernel cannot work the
+/// answer out for itself. btrfs is the one that matters: the root filesystem
+/// holds several subvolumes and only `rootflags=subvol=@` says which of them
+/// is `/`. Without an initramfs there is no other channel for it, and a
+/// kernel that mounts the top-level subvolume instead comes up looking at
+/// `@` and `@home` as two directories with no `/usr` between them.
+///
+/// `rootfstype=` is named for the two shapes that carry a `rootflags=` or
+/// need it: the mount data is filesystem-specific, so the kernel should not
+/// be walking its list of registered filesystems handing it to each in turn.
+pub fn cmdline_for(shape: RootShape) -> String {
+    let fs = match shape {
+        RootShape::WritableExt4 => String::new(),
+        RootShape::WritableXfs => "rootfstype=xfs ".to_string(),
+        RootShape::WritableBtrfs => {
+            format!("rootfstype=btrfs rootflags=subvol={BTRFS_ROOT_SUBVOL} ")
+        }
+        RootShape::ReadOnlyErofs => return live_cmdline(),
+    };
     format!(
-        "root=PARTUUID={ROOT_PARTUUID} rw console=ttyS0,115200 console=tty0 \
+        "root=PARTUUID={ROOT_PARTUUID} rw {fs}console=ttyS0,115200 console=tty0 \
          systemd.firstboot=off audit=0"
     )
 }
@@ -136,9 +193,10 @@ pub fn live_cmdline() -> String {
 /// Write every guest fact into the staged tree.
 pub fn apply(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
     bake_boot_config(staging, cfg)?;
-    match cfg.root {
-        RootShape::WritableExt4 => write_root_repart_drop(staging)?,
-        RootShape::ReadOnlyErofs => write_persist_repart_drop(staging)?,
+    if cfg.root.is_writable() {
+        write_root_repart_drop(staging)?;
+    } else {
+        write_persist_repart_drop(staging)?;
     }
     if cfg.dhcp {
         bake_dhcp_network(staging)?;
@@ -168,6 +226,17 @@ fn write(path: &Path, body: &str) -> Result<(), Error> {
     })
 }
 
+/// Whether a cmdline's `rootflags=` names the root subvolume.
+///
+/// A whole option, not a substring: `subvol=@home` contains `subvol=@` and
+/// means something else entirely.
+fn names_root_subvol(cmdline: &str) -> bool {
+    cmdline
+        .split_whitespace()
+        .filter_map(|t| t.strip_prefix("rootflags="))
+        .any(|v| v.split(',').any(|o| o == format!("subvol={BTRFS_ROOT_SUBVOL}")))
+}
+
 /// fstab, machine-id, the kernel cmdline and boot-manager's own config.
 fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
     let etc = staging.join("etc");
@@ -176,6 +245,15 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
         "LABEL={}\t/boot\tvfat\tumask=0077,shortname=winnt\t0 2\n",
         cfg.esp_label
     );
+    if cfg.root == RootShape::WritableBtrfs && !names_root_subvol(&cfg.cmdline) {
+        return Err(Error::Layout(format!(
+            "a btrfs root is mounted from the {BTRFS_ROOT_SUBVOL} subvolume and this cmdline \
+             does not name it, which boots to the top-level subvolume and no /usr; add \
+             rootflags=subvol={BTRFS_ROOT_SUBVOL} to: {}",
+            cfg.cmdline
+        )));
+    }
+
     let fstab = match cfg.root {
         // The root entry matches the kernel's `root=` exactly, so the fstab
         // generator's `-.mount` describes the filesystem already mounted
@@ -185,6 +263,22 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
         // see `write_root_repart_drop`.
         RootShape::WritableExt4 => format!(
             "PARTUUID={ROOT_PARTUUID}\t/\text4\tdefaults,x-systemd.growfs\t0 1\n{boot_line}"
+        ),
+        // Pass 0, not 1: fsck.xfs is a stub that does nothing, and a non-zero
+        // pass would have the fstab generator pull in systemd-fsck-root for
+        // it. Same for btrfs below.
+        RootShape::WritableXfs => format!(
+            "PARTUUID={ROOT_PARTUUID}\t/\txfs\tdefaults,x-systemd.growfs\t0 0\n{boot_line}"
+        ),
+        // Two entries over one partition, distinguished only by `subvol=`.
+        // `x-systemd.growfs` goes on `/` alone: both name the same filesystem,
+        // one resize covers every subvolume in it, and a second growfs unit
+        // would run the same ioctl again for nothing.
+        RootShape::WritableBtrfs => format!(
+            "PARTUUID={ROOT_PARTUUID}\t/\tbtrfs\t\
+             defaults,subvol={BTRFS_ROOT_SUBVOL},x-systemd.growfs\t0 0\n\
+             PARTUUID={ROOT_PARTUUID}\t/home\tbtrfs\t\
+             defaults,subvol={BTRFS_HOME_SUBVOL}\t0 0\n{boot_line}"
         ),
         // No root entry at all. `/` here is an overlay that live-init
         // assembled before systemd existed, and it has no device to name: an
@@ -237,8 +331,8 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
 /// the next kernel update.
 fn initrd_section(shape: RootShape, root: &Path) -> String {
     match shape {
-        RootShape::WritableExt4 => "[initrd]\ntier = \"none\"\n".to_string(),
-        RootShape::ReadOnlyErofs => format!(
+        _ if shape.is_writable() => "[initrd]\ntier = \"none\"\n".to_string(),
+        _ => format!(
             "[initrd]\ntier = \"host\"\ntemplate = [\"cp\", \"{}\", \"{{output}}\"]\n",
             root.join(LIVE_INITRAMFS).display()
         ),
@@ -258,8 +352,14 @@ fn initrd_section(shape: RootShape, root: &Path) -> String {
 /// the root always is. Measured: partition 3.4G -> 11.4G, `df` unchanged at
 /// 3.4G, exit 0. `x-systemd.growfs` on the root fstab entry is what pulls in
 /// systemd-growfs-root.service, which is ordered after repart and extends the
-/// mounted ext4 through the kernel's online-resize ioctl. Both run on the
+/// mounted filesystem through its own online-resize ioctl. Both run on the
 /// first boot, 78ms apart.
+///
+/// Filesystem-agnostic on both halves: the partition definition below says
+/// nothing about what is in the partition, and systemd-growfs speaks ext4,
+/// XFS and btrfs. Growing is the only direction any of the three is asked to
+/// move, which is what makes XFS -- which grows and never shrinks -- a root
+/// filesystem this policy can carry.
 ///
 /// `Type=root` and nothing else: repart matches the definition to the one
 /// existing partition of that type and grows it into the free space that
@@ -779,6 +879,117 @@ mod tests {
             token(&offline),
             "the image and the offline run must namespace entries the same way"
         );
+    }
+
+    /// Without this the kernel mounts the top-level subvolume, which has `@`
+    /// and `@home` in it and no `/usr`, and the boot ends there.
+    #[test]
+    fn the_btrfs_cmdline_names_the_subvolume_that_is_root() {
+        let c = cmdline_for(RootShape::WritableBtrfs);
+        assert!(c.contains("rootflags=subvol=@"), "{c}");
+        assert!(c.contains("rootfstype=btrfs"), "{c}");
+        assert!(c.contains(&format!("root=PARTUUID={ROOT_PARTUUID}")), "{c}");
+        assert!(c.contains(" rw "), "the btrfs root is writable: {c}");
+    }
+
+    #[test]
+    fn the_xfs_cmdline_is_the_writable_one_with_the_type_named() {
+        let c = cmdline_for(RootShape::WritableXfs);
+        assert!(c.contains("rootfstype=xfs"), "{c}");
+        assert!(!c.contains("rootflags="), "xfs needs no mount data: {c}");
+    }
+
+    /// Two entries over one partition, told apart only by `subvol=`, and the
+    /// growfs on exactly one of them.
+    #[test]
+    fn a_btrfs_root_mounts_slash_from_at_and_home_from_at_home() {
+        let s = Scratch::new("btrfsfstab");
+        apply(&s.0, &GuestConfig::for_root(RootShape::WritableBtrfs)).expect("apply");
+        let fstab = s.read("etc/fstab");
+
+        let root = fstab.lines().find(|l| l.contains("\t/\t")).unwrap_or_default();
+        assert!(root.contains("btrfs"), "{fstab}");
+        assert!(root.contains("subvol=@,"), "{fstab}");
+        assert!(root.contains("x-systemd.growfs"), "{fstab}");
+        assert!(root.ends_with("0 0"), "btrfs has no boot-time fsck: {fstab}");
+
+        let home = fstab.lines().find(|l| l.contains("\t/home\t")).unwrap_or_default();
+        assert!(home.contains("subvol=@home"), "{fstab}");
+        assert!(
+            !home.contains("growfs"),
+            "one filesystem, one resize: a second growfs unit repeats the same ioctl: {fstab}"
+        );
+        assert!(
+            home.contains(&format!("PARTUUID={ROOT_PARTUUID}")),
+            "both subvolumes live on the root partition: {fstab}"
+        );
+        // Order is load-bearing: /home cannot mount before / exists.
+        let slash = fstab.find("\t/\t").expect("root entry");
+        assert!(slash < fstab.find("\t/home\t").expect("home entry"), "{fstab}");
+    }
+
+    #[test]
+    fn an_xfs_root_grows_its_filesystem_and_asks_for_no_fsck() {
+        let s = Scratch::new("xfsfstab");
+        apply(&s.0, &GuestConfig::for_root(RootShape::WritableXfs)).expect("apply");
+        let fstab = s.read("etc/fstab");
+        let root = fstab.lines().find(|l| l.contains("\t/\t")).unwrap_or_default();
+        assert!(root.contains("\txfs\t"), "{fstab}");
+        assert!(root.contains("x-systemd.growfs"), "{fstab}");
+        assert!(root.ends_with("0 0"), "fsck.xfs is a stub: {fstab}");
+    }
+
+    /// The partition growth is filesystem-agnostic, so every writable shape
+    /// gets the same drop-in and none of them the live one.
+    #[test]
+    fn every_writable_shape_grows_the_root_partition() {
+        for shape in [
+            RootShape::WritableExt4,
+            RootShape::WritableXfs,
+            RootShape::WritableBtrfs,
+        ] {
+            let s = Scratch::new("grow");
+            apply(&s.0, &GuestConfig::for_root(shape)).expect("apply");
+            assert!(
+                s.read("usr/lib/repart.d/50-root.conf").contains("Type=root"),
+                "{shape:?}"
+            );
+            assert!(
+                !s.0.join("usr/lib/repart.d/70-persist.conf").exists(),
+                "{shape:?}"
+            );
+            assert!(
+                s.read("etc/boot-manager.toml").contains("tier = \"none\""),
+                "no writable shape needs an initrd: {shape:?}"
+            );
+        }
+    }
+
+    /// A descriptor may override the cmdline outright, and an override that
+    /// drops the subvolume produces an image that cannot boot. Refused at
+    /// compose time rather than at the far end.
+    #[test]
+    fn a_btrfs_cmdline_without_the_subvolume_is_refused_by_name() {
+        let s = Scratch::new("nosubvol");
+        let cfg = GuestConfig {
+            root: RootShape::WritableBtrfs,
+            ..GuestConfig::default()
+        };
+        let r = apply(&s.0, &cfg);
+        assert!(
+            matches!(&r, Err(Error::Layout(m)) if m.contains("rootflags=subvol=@")),
+            "{r:?}"
+        );
+    }
+
+    /// `subvol=@home` contains `subvol=@` as a substring and is a different
+    /// subvolume, so the check has to compare whole options.
+    #[test]
+    fn naming_only_the_home_subvolume_does_not_satisfy_the_check() {
+        assert!(!names_root_subvol("root=x rootflags=subvol=@home rw"));
+        assert!(names_root_subvol("root=x rootflags=subvol=@ rw"));
+        assert!(names_root_subvol("rootflags=compress=zstd,subvol=@"));
+        assert!(!names_root_subvol("root=x rw"));
     }
 
     #[test]
