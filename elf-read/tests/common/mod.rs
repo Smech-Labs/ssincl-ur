@@ -13,6 +13,8 @@ pub struct Fixture<'a> {
     pub needed: &'a [&'a str],
     pub extra_dyn: &'a [(i64, u64)],
     pub build_id: Option<&'a [u8]>,
+    /// `.gnu_debuglink`: the debug file's basename and its CRC-32.
+    pub debuglink: Option<(&'a str, u32)>,
 }
 
 impl Default for Fixture<'_> {
@@ -25,6 +27,7 @@ impl Default for Fixture<'_> {
             needed: &[],
             extra_dyn: &[],
             build_id: None,
+            debuglink: None,
         }
     }
 }
@@ -156,6 +159,28 @@ pub fn build(fx: &Fixture) -> Vec<u8> {
             name_off: n_note,
             sh_type: 7,
             content: note.buf,
+            sh_link: 0,
+            sh_addralign: 4,
+            sh_entsize: 0,
+        });
+    }
+
+    if let Some((name, crc)) = fx.debuglink {
+        let mut link = W {
+            be: fx.big_endian,
+            buf: Vec::new(),
+        };
+        link.buf.extend_from_slice(name.as_bytes());
+        link.buf.push(0);
+        while link.buf.len() % 4 != 0 {
+            link.buf.push(0);
+        }
+        link.u32(crc);
+        let n_link = push_string(&mut shstr, ".gnu_debuglink");
+        sections.push(Section {
+            name_off: n_link,
+            sh_type: 1,
+            content: link.buf,
             sh_link: 0,
             sh_addralign: 4,
             sh_entsize: 0,

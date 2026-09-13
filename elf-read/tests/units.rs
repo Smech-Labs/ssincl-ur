@@ -3,7 +3,10 @@ mod common;
 use std::io::Read;
 
 use common::{Fixture, build};
-use elf_read::{Class, DynInfo, Error, build_id, class, dynamic_deps, is_elf, is_elf_file};
+use elf_read::{
+    Class, DebugLink, DynInfo, Error, build_id, class, dynamic_deps, gnu_debuglink, is_elf,
+    is_elf_file,
+};
 
 #[test]
 fn is_elf_accepts_magic_prefix() {
@@ -304,4 +307,72 @@ fn every_truncation_of_a_full_fixture_returns_without_panic() {
         let _ = build_id(prefix);
         let _ = class(prefix);
     }
+}
+
+#[test]
+fn gnu_debuglink_elf64_le() {
+    let bytes = build(&Fixture {
+        debuglink: Some(("foo.debug", 0x1234_5678)),
+        ..Fixture::default()
+    });
+    assert_eq!(
+        gnu_debuglink(&bytes).unwrap(),
+        Some(DebugLink {
+            name: "foo.debug".into(),
+            crc: 0x1234_5678
+        })
+    );
+}
+
+#[test]
+fn gnu_debuglink_elf32_be_reads_crc_in_image_byte_order() {
+    // The CRC is stored in the image's own endianness, so a big-endian
+    // image must not be read little-endian (0x12345678 vs 0x78563412).
+    let bytes = build(&Fixture {
+        elf64: false,
+        big_endian: true,
+        debuglink: Some(("bar.debug", 0x1234_5678)),
+        ..Fixture::default()
+    });
+    assert_eq!(gnu_debuglink(&bytes).unwrap().unwrap().crc, 0x1234_5678);
+}
+
+/// The name is padded to the next 4-byte boundary before the CRC, and a name
+/// whose length is already a multiple of 4 still gets a full padding word --
+/// an off-by-one in the alignment reads the CRC from the wrong offset.
+#[test]
+fn gnu_debuglink_name_lengths_around_the_alignment_boundary() {
+    for name in ["a.debug", "ab.debug", "abc.debug", "abcd.debug"] {
+        let bytes = build(&Fixture {
+            debuglink: Some((name, 0xdead_beef)),
+            ..Fixture::default()
+        });
+        assert_eq!(
+            gnu_debuglink(&bytes).unwrap(),
+            Some(DebugLink {
+                name: name.into(),
+                crc: 0xdead_beef
+            }),
+            "name {name}"
+        );
+    }
+}
+
+#[test]
+fn gnu_debuglink_absent_is_none() {
+    let bytes = build(&Fixture::default());
+    assert_eq!(gnu_debuglink(&bytes).unwrap(), None);
+}
+
+#[test]
+fn gnu_debuglink_non_elf_is_not_elf_error() {
+    assert!(matches!(gnu_debuglink(b"plain text"), Err(Error::NotElf)));
+}
+
+#[test]
+fn gnu_debuglink_unknown_class_is_malformed() {
+    assert!(matches!(
+        gnu_debuglink(b"\x7fELF\x09junkjunkjunk"),
+        Err(Error::Malformed(_))
+    ));
 }

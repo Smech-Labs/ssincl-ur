@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{self, Read};
 
 use object::read::elf::{Dyn, ElfFile, FileHeader};
-use object::{Endianness, Object, elf};
+use object::{Endianness, Object, ObjectSection, elf};
 
 const MAGIC: &[u8; 4] = b"\x7fELF";
 
@@ -71,6 +71,23 @@ pub fn dynamic_deps(data: &[u8]) -> Result<DynInfo, Error> {
 /// that carries no build-id note; non-ELF data is `Error::NotElf`.
 pub fn build_id(data: &[u8]) -> Result<Option<Vec<u8>>, Error> {
     dispatch(data, BuildId)
+}
+
+/// The `.gnu_debuglink` section: the separated debug file's basename and the
+/// CRC-32 of that file's contents, as recorded by the stripper.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebugLink {
+    pub name: String,
+    pub crc: u32,
+}
+
+/// The `.gnu_debuglink` of an ELF image. `Ok(None)` for an ELF that carries
+/// no such section; non-ELF data is `Error::NotElf`.
+///
+/// The section is a NUL-terminated name padded to a 4-byte boundary followed
+/// by the CRC in the image's own byte order.
+pub fn gnu_debuglink(data: &[u8]) -> Result<Option<DebugLink>, Error> {
+    dispatch(data, GnuDebugLink)
 }
 
 trait Question {
@@ -142,5 +159,39 @@ impl Question for BuildId {
     ) -> Result<Option<Vec<u8>>, Error> {
         let f = ElfFile::<H>::parse(data).map_err(obj_err)?;
         Ok(f.build_id().map_err(obj_err)?.map(<[u8]>::to_vec))
+    }
+}
+
+struct GnuDebugLink;
+
+impl Question for GnuDebugLink {
+    type Output = Option<DebugLink>;
+
+    fn ask<H: FileHeader<Endian = Endianness>>(
+        self,
+        data: &[u8],
+    ) -> Result<Option<DebugLink>, Error> {
+        let f = ElfFile::<H>::parse(data).map_err(obj_err)?;
+        let Some(section) = f.section_by_name(".gnu_debuglink") else {
+            return Ok(None);
+        };
+        let bytes = section.data().map_err(obj_err)?;
+        let end = bytes
+            .iter()
+            .position(|b| *b == 0)
+            .ok_or_else(|| Error::Malformed(".gnu_debuglink name is not NUL-terminated".into()))?;
+        let name = std::str::from_utf8(&bytes[..end])
+            .map_err(|_| Error::Malformed(".gnu_debuglink name is not utf-8".into()))?
+            .to_string();
+        let off = (end + 4) & !3;
+        let raw: [u8; 4] = bytes
+            .get(off..off + 4)
+            .and_then(|s| s.try_into().ok())
+            .ok_or_else(|| Error::Malformed(".gnu_debuglink is truncated before its CRC".into()))?;
+        let crc = match f.endianness() {
+            Endianness::Little => u32::from_le_bytes(raw),
+            Endianness::Big => u32::from_be_bytes(raw),
+        };
+        Ok(Some(DebugLink { name, crc }))
     }
 }
