@@ -248,10 +248,22 @@ can close it.
 - **No installer GUI.** A live image is a live system only. The seam is in
   place as of 2026-09-12: `compose-disk` takes a device target (`create_raw`
   skipped, size read from the device, finalize copy skipped) and enforces
-  the empty-disk rule, and `pkg compose --target <device>` drives it. What
-  is still missing is the probe, the seed authoring and the GUI, specified
-  in [`installer.md`](installer.md) and implemented in the `live-install`
-  repository, out of tree per [`source-layout.md`](source-layout.md).
+  the empty-disk rule, and `pkg compose --target <device>` drives it. The
+  probe, the seed authoring and the GUI live in the `live-install`
+  repository, out of tree per [`source-layout.md`](source-layout.md), and
+  its `docs/DESIGN.md` is where that design is written down.
+- **An installed system's `machine-id` is not unique.** A `type = "disk"`
+  descriptor pins `[guest] machine_id`, which is right for an image that
+  should be the same machine on every boot and wrong for one an installer
+  writes to a disk: every machine installed from one medium claims the same
+  identity. The fix is to write `/etc/machine-id` empty, systemd's
+  documented first-boot marker, so a unique one is generated on first boot.
+  The half that had to land first has: `machine_id` is also boot-manager's
+  entry token, which namespaces the BLS entries, so blanking it alone would
+  orphan the composed entry one kernel upgrade later, with nothing failing
+  at install or at first boot. `compose-disk` now writes `entry_token` into
+  the staged `/etc/boot-manager.toml`, pinning that namespace independently.
+  Ordering is load-bearing: pin the token, then blank the id.
 - **`runcmd` / `fbootcmd` are inert.** They are seeded into
   `/run/instance-setup/commands.json` and the commands unit runs, but the
   published instance-setup reports the keyword as unimplemented.

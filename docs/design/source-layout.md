@@ -77,10 +77,18 @@ everything that is not the compiled binary without cargo, `COPYING`,
 `STATUS.toml` using `[progress].summary` plus `[notes].done`/`next` rather
 than this repo's `progress_pct` and free-form `notes`.
 
-Design docs for them still live here when the design is the distribution's
-rather than the program's -- `bootable-images.md` and `installer.md` both
-specify behaviour implemented out of tree. They get no `docs/components/`
-entry, because that directory is per-component task specs for this workspace.
+Design docs for them live here only when the design is the distribution's
+rather than the program's. `bootable-images.md` is one: it specifies what a
+`type = "disk"` composition has to get right, which is this tree's business
+however the image is written. The installer's own design was not, and moved
+to `live-install`'s `docs/DESIGN.md` on 2026-09-13 -- eligibility rules, a
+wizard's screens and a profile list belong to the program, and keeping them
+here only split them from the code that implements them. What stayed behind
+is what this tree implements: the device target and the empty-disk refusal
+in `compose-disk`, and `pkg compose --target`.
+
+Either way they get no `docs/components/` entry, because that directory is
+per-component task specs for this workspace.
 
 ## Upstream package recipes: polyrepo (no submodules)
 
