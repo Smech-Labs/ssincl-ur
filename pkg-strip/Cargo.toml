@@ -15,4 +15,5 @@ thiserror = { workspace = true }
 hex = { workspace = true }
 
 [dev-dependencies]
+elf-read = { path = "../elf-read", features = ["fixtures"] }
 tempfile = { workspace = true }

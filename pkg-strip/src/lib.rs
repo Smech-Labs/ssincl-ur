@@ -24,9 +24,11 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+mod debuglink;
 mod error;
 mod layout;
 
+pub use debuglink::{crc32, verify_debug_links};
 pub use elf_read::is_elf;
 pub use error::Error;
 pub use layout::{
@@ -272,7 +274,7 @@ pub fn strip_entries(
     Ok(outcome)
 }
 
-fn under(staging: &Path, install_path: &str) -> std::path::PathBuf {
+pub(crate) fn under(staging: &Path, install_path: &str) -> std::path::PathBuf {
     staging.join(install_path.trim_start_matches('/'))
 }
 
