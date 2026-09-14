@@ -45,6 +45,7 @@ mod executor;
 mod federation_gc;
 mod floor_cache;
 mod gc;
+mod image_tests;
 mod layout;
 mod pin_reconcile;
 mod publisher;

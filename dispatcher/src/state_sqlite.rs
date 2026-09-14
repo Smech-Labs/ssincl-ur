@@ -277,6 +277,51 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX idx_composition_builds_name
         ON composition_builds(composition, published_at);
      ",
+    // v20: image test results (docs/design/image-testing.md). A run belongs to
+    // (build, host, environment); its checks and artifact rows cascade with it,
+    // so reaping a build is one DELETE. No foreign key to composition_builds:
+    // a report is validated against the image store's own manifest, and that
+    // index row is dropped by the same reap that drops these.
+    "CREATE TABLE image_test_runs (
+        run_id             TEXT PRIMARY KEY NOT NULL,
+        host               TEXT NOT NULL,
+        composition        TEXT NOT NULL,
+        build_id           TEXT NOT NULL,
+        environment        TEXT NOT NULL,
+        environment_kind   TEXT NOT NULL,
+        started_at         TEXT NOT NULL,
+        finished_at        TEXT NOT NULL,
+        received_at        TEXT NOT NULL,
+        signature_verified INTEGER NOT NULL,
+        pass_count         INTEGER NOT NULL,
+        fail_count         INTEGER NOT NULL,
+        skip_count         INTEGER NOT NULL,
+        error_count        INTEGER NOT NULL,
+        report_sha256      TEXT NOT NULL,
+        report             TEXT NOT NULL
+     );
+     CREATE INDEX idx_image_test_runs_build
+        ON image_test_runs(composition, build_id, finished_at);
+     CREATE TABLE image_test_checks (
+        run_id      TEXT NOT NULL REFERENCES image_test_runs(run_id) ON DELETE CASCADE,
+        ord         INTEGER NOT NULL,
+        check_id    TEXT NOT NULL,
+        family      TEXT NOT NULL,
+        title       TEXT NOT NULL,
+        status      TEXT NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        PRIMARY KEY (run_id, check_id)
+     );
+     CREATE TABLE image_test_artifacts (
+        run_id     TEXT NOT NULL REFERENCES image_test_runs(run_id) ON DELETE CASCADE,
+        name       TEXT NOT NULL,
+        sha256     TEXT NOT NULL,
+        size       INTEGER NOT NULL,
+        media_type TEXT NOT NULL,
+        PRIMARY KEY (run_id, name)
+     );
+     CREATE INDEX idx_image_test_artifacts_sha256 ON image_test_artifacts(sha256);
+     ",
 ];
 
 impl SqliteStateStore {
@@ -614,6 +659,44 @@ fn row_to_audit(row: &Row<'_>) -> rusqlite::Result<AuditEntry> {
 }
 
 // -- StateStore impl. ------------------------------------------------
+
+/// The column order every `image_test_runs` read selects, for
+/// [`image_test_run_row`].
+const IMAGE_TEST_RUN_COLUMNS: &str = "run_id, host, composition, build_id, environment, \
+     environment_kind, started_at, finished_at, received_at, signature_verified, pass_count, \
+     fail_count, skip_count, error_count, report_sha256";
+
+fn unknown_token(col: usize, what: &str, value: &str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        col,
+        rusqlite::types::Type::Text,
+        format!("unknown {what} '{value}'").into(),
+    )
+}
+
+fn image_test_run_row(row: &Row) -> rusqlite::Result<crate::state::ImageTestRunRecord> {
+    let kind: String = row.get(5)?;
+    Ok(crate::state::ImageTestRunRecord {
+        run_id: row.get(0)?,
+        host: row.get(1)?,
+        composition: row.get(2)?,
+        build_id: row.get(3)?,
+        environment: row.get(4)?,
+        environment_kind: crate::image_tests::parse_kind(&kind)
+            .ok_or_else(|| unknown_token(5, "environment kind", &kind))?,
+        started_at: row.get(6)?,
+        finished_at: row.get(7)?,
+        received_at: row.get(8)?,
+        signature_verified: row.get(9)?,
+        counts: autobuilder_api::ImageTestCounts {
+            pass: row.get(10)?,
+            fail: row.get(11)?,
+            skip: row.get(12)?,
+            error: row.get(13)?,
+        },
+        report_sha256: row.get(14)?,
+    })
+}
 
 impl StateStore for SqliteStateStore {
     fn create_run(&self, run: &Run) -> Result<(), Error> {
@@ -1342,6 +1425,253 @@ impl StateStore for SqliteStateStore {
             params![build_id],
         )?;
         Ok(())
+    }
+
+    // -- Image test results. docs/design/image-testing.md. --
+
+    fn insert_image_test_run(
+        &self,
+        run: &crate::state::ImageTestRunRecord,
+        report_json: &str,
+        checks: &[crate::state::ImageTestCheckRecord],
+        artifacts: &[crate::state::ImageTestArtifactRow],
+    ) -> Result<crate::state::ImageTestInsert, Error> {
+        use crate::state::ImageTestInsert;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let existing: Option<(String, String)> = tx
+            .query_row(
+                "SELECT host, report_sha256 FROM image_test_runs WHERE run_id = ?1",
+                params![run.run_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((host, digest)) = existing {
+            return Ok(if host != run.host {
+                ImageTestInsert::Conflict(format!(
+                    "run {} was published by another host",
+                    run.run_id
+                ))
+            } else if digest != run.report_sha256 {
+                ImageTestInsert::Conflict(format!(
+                    "run {} exists with a different report; a re-test is a new run id",
+                    run.run_id
+                ))
+            } else {
+                ImageTestInsert::Identical
+            });
+        }
+
+        tx.execute(
+            "INSERT INTO image_test_runs
+                (run_id, host, composition, build_id, environment, environment_kind,
+                 started_at, finished_at, received_at, signature_verified,
+                 pass_count, fail_count, skip_count, error_count, report_sha256, report)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                run.run_id,
+                run.host,
+                run.composition,
+                run.build_id,
+                run.environment,
+                crate::image_tests::kind_token(run.environment_kind),
+                run.started_at,
+                run.finished_at,
+                run.received_at,
+                run.signature_verified,
+                run.counts.pass,
+                run.counts.fail,
+                run.counts.skip,
+                run.counts.error,
+                run.report_sha256,
+                report_json,
+            ],
+        )?;
+        for c in checks {
+            tx.execute(
+                "INSERT INTO image_test_checks
+                    (run_id, ord, check_id, family, title, status, duration_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    c.run_id,
+                    c.ord,
+                    c.check_id,
+                    c.family,
+                    c.title,
+                    crate::image_tests::status_token(c.status),
+                    c.duration_ms as i64,
+                ],
+            )?;
+        }
+        for a in artifacts {
+            tx.execute(
+                "INSERT INTO image_test_artifacts (run_id, name, sha256, size, media_type)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![a.run_id, a.name, a.sha256, a.size as i64, a.media_type],
+            )?;
+        }
+        tx.commit()?;
+        Ok(ImageTestInsert::Inserted)
+    }
+
+    fn image_test_run(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<crate::state::ImageTestRunRecord>, Error> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                &format!("SELECT {IMAGE_TEST_RUN_COLUMNS} FROM image_test_runs WHERE run_id = ?1"),
+                params![run_id],
+                image_test_run_row,
+            )
+            .optional()?)
+    }
+
+    fn image_test_report(&self, run_id: &str) -> Result<Option<String>, Error> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT report FROM image_test_runs WHERE run_id = ?1",
+                params![run_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    fn image_test_runs(
+        &self,
+        filter: &crate::state::ImageTestRunFilter,
+    ) -> Result<Vec<crate::state::ImageTestRunRecord>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {IMAGE_TEST_RUN_COLUMNS} FROM image_test_runs
+             WHERE (?1 IS NULL OR composition = ?1)
+               AND (?2 IS NULL OR build_id = ?2)
+               AND (?3 IS NULL OR host = ?3)
+             ORDER BY finished_at DESC, run_id DESC
+             LIMIT ?4"
+        ))?;
+        let rows = stmt.query_map(
+            params![
+                filter.composition,
+                filter.build_id,
+                filter.host,
+                filter.limit as i64
+            ],
+            image_test_run_row,
+        )?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    fn image_test_checks(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<crate::state::ImageTestCheckRecord>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT run_id, ord, check_id, family, title, status, duration_ms
+             FROM image_test_checks WHERE run_id = ?1 ORDER BY ord",
+        )?;
+        let rows = stmt.query_map(params![run_id], |row| {
+            let status: String = row.get(5)?;
+            Ok(crate::state::ImageTestCheckRecord {
+                run_id: row.get(0)?,
+                ord: row.get(1)?,
+                check_id: row.get(2)?,
+                family: row.get(3)?,
+                title: row.get(4)?,
+                status: crate::image_tests::parse_status(&status)
+                    .ok_or_else(|| unknown_token(5, "check status", &status))?,
+                duration_ms: row.get::<_, i64>(6)? as u64,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    fn image_test_artifacts(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<crate::state::ImageTestArtifactRow>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT run_id, name, sha256, size, media_type
+             FROM image_test_artifacts WHERE run_id = ?1 ORDER BY name",
+        )?;
+        let rows = stmt.query_map(params![run_id], |row| {
+            Ok(crate::state::ImageTestArtifactRow {
+                run_id: row.get(0)?,
+                name: row.get(1)?,
+                sha256: row.get(2)?,
+                size: row.get::<_, i64>(3)? as u64,
+                media_type: row.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    fn image_test_blob_declarations(&self, sha256: &str) -> Result<Vec<(String, u64)>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT r.host, a.size
+             FROM image_test_artifacts a JOIN image_test_runs r ON r.run_id = a.run_id
+             WHERE a.sha256 = ?1",
+        )?;
+        let rows = stmt.query_map(params![sha256], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    fn forget_image_test_build(
+        &self,
+        composition: &str,
+        build_id: &str,
+    ) -> Result<Vec<String>, Error> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let cited: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT a.sha256
+                 FROM image_test_artifacts a JOIN image_test_runs r ON r.run_id = a.run_id
+                 WHERE r.composition = ?1 AND r.build_id = ?2",
+            )?;
+            let rows = stmt.query_map(params![composition, build_id], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()?
+        };
+        tx.execute(
+            "DELETE FROM image_test_runs WHERE composition = ?1 AND build_id = ?2",
+            params![composition, build_id],
+        )?;
+        let mut orphaned = Vec::new();
+        for sha in cited {
+            let still: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM image_test_artifacts WHERE sha256 = ?1",
+                params![sha],
+                |r| r.get(0),
+            )?;
+            if still == 0 {
+                orphaned.push(sha);
+            }
+        }
+        tx.commit()?;
+        Ok(orphaned)
     }
 
     fn load_topology(&self) -> Result<Option<crate::config::Topology>, Error> {
@@ -2084,5 +2414,134 @@ mod v19_tests {
             .query_row("SELECT count(*) FROM composition_builds", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    fn itest_rows(
+        run_id: &str,
+        host: &str,
+        build_id: &str,
+        finished_at: &str,
+        blobs: &[(&str, &str)],
+    ) -> (
+        crate::state::ImageTestRunRecord,
+        Vec<crate::state::ImageTestCheckRecord>,
+        Vec<crate::state::ImageTestArtifactRow>,
+    ) {
+        let run = crate::state::ImageTestRunRecord {
+            run_id: run_id.into(),
+            host: host.into(),
+            composition: "generic-cloud".into(),
+            build_id: build_id.into(),
+            environment: "vm".into(),
+            environment_kind: autobuilder_api::ImageTestEnvironmentKind::Hardware,
+            started_at: "2026-09-13T09:00:00Z".into(),
+            finished_at: finished_at.into(),
+            received_at: finished_at.into(),
+            signature_verified: false,
+            counts: autobuilder_api::ImageTestCounts { pass: 1, fail: 1, skip: 0, error: 2 },
+            report_sha256: format!("digest-{run_id}"),
+        };
+        let checks = vec![crate::state::ImageTestCheckRecord {
+            run_id: run_id.into(),
+            ord: 0,
+            check_id: "boot.system-running".into(),
+            family: "boot".into(),
+            title: "t".into(),
+            status: autobuilder_api::ImageTestStatus::Error,
+            duration_ms: 7,
+        }];
+        let artifacts = blobs
+            .iter()
+            .map(|(name, sha)| crate::state::ImageTestArtifactRow {
+                run_id: run_id.into(),
+                name: (*name).into(),
+                sha256: (*sha).into(),
+                size: 3,
+                media_type: "image/png".into(),
+            })
+            .collect();
+        (run, checks, artifacts)
+    }
+
+    #[test]
+    fn image_test_runs_are_immutable_and_round_trip() {
+        use crate::state::ImageTestInsert;
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        let (run, checks, artifacts) =
+            itest_rows("R1", "lab-1", "b1", "2026-09-13T10:00:00Z", &[("shot.png", "s1")]);
+        let insert = |r: &crate::state::ImageTestRunRecord| {
+            store.insert_image_test_run(r, "{}", &checks, &artifacts).unwrap()
+        };
+        assert_eq!(insert(&run), ImageTestInsert::Inserted);
+        assert_eq!(insert(&run), ImageTestInsert::Identical);
+
+        let mut retold = run.clone();
+        retold.report_sha256 = "other".into();
+        assert!(matches!(insert(&retold), ImageTestInsert::Conflict(m) if m.contains("different report")));
+        let mut claimed = run.clone();
+        claimed.host = "lab-2".into();
+        assert!(matches!(insert(&claimed), ImageTestInsert::Conflict(m) if m.contains("another host")));
+
+        assert_eq!(store.image_test_run("R1").unwrap().unwrap(), run);
+        assert_eq!(store.image_test_report("R1").unwrap().as_deref(), Some("{}"));
+        assert_eq!(store.image_test_checks("R1").unwrap(), checks);
+        assert_eq!(store.image_test_artifacts("R1").unwrap(), artifacts);
+        assert!(store.image_test_run("nope").unwrap().is_none());
+    }
+
+    #[test]
+    fn image_test_runs_filter_newest_first_and_declare_blobs_per_host() {
+        use crate::state::ImageTestRunFilter;
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        for (id, host, build, finished) in [
+            ("R1", "lab-1", "b1", "2026-09-13T10:00:00Z"),
+            ("R2", "lab-2", "b1", "2026-09-13T12:00:00Z"),
+            ("R3", "lab-1", "b2", "2026-09-13T11:00:00Z"),
+        ] {
+            let (run, checks, artifacts) = itest_rows(id, host, build, finished, &[("log", "shared")]);
+            store.insert_image_test_run(&run, "{}", &checks, &artifacts).unwrap();
+        }
+        let ids = |f: ImageTestRunFilter| {
+            store
+                .image_test_runs(&f)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.run_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(ImageTestRunFilter { limit: 10, ..Default::default() }), ["R2", "R3", "R1"]);
+        assert_eq!(
+            ids(ImageTestRunFilter { build_id: Some("b1".into()), limit: 10, ..Default::default() }),
+            ["R2", "R1"]
+        );
+        assert_eq!(
+            ids(ImageTestRunFilter { host: Some("lab-1".into()), limit: 1, ..Default::default() }),
+            ["R3"]
+        );
+
+        let mut hosts = store.image_test_blob_declarations("shared").unwrap();
+        hosts.sort();
+        assert_eq!(
+            hosts,
+            vec![("lab-1".to_string(), 3), ("lab-1".to_string(), 3), ("lab-2".to_string(), 3)]
+        );
+    }
+
+    #[test]
+    fn forgetting_a_build_orphans_only_the_blobs_nothing_else_cites() {
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        for (id, build, blobs) in [
+            ("R1", "b1", vec![("log", "shared"), ("shot.png", "only-b1")]),
+            ("R2", "b2", vec![("log", "shared")]),
+        ] {
+            let (run, checks, artifacts) = itest_rows(id, "lab-1", build, "2026-09-13T10:00:00Z", &blobs);
+            store.insert_image_test_run(&run, "{}", &checks, &artifacts).unwrap();
+        }
+        assert_eq!(store.forget_image_test_build("generic-cloud", "b1").unwrap(), ["only-b1"]);
+        assert!(store.image_test_run("R1").unwrap().is_none());
+        assert!(store.image_test_checks("R1").unwrap().is_empty(), "checks cascade");
+        assert!(store.image_test_artifacts("R1").unwrap().is_empty(), "artifact rows cascade");
+        assert!(store.image_test_run("R2").unwrap().is_some());
+        assert!(store.forget_image_test_build("generic-cloud", "b1").unwrap().is_empty());
     }
 }

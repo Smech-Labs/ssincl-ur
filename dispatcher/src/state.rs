@@ -84,6 +84,63 @@ pub struct CompositionBuild {
     pub artifact_sha256: String,
 }
 
+/// One image test run, as `image_test_runs` records it
+/// (docs/design/image-testing.md). The report itself is stored beside it and
+/// read separately: lists never need it.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ImageTestRunRecord {
+    pub run_id: String,
+    /// The publishing token's `sub`.
+    pub host: String,
+    pub composition: String,
+    pub build_id: String,
+    pub environment: String,
+    pub environment_kind: autobuilder_api::ImageTestEnvironmentKind,
+    pub started_at: String,
+    pub finished_at: String,
+    pub received_at: String,
+    pub signature_verified: bool,
+    pub counts: autobuilder_api::ImageTestCounts,
+    pub report_sha256: String,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ImageTestCheckRecord {
+    pub run_id: String,
+    pub ord: u32,
+    pub check_id: String,
+    pub family: String,
+    pub title: String,
+    pub status: autobuilder_api::ImageTestStatus,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ImageTestArtifactRow {
+    pub run_id: String,
+    pub name: String,
+    pub sha256: String,
+    pub size: u64,
+    pub media_type: String,
+}
+
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
+pub struct ImageTestRunFilter {
+    pub composition: Option<String>,
+    pub build_id: Option<String>,
+    pub host: Option<String>,
+    pub limit: usize,
+}
+
+/// What recording a run did. A run is immutable: the same host replaying the
+/// same report is `Identical`; anything else under its id is a conflict.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum ImageTestInsert {
+    Inserted,
+    Identical,
+    Conflict(String),
+}
+
 /// One past attempt to compose a composition, as the failure backoff
 /// reads it.
 ///
@@ -300,6 +357,51 @@ pub trait StateStore: Send + Sync {
     /// the index does not outlive what it indexes.
     fn forget_composition_build(&self, _build_id: &str) -> Result<(), Error> {
         Ok(())
+    }
+
+    // -- Image test results (docs/design/image-testing.md). Defaulted so
+    // in-memory mocks need not implement them; SqliteStateStore overrides. --
+
+    /// Record one run with its checks and artifact rows, atomically.
+    fn insert_image_test_run(
+        &self,
+        _run: &ImageTestRunRecord,
+        _report_json: &str,
+        _checks: &[ImageTestCheckRecord],
+        _artifacts: &[ImageTestArtifactRow],
+    ) -> Result<ImageTestInsert, Error> {
+        Err(Error::NotImplemented)
+    }
+    fn image_test_run(&self, _run_id: &str) -> Result<Option<ImageTestRunRecord>, Error> {
+        Ok(None)
+    }
+    /// The report as it was published, re-serialized.
+    fn image_test_report(&self, _run_id: &str) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
+    /// Newest first by `finished_at`, then run id.
+    fn image_test_runs(&self, _filter: &ImageTestRunFilter) -> Result<Vec<ImageTestRunRecord>, Error> {
+        Ok(Vec::new())
+    }
+    /// In report order.
+    fn image_test_checks(&self, _run_id: &str) -> Result<Vec<ImageTestCheckRecord>, Error> {
+        Ok(Vec::new())
+    }
+    fn image_test_artifacts(&self, _run_id: &str) -> Result<Vec<ImageTestArtifactRow>, Error> {
+        Ok(Vec::new())
+    }
+    /// `(host, declared size)` for every run that declares this blob.
+    fn image_test_blob_declarations(&self, _sha256: &str) -> Result<Vec<(String, u64)>, Error> {
+        Ok(Vec::new())
+    }
+    /// Delete every run of one build, and return the blobs no remaining run
+    /// cites. Called when retention reaps the build.
+    fn forget_image_test_build(
+        &self,
+        _composition: &str,
+        _build_id: &str,
+    ) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
     }
 
     /// Recent compose attempts for one composition, newest first.
