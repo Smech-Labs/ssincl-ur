@@ -391,6 +391,41 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_config_is_named_with_its_pkgnew() {
+        // Nothing merges the two files, so an operator who never sees
+        // this line keeps running the old config and never learns a new
+        // default arrived. Same reasoning as needs_reboot above.
+        let mut r = result(1, 1);
+        r.pkg_new = vec![pkg_install::PkgNew {
+            path: "/etc/nginx/nginx.conf".into(),
+            pkgnew: "/etc/nginx/nginx.conf.pkgnew".into(),
+        }];
+        let s = render_result(&r, false);
+        assert!(s.contains("config kept"), "{s}");
+        assert!(s.contains("/etc/nginx/nginx.conf"), "{s}");
+        assert!(s.contains("/etc/nginx/nginx.conf.pkgnew"), "{s}");
+    }
+
+    #[test]
+    fn a_transaction_that_kept_nothing_says_nothing_about_configs() {
+        let s = render_result(&result(2, 1), false);
+        assert!(!s.contains("config kept"), "{s}");
+    }
+
+    #[test]
+    fn kept_configs_reach_the_json_shape_too() {
+        let mut r = result(1, 1);
+        r.pkg_new = vec![pkg_install::PkgNew {
+            path: "/etc/nginx/nginx.conf".into(),
+            pkgnew: "/etc/nginx/nginx.conf.pkgnew".into(),
+        }];
+        let s = render_result(&r, true);
+        let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["pkg_new"][0]["path"], "/etc/nginx/nginx.conf");
+        assert_eq!(v["pkg_new"][0]["pkgnew"], "/etc/nginx/nginx.conf.pkgnew");
+    }
+
+    #[test]
     fn render_result_human_reports_counts() {
         let s = render_result(&result(2, 1), false);
         assert_eq!(s, "Transaction complete: 2 installed, 1 removed");
