@@ -203,6 +203,11 @@ reaped, even if it is older than N newer failures would suggest -- a
 composition whose recent builds all failed keeps serving its last good
 image.
 
+Reaping a build also deletes the test results recorded against it, and any
+result artifact no remaining run references; see
+[`image-testing.md`](image-testing.md). Results live exactly as long as the
+image they describe.
+
 Retention is per composition, not global. Compositions differ by two orders
 of magnitude in artifact size -- an OCI base layer against a 4 GiB disk
 image -- and a global count would silently let one composition's cadence

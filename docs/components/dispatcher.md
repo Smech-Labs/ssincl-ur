@@ -705,6 +705,18 @@ The API server runs throughout, exposing job/run state in real time
 and serving SSE event/log streams to subscribed clients regardless of
 job kind.
 
+### Image test results
+
+Test hosts running `ur-test` publish results for published builds back to
+the dispatcher: `PUT /api/v1/image-tests/runs/{run_id}` with the report,
+then `PUT /api/v1/image-tests/blobs/{sha256}` for each artifact the store
+lacks. Both need the `tester` role, whose token `sub` is the host. Runs,
+checks and artifact rows live in `orchestrator.db`; artifact bytes live
+content-addressed under `<state_dir>/../test-results/blobs/`, never
+web-served. When `publisher_images` reaps a build, the same step deletes
+its results and unlinks blobs nothing else references. Wire contract,
+limits and views: [`image-testing.md`](../design/image-testing.md).
+
 ## Test requirements
 
 - **Unit:** Config parsing happy path + every documented error

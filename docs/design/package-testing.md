@@ -290,8 +290,9 @@ This repo's side of Part 2 is two things:
   artifacts (console logs, captures) back to the build host, so failures
   are visible in one place. Many hosts may test the same build on
   different hardware, so a result belongs to a (build, host) pair: one
-  host passing says nothing about another. The ingest interface is not
-  designed yet.
+  host passing says nothing about another. The ingest interface, its
+  storage and its views are specified in
+  [`image-testing.md`](image-testing.md).
 
 ## See also
 

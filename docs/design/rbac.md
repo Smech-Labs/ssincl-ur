@@ -65,6 +65,7 @@ distinct role rather than overloading `Operator`.
 | curator  | designer    | viewer + recipe-level approvals + author candidate rules  |
 | admin    | both        | curator + operator + rule lifecycle + token/user mgmt     |
 | signer   | machine     | sign manifests (unchanged, machine-only)                  |
+| tester   | machine     | publish image test results; nothing else                  |
 
 The split between `curator` and `admin` for designer work follows
 **blast radius**, mirroring the autonomy tiers:
@@ -76,6 +77,11 @@ The split between `curator` and `admin` for designer work follows
   candidate to curated, graduating a classification rule into a
   mutation rule, or retiring a curated rule. These change how
   designer behaves unsupervised, so they sit at the higher gate.
+
+`tester` is the credential of one test host. Like `signer` it is
+orthogonal: it implies no other role and no other role implies it, and
+its `sub` is the host name results are attributed to. See
+[`image-testing.md`](image-testing.md).
 
 `curator` is added to `Role` in `autobuilder-api`. Because token
 field names are wire-stable (long-lived offline-minted tokens must
