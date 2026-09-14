@@ -32,4 +32,3 @@ thiserror = { workspace = true }
 tempfile = { workspace = true }
 compose-fhs = { path = "../compose-fhs" }
 pkg-sign = { path = "../pkg-sign" }
-test-vm = { path = "../test-vm" }
