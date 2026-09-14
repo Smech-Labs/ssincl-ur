@@ -2,8 +2,49 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
 progress_pct = 79
-last_updated = "2026-09-04"
+last_updated = "2026-09-14"
 notes = """
+2026-09-14 (archive backfill for a pre-split repo; maintainer-approved from
+the dispatch-tui retraction work):
+
+Buildroot-1.5 is the last repo still in the pre-split shape: targets.json
+carries all 1845 pkg-meta it ever published and pins no archive.json.
+retract_package_nvra matches archive.json only, so the 13 stale entries
+verify reports there -- python 3.14.5-9, zstd 1.5.7-12, setuptools
+82.0.1-6, all gone from disk and superseded by builds that are on disk --
+could not be retracted at all.
+
+Repo::backfill_archive (bin: repo-backfill-archive, dry run by default)
+writes archive.json holding exactly the pkgs/ entries targets.json carries,
+pins it, and re-rolls the chain. Every targets.json entry stays: designer's
+abi_index and pkg-cli's load_current read the current set from those keys,
+and dispatch-web's counts overlay the archive, which now holds the same
+keys. The one reader that behaves differently once an archive is readable
+is the dispatcher's pin reconcile, and it only touches a registry's primary
+realizer, which a blessed floor is not.
+
+It does not go through roll_tuf_metadata. That roll folds targets.json into
+the archive and rebuilds the current set from the pins, and a repo with no
+pins file would come out with an empty current set -- a permanent floor
+with nothing in it. Done is judged by the archive pin rather than the file,
+so a run interrupted between the two writes is redone.
+
+Tests: 8 in tests/backfill_archive.rs against a repo published the split
+way and then folded back into the pre-split shape and re-sealed: dry run,
+commit (current keys unchanged, archive equal to them, pin correct, chain
+verifies), idempotence, a split repo left alone, an interrupted run, the
+enrollment refusal, and retract failing before the backfill and working
+after it.
+
+Not run live: it needs the repo owner's account and Buildroot-1.5's seed.
+
+Surfaced, not fixed: backfill_payload_custom rolls through
+roll_tuf_metadata with no pins, so pointed at a pre-split repo it would
+empty that repo's current set the same way. The migration comment in
+roll_tuf_metadata ("an existing repo's first roll under this code") has the
+same property for any publish into such a repo. With Buildroot-1.5
+backfilled, no deployed repo is left in that shape.
+
 2026-09-04 (repos attest their own identity): PinSet gains `stream` and
 `name`, serialized as top-level "stream"/"name" keys in provisional_pins.json
 beside the pin map and the consume edge. Same three-way as consumes -- None

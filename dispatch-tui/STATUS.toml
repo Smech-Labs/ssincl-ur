@@ -3,8 +3,31 @@ api_stable = false
 spec = "docs/components/dispatch-tui.md"
 progress_pct = 92
 last_invocation_works = true
-last_updated = "2026-09-13"
+last_updated = "2026-09-14"
 notes = """
+2026-09-14 (a repo retraction cannot match):
+
+The first live sweep, run with the installed pre-retraction binary, found
+13 pkg-meta pinned in Buildroot-1.5's targets.json and missing from disk:
+python 3.14.5-9, zstd 1.5.7-12 and setuptools 82.0.1-6, each superseded by
+a build that is on disk. They are retractable in intent, but Buildroot-1.5
+predates the current/archive split and has no archive.json, and
+repo-server's retract matches archive.json only. The preflight read both
+files, so it passed plans whose apply then failed with RetractNoMatch.
+
+Subpkg records whether archive.json lists the key now, and a build with
+any unarchived subpackage is refused at plan time, naming the migration.
+The migration itself is repo-server's (Repo::backfill_archive,
+repo-backfill-archive), approved by the maintainer as the fix for the repo
+rather than a targets.json fallback in retract. One test for the refusal;
+crate total 162.
+
+Order on the live host: confirm Buildroot-1.5 is not a registry's primary
+realizer (maint, PRIM column), dry-run then commit the backfill as the
+repo's owner, then retract-missing. Expected plans: five in Buildroot-1.5
+(python and zstd split by arch, setuptools) and two in Sandcastle/Base
+(openssl 4.0.1-1 x86_64 and noarch). None of it has run yet.
+
 2026-09-13 (retraction, and the archive verify could not see):
 
 Sandcastle/Base listed openssl 4.0.1-1 -- all six subpackages -- in its
