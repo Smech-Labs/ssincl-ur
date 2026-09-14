@@ -93,7 +93,13 @@ sets = ["console"]
 .EE
 .RE
 .IP
-Package roots are bare names, with no version: converge follows the pin. Set
+Package roots are recorded as typed, with no version: a bare name
+.RI ( vim )
+or a
+.IB name / subpkg
+coordinate
+.RI ( vim/enhanced ).
+Converge follows the pin. Set
 roots are bare set names, with no
 .B +
 sigil -- the sigil is worn only where a set is referenced. Written atomically

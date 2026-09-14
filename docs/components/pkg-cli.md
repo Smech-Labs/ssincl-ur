@@ -135,6 +135,7 @@ The **configured** chain, highest precedence first, as `repos.d` describes it --
 - **Convergence is identity, not comparison.** `upgrade` asks whether the installed artifact *is* the one the pin names, comparing payload digests -- never whether it is newer. Moving between repos at an identical N-V-R is real work; a rebuild that reproduced identical bytes is not; a downgrade needs no special case. See `docs/design/repo.md`, "The pin is a named pointer".
 - **A subpkg the winning pin no longer carries is removed**, since its files belong to a superseded build -- but only when the winning repo demonstrably carries the pinned build without it. A repo that cannot answer for the name at all is a reason to hold.
 - **Names no repo in the chain pins are held and reported**, never guessed at or dropped.
+- **Bare `upgrade` is the install side of converge.** Besides converging every installed subpkg, it re-expands every selection root against the chain -- set roots to their current members, bare names to their runtime subpkgs at the winning pin plus `[install] include_subpkgs`, coordinates to that subpkg -- and installs, at its pin, whatever that names and is not installed. It only adds; the removal side is `autoremove`. A root the chain cannot answer (an undefined set, an unpinned name, a coordinate the pinned build no longer carries) is held and reported, and the upgrade proceeds: skipping an addition acts on nothing. A scoped `upgrade <name>` never installs a fresh name. `stage-update` stages the same plan.
 
 ### Subpackage expansion
 

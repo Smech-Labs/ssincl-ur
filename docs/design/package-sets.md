@@ -348,6 +348,13 @@ it. Sets get no dedicated removal path -- departure is just orphaning,
 which is the right kind of boring. `remove = installed - closure(roots)`
 is the entire rule.
 
+The two halves run in two verbs. A bare `pkg upgrade` installs what the
+re-expanded roots want and is not installed, expanding each bare name the
+way `pkg install` does (runtime subpkgs plus `[install] include_subpkgs`);
+`pkg autoremove` removes `installed - closure`. The hold differs by side:
+the sweep aborts on an unresolvable set root, while upgrade reports that
+root and proceeds, because skipping an addition acts on nothing.
+
 ### Departed member: converge, with a hold
 
 Removal on convergence is correct **only when the set can be seen**. If

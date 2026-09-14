@@ -80,6 +80,13 @@ forms) or a class/variant pair
 .RB ( lang/zh_CN ,
 which matches only that variant).
 .IP
+Applied at every expansion, not only at install time. A bare
+.B pkg upgrade
+re-expands every selection root, so a selector added here reaches packages
+already installed on the next upgrade. Removing a selector uninstalls nothing;
+.BR pkg-autoremove (1)
+does not prune subpackages of a rooted name.
+.IP
 This is the machine-wide counterpart to typing
 .IB name / subpkg
 by hand. See

@@ -8,14 +8,60 @@ pkg-upgrade \- converge the installed set onto what the chain pins
 .SH DESCRIPTION
 Converges the installed set onto the artifacts the repository chain pins.
 .PP
-With no names, every installed package is converged. With names, only those are
--- and they must already be installed:
+With no names, every installed package is converged, and every selection root
+is re-expanded so that what the roots want and is not installed gets installed;
+see
+.BR "SELECTION ROOTS" .
+With names, only those are converged -- and they must already be installed: a
+scoped
 .B upgrade
 never installs a fresh name. A bare name means the package, not one guessed
 subpackage of it.
 .PP
 .B update
 is an undocumented alias with identical behaviour.
+.SH SELECTION ROOTS
+The roots recorded by
+.BR pkg-install (1)
+are intent, not a frozen expansion. A bare
+.B pkg upgrade
+expands them again against the current chain, exactly as
+.B pkg install
+would:
+.IP \(bu 3
+A set root expands to its current members, so a member the producer added to
+the set is installed.
+.IP \(bu 3
+A bare name -- a package root, or a bare set member -- expands to its runtime
+subpackages at the winning pin, plus whatever
+.B "[install] include_subpkgs"
+in
+.BR pkg.toml (5)
+selects. A runtime subpackage the package gained since it was installed is
+installed, and so is one a newly added selector covers.
+.IP \(bu 3
+A
+.IB name / subpkg
+coordinate expands to that subpackage alone.
+.PP
+Anything that expansion names that is not installed is installed at its pin.
+This side only adds: nothing is removed because a root no longer wants it.
+Removal is
+.BR pkg-autoremove (1).
+.PP
+A root the chain cannot answer -- a set no repository defines, a name no
+repository pins, a coordinate whose pinned build no longer carries that
+subpackage -- is held and reported, and the rest of the upgrade proceeds:
+.IP
+.EX
+held (selection roots the chain cannot answer): +ghostset, foo/bin
+.EE
+.PP
+A subpackage removed by hand under a bare root comes back on the next upgrade,
+because the root still asks for it. Record the coordinates you want instead, or
+remove the selector from
+.BR pkg.toml (5).
+A system with no roots recorded installs nothing new.
 .SH CONVERGENCE IS NOT COMPARISON
 The pin is a named pointer, not a version floor. Convergence asks whether the
 installed artifact
