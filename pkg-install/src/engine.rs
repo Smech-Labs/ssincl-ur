@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use pkg_format::{FileEntry, Manifest};
@@ -255,14 +255,20 @@ impl<'r, 's> Engine<'r, 's> {
                 })?;
         }
 
+        // A refusal here leaves rootfs as it was: nothing has moved yet.
+        let displaced = plan_displacements(
+            &staging,
+            &self.rootfs,
+            &Owners::new(&self.state, &to_remove),
+        )?;
+
         // All payloads extracted and hashed against their manifests.
         // Before anything lands, pull aside the staged /etc files whose
         // rootfs copy no longer matches what the outgoing version
         // shipped, so an edited config survives the promote.
-        let pkg_new = divert_edited_config(&staging, &self.rootfs, &to_remove)?;
+        let pkg_new = divert_edited_config(&staging, &self.rootfs, &to_remove, &displaced)?;
 
-        // Promote staged files into rootfs.
-        promote_staging_to_rootfs(&staging, &self.rootfs)?;
+        promote_staging_to_rootfs(&staging, &self.rootfs, &displaced)?;
 
         if opts.sync == crate::SyncPolicy::Once {
             // Covers every file and rename above, so it must precede the
@@ -317,7 +323,7 @@ impl<'r, 's> Engine<'r, 's> {
         maybe_crash_at("after-commit-before-unlink");
 
         for (_, manifest) in &to_remove {
-            self.unlink_files_for(manifest);
+            self.unlink_files_for(manifest, &displaced);
         }
 
         maybe_crash_at("after-unlink-before-triggers");
@@ -400,7 +406,7 @@ impl<'r, 's> Engine<'r, 's> {
     /// post-commit, the package is gone from the state, and a
     /// failed unlink leaves an orphan file but does not break the
     /// transaction's invariants.
-    fn unlink_files_for(&self, manifest: &Manifest) {
+    fn unlink_files_for(&self, manifest: &Manifest, displaced: &BTreeSet<PathBuf>) {
         let mut entries: Vec<&FileEntry> = manifest.files.iter().collect();
         // Reverse path sort = deepest-first, so directories empty
         // out before we attempt rmdir on them.
@@ -419,6 +425,11 @@ impl<'r, 's> Engine<'r, 's> {
             let Some(abs) = safe_rootfs_join(&self.rootfs, fe.path()) else {
                 continue;
             };
+            // Below a path that changed type the old entries went with it,
+            // and a symlink there now would carry the unlink onto its target.
+            if abs.ancestors().skip(1).any(|a| displaced.contains(a)) {
+                continue;
+            }
             match fe {
                 FileEntry::Regular(_) | FileEntry::Symlink(_) => {
                     let _ = std::fs::remove_file(&abs);
@@ -691,6 +702,169 @@ fn canonical_sha256_hex(manifest: &pkg_format::Manifest) -> String {
     hex::encode(digest)
 }
 
+fn sorted_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
+    let mut entries = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    Ok(entries)
+}
+
+enum Claim<'a> {
+    Staying(&'a pkg_state::PackageId),
+    Leaving,
+    Unowned,
+}
+
+/// Who holds a path while a transaction is in flight: a package that stays
+/// installed, only the packages leaving, or nobody. The path maps are built
+/// on first use, since only a path that changes type asks.
+struct Owners<'a> {
+    state: &'a State,
+    leaving: &'a [(pkg_state::PackageId, Manifest)],
+    paths: std::cell::OnceCell<(HashSet<&'a str>, HashMap<&'a str, &'a pkg_state::PackageId>)>,
+}
+
+impl<'a> Owners<'a> {
+    fn new(state: &'a State, leaving: &'a [(pkg_state::PackageId, Manifest)]) -> Self {
+        Self {
+            state,
+            leaving,
+            paths: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn claim(&self, path: &str) -> Claim<'a> {
+        let state: &'a State = self.state;
+        let leaving: &'a [(pkg_state::PackageId, Manifest)] = self.leaving;
+        let (leaving_paths, staying) = self.paths.get_or_init(|| {
+            let ids: HashSet<&pkg_state::PackageId> = leaving.iter().map(|(id, _)| id).collect();
+            let leaving_paths = leaving
+                .iter()
+                .flat_map(|(_, m)| m.files.iter().map(FileEntry::path))
+                .collect();
+            let staying = state
+                .list()
+                .filter(|(id, _)| !ids.contains(id))
+                .flat_map(|(id, m)| m.files.iter().map(move |f| (f.path(), id)))
+                .collect();
+            (leaving_paths, staying)
+        });
+        if let Some(id) = staying.get(path) {
+            Claim::Staying(id)
+        } else if leaving_paths.contains(path) {
+            Claim::Leaving
+        } else {
+            Claim::Unowned
+        }
+    }
+}
+
+/// Every rootfs path whose type the promote changes: a staged non-directory
+/// over a real directory, or a staged directory over a non-directory the
+/// leaving packages shipped. A staged directory over a symlink to a
+/// directory that is not leaving (a `/usr/lib64 -> lib`) is no change; the
+/// promote merges through it as it always has.
+///
+/// A change deletes what it displaces before the metadata commit, so this
+/// runs before the first rename and refuses the transaction if anything in
+/// the way is not the leaving packages' to give up. Unlisted directories are
+/// scaffolding and give way; unlisted files do not.
+fn plan_displacements(
+    staging: &Path,
+    rootfs: &Path,
+    owners: &Owners,
+) -> Result<BTreeSet<PathBuf>, Error> {
+    let mut out = BTreeSet::new();
+    walk(staging, rootfs, staging, owners, &mut out)?;
+    return Ok(out);
+
+    fn walk(
+        staging_root: &Path,
+        rootfs_root: &Path,
+        current: &Path,
+        owners: &Owners,
+        out: &mut BTreeSet<PathBuf>,
+    ) -> Result<(), Error> {
+        let entries = sorted_entries(current).map_err(|source| Error::Staging {
+            path: current.to_path_buf(),
+            source,
+        })?;
+        for entry in entries {
+            let staged = entry.path();
+            let Ok(rel) = staged.strip_prefix(staging_root) else {
+                continue;
+            };
+            let target = rootfs_root.join(rel);
+            let Ok(on_disk) = std::fs::symlink_metadata(&target) else {
+                continue;
+            };
+            let staged_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
+            match (staged_dir, on_disk.is_dir()) {
+                (true, true) => walk(staging_root, rootfs_root, &staged, owners, out)?,
+                (false, false) => {}
+                (false, true) => {
+                    give_way(rootfs_root, &target, &target, owners)?;
+                    out.insert(target);
+                }
+                (true, false) => {
+                    let leaving = matches!(
+                        owners.claim(&manifest_path(rootfs_root, &target)),
+                        Claim::Leaving
+                    );
+                    let into_dir = on_disk.is_symlink()
+                        && std::fs::metadata(&target).is_ok_and(|m| m.is_dir());
+                    if into_dir && !leaving {
+                        walk(staging_root, rootfs_root, &staged, owners, out)?;
+                    } else {
+                        give_way(rootfs_root, &target, &target, owners)?;
+                        out.insert(target);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn give_way(
+        rootfs_root: &Path,
+        promoting: &Path,
+        victim: &Path,
+        owners: &Owners,
+    ) -> Result<(), Error> {
+        let at = |source| Error::Promote {
+            path: victim.to_path_buf(),
+            source,
+        };
+        let is_dir = std::fs::symlink_metadata(victim).map_err(at)?.is_dir();
+        let reason = match owners.claim(&manifest_path(rootfs_root, victim)) {
+            Claim::Staying(id) => Some(format!("{id} still ships")),
+            Claim::Unowned if !is_dir => {
+                Some("no package owns; move it aside and retry".to_string())
+            }
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            return Err(Error::Obstructed {
+                path: promoting.to_path_buf(),
+                obstruction: victim.to_path_buf(),
+                reason,
+            });
+        }
+        if is_dir {
+            for entry in sorted_entries(victim).map_err(at)? {
+                give_way(rootfs_root, promoting, &entry.path(), owners)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn manifest_path(rootfs_root: &Path, path: &Path) -> String {
+        format!(
+            "/{}",
+            path.strip_prefix(rootfs_root).unwrap_or(path).display()
+        )
+    }
+}
+
 /// Wipes the staging directory on Drop, so an early return from the extract
 /// or promote phases leaves rootfs in its pre-apply shape rather than
 /// littered with half-extracted files. A successful promote has already
@@ -758,6 +932,7 @@ fn divert_edited_config(
     staging: &Path,
     rootfs: &Path,
     outgoing: &[(pkg_state::PackageId, Manifest)],
+    displaced: &BTreeSet<PathBuf>,
 ) -> Result<Vec<crate::PkgNew>, Error> {
     let etc = staging.join("etc");
     if !etc.is_dir() {
@@ -775,7 +950,7 @@ fn divert_edited_config(
         }
     }
     let mut out = Vec::new();
-    visit(&etc, staging, rootfs, &shipped, &mut out)?;
+    visit(&etc, staging, rootfs, &shipped, displaced, &mut out)?;
     return Ok(out);
 
     fn visit(
@@ -783,6 +958,7 @@ fn divert_edited_config(
         staging: &Path,
         rootfs: &Path,
         shipped: &std::collections::HashMap<&str, &str>,
+        displaced: &BTreeSet<PathBuf>,
         out: &mut Vec<crate::PkgNew>,
     ) -> Result<(), Error> {
         let at = |path: &Path| {
@@ -798,7 +974,7 @@ fn divert_edited_config(
             let staged = entry.path();
             let ft = entry.file_type().map_err(at(&staged))?;
             if ft.is_dir() {
-                visit(&staged, staging, rootfs, shipped, out)?;
+                visit(&staged, staging, rootfs, shipped, displaced, out)?;
                 continue;
             }
             if !ft.is_file() {
@@ -808,6 +984,13 @@ fn divert_edited_config(
                 continue;
             };
             let rootfs_path = rootfs.join(rel);
+            if rootfs_path
+                .ancestors()
+                .skip(1)
+                .any(|a| displaced.contains(a))
+            {
+                continue; // a parent changes type -- nothing on disk below it survives
+            }
             // symlink_metadata: a dangling symlink on rootfs still
             // counts as something we did not put there.
             let Ok(meta) = std::fs::symlink_metadata(&rootfs_path) else {
@@ -878,8 +1061,20 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
 /// way -- a crash partway through the walk leaves rootfs with the
 /// prefix of files already promoted; the remaining staging is cleaned
 /// up by the next apply_with (which wipes the staging dir up front).
-fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error> {
-    promote_dir(staging, rootfs, staging)?;
+///
+/// A path in `displaced` changes type and cannot be renamed over: a
+/// directory becoming a symlink, as xkeyboard-config 2.45 did to
+/// `/usr/share/X11/xkb`, or the reverse. It is swapped in with
+/// RENAME_EXCHANGE and what came back is deleted from staging; where the
+/// filesystem cannot exchange, the old entry is cleared first and the path
+/// is briefly absent. [`plan_displacements`] has already vouched that the
+/// old entry is the leaving packages' to give up.
+fn promote_staging_to_rootfs(
+    staging: &Path,
+    rootfs: &Path,
+    displaced: &BTreeSet<PathBuf>,
+) -> Result<(), Error> {
+    promote_dir(staging, rootfs, staging, displaced)?;
     // The walk removes every staging directory after draining it; a
     // final remove_dir on the now-empty root catches the top.
     let _ = std::fs::remove_dir(staging);
@@ -973,19 +1168,32 @@ fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error>
         std::fs::remove_file(src).map_err(at(src))
     }
 
-    fn promote_dir(staging_root: &Path, rootfs_root: &Path, current: &Path) -> Result<(), Error> {
-        use std::os::unix::fs::PermissionsExt;
-        // Collect entries up front so the directory iterator doesn't
-        // race against our own remove_dir at the end.
-        let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(current)
-            .and_then(|d| d.collect::<std::io::Result<Vec<_>>>())
-            .map_err(at(current))?;
-        // Sort for deterministic promote order: parents-before-
-        // children is already enforced by the recursion shape, so we
-        // only need a stable order within a single dir.
-        entries.sort_by_key(|e| e.file_name());
+    /// Swap `staged` and `dst` in one step, so `dst` never goes missing while
+    /// its type changes. `false` where the filesystem cannot: EXDEV across a
+    /// mount, EINVAL where RENAME_EXCHANGE is unsupported.
+    fn exchange(staged: &Path, dst: &Path) -> Result<bool, Error> {
+        use rustix::io::Errno;
+        let flags = rustix::fs::RenameFlags::EXCHANGE;
+        match rustix::fs::renameat_with(rustix::fs::CWD, staged, rustix::fs::CWD, dst, flags) {
+            Ok(()) => Ok(true),
+            Err(Errno::XDEV | Errno::INVAL | Errno::NOSYS) => Ok(false),
+            Err(e) => Err(Error::Promote {
+                path: dst.to_path_buf(),
+                source: e.into(),
+            }),
+        }
+    }
 
-        for entry in entries {
+    fn promote_dir(
+        staging_root: &Path,
+        rootfs_root: &Path,
+        current: &Path,
+        displaced: &BTreeSet<PathBuf>,
+    ) -> Result<(), Error> {
+        use std::os::unix::fs::PermissionsExt;
+        // Sorted for a deterministic promote order: parents-before-children
+        // is already enforced by the recursion shape.
+        for entry in sorted_entries(current).map_err(at(current))? {
             let staging_path = entry.path();
             let rel = staging_path
                 .strip_prefix(staging_root)
@@ -995,8 +1203,16 @@ fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error>
                 })?;
             let rootfs_path = rootfs_root.join(rel);
             let ft = entry.file_type().map_err(at(&staging_path))?;
+            let replacing = displaced.contains(&rootfs_path);
             if ft.is_dir() {
-                if !rootfs_path.exists() {
+                if replacing {
+                    if exchange(&staging_path, &rootfs_path)? {
+                        std::fs::remove_file(&staging_path).map_err(at(&staging_path))?;
+                        continue;
+                    }
+                    std::fs::remove_file(&rootfs_path).map_err(at(&rootfs_path))?;
+                }
+                if replacing || !rootfs_path.exists() {
                     std::fs::create_dir(&rootfs_path).map_err(at(&rootfs_path))?;
                     let mode = entry
                         .metadata()
@@ -1005,7 +1221,7 @@ fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error>
                         .mode();
                     apply_mode(&rootfs_path, mode)?;
                 }
-                promote_dir(staging_root, rootfs_root, &staging_path)?;
+                promote_dir(staging_root, rootfs_root, &staging_path, displaced)?;
                 // Drained: remove the staging dir so the final cleanup
                 // doesn't have to walk again.
                 let _ = std::fs::remove_dir(&staging_path);
@@ -1014,6 +1230,13 @@ fn promote_staging_to_rootfs(staging: &Path, rootfs: &Path) -> Result<(), Error>
                 // file is already at the dest path (upgrade case).
                 if let Some(parent) = rootfs_path.parent() {
                     std::fs::create_dir_all(parent).map_err(at(parent))?;
+                }
+                if replacing {
+                    if exchange(&staging_path, &rootfs_path)? {
+                        std::fs::remove_dir_all(&staging_path).map_err(at(&staging_path))?;
+                        continue;
+                    }
+                    std::fs::remove_dir_all(&rootfs_path).map_err(at(&rootfs_path))?;
                 }
                 match std::fs::rename(&staging_path, &rootfs_path) {
                     Ok(()) => {}

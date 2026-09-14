@@ -37,6 +37,13 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[error("promoting {path} replaces {obstruction}, which {reason}")]
+    Obstructed {
+        path: PathBuf,
+        obstruction: PathBuf,
+        reason: String,
+    },
+
     #[error("syncing the filesystem under {path}: {source}")]
     Sync {
         path: PathBuf,
