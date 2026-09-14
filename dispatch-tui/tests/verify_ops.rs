@@ -198,6 +198,69 @@ fn a_target_the_metadata_pins_but_disk_does_not_have_is_a_finding() {
         d[0].contains("pinned by targets.json but not on disk"),
         "{d:?}"
     );
+    assert_eq!(
+        report.missing().collect::<Vec<_>>(),
+        vec![("Buildroot-1.5", "pkgs/zstd/lib/1.5.7/12/x86_64/pkg-meta")]
+    );
+}
+
+fn archive(keys: &[&str]) -> Vec<u8> {
+    let targets: serde_json::Map<String, serde_json::Value> = keys
+        .iter()
+        .map(|k| {
+            (
+                k.to_string(),
+                serde_json::json!({"length": 1, "hashes": {"sha256": "00"}}),
+            )
+        })
+        .collect();
+    serde_json::to_vec(&serde_json::json!({"schema": 1, "targets": targets})).unwrap()
+}
+
+/// Sandcastle/Base listed openssl 4.0.1-1 in archive.json with every pkg-meta
+/// gone from disk, and a full sweep reported the repo clean: a superseded
+/// build is in no targets.json entry and in no directory walk.
+#[test]
+fn a_build_the_archive_lists_but_disk_does_not_have_is_missing() {
+    let repo = deployment("Sandcastle-Base");
+    repo.write_topology("Sandcastle-Base");
+    let gone = "pkgs/openssl/lib/4.0.1/1/x86_64/pkg-meta";
+    let bytes = archive(&[gone]);
+    std::fs::write(repo.root.join("metadata/archive.json"), &bytes).unwrap();
+    repo.roll(vec![("metadata/archive.json".to_string(), bytes)]);
+
+    let report = repo.verify(Options::quick());
+    let d = details(&report);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(
+        d[0].contains("listed by archive.json but not on disk"),
+        "{d:?}"
+    );
+    assert_eq!(
+        report.missing().collect::<Vec<_>>(),
+        vec![("Sandcastle-Base", gone)]
+    );
+}
+
+#[test]
+fn an_archive_that_fails_its_pin_names_nothing_missing() {
+    let repo = deployment("Sandcastle-Base");
+    repo.write_topology("Sandcastle-Base");
+    let pinned = archive(&[]);
+    repo.roll(vec![("metadata/archive.json".to_string(), pinned)]);
+    std::fs::write(
+        repo.root.join("metadata/archive.json"),
+        archive(&["pkgs/openssl/lib/4.0.1/1/x86_64/pkg-meta"]),
+    )
+    .unwrap();
+
+    let report = repo.verify(Options::quick());
+    let d = details(&report);
+    assert!(
+        d.iter().any(|x| x.contains("targets.json pins")),
+        "the tampered archive itself should be the finding: {d:?}"
+    );
+    assert_eq!(report.missing().count(), 0, "{d:?}");
 }
 
 #[test]

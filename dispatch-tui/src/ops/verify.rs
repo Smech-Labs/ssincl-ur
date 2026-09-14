@@ -147,6 +147,10 @@ pub struct RepoReport {
     pub skipped: Option<String>,
     pub counts: Counts,
     pub findings: Vec<Finding>,
+    /// pkg-meta keys the signed metadata names and disk does not have, kept
+    /// structured so a retraction acts on exactly these and nothing parsed
+    /// back out of a message.
+    pub missing: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -162,6 +166,13 @@ impl Report {
 
     pub fn clean(&self) -> bool {
         self.findings().next().is_none()
+    }
+
+    /// `(repo, key)` for every missing pkg-meta, across every repo.
+    pub fn missing(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.repos
+            .iter()
+            .flat_map(|r| r.missing.iter().map(move |k| (r.name.as_str(), k.as_str())))
     }
 }
 
@@ -227,11 +238,13 @@ fn verify_repo(
             skipped: Some("never published".to_string()),
             counts: Counts::default(),
             findings: Vec::new(),
+            missing: Vec::new(),
         };
     }
 
     let mut findings = Vec::new();
     let mut counts = Counts::default();
+    let mut missing = Vec::new();
     let note = |on: &mut dyn FnMut(Event), s: String| on(Event::Note(s));
     // Findings reach the caller as they are discovered, not only in the
     // returned report: a twenty-minute sweep that shows nothing until it
@@ -257,6 +270,7 @@ fn verify_repo(
                 skipped: Some("no verifiable root".to_string()),
                 counts,
                 findings,
+                missing,
             };
         }
     };
@@ -276,6 +290,7 @@ fn verify_repo(
             skipped: None,
             counts,
             findings,
+            missing,
         };
     }
 
@@ -288,6 +303,7 @@ fn verify_repo(
             skipped: Some("metadata chain did not verify".to_string()),
             counts,
             findings,
+            missing,
         };
     };
     note(
@@ -308,6 +324,7 @@ fn verify_repo(
             skipped: None,
             counts,
             findings,
+            missing,
         };
     }
 
@@ -332,6 +349,7 @@ fn verify_repo(
         &trusted,
         &mut findings,
         &mut counts,
+        &mut missing,
         on,
     );
 
@@ -343,6 +361,7 @@ fn verify_repo(
             skipped: None,
             counts,
             findings,
+            missing,
         };
     }
 
@@ -365,6 +384,7 @@ fn verify_repo(
         skipped: None,
         counts,
         findings,
+        missing,
     }
 }
 
@@ -598,6 +618,7 @@ fn collect_manifests(
     trusted: &BTreeSet<String>,
     findings: &mut Vec<Finding>,
     counts: &mut Counts,
+    missing: &mut Vec<String>,
     on: &mut dyn FnMut(Event),
 ) -> Vec<Scoped> {
     // The signed targets are the current pins, and every one carries a hash
@@ -617,6 +638,22 @@ fn collect_manifests(
             continue;
         }
         check_pinned_bytes(root_dir, key, tf, repo, Stage::Chain, findings);
+    }
+
+    // A superseded build is named only by archive.json, so a pkg-meta gone
+    // from disk there 404s for every explicit-version install and nothing
+    // above would see it. A stat per key, so it runs at every breadth.
+    for key in archive_keys(root_dir, targets) {
+        if targets.targets.contains_key(&key) || root_dir.join(&key).exists() {
+            continue;
+        }
+        findings.push(Finding {
+            repo: repo.to_string(),
+            stage: Stage::Manifests,
+            subject: key.clone(),
+            detail: "listed by archive.json but not on disk".to_string(),
+        });
+        missing.push(key);
     }
 
     if breadth == Breadth::All {
@@ -646,6 +683,7 @@ fn collect_manifests(
                 subject: key.clone(),
                 detail: "pinned by targets.json but not on disk".to_string(),
             });
+            missing.push(key);
             continue;
         };
         if let Some(tf) = pin {
@@ -714,6 +752,36 @@ fn check_signature(
             detail: format!("signature does not verify: {e}"),
         });
     }
+}
+
+const ARCHIVE_KEY: &str = "metadata/archive.json";
+
+/// The pkg-meta keys `archive.json` lists, only when its bytes match the pin
+/// `targets.json` carries for it. A mismatch is already a finding, and an
+/// unverified list is not one to act on.
+fn archive_keys(root_dir: &Path, targets: &pkg_tuf::Targets) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Archive {
+        #[serde(default)]
+        targets: BTreeMap<String, serde_json::Value>,
+    }
+    let Some(tf) = targets.targets.get(ARCHIVE_KEY) else {
+        return Vec::new();
+    };
+    let Ok(bytes) = std::fs::read(root_dir.join(ARCHIVE_KEY)) else {
+        return Vec::new();
+    };
+    if bytes.len() as u64 != tf.length || tf.hashes.get("sha256") != Some(&sha256_hex(&bytes)) {
+        return Vec::new();
+    }
+    serde_json::from_slice::<Archive>(&bytes)
+        .map(|a| {
+            a.targets
+                .into_keys()
+                .filter(|k| k.starts_with("pkgs/") && k.ends_with("/pkg-meta"))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn check_pinned_bytes(
