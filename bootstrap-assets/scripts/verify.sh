@@ -7,10 +7,6 @@
 # Exits 0 if the artifact matches the pin, 1 if it diverges, 2 if
 # the artifact has not been built, 3 if no pin exists yet (first
 # build pending; see ../docs/design/build-assets.md).
-#
-# Mirrors test-vm-assets/scripts/verify.sh; the awk-based TOML
-# slicer is deliberately the same so both components share a
-# parsing contract.
 
 set -euo pipefail
 

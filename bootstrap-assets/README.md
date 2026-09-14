@@ -163,4 +163,3 @@ Concrete invocations:
 - [`../docs/design/testing.md`](../docs/design/testing.md) -- reproducibility-as-CI-gate.
 - [`../docs/components/pkg-build.md`](../docs/components/pkg-build.md) -- pkg-build's buildroot modes.
 - [`../docs/components/compose-fhs.md`](../docs/components/compose-fhs.md) -- target_root materialization.
-- [`../test-vm-assets/README.md`](../test-vm-assets/README.md) -- the other build-asset component, follows the same shape.
