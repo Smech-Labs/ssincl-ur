@@ -271,6 +271,31 @@ fn autoremove_dry_run_orphans_the_unrooted_package() {
     assert!(!s.contains("libfoo/bin"), "libfoo is a root, must not be removed: {s}");
 }
 
+// A root recorded as `name/subpkg` must anchor that package the way a bare
+// name does; it used to anchor nothing, so the sweep planned it for removal.
+#[test]
+fn autoremove_keeps_a_coordinate_package_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    let libfoo = fixture_manifest("libfoo", "1.0.0");
+    let root = format!("libfoo/{}", libfoo.package.subpkg);
+    seed_installed(&state, &[libfoo, fixture_manifest("libbar", "2.0.0")]);
+    set_roots(&state, &[root.as_str()], &[]);
+
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "autoremove", "--dry-run",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert!(s.contains("libbar"), "libbar is unrooted and should be planned for removal: {s}");
+    assert!(!s.contains("libfoo"), "{root} is a root, libfoo must not be removed: {s}");
+}
+
 #[test]
 fn autoremove_holds_on_unresolvable_set_root() {
     let tmp = tempfile::tempdir().unwrap();

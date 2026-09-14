@@ -81,7 +81,10 @@ pub fn drop_roots(
 /// everything the set wanted. "Never act on absence of information."
 pub fn keep_names(roots: &Roots, chain: &RepoChain) -> Result<BTreeSet<String>, Error> {
     let merged = chain.merged_sets();
-    let mut keep: BTreeSet<String> = roots.packages().map(str::to_string).collect();
+    // `pkg install pkg/man` records the coordinate, and the orphan sweep
+    // matches package names: unsplit, that root anchored nothing.
+    let mut keep: BTreeSet<String> =
+        roots.packages().map(|p| pkg_set::split_package_member(p).0.to_string()).collect();
     for set in roots.sets() {
         if !merged.contains(set) {
             return Err(Error::Set(format!(
@@ -227,6 +230,17 @@ mod tests {
         assert!(keep.contains("vim"));
         assert!(keep.contains("gcc"));
         assert!(keep.contains("make"));
+    }
+
+    // `pkg install pkg/man` records the coordinate. Matched unsplit against
+    // package names it anchored nothing, and autoremove planned pkg itself.
+    #[test]
+    fn keep_names_splits_a_coordinate_package_root() {
+        let mut roots = Roots::default();
+        roots.add_package("vim/enhanced");
+        roots.add_package("coreutils/lang/de");
+        let keep = keep_names(&roots, &RepoChain::default()).unwrap();
+        assert_eq!(keep, ["coreutils".to_string(), "vim".to_string()].into_iter().collect());
     }
 
     #[test]
