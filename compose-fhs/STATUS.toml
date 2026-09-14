@@ -2,8 +2,17 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/compose-fhs.md"
 progress_pct = 100
-last_updated = "2026-09-12"
+last_updated = "2026-09-13"
 notes = """
+2026-09-13 (tests/vm.rs removed with test-vm): the Fedora-guest
+install test went with the retired test-vm harness. It pushed a host-side
+materialized tree into a non-urlinux guest and ran a mock pkg-cli, so it
+predated both the real pkg-cli and composed images that boot on their own.
+Real-guest install verification is ur-test's now -- a separate repo that
+boots published images and drives `pkg install` inside them.
+docs/components/compose-fhs.md's VM criterion is reworded to match. sha2 and
+hex stay as dev-deps: tests/buildroot.rs uses both.
+
 2026-09-12: `finalize` passes `SyncPolicy::Once` for every offline
 target and `PerFile` when `target_root` is `/`. A buildroot or image
 staging tree is not observed until finalize returns, so one `syncfs`
