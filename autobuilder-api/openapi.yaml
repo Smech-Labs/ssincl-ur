@@ -257,7 +257,8 @@ paths:
     get:
       summary: One artifact's bytes
       description: >
-        Served under the declared media type with nosniff and a sandbox CSP;
+        Served under the declared media type with nosniff and a bare sandbox
+        CSP, so text/html renders in an opaque origin with no script;
         application/octet-stream is served as an attachment.
       responses:
         '200':
@@ -1122,7 +1123,7 @@ components:
         size:       { type: integer, format: int64 }
         media_type:
           type: string
-          enum: [text/plain, application/json, image/png, image/jpeg, application/octet-stream]
+          enum: [text/plain, text/html, application/json, image/png, image/jpeg, application/octet-stream]
 
     ImageTestReport:
       type: object
