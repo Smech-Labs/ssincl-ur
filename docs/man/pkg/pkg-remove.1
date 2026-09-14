@@ -18,9 +18,17 @@ or a set reference
 The two kinds behave differently, deliberately.
 .TP
 .B A package name
-is expanded to its installed subpackages and removed. The selection root, if
-there was one, is dropped. No orphan sweep runs -- pruning what the removal
-orphaned is a separate decision, made with
+is expanded to its installed subpackages and removed. Every package root the
+removal leaves naming nothing installed is then dropped: the root for the name,
+a coordinate root such as
+.I vim/enhanced
+whose subpackage went, and the roots of dependents
+.B \-\-cascade
+took with it. A bare root stays while any of its subpackages is still
+installed, and
+.BR pkg-upgrade (1)
+reinstalls what that root still wants. No orphan sweep runs -- pruning what the
+removal orphaned is a separate decision, made with
 .BR pkg-autoremove (1).
 .TP
 .B A set reference
@@ -32,6 +40,16 @@ members are held alive by the root, not by having been named.
 A set never takes a repository qualifier;
 .B +dev-tools@Common
 is a grammar error.
+.PP
+Dropped package roots are listed on stderr as
+.RB \(dq "dropped selection root(s): ..." \(dq ,
+or
+.RB \(dq "would drop selection root(s): ..." \(dq
+under
+.BR \-\-dry\-run .
+Naming a package root that is not installed drops the root instead of refusing;
+that is how a root left dangling is cleared. A name that is neither installed
+nor a root is still an error.
 .PP
 Removing a package that was never a selection root is fine. Dropping a set that
 was never a root prints
