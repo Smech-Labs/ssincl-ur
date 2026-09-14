@@ -28,28 +28,53 @@ pub fn run(ctx: &Ctx, args: RemoveArgs) -> Result<(), Error> {
 
     // The root set the converge will run against once the requested drops
     // apply -- computed in memory so a dry run previews without persisting.
-    let mut effective_roots = {
+    let (mut effective_roots, installed) = {
         let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-        state.roots().clone()
+        let installed: BTreeSet<PackageId> = state
+            .list()
+            .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
+            .collect();
+        (state.roots().clone(), installed)
     };
     for s in &set_names {
         effective_roots.remove_set(s);
     }
-    for p in &pkg_names {
+
+    // A named root nothing installed answers to is dropped, not refused: it is
+    // the only handle on a dangling root, which a bare upgrade would reinstall.
+    let (mut pkg_roots, targets): (Vec<String>, Vec<String>) = pkg_names
+        .iter()
+        .cloned()
+        .partition(|n| effective_roots.contains_package(n) && expand_installed(&installed, n).is_err());
+    let removed = if targets.is_empty() {
+        BTreeSet::new()
+    } else {
+        remove_packages(ctx, &args, &targets)?
+    };
+    let remaining: BTreeSet<PackageId> = installed.difference(&removed).cloned().collect();
+    // Every root the removal empties goes, not just the names typed: a
+    // `vim/enhanced` root outliving `pkg remove vim`, or the root of a
+    // dependent --cascade took, would be reinstalled by the next upgrade.
+    pkg_roots.extend(crate::common::roots::emptied_package_roots(
+        &effective_roots,
+        &removed,
+        &remaining,
+    ));
+    for p in &pkg_roots {
         effective_roots.remove_package(p);
     }
 
-    if !pkg_names.is_empty() {
-        remove_packages(ctx, &args, &pkg_names)?;
-    }
-
     if !args.dry_run {
-        let dropped = crate::common::roots::drop_roots(ctx, &set_names, &pkg_names)?;
+        let dropped = crate::common::roots::drop_roots(ctx, &set_names, &pkg_roots)?;
         for s in &set_names {
             if !dropped.sets.contains(s) {
                 eprintln!("+{s} was not a selection root");
             }
         }
+    }
+    if !pkg_roots.is_empty() {
+        let verb = if args.dry_run { "would drop" } else { "dropped" };
+        eprintln!("{verb} selection root(s): {}", pkg_roots.join(", "));
     }
 
     // Dropping a set root can orphan its members; converge them away on the
@@ -62,8 +87,13 @@ pub fn run(ctx: &Ctx, args: RemoveArgs) -> Result<(), Error> {
 }
 
 /// The original package-removal flow: expand each name to its installed
-/// subpkgs, optionally grow the reverse-dep closure, and apply.
-fn remove_packages(ctx: &Ctx, args: &RemoveArgs, names: &[String]) -> Result<(), Error> {
+/// subpkgs, optionally grow the reverse-dep closure, and apply. Returns what
+/// the plan removes, which under `--dry-run` is what it would remove.
+fn remove_packages(
+    ctx: &Ctx,
+    args: &RemoveArgs,
+    names: &[String],
+) -> Result<BTreeSet<PackageId>, Error> {
     let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
     let manifests: Vec<(PackageId, Manifest)> = state
         .list()
@@ -109,7 +139,7 @@ fn remove_packages(ctx: &Ctx, args: &RemoveArgs, names: &[String]) -> Result<(),
         )));
     }
     if args.dry_run {
-        return Ok(());
+        return Ok(plan.closure.remove.iter().map(|s| s.id.clone()).collect());
     }
     use crate::common::confirm;
     confirm::gate(ctx, confirm::Op::Remove, args.force, confirm::plan_has_changes(&plan))?;
@@ -123,7 +153,7 @@ fn remove_packages(ctx: &Ctx, args: &RemoveArgs, names: &[String]) -> Result<(),
     p.done_with(format!("{} removed", result.removed.len()));
     println!("{}", super::install::render_result(&result, ctx.json));
     crate::common::triggers::report(&result.triggers_run);
-    Ok(())
+    Ok(result.removed.into_iter().map(|id| PackageId::new(id.name, id.subpkg)).collect())
 }
 
 /// Grow `seed` into its reverse-dependency closure: repeatedly add every

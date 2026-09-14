@@ -166,6 +166,28 @@ pub fn wanted_missing(
     Wanted { goals, held }
 }
 
+/// Package roots a removal leaves naming nothing installed: a coordinate
+/// whose subpkg went, a bare name with no subpkg left. A root the removal did
+/// not touch is left alone, dangling or not. `remaining` is what is installed
+/// once `removed` is gone.
+pub fn emptied_package_roots(
+    roots: &Roots,
+    removed: &BTreeSet<PackageId>,
+    remaining: &BTreeSet<PackageId>,
+) -> Vec<String> {
+    roots
+        .packages()
+        .filter(|p| match pkg_set::split_package_member(p) {
+            (name, Some(s)) => removed.contains(&PackageId::new(name, s)),
+            (name, None) => {
+                removed.iter().any(|id| id.name == name)
+                    && !remaining.iter().any(|id| id.name == name)
+            }
+        })
+        .map(str::to_string)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,6 +365,48 @@ mod tests {
             wanted(&roots, &RepoChain::default(), &["foo/bin"], &[]),
             (strings(&[]), strings(&[]))
         );
+    }
+
+    fn ids(v: &[&str]) -> BTreeSet<PackageId> {
+        v.iter()
+            .map(|i| {
+                let (n, s) = i.split_once('/').unwrap();
+                PackageId::new(n, s)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn emptied_package_roots_drops_a_bare_root_only_when_nothing_of_it_is_left() {
+        let mut roots = Roots::default();
+        roots.add_package("vim");
+        assert!(emptied_package_roots(&roots, &ids(&["vim/man"]), &ids(&["vim/bin"])).is_empty());
+        assert_eq!(
+            emptied_package_roots(&roots, &ids(&["vim/bin", "vim/man"]), &ids(&["htop/bin"])),
+            ["vim"]
+        );
+    }
+
+    #[test]
+    fn emptied_package_roots_drops_a_coordinate_root_whose_subpkg_went() {
+        let mut roots = Roots::default();
+        roots.add_package("vim/enhanced");
+        roots.add_package("vim/minimal");
+        assert_eq!(
+            emptied_package_roots(&roots, &ids(&["vim/enhanced"]), &ids(&["vim/minimal"])),
+            ["vim/enhanced"]
+        );
+    }
+
+    // What this removal emptied, nothing more: an already-dangling root is
+    // cleared by naming it, not swept up by an unrelated removal.
+    #[test]
+    fn emptied_package_roots_leaves_roots_the_removal_did_not_touch() {
+        let mut roots = Roots::default();
+        roots.add_package("ghost");
+        roots.add_package("ghost/bin");
+        roots.add_package("htop");
+        assert!(emptied_package_roots(&roots, &ids(&["vim/bin"]), &ids(&["htop/bin"])).is_empty());
     }
 
     fn ctx_at(state_root: &std::path::Path) -> Ctx {

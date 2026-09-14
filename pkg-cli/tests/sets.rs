@@ -296,6 +296,102 @@ fn autoremove_keeps_a_coordinate_package_root() {
     assert!(!s.contains("libfoo"), "{root} is a root, libfoo must not be removed: {s}");
 }
 
+fn repo_state(tmp: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let repo = tmp.join("repo");
+    let state = tmp.join("state");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    (repo, state)
+}
+
+// A root nothing installed answers to is dropped, not refused: it is the only
+// handle on a dangling root, which a bare upgrade would otherwise reinstall.
+#[test]
+fn remove_drops_a_named_root_that_nothing_installed_answers_to() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = repo_state(tmp.path());
+    seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0")]);
+    set_roots(&state, &["libfoo", "ghost/bin"], &[]);
+    let base =
+        ["--repo", repo.to_str().unwrap(), "--state-root", state.to_str().unwrap(), "remove", "ghost/bin"];
+
+    let out = run(&[&base[..], &["--dry-run"]].concat());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("would drop selection root(s): ghost/bin"), "{stderr}");
+    assert!(
+        pkg_state::open(&state).unwrap().roots().contains_package("ghost/bin"),
+        "a dry run persists nothing"
+    );
+
+    let out = run(&base);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("dropped selection root(s): ghost/bin"), "{stderr}");
+    let s = pkg_state::open(&state).unwrap();
+    assert!(!s.roots().contains_package("ghost/bin"));
+    assert!(s.roots().contains_package("libfoo"));
+    assert_eq!(s.list().count(), 1, "nothing was removed");
+}
+
+#[test]
+fn remove_still_refuses_a_name_that_is_neither_installed_nor_a_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = repo_state(tmp.path());
+    seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0")]);
+    set_roots(&state, &["libfoo"], &[]);
+
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "remove", "ghost", "--dry-run",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ghost is not installed"));
+}
+
+// Removing every subpkg of a name empties its bare root and a coordinate root
+// on it alike; a root on a package the removal leaves alone stays.
+#[test]
+fn remove_dry_run_previews_every_root_the_removal_empties() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = repo_state(tmp.path());
+    seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0"), fixture_manifest("libbar", "2.0.0")]);
+    set_roots(&state, &["libfoo", "libfoo/bin", "libbar"], &[]);
+
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "remove", "libfoo", "--dry-run",
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("would drop selection root(s): libfoo, libfoo/bin\n"), "{stderr}");
+}
+
+#[test]
+fn remove_cascade_drops_the_roots_of_the_dependents_it_takes() {
+    use pkg_format::{Capability, Namespace, ProvideAttrs};
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = repo_state(tmp.path());
+    let cap = Capability::new(Namespace::new("soname").unwrap(), "libfoo.so.1");
+    let mut libfoo = fixture_manifest("libfoo", "1.0.0");
+    libfoo.deps.provides.insert(cap.clone(), ProvideAttrs::default());
+    let mut app = fixture_manifest("app", "2.0.0");
+    app.deps.requires.insert(cap, "*".into());
+    seed_installed(&state, &[libfoo, app]);
+    set_roots(&state, &["app"], &[]);
+
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(),
+        "--state-root", state.to_str().unwrap(),
+        "remove", "libfoo", "--cascade", "--dry-run",
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("would drop selection root(s): app\n"), "{stderr}");
+}
+
 #[test]
 fn autoremove_holds_on_unresolvable_set_root() {
     let tmp = tempfile::tempdir().unwrap();
