@@ -38,7 +38,11 @@ pub use paths::{
 };
 pub use types::{
     ArtifactRef, AuditEntry, BuildMode, CheckCounts, CompositionDetail, CompositionSummary,
-    ImageBuildSummary, Job, JobFailureKind, JobId, JobKind, JobState, JobSubmitRequest,
+    IMAGE_TEST_REPORT_SCHEMA, ImageBuildSummary, ImageTestArtifact, ImageTestBuildSummary,
+    ImageTestBuildView, ImageTestCheck, ImageTestCheckRow, ImageTestCounts, ImageTestEnvironment,
+    ImageTestEnvironmentKind, ImageTestFile, ImageTestImage, ImageTestIngestResponse,
+    ImageTestReport, ImageTestRun, ImageTestRunSummary, ImageTestStatus, ImageTestTool,
+    Job, JobFailureKind, JobId, JobKind, JobState, JobSubmitRequest,
     RecipeDetail, RecipeFile, RecipeName,
     RecipeSummary, RegistryName, RegistryOrder, RegistrySummary, Run, RunId, RunSummary,
     SourceAttestationInput, SourceDiffEntry, SourceDiffFile, SourceDiffStat, SourceDiffStatus,

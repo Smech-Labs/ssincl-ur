@@ -11,6 +11,10 @@ pub const TOKEN_AUDIENCE: &str = "autobuilder-pipeline";
 /// recipe-level outcomes and authors candidate rules, while the
 /// higher-blast-radius rule lifecycle stays with `Admin`. See
 /// `docs/design/rbac.md` and `docs/design/autobuilder-pipeline.md#auth-model`.
+///
+/// `Tester` is one test host's credential: it publishes image test results
+/// and nothing else, and its `sub` is the host. See
+/// `docs/design/image-testing.md`.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
@@ -19,6 +23,7 @@ pub enum Role {
     Curator,
     Admin,
     Signer,
+    Tester,
 }
 
 /// Scope claim restricting which registries and stage repos a token

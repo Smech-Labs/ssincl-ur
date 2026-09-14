@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Declare a transparent `String` newtype with the standard wire-id
@@ -588,4 +590,185 @@ pub struct StageRepoIndex {
     pub targets_count: u64,
     pub data_blob_count: u64,
     pub runs_count: u64,
+}
+
+// -- Image test results. docs/design/image-testing.md. --
+
+/// The report schema this crate describes. A report carrying any other value
+/// is refused rather than misread.
+pub const IMAGE_TEST_REPORT_SCHEMA: u32 = 1;
+
+/// `Fail` means the image is wrong; `Error` means the check could not reach a
+/// verdict. Both fail the run.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageTestStatus {
+    Pass,
+    Fail,
+    Skip,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageTestEnvironmentKind {
+    Vm,
+    Container,
+    Hardware,
+}
+
+/// One file of the build under test, as its `image.json` lists it.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestFile {
+    pub path: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestImage {
+    pub composition: String,
+    pub build_id: String,
+    /// Whether the harness verified `image.json.sig` before testing.
+    /// Recorded and shown, not enforced.
+    pub signature_verified: bool,
+    pub files: Vec<ImageTestFile>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestTool {
+    pub name: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub details: BTreeMap<String, String>,
+}
+
+/// One named configuration on one host. `name` is what makes two runs
+/// comparable; `profile` records what was actually used and is never
+/// interpreted.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestEnvironment {
+    pub name: String,
+    pub kind: ImageTestEnvironmentKind,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub profile: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestCheck {
+    pub id: String,
+    pub family: String,
+    pub title: String,
+    pub status: ImageTestStatus,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub messages: Vec<String>,
+    /// Names from the run's `artifacts` that are this check's evidence.
+    #[serde(default)]
+    pub artifacts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestArtifact {
+    pub name: String,
+    pub sha256: String,
+    pub size: u64,
+    pub media_type: String,
+}
+
+/// What a test host publishes for one run. Counts and the verdict are not
+/// here: the daemon derives them from `checks`, so a report cannot disagree
+/// with itself.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestReport {
+    pub schema: u32,
+    pub run_id: String,
+    pub started_at: String,
+    pub finished_at: String,
+    pub image: ImageTestImage,
+    pub tool: ImageTestTool,
+    pub environment: ImageTestEnvironment,
+    pub checks: Vec<ImageTestCheck>,
+    #[serde(default)]
+    pub artifacts: Vec<ImageTestArtifact>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestCounts {
+    pub pass: u32,
+    pub fail: u32,
+    pub skip: u32,
+    pub error: u32,
+}
+
+/// The answer to publishing a report: which declared blobs still need
+/// uploading.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestIngestResponse {
+    pub run_id: String,
+    pub complete: bool,
+    pub missing: Vec<String>,
+}
+
+/// One run as the lists show it. `host` is the publishing token's `sub`.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestRunSummary {
+    pub run_id: String,
+    pub host: String,
+    pub composition: String,
+    pub build_id: String,
+    pub environment: String,
+    pub environment_kind: ImageTestEnvironmentKind,
+    pub started_at: String,
+    pub finished_at: String,
+    pub received_at: String,
+    pub signature_verified: bool,
+    pub counts: ImageTestCounts,
+    /// No `fail` and no `error` check.
+    pub passed: bool,
+    /// Every declared artifact is present.
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestRun {
+    pub summary: ImageTestRunSummary,
+    pub report: ImageTestReport,
+    pub artifacts_present: Vec<String>,
+}
+
+/// One build's headline. Counts are over `(host, environment)` pairs, each
+/// represented by its newest run; a build is never reduced to one pass.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestBuildSummary {
+    pub composition: String,
+    pub build_id: String,
+    pub reporting: u32,
+    pub passing: u32,
+    pub failing: u32,
+    pub incomplete: u32,
+    pub unverified: u32,
+    pub latest_report_at: String,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestCheckRow {
+    pub id: String,
+    pub family: String,
+    pub title: String,
+    /// One entry per run of the enclosing build view, in its order; `None`
+    /// where that run has no such check.
+    pub statuses: Vec<Option<ImageTestStatus>>,
+}
+
+/// One build's matrix: the newest run of every `(host, environment)` pair,
+/// and each check's status across them.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestBuildView {
+    pub composition: String,
+    pub build_id: String,
+    pub runs: Vec<ImageTestRunSummary>,
+    pub checks: Vec<ImageTestCheckRow>,
 }

@@ -2,8 +2,16 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-api.md"
 progress_pct = 95
-last_updated = "2026-09-12"
+last_updated = "2026-09-13"
 notes = """
+2026-09-13 (image test results): Role gains `tester`, and the image-test
+wire types land with their openapi.yaml paths and schemas
+(docs/design/image-testing.md): ImageTestReport and its parts, the ingest
+response, run summaries, the per-build headline and the build matrix. The
+drift fixtures populate every optional field and map (ImageTestTool.details
+is skip-serialized when empty, the same trap CheckCounts.extra was). Wire
+change is additive: a new role value and new endpoints.
+
 2026-09-12: RegistrySummary drops `seed` (Rust + openapi.yaml). dispatcher
 always sent an empty string; no client read it. Wire change: the key is
 gone from GET /api/v1/registries.

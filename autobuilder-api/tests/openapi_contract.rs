@@ -173,6 +173,7 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
             Role::Curator,
             Role::Admin,
             Role::Signer,
+            Role::Tester,
         ])),
     );
     m.insert(
@@ -433,6 +434,150 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         details: Some(serde_json::Value::Null),
     };
     m.insert(s("ApiError"), Shape::Object(keys(&err)));
+
+    m.insert(
+        s("ImageTestStatus"),
+        Shape::Enum(variants(&[
+            ImageTestStatus::Pass,
+            ImageTestStatus::Fail,
+            ImageTestStatus::Skip,
+            ImageTestStatus::Error,
+        ])),
+    );
+    m.insert(
+        s("ImageTestEnvironmentKind"),
+        Shape::Enum(variants(&[
+            ImageTestEnvironmentKind::Vm,
+            ImageTestEnvironmentKind::Container,
+            ImageTestEnvironmentKind::Hardware,
+        ])),
+    );
+
+    let tfile = ImageTestFile {
+        path: "generic-cloud.qcow2".into(),
+        sha256: "0".repeat(64),
+        size: 1,
+    };
+    m.insert(s("ImageTestFile"), Shape::Object(keys(&tfile)));
+
+    let timage = ImageTestImage {
+        composition: "generic-cloud".into(),
+        build_id: "b".into(),
+        signature_verified: true,
+        files: vec![tfile],
+    };
+    m.insert(s("ImageTestImage"), Shape::Object(keys(&timage)));
+
+    // Every map and list populated: an empty `details` is skipped on the
+    // wire and would hide from the shape comparison.
+    let ttool = ImageTestTool {
+        name: "ur-test".into(),
+        version: "0.1.0".into(),
+        details: [("qemu".to_string(), "10.1.0".to_string())].into_iter().collect(),
+    };
+    m.insert(s("ImageTestTool"), Shape::Object(keys(&ttool)));
+
+    let tenv = ImageTestEnvironment {
+        name: "q35-ovmf-4g".into(),
+        kind: ImageTestEnvironmentKind::Vm,
+        description: "d".into(),
+        profile: [("accel".to_string(), "kvm".to_string())].into_iter().collect(),
+    };
+    m.insert(s("ImageTestEnvironment"), Shape::Object(keys(&tenv)));
+
+    let tcheck = ImageTestCheck {
+        id: "boot.system-running".into(),
+        family: "boot".into(),
+        title: "t".into(),
+        status: ImageTestStatus::Pass,
+        duration_ms: 1,
+        messages: vec!["running".into()],
+        artifacts: vec!["serial.log".into()],
+    };
+    m.insert(s("ImageTestCheck"), Shape::Object(keys(&tcheck)));
+
+    let tartifact = ImageTestArtifact {
+        name: "serial.log".into(),
+        sha256: "1".repeat(64),
+        size: 1,
+        media_type: "text/plain".into(),
+    };
+    m.insert(s("ImageTestArtifact"), Shape::Object(keys(&tartifact)));
+
+    let treport = ImageTestReport {
+        schema: IMAGE_TEST_REPORT_SCHEMA,
+        run_id: "r".into(),
+        started_at: "t".into(),
+        finished_at: "t".into(),
+        image: timage,
+        tool: ttool,
+        environment: tenv,
+        checks: vec![tcheck],
+        artifacts: vec![tartifact],
+    };
+    m.insert(s("ImageTestReport"), Shape::Object(keys(&treport)));
+
+    let tcounts = ImageTestCounts { pass: 1, fail: 0, skip: 0, error: 0 };
+    m.insert(s("ImageTestCounts"), Shape::Object(keys(&tcounts)));
+
+    let tingest = ImageTestIngestResponse {
+        run_id: "r".into(),
+        complete: false,
+        missing: vec!["1".repeat(64)],
+    };
+    m.insert(s("ImageTestIngestResponse"), Shape::Object(keys(&tingest)));
+
+    let tsummary = ImageTestRunSummary {
+        run_id: "r".into(),
+        host: "h".into(),
+        composition: "c".into(),
+        build_id: "b".into(),
+        environment: "e".into(),
+        environment_kind: ImageTestEnvironmentKind::Vm,
+        started_at: "t".into(),
+        finished_at: "t".into(),
+        received_at: "t".into(),
+        signature_verified: true,
+        counts: tcounts,
+        passed: true,
+        complete: false,
+    };
+    m.insert(s("ImageTestRunSummary"), Shape::Object(keys(&tsummary)));
+
+    let trun = ImageTestRun {
+        summary: tsummary.clone(),
+        report: treport,
+        artifacts_present: vec!["serial.log".into()],
+    };
+    m.insert(s("ImageTestRun"), Shape::Object(keys(&trun)));
+
+    let tbuild = ImageTestBuildSummary {
+        composition: "c".into(),
+        build_id: "b".into(),
+        reporting: 2,
+        passing: 1,
+        failing: 1,
+        incomplete: 0,
+        unverified: 0,
+        latest_report_at: "t".into(),
+    };
+    m.insert(s("ImageTestBuildSummary"), Shape::Object(keys(&tbuild)));
+
+    let trow = ImageTestCheckRow {
+        id: "boot.system-running".into(),
+        family: "boot".into(),
+        title: "t".into(),
+        statuses: vec![Some(ImageTestStatus::Pass), None],
+    };
+    m.insert(s("ImageTestCheckRow"), Shape::Object(keys(&trow)));
+
+    let tview = ImageTestBuildView {
+        composition: "c".into(),
+        build_id: "b".into(),
+        runs: vec![tsummary],
+        checks: vec![trow],
+    };
+    m.insert(s("ImageTestBuildView"), Shape::Object(keys(&tview)));
 
     m
 }
