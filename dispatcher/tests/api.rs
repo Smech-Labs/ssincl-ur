@@ -86,10 +86,14 @@ fn now_secs() -> i64 {
 }
 
 fn mint_token(role: Role) -> String {
+    mint_token_for(role, "tester")
+}
+
+fn mint_token_for(role: Role, sub: &str) -> String {
     let (sk, _) = keypair();
     let now = now_secs();
     let claims = TokenClaims {
-        sub: "tester".into(),
+        sub: sub.into(),
         role,
         scope: Scope::unrestricted(),
         iat: now - 30,
@@ -4306,4 +4310,331 @@ async fn composing_drives_the_executor_and_does_not_leave_the_job_pending() {
         left_pending,
         "the compose job never left Pending -- dispatch persisted it but nothing ran it"
     );
+}
+
+// -- Image test results (docs/design/image-testing.md) ------------------
+
+const ITEST_BUILD: &str = "01K4ZNDBMQSQN1EGQHRK0P23Q0";
+const ITEST_RUN_A: &str = "01K4ZQ3VZ8K6H3T1Y0B7C4D5E6";
+const ITEST_RUN_B: &str = "01K4ZQ3VZ8K6H3T1Y0B7C4D5E7";
+const ITEST_RUN_C: &str = "01K4ZQ3VZ8K6H3T1Y0B7C4D5E8";
+const ITEST_DISK: &[u8] = b"not really a disk image";
+const SERIAL_LOG: &[u8] = b"[    0.000000] Linux version 7.1\nReached target multi-user.target\n";
+
+fn publish_itest_build(fx: &Fixture) {
+    let dir = fx
+        .state_dir
+        .parent()
+        .unwrap()
+        .join("images/generic-cloud/builds")
+        .join(ITEST_BUILD);
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = serde_json::json!({
+        "schema": 1,
+        "composition": "generic-cloud",
+        "type": "disk",
+        "build_id": ITEST_BUILD,
+        "run_id": "r-compose",
+        "started_at": "2026-09-13T09:00:00Z",
+        "finished_at": "2026-09-13T09:10:00Z",
+        "composition_sha256": "aa",
+        "closure": [],
+        "artifact": "generic-cloud.qcow2",
+        "files": [{ "path": "generic-cloud.qcow2", "sha256": sha256_hex(ITEST_DISK), "size": ITEST_DISK.len() }],
+        "total_bytes": ITEST_DISK.len(),
+    });
+    fs::write(dir.join("image.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
+fn itest_report(run_id: &str, build_id: &str, update: &str, finished_at: &str) -> serde_json::Value {
+    serde_json::json!({
+        "schema": 1,
+        "run_id": run_id,
+        "started_at": "2026-09-13T10:00:00Z",
+        "finished_at": finished_at,
+        "image": {
+            "composition": "generic-cloud",
+            "build_id": build_id,
+            "signature_verified": true,
+            "files": [{ "path": "generic-cloud.qcow2", "sha256": sha256_hex(ITEST_DISK), "size": ITEST_DISK.len() }],
+        },
+        "tool": { "name": "ur-test", "version": "0.1.0" },
+        "environment": { "name": "q35-ovmf", "kind": "vm", "description": "qemu", "profile": { "accel": "kvm" } },
+        "checks": [
+            { "id": "boot.system-running", "family": "boot", "title": "running", "status": "pass",
+              "duration_ms": 10, "messages": ["running"], "artifacts": ["serial.log"] },
+            { "id": "net.pkg-update", "family": "net", "title": "pkg update", "status": update, "duration_ms": 20 },
+        ],
+        "artifacts": [
+            { "name": "serial.log", "sha256": sha256_hex(SERIAL_LOG), "size": SERIAL_LOG.len(), "media_type": "text/plain" },
+        ],
+    })
+}
+
+fn run_uri(run_id: &str) -> String {
+    format!("/api/v1/image-tests/runs/{run_id}")
+}
+
+fn blob_uri(bytes: &[u8]) -> String {
+    format!("/api/v1/image-tests/blobs/{}", sha256_hex(bytes))
+}
+
+async fn itest_put(fx: &Fixture, uri: &str, token: &str, body: Vec<u8>) -> (StatusCode, Vec<u8>) {
+    let req = Request::builder()
+        .method("PUT")
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(body))
+        .unwrap();
+    send(fx.router.clone(), req).await
+}
+
+async fn itest_get(fx: &Fixture, uri: &str, token: &str) -> (StatusCode, Vec<u8>) {
+    let req = Request::builder()
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    send(fx.router.clone(), req).await
+}
+
+fn json_bytes(v: &serde_json::Value) -> Vec<u8> {
+    serde_json::to_vec(v).unwrap()
+}
+
+#[tokio::test]
+async fn image_test_run_is_published_then_completed_by_its_blob() {
+    let fx = build_fixture();
+    publish_itest_build(&fx);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let viewer = mint_token(Role::Viewer);
+    let report = itest_report(ITEST_RUN_A, ITEST_BUILD, "fail", "2026-09-13T10:01:00Z");
+
+    let (status, body) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+    let ingest: autobuilder_api::ImageTestIngestResponse = serde_json::from_slice(&body).unwrap();
+    assert!(!ingest.complete);
+    assert_eq!(ingest.missing, vec![sha256_hex(SERIAL_LOG)]);
+
+    // Re-serialized differently, still identical: the comparison is over the
+    // parsed report, not its bytes.
+    let pretty = serde_json::to_vec_pretty(&report).unwrap();
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, pretty).await;
+    assert_eq!(status, StatusCode::OK, "an identical replay changes nothing");
+
+    let (status, body) = itest_get(&fx, &run_uri(ITEST_RUN_A), &viewer).await;
+    assert_eq!(status, StatusCode::OK);
+    let run: autobuilder_api::ImageTestRun = serde_json::from_slice(&body).unwrap();
+    assert_eq!(run.summary.host, "lab-1");
+    assert_eq!((run.summary.counts.pass, run.summary.counts.fail), (1, 1));
+    assert!(!run.summary.passed);
+    assert!(!run.summary.complete);
+    assert!(run.artifacts_present.is_empty());
+
+    let (status, _) = itest_put(&fx, &blob_uri(SERIAL_LOG), &lab1, SERIAL_LOG.to_vec()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = itest_put(&fx, &blob_uri(SERIAL_LOG), &lab1, SERIAL_LOG.to_vec()).await;
+    assert_eq!(status, StatusCode::OK, "an uploaded blob is not taken twice");
+
+    let (_, body) = itest_get(&fx, &run_uri(ITEST_RUN_A), &viewer).await;
+    let run: autobuilder_api::ImageTestRun = serde_json::from_slice(&body).unwrap();
+    assert!(run.summary.complete);
+    assert_eq!(run.artifacts_present, vec!["serial.log".to_string()]);
+
+    let req = Request::builder()
+        .uri(format!("{}/artifacts/serial.log", run_uri(ITEST_RUN_A)))
+        .header(header::AUTHORIZATION, format!("Bearer {viewer}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = fx.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let h = resp.headers().clone();
+    assert_eq!(h[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(h[header::CONTENT_SECURITY_POLICY], "sandbox");
+    let bytes = resp.collect().await.unwrap().to_bytes();
+    assert_eq!(&bytes[..], SERIAL_LOG);
+}
+
+#[tokio::test]
+async fn image_test_publishing_takes_a_tester_token_named_for_its_host() {
+    let fx = build_fixture();
+    publish_itest_build(&fx);
+    let body = json_bytes(&itest_report(ITEST_RUN_A, ITEST_BUILD, "pass", "2026-09-13T10:01:00Z"));
+    for role in [Role::Viewer, Role::Operator, Role::Admin, Role::Signer] {
+        let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_A), &mint_token(role), body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{role:?} must not publish");
+    }
+    let unnamed = mint_token_for(Role::Tester, "Lab 1");
+    let (status, err) = itest_put(&fx, &run_uri(ITEST_RUN_A), &unnamed, body.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(String::from_utf8_lossy(&err).contains("host name"));
+
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let (status, _) = itest_get(&fx, "/api/v1/image-tests/runs", &lab1).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a tester token reads nothing");
+}
+
+#[tokio::test]
+async fn image_test_run_ids_are_immutable() {
+    let fx = build_fixture();
+    publish_itest_build(&fx);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let first = itest_report(ITEST_RUN_A, ITEST_BUILD, "fail", "2026-09-13T10:01:00Z");
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&first)).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let retold = itest_report(ITEST_RUN_A, ITEST_BUILD, "pass", "2026-09-13T10:01:00Z");
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&retold)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "a re-test is a new run id");
+
+    let lab2 = mint_token_for(Role::Tester, "lab-2");
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab2, json_bytes(&first)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "one host cannot claim another's run");
+}
+
+#[tokio::test]
+async fn image_test_report_must_name_a_published_build_and_its_files() {
+    let fx = build_fixture();
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let report = itest_report(ITEST_RUN_A, ITEST_BUILD, "pass", "2026-09-13T10:01:00Z");
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "no such build yet");
+
+    publish_itest_build(&fx);
+    let mut other = report.clone();
+    other["image"]["files"][0]["sha256"] = serde_json::json!("f".repeat(64));
+    let (status, body) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&other)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", String::from_utf8_lossy(&body));
+
+    let mut future = report.clone();
+    future["schema"] = serde_json::json!(2);
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&future)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // A build retention has removed is told apart from one that never existed
+    // by the compose job that produced it.
+    let reaped = "01K4ZNDBMQSQN1EGQHRK0P23Q1";
+    fx.state
+        .create_run(&Run {
+            id: "r-reaped".into(),
+            trigger: Trigger::Scheduled,
+            mode: BuildMode::Release,
+            kind: JobKind::Compose,
+            registry: "_composition".into(),
+            registry_sha: "aa".into(),
+            stage_repo: "none".into(),
+            started_at: "2026-09-12T00:00:00Z".into(),
+            finished_at: Some("2026-09-12T00:10:00Z".into()),
+            summary: RunSummary {
+                layers_total: 1,
+                layers_done: 1,
+                recipes_total: 1,
+                recipes_ok: 1,
+                recipes_fail: 0,
+                recipes_skip: 0,
+            },
+            recipe_path: None,
+        })
+        .unwrap();
+    fx.state
+        .create_job(&Job {
+            id: reaped.into(),
+            run_id: "r-reaped".into(),
+            recipe: "generic-cloud".into(),
+            kind: JobKind::Compose,
+            layer: 0,
+            state: JobState::Succeeded,
+            started_at: Some("2026-09-12T00:00:00Z".into()),
+            finished_at: Some("2026-09-12T00:10:00Z".into()),
+            duration_s: Some(600),
+            artifacts: Vec::new(),
+            log_path: None,
+            failure_kind: None,
+            version: String::new(),
+            release: 0,
+            check: None,
+        })
+        .unwrap();
+    let gone = itest_report(ITEST_RUN_B, reaped, "pass", "2026-09-13T10:01:00Z");
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_B), &lab1, json_bytes(&gone)).await;
+    assert_eq!(status, StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn image_test_blobs_are_taken_only_when_declared_and_intact() {
+    let fx = build_fixture();
+    publish_itest_build(&fx);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let report = itest_report(ITEST_RUN_A, ITEST_BUILD, "pass", "2026-09-13T10:01:00Z");
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let lab2 = mint_token_for(Role::Tester, "lab-2");
+    let (status, _) = itest_put(&fx, &blob_uri(SERIAL_LOG), &lab2, SERIAL_LOG.to_vec()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "lab-2 declared no such blob");
+
+    let mut forged = SERIAL_LOG.to_vec();
+    forged[0] = b'!';
+    let (status, _) = itest_put(&fx, &blob_uri(SERIAL_LOG), &lab1, forged).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "bytes that do not hash to the path");
+
+    let (status, _) = itest_put(&fx, &blob_uri(b"never declared"), &lab1, b"never declared".to_vec()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = itest_put(&fx, "/api/v1/image-tests/blobs/NOTHEX", &lab1, Vec::new()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (_, body) = itest_get(&fx, &run_uri(ITEST_RUN_A), &mint_token(Role::Viewer)).await;
+    let run: autobuilder_api::ImageTestRun = serde_json::from_slice(&body).unwrap();
+    assert!(!run.summary.complete, "nothing refused was stored");
+}
+
+#[tokio::test]
+async fn image_test_build_view_counts_hosts_not_runs() {
+    let fx = build_fixture();
+    publish_itest_build(&fx);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let lab2 = mint_token_for(Role::Tester, "lab-2");
+    let viewer = mint_token(Role::Viewer);
+    for (token, run_id, update, finished) in [
+        (&lab1, ITEST_RUN_A, "fail", "2026-09-13T10:01:00Z"),
+        (&lab1, ITEST_RUN_B, "pass", "2026-09-13T11:01:00Z"),
+        (&lab2, ITEST_RUN_C, "fail", "2026-09-13T10:30:00Z"),
+    ] {
+        let report = itest_report(run_id, ITEST_BUILD, update, finished);
+        let (status, _) = itest_put(&fx, &run_uri(run_id), token, json_bytes(&report)).await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+
+    let uri = format!("/api/v1/image-tests/builds/generic-cloud/{ITEST_BUILD}");
+    let (status, body) = itest_get(&fx, &uri, &viewer).await;
+    assert_eq!(status, StatusCode::OK);
+    let view: autobuilder_api::ImageTestBuildView = serde_json::from_slice(&body).unwrap();
+    let runs: Vec<(&str, &str)> = view
+        .runs
+        .iter()
+        .map(|r| (r.host.as_str(), r.run_id.as_str()))
+        .collect();
+    assert_eq!(runs, vec![("lab-1", ITEST_RUN_B), ("lab-2", ITEST_RUN_C)], "lab-1's older run is history");
+    let update = view.checks.iter().find(|c| c.id == "net.pkg-update").unwrap();
+    assert_eq!(
+        update.statuses,
+        vec![
+            Some(autobuilder_api::ImageTestStatus::Pass),
+            Some(autobuilder_api::ImageTestStatus::Fail)
+        ]
+    );
+
+    let (_, body) = itest_get(&fx, "/api/v1/image-tests/builds?composition=generic-cloud", &viewer).await;
+    let builds: Vec<autobuilder_api::ImageTestBuildSummary> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(builds.len(), 1);
+    let b = &builds[0];
+    assert_eq!((b.reporting, b.passing, b.failing), (2, 1, 1), "passes on 1 of 2, not a pass");
+    assert_eq!(b.incomplete, 2, "no serial log was uploaded");
+
+    let (_, body) = itest_get(&fx, "/api/v1/image-tests/runs?host=lab-1", &viewer).await;
+    let listed: Vec<autobuilder_api::ImageTestRunSummary> = serde_json::from_slice(&body).unwrap();
+    let ids: Vec<&str> = listed.iter().map(|r| r.run_id.as_str()).collect();
+    assert_eq!(ids, vec![ITEST_RUN_B, ITEST_RUN_A]);
 }

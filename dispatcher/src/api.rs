@@ -53,6 +53,8 @@ use crate::executor::LayerExecutor;
 use crate::scheduler::{DispatchRequest, Scheduler};
 use crate::state::{JobFilter, StateStore};
 
+mod image_tests;
+
 /// Application state shared with every handler. All fields are
 /// reference-counted; `AppState` clones are cheap.
 #[derive(Clone)]
@@ -168,6 +170,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/audit", get(audit_tail))
         .route("/api/v1/source-diff/stat", get(source_diff_stat))
         .route("/api/v1/source-diff/file", get(source_diff_file))
+        .merge(image_tests::routes())
         .with_state(state)
 }
 
