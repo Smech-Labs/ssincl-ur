@@ -7,6 +7,7 @@ use dispatch_tui::ops::bless;
 use dispatch_tui::ops::compare;
 use dispatch_tui::ops::key::{self, Need};
 use dispatch_tui::ops::maint::{self, Action};
+use dispatch_tui::ops::retract::{self, Nvra, Scope};
 use dispatch_tui::ops::services;
 use dispatch_tui::ops::verify;
 use dispatch_tui::term;
@@ -43,6 +44,17 @@ usage: dispatch-tui [--root PATH] [<command>]
                         adds payload hashing; full = every NVR. --contents
                         also hashes each file inside every payload, which
                         costs hours rather than minutes.
+  retract <repo> <name> every build of <name> the repo's metadata names,
+                        and which subpackages are on disk or current
+  retract <repo> <name> <version>-<release> <arch>
+                        drop that build from archive.json and targets.json,
+                        delete any pkg-meta left of it, and re-sign with the
+                        repo's gated seed. Prints the plan and stops unless
+                        --yes.
+  retract-missing       run the quick verify, then retract every build whose
+                        pkg-meta are all gone from disk. A build with any
+                        subpackage still on disk is refused, not taken.
+                        Prints the plans and stops unless --yes.
   version
 
 Every maintenance verb prints its plan and stops. Add --yes to run it, and
@@ -75,6 +87,8 @@ fn main() -> ExitCode {
         Some("status") => status(&api),
         Some("reload") => reload(&api),
         Some("verify") => verify(&layout, &args[1..]),
+        Some("retract") => retract_cmd(&api, &layout, &args[1..]),
+        Some("retract-missing") => retract_missing(&api, &layout, &args[1..]),
         Some("compare") => compare_rounds(&layout, &args[1..]),
         Some("bless") => bless_generation(&api, &layout, &args[1..]),
         Some("maint") => maint_list(&api),
@@ -656,6 +670,196 @@ fn maint_run(api: &dyn MaintApi, repo: &str, action: Action, rest: &[String]) ->
         }
         Err(e) => {
             eprintln!("dispatch-tui: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn retract_cmd(api: &dyn LayoutApi, layout: &deploy_env::Layout, rest: &[String]) -> ExitCode {
+    let yes = rest.iter().any(|a| a == "--yes");
+    let pos: Vec<&str> = rest
+        .iter()
+        .filter(|a| !a.starts_with("--"))
+        .map(String::as_str)
+        .collect();
+    let topo = match dispatch_tui::ops::topology::read(layout) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match pos.as_slice() {
+        [repo, name] => retract_list(&topo, repo, name),
+        [repo, name, vr, arch] => {
+            let Some((version, release)) = vr
+                .rsplit_once('-')
+                .and_then(|(v, r)| r.parse().ok().map(|r| (v, r)))
+            else {
+                eprintln!("dispatch-tui: '{vr}' is not <version>-<release>");
+                return ExitCode::FAILURE;
+            };
+            let nvra = Nvra {
+                name: name.to_string(),
+                version: version.to_string(),
+                release,
+                arch: arch.to_string(),
+            };
+            let snap = match api.snapshot() {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("dispatch-tui: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let plan = match retract::plan(&topo, &snap, repo, &nvra, Scope::Whole) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("dispatch-tui: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            print_retract_plan(&plan);
+            if !yes {
+                println!("\nnothing done. add --yes to run it.");
+                return ExitCode::SUCCESS;
+            }
+            apply_retract(&plan)
+        }
+        _ => {
+            eprintln!("dispatch-tui: retract needs <repo> <name> [<version>-<release> <arch>]");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn retract_list(topo: &dispatch_tui::ops::topology::Topology, repo: &str, name: &str) -> ExitCode {
+    let Some(t) = topo.get(repo) else {
+        let known: Vec<&str> = topo.stage_repos.iter().map(|r| r.name.as_str()).collect();
+        eprintln!(
+            "dispatch-tui: {repo} is not in the topology. Known repos: {}",
+            known.join(", ")
+        );
+        return ExitCode::FAILURE;
+    };
+    let builds = match retract::lookup(&t.root, name) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if builds.is_empty() {
+        println!("{repo} names no build of {name}");
+        return ExitCode::SUCCESS;
+    }
+    for b in &builds {
+        let total = b.subpkgs.len();
+        let disk = match b.on_disk() {
+            n if n == total => "on disk".to_string(),
+            0 => "MISSING from disk".to_string(),
+            n => format!("{n} of {total} on disk"),
+        };
+        let state = if b.current() > 0 {
+            "current"
+        } else {
+            "superseded"
+        };
+        println!(
+            "{}-{} {}  {state}, {disk}",
+            b.nvra.version, b.nvra.release, b.nvra.arch
+        );
+        for s in &b.subpkgs {
+            println!(
+                "    {:<14} {}{}",
+                s.name(),
+                if s.on_disk { "on disk" } else { "missing" },
+                if s.current { ", current" } else { "" }
+            );
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn retract_missing(api: &dyn LayoutApi, layout: &deploy_env::Layout, rest: &[String]) -> ExitCode {
+    let yes = rest.iter().any(|a| a == "--yes");
+    let report = match verify::run(layout, &verify::Options::quick(), &mut |_| {}) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let builds = retract::missing_builds(report.missing());
+    if builds.is_empty() {
+        println!("verify found no pkg-meta missing from disk");
+        return ExitCode::SUCCESS;
+    }
+    let (topo, snap) = match (dispatch_tui::ops::topology::read(layout), api.snapshot()) {
+        (Ok(t), Ok(s)) => (t, s),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut plans = Vec::new();
+    let mut refused = 0usize;
+    for (repo, nvra) in &builds {
+        match retract::plan(&topo, &snap, repo, nvra, Scope::Missing) {
+            Ok(p) => {
+                print_retract_plan(&p);
+                plans.push(p);
+            }
+            Err(e) => {
+                println!("skip {nvra} in {repo}: {e}");
+                refused += 1;
+            }
+        }
+    }
+    if !yes {
+        println!(
+            "\nnothing done. add --yes to run {} retraction(s).",
+            plans.len()
+        );
+        return if refused == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    let failed = plans
+        .iter()
+        .filter(|p| apply_retract(p) != ExitCode::SUCCESS)
+        .count();
+    if failed + refused == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn print_retract_plan(p: &retract::Plan) {
+    println!("retract {} from {}", p.build.nvra, p.repo);
+    for n in &p.notes {
+        println!("  - {n}");
+    }
+}
+
+fn apply_retract(p: &retract::Plan) -> ExitCode {
+    match retract::apply(p) {
+        Ok(o) => {
+            println!(
+                "retracted {} from {}: {} key(s), {} file(s) removed",
+                o.nvra,
+                o.repo,
+                o.removed_keys.len(),
+                o.removed_files.len()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("dispatch-tui: {} in {}: {e}", p.build.nvra, p.repo);
             ExitCode::FAILURE
         }
     }
