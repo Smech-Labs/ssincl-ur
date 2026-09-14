@@ -72,6 +72,17 @@ Minimal guarantees on FHS install:
 
 This is honest positioning: FHS install mode trades atomicity for compatibility. If you want bulletproof rollback, the slice composition target gives it.
 
+### A path that changes type
+
+An upgrade may turn a directory into a non-directory or back: xkeyboard-config 2.45 replaced the `/usr/share/X11/xkb` directory with a symlink to `/usr/share/xkeyboard-config-2`. `rename(2)` cannot put one over the other, so such a path is swapped in with `RENAME_EXCHANGE` and never goes missing; where the filesystem cannot exchange, the old entry is cleared and the new one renamed into the gap.
+
+Either way the old entry is deleted before the metadata commit, so every change is decided before anything moves:
+
+- What gets deleted must be the leaving packages' to give up. A file a package that stays installed still ships, or a file no package owns, refuses the whole transaction with rootfs untouched. Unlisted directories are scaffolding and give way.
+- `--force` does not cover this refusal. It is not a GC blocker with a known risk to accept; it is data pkg would destroy. The operator moves the file aside and retries.
+- A directory landing on a symlink to a directory that is not leaving (`/usr/lib64 -> lib`) is no change: the files install through the link, as they always have.
+- Nothing below a path that changed type is touched afterwards. The post-commit unlink walk and edited-config diversion both skip it, since a symlink there now points somewhere the old manifest never meant.
+
 ## Removal: GC-style safety
 
 Refuse to remove a package whose libraries are still referenced. Three classes of "roots":

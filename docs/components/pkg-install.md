@@ -184,6 +184,18 @@ two-phase-install contract.
   digest alone: two candidates sharing a payload is exactly the case that
   produces these pairs, and answering with the other one silently re-records
   the label the resolver rejected.
+- **A path that changes type is decided before anything moves.** After
+  extraction and before the first rename, apply walks staging against
+  rootfs and collects every path whose type changes (directory <->
+  non-directory). If what a change would delete is not the leaving
+  packages' to give up -- a file a staying package ships, or a file no
+  package owns -- apply returns `Error::Obstructed { path, obstruction,
+  reason }` with rootfs and state untouched. `--force` does not override
+  it. A changed path is promoted with `RENAME_EXCHANGE` (clear-then-rename
+  where unsupported), and the unlink walk and `/etc` diversion skip
+  everything below it. A staged directory over a symlink to a directory
+  that is not leaving merges through the link. Rationale in
+  [`install.md`](../design/install.md) "A path that changes type".
 - Triggers run after commit; trigger failures are surfaced as warnings but don't roll back.
 - `--force` (via `apply_with` + `ApplyOptions { force: true }`) is the only way to override GC blockers; overridden blockers are recorded on `TxResult.overridden_blockers`, never silenced.
 - **`--force` spans both phases.** It is one operator flag with one meaning (["The one override"](../design/install.md)), and the two phases refuse for different reasons: resolution refuses over the dependency graph, apply refuses over live GC state. A caller passing `ApplyOptions { force }` must pass the same `PlanOptions { force }`, or the operator gets a refusal their flag was supposed to cover. Both halves report what they overrode -- `Plan.relaxed` before the prompt, `TxResult.overridden_blockers` after the fact.
@@ -194,6 +206,15 @@ two-phase-install contract.
   same-digest upgrade pair: zero fetches, zero `estimated_disk`, no GC
   candidate, and an apply against an empty payload store that still moves
   the label and leaves the files untouched.
+- **Path type transformations:** the full matrix. Seven shapes -- absent,
+  regular file, symlink to a file, symlink to a directory, dangling
+  symlink, empty directory, populated directory -- on each side of the
+  transaction, every pair except absent -> absent, each as a same-package
+  upgrade and as a two-package hand-off, under `/usr` and under `/etc`.
+  Each cell asserts rootfs equals the incoming manifest exactly: nothing
+  left over, nothing lost. A guard test fails when a shape pair has no
+  cell. Plus the refusals (rootfs and state untouched) and merge-through
+  for a staying and an unowned symlink.
 - **VM integration:** real install/remove/upgrade on a Fedora VM with hand-rolled packages.
 - **Crash recovery:** SIGKILL at every transition point; verify state recovers to a coherent point.
 - **Property-based:** random goal sequences preserve invariants (no orphaned files, no dangling state).
