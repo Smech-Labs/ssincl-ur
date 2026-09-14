@@ -201,6 +201,18 @@ build_id = "abcdef0123...456"   # optional; present only on ELF with a build-id
 - **Already-stripped ELF** (no debug sections) -- no `.debug`
   produced; the binary is left as-is and stays in its normal
   subpackage. A no-op, not an error.
+- **Hardlinked binaries** -- one inode installed under several
+  names (qttools ships `qtdiag` and `qtdiag6` that way) is separated
+  **once**, under the first name in install-path order.
+  `.gnu_debuglink` lives in the inode, not in the name, so a second
+  pass finds an already-stripped binary, writes a stub `.debug`, and
+  repoints *every* name at that stub -- orphaning the real debug file
+  the first pass wrote, with both tools reporting success. The other
+  names ship no `.debug` of their own: they resolve through the one
+  the shared debuglink names and through the single `.build-id`
+  symlink. Byte-identical files at *distinct* inodes (glibc's
+  `getconf` spec helpers) are deliberately not folded together --
+  each is its own file once installed and gets its own `.debug`.
 - **ELF lacking a build-id** -- both toolchains are configured to emit
   one (`[env.repro] ldflags_prepend` for C/C++, `rustflags_prepend`
   for Rust; see [`toolchain-flags.md`](toolchain-flags.md)), so this
