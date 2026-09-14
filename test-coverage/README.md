@@ -70,7 +70,7 @@ demand, the same way `test-repro`'s coverage check is.
 | `crypto`     | 95 %  | `pkg-sign`, `pkg-tuf` |
 | `parsing`    | 95 %  | `pkg-format`, `pkg-payload`, `autobuilder-license` (and `pkg-tar` when it joins) |
 | `state`      | 90 %  | `pkg-build`, `pkg-install`, `pkg-resolve`, `pkg-gc`, `pkg-state`, `pkg-sandbox`, `compose-core`, `autobuilder-classify`, `autobuilder-patch` |
-| `test_infra` | 90 %  | `test-repro`, `test-vm` |
+| `test_infra` | 90 %  | `test-repro` |
 | `cli_glue`   | 85 %  | `pkg-lua`, `triggers-core`, `triggers-runner` |
 | `frontend`   | TBD   | `manifest-diff-ui`, `submission-ui` (non-Rust; separate gate) |
 

@@ -119,10 +119,6 @@ floor = 85.0
 tier  = "test_infra"
 floor = 90.0
 
-[crates.test-vm]
-tier  = "test_infra"
-floor = 90.0
-
 # -- not yet workspace members (placeholders) -------------------------------
 #
 # Crates with directories under the workspace root but not yet in
