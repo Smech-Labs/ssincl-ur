@@ -198,6 +198,7 @@ upload never becomes a blob.
 | `environment.kind` | `vm`, `container`, or `hardware`. |
 | `environment.description` | One human line. |
 | `environment.profile` | Free string map describing the configuration: CPU model, accelerator actually used (not requested), memory, vcpus, firmware, disk bus. Shown as a table and compared across hosts; never interpreted. |
+| `checks` | At least one: a run with no checks has no verdict. |
 | `checks[].id` | Stable identifier, `^[a-z0-9][a-z0-9._-]{0,127}$`, unique within the run. Rows of the build matrix are keyed on it. |
 | `checks[].family`, `title` | Grouping and a human line. |
 | `checks[].status` | `pass`, `fail`, `skip` or `error`. `fail` means the image is wrong; `error` means the check could not reach a verdict. Both fail the run. |
