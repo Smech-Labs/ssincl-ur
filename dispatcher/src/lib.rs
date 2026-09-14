@@ -67,6 +67,7 @@ mod worker_pipeline;
 mod worker_subprocess;
 
 pub use api::{ApiErr, AppState, routes};
+pub use image_tests::is_host_name as is_image_test_host_name;
 pub use auth::{AuthorizationDecision, TokenVerifier};
 pub use auth_paseto::PasetoTokenVerifier;
 pub use attestation::{AttestationInput, emit as emit_attestation};

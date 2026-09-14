@@ -2,8 +2,43 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-09-09"
+last_updated = "2026-09-13"
 notes = """
+2026-09-13 (image test results): test hosts running ur-test publish
+results for published image builds (docs/design/image-testing.md).
+
+PUT /api/v1/image-tests/runs/{run_id} validates the report (schema 1, the
+limits, a closed script-free media-type list), checks image.files against
+the build's own image.json (422 on mismatch, 404 for an unknown build, 410
+when the build's compose job exists but retention removed its directory),
+and records it immutably: an identical replay from the same host is 200,
+anything else under that id 409. It answers with the artifact sha256s the
+store lacks. PUT /api/v1/image-tests/blobs/{sha} streams one in, hashing to
+a temporary file and renaming only on a digest and size match, and only for
+a blob a run of the same host declares. Reads: run list, one run, artifact
+bytes (nosniff, sandbox CSP, octet-stream as an attachment), per-build
+headlines and the build matrix, which count (host, environment) pairs by
+their newest run -- a build is never reduced to one pass.
+
+`tester` is a new orthogonal role whose token sub is the host; the ingest
+refuses a sub that is not a host name and token-mint refuses to mint one.
+Migration v20 adds image_test_runs/checks/artifacts with cascades. Blobs
+live content-addressed under <data-root>/test-results/blobs, 0750, never
+web-served. The compose worker's reap now deletes a reaped build's results
+and unlinks the blobs nothing else cites.
+
+Tests: image_tests unit (validation, manifest match, aggregation, torn and
+lying uploads), state_sqlite (immutability, filters, cascade and orphan
+detection), tests/api.rs end to end (publish, replay, a blob completing a
+run, artifact headers, role and host-name gating, 409/404/410/422/400, the
+matrix and the headline). Full dispatcher suite green. Not mutation-tested
+yet. The reap hook is covered only through forget_image_test_build: nothing
+drives run_compose in a test.
+
+Deploying: dispatch-web already proxies /api/v1 with bodies streamed, so
+test hosts need nothing new on the network; the daemon needs a rebuild and
+restart for the endpoints to exist.
+
 2026-09-09 (a recipe bump no longer withdraws the package from the repo):
 provisional_pins.json was recomputed from the registry on every roll and
 clamped to built-ness, so a name whose recipe had been bumped but whose

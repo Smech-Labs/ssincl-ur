@@ -569,7 +569,7 @@ fn fmt_nvr(v: &Option<(String, u32)>) -> String {
 ///
 /// ```text
 /// dispatch token-mint --auth-key-hex <32-byte-seed-hex>
-///                     [--role admin|operator|viewer|signer]
+///                     [--role admin|operator|curator|viewer|signer|tester]
 ///                     [--sub <subject>]
 ///                     [--name <full name>] [--email <address>]
 ///                     [--exp-secs <N>]
@@ -621,14 +621,25 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
         "curator" => Role::Curator,
         "viewer" => Role::Viewer,
         "signer" => Role::Signer,
+        "tester" => Role::Tester,
         other => {
             return Err(Error::ConfigInvalid {
                 message: format!(
-                    "--role: unknown role '{other}' (admin|operator|curator|viewer|signer)"
+                    "--role: unknown role '{other}' (admin|operator|curator|viewer|signer|tester)"
                 ),
             });
         }
     };
+    // A tester token's sub is the host its results are attributed to, and one
+    // the ingest would refuse is a token that fails on its first report.
+    if role == Role::Tester && !dispatcher::is_image_test_host_name(&sub) {
+        return Err(Error::ConfigInvalid {
+            message: format!(
+                "--sub: a tester token names its host, and '{sub}' is not a host name \
+                 (^[a-z0-9][a-z0-9.-]{{0,62}}$)"
+            ),
+        });
+    }
 
     // A curator token is the author of every promotion commit it
     // approves, and git needs a name and an email for that. Optional
@@ -662,7 +673,7 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
     }
     // The lattice is not a ladder, and finding that out from a 403 in the
     // middle of an approval is a poor way to learn it.
-    if !matches!(role, Role::Admin) {
+    if !matches!(role, Role::Admin | Role::Tester) {
         eprintln!(
             "dispatch token-mint: note -- operator covers builds, curator covers \
              designer approvals, and neither implies the other; admin spans both"
