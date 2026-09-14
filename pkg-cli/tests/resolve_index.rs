@@ -863,6 +863,47 @@ fn a_history_build_reuses_the_target_cache() {
     );
 }
 
+/// archive.json is append-only, so a build whose pkg-meta the repo no longer
+/// serves stays listed. Base named an openssl build it 404ed, and every
+/// explicit-version install failed on it. A 404 skips that one manifest; a
+/// body that fails its pin still refuses the repo.
+#[test]
+fn a_history_build_survives_a_listed_manifest_the_repo_no_longer_serves() {
+    let _g = env_lock();
+    let f = fixture();
+    f.cold_cache("history-gap");
+    pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve).expect("history");
+    let hits = f.server.take_hits();
+    let gone = pkg_meta_gets(&hits)
+        .into_iter()
+        .find(|h| h.contains("beta"))
+        .expect("beta's manifest was fetched")
+        .clone();
+    let tampered = pkg_meta_gets(&hits)
+        .into_iter()
+        .find(|h| h.contains("gamma"))
+        .expect("gamma's manifest was fetched")
+        .clone();
+    std::fs::remove_file(f.repo_root.join(&gone)).unwrap();
+
+    f.cold_cache("history-gap2");
+    f.next_command();
+    let hist = pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve)
+        .expect("a 404 on one archived manifest must not fail the build");
+    assert_eq!(
+        names_of(&hist),
+        vec!["alpha".to_string(), "gamma".to_string()]
+    );
+
+    std::fs::write(f.repo_root.join(&tampered), b"not what the archive pins\n").unwrap();
+    f.cold_cache("history-gap3");
+    f.next_command();
+    assert!(
+        pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve).is_err(),
+        "a manifest that fails its pin was skipped like a 404"
+    );
+}
+
 /// The current index and the history index describe different sets, so they
 /// must not share a cache slot -- each would keep evicting the other and both
 /// would rebuild on every command. Needs a fixture over MIN_MANIFESTS, or the

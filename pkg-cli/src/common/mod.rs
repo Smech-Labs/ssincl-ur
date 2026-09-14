@@ -1370,6 +1370,10 @@ enum TargetBytes {
     /// writable cache dir, or the target carries no sha256 to address it by).
     /// Held in memory rather than re-fetched.
     Held(Vec<u8>),
+    /// Named by the signed enumeration but 404 at this URL. archive.json
+    /// is append-only, so a build the repo has since lost the bytes of stays
+    /// listed forever; it is skipped like a manifest that does not parse.
+    Missing(String),
 }
 
 /// A signed enumeration of `pkg-meta` targets to build an index from.
@@ -1400,12 +1404,15 @@ impl Enumeration<'_> {
         }
     }
 
-    fn fetch(&self, client: &pkg_fetch_blob::TufClient, key: &str) -> Result<Vec<u8>, Error> {
+    fn fetch(
+        &self,
+        client: &pkg_fetch_blob::TufClient,
+        key: &str,
+    ) -> Result<Vec<u8>, pkg_fetch_blob::Error> {
         match self {
             Self::Current(v) => client.fetch_target_bytes(v, key),
             Self::History(a) => client.fetch_archived_bytes(a, key),
         }
-        .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))
     }
 
     /// Separate cache lineages, or a history build would evict the current
@@ -1758,7 +1765,17 @@ fn ensure_cached(
                 }
             }
         }
-        let bytes = enumeration.fetch(client, key)?;
+        // Only a 404 is survivable: a hash mismatch or an unreachable repo
+        // still fails the command.
+        let bytes = match enumeration.fetch(client, key) {
+            Ok(bytes) => bytes,
+            Err(pkg_fetch_blob::Error::NotFound { url, .. }) => {
+                out.push(TargetBytes::Missing(url));
+                steps.tick();
+                continue;
+            }
+            Err(e) => return Err(Error::Resolve(format!("fetch {key}: {e}"))),
+        };
         fetched += 1;
         // A cache that cannot be written is not an error -- a read-only or
         // full HOME still has to run pkg -- so the bytes ride along in memory
@@ -1854,6 +1871,7 @@ fn parse_one_target(
 ) -> Result<(pkg_format::Manifest, u64), String> {
     let bytes = match src {
         TargetBytes::Held(b) => std::borrow::Cow::Borrowed(b.as_slice()),
+        TargetBytes::Missing(url) => return Err(format!("not found at {url}")),
         TargetBytes::Cached(path, sha) => {
             let b = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let got = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&b));
