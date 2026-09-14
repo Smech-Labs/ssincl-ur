@@ -22,8 +22,6 @@
 //! Tier 2. Used by:
 //!
 //! - **`pkg-cli`** -- pointing `pkg install` at a remote repo.
-//! - **`test-vm`** (future) -- exercising the full publish -> fetch
-//!   -> install loop with a real HTTP server.
 //!
 //! No reverse dependencies inside this crate. It only knows URLs,
 //! sha256 hashes, and the [`pkg_install::PayloadStore`] trait

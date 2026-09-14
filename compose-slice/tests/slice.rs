@@ -2,8 +2,7 @@
 //!
 //! erofs-dependent tests skip cleanly (early return) when
 //! `mkfs.erofs` is absent, so a checkout without erofs-utils still
-//! goes green -- same fixture-less-CI philosophy as test-vm's gated
-//! integration test. erofs-utils is a declared build dependency of
+//! goes green -- fixture-less CI stays green. erofs-utils is a declared build dependency of
 //! this backend (spec References); where it is present these tests
 //! exercise the real image path.
 
