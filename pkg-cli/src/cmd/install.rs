@@ -291,6 +291,10 @@ pub(crate) fn render_result(r: &pkg_install::TxResult, json: bool) -> String {
                 "path":   n.path,
             })).collect::<Vec<_>>(),
             "overridden_blockers": r.overridden_blockers.len(),
+            "pkg_new": r.pkg_new.iter().map(|c| serde_json::json!({
+                "path":   c.path,
+                "pkgnew": c.pkgnew,
+            })).collect::<Vec<_>>(),
         });
         return serde_json::to_string_pretty(&v).unwrap();
     }
@@ -315,6 +319,15 @@ pub(crate) fn render_result(r: &pkg_install::TxResult, json: bool) -> String {
         out.push_str("\nneeds reboot (loaded modules whose files were replaced):");
         for n in &r.needs_reboot {
             out.push_str(&format!("\n  {}", n.module));
+        }
+    }
+    // An /etc file that had been edited was kept and the incoming
+    // default parked beside it. Nothing merges the two, so an operator
+    // who never reads this line runs on the old config forever.
+    if !r.pkg_new.is_empty() {
+        out.push_str("\nconfig kept (edited since install; new default alongside):");
+        for c in &r.pkg_new {
+            out.push_str(&format!("\n  {} -> {}", c.path.display(), c.pkgnew.display()));
         }
     }
     if !r.overridden_blockers.is_empty() {
