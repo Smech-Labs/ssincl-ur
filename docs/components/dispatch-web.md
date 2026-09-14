@@ -641,7 +641,10 @@ now core, not future work:
   has reported on, headlined "passes on N of M" over (host, environment)
   pairs; `#/image-tests/<composition>/<build>` is the check matrix and
   `#/image-tests/run/<id>` one run with its profile, checks and artifacts.
-  The build tables on the images and composition pages carry the same
+  A run's HTML report opens in its own tab -- never framed into the SPA --
+  from the run page and from its column in the matrix, where the server's
+  bare sandbox CSP keeps its scripts off. The build tables on the images and
+  composition pages carry the same
   headline. Reads the dispatcher's `/api/v1/image-tests`; see
   [`image-testing.md`](../design/image-testing.md).
 

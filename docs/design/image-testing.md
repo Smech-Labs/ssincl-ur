@@ -207,7 +207,7 @@ upload never becomes a blob.
 | `checks[].artifacts` | Names from the run's `artifacts` that are this check's evidence. |
 | `artifacts[].name` | `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, unique within the run. No path separators: a name is a label, not a path. |
 | `artifacts[].sha256`, `size` | Of the bytes the harness will upload. |
-| `artifacts[].media_type` | One of `text/plain`, `application/json`, `image/png`, `image/jpeg`, `application/octet-stream`. |
+| `artifacts[].media_type` | One of `text/plain`, `text/html`, `application/json`, `image/png`, `image/jpeg`, `application/octet-stream`. |
 
 Counts and the run verdict are **not** in the report. The dispatcher derives
 them from `checks`, so a report cannot disagree with itself.
@@ -228,12 +228,20 @@ silently.
 
 ### Why the media types are a closed list
 
-Artifacts are served back through the same origin as the dispatch-web SPA.
-An HTML or SVG artifact rendered there would run script with whatever token
-the viewer's browser holds. Every artifact is therefore served with
-`X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`,
-and only types that cannot carry script are accepted at all.
-`application/octet-stream` is always served as an attachment.
+Artifacts are served back through the same origin as the dispatch-web SPA,
+where the viewer's browser holds a token. Every artifact is therefore served
+with `X-Content-Type-Options: nosniff` and `Content-Security-Policy:
+sandbox`, and `application/octet-stream` always as an attachment.
+
+`text/html` is accepted for a harness's own report page. A bare `sandbox`
+directive, with no `allow-*` token, renders it in an opaque origin with
+scripts, forms, plugins and top-level navigation disabled: the page cannot
+read the SPA's storage or act as the viewer, while its inline styles still
+apply. It is opened as a page of its own, never injected into the SPA.
+
+That protection rests on the header, which every current browser honors. A
+browser that ignored it would run a report's script on this origin, which is
+why the list stays closed -- one more type is a decision, not a default.
 
 ## Storage
 
@@ -287,7 +295,9 @@ All require `viewer`.
 dispatch-web renders these as a test-results section: the per-composition
 build list with the "passes on N of M" headline, the build matrix, and a run
 page with the environment profile, the checks and their messages, text
-artifacts inline and images inline. The images page shows each build's
+artifacts inline and images inline. An HTML artifact -- a harness's report
+page -- opens as its own sandboxed page, linked from the run page and from
+its run's column in the build matrix. The images page shows each build's
 headline beside it.
 
 ## What a harness must do
@@ -302,8 +312,10 @@ The contract, for `ur-test` or anything else that publishes:
    describe it in `environment.profile` with what was actually used.
 5. Keep the evidence a failure needs -- at least the serial console log --
    as artifacts, referenced from the checks they support.
-6. Generate a fresh ULID per run; never reuse one for a re-test.
-7. `PUT` the report, then `PUT` every blob listed in `missing`. On any
+6. Optionally declare its own report page as a `text/html` artifact. It is
+   viewed sandboxed, so it must work without script.
+7. Generate a fresh ULID per run; never reuse one for a re-test.
+8. `PUT` the report, then `PUT` every blob listed in `missing`. On any
    network error, repeat both from the start.
 
 ## What is deliberately not here
@@ -314,5 +326,3 @@ The contract, for `ur-test` or anything else that publishes:
   being `latest`, or block a promotion, is a later decision with its own
   design.
 - **Notifications.** A failure is visible in dispatch-web, nothing more.
-- **Harness-side HTML.** A harness's own report page is derivable from the
-  report and is not accepted as an artifact.
