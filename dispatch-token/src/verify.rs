@@ -22,6 +22,7 @@
 //! - `curator`  -> curator | viewer   (designer-domain approvals)
 //! - `viewer`   -> viewer
 //! - `signer`   -> signer  (orthogonal; not implied by admin)
+//! - `tester`   -> tester  (orthogonal; one test host's credential)
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -139,6 +140,7 @@ pub fn role_satisfies(have: Role, want: Role) -> bool {
         (Curator, Curator) | (Curator, Viewer) => true,
         (Viewer, Viewer) => true,
         (Signer, Signer) => true,
+        (Tester, Tester) => true,
         _ => false,
     }
 }
@@ -356,6 +358,7 @@ mod tests {
             assert!(role_satisfies(Role::Admin, want), "admin !>= {want:?}");
         }
         assert!(!role_satisfies(Role::Admin, Role::Signer));
+        assert!(!role_satisfies(Role::Admin, Role::Tester));
     }
 
     #[test]
@@ -380,6 +383,15 @@ mod tests {
         assert!(role_satisfies(Role::Signer, Role::Signer));
         for want in [Role::Admin, Role::Curator, Role::Operator, Role::Viewer] {
             assert!(!role_satisfies(Role::Signer, want));
+        }
+    }
+
+    #[test]
+    fn role_hierarchy_tester_is_orthogonal() {
+        assert!(role_satisfies(Role::Tester, Role::Tester));
+        for want in [Role::Admin, Role::Curator, Role::Operator, Role::Viewer, Role::Signer] {
+            assert!(!role_satisfies(Role::Tester, want), "tester !>= {want:?}");
+            assert!(!role_satisfies(want, Role::Tester), "{want:?} !>= tester");
         }
     }
 

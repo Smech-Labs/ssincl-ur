@@ -3,8 +3,14 @@ api_stable = false
 spec = "docs/design/autobuilder-pipeline.md#auth-model"
 progress_pct = 88
 last_invocation_works = true
-last_updated = "2026-06-27"
+last_updated = "2026-09-13"
 notes = """
+2026-09-13: `tester` joins the lattice as an orthogonal role, like
+`signer`: it satisfies only itself, and no other role, admin included,
+satisfies it. A test host's credential should be useless for anything but
+publishing results, and a human token is not a host. Test covers both
+directions against every other role.
+
 2026-06-27: The crate now covers the full PASETO lifecycle: mint_with_claims and mint_token in lib.rs, PasetoVerifier with verify/authorize/role_satisfies in verify.rs, and resolve_verify_key (explicit-hex -> explicit-file -> data-dir conventional paths) in keyfile.rs. All four *-api consumers (cve-api, license-api, designer-api, upstream-resolver) were repointed to this crate in the 2026-06-24 turn. Tests total 32+ across the three modules and the 2026-06-14 cargo-mutants pass shows 100% kill rate (41 mutants, 36 caught, 5 unviable). The only impractical gap is the SystemTime-before-epoch branch, which requires time-mocking not worth adding. Scope-restricted token minting is explicitly marked post-MVP and not blocking.
 
 2026-06-24: new keyfile::resolve_verify_key -- the shared PASETO
