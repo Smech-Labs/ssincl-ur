@@ -39,8 +39,8 @@ Gaps: the exchange fallback (EXDEV, EINVAL) is unexercised; the mount test
 in promote_submount.rs is root-only. Coverage unmeasured: the packaged rustc
 has no profiler_builtins, so cargo llvm-cov cannot instrument. The five new
 functions add to the existing clippy result_large_err count (20 -> 25);
-`Error` was over the threshold before. docs/components/pkg-install.md does
-not yet describe the refusal -- shared doc, left for the maintainer. A host
+`Error` was over the threshold before. The refusal is documented in
+design/install.md ("A path that changes type") and components/pkg-install.md. A host
 that hit the EISDIR is half-promoted and needs a pkg carrying this fix to
 finish; the published pkg that landed in that half does not.
 
