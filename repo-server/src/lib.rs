@@ -1179,6 +1179,88 @@ impl Repo {
         Ok(out)
     }
 
+    /// One-time migration of a repo that predates the current/archive split:
+    /// `targets.json` still carries every pkg-meta ever published and pins no
+    /// `archive.json`. Writes an archive holding exactly those `pkgs/` entries
+    /// and hash-pins it, leaving every entry in `targets.json` where it is, so
+    /// each reader of the current set sees the keys it saw before.
+    ///
+    /// Not a [`roll_tuf_metadata`]: that roll folds `targets.json` into the
+    /// archive and rebuilds the current set from the pins, and a pre-split repo
+    /// has no pins file, so the set it rebuilt would be empty. What this buys is
+    /// an archive [`Repo::retract_package_nvra`] can match against.
+    ///
+    /// Done is judged by the pin, not the file, so a run interrupted between
+    /// writing the archive and re-signing is redone rather than skipped.
+    /// `dry_run` counts without writing. Refuses unless `signer` is the key
+    /// enrolled for the targets role.
+    pub fn backfill_archive(
+        &self,
+        signer: &pkg_tuf::Signer,
+        dry_run: bool,
+    ) -> Result<ArchiveBackfill, Error> {
+        let root = self.root.as_path();
+        let _lock = lock_repo(root)?;
+        let meta_dir = root.join("metadata");
+        let targets_path = meta_dir.join("targets.json");
+        if !targets_path.exists() {
+            return Err(Error::TufMetadataMissing { path: targets_path });
+        }
+        let mut targets = read_signed_or_init::<Targets>(&targets_path, |v| {
+            Targets::new(v, far_future_expires())
+        })?;
+        let mut out = ArchiveBackfill::default();
+        if targets.targets.contains_key(ARCHIVE_FILE) {
+            out.already_split = true;
+            return Ok(out);
+        }
+        let archive: BTreeMap<String, TargetFile> = targets
+            .targets
+            .iter()
+            .filter(|(k, _)| k.starts_with("pkgs/"))
+            .map(|(k, tf)| (k.clone(), tf.clone()))
+            .collect();
+        out.archived = archive.len() as u64;
+        if dry_run {
+            return Ok(out);
+        }
+
+        ensure_signer_enrolled(&meta_dir, signer)?;
+        let archive_json = archive_bytes(&archive)?;
+        let archive_path = root.join(ARCHIVE_FILE);
+        repo_layout::atomic_write(&archive_path, &archive_json).map_err(|source| Error::Io {
+            path: archive_path.clone(),
+            source,
+        })?;
+        let mut archive_hashes = BTreeMap::new();
+        archive_hashes.insert("sha256".to_string(), sha256_hex(&archive_json));
+        targets.targets.insert(
+            ARCHIVE_FILE.to_string(),
+            TargetFile {
+                length: archive_json.len() as u64,
+                hashes: archive_hashes,
+                custom: None,
+            },
+        );
+
+        targets.version = next_version(&targets_path)?;
+        targets.expires = far_future_expires();
+        let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
+        let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
+        repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
+            path: targets_path.clone(),
+            source,
+        })?;
+        roll_snapshot_and_timestamp(
+            &meta_dir,
+            signer,
+            signed_targets.signed.version,
+            &targets_bytes,
+        )?;
+        out.rolled = true;
+        Ok(out)
+    }
+
     /// Publish this repo's package sets as `metadata/sets.json` and hash-pin
     /// it in the signed `targets.json`. The bytes are a near-verbatim copy of
     /// the registry's set definitions -- ungated (no built-ness filter), since
@@ -1237,6 +1319,16 @@ pub struct BackfillOutcome {
     pub already: u64,
     pub missing_meta: u64,
     pub unparseable: u64,
+    pub rolled: bool,
+}
+
+/// Outcome of [`Repo::backfill_archive`].
+#[derive(Debug, Default, Clone)]
+pub struct ArchiveBackfill {
+    /// `pkgs/` entries the archive holds, or would hold on a dry run.
+    pub archived: u64,
+    /// `targets.json` already pins an `archive.json`; nothing was done.
+    pub already_split: bool,
     pub rolled: bool,
 }
 

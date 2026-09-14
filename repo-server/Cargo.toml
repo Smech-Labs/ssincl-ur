@@ -13,6 +13,10 @@ description = "Static-files writer for the canonical repo layout in docs/design/
 name = "repo-backfill-custom"
 path = "src/bin/repo-backfill-custom.rs"
 
+[[bin]]
+name = "repo-backfill-archive"
+path = "src/bin/repo-backfill-archive.rs"
+
 [dependencies]
 thiserror = { workspace = true }
 sha2 = { workspace = true }
