@@ -11,7 +11,6 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use crate::layout::debug_file_path;
 use crate::{Error, StripWarning, StrippedBinary, under};
 
 const CRC_TABLE: [u32; 256] = crc_table();
@@ -104,8 +103,11 @@ pub fn verify_debug_links(
             message,
         };
 
-        let debug_rel = debug_file_path(&b.install_path);
-        let expected = debug_rel.rsplit('/').next().unwrap_or(&debug_rel).to_string();
+        // Not `debug_file_path(install_path)`: a hardlink alias ships no
+        // `.debug` of its own and its debuglink names the one the inode was
+        // stripped under. `strip_entries` recorded which that is.
+        let debug_rel = b.debug_file.as_str();
+        let expected = debug_rel.rsplit('/').next().unwrap_or(debug_rel).to_string();
         let link = match elf_read::gnu_debuglink(&bytes) {
             Ok(Some(link)) => link,
             Ok(None) => {
@@ -126,7 +128,7 @@ pub fn verify_debug_links(
             continue;
         }
 
-        let debug_abs = under(staging, &debug_rel);
+        let debug_abs = under(staging, debug_rel);
         if !debug_abs.is_file() {
             problems.push(problem(format!(
                 ".gnu_debuglink names {expected:?} but no debug file ships at {debug_rel}"

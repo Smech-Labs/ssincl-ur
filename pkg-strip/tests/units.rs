@@ -268,6 +268,68 @@ fn strip_entries_with_build_id_writes_debug_and_symlink() {
 }
 
 #[test]
+fn strip_entries_strips_a_hardlinked_pair_once() {
+    // qttools installs qtdiag and qtdiag6 as one inode under two names. A
+    // second separation pass over that inode has no debug sections left to
+    // split, and the .gnu_debuglink it writes lands in the shared inode --
+    // repointing BOTH names at a stub and orphaning the real debug file.
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("usr/bin")).unwrap();
+    let primary = root.path().join("usr/bin/qtdiag");
+    fs::write(&primary, b"\x7fELF\x02bin").unwrap();
+    fs::hard_link(&primary, root.path().join("usr/bin/qtdiag6")).unwrap();
+
+    let found = scan(root.path()).unwrap();
+    assert_eq!(
+        found.iter().map(|e| e.install_path.as_str()).collect::<Vec<_>>(),
+        ["/usr/bin/qtdiag", "/usr/bin/qtdiag6"],
+        "the scan reports every name: they are separate files once installed"
+    );
+    // A real pair shares one build-id by construction; the fixture ELF is
+    // too small to carry a note, so supply it.
+    let entries: Vec<ElfScan> = found
+        .into_iter()
+        .map(|e| ElfScan { build_id: Some("ff432c".into()), ..e })
+        .collect();
+
+    let sep = MockSeparator::new();
+    let outcome = strip_entries(root.path(), &entries, &sep, &StripConfig::default()).unwrap();
+
+    assert_eq!(outcome.warnings, vec![]);
+    assert_eq!(sep.calls.borrow().len(), 1, "one inode, one separation");
+    assert_eq!(sep.calls.borrow()[0].0, primary, "the first name wins");
+
+    // Both names are reported -- pkg-build records a build_id for each --
+    // and the alias resolves to the debug file the shared debuglink names.
+    assert_eq!(outcome.stripped.len(), 2);
+    assert_eq!(outcome.stripped[0].install_path, "/usr/bin/qtdiag");
+    assert_eq!(outcome.stripped[1].install_path, "/usr/bin/qtdiag6");
+    for b in &outcome.stripped {
+        assert_eq!(b.debug_file, "/usr/lib/debug/usr/bin/qtdiag.debug");
+    }
+
+    assert!(root.path().join("usr/lib/debug/usr/bin/qtdiag.debug").is_file());
+    assert!(
+        !root.path().join("usr/lib/debug/usr/bin/qtdiag6.debug").exists(),
+        "the second name ships no stub of its own"
+    );
+    assert_eq!(
+        outcome.debug_files,
+        vec![
+            "/usr/lib/debug/.build-id/ff/432c.debug",
+            "/usr/lib/debug/usr/bin/qtdiag.debug",
+        ]
+    );
+    assert_eq!(
+        fs::read_link(root.path().join("usr/lib/debug/.build-id/ff/432c.debug"))
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "../../usr/bin/qtdiag.debug"
+    );
+}
+
+#[test]
 fn strip_entries_shares_one_symlink_across_identical_build_ids() {
     // glibc installs the same getconf binary under several names; they
     // share a content-hash build-id. The per-path .debug files are
@@ -459,6 +521,35 @@ fn debugsrc_dest_path_rejects_absolute_empty_and_traversal() {
     // `..` and empty components are rejected so the result stays under dest.
     assert_eq!(debugsrc_dest_path("/dst", "../etc/passwd"), None);
     assert_eq!(debugsrc_dest_path("/dst", "a//b"), None);
+}
+
+#[test]
+fn generate_debugsrc_mines_a_hardlinked_pair_once() {
+    // The comp-dir rewrite lands in the shared inode, so a second pass over
+    // the other name has nothing left to match and lists no sources.
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("usr/bin")).unwrap();
+    let primary = root.path().join("usr/bin/qtdiag");
+    fs::write(&primary, b"\x7fELF\x02bin").unwrap();
+    fs::hard_link(&primary, root.path().join("usr/bin/qtdiag6")).unwrap();
+
+    let entries = scan(root.path()).unwrap();
+    let editor = MockDebugEditor::new(vec!["src/main.c".into()]);
+    let src_root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(src_root.path().join("src")).unwrap();
+    fs::write(src_root.path().join("src/main.c"), b"int main(void){return 0;}\n").unwrap();
+
+    let cfg = DebugsrcConfig {
+        name: "qttools".into(),
+        version: "6.11.2".into(),
+        base_dir: "/build".into(),
+        source_root: src_root.path().to_path_buf(),
+    };
+    let outcome = generate_debugsrc(root.path(), &entries, &editor, &cfg).unwrap();
+
+    assert_eq!(editor.calls.borrow().len(), 1, "one inode, one rewrite");
+    assert_eq!(editor.calls.borrow()[0], primary);
+    assert_eq!(outcome.sources, vec!["/usr/src/debug/qttools-6.11.2/src/main.c"]);
 }
 
 #[test]

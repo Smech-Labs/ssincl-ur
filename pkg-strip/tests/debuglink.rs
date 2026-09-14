@@ -33,6 +33,7 @@ fn verify_reports_an_elf_with_no_debuglink() {
     let stripped = vec![StrippedBinary {
         install_path: "/usr/bin/foo".into(),
         build_id: None,
+        debug_file: "/usr/lib/debug/usr/bin/foo.debug".into(),
     }];
     let problems = verify_debug_links(staging.path(), &stripped).unwrap();
     assert_eq!(problems.len(), 1, "{problems:?}");
@@ -59,6 +60,7 @@ fn verify_errors_on_malformed_elf() {
     let stripped = vec![StrippedBinary {
         install_path: "/usr/bin/foo".into(),
         build_id: None,
+        debug_file: "/usr/lib/debug/usr/bin/foo.debug".into(),
     }];
     assert!(verify_debug_links(staging.path(), &stripped).is_err());
 }
@@ -75,6 +77,7 @@ fn verify_skips_non_elf() {
     let stripped = vec![StrippedBinary {
         install_path: "/usr/bin/foo".into(),
         build_id: None,
+        debug_file: "/usr/lib/debug/usr/bin/foo.debug".into(),
     }];
     assert!(verify_debug_links(staging.path(), &stripped).unwrap().is_empty());
 }
@@ -234,6 +237,60 @@ fn real_debugedit_after_the_split_breaks_the_debuglink() {
     let problems = verify_debug_links(&staging, &outcome.stripped).unwrap();
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].message.contains("CRC"), "{}", problems[0].message);
+}
+
+/// The qttools `qtdiag`/`qtdiag6` defect, reproduced with the real tools.
+///
+/// The pair is one inode under two names. Separating per path ran eu-strip
+/// over it twice: the second pass had no debug sections left to split, wrote
+/// a stub `.debug`, and -- because `.gnu_debuglink` lives in the inode both
+/// names share -- repointed *both* at that stub, orphaning the real debug
+/// file the first pass had written. gdb would have found nothing to load.
+#[test]
+fn real_strip_of_a_hardlinked_pair_leaves_one_usable_debug_file() {
+    if !have("gcc") || !have("eu-strip") {
+        eprintln!("skipping: gcc or eu-strip unavailable");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (staging, _build) = build_hello(dir.path());
+    std::fs::hard_link(staging.join("usr/bin/hello"), staging.join("usr/bin/hello2")).unwrap();
+
+    let entries = scan(&staging).unwrap();
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert_eq!(
+        entries[0].build_id, entries[1].build_id,
+        "one inode, so necessarily one build-id"
+    );
+
+    let outcome =
+        strip_entries(&staging, &entries, &EuStripSeparator, &StripConfig::default()).unwrap();
+    assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    let problems = verify_debug_links(&staging, &outcome.stripped).unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+
+    // One debug file, and it is the real one: a stub separated from an
+    // already-stripped binary carries no `.debug_info`.
+    let debug = staging.join("usr/lib/debug/usr/bin/hello.debug");
+    assert!(!staging.join("usr/lib/debug/usr/bin/hello2.debug").exists());
+    let bytes = std::fs::read(&debug).unwrap();
+    assert!(
+        bytes.windows(11).any(|w| w == b".debug_info"),
+        "the shipped .debug must carry DWARF, not be a stub"
+    );
+
+    // Both names still resolve -- through the one debuglink the shared
+    // inode carries, and through the single build-id symlink.
+    let id = entries[0].build_id.clone().expect("build-id");
+    let link = staging.join(format!(
+        "usr/lib/debug/.build-id/{}/{}.debug",
+        &id[..2],
+        &id[2..]
+    ));
+    assert_eq!(
+        std::fs::read_link(&link).unwrap().to_str().unwrap(),
+        "../../usr/bin/hello.debug"
+    );
 }
 
 /// The fix: with the comp-dir rewrite ahead of the split, the CRC eu-strip

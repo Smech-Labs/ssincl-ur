@@ -1,9 +1,51 @@
 phase = "implementing"
 api_stable = false
 spec = "docs/design/debuginfo.md"
-progress_pct = 92
-last_updated = "2026-09-12"
+progress_pct = 93
+last_updated = "2026-09-14"
 notes = """
+2026-09-14 (hardlink dedup -- the qttools qtdiag/qtdiag6 defect):
+strip_entries and generate_debugsrc now fold a hardlink pair down to one
+inode before doing any work. A pair is ONE file: eu-strip run over the
+second name found no debug sections left, wrote a stub .debug, and -- since
+.gnu_debuglink lives in the shared inode -- repointed BOTH names at that
+stub, orphaning the real debug file the first pass wrote. Reproduced with
+the real tools before writing the fix: pass 1 gave an 8512-byte .debug and
+debuglink "qtdiag.debug"; pass 2 gave a 3208-byte stub with no .debug_info
+and left both names naming "qtdiag6.debug". verify_debug_links caught it as
+a name mismatch, so qttools 6.11.2-4 failed as Error::DebugLinkBroken rather
+than shipping unusable symbols -- the check did its job. The recipe carries
+a post_install workaround (rm qtdiag6 && ln -s qtdiag qtdiag6) that this
+makes unnecessary; it is inert either way.
+
+Dedup is by (dev, ino) over the entry list, gated on nlink >= 2 so a normal
+tree pays nothing. The first name in iteration order is stripped; scan()
+sorts by install path, so which one that is stays deterministic. This is
+deliberately NOT the existing build-id dedup: byte-identical files at
+distinct inodes (glibc getconf) are separate files once installed and each
+still gets its own .debug. Only the .build-id symlink was ever shared, and
+that path is unchanged.
+
+Surface change: StrippedBinary gains debug_file, the install path of the
+.debug its debuglink actually resolves to. verify_debug_links reads it
+instead of recomputing debug_file_path(install_path), which is what lets an
+alias verify against the primary's debug file. Only pkg-strip constructs
+StrippedBinary; pkg-build just forwards outcome.stripped.
+
+Entries are still reported for every name -- pkg-build records a build_id
+per install path, and the payload writer emits full regular files (no tar
+Link), so the two names are separate inodes again after install. Both
+resolve: same-directory pairs via the debuglink basename, any pair via the
+.build-id symlink.
+
+3 new tests, each verified to fail without the dedup: one mock-separator
+(one separation, alias ships no stub, both stripped entries name the
+primary's .debug, one .build-id symlink), one mock-editor (one debugedit
+run per inode), and one real gcc+eu-strip regression asserting
+verify_debug_links is clean and the single shipped .debug carries
+.debug_info rather than being a stub. 39 units.rs + 10 debuglink.rs green.
+debuginfo.md "What gets stripped" gained the hardlink rule; the doc leads.
+
 2026-09-12 (debuglink CRC ordering + the check -- maintainer-directed):
 generate_debugsrc now runs BEFORE strip_entries, against the unstripped
 binary, and its second parameter is &[ElfScan] rather than

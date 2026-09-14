@@ -30,9 +30,10 @@
 //! nothing may edit the DWARF after the split. [`verify_debug_links`] is the
 //! check that fails loudly if anything does.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 mod debuglink;
@@ -73,6 +74,10 @@ pub struct ElfScan {
 pub struct StrippedBinary {
     pub install_path: String,
     pub build_id: Option<String>,
+    /// Install path of the `.debug` this binary's `.gnu_debuglink` resolves
+    /// to. Its own mirrored path, except for a hardlink alias, which shares
+    /// the `.debug` of the name that was stripped -- see [`strip_entries`].
+    pub debug_file: String,
 }
 
 /// A non-fatal condition surfaced for maintainer review (e.g. an ELF that
@@ -227,6 +232,48 @@ pub fn strip_tree(
     strip_entries(staging, &entries, separator, config)
 }
 
+/// Map each install path that is a second name for an inode already listed
+/// to the first name that reached it. A path absent from the map is one to
+/// strip; a path present in it must be left alone.
+///
+/// A hardlink pair is one file, so `eu-strip` has to run over it once.
+/// A second run finds no debug sections left, writes a stub `.debug`, and
+/// -- because `.gnu_debuglink` lives in the shared inode -- repoints *every*
+/// name at that stub, orphaning the real debug file the first run wrote.
+/// Nothing in either tool fails; the `debug` subpackage just ships symbols
+/// gdb will not use. qttools installs `qtdiag` and `qtdiag6` this way and
+/// [`verify_debug_links`] is what turned it into a visible build failure.
+///
+/// Byte-identical files at distinct inodes are deliberately *not* folded
+/// together here: each is its own file on the installed system, each needs
+/// its own `.debug`, and stripping one does not touch the other.
+///
+/// A path whose metadata cannot be read is reported as no alias -- the
+/// strip that follows opens the same file and raises the real error.
+fn hardlink_aliases(staging: &Path, entries: &[ElfScan]) -> BTreeMap<String, String> {
+    let mut first: HashMap<(u64, u64), &str> = HashMap::new();
+    let mut aliases = BTreeMap::new();
+    for e in entries {
+        let Ok(meta) = fs::symlink_metadata(under(staging, &e.install_path)) else {
+            continue;
+        };
+        // The overwhelming majority of a staging tree is unlinked-once;
+        // skip the bookkeeping for it.
+        if meta.nlink() < 2 {
+            continue;
+        }
+        match first.entry((meta.dev(), meta.ino())) {
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(&e.install_path);
+            }
+            std::collections::hash_map::Entry::Occupied(o) => {
+                aliases.insert(e.install_path.clone(), (*o.get()).to_string());
+            }
+        }
+    }
+    aliases
+}
+
 /// Strip a known set of ELF entries under `staging`. For each, separate
 /// debug data into `/usr/lib/debug/<path>.debug`, then -- when a build-id
 /// is present -- create the `/usr/lib/debug/.build-id/<ab>/<rest>.debug`
@@ -237,26 +284,39 @@ pub fn strip_tree(
 /// later rewrite of that file invalidates the link; [`generate_debugsrc`]
 /// therefore runs *before* this, not after.
 ///
-/// The build-id is a content hash, so byte-identical binaries installed
-/// under several names (e.g. glibc's `getconf` spec helpers) share one.
-/// Their per-path `.debug` files land at distinct paths, but the
-/// build-id-keyed symlink is created once -- the first entry in iteration
-/// order wins. `scan` returns entries sorted by install path, so the
-/// winning target is deterministic for the production caller.
+/// Two kinds of duplicate reach this function, and they are not the same
+/// thing:
+///
+/// - **One inode under several names** (a hardlink pair, e.g. qttools'
+///   `qtdiag`/`qtdiag6`). Stripped once, by the first name in iteration
+///   order; see `hardlink_aliases` for what a second pass destroys. The
+///   other names ship no `.debug` of their own and resolve through the one
+///   the shared `.gnu_debuglink` names.
+/// - **Distinct inodes with identical content** (glibc's `getconf` spec
+///   helpers), which share a content-derived build-id. Each is stripped on
+///   its own and gets its own `.debug`; only the build-id-keyed symlink is
+///   deduplicated, the first entry in iteration order winning.
+///
+/// Both tie-breaks are "first in iteration order", so `scan`'s sort by
+/// install path makes the outcome deterministic for the production caller.
 pub fn strip_entries(
     staging: &Path,
     entries: &[ElfScan],
     separator: &dyn Separator,
     config: &StripConfig,
 ) -> Result<StripOutcome, Error> {
+    let aliases = hardlink_aliases(staging, entries);
     let mut outcome = StripOutcome::default();
     let mut linked: BTreeSet<String> = BTreeSet::new();
     for e in entries {
-        let debug_rel = debug_file_path(&e.install_path);
-        let debug_abs = under(staging, &debug_rel);
-        create_parent(&debug_abs)?;
-        separator.separate(&under(staging, &e.install_path), &debug_abs)?;
-        outcome.debug_files.push(debug_rel);
+        let alias_of = aliases.get(&e.install_path);
+        let debug_rel = debug_file_path(alias_of.map_or(e.install_path.as_str(), String::as_str));
+        if alias_of.is_none() {
+            let debug_abs = under(staging, &debug_rel);
+            create_parent(&debug_abs)?;
+            separator.separate(&under(staging, &e.install_path), &debug_abs)?;
+            outcome.debug_files.push(debug_rel.clone());
+        }
 
         match &e.build_id {
             Some(id) => match build_id_link_path(id) {
@@ -284,6 +344,7 @@ pub fn strip_entries(
         outcome.stripped.push(StrippedBinary {
             install_path: e.install_path.clone(),
             build_id: e.build_id.clone(),
+            debug_file: debug_rel,
         });
     }
     outcome.debug_files.sort();
@@ -404,7 +465,9 @@ pub trait DebugEditor {
 /// `binaries` is [`scan`]'s output, with the caller's exemptions applied. A
 /// referenced source that is not under `base_dir`, or that is absent on disk
 /// (generated or temporary), is skipped with a warning rather than failing the
-/// pass. Sources shared across binaries are copied once.
+/// pass. Sources shared across binaries are copied once, and a hardlinked
+/// second name is mined once -- the rewrite already landed in the shared
+/// inode, so a second pass has no comp-dir left to match and lists nothing.
 pub fn generate_debugsrc(
     staging: &Path,
     binaries: &[ElfScan],
@@ -412,12 +475,13 @@ pub fn generate_debugsrc(
     config: &DebugsrcConfig,
 ) -> Result<DebugsrcOutcome, Error> {
     let dest_dir = debugsrc_dir(&config.name, &config.version);
+    let aliases = hardlink_aliases(staging, binaries);
     let mut outcome = DebugsrcOutcome::default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
 
     for b in binaries {
         let bin_abs = under(staging, &b.install_path);
-        if !bin_abs.is_file() {
+        if !bin_abs.is_file() || aliases.contains_key(&b.install_path) {
             continue;
         }
         let list_abs = srclist_path(&bin_abs);
