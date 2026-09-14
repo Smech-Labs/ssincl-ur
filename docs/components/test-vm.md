@@ -1,52 +1,14 @@
 # test-vm
 
 **Layer:** Test infrastructure
-**Sizing:** M (~4 weeks)
-**Status:** Not started
+**Status:** RETIRED (2026-09-13) -- VM-based testing moved out of this repo, to `ur-test`.
 
-## Purpose
-
-qemu-based test harness for kernel-touching integration tests. Snapshot-based for fast restore between tests. Used by `pkg-sandbox`, `pkg-gc`, `pkg-install`, `compose-fhs`, `compose-disk`, `triggers-runner` test suites.
-
-## Position in architecture
-
-- **Depends on:** qemu (system dependency).
-- **Depended on by:** test suites of all kernel-touching components.
-
-## Public API surface (planned)
-
-```rust
-pub struct Vm {
-    pub base_image: PathBuf,
-    pub snapshot_name: String,
-}
-
-pub fn boot(base_image: &Path) -> Result<Vm, Error>;
-
-impl Vm {
-    pub fn snapshot(&mut self, name: &str) -> Result<(), Error>;
-    pub fn restore(&mut self, name: &str) -> Result<(), Error>;
-    pub fn exec(&mut self, cmd: &str) -> Result<ExecResult, Error>;
-    pub fn copy_to(&mut self, src: &Path, dest: &Path) -> Result<(), Error>;
-    pub fn copy_from(&mut self, src: &Path, dest: &Path) -> Result<(), Error>;
-    pub fn shutdown(self) -> Result<(), Error>;
-}
-```
-
-## Key invariants
-
-- Test isolation: each test starts from a known snapshot, so test order doesn't matter.
-- Performance: snapshot restore must be sub-second for the harness to be tolerable in CI.
-- Multi-arch: harness supports x86_64 and aarch64 base images.
-
-## Test requirements
-
-- **Self-tests:** harness functionality (snapshot, restore, exec, copy) works on Fedora and Alpine base images.
-- **Performance:** snapshot restore under 1 second.
-
-## Acceptance criteria for MVP
-
-- [ ] Harness boots a base image, runs commands, returns output.
-- [ ] Snapshot/restore works and is fast.
-- [ ] Multi-arch (x86_64 + aarch64) supported.
-- [ ] CI integration: tests using this harness run cleanly.
+> **This component is gone.** It was a qemu harness for kernel-touching
+> integration tests: boot, serial capture, ssh exec, QMP snapshot/restore,
+> cloud-init seed ISOs, libvirt domain rendering and the `ur-vm` CLI.
+> Boot and functional testing of composed images now runs in the separate
+> `ur-test` harness on test hosts, against images published to the image
+> store; see [`../design/package-testing.md`](../design/package-testing.md)
+> Part 2. Its last in-repo consumers -- `compose-disk`'s direct-kernel boot
+> test and `compose-fhs`'s Fedora-guest install test -- were removed with it,
+> and so was `test-vm-assets/`. The source remains in git history.

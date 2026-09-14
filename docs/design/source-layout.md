@@ -28,13 +28,13 @@ Everything that ships *as* the Ur Project's tooling and core infrastructure:
 
 - The format / install / build / autobuilder / composition / triggers crates.
 - The CLI binary (`pkg-cli`).
-- Shared test infrastructure (`test-vm`, `test-fuzz`, `test-corpus`, `test-repro`, `test-mutation`, `test-coverage`).
+- Shared test infrastructure (`test-fuzz`, `test-corpus`, `test-repro`, `test-mutation`, `test-coverage`).
 - Operational services (`upstream-watcher`, `signing-farm-controller`, `repo-server`, `dispatcher`, `removal-workflow`).
 - Frontends (`manifest-diff-ui`, `submission-ui`) -- TypeScript projects, not Cargo crates, but co-located here for atomic deploys with the backends they consume.
-- **Build-asset components** (e.g., `test-vm-assets/`) -- non-Cargo siblings to toolchain crates that produce bulky binary artifacts (qcow2 base images, sysroots, golden reference images) via deterministic recipes. Recipes and pinned `hashes.toml` are committed; the binary outputs are not. See [`build-assets.md`](build-assets.md) for the generic lifecycle.
+- **Build-asset components** (e.g., `bootstrap-assets/`) -- non-Cargo siblings to toolchain crates that produce bulky binary artifacts (stage0 packages, sysroots, golden reference images) via deterministic recipes. Recipes and pinned `hashes.toml` are committed; the binary outputs are not. See [`build-assets.md`](build-assets.md) for the generic lifecycle.
 - Documentation (`docs/`) -- design, components, dependency graph, governance, this file.
 
-What's NOT here: any individual upstream package's recipe.
+What's NOT here: any individual upstream package's recipe, or the functional testing of composed images -- that is `ur-test`, a separate repo run on test hosts.
 
 ### Workspace lockfile: commit it with the dependency change
 

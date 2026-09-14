@@ -96,4 +96,4 @@ pub struct NeedsRestart {
 - [x] Detects running processes mapping a soon-to-be-removed library.
 - [x] `needs-restart` correctly identifies processes holding old library versions after upgrade.
 - [ ] Coverage >=90%; VM integration tests in CI. (Unit coverage is met;
-      the real-`/proc` VM leg is still pending test-vm.)
+      the real-`/proc` VM leg belongs to `ur-test`, outside this repo.)

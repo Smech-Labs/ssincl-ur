@@ -15,7 +15,7 @@ Aim for >=90% measured coverage, but the load-bearing thing is which test catego
 | Sandbox (`pkg-sandbox`) | Real-kernel escape tests -- every disallowed syscall, FS path, network call empirically blocked. Cannot be mocked. |
 | Build (`pkg-build`) | Reproducibility-as-CI-gate: every test build runs N times, byte-compared. Drift = block. |
 | Autobuilder probes | Per-probe corpus of representative upstreams. Detection precision + false-positive tests. End-to-end: probe -> classify -> emit -> byte-compare against expected manifest. |
-| Composition (`compose-*`) | Round-trip: compose -> mount/extract -> verify files present with correct hashes. `compose-disk`: actual qemu boot to login, not just successful compose. `compose-oci`: validate against spec. |
+| Composition (`compose-*`) | Round-trip: compose -> mount/extract -> verify files present with correct hashes. `compose-disk`: boot to login, not just successful compose -- verified outside this repo by `ur-test` against the published image. `compose-oci`: validate against spec. |
 | Crypto (`pkg-sign`, `pkg-tuf`) | Underlying-primitive test vectors + negative tests for every tampering case + key-rotation correctness + threshold-signing edge cases. |
 | CLI (`pkg-cli`) | Snapshot tests per subcommand against fixture state (`insta` or `trycmd`). |
 
@@ -23,7 +23,6 @@ Aim for >=90% measured coverage, but the load-bearing thing is which test catego
 
 First-class infrastructure components, not optional:
 
-- **`test-vm`** -- qemu-based harness for kernel-touching tests. Snapshot-based for fast restore.
 - **`test-fuzz`** -- `bolero` infrastructure (stable rust); CI-scheduled fuzzing per parser via AFL++ backend; corpus management.
 - **`test-corpus`** -- conformance vectors shared across format/sign/tuf/payload; grows continuously.
 - **`test-repro`** -- reproducibility CI gate; rebuild touched packages N times, byte-compare.
@@ -43,8 +42,8 @@ First-class infrastructure components, not optional:
 - Fuzz on every parser.
 - Reproducibility-as-gate from week 1 of `pkg-build`.
 - Real-kernel escape tests for sandbox.
-- qemu-boot for `compose-disk`.
-- Reproducibility-as-gate for **build-asset recipes** too (test-vm-assets, future pkg-build-assets, etc.). Same N-times-byte-identical CI check; see [`build-assets.md`](build-assets.md).
+- Boot-to-login for `compose-disk` images (run by `ur-test`, outside this repo).
+- Reproducibility-as-gate for **build-asset recipes** too (bootstrap-assets, future pkg-build-assets, etc.). Same N-times-byte-identical CI check; see [`build-assets.md`](build-assets.md).
 
 These prevent classes of bugs that are nearly unfixable retroactively.
 

@@ -1,6 +1,6 @@
 # Build assets
 
-Bulky binary artifacts produced by deterministic recipes and consumed by toolchain components -- typically for testing, occasionally for composition. test-vm needs a qcow2 base image; pkg-build will eventually need cross-compile sysroots; pkg-sandbox may want known-shape test ELFs for escape verification; compose-disk will want golden reference images. Same lifecycle each time; this doc captures it once.
+Bulky binary artifacts produced by deterministic recipes and consumed by toolchain components -- typically for testing, occasionally for composition. bootstrap-assets feeds pkg-build its stage0 buildroot; pkg-build will eventually need cross-compile sysroots; pkg-sandbox may want known-shape test ELFs for escape verification; compose-disk will want golden reference images. Same lifecycle each time; this doc captures it once.
 
 ## What counts as a build asset
 
@@ -19,7 +19,7 @@ What does *not* count:
 
 Asset-producing components are **non-Cargo** siblings to toolchain crates inside this monorepo. They participate in the workspace's `STATUS.toml` protocol and follow the same conventions, but are not Cargo workspace members.
 
-Naming: `<consumer>-assets/`, where `<consumer>` is the toolchain component that primarily consumes the asset. First instance: `test-vm-assets/`. Second instance: `bootstrap-assets/` -- produces the stage0 set of Ur Project-format packages by converting upstream RPMs, so that `pkg-build` has a buildroot before Ur Project-native packages exist; see [`buildroot.md`](buildroot.md). Anticipated future instances: `pkg-sandbox-assets/`, `compose-disk-assets/`.
+Naming: `<consumer>-assets/`, where `<consumer>` is the toolchain component that primarily consumes the asset. Current instance: `bootstrap-assets/` -- produces the stage0 set of Ur Project-format packages by converting upstream RPMs, so that `pkg-build` has a buildroot before Ur Project-native packages exist; see [`buildroot.md`](buildroot.md). Anticipated future instances: `pkg-sandbox-assets/`, `compose-disk-assets/`.
 
 Layout:
 
@@ -87,7 +87,7 @@ The CI gate is the only formal claim of reproducibility. Recipes that pass the N
 
 Consumers refer to assets by hash, not by file path. Concrete patterns:
 
-- **Test-time env var pin.** The consuming integration test reads an env var (e.g., `TEST_VM_BASE_IMAGE`) that points at a built artifact. The test verifies the hash matches the consumer-side pin (which may live in the consumer's own config) and fails loudly if it doesn't.
+- **Test-time env var pin.** The consuming integration test reads an env var (named by the consumer) that points at a built artifact. The test verifies the hash matches the consumer-side pin (which may live in the consumer's own config) and fails loudly if it doesn't.
 - **CI fetcher.** A small script in the consumer's CI reads the asset component's `hashes.toml`, looks for the artifact in a local cache keyed by hash, regenerates if absent, and exports the env var.
 
 Tools to share later (out of scope for the first asset component):

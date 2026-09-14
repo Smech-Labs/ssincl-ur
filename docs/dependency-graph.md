@@ -23,7 +23,7 @@ Can all start on day one, in parallel.
 | `autobuilder-license` | askalono | S (2w) |
 | `autobuilder-cve` | rusqlite | S (3w) |
 | `autobuilder-malware` | rusqlite | M (4w) |
-| `test-vm` | qemu | M (4w) |
+| `test-vm` | RETIRED -- VM testing moved to the external `ur-test` harness | -- |
 | `test-fuzz` | cargo-fuzz | M (3w) |
 | `test-corpus` | -- | continuous |
 | `test-mutation` | cargo-mutants | S (2w) |
@@ -186,7 +186,7 @@ Once Tier 0 is stable (~weeks 1-6), these can proceed without blocking each othe
 | **D. Trust + repo** | pkg-tuf -> repo-server | Independent of install/build. |
 | **E. Triggers** | triggers-runner | Needs only pkg-sandbox + triggers-core. |
 | **F. Frontend** | -- | (`manifest-diff-ui` retired; its review-diff lives in `dispatch-web`.) |
-| **G. Test infra** | test-vm, test-fuzz, test-corpus, test-mutation, test-coverage | Build alongside components they support. |
+| **G. Test infra** | test-fuzz, test-corpus, test-mutation, test-coverage | Build alongside components they support. (`test-vm` retired; VM testing lives in `ur-test`.) |
 | **H. Probes** | autobuilder-probe-* (11 crates) | After autobuilder-core lands. Each is independent -- ideal for distributing across contributors. |
 
 ## Suggested solo BDFL order

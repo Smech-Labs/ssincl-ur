@@ -48,10 +48,10 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> { /* delegates to pkg-install */ }
 
 ## Test requirements
 
-- **Integration (VM):** install a closure on a Fedora VM, verify files in `/usr`, verify state in `/var/lib/pkg/installed/`, verify trigger commands ran.
+- **Integration (real guest):** installing a closure on a running system, with its files, state and triggers checked, is covered by `ur-test` driving `pkg install` inside a booted image. Not an in-repo test.
 
 ## Acceptance criteria for MVP
 
 - [ ] Composer interface delegates correctly to `pkg-install`.
-- [ ] VM integration test passes.
+- [ ] Real-guest install verified by `ur-test`.
 - [ ] Coverage >=85% (most logic lives in pkg-install; this is glue).

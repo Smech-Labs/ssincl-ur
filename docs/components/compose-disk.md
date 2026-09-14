@@ -31,7 +31,7 @@ pub fn write_image(out: &Path, composer: DiskImageComposer) -> Result<(), Error>
 
 ## Key invariants
 
-- Output is a bootable disk image. "Bootable" verified by the test suite via qemu boot to login prompt -- not just successful compose.
+- Output is a bootable disk image. "Bootable" means it boots to a login prompt, not just that it composed; that is verified by `ur-test` (outside this repo) booting the published image.
 - **The image records what it carries.** Every package materialized into the tree is committed to the image's own pkg-state database at `<root>/var/lib/pkg` -- the same path a live system uses, written through the same transaction `pkg-install` uses, so the record is indistinguishable from one an install produced. Files without records is not a lighter image: it is a system that believes nothing is installed, cannot answer `pkg list`, and has no baseline for `pkg upgrade` to diff against, which forfeits self-update. Failure to record is fatal to the compose, because the alternative surfaces only on the guest.
 - Selection roots are *not* recorded: a resolved closure has already flattened "asked for" into "pulled in". Recording them needs the descriptor's selection threaded to the backend. Safe meanwhile -- `pkg autoremove` declines to act on an empty roots file.
 - **A device target is written in place, and only if the disk is empty.** `create_raw` is skipped, the total size comes from the device rather than from `size_mib`, and there is no finalize copy. The target is refused unless it is a block device, a whole disk, unmounted, holder-free, and carrying no partition table or filesystem signature; `--force` is the one override, and everything it waives is reported. Refusal is on *state*, never on device kind -- a loop device is a legitimate target, and is how the path is tested.
@@ -42,18 +42,18 @@ pub fn write_image(out: &Path, composer: DiskImageComposer) -> Result<(), Error>
 
 ## Test requirements
 
-- **qemu boot test (CI gate):** image must boot to a login prompt under qemu (UEFI). Failed boot blocks merge.
+- **Boot test:** `ur-test` boots each published image to a login prompt under qemu (UEFI) on its test hosts. Not an in-repo test.
 - **Partition layout:** verify GPT + ESP + erofs `/usr` + writable `/etc` + `/var`.
 - **Reproducibility:** same closure produces byte-identical image (modulo intentional embedded UUIDs/timestamps, which are hash-derived).
 - **Bootloader switching:** UEFI (systemd-boot) and BIOS (GRUB) paths both produce bootable images.
 
 ## Acceptance criteria for MVP
 
-- [ ] qemu UEFI boot reaches login prompt.
-- [ ] qemu BIOS boot reaches login prompt (legacy path).
+- [ ] UEFI boot reaches login prompt (verified by `ur-test`).
+- [ ] BIOS boot reaches login prompt (legacy path; verified by `ur-test`).
 - [ ] systemd-firstboot completes on first boot.
 - [ ] Reproducibility: same inputs -> same image bytes.
-- [ ] Coverage >=85%; qemu integration tests in CI.
+- [ ] Coverage >=85%.
 
 ## References
 

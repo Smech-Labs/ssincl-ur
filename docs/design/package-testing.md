@@ -11,8 +11,8 @@ doc is about only one of them.
   doc is authoritative for that.
 
 Package testing has two parts. Part 1 (the per-package check phase) is
-built. Part 2 (functional testing of installed programs) is designed here
-and built later.
+built. Part 2 (functional testing of installed programs) runs outside this
+repo; only its interface to this repo is described here.
 
 ## Part 1 -- the package check phase
 
@@ -274,55 +274,24 @@ a test regression is the intended workflow, not an automated reject.
 
 ## Part 2 -- functional testing of installed programs
 
-Design only; built later. Where Part 1 runs a package's own suite in its
-build tree, Part 2 installs the built packages and drives them as a user
-would: canned operations on canned data, verifying the output is correct,
-for both CLI and GUI programs.
+Where Part 1 runs a package's own suite in its build tree, Part 2 boots a
+composed image and drives its installed programs as a user would, CLI and
+GUI. It is not built in this repo: it runs in `ur-test`, a separate
+harness, on test hosts that pull images from the image store (see
+[`image-store.md`](image-store.md)). The in-repo qemu harness `test-vm`
+that this section used to stand on was retired on 2026-09-13.
 
-This stands on [`test-vm`](../components/test-vm.md) (the qemu harness,
-already built: headless boot, serial capture, SSH exec, snapshot/restore)
-and on the bootable-image work ([`compose-disk`](../components/compose-disk.md)).
+This repo's side of Part 2 is two things:
 
-### Harness
-
-Compose a root with the package(s) installed (a `compose-disk` writable
-root, or `pkg-install` into a rootfs), boot it headless under `test-vm`,
-drive a scripted scenario over SSH or serial, and compare results to a
-golden expectation. Snapshot/restore gives per-scenario isolation without
-a full reboot.
-
-### CLI programs
-
-Golden comparison of stdout/stderr/exit, the same `trycmd`-style model
-`pkg-cli` already uses for its own snapshots -- but executed against the
-*installed* binary inside the VM, not the build-host binary.
-
-### GUI programs and graphics capture
-
-GUI verification needs a framebuffer, and graphical qemu is **forbidden**
-here: an SDL/GTK qemu window once froze the host X11 session. The design
-therefore never uses `-display sdl`, `-display gtk`, or `-vga`. Instead:
-
-- Run the guest headless with a virtual GPU (virtio-gpu, software
-  rasterization via swrast/virgl; real-GPU passthrough is a later option).
-- Capture the framebuffer with QMP `screendump`, which writes a PPM from a
-  headless guest without any host display surface.
-- Compare captures to golden images with tolerance (anti-aliasing and
-  font-rendering jitter make exact-pixel comparison too brittle).
-
-This is the one piece of Part 2 with **zero prior art** in the workspace
-and is the main new build it requires.
-
-### Canned data and expectations
-
-A functional corpus of input data and expected output, distinct from
-[`test-corpus`](../components/test-corpus.md) (which is parser-conformance
-vectors only). The scenario, its inputs, and its golden output travel
-together.
-
-### Status
-
-Design only. No code lands for Part 2 in the round that builds Part 1.
+- **Publishing what gets tested.** Every composed image is a signed build
+  in the image store. A test host names what it tested by
+  `<composition>/<build-id>`, the identity the store assigns.
+- **Receiving results centrally.** Test hosts report outcomes and
+  artifacts (console logs, captures) back to the build host, so failures
+  are visible in one place. Many hosts may test the same build on
+  different hardware, so a result belongs to a (build, host) pair: one
+  host passing says nothing about another. The ingest interface is not
+  designed yet.
 
 ## See also
 
@@ -333,5 +302,5 @@ Design only. No code lands for Part 2 in the round that builds Part 1.
 - [`recipes.md`](recipes.md) -- the `[check]` recipe table.
 - [`testing.md`](testing.md) -- testing the *tooling* (the other
   "testing").
-- [`../components/test-vm.md`](../components/test-vm.md) -- the harness
-  Part 2 stands on.
+- [`image-store.md`](image-store.md) -- the published images Part 2's
+  test hosts pull.
