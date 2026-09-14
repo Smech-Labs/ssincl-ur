@@ -4,6 +4,46 @@ spec = "docs/components/pkg-install.md"
 progress_pct = 100
 last_updated = "2026-09-13"
 notes = """
+2026-09-13 (a path that changes type): an upgrade that turns a directory
+into a non-directory, or back, failed or lost data. xkeyboard-config 2.40
+-> 2.48 turns `/usr/share/X11/xkb` from a directory into a symlink to
+`/usr/share/xkeyboard-config-2` (upstream moved it in 2.45); promote renamed
+the staged symlink over the directory and got EISDIR mid-walk, after every
+staged path sorting before it had already landed, with state still naming
+the old versions. Two quieter bugs sat behind it. Promote tested `exists()`,
+which follows a symlink, so a symlink -> directory change wrote the new
+children through the old link into its target. And the post-commit unlink
+walk removed the old children through the new symlink -- for xkb, every
+2.48 keymap file.
+
+`plan_displacements` now walks staging against rootfs before anything moves
+and collects each path whose type changes. What a change would delete must
+be the leaving packages' to give up: a file a staying package ships, or one
+no package owns, refuses with `Error::Obstructed` and rootfs untouched;
+unlisted directories give way. A staged directory over a symlink to a
+directory that is not leaving (`/usr/lib64 -> lib`) still merges through it.
+Promote swaps a changed path in with RENAME_EXCHANGE and deletes what came
+back from staging; EXDEV and EINVAL fall back to clear-then-rename. Divert
+and the unlink walk both skip anything below a displaced path.
+
+`tests/type_changes.rs` is the full matrix: seven shapes (absent, regular,
+symlink to file, symlink to directory, dangling symlink, empty directory,
+populated directory) on each side, 48 transformations, each as a
+same-package upgrade and as a two-package hand-off, under /usr/share and
+under /etc: 192 cells, each holding rootfs to exactly the incoming manifest.
+Before the fix 64 failed -- every directory <-> non-directory change. Also
+pinned: the refusals, merge-through for a staying and an unowned symlink,
+and a guard that fails when a shape pair has no cell.
+
+Gaps: the exchange fallback (EXDEV, EINVAL) is unexercised; the mount test
+in promote_submount.rs is root-only. Coverage unmeasured: the packaged rustc
+has no profiler_builtins, so cargo llvm-cov cannot instrument. The five new
+functions add to the existing clippy result_large_err count (20 -> 25);
+`Error` was over the threshold before. docs/components/pkg-install.md does
+not yet describe the refusal -- shared doc, left for the maintainer. A host
+that hit the EISDIR is half-promoted and needs a pkg carrying this fix to
+finish; the published pkg that landed in that half does not.
+
 2026-09-13: `/etc` files edited since install survive an upgrade. Before
 promotion, `divert_edited_config` hashes each staged `/etc` regular file's
 rootfs counterpart and compares it to the sha256 the OUTGOING manifest
