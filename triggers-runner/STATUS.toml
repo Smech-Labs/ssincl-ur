@@ -7,4 +7,4 @@ notes = "2026-09-03 (gtk theme test staged): gtk_update_icon_cache_fires_once_pe
 
 [blockers]
 internal = []
-external = ["test-vm for real-trigger VM tests"]
+external = ["ur-test (separate repo; test-vm retired 2026-09-13) for real-trigger VM tests"]
