@@ -379,3 +379,18 @@ fn a_federated_mirror_is_refused() {
     ));
     assert!(why.contains("federated mirror"), "{why}");
 }
+
+/// Buildroot-1.5's shape: every build in targets.json and no archive.json.
+/// repo-server's retract matches archive.json only, so a plan here would pass
+/// and its apply would fail -- it has to be refused up front instead.
+#[test]
+fn a_build_missing_from_archive_json_is_refused_with_the_migration() {
+    let f = fixture();
+    std::fs::remove_file(f.root.join("metadata/archive.json")).unwrap();
+    let why = refusal(f.plan("3.5.7", Scope::Whole));
+    assert!(
+        why.contains("no archive.json entry for openssl-3.5.7-1.x86_64"),
+        "{why}"
+    );
+    assert!(why.contains("repo-backfill-archive"), "{why}");
+}

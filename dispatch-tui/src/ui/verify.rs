@@ -628,6 +628,7 @@ mod tests {
                     key: GONE.to_string(),
                     on_disk: false,
                     current: false,
+                    archived: true,
                 }],
             },
             scope: Scope::Missing,

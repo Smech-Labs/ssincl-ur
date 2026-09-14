@@ -65,6 +65,9 @@ pub struct Subpkg {
     pub on_disk: bool,
     /// Pinned by `targets.json`: part of the current set, not superseded.
     pub current: bool,
+    /// Listed in `archive.json`, the only place repo-server's retract
+    /// matches a key.
+    pub archived: bool,
 }
 
 impl Subpkg {
@@ -108,6 +111,7 @@ pub fn lookup(root: &Path, name: &str) -> Result<Vec<Build>, Error> {
             key: key.clone(),
             on_disk: root.join(key).exists(),
             current: current.contains(key),
+            archived: archive.contains(key),
         });
     }
     Ok(builds
@@ -216,6 +220,23 @@ pub fn plan(
                 nvra.name
             ))
         })?;
+    let unarchived: Vec<String> = build
+        .subpkgs
+        .iter()
+        .filter(|s| !s.archived)
+        .map(Subpkg::name)
+        .collect();
+    if !unarchived.is_empty() {
+        return Err(Error::refused(format!(
+            "{repo} has no archive.json entry for {nvra} ({}). The repo predates \
+             the current/archive split, and a retraction matches archive.json \
+             only, so it would refuse after this plan. Migrate the repo first -- \
+             `repo-backfill-archive {} <seed-file>`, as the repo's owner -- then \
+             retract.",
+            unarchived.join(", "),
+            t.root.display()
+        )));
+    }
     let present: Vec<String> = build
         .subpkgs
         .iter()
