@@ -6226,6 +6226,41 @@
     return `/api/v1/image-tests/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(name)}`;
   }
 
+  // The first uploaded HTML artifact of a run: the harness's own report page.
+  // Only ever opened as a page of its own, where the server's bare sandbox
+  // CSP keeps it scriptless and off this origin -- never embedded here.
+  function imageTestHtmlReport(run) {
+    const present = new Set(run.artifacts_present || []);
+    const artifacts = (run.report && run.report.artifacts) || [];
+    return artifacts.find((a) => a.media_type === "text/html" && present.has(a.name)) || null;
+  }
+
+  function imageTestReportLink(runId, artifact, label) {
+    return h(
+      "a",
+      {
+        href: imageTestArtifactUrl(runId, artifact.name),
+        target: "_blank",
+        rel: "noopener noreferrer",
+        title: "opens sandboxed: the report's scripts do not run",
+      },
+      label,
+    );
+  }
+
+  // The build view carries run summaries, not artifact lists, so each column
+  // reads its run to find a report. A failed read just leaves no link.
+  async function fillImageTestReportLink(runId, slot) {
+    let run;
+    try {
+      run = await api(`/api/v1/image-tests/runs/${encodeURIComponent(runId)}`);
+    } catch (_e) {
+      return;
+    }
+    const report = imageTestHtmlReport(run);
+    if (report) slot.appendChild(imageTestReportLink(runId, report, "report"));
+  }
+
   function imageTestHeadline(passing, reporting, notes) {
     const kids = [
       h(
@@ -6455,8 +6490,10 @@
 
     const head = h("tr", null,
       h("th", null, "check"),
-      ...runs.map((r) =>
-        h(
+      ...runs.map((r) => {
+        const reportSlot = h("div");
+        fillImageTestReportLink(r.run_id, reportSlot);
+        return h(
           "th",
           { class: "itest-run", title: `${r.environment_kind}, finished ${r.finished_at}` },
           h("a", { href: imageTestRunHref(r.run_id) }, r.host),
@@ -6471,8 +6508,9 @@
               : h("span", { class: "cstate-drift", title: "the host did not verify image.json.sig" }, " unverified"),
           ),
           h("div", { class: "muted" }, fmtAgo(r.finished_at)),
-        ),
-      ),
+          reportSlot,
+        );
+      }),
     );
 
     const families = [];
@@ -6578,6 +6616,7 @@
     const c = s.counts;
     const artifacts = r.artifacts || [];
     const present = new Set(d.artifacts_present || []);
+    const htmlReport = imageTestHtmlReport(d);
     const imageHref = `#/images/${encodeURIComponent(s.composition)}/${encodeURIComponent(s.build_id)}`;
 
     slot.appendChild(
@@ -6600,6 +6639,9 @@
               `${s.passed ? "pass" : "fail"} -- ${c.pass} pass, ${c.fail} fail, ${c.skip} skip, ${c.error} error`,
             ),
           ),
+          htmlReport
+            ? metaRow("report", imageTestReportLink(runId, htmlReport, `open ${htmlReport.name}`))
+            : null,
           metaRow("environment", `${env.name} (${env.kind})`),
           env.description ? metaRow("description", env.description) : null,
           metaRow("tool", `${tool.name} ${tool.version}`),
@@ -6732,6 +6774,13 @@
           loadImageTestText(url, pre, note, a.media_type === "application/json");
         } else if (a.media_type === "image/png" || a.media_type === "image/jpeg") {
           slot.appendChild(h("img", { class: "itest-artifact", src: url, alt: a.name, loading: "lazy" }));
+        } else if (a.media_type === "text/html") {
+          slot.appendChild(
+            h("p", null,
+              imageTestReportLink(runId, a, `open ${a.name}`),
+              h("span", { class: "muted" }, " -- sandboxed, its scripts do not run"),
+            ),
+          );
         } else {
           slot.appendChild(h("p", null, h("a", { href: url }, `download ${a.name}`)));
         }

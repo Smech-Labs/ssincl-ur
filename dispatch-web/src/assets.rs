@@ -209,6 +209,15 @@ mod tests {
                 "the image test views use `{needle}`; render report strings through h() text nodes"
             );
         }
+        // An HTML report is safe only as a page of its own, under the server's
+        // bare sandbox CSP. Framed into this page it would lean on whatever
+        // sandbox attribute the frame happened to carry instead.
+        for needle in ["h(\"iframe\"", "h(\"embed\"", "h(\"object\"", "<iframe"] {
+            assert!(
+                !section.contains(needle),
+                "the image test views use `{needle}`; open HTML reports in their own tab"
+            );
+        }
     }
 
     /// The bundle text of one nav-defining block, from `head` to the

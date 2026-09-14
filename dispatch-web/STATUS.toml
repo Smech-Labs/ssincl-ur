@@ -5,6 +5,16 @@ progress_pct = 98
 last_invocation_works = true
 last_updated = "2026-09-13"
 notes = """
+2026-09-13 (HTML reports): a run's uploaded text/html artifact is
+its harness report. The run page shows an "open report" row and an open
+link in its artifacts list; each matrix column reads its run and adds a
+"report" link when one exists (one GET per column: the build view carries
+summaries, not artifact lists). Links open in a new tab with
+noopener noreferrer; the dispatcher's bare sandbox CSP is what keeps the
+report scriptless. assets.rs now also fails if the image test section ever
+builds an iframe, embed or object. Still not executed in a browser: this
+box has no JS engine, same as the first cut.
+
 2026-09-13 (image test results): three views over the dispatcher's
 /api/v1/image-tests (docs/design/image-testing.md). #/image-tests lists every
 build a test host reported on, grouped by composition, newest build first,
