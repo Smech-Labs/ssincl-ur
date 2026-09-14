@@ -3,8 +3,68 @@ api_stable = false
 spec = "docs/components/dispatch-tui.md"
 progress_pct = 92
 last_invocation_works = true
-last_updated = "2026-09-07"
+last_updated = "2026-09-13"
 notes = """
+2026-09-13 (retraction, and the archive verify could not see):
+
+Sandcastle/Base listed openssl 4.0.1-1 -- all six subpackages -- in its
+signed archive.json with every pkg-meta gone from disk. Every
+`pkg install name=V-R` 404ed on the first of them, and a full verify sweep
+reported the repo clean: a superseded build has no targets.json entry, and
+a directory walk cannot see a file that is not there. The maintainer asked
+for the fix to live here, from two angles: verify discovering missing
+pkg-meta, and a lookup that retracts by hand. Both are in.
+
+Verify stats every archive.json key at every breadth, trusting the list
+only when the archive's bytes match its pin in targets.json. Missing keys,
+current or archived, come back structured on RepoReport.missing rather
+than only as finding text, so a retraction acts on exactly those.
+
+ops/retract.rs is the lookup and the retraction. The write is
+repo_server::Repo::retract_package_nvra -- a new dependency, and the same
+call and repo lock the dispatcher's `stage-repo retract` uses, rather than
+a second writer of archive.json. The preflight here covers what that call
+does not check:
+- The seed must be enrolled, in the newest root walked from 1.root.json,
+  for targets, snapshot and timestamp. repo-server re-signs with whatever
+  key it is handed, and a wrong one strands the repo for every client.
+- A retraction takes every subpackage of the NVRA. The Missing scope,
+  which every verify-driven retraction uses, refuses a build with any
+  pkg-meta still on disk and names the manual verb; the Whole scope takes
+  them and says so in the plan first.
+Apply re-reads both before writing, and hands the files the roll wrote
+back to the owner of metadata/, since under sudo they land root-owned.
+
+Surfaces: `retract <repo> <name>` lists every build with each
+subpackage's on-disk and current state; `retract <repo> <name> <v>-<r>
+<arch>` plans a Whole retraction and runs it on --yes; `retract-missing`
+runs the quick verify and plans a Missing retraction for everything it
+found. In the verify tab, a sweep with missing keys offers x, which opens
+a confirm listing each plan and each refusal; y applies, n or Esc writes
+nothing, and q cannot quit past it.
+
+Tests: 2 new in tests/verify_ops.rs (an archive-only missing build, and an
+archive failing its pin naming nothing), 11 in tests/retract_ops.rs
+against repos published by the real repo-server writer (the Base shape
+retracted with the re-signed chain still verifying, both scopes, the
+enrollment refusal writing nothing, a pkg-meta reappearing between plan
+and apply, a multi-segment subpkg coordinate), and 4 over the tab. Crate
+total 161.
+
+Not verified live. topology.toml and the seeds are not readable by the
+maintainer's own user, so neither the lookup nor the retraction has run
+against Sandcastle/Base; both need sudo. The openssl 4.0.1-1 entries are
+still in its archive.
+
+Surfaced, not fixed (dispatcher's lane): `dispatcher stage-repo retract
+--dry-run` previews from targets.json only, so it refuses a superseded
+build that the real retract would match -- exactly this case.
+
+Not done: a text-entry lookup inside the console; the manual path is the
+CLI verb. A build only partly missing from disk has no retraction short
+of Whole, because repo-server retracts by NVRA rather than by key; a
+per-key retract would be a repo-server change.
+
 2026-09-07 (bless, and waves that outlive the topology):
 
 Buildroot-5.5 is blessed, by this tool. The maintainer asked for the
