@@ -528,6 +528,29 @@ fn esp_cluster_estimate(esp_len: u64) -> u64 {
 ///
 /// `mkfs.fat`'s block count is in 1 KiB units, and `--offset` is in 512-byte
 /// sectors -- two different units in one command line, hence the conversions.
+/// `mkfs.fat`'s safety check has to be waived on a device, and only there.
+///
+/// Both FAT volumes are written at a byte offset inside the target, which is
+/// how the whole assembly works. On a regular file that is unremarkable. On a
+/// block device the kernel has already read the GPT `partition()` just wrote
+/// and published /dev/<dev>1..N, so mkfs.fat sees "partitions on device" and
+/// refuses outright rather than scribble over someone's disk:
+///
+///   mkfs.fat: Partitions or virtual mappings on device '/dev/vdb',
+///             not making filesystem (use -I to override)
+///
+/// Which is the right default for a tool invoked by hand and the wrong one
+/// here: the partition it is being pointed inside is the one we cut a moment
+/// ago, at an offset we computed. `-I` says so. Gated on the target actually
+/// being a device so the file path keeps the safety check it costs nothing.
+fn fat_force(image: &Path) -> Vec<String> {
+    if crate::device::is_block_device(image) {
+        vec!["-I".into()]
+    } else {
+        Vec::new()
+    }
+}
+
 pub fn format_esp(image: &Path, layout: &GptLayout, label: &str) -> Result<(), Error> {
     let clusters = esp_cluster_estimate(layout.esp_len());
     if clusters < FAT32_MIN_CLUSTERS {
@@ -539,9 +562,8 @@ pub fn format_esp(image: &Path, layout: &GptLayout, label: &str) -> Result<(), E
             ESP_SECTORS_PER_CLUSTER * SECTOR / 1024,
         )));
     }
-    run(
-        "mkfs.fat",
-        &[
+    let mut args = fat_force(image);
+    args.extend([
             "-F".into(),
             "32".into(),
             "-s".into(),
@@ -553,8 +575,8 @@ pub fn format_esp(image: &Path, layout: &GptLayout, label: &str) -> Result<(), E
             format!("--offset={}", layout.esp_offset() / SECTOR),
             image.display().to_string(),
             (layout.esp_len() / 1024).to_string(),
-        ],
-    )
+    ]);
+    run("mkfs.fat", &args)
 }
 
 /// Format the seed partition in place as FAT16, labelled `label`.
@@ -572,9 +594,8 @@ pub fn format_seed(image: &Path, layout: &GptLayout, label: &str) -> Result<(), 
             "format_seed on a layout with no seed partition".into(),
         ));
     }
-    run(
-        "mkfs.fat",
-        &[
+    let mut args = fat_force(image);
+    args.extend([
             "-F".into(),
             "16".into(),
             "-n".into(),
@@ -584,8 +605,8 @@ pub fn format_seed(image: &Path, layout: &GptLayout, label: &str) -> Result<(), 
             format!("--offset={}", layout.seed_offset() / SECTOR),
             image.display().to_string(),
             (layout.seed_len() / 1024).to_string(),
-        ],
-    )
+    ]);
+    run("mkfs.fat", &args)
 }
 
 /// Copy a host file onto the seed partition at `dest` (an absolute FAT path).

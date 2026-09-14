@@ -433,7 +433,12 @@ fn composing_onto_a_device_writes_it_in_place_at_the_device_s_own_size() {
     let Some(()) = gate("compose onto a device") else {
         return;
     };
-    let lo = Loop::new("compose", DISK_BYTES, false);
+    // partscan: the whole point. Without it the loop device never publishes
+    // /dev/loopNp1..3, so mkfs.fat sees no partitions on the target and its
+    // safety check never fires -- which is precisely how a compose that
+    // cannot work on a real disk passed here. A real /dev/vdb has its
+    // partitions the moment sgdisk writes the table.
+    let lo = Loop::new("compose", DISK_BYTES, true);
     let staging = lo.dir.join("staging");
     std::fs::create_dir_all(staging.join("usr/bin")).expect("staging");
     std::fs::write(staging.join("usr/bin/marker"), b"composed\n").expect("marker");
