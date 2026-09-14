@@ -39,6 +39,10 @@ fixed-point = { path = "../fixed-point" }
 # Stage 4 only: per-file hashes inside a payload, via verify_only (no
 # extraction, nothing written).
 pkg-payload = { path = "../pkg-payload" }
+# Retraction only: the same retract_package_nvra and repo lock the
+# dispatcher publishes under, rather than a second writer of archive.json.
+# Deps are workspace crates plus rustix.
+repo-server = { path = "../repo-server" }
 sha2 = { workspace = true }
 toml = { workspace = true }
 version-stamp = { path = "../version-stamp" }

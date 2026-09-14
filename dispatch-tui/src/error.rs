@@ -28,6 +28,9 @@ pub enum Error {
     #[error("malformed layout response: {0}")]
     Wire(String),
 
+    #[error("repo-server: {0}")]
+    Repo(#[from] repo_server::Error),
+
     /// A preflight check said no. Carries the operator-facing reason and,
     /// where one exists, the thing to do instead.
     #[error("{reason}")]
