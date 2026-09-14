@@ -74,7 +74,6 @@ members = [
     "test-coverage/gate",
     "test-mutation/gate",
     "test-repro",
-    "test-vm",
     "triggers-core",
     "triggers-runner",
     "uds-http",
