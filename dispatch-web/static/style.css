@@ -2758,3 +2758,48 @@ button.chip mark.booked-term { font-size: inherit; }
 }
 
 .closures-toolbar { margin-bottom: 12px; }
+
+/* Image test results (docs/design/image-testing.md). A status is a word and
+   a hue together, so the matrix still reads without colour. Scoped itest-*
+   names rather than the global .ok/.err, for the same reason cstate-* is. */
+table.image-test-matrix { table-layout: auto; width: auto; }
+table.image-test-matrix th.itest-run {
+  white-space: normal;
+  vertical-align: bottom;
+  font-weight: normal;
+  min-width: 9em;
+}
+table.image-test-matrix td.itest-family {
+  background: #f1f1f1;
+  color: var(--fg-mute);
+  font-weight: 600;
+}
+table.image-test-matrix td.itest-cell { text-align: center; }
+.itest-pass  { color: var(--ok); }
+.itest-fail  { color: var(--fail); font-weight: 600; }
+.itest-error { color: var(--blocked); font-weight: 600; }
+.itest-skip  { color: var(--fg-mute); }
+td.itest-cell.itest-pass  { background: #eef8f1; }
+td.itest-cell.itest-fail  { background: #fdecee; }
+td.itest-cell.itest-error { background: #f5ecf8; }
+table.itest-checks { table-layout: auto; }
+table.itest-checks tr.itest-problem td { background: #fdf6f6; }
+table.itest-checks td.itest-messages {
+  white-space: pre-wrap;
+  overflow: visible;
+  text-overflow: clip;
+  word-break: break-word;
+}
+pre.itest-artifact {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  background: #fcfcfc;
+  border: 1px solid var(--border);
+  margin: 0 0 1em;
+  padding: 0.5em;
+  max-height: 40em;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+img.itest-artifact { max-width: 100%; border: 1px solid var(--border); margin-bottom: 1em; }

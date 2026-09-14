@@ -3,8 +3,29 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-09-12"
+last_updated = "2026-09-13"
 notes = """
+2026-09-13 (image test results): three views over the dispatcher's
+/api/v1/image-tests (docs/design/image-testing.md). #/image-tests lists every
+build a test host reported on, grouped by composition, newest build first,
+headlined "passes on N of M" with failing / incomplete / unverified counts.
+#/image-tests/<composition>/<build> is the matrix: one column per (host,
+environment) pair by its newest run, rows grouped by check family, cells
+coloured by status and blank where a run has no such check.
+#/image-tests/run/<id> is one run: host, build, environment and its profile
+table, tool, timestamps, a loud warning when the host did not verify
+image.json.sig, the tested files, checks in report order with failures
+highlighted and linked from a summary line, and artifacts (text/json shown
+capped at 1 MiB with a link to the whole file, png/jpeg inline, anything else
+a download link, "not uploaded" when declared but absent). The images page
+and the composition detail page grow a tests column filled by one
+/builds?composition= call per composition. Nav: "image tests" beside images.
+New asset test: the image test section renders report strings as text only
+(no html:, innerHTML, outerHTML, insertAdjacentHTML, document.write), since
+those strings come from test hosts. Not verified in a browser: no JS engine
+on this host, so the new code was reviewed by hand; the bundle is not
+rebuilt or deployed.
+
 2026-09-12 (back out N staged):
 The stage-mode bar grows a "back out N staged" button beside "promote N
 staged": the same member-list confirm, then POST designer-api

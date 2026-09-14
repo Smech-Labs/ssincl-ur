@@ -637,6 +637,13 @@ now core, not future work:
   language-server endpoints. It is the one bundled frontend asset
   (`static/editor.js`, built from `editor/` via esbuild; lazy-loaded on
   the editor routes). See [`submission-ui.md`](submission-ui.md).
+- **Image test results.** `#/image-tests` lists every build a test host
+  has reported on, headlined "passes on N of M" over (host, environment)
+  pairs; `#/image-tests/<composition>/<build>` is the check matrix and
+  `#/image-tests/run/<id>` one run with its profile, checks and artifacts.
+  The build tables on the images and composition pages carry the same
+  headline. Reads the dispatcher's `/api/v1/image-tests`; see
+  [`image-testing.md`](../design/image-testing.md).
 
 ## Out of scope
 

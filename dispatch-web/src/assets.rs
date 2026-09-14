@@ -167,6 +167,7 @@ mod tests {
             "#/packages",
             "#/compositions",
             "#/images",
+            "#/image-tests",
             "#/sets",
             "#/runs",
             "#/convergence",
@@ -177,12 +178,35 @@ mod tests {
 
         // A nav route spliced into some other function is the bug this
         // guards: each must appear in the bundle exactly where nav puts it.
-        for route in ["#/compositions", "#/images"] {
+        for route in ["#/compositions", "#/images", "#/image-tests"] {
             let total = js.matches(&format!("\"{route}\"")).count();
             let in_nav = nav.matches(&format!("\"{route}\"")).count();
             assert!(
                 in_nav > 0,
                 "{route} is not in the nav (found {total} elsewhere in the bundle)"
+            );
+        }
+    }
+
+    /// The image test views render strings a test host wrote: check ids,
+    /// messages, profile values, artifact names. Those must reach the page as
+    /// text nodes. Markup injection there would let a report run script on
+    /// this origin, where the operator's pasted token lives.
+    #[test]
+    fn image_test_views_render_report_strings_as_text_only() {
+        let js = std::str::from_utf8(super::BUNDLE_JS).expect("bundle is utf-8");
+        let start = js
+            .find("// -- Image test results")
+            .expect("image test section present");
+        let end = js[start..]
+            .find("// -- Package sets")
+            .expect("image test section is followed by package sets")
+            + start;
+        let section = &js[start..end];
+        for needle in ["html:", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"] {
+            assert!(
+                !section.contains(needle),
+                "the image test views use `{needle}`; render report strings through h() text nodes"
             );
         }
     }

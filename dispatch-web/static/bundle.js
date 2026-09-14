@@ -5911,6 +5911,7 @@
     slot.appendChild(h("h2", null, "composition.toml"));
     slot.appendChild(h("pre", { class: "toml" }, d.composition_toml || ""));
 
+    const testCells = new Map();
     slot.appendChild(h("h2", null, `builds (${(d.builds || []).length})`));
     if (!d.builds || !d.builds.length) {
       slot.appendChild(h("p", { class: "empty" }, "never composed"));
@@ -5928,6 +5929,7 @@
             h("th", null, "published"),
             h("th", null, "descriptor"),
             h("th", null, "closure"),
+            h("th", null, "tests"),
           ),
         ),
         h(
@@ -5960,11 +5962,13 @@
                 short12(b.composition_sha256),
               ),
               h("td", { class: "muted", title: b.closure_fingerprint }, short12(b.closure_fingerprint)),
+              imageTestCell(testCells, b.build_id),
             ),
           ),
         ),
       ),
     );
+    fillImageTestCells(name, testCells);
     return root;
   }
 
@@ -6011,6 +6015,7 @@
     );
 
     for (const c of data.compositions) {
+      const testCells = new Map();
       slot.appendChild(
         h(
           "h2",
@@ -6034,6 +6039,7 @@
               h("th", null, "published"),
               h("th", null, "artifact"),
               h("th", null, "size"),
+              h("th", null, "tests"),
               h("th", null, ""),
             ),
           ),
@@ -6057,6 +6063,7 @@
                 whenCell(b.finished_at),
                 h("td", { class: "muted" }, b.artifact || "--"),
                 h("td", { class: "num" }, fmtBytes(b.total_bytes)),
+                imageTestCell(testCells, b.build_id),
                 h(
                   "td",
                   null,
@@ -6073,6 +6080,7 @@
           ),
         ),
       );
+      fillImageTestCells(c.name, testCells);
     }
     return root;
   }
@@ -6194,6 +6202,541 @@
         ),
       ),
     );
+    return root;
+  }
+
+  // -- Image test results (docs/design/image-testing.md) -------------
+  // Test hosts run ur-test against published builds and publish back to
+  // /api/v1/image-tests. A build is never reduced to one pass: every
+  // headline is "passes on N of M", counted over (host, environment) pairs
+  // by each pair's newest run. Everything here renders strings a test host
+  // wrote, so it goes through h() text nodes only.
+
+  const ITEST_TEXT_CAP = 1024 * 1024;
+
+  function imageTestBuildHref(composition, buildId) {
+    return `#/image-tests/${encodeURIComponent(composition)}/${encodeURIComponent(buildId)}`;
+  }
+
+  function imageTestRunHref(runId) {
+    return `#/image-tests/run/${encodeURIComponent(runId)}`;
+  }
+
+  function imageTestArtifactUrl(runId, name) {
+    return `/api/v1/image-tests/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(name)}`;
+  }
+
+  function imageTestHeadline(passing, reporting, notes) {
+    const kids = [
+      h(
+        "span",
+        { class: passing === reporting ? "cstate-ok" : "cstate-bad" },
+        `passes on ${passing} of ${reporting}`,
+      ),
+    ];
+    const extra = (notes || []).filter(Boolean);
+    if (extra.length) kids.push(h("span", { class: "muted" }, ` (${extra.join(", ")})`));
+    return kids;
+  }
+
+  function imageTestStatusSpan(status) {
+    return h("span", { class: `itest-${status}` }, status);
+  }
+
+  function fmtMillis(ms) {
+    if (ms == null) return "--";
+    if (ms < 1000) return `${ms}ms`;
+    return fmtDuration(Math.round(ms / 1000));
+  }
+
+  // A tests cell in a build table, filled later by fillImageTestCells.
+  function imageTestCell(cells, buildId) {
+    const td = h("td", { class: "muted" });
+    cells.set(buildId, td);
+    return td;
+  }
+
+  // One call per composition fills the tests column of its build table. A
+  // failed read leaves the column blank rather than claiming "untested".
+  async function fillImageTestCells(composition, cells) {
+    let builds;
+    try {
+      builds = await api(
+        `/api/v1/image-tests/builds?composition=${encodeURIComponent(composition)}&limit=500`,
+      );
+    } catch (_e) {
+      return;
+    }
+    const seen = new Set();
+    for (const b of builds || []) {
+      const td = cells.get(b.build_id);
+      if (!td) continue;
+      seen.add(b.build_id);
+      clear(td);
+      td.classList.remove("muted");
+      td.appendChild(
+        h(
+          "a",
+          { href: imageTestBuildHref(composition, b.build_id) },
+          imageTestHeadline(b.passing, b.reporting, [
+            b.incomplete ? `${b.incomplete} incomplete` : null,
+            b.unverified ? `${b.unverified} unverified` : null,
+          ]),
+        ),
+      );
+    }
+    for (const [id, td] of cells) {
+      if (!seen.has(id)) td.appendChild(document.createTextNode("untested"));
+    }
+  }
+
+  async function viewImageTests() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Image tests"));
+    root.appendChild(
+      h(
+        "p",
+        { class: "muted" },
+        "Builds test hosts have reported on, newest first. Each (host, environment) pair " +
+          "counts once, by its newest run; one host passing says nothing about another.",
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+
+    let builds;
+    try {
+      builds = await api("/api/v1/image-tests/builds?limit=500");
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(h("p", { class: "empty" }, `image tests unavailable: ${e.message}`));
+      return root;
+    }
+    clear(slot);
+    if (!builds || !builds.length) {
+      slot.appendChild(
+        h(
+          "p",
+          { class: "empty" },
+          "no test results yet -- test hosts publish them with a tester token " +
+            "(docs/design/image-testing.md)",
+        ),
+      );
+      return root;
+    }
+
+    const byComposition = new Map();
+    for (const b of builds) {
+      if (!byComposition.has(b.composition)) byComposition.set(b.composition, []);
+      byComposition.get(b.composition).push(b);
+    }
+    for (const name of [...byComposition.keys()].sort()) {
+      slot.appendChild(
+        h(
+          "h2",
+          null,
+          h("a", { class: "id-composition", href: `#/compositions/${encodeURIComponent(name)}` }, name),
+        ),
+      );
+      slot.appendChild(
+        h(
+          "table",
+          { class: "catalog-list" },
+          h("thead", null,
+            h("tr", null,
+              h("th", null, "build"),
+              h("th", null, "result"),
+              h("th", null, "failing"),
+              h("th", null, "incomplete"),
+              h("th", null, "unverified"),
+              h("th", null, "last report"),
+              h("th", null, ""),
+            ),
+          ),
+          h(
+            "tbody",
+            null,
+            ...byComposition.get(name).map((b) =>
+              h("tr", null,
+                h("td", null,
+                  h("a", { class: "id-image", href: imageTestBuildHref(name, b.build_id) }, b.build_id),
+                ),
+                h("td", null, imageTestHeadline(b.passing, b.reporting)),
+                h("td", { class: b.failing ? "num cstate-bad" : "num muted" }, String(b.failing)),
+                h(
+                  "td",
+                  {
+                    class: b.incomplete ? "num cstate-drift" : "num muted",
+                    title: "runs whose declared artifacts have not all been uploaded",
+                  },
+                  String(b.incomplete),
+                ),
+                h(
+                  "td",
+                  {
+                    class: b.unverified ? "num cstate-drift" : "num muted",
+                    title: "runs whose host did not verify image.json.sig",
+                  },
+                  String(b.unverified),
+                ),
+                whenCell(b.latest_report_at),
+                h("td", null,
+                  h(
+                    "a",
+                    {
+                      class: "id-image",
+                      href: `#/images/${encodeURIComponent(name)}/${encodeURIComponent(b.build_id)}`,
+                    },
+                    "image",
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return root;
+  }
+
+  async function viewImageTestBuild(composition, buildId) {
+    const root = h("section");
+    root.appendChild(
+      h("h1", null,
+        h("span", { class: "id-composition" }, composition),
+        " ",
+        h("span", { class: "id-image" }, buildId),
+        " tests",
+      ),
+    );
+    root.appendChild(
+      h("p", { class: "muted" },
+        h(
+          "a",
+          { href: `#/images/${encodeURIComponent(composition)}/${encodeURIComponent(buildId)}` },
+          "image build",
+        ),
+        " -- ",
+        h("a", { href: "#/image-tests" }, "all image tests"),
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+
+    let view;
+    try {
+      view = await api(
+        `/api/v1/image-tests/builds/${encodeURIComponent(composition)}/${encodeURIComponent(buildId)}`,
+      );
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(h("p", { class: "empty" }, `${composition}/${buildId}: ${e.message}`));
+      return root;
+    }
+    clear(slot);
+    const runs = view.runs || [];
+    if (!runs.length) {
+      slot.appendChild(h("p", { class: "empty" }, "no host has reported on this build"));
+      return root;
+    }
+
+    const incomplete = runs.filter((r) => !r.complete).length;
+    const unverified = runs.filter((r) => !r.signature_verified).length;
+    slot.appendChild(
+      h("p", null,
+        imageTestHeadline(runs.filter((r) => r.passed).length, runs.length, [
+          incomplete ? `${incomplete} incomplete` : null,
+          unverified ? `${unverified} unverified` : null,
+        ]),
+      ),
+    );
+
+    const head = h("tr", null,
+      h("th", null, "check"),
+      ...runs.map((r) =>
+        h(
+          "th",
+          { class: "itest-run", title: `${r.environment_kind}, finished ${r.finished_at}` },
+          h("a", { href: imageTestRunHref(r.run_id) }, r.host),
+          h("div", { class: "muted" }, r.environment),
+          h("div", null,
+            h("span", { class: r.passed ? "itest-pass" : "itest-fail" }, r.passed ? "pass" : "fail"),
+            r.complete
+              ? null
+              : h("span", { class: "cstate-drift", title: "declared artifacts not all uploaded" }, " incomplete"),
+            r.signature_verified
+              ? null
+              : h("span", { class: "cstate-drift", title: "the host did not verify image.json.sig" }, " unverified"),
+          ),
+          h("div", { class: "muted" }, fmtAgo(r.finished_at)),
+        ),
+      ),
+    );
+
+    const families = [];
+    const byFamily = new Map();
+    for (const c of view.checks || []) {
+      if (!byFamily.has(c.family)) {
+        byFamily.set(c.family, []);
+        families.push(c.family);
+      }
+      byFamily.get(c.family).push(c);
+    }
+    const body = [];
+    for (const family of families) {
+      body.push(
+        h("tr", null,
+          h("td", { class: "itest-family", colspan: String(runs.length + 1) }, family || "(no family)"),
+        ),
+      );
+      for (const c of byFamily.get(family)) {
+        body.push(
+          h("tr", null,
+            h("td", { title: c.title || "" }, c.id),
+            ...(c.statuses || []).map((s) =>
+              s ? h("td", { class: `itest-cell itest-${s}` }, s) : h("td", { class: "itest-cell" }),
+            ),
+          ),
+        );
+      }
+    }
+    slot.appendChild(
+      h("div", { class: "table-scroll" },
+        h("table", { class: "image-test-matrix" }, h("thead", null, head), h("tbody", null, ...body)),
+      ),
+    );
+    return root;
+  }
+
+  // Fetch a text artifact, stopping at ITEST_TEXT_CAP: a console log can be
+  // hundreds of megabytes, and the full one is a link away.
+  async function loadImageTestText(url, pre, note, isJson) {
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+      const reader = r.body.getReader();
+      const chunks = [];
+      let got = 0;
+      let truncated = false;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        got += value.length;
+        if (got >= ITEST_TEXT_CAP) {
+          truncated = got > ITEST_TEXT_CAP;
+          reader.cancel().catch(() => {});
+          break;
+        }
+      }
+      const buf = new Uint8Array(Math.min(got, ITEST_TEXT_CAP));
+      let off = 0;
+      for (const c of chunks) {
+        const n = Math.min(c.length, buf.length - off);
+        buf.set(c.subarray(0, n), off);
+        off += n;
+        if (off >= buf.length) break;
+      }
+      let text = new TextDecoder().decode(buf);
+      if (isJson && !truncated) {
+        try {
+          text = JSON.stringify(JSON.parse(text), null, 2);
+        } catch (_e) {
+          /* not valid JSON after all -- show it as sent */
+        }
+      }
+      pre.textContent = text;
+      if (truncated) note.textContent = ` (showing the first ${fmtBytes(ITEST_TEXT_CAP)})`;
+    } catch (e) {
+      pre.textContent = `could not load: ${e.message}`;
+    }
+  }
+
+  async function viewImageTestRun(runId) {
+    const root = h("section");
+    root.appendChild(h("h1", null, "Test run ", h("span", { class: "id-image" }, runId)));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+
+    let d;
+    try {
+      d = await api(`/api/v1/image-tests/runs/${encodeURIComponent(runId)}`);
+    } catch (e) {
+      clear(slot);
+      slot.appendChild(h("p", { class: "empty" }, `${runId}: ${e.message}`));
+      return root;
+    }
+    clear(slot);
+
+    const s = d.summary;
+    const r = d.report || {};
+    const env = r.environment || {};
+    const tool = r.tool || {};
+    const c = s.counts;
+    const artifacts = r.artifacts || [];
+    const present = new Set(d.artifacts_present || []);
+    const imageHref = `#/images/${encodeURIComponent(s.composition)}/${encodeURIComponent(s.build_id)}`;
+
+    slot.appendChild(
+      h("table", { class: "meta" },
+        h("tbody", null,
+          metaRow("host", s.host),
+          metaRow("build", [
+            h("a", { class: "id-composition", href: `#/compositions/${encodeURIComponent(s.composition)}` }, s.composition),
+            " ",
+            h("a", { class: "id-image", href: imageTestBuildHref(s.composition, s.build_id) }, s.build_id),
+            " (",
+            h("a", { href: imageHref }, "image"),
+            ")",
+          ]),
+          metaRow(
+            "result",
+            h(
+              "span",
+              { class: s.passed ? "itest-pass" : "itest-fail" },
+              `${s.passed ? "pass" : "fail"} -- ${c.pass} pass, ${c.fail} fail, ${c.skip} skip, ${c.error} error`,
+            ),
+          ),
+          metaRow("environment", `${env.name} (${env.kind})`),
+          env.description ? metaRow("description", env.description) : null,
+          metaRow("tool", `${tool.name} ${tool.version}`),
+          metaRow("started", r.started_at || s.started_at),
+          metaRow("finished", r.finished_at || s.finished_at),
+          metaRow("received", s.received_at),
+          metaRow(
+            "signature",
+            s.signature_verified
+              ? h("span", { class: "cstate-ok" }, "verified by the host")
+              : h("span", { class: "cstate-bad" }, "NOT verified -- the host did not check image.json.sig before testing"),
+          ),
+          metaRow(
+            "artifacts",
+            s.complete
+              ? `${artifacts.length} uploaded`
+              : h("span", { class: "cstate-drift" }, `${present.size} of ${artifacts.length} uploaded`),
+          ),
+        ),
+      ),
+    );
+
+    const kvTable = (title, map) => {
+      const entries = Object.entries(map || {});
+      if (!entries.length) return;
+      slot.appendChild(h("h2", null, title));
+      slot.appendChild(
+        h("table", { class: "meta" }, h("tbody", null, ...entries.map(([k, v]) => metaRow(k, String(v))))),
+      );
+    };
+    kvTable("environment profile", env.profile);
+    kvTable("tool details", tool.details);
+
+    const files = (r.image && r.image.files) || [];
+    slot.appendChild(h("h2", null, `tested files (${files.length})`));
+    slot.appendChild(
+      h("table", { class: "catalog-list" },
+        h("thead", null, h("tr", null, h("th", null, "path"), h("th", null, "size"), h("th", null, "sha256"))),
+        h("tbody", null,
+          ...files.map((f) =>
+            h("tr", null,
+              h("td", null, f.path),
+              h("td", { class: "num" }, fmtBytes(f.size)),
+              h("td", { class: "muted", title: f.sha256 || "" }, short12(f.sha256)),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    const checks = r.checks || [];
+    const problems = checks.filter((k) => k.status === "fail" || k.status === "error");
+    const rowFor = new Map();
+    slot.appendChild(h("h2", null, `checks (${checks.length})`));
+    if (problems.length) {
+      slot.appendChild(
+        h("p", null,
+          h("span", { class: "itest-fail" }, `${problems.length} failing: `),
+          problems.map((k, i) => [
+            i ? ", " : null,
+            h(
+              "a",
+              {
+                href: "#",
+                onclick: (ev) => {
+                  ev.preventDefault();
+                  const row = rowFor.get(k.id);
+                  if (row) row.scrollIntoView({ block: "center" });
+                },
+              },
+              k.id,
+            ),
+          ]),
+        ),
+      );
+    }
+    slot.appendChild(
+      h("table", { class: "itest-checks" },
+        h("thead", null,
+          h("tr", null,
+            h("th", null, "status"),
+            h("th", null, "check"),
+            h("th", null, "duration"),
+            h("th", null, "messages"),
+            h("th", null, "evidence"),
+          ),
+        ),
+        h("tbody", null,
+          ...checks.map((k) => {
+            const tr = h(
+              "tr",
+              { class: k.status === "fail" || k.status === "error" ? "itest-problem" : null },
+              h("td", null, imageTestStatusSpan(k.status)),
+              h("td", { title: k.title || "" }, h("div", null, k.id), h("div", { class: "muted" }, k.title || "")),
+              h("td", { class: "num" }, fmtMillis(k.duration_ms)),
+              h("td", { class: "itest-messages" }, (k.messages || []).map((m) => h("div", null, m))),
+              h("td", null,
+                (k.artifacts || []).map((name, i) => [
+                  i ? ", " : null,
+                  present.has(name)
+                    ? h("a", { href: imageTestArtifactUrl(runId, name), target: "_blank", rel: "noopener" }, name)
+                    : h("span", { class: "muted", title: "not uploaded" }, name),
+                ]),
+              ),
+            );
+            rowFor.set(k.id, tr);
+            return tr;
+          }),
+        ),
+      ),
+    );
+
+    if (artifacts.length) {
+      slot.appendChild(h("h2", null, `artifacts (${artifacts.length})`));
+      for (const a of artifacts) {
+        const url = imageTestArtifactUrl(runId, a.name);
+        const uploaded = present.has(a.name);
+        const note = h("span", { class: "muted" });
+        slot.appendChild(
+          h("h3", null,
+            uploaded ? h("a", { href: url, target: "_blank", rel: "noopener" }, a.name) : a.name,
+            h("span", { class: "muted" }, ` ${a.media_type}, ${fmtBytes(a.size)}`),
+            uploaded ? note : h("span", { class: "cstate-drift" }, " not uploaded"),
+          ),
+        );
+        if (!uploaded) continue;
+        if (a.media_type === "text/plain" || a.media_type === "application/json") {
+          const pre = h("pre", { class: "itest-artifact" }, "loading...");
+          slot.appendChild(pre);
+          loadImageTestText(url, pre, note, a.media_type === "application/json");
+        } else if (a.media_type === "image/png" || a.media_type === "image/jpeg") {
+          slot.appendChild(h("img", { class: "itest-artifact", src: url, alt: a.name, loading: "lazy" }));
+        } else {
+          slot.appendChild(h("p", null, h("a", { href: url }, `download ${a.name}`)));
+        }
+      }
+    }
     return root;
   }
 
@@ -15446,6 +15989,26 @@
           parts.length >= 2
             ? await viewCompositionDetail(decodeURIComponent(parts[1]))
             : await viewCompositions();
+      } else if (parts[0] === "image-tests") {
+        // #/image-tests/run/<id> is checked first, so a composition named
+        // `run` would be shadowed by the run page.
+        if (parts.length === 1) {
+          view = await viewImageTests();
+        } else if (parts.length === 3 && parts[1] === "run") {
+          view = await viewImageTestRun(decodeURIComponent(parts[2]));
+        } else if (parts.length >= 3) {
+          view = await viewImageTestBuild(
+            decodeURIComponent(parts[1]),
+            decodeURIComponent(parts[2]),
+          );
+        } else {
+          view = h(
+            "section",
+            null,
+            h("h1", null, "Not found"),
+            h("p", null, `no view for #/${raw} (image tests need #/image-tests/<composition>/<build>)`),
+          );
+        }
       } else if (parts[0] === "images") {
         // #/images/<composition>/<build> -- both segments, because a build
         // id is only unique within its composition's subtree of the store.
@@ -16470,6 +17033,7 @@
     ["#/sets", "sets", "set"],
     ["#/compositions", "compositions", "composition"],
     ["#/images", "images", "image"],
+    ["#/image-tests", "image tests", "image"],
   ];
 
   function buildTypeNav() {
