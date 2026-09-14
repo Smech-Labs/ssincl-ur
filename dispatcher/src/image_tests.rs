@@ -21,10 +21,11 @@ pub const MAX_MESSAGE_BYTES: usize = 8 * 1024;
 pub const MAX_ARTIFACTS: usize = 500;
 pub const MAX_BLOB_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Nothing that can carry script: artifacts are served back on the SPA's
-/// origin.
+/// Served back on the SPA's origin under a bare sandbox CSP, which is what
+/// makes `text/html` safe to accept.
 pub const MEDIA_TYPES: &[&str] = &[
     "text/plain",
+    "text/html",
     "application/json",
     "image/png",
     "image/jpeg",
@@ -735,8 +736,12 @@ mod tests {
     #[test]
     fn artifacts_are_named_typed_and_sized() {
         let mut r = report();
+        r.artifacts[0].media_type = "image/svg+xml".into();
+        assert!(refused(&r).contains("media type 'image/svg+xml'"));
+
+        let mut r = report();
         r.artifacts[0].media_type = "text/html".into();
-        assert!(refused(&r).contains("media type 'text/html'"));
+        validate_report(&r, RUN).unwrap();
 
         let mut r = report();
         r.artifacts[0].size = MAX_BLOB_BYTES + 1;

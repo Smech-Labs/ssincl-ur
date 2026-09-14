@@ -4457,6 +4457,41 @@ async fn image_test_run_is_published_then_completed_by_its_blob() {
 }
 
 #[tokio::test]
+async fn image_test_html_report_is_served_only_sandboxed() {
+    const REPORT_HTML: &[u8] =
+        b"<!doctype html><style>p{color:red}</style><script>alert(1)</script><p>run</p>";
+    let fx = build_fixture();
+    publish_itest_build(&fx);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let mut report = itest_report(ITEST_RUN_A, ITEST_BUILD, "pass", "2026-09-13T10:01:00Z");
+    report["artifacts"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "report.html",
+        "sha256": sha256_hex(REPORT_HTML),
+        "size": REPORT_HTML.len(),
+        "media_type": "text/html",
+    }));
+    let (status, body) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+    let (status, _) = itest_put(&fx, &blob_uri(REPORT_HTML), &lab1, REPORT_HTML.to_vec()).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let req = Request::builder()
+        .uri(format!("{}/artifacts/report.html", run_uri(ITEST_RUN_A)))
+        .header(header::AUTHORIZATION, format!("Bearer {}", mint_token(Role::Viewer)))
+        .body(Body::empty())
+        .unwrap();
+    let resp = fx.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let h = resp.headers();
+    assert_eq!(h[header::CONTENT_TYPE], "text/html; charset=utf-8");
+    // Bare: no allow-scripts and no allow-same-origin, so the report gets an
+    // opaque origin and its script never runs.
+    assert_eq!(h[header::CONTENT_SECURITY_POLICY], "sandbox");
+    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert!(h[header::CONTENT_DISPOSITION].to_str().unwrap().starts_with("inline"));
+}
+
+#[tokio::test]
 async fn image_test_publishing_takes_a_tester_token_named_for_its_host() {
     let fx = build_fixture();
     publish_itest_build(&fx);

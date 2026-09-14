@@ -4,6 +4,15 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-13"
 notes = """
+2026-09-13 (HTML reports): text/html joins the accepted artifact media
+types, for a harness's own report page, and is served as
+text/html; charset=utf-8 under the same bare Content-Security-Policy:
+sandbox every artifact already gets -- opaque origin, no script, no forms,
+no top-level navigation. image/svg+xml stays refused (the unit test that
+used text/html as the refused example now uses it). New API test uploads a
+report carrying a <script> and asserts the exact headers it comes back
+with.
+
 2026-09-13 (image test results): test hosts running ur-test publish
 results for published image builds (docs/design/image-testing.md).
 

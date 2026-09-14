@@ -310,8 +310,9 @@ async fn get_run(
 
 /// GET /api/v1/image-tests/runs/{run_id}/artifacts/{name}
 ///
-/// Served on the SPA's origin, so never as anything a browser would run:
-/// nosniff, a sandbox CSP, and octet-stream as an attachment.
+/// Served on the SPA's origin, so never as anything a browser would run with
+/// that origin: nosniff, a bare sandbox CSP (an HTML report renders in an
+/// opaque origin with scripts off), and octet-stream as an attachment.
 async fn get_artifact(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -334,6 +335,7 @@ async fn get_artifact(
 
     let media_type = match artifact.media_type.as_str() {
         "text/plain" => "text/plain; charset=utf-8",
+        "text/html" => "text/html; charset=utf-8",
         "application/json" => "application/json",
         "image/png" => "image/png",
         "image/jpeg" => "image/jpeg",
