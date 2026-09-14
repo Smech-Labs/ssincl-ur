@@ -105,6 +105,22 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     }
     report_orphaned(&orphaned, ctx.json);
 
+    // A bare upgrade is also the install side of converge
+    // (docs/design/package-sets.md): what the re-expanded roots want and
+    // nothing installed is. A scoped upgrade never installs a fresh name.
+    let mut held_roots = Vec::new();
+    if args.names.is_empty() {
+        let wanted = crate::common::roots::wanted_missing(
+            state.roots(),
+            &chain,
+            &installed,
+            &ctx.include_subpkgs,
+        );
+        goals.extend(wanted.goals);
+        held_roots = wanted.held;
+    }
+    report_held_roots(&held_roots, ctx.json);
+
     let repo_idx = chain.shadowed_index();
     let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
     let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
@@ -114,7 +130,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         &manifests,
         &*store,
         goals,
-        orphaned.len(),
+        orphaned.len() + held_roots.len(),
         args.dry_run,
         args.force,
         args.keep_staged,
@@ -263,6 +279,19 @@ fn report_orphaned(orphaned: &[PackageId], json: bool) {
         "held (no repo in the chain pins these): {}",
         names.join(", ")
     );
+}
+
+/// Selection roots a bare upgrade could not expand. Held like an orphan, and
+/// never a reason to stop: the rest of the roots still converge.
+fn report_held_roots(held: &[String], json: bool) {
+    if held.is_empty() {
+        return;
+    }
+    if json {
+        println!("{}", serde_json::json!({ "held_roots": held, "action": "held" }));
+        return;
+    }
+    println!("held (selection roots the chain cannot answer): {}", held.join(", "));
 }
 
 #[cfg(test)]

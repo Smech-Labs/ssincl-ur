@@ -180,7 +180,7 @@ pub fn expand_goals(
 /// `include` selector (from `[install] include_subpkgs`) covers -- so a system
 /// configured for `man`/`lang/zh_CN` pulls those in without naming them. A
 /// name whose only content is dev/debug still errors when nothing is selected.
-fn select_runtime(
+pub(crate) fn select_runtime(
     name: &str,
     present: &BTreeSet<&str>,
     include: &[String],

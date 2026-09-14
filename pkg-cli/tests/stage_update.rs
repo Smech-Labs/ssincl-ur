@@ -177,6 +177,27 @@ fn ok(out: &Output) -> String {
     stdout_of(out)
 }
 
+/// Staging is the upgrade plan, and a bare upgrade installs a member added to
+/// a set root; staging must fetch it too, or the upgrade misses the cache.
+#[test]
+fn staging_fetches_a_member_added_to_a_set_root() {
+    let repo = Repo::new();
+    repo.install(&repo.publish("grep", "3.12", 11, b"grep-bytes"));
+    repo.publish("htop", "3.4.1", 2, b"htop-bytes");
+    repo.provisional(&[("grep", "3.12", 11), ("htop", "3.4.1", 2)]);
+    std::fs::write(
+        repo.root.join("metadata/sets.json"),
+        r#"{"schema":1,"sets":{"console":{"members":["grep","htop"]}}}"#,
+    )
+    .unwrap();
+    let mut state = pkg_state::open(&repo.state_root).unwrap();
+    state.update_roots(|roots| roots.add_set("console")).unwrap();
+    drop(state);
+
+    ok(&repo.run(&["--config", support::empty_config().to_str().unwrap(), "stage-update"]));
+    assert_eq!(repo.staged_count(), 1, "only htop's blob is new work");
+}
+
 /// A dry run reports the work and writes nothing -- the flag exists so an
 /// operator on a metered link can find out the size first.
 #[test]

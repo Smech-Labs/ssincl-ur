@@ -99,6 +99,112 @@ impl Repo {
     }
 }
 
+fn record_roots(state_root: &std::path::Path, packages: &[&str], sets: &[&str]) {
+    let mut state = pkg_state::open(state_root).unwrap();
+    state
+        .update_roots(|roots| {
+            for p in packages {
+                roots.add_package(*p);
+            }
+            for s in sets {
+                roots.add_set(*s);
+            }
+        })
+        .unwrap();
+}
+
+fn write_sets(repo: &std::path::Path, sets: &[(&str, &[&str])]) {
+    let entries: Vec<String> = sets
+        .iter()
+        .map(|(name, members)| {
+            let m: Vec<String> = members.iter().map(|x| format!("\"{x}\"")).collect();
+            format!("\"{name}\":{{\"members\":[{}]}}", m.join(","))
+        })
+        .collect();
+    std::fs::write(
+        repo.join("metadata").join("sets.json"),
+        format!("{{\"schema\":1,\"sets\":{{{}}}}}", entries.join(",")),
+    )
+    .unwrap();
+}
+
+/// `openssl` at 3.5.7-4 carrying `subpkg`: a distinct artifact per subpkg,
+/// and no files, so sibling subpkgs do not collide on a path.
+fn openssl(subpkg: &str) -> Manifest {
+    let mut m = at_release("openssl", "3.5.7", 4);
+    m.package.subpkg = subpkg.into();
+    m.payload.sha256 = support::placeholder_digest(&format!("openssl-{subpkg}"), "3.5.7-4");
+    m.files.clear();
+    m
+}
+
+/// A member the producer added to a set root is installed by a bare upgrade,
+/// at its pin. A scoped upgrade never installs a fresh name.
+#[test]
+fn bare_upgrade_installs_a_member_added_to_a_set_root() {
+    let repo = Repo::new();
+    let grep = at_release("grep", "3.12", 11);
+    let htop = at_release("htop", "3.4.1", 2);
+    repo.publish(&grep);
+    repo.publish(&htop);
+    repo.install(&grep);
+    repo.provisional(&[("grep", "3.12", 11), ("htop", "3.4.1", 2)]);
+    write_sets(&repo.root, &[("console", &["grep", "htop"])]);
+    record_roots(&repo.state_root, &[], &["console"]);
+    let config = support::empty_config().to_str().unwrap();
+
+    let stdout = ok(&repo.upgrade(&["--config", config]));
+    assert!(stdout.contains("+ htop/bin 3.4.1-2"), "the new member is installed: {stdout}");
+    assert!(!stdout.contains("grep"), "grep is already at its pin: {stdout}");
+
+    let stdout = ok(&repo.upgrade(&["--config", config, "grep"]));
+    assert!(!stdout.contains("htop"), "a scoped upgrade installs nothing fresh: {stdout}");
+}
+
+/// A bare package root takes a runtime subpkg its package gained, and what
+/// `[install] include_subpkgs` selects once the config selects it, but never
+/// `dev` that nothing asked for.
+#[test]
+fn bare_upgrade_adds_what_a_package_root_gained_and_the_config_selects() {
+    let repo = Repo::new();
+    for s in ["bin", "perl", "dev", "man"] {
+        repo.publish(&openssl(s));
+    }
+    repo.install(&openssl("bin"));
+    repo.provisional(&[("openssl", "3.5.7", 4)]);
+    record_roots(&repo.state_root, &["openssl"], &[]);
+
+    let stdout = ok(&repo.upgrade(&["--config", support::empty_config().to_str().unwrap()]));
+    assert!(stdout.contains("+ openssl/perl 3.5.7-4"), "gained runtime subpkg: {stdout}");
+    assert!(!stdout.contains("openssl/man"), "man is not selected yet: {stdout}");
+    assert!(!stdout.contains("openssl/dev"), "dev is never implied: {stdout}");
+
+    let config = repo.root.parent().unwrap().join("man.toml");
+    std::fs::write(&config, "[install]\ninclude_subpkgs = [\"man\"]\n").unwrap();
+    let stdout = ok(&repo.upgrade(&["--config", config.to_str().unwrap()]));
+    assert!(stdout.contains("+ openssl/man 3.5.7-4"), "the config now selects man: {stdout}");
+    assert!(!stdout.contains("openssl/dev"), "dev is never implied: {stdout}");
+}
+
+/// A set root no repo defines is reported and holds only itself: the rest of
+/// the upgrade still converges.
+#[test]
+fn bare_upgrade_reports_an_undefined_set_root_and_proceeds() {
+    let repo = Repo::new();
+    repo.publish(&at_release("grep", "3.11", 1));
+    repo.publish(&at_release("grep", "3.12", 11));
+    repo.install(&at_release("grep", "3.11", 1));
+    repo.provisional(&[("grep", "3.12", 11)]);
+    record_roots(&repo.state_root, &["grep"], &["ghostset"]);
+
+    let stdout = ok(&repo.upgrade(&["--config", support::empty_config().to_str().unwrap()]));
+    assert!(
+        stdout.contains("held (selection roots the chain cannot answer): +ghostset"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("upgrade:") && stdout.contains("3.12"), "grep still moves: {stdout}");
+}
+
 /// (a) Upgrade of a package already at the pinned-current N-V-R is a clean
 /// no-op, not the old `no candidate satisfies '>x'` error.
 #[test]

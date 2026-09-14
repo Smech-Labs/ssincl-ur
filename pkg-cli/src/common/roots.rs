@@ -15,6 +15,7 @@
 
 use std::collections::BTreeSet;
 
+use pkg_resolve::{Goal, PackageId, Selected};
 use pkg_state::Roots;
 
 use crate::cmd::{Ctx, Error};
@@ -103,11 +104,246 @@ pub fn keep_names(roots: &Roots, chain: &RepoChain) -> Result<BTreeSet<String>, 
     Ok(keep)
 }
 
+/// The install side of converge. `keep_names` is the removal side.
+pub struct Wanted {
+    pub goals: Vec<Goal>,
+    pub held: Vec<String>,
+}
+
+/// Every id the re-expanded roots name that nothing installed is, as a goal
+/// at its pin, plus the roots the chain cannot answer. Expansion is `pkg
+/// install`'s (a bare name to runtime subpkgs plus `include`, a coordinate to
+/// that subpkg) but over the subpkgs the winning pin carries, never index
+/// history, or a subpkg the pin shed would come back. An unresolvable set root
+/// holds only itself: skipping an addition acts on nothing. An installed name
+/// no repo pins is left to upgrade's orphan report rather than held twice.
+pub fn wanted_missing(
+    roots: &Roots,
+    chain: &RepoChain,
+    installed: &BTreeSet<PackageId>,
+    include: &[String],
+) -> Wanted {
+    let mut held = Vec::new();
+    let mut specs: BTreeSet<String> = roots.packages().map(str::to_string).collect();
+    let merged = chain.merged_sets();
+    for set in roots.sets() {
+        match merged.contains(set).then(|| merged.expand(set)) {
+            Some(Ok(members)) => specs.extend(members),
+            _ => held.push(format!("+{set}")),
+        }
+    }
+    let mut want: BTreeSet<PackageId> = BTreeSet::new();
+    for spec in &specs {
+        let (name, subpkg) = pkg_set::split_package_member(spec);
+        let pinned = chain.subpkgs_of(name);
+        let present: BTreeSet<&str> = pinned.iter().map(|id| id.subpkg.as_str()).collect();
+        if present.is_empty() {
+            if !installed.iter().any(|id| id.name == name) {
+                held.push(spec.clone());
+            }
+            continue;
+        }
+        match subpkg {
+            Some(s) if present.contains(s) => {
+                want.insert(PackageId::new(name, s));
+            }
+            Some(_) => held.push(spec.clone()),
+            // Nothing runtime and nothing selected: the root wants nothing new.
+            None => want.extend(
+                crate::common::subpkg::select_runtime(name, &present, include).unwrap_or_default(),
+            ),
+        }
+    }
+    let mut goals = Vec::new();
+    for id in want.difference(installed) {
+        match chain.pinned(id) {
+            Some(m) => goals.push(Goal::Converge(Selected::from_manifest(m))),
+            None => held.push(id.to_string()),
+        }
+    }
+    held.sort();
+    held.dedup();
+    Wanted { goals, held }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::common::chain::{ChainRepo, Pins};
     use pkg_resolve::RepoIndex;
+
+    fn manifest(name: &str, subpkg: &str, version: &str) -> pkg_format::Manifest {
+        let seed: String =
+            format!("{name}/{subpkg}/{version}").bytes().map(|b| format!("{b:02x}")).collect();
+        pkg_format::Manifest {
+            meta: Default::default(),
+            package: pkg_format::PackageHeader {
+                name: name.into(),
+                subpkg: subpkg.into(),
+                version: version.into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: pkg_format::PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: format!("{seed:0<64}"),
+                size: 0,
+            },
+            deps: Default::default(),
+            multi_installable: pkg_format::MultiInstallable { enabled: false },
+            drops: Default::default(),
+            license: pkg_format::License { spdx: "MIT".into(), files: Vec::new() },
+            files: Vec::new(),
+            signature: pkg_format::Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        }
+    }
+
+    fn chain_of(
+        manifests: &[pkg_format::Manifest],
+        pins: &[(&str, &str)],
+        sets: &[(&str, &[&str])],
+    ) -> RepoChain {
+        let mut index = RepoIndex::new();
+        for m in manifests {
+            index.insert(m.clone());
+        }
+        let mut sj = pkg_set::SetsJson::default();
+        for (name, members) in sets {
+            sj.sets.insert(
+                name.to_string(),
+                pkg_set::SetEntry {
+                    description: None,
+                    members: members.iter().map(|m| m.to_string()).collect(),
+                },
+            );
+        }
+        let pins: Pins = pins.iter().map(|(n, v)| (n.to_string(), (v.to_string(), 1))).collect();
+        RepoChain::new(vec![ChainRepo { name: "Common".into(), index, pins, sets: sj, stream: None }])
+    }
+
+    /// (goals as "name/subpkg N-V-R", held) for the roots against the chain.
+    fn wanted(
+        roots: &Roots,
+        chain: &RepoChain,
+        installed: &[&str],
+        include: &[&str],
+    ) -> (Vec<String>, Vec<String>) {
+        let installed: BTreeSet<PackageId> = installed
+            .iter()
+            .map(|i| {
+                let (n, s) = i.split_once('/').unwrap();
+                PackageId::new(n, s)
+            })
+            .collect();
+        let include: Vec<String> = include.iter().map(|s| s.to_string()).collect();
+        let w = wanted_missing(roots, chain, &installed, &include);
+        let goals = w
+            .goals
+            .iter()
+            .map(|g| match g {
+                Goal::Converge(s) => format!("{} {}", s.id, s.nvr()),
+                _ => panic!("expected a converge goal"),
+            })
+            .collect();
+        (goals, w.held)
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn wanted_missing_installs_a_member_added_to_a_set_root() {
+        let chain = chain_of(
+            &[manifest("vim", "bin", "9.1"), manifest("htop", "bin", "3.4")],
+            &[("vim", "9.1"), ("htop", "3.4")],
+            &[("console", &["vim", "htop"])],
+        );
+        let mut roots = Roots::default();
+        roots.add_set("console");
+        assert_eq!(wanted(&roots, &chain, &["vim/bin"], &[]), (strings(&["htop/bin 3.4-1"]), strings(&[])));
+    }
+
+    #[test]
+    fn wanted_missing_adds_runtime_content_a_bare_root_gained_plus_the_config() {
+        let chain = chain_of(
+            &["bin", "perl", "dev", "man"].map(|s| manifest("openssl", s, "3.5")),
+            &[("openssl", "3.5")],
+            &[],
+        );
+        let mut roots = Roots::default();
+        roots.add_package("openssl");
+        assert_eq!(wanted(&roots, &chain, &["openssl/bin"], &[]).0, strings(&["openssl/perl 3.5-1"]));
+        assert_eq!(
+            wanted(&roots, &chain, &["openssl/bin"], &["man"]).0,
+            strings(&["openssl/man 3.5-1", "openssl/perl 3.5-1"])
+        );
+    }
+
+    // A subpkg the pinned build shed is still in the index; it must not come
+    // back through the root that once covered it.
+    #[test]
+    fn wanted_missing_expands_over_the_pinned_build_not_index_history() {
+        let chain = chain_of(
+            &[
+                manifest("openssl", "bin", "3.4"),
+                manifest("openssl", "legacy", "3.4"),
+                manifest("openssl", "bin", "3.5"),
+            ],
+            &[("openssl", "3.5")],
+            &[],
+        );
+        let mut roots = Roots::default();
+        roots.add_package("openssl");
+        assert_eq!(wanted(&roots, &chain, &["openssl/bin"], &[]), (strings(&[]), strings(&[])));
+    }
+
+    #[test]
+    fn wanted_missing_takes_a_coordinate_alone_and_holds_one_the_pin_lacks() {
+        let chain = chain_of(
+            &["bin", "enhanced", "man"].map(|s| manifest("vim", s, "9.1")),
+            &[("vim", "9.1")],
+            &[],
+        );
+        let mut roots = Roots::default();
+        roots.add_package("vim/enhanced");
+        roots.add_package("vim/gone");
+        assert_eq!(
+            wanted(&roots, &chain, &[], &["man"]),
+            (strings(&["vim/enhanced 9.1-1"]), strings(&["vim/gone"]))
+        );
+    }
+
+    #[test]
+    fn wanted_missing_holds_what_the_chain_cannot_answer_and_proceeds() {
+        let chain = chain_of(
+            &[manifest("htop", "bin", "3.4")],
+            &[("htop", "3.4")],
+            &[("console", &["htop", "ghost"])],
+        );
+        let mut roots = Roots::default();
+        roots.add_set("console");
+        roots.add_set("gone");
+        roots.add_package("nope");
+        assert_eq!(
+            wanted(&roots, &chain, &[], &[]),
+            (strings(&["htop/bin 3.4-1"]), strings(&["+gone", "ghost", "nope"]))
+        );
+    }
+
+    #[test]
+    fn wanted_missing_leaves_an_installed_unpinned_name_to_the_orphan_report() {
+        let mut roots = Roots::default();
+        roots.add_package("foo");
+        assert_eq!(
+            wanted(&roots, &RepoChain::default(), &["foo/bin"], &[]),
+            (strings(&[]), strings(&[]))
+        );
+    }
 
     fn ctx_at(state_root: &std::path::Path) -> Ctx {
         Ctx {

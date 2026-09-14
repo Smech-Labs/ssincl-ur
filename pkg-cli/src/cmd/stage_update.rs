@@ -148,6 +148,21 @@ fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Erro
             goals.push(Goal::Converge(Selected::from_manifest(pinned)));
         }
     }
+    if wanted.is_empty() {
+        let installed: BTreeSet<PackageId> = state
+            .list()
+            .map(|(id, _)| PackageId::new(id.name.clone(), id.subpkg.clone()))
+            .collect();
+        goals.extend(
+            crate::common::roots::wanted_missing(
+                state.roots(),
+                &chain,
+                &installed,
+                &ctx.include_subpkgs,
+            )
+            .goals,
+        );
+    }
     let repo_idx = chain.shadowed_index();
     // Staging must not read the staged cache, or a blob already present would
     // look like it needs no fetch for the wrong reason.
