@@ -1,0 +1,245 @@
+//! An `/etc` file edited since it was installed survives an upgrade;
+//! the incoming default lands beside it as `<path>.pkgnew`.
+//!
+//! pkg-format has no config-file flag, so the `/etc` prefix is the
+//! whole rule -- see `divert_edited_config` in pkg-install's engine.
+
+mod common;
+
+use std::path::Path;
+
+use common::MapStore;
+use pkg_format::{
+    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
+    RegularFile, Signature,
+};
+use pkg_install::Goal;
+use pkg_resolve::{RepoIndex, Selected};
+use sha2::{Digest, Sha256};
+use tempfile::tempdir;
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    hex::encode(h.finalize())
+}
+
+fn manifest_with_one_file(name: &str, version: &str, abs_path: &str, content: &[u8]) -> Manifest {
+    Manifest {
+        meta: Default::default(),
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: "bin".into(),
+            version: version.into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: "00".repeat(32),
+            size: 0,
+        },
+        deps: Deps::default(),
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Drops::default(),
+        license: License {
+            spdx: "MIT".into(),
+            files: vec![],
+        },
+        files: vec![FileEntry::Regular(RegularFile {
+            path: abs_path.into(),
+            mode: 0o644,
+            sha256: sha256_hex(content),
+            size: content.len() as u64,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        })],
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    }
+}
+
+fn build_payload(mut manifest: Manifest, abs_path: &str, content: &[u8]) -> (Manifest, Vec<u8>) {
+    let staging = tempdir().unwrap();
+    let staged = staging.path().join(abs_path.trim_start_matches('/'));
+    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    std::fs::write(&staged, content).unwrap();
+    let mut buf: Vec<u8> = Vec::new();
+    pkg_payload::write_payload(staging.path(), &manifest, &mut buf).unwrap();
+    manifest.payload.size = buf.len() as u64;
+    manifest.payload.sha256 = sha256_hex(&buf);
+    (manifest, buf)
+}
+
+/// Record v1 as installed and put `on_disk` at the path -- which is
+/// how an edit is expressed: the state manifest still carries v1's
+/// sha, the bytes on rootfs are whatever the operator left.
+fn pre_install(state_root: &Path, rootfs: &Path, abs_path: &str, on_disk: &[u8], m: Manifest) {
+    let dest = rootfs.join(abs_path.trim_start_matches('/'));
+    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    std::fs::write(&dest, on_disk).unwrap();
+    let mut state = pkg_state::open(state_root).unwrap();
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(m).unwrap();
+    txn.commit().unwrap();
+}
+
+/// Upgrade `name` to v2 shipping `v2_content` at `abs_path`, having
+/// recorded v1 as shipping `v1_content` while rootfs actually holds
+/// `on_disk`. Returns the rootfs dir and the transaction result.
+fn upgrade_over(
+    abs_path: &str,
+    v1_content: &[u8],
+    on_disk: &[u8],
+    v2_content: &[u8],
+) -> (tempfile::TempDir, pkg_install::TxResult) {
+    let (state_root, rootfs, proc_dir) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        abs_path,
+        on_disk,
+        manifest_with_one_file("cfg", "1.0.0", abs_path, v1_content),
+    );
+    let (v2, payload) = build_payload(
+        manifest_with_one_file("cfg", "2.0.0", abs_path, v2_content),
+        abs_path,
+        v2_content,
+    );
+    let store = MapStore::new();
+    store.insert(v2.payload.sha256.clone(), payload);
+    let repo = RepoIndex::from_manifests([v2.clone()]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Converge(Selected::from_manifest(&v2))])
+        .unwrap();
+    let result = engine.apply(plan).unwrap();
+    (rootfs, result)
+}
+
+#[test]
+fn an_edited_etc_file_is_kept_and_the_new_default_lands_as_pkgnew() {
+    let edited = b"listen = 8080  # mine\n";
+    let (rootfs, result) = upgrade_over(
+        "/etc/cfg/cfg.toml",
+        b"listen = 80\n",
+        edited,
+        b"listen = 443\n",
+    );
+
+    // The operator's bytes are still there, untouched.
+    assert_eq!(
+        std::fs::read(rootfs.path().join("etc/cfg/cfg.toml")).unwrap(),
+        edited
+    );
+    // The incoming default is parked beside it.
+    assert_eq!(
+        std::fs::read(rootfs.path().join("etc/cfg/cfg.toml.pkgnew")).unwrap(),
+        b"listen = 443\n"
+    );
+    assert_eq!(result.pkg_new.len(), 1, "{:?}", result.pkg_new);
+    assert!(result.pkg_new[0].path.ends_with("etc/cfg/cfg.toml"));
+    assert!(result.pkg_new[0].pkgnew.ends_with("etc/cfg/cfg.toml.pkgnew"));
+}
+
+#[test]
+fn an_untouched_etc_file_is_overwritten_with_no_pkgnew() {
+    let shipped = b"listen = 80\n";
+    let (rootfs, result) = upgrade_over(
+        "/etc/cfg/cfg.toml",
+        shipped,
+        shipped, // never edited: rootfs still holds what v1 shipped
+        b"listen = 443\n",
+    );
+
+    assert_eq!(
+        std::fs::read(rootfs.path().join("etc/cfg/cfg.toml")).unwrap(),
+        b"listen = 443\n"
+    );
+    assert!(!rootfs.path().join("etc/cfg/cfg.toml.pkgnew").exists());
+    assert!(result.pkg_new.is_empty(), "{:?}", result.pkg_new);
+}
+
+#[test]
+fn a_file_outside_etc_is_overwritten_even_when_edited() {
+    let (rootfs, result) = upgrade_over(
+        "/usr/bin/cfg",
+        b"v1\n",
+        b"locally patched\n",
+        b"v2\n",
+    );
+
+    assert_eq!(
+        std::fs::read(rootfs.path().join("usr/bin/cfg")).unwrap(),
+        b"v2\n"
+    );
+    assert!(!rootfs.path().join("usr/bin/cfg.pkgnew").exists());
+    assert!(result.pkg_new.is_empty(), "{:?}", result.pkg_new);
+}
+
+#[test]
+fn an_edit_that_already_matches_the_new_default_gets_no_pkgnew() {
+    let v2 = b"listen = 443\n";
+    let (rootfs, result) = upgrade_over("/etc/cfg/cfg.toml", b"listen = 80\n", v2, v2);
+
+    assert_eq!(
+        std::fs::read(rootfs.path().join("etc/cfg/cfg.toml")).unwrap(),
+        v2
+    );
+    assert!(
+        !rootfs.path().join("etc/cfg/cfg.toml.pkgnew").exists(),
+        "a .pkgnew identical to its neighbour is pure noise"
+    );
+    assert!(result.pkg_new.is_empty(), "{:?}", result.pkg_new);
+}
+
+#[test]
+fn an_etc_file_no_package_claims_is_never_clobbered() {
+    // Fresh install, but something is already at the path -- left by a
+    // previous removal, or placed by hand. No outgoing manifest claims
+    // it, so there is no shipped version it could have diverged from.
+    let (state_root, rootfs, proc_dir) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let squatter = b"hand written\n";
+    let dest = rootfs.path().join("etc/cfg/cfg.toml");
+    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    std::fs::write(&dest, squatter).unwrap();
+
+    let (v1, payload) = build_payload(
+        manifest_with_one_file("cfg", "1.0.0", "/etc/cfg/cfg.toml", b"shipped\n"),
+        "/etc/cfg/cfg.toml",
+        b"shipped\n",
+    );
+    let store = MapStore::new();
+    store.insert(v1.payload.sha256.clone(), payload);
+    let repo = RepoIndex::from_manifests([v1.clone()]);
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Converge(Selected::from_manifest(&v1))])
+        .unwrap();
+    let result = engine.apply(plan).unwrap();
+
+    assert_eq!(std::fs::read(&dest).unwrap(), squatter);
+    assert_eq!(
+        std::fs::read(rootfs.path().join("etc/cfg/cfg.toml.pkgnew")).unwrap(),
+        b"shipped\n"
+    );
+    assert_eq!(result.pkg_new.len(), 1, "{:?}", result.pkg_new);
+}

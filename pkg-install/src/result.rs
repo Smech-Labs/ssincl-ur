@@ -21,6 +21,20 @@ pub struct TxResult {
     pub needs_restart: Vec<NeedsRestart>,
     pub needs_reboot: Vec<NeedsReboot>,
     pub overridden_blockers: Vec<RemoveBlocker>,
+    pub pkg_new: Vec<PkgNew>,
+}
+
+/// An `/etc` file this transaction refused to overwrite.
+///
+/// `path` is the rootfs copy that was kept -- it did not hash to what
+/// the outgoing version shipped, so something edited it. `pkgnew` is
+/// where the incoming default was written instead, always `path` with
+/// a `.pkgnew` suffix. Nothing merges the two; surfacing the pair is
+/// the whole contract, and the operator reconciles them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PkgNew {
+    pub path: std::path::PathBuf,
+    pub pkgnew: std::path::PathBuf,
 }
 
 /// A kernel module that was loaded when this transaction overwrote the `.ko`

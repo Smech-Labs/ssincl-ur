@@ -2,8 +2,21 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-install.md"
 progress_pct = 100
-last_updated = "2026-09-12"
+last_updated = "2026-09-13"
 notes = """
+2026-09-13: `/etc` files edited since install survive an upgrade. Before
+promotion, `divert_edited_config` hashes each staged `/etc` regular file's
+rootfs counterpart and compares it to the sha256 the OUTGOING manifest
+recorded for that path; a mismatch renames the staged file to
+`<name>.pkgnew` inside staging, so `promote_staging_to_rootfs` lands the
+default beside the edit and never learns there was a file to replace. The
+diverted pairs come back on `TxResult.pkg_new`. pkg-format has no
+config-file flag -- `RegularFile` is path/mode/sha256/size/uid/gid/build_id
+-- so the `/etc` prefix is the whole rule, and a path no outgoing manifest
+claims counts as edited (no shipped version to have diverged from). Design
+still says never install to `/etc` at all (deployment-layout.md:139), and
+94 published packages do it anyway; this is the fallback, not a blessing.
+
 2026-09-12: `ApplyOptions.sync: SyncPolicy` (`PerFile` default, `Once`).
 `Once` extracts with `pkg_payload::Fsync::Skip` and issues one `syncfs(2)`
 on the rootfs after promotion, before the metadata commit; compose-fhs

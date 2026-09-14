@@ -256,6 +256,11 @@ impl<'r, 's> Engine<'r, 's> {
         }
 
         // All payloads extracted and hashed against their manifests.
+        // Before anything lands, pull aside the staged /etc files whose
+        // rootfs copy no longer matches what the outgoing version
+        // shipped, so an edited config survives the promote.
+        let pkg_new = divert_edited_config(&staging, &self.rootfs, &to_remove)?;
+
         // Promote staged files into rootfs.
         promote_staging_to_rootfs(&staging, &self.rootfs)?;
 
@@ -330,6 +335,7 @@ impl<'r, 's> Engine<'r, 's> {
             needs_restart,
             needs_reboot,
             overridden_blockers,
+            pkg_new,
         })
     }
 
@@ -718,6 +724,141 @@ fn safe_rootfs_join(rootfs: &Path, manifest_path: &str) -> Option<PathBuf> {
         }
     }
     any.then(|| rootfs.join(rel))
+}
+
+/// Divert every staged `/etc` file whose rootfs copy is not the one
+/// the outgoing version shipped, writing the incoming default to
+/// `<path>.pkgnew` and leaving the edited file alone.
+///
+/// pkg-format carries no config-file flag -- `RegularFile` is path,
+/// mode, sha256, size, uid, gid, build_id and nothing else -- so the
+/// `/etc` prefix is the whole rule. Renaming inside the staging tree
+/// is the entire mechanism: `promote_staging_to_rootfs` then lands
+/// `<path>.pkgnew` and never learns there was a `<path>` to replace.
+///
+/// "Not the one that shipped" means the rootfs bytes do not hash to
+/// the sha256 the OUTGOING manifest recorded for that path. Three
+/// cases fall out of that:
+///
+/// - no rootfs file at all: nothing to lose, install normally;
+/// - hashes agree: untouched since it was installed, overwrite;
+/// - hashes differ, or the outgoing version shipped no such path:
+///   divert. The second half of that is deliberate -- a file on
+///   rootfs that no outgoing manifest claims has no shipped version
+///   to have diverged from, and clobbering it is exactly the data
+///   loss this exists to prevent.
+///
+/// A staged file whose content already equals what is on rootfs is
+/// left to promote normally: the rename is a no-op either way, and a
+/// `.pkgnew` identical to its neighbour is only noise.
+///
+/// Symlinks and directories are never diverted. Only `Regular`
+/// entries carry a sha256, so only they can be compared at all.
+fn divert_edited_config(
+    staging: &Path,
+    rootfs: &Path,
+    outgoing: &[(pkg_state::PackageId, Manifest)],
+) -> Result<Vec<crate::PkgNew>, Error> {
+    let etc = staging.join("etc");
+    if !etc.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut shipped: std::collections::HashMap<&str, &str> =
+        std::collections::HashMap::new();
+    for (_, manifest) in outgoing {
+        for entry in &manifest.files {
+            if let pkg_format::FileEntry::Regular(r) = entry {
+                if r.path.starts_with("/etc/") {
+                    shipped.insert(r.path.as_str(), r.sha256.as_str());
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit(&etc, staging, rootfs, &shipped, &mut out)?;
+    return Ok(out);
+
+    fn visit(
+        dir: &Path,
+        staging: &Path,
+        rootfs: &Path,
+        shipped: &std::collections::HashMap<&str, &str>,
+        out: &mut Vec<crate::PkgNew>,
+    ) -> Result<(), Error> {
+        let at = |path: &Path| {
+            let path = path.to_path_buf();
+            move |source| Error::Staging { path, source }
+        };
+        // Collected up front: the loop renames entries out from under
+        // the directory iterator otherwise.
+        let entries: Vec<std::fs::DirEntry> = std::fs::read_dir(dir)
+            .and_then(|d| d.collect::<std::io::Result<Vec<_>>>())
+            .map_err(at(dir))?;
+        for entry in entries {
+            let staged = entry.path();
+            let ft = entry.file_type().map_err(at(&staged))?;
+            if ft.is_dir() {
+                visit(&staged, staging, rootfs, shipped, out)?;
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            let Ok(rel) = staged.strip_prefix(staging) else {
+                continue;
+            };
+            let rootfs_path = rootfs.join(rel);
+            // symlink_metadata: a dangling symlink on rootfs still
+            // counts as something we did not put there.
+            let Ok(meta) = std::fs::symlink_metadata(&rootfs_path) else {
+                continue; // nothing on rootfs -- plain install
+            };
+            if !meta.is_file() {
+                continue; // a dir or symlink is promote's problem, not ours
+            }
+            let on_disk = sha256_file(&rootfs_path).map_err(at(&rootfs_path))?;
+            let manifest_path = format!("/{}", rel.to_string_lossy());
+            if shipped.get(manifest_path.as_str()) == Some(&on_disk.as_str()) {
+                continue; // untouched since install
+            }
+            if sha256_file(&staged).map_err(at(&staged))? == on_disk {
+                continue; // incoming default already on disk
+            }
+            let mut name = match staged.file_name() {
+                Some(n) => n.to_os_string(),
+                None => continue,
+            };
+            name.push(".pkgnew");
+            let staged_pkgnew = staged.with_file_name(name);
+            std::fs::rename(&staged, &staged_pkgnew).map_err(at(&staged))?;
+            let mut promoted = rootfs_path.clone().into_os_string();
+            promoted.push(".pkgnew");
+            out.push(crate::PkgNew {
+                path: rootfs_path,
+                pkgnew: PathBuf::from(promoted),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// sha256 of a file's contents, streamed. Deliberately not
+/// `std::io::copy` into the hasher: that needs sha2's `std` feature,
+/// and this crate does not otherwise depend on it being on.
+fn sha256_file(path: &Path) -> std::io::Result<String> {
+    use sha2::Digest;
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 /// Walk `staging` top-down, recreate any missing parent directories
