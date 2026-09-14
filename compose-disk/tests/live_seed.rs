@@ -197,3 +197,53 @@ fn a_raw_publish_is_byte_identical_and_costs_nothing() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `esp_mkdir` documents itself as safe to re-run, and `copy_tree_to_esp`
+/// depends on that: it walks a boot tree whose top-level directories the
+/// initial ESP seeding already made.
+///
+/// The old implementation only pretended. mmd exits 1 on an existing directory
+/// and, as of mtools 4.0.49, prints nothing, so the `stderr.contains("already
+/// exists")` test never matched and every re-run was an error. Worse, mmd asks
+/// what to do about the clash by reading `/dev/tty` -- so on a host with a
+/// controlling terminal it never exited at all. No test here has a tty, which
+/// is exactly why this went unnoticed until a compose was run from a shell.
+#[test]
+fn making_a_directory_that_already_exists_is_not_an_error() {
+    if !tools_present() {
+        eprintln!("skipping: sgdisk/mkfs.fat/mtools not all present");
+        return;
+    }
+    let dir = scratch("mkdir");
+    let (raw, layout) = build(&dir);
+    let dirs = ["/EFI", "/EFI/BOOT", "/loader", "/loader/entries"];
+
+    compose_disk::esp_mkdir(&raw, &layout, &dirs).expect("first esp_mkdir");
+    compose_disk::esp_mkdir(&raw, &layout, &dirs).expect("second esp_mkdir");
+
+    let listing = compose_disk::esp_list(&raw, &layout).expect("esp_list");
+    for d in dirs {
+        let leaf = d.rsplit('/').next().unwrap();
+        assert!(listing.contains(leaf), "{d} missing from the ESP:\n{listing}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Idempotence must not have been bought by swallowing failures: a directory
+/// whose parent does not exist is still a hard error, and it names mmd.
+#[test]
+fn a_directory_with_no_parent_is_still_refused() {
+    if !tools_present() {
+        eprintln!("skipping: sgdisk/mkfs.fat/mtools not all present");
+        return;
+    }
+    let dir = scratch("mkdir-orphan");
+    let (raw, layout) = build(&dir);
+
+    let err = compose_disk::esp_mkdir(&raw, &layout, &["/nosuch/child"])
+        .expect_err("a missing parent must not be silently skipped");
+    assert!(format!("{err}").contains("mmd"), "{err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

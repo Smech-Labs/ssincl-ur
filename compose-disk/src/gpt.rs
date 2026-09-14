@@ -54,7 +54,7 @@
 //! another machine, which is how an operator edits `user-data`.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::error::Error;
 
@@ -611,7 +611,7 @@ pub fn format_seed(image: &Path, layout: &GptLayout, label: &str) -> Result<(), 
 
 /// Copy a host file onto the seed partition at `dest` (an absolute FAT path).
 pub fn seed_copy(image: &Path, layout: &GptLayout, src: &Path, dest: &str) -> Result<(), Error> {
-    run(
+    run_mtools(
         "mcopy",
         &[
             "-i".into(),
@@ -635,23 +635,29 @@ fn seed_spec(image: &Path, layout: &GptLayout) -> String {
 /// Create directories on the ESP, parents first. Existing ones are not an
 /// error, so this is safe to re-run.
 pub fn esp_mkdir(image: &Path, layout: &GptLayout, dirs: &[&str]) -> Result<(), Error> {
+    let spec = esp_spec(image, layout);
     for dir in dirs {
-        let out = Command::new("mmd")
+        let path = format!("::{dir}");
+        // `-D s` resolves a name clash as skip. Without it mmd has no default
+        // for one and asks -- see mtools() for why asking is fatal here.
+        let out = mtools("mmd")
+            .arg("-D")
+            .arg("s")
             .arg("-i")
-            .arg(esp_spec(image, layout))
-            .arg(format!("::{dir}"))
+            .arg(&spec)
+            .arg(&path)
             .output()
             .map_err(|e| spawn_err("mmd", e))?;
-        // mmd fails on an existing directory; every other failure is real.
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            if !stderr.contains("already exists") {
-                return Err(Error::Tool {
-                    tool: "mmd".into(),
-                    code: compose_core::exit_code(&out.status),
-                    stderr: stderr.trim().to_string(),
-                });
-            }
+        // mmd exits 1 on an existing directory and, as of mtools 4.0.49, says
+        // nothing at all -- so the only way to tell that apart from a real
+        // failure is to go and look. An earlier revision matched "already
+        // exists" in stderr, which that release never prints.
+        if !out.status.success() && !mtools_exists(&spec, &path) {
+            return Err(Error::Tool {
+                tool: "mmd".into(),
+                code: compose_core::exit_code(&out.status),
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            });
         }
     }
     Ok(())
@@ -659,7 +665,7 @@ pub fn esp_mkdir(image: &Path, layout: &GptLayout, dirs: &[&str]) -> Result<(), 
 
 /// Copy a host file onto the ESP at `dest` (an absolute FAT path).
 pub fn esp_copy(image: &Path, layout: &GptLayout, src: &Path, dest: &str) -> Result<(), Error> {
-    run(
+    run_mtools(
         "mcopy",
         &[
             "-i".into(),
@@ -676,9 +682,48 @@ pub fn esp_list(image: &Path, layout: &GptLayout) -> Result<String, Error> {
     mdir(&esp_spec(image, layout))
 }
 
+/// An mtools command that cannot ask the operator anything.
+///
+/// mtools prompts by opening `/dev/tty` directly -- not stdin -- and in a
+/// raw-terminal build it then reads a single character in a loop that EOF does
+/// not break. A compose run from a shell therefore blocks forever on the first
+/// question, while the same run from a service or a test harness, which has no
+/// controlling terminal, takes mtools' silent fallback and looks fine. That
+/// asymmetry is what hid this: not one test here has a tty.
+///
+/// A new session has no controlling terminal, so `open("/dev/tty")` returns
+/// ENXIO; with stdin on /dev/null `isatty(0)` is false as well, and mtools sets
+/// its own `notty` flag and decides every question non-interactively. This is
+/// structural -- it holds for questions no call site here anticipates, which
+/// matters because mtools has prompts no command-line flag can pre-answer.
+///
+/// `setsid(1)` rather than `setsid(2)`: the crate forbids unsafe, and a wrapper
+/// process is legible in `ps`, which is how this was diagnosed. `-w` is
+/// load-bearing -- without it setsid exits 0 as soon as it forks, and every
+/// mtools failure would read as success.
+fn mtools(tool: &str) -> Command {
+    let mut cmd = Command::new("setsid");
+    cmd.arg("-w").arg(tool).stdin(Stdio::null());
+    cmd
+}
+
+/// Whether `path` (an mtools `::`-rooted path) exists on the volume at `spec`.
+fn mtools_exists(spec: &str, path: &str) -> bool {
+    mtools("mdir")
+        .arg("-i")
+        .arg(spec)
+        .arg("-b")
+        .arg(path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|st| st.success())
+        .unwrap_or(false)
+}
+
 /// Recursive listing of an mtools image spec.
 fn mdir(spec: &str) -> Result<String, Error> {
-    let out = Command::new("mdir")
+    let out = mtools("mdir")
         .arg("-i")
         .arg(spec)
         .arg("-/")
@@ -1189,7 +1234,16 @@ pub fn to_qcow2(raw: &Path, out: &Path) -> Result<(), Error> {
 }
 
 fn run(tool: &str, args: &[String]) -> Result<(), Error> {
-    let out = Command::new(tool)
+    run_cmd(Command::new(tool), tool, args)
+}
+
+/// [`run`] for an mtools command, which needs no controlling terminal.
+fn run_mtools(tool: &str, args: &[String]) -> Result<(), Error> {
+    run_cmd(mtools(tool), tool, args)
+}
+
+fn run_cmd(mut cmd: Command, tool: &str, args: &[String]) -> Result<(), Error> {
+    let out = cmd
         .args(args)
         .output()
         .map_err(|e| spawn_err(tool, e))?;
@@ -1316,6 +1370,39 @@ mod tests {
         let esp = GptLayout::DEFAULT_ESP_BYTES;
         assert!(GptLayout::new(esp + 2 * ALIGN, esp).is_err());
         assert!(GptLayout::new(esp + 3 * ALIGN, esp).is_ok());
+    }
+
+    /// The session id of a process, from /proc/<pid>/stat. Parsed after the
+    /// last ')' because the comm field is parenthesized and may hold spaces.
+    fn session_of(stat: &str) -> &str {
+        let tail = &stat[stat.rfind(')').expect("comm field") + 1..];
+        tail.split_whitespace().nth(2).expect("session field")
+    }
+
+    /// mtools asks its questions on /dev/tty, which stdin redirection cannot
+    /// reach and which no command-line flag can pre-answer in every case. A
+    /// process in a fresh session has no controlling terminal, so the open
+    /// fails and mtools decides non-interactively instead of blocking forever.
+    ///
+    /// Asserted on the session rather than on /dev/tty because the test runner
+    /// has no controlling terminal either, which would make a direct check
+    /// pass for the wrong reason -- the same blind spot that let a wedged mmd
+    /// ship.
+    #[test]
+    fn an_mtools_child_runs_in_a_session_of_its_own() {
+        let out = mtools("sh")
+            .arg("-c")
+            .arg("cat /proc/self/stat")
+            .output()
+            .expect("spawn");
+        assert!(out.status.success(), "{out:?}");
+        let child = String::from_utf8_lossy(&out.stdout).to_string();
+        let ours = std::fs::read_to_string("/proc/self/stat").expect("own stat");
+        assert_ne!(
+            session_of(&child),
+            session_of(&ours),
+            "the mtools child stayed in our session and can still reach /dev/tty"
+        );
     }
 
     #[test]

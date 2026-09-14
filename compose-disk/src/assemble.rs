@@ -71,10 +71,11 @@ pub fn copy_tree_to_esp(raw: &Path, layout: &GptLayout, tree: &Path) -> Result<u
 
     // Parents before children: mtools' mmd does not create intermediates.
     dirs.sort();
+    // /EFI and /loader already exist from the initial ESP seeding. esp_mkdir
+    // treats that as success, so a failure here is a real one -- discarding it
+    // was how a wedged mmd stayed invisible.
     for d in &dirs {
-        // /EFI and /loader already exist from the initial ESP seeding, so a
-        // failure to create them is expected rather than fatal.
-        let _ = gpt::esp_mkdir(raw, layout, &[d.as_str()]);
+        gpt::esp_mkdir(raw, layout, &[d.as_str()])?;
     }
 
     files.sort();
