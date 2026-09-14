@@ -4,6 +4,29 @@ spec = "docs/components/compose-disk.md"
 progress_pct = 87
 last_updated = "2026-09-12"
 notes = """
+2026-09-13 (mtools can never prompt again). A compose onto a device stopped
+dead with no error: `pkg` in poll(3) with a live child, and the child `mmd`
+blocked reading /dev/tty. copy_tree_to_esp re-creates /EFI and /loader, the
+initial ESP seeding already made them, and mmd has no default for a name
+clash -- so it asked.
+
+mtools does not read prompts from stdin. It opens /dev/tty directly and, in
+a raw-terminal build, reads one character in a loop that EOF does not break.
+With no controlling terminal it sets its own `notty` flag and silently skips
+instead, which is why every test in this crate passed: not one has a tty. A
+compose from a service or from `cargo test` was fine; the same compose from
+a shell hung forever. That asymmetry is the lesson, not the mmd call.
+
+Every mtools invocation now runs under `setsid -w` with stdin on /dev/null,
+so the /dev/tty open fails and mtools decides non-interactively -- covering
+questions no call site anticipates, including the two no flag can pre-answer
+(mcopy onto a read-only entry, a secondary short-name clash). `mmd -D s`
+makes the clash a skip rather than a question. esp_mkdir asks mdir whether
+the directory is there rather than matching "already exists" in stderr,
+which mtools 4.0.49 never prints, and copy_tree_to_esp stops discarding the
+result. Audited the rest of the shell-outs while here: mke2fs -F, mkfs.xfs
+-f, mkfs.btrfs -f, mkfs.fat -I and sgdisk are all non-interactive already.
+
 2026-09-12 (XFS and btrfs roots). [disk] filesystem_root takes xfs and btrfs
 beside ext4 and erofs. RootShape gains WritableXfs and WritableBtrfs; the
 three writable shapes share everything that does not depend on the filesystem
