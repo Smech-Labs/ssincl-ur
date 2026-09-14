@@ -142,8 +142,15 @@ fn run_compose(
     // The index must not outlive what it indexes: a row pointing at a
     // reaped build directory would have the drift check comparing against
     // an image nobody can fetch.
+    let results = crate::image_tests::BlobStore::new(&cfg.test_results_root());
     for id in &reaped {
         store.forget_composition_build(id)?;
+        // Test results live exactly as long as the build they describe.
+        for sha in store.forget_image_test_build(&published.manifest.composition, id)? {
+            if let Err(e) = results.remove(&sha) {
+                eprintln!("worker: unlink test artifact {sha}: {e}");
+            }
+        }
     }
 
     eprintln!(

@@ -671,6 +671,13 @@ impl Config {
         self.sibling_of_state("images")
     }
 
+    /// Image test results: `/var/lib/dispatcher/test-results`, beside the
+    /// image store and, unlike it, never web-served. See
+    /// docs/design/image-testing.md.
+    pub fn test_results_root(&self) -> PathBuf {
+        self.sibling_of_state(crate::image_tests::RESULTS_DIR)
+    }
+
     fn sibling_of_state(&self, name: &str) -> PathBuf {
         self.state_dir
             .parent()
