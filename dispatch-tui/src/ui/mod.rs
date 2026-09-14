@@ -195,12 +195,16 @@ impl<'a> App<'a> {
             }
             if self.tab == Tab::Verify {
                 match k {
-                    Key::Char('q') => return Ok(()),
+                    // The dialog's own n/Esc closes it first, so a quit
+                    // keystroke can never double as an answer to it.
+                    Key::Char('q') if !self.verify.armed() => return Ok(()),
                     // Esc quits only when idle: mid-sweep it is far more
                     // likely a stray escape sequence than an intent to
                     // leave, and the run would be lost.
-                    Key::Esc if !self.verify.running() => return Ok(()),
-                    _ => self.verify.key(k),
+                    Key::Esc if !self.verify.running() && !self.verify.armed() => {
+                        return Ok(());
+                    }
+                    _ => self.verify.key(k, self.api.as_layout()),
                 }
                 continue;
             }
@@ -1295,6 +1299,10 @@ mod verify_tab_tests {
         Verify::new(deploy_env::Layout::default())
     }
 
+    fn api() -> super::tests::Fake {
+        super::tests::Fake::from_json(r#"{"registries":[],"repos":[]}"#)
+    }
+
     #[test]
     fn the_idle_tab_names_the_preset_and_what_it_will_cost() {
         let v = tab();
@@ -1309,13 +1317,13 @@ mod verify_tab_tests {
     fn cycling_the_preset_changes_the_stated_cost() {
         let mut v = tab();
         assert_eq!(v.preset.label(), "quick");
-        v.key(term::Key::Char('p'));
+        v.key(term::Key::Char('p'), &api());
         assert_eq!(v.preset.label(), "pins");
         let mut s = String::new();
         v.frame(100, 40, &mut s);
         assert!(s.contains("minutes"), "{s}");
-        v.key(term::Key::Char('p'));
-        v.key(term::Key::Char('p'));
+        v.key(term::Key::Char('p'), &api());
+        v.key(term::Key::Char('p'), &api());
         assert_eq!(v.preset.label(), "quick", "preset should cycle");
     }
 
@@ -1323,7 +1331,7 @@ mod verify_tab_tests {
     fn turning_contents_on_says_it_costs_hours() {
         let mut v = tab();
         assert!(!v.contents);
-        v.key(term::Key::Char('c'));
+        v.key(term::Key::Char('c'), &api());
         assert!(v.contents);
         let mut s = String::new();
         v.frame(100, 40, &mut s);
@@ -1344,7 +1352,7 @@ mod verify_tab_tests {
     #[test]
     fn a_run_that_cannot_read_the_topology_reports_failure_rather_than_silence() {
         let mut v = Verify::new(deploy_env::Layout::under("/nonexistent-dispatch-tui-test"));
-        v.key(term::Key::Char('v'));
+        v.key(term::Key::Char('v'), &api());
         assert!(v.running(), "pressing v should start a run");
         for _ in 0..2000 {
             v.pump();
@@ -1369,7 +1377,7 @@ mod verify_tab_tests {
     #[test]
     fn no_terminal_size_makes_the_verify_tab_panic() {
         let mut v = tab();
-        v.key(term::Key::Char('c'));
+        v.key(term::Key::Char('c'), &api());
         for (c, r) in [(1u16, 1u16), (2, 3), (20, 12), (400, 200)] {
             let mut s = String::new();
             v.frame(c, r, &mut s);
