@@ -3,8 +3,25 @@ api_stable = false
 spec = "docs/components/dispatch-web.md"
 progress_pct = 98
 last_invocation_works = true
-last_updated = "2026-09-13"
+last_updated = "2026-09-14"
 notes = """
+2026-09-14 (image tests fold into the images page): the three image test
+views -- #/image-tests, the build matrix and the run page -- are gone, with
+their nav entry and CSS. They duplicated ur-test's own report page, which
+carries the same checks, messages, profile and evidence names. The tests
+column on the images and composition pages now opens a modal: one button per
+(host, environment) run, that run's HTML report framed below, and an "open in
+a tab" link. #/image-tests redirects to #/images.
+
+The frame loads the artifact by URL with an empty sandbox attribute and
+nothing reads or writes its document, so the dispatcher's bare sandbox CSP
+is still what the report runs under. Status filtering lives in the report
+itself, as CSS (ur-test ur-report). assets.rs's guard changes from "no frame"
+to "one frame, empty sandbox, no srcdoc / allow- / contentDocument /
+contentWindow"; the text-only rule for the section is unchanged. Docs:
+components/dispatch-web.md and design/image-testing.md. Parse-checked with
+esbuild; not exercised in a browser here (no JS engine on this host).
+
 2026-09-13 (HTML reports): a run's uploaded text/html artifact is
 its harness report. The run page shows an "open report" row and an open
 link in its artifacts list; each matrix column reads its run and adds a

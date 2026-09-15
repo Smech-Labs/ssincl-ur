@@ -156,9 +156,6 @@ fn serve_returns_bundle_js() {
         "viewCompositionDetail",
         "viewImages",
         "viewImageDetail",
-        "viewImageTests",
-        "viewImageTestBuild",
-        "viewImageTestRun",
     ] {
         assert!(body.contains(marker), "bundle missing view '{marker}'");
     }

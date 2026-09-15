@@ -167,7 +167,6 @@ mod tests {
             "#/packages",
             "#/compositions",
             "#/images",
-            "#/image-tests",
             "#/sets",
             "#/runs",
             "#/convergence",
@@ -178,7 +177,7 @@ mod tests {
 
         // A nav route spliced into some other function is the bug this
         // guards: each must appear in the bundle exactly where nav puts it.
-        for route in ["#/compositions", "#/images", "#/image-tests"] {
+        for route in ["#/compositions", "#/images"] {
             let total = js.matches(&format!("\"{route}\"")).count();
             let in_nav = nav.matches(&format!("\"{route}\"")).count();
             assert!(
@@ -209,15 +208,33 @@ mod tests {
                 "the image test views use `{needle}`; render report strings through h() text nodes"
             );
         }
-        // An HTML report is safe only as a page of its own, under the server's
-        // bare sandbox CSP. Framed into this page it would lean on whatever
-        // sandbox attribute the frame happened to carry instead.
-        for needle in ["h(\"iframe\"", "h(\"embed\"", "h(\"object\"", "<iframe"] {
+        // An HTML report is framed only by its artifact URL, so the server's
+        // bare sandbox CSP is what it runs under. srcdoc, an allow-* sandbox
+        // token, or reaching into the frame's document would each put the
+        // report's markup or scripts back within reach of this origin.
+        for needle in [
+            "srcdoc",
+            "allow-",
+            "contentDocument",
+            "contentWindow",
+            "h(\"embed\"",
+            "h(\"object\"",
+            "<iframe",
+        ] {
             assert!(
                 !section.contains(needle),
-                "the image test views use `{needle}`; open HTML reports in their own tab"
+                "the image test views use `{needle}`; frame a report only by its artifact URL"
             );
         }
+        assert_eq!(
+            section.matches("h(\"iframe\"").count(),
+            1,
+            "the report modal is the one frame in the image test views"
+        );
+        assert!(
+            section.contains("sandbox: \"\","),
+            "the report frame carries an empty sandbox attribute"
+        );
     }
 
     /// The bundle text of one nav-defining block, from `head` to the
