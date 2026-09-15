@@ -97,7 +97,6 @@ fn add_seed_rejects_unknown_flag() {
 fn add_seed_rejects_relative_recipe_path() {
     // Pins the `!Path::is_absolute()` guard (the `delete !` mutant would
     // accept a relative path and silently proceed).
-    let t = tempfile::tempdir().unwrap();
     let out = run(&[
         "add-seed",
         "closure",
@@ -141,7 +140,6 @@ fn create_with_no_args_exits_2() {
 
 #[test]
 fn create_rejects_unknown_flag() {
-    let t = tempfile::tempdir().unwrap();
     let out = run(&["create", "c", "--bogus"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("unknown flag"), "{}", stderr(&out));
@@ -151,7 +149,6 @@ fn create_rejects_unknown_flag() {
 fn create_registry_without_value_exits_2() {
     // Exercises the `--registry` branch index bump: a wrong `i += 1`
     // mutation either spins (timeout) or skips the missing-value report.
-    let t = tempfile::tempdir().unwrap();
     let out = run(&["create", "c", "--registry"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
@@ -170,7 +167,6 @@ fn pause_with_no_args_exits_2() {
 
 #[test]
 fn resume_rejects_unexpected_argument() {
-    let t = tempfile::tempdir().unwrap();
     let out = run(&["resume", "c", "--bogus"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
@@ -184,7 +180,6 @@ fn resume_rejects_unexpected_argument() {
 fn abandon_requires_reason() {
     // Pins the required-`--reason` guard: without it the closure would
     // go terminal carrying no operator note.
-    let t = tempfile::tempdir().unwrap();
     let out = run(&["abandon", "c"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
@@ -196,7 +191,6 @@ fn abandon_requires_reason() {
 
 #[test]
 fn abandon_reason_without_value_exits_2() {
-    let t = tempfile::tempdir().unwrap();
     let out = run(&["abandon", "c", "--reason"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
@@ -210,7 +204,6 @@ fn abandon_reason_without_value_exits_2() {
 fn abandon_accepts_force_as_a_bare_flag() {
     // --force is the documented escape from the staged-member guard, so
     // it must parse rather than land in the unexpected-argument arm.
-    let t = tempfile::tempdir().unwrap();
     let out = run(&["abandon", "c", "--force"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
