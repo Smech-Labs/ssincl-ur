@@ -234,6 +234,32 @@ upstream against the `1.root.json` pinned at `trust_root_path`. The build
 path never distinguishes the two: it reads `root` as a local repo either
 way.
 
+A federated repo also says how much of the peer it copies, with `payloads`:
+
+| `payloads` | What `base-sync` brings over | When a payload arrives |
+|---|---|---|
+| `mirror` (default) | every build-relevant `pkg-meta` and its payload | at sync |
+| `on-demand` | every build-relevant `pkg-meta`, and no payloads | when a build installs that package |
+
+`on-demand` is the remote floor. The manifests stay local, because the
+resolver reads them to choose a floor and to close a build's dependencies,
+and they are small: Sandcastle's Base and Common carry about 65 MB of
+build-relevant `pkg-meta`. Before each sysroot pass installs a set of
+packages, the worker fetches whatever payloads that set needs and the view
+lacks, into the same content-addressed `upstream/` cache a mirror uses,
+checked against the sha256 the signed manifest names, and hardlinks them
+into the view. The trust chain is a mirror's; only the moment the bytes
+arrive differs. `base-sync`'s `Repo::validate` gate accordingly accepts an
+`on-demand` view with payloads missing, and still refuses one with a blob no
+manifest names.
+
+The cache is why payloads land in the view instead of streaming into one
+sysroot. A payload fetched once serves every later build, until the upstream
+stops publishing that version: `base-sync` then prunes it from the view and
+the federation GC reaps the cache blob after its retention grace, as it does
+for a mirror. A node that builds a handful of recipes holds the floor and
+those recipes' build dependencies, and nothing else of the peer.
+
 That pinned root is the one thing `init` cannot supply, because it is the
 peer's key and trust does not travel with a URL. Until you install it,
 `base-sync` fails naming the exact file it wanted, which is the intended
