@@ -637,15 +637,15 @@ now core, not future work:
   language-server endpoints. It is the one bundled frontend asset
   (`static/editor.js`, built from `editor/` via esbuild; lazy-loaded on
   the editor routes). See [`submission-ui.md`](submission-ui.md).
-- **Image test results.** `#/image-tests` lists every build a test host
-  has reported on, headlined "passes on N of M" over (host, environment)
-  pairs; `#/image-tests/<composition>/<build>` is the check matrix and
-  `#/image-tests/run/<id>` one run with its profile, checks and artifacts.
-  A run's HTML report opens in its own tab -- never framed into the SPA --
-  from the run page and from its column in the matrix, where the server's
-  bare sandbox CSP keeps its scripts off. The build tables on the images and
-  composition pages carry the same
-  headline. Reads the dispatcher's `/api/v1/image-tests`; see
+- **Image test results.** The build tables on the images and composition
+  pages carry a tests column headlined "passes on N of M" over (host,
+  environment) pairs. Clicking it opens a modal with one button per run and
+  that run's HTML report framed below. The frame loads the artifact by URL
+  with an empty `sandbox` attribute and the SPA never reads or writes its
+  document, so the server's bare sandbox CSP is what the report runs under.
+  There is no separate test-results view: the harness's report is the
+  detail, and `#/image-tests` redirects to `#/images`. Reads the
+  dispatcher's `/api/v1/image-tests`; see
   [`image-testing.md`](../design/image-testing.md).
 
 ## Out of scope

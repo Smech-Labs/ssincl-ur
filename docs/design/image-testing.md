@@ -237,7 +237,9 @@ sandbox`, and `application/octet-stream` always as an attachment.
 directive, with no `allow-*` token, renders it in an opaque origin with
 scripts, forms, plugins and top-level navigation disabled: the page cannot
 read the SPA's storage or act as the viewer, while its inline styles still
-apply. It is opened as a page of its own, never injected into the SPA.
+apply. dispatch-web frames it by its artifact URL and never reads, writes or
+injects into the framed document, so that header -- not the frame's own
+attributes -- is what the report runs under.
 
 That protection rests on the header, which every current browser honors. A
 browser that ignored it would run a report's script on this origin, which is
@@ -292,13 +294,11 @@ All require `viewer`.
 | `GET /api/v1/image-tests/runs/{run_id}` | The full run: report, host, derived counts and verdict, completeness, and which artifacts are present. |
 | `GET /api/v1/image-tests/runs/{run_id}/artifacts/{name}` | The artifact's bytes under its declared media type. |
 
-dispatch-web renders these as a test-results section: the per-composition
-build list with the "passes on N of M" headline, the build matrix, and a run
-page with the environment profile, the checks and their messages, text
-artifacts inline and images inline. An HTML artifact -- a harness's report
-page -- opens as its own sandboxed page, linked from the run page and from
-its run's column in the build matrix. The images page shows each build's
-headline beside it.
+dispatch-web shows each build's "passes on N of M" headline in the images
+and composition pages' build tables. Clicking it opens a modal that frames
+the HTML report of each of the build's runs, one at a time, by artifact URL.
+The harness's report is the detail view; dispatch-web renders no check
+matrix or run page of its own.
 
 ## What a harness must do
 
@@ -313,7 +313,8 @@ The contract, for `ur-test` or anything else that publishes:
 5. Keep the evidence a failure needs -- at least the serial console log --
    as artifacts, referenced from the checks they support.
 6. Optionally declare its own report page as a `text/html` artifact. It is
-   viewed sandboxed, so it must work without script.
+   viewed sandboxed, framed in dispatch-web, so it must work without script:
+   any interactivity, such as filtering checks by status, is CSS.
 7. Generate a fresh ULID per run; never reuse one for a re-test.
 8. `PUT` the report, then `PUT` every blob listed in `missing`. On any
    network error, repeat both from the start.
