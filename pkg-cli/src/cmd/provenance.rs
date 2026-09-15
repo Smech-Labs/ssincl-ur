@@ -2008,7 +2008,7 @@ mod tests {
         let out_payload = "cc".repeat(32);
         let (out_meta, _) = write_pkgmeta(&root, "acl", "lib", "2.3.2", 7, "x86_64", &out_payload);
 
-        let mut record = Record {
+        let record = Record {
             buildroot: Header {
                 kind: KIND.into(),
                 schema: SCHEMA,
