@@ -67,6 +67,10 @@ impl RootShape {
     }
 }
 
+/// The machine-id an image carries, which is also its default BLS entry
+/// token. An install overrides both.
+const PINNED_MACHINE_ID: &str = "0ec1a5d4b7f24c0e9a3b6d8f10245c37";
+
 /// Per-image identity and policy.
 #[derive(Debug, Clone)]
 pub struct GuestConfig {
@@ -105,6 +109,20 @@ pub struct GuestConfig {
     /// is what an install needs; `None` falls back to `LABEL=<esp_label>`,
     /// which every disk this composer writes would answer to.
     pub esp_partuuid: Option<String>,
+    /// boot-manager's entry token: the BLS namespace the compose-time run
+    /// writes under and the guest keeps using, pinned in
+    /// `/etc/boot-manager.toml` so it does not follow the machine-id.
+    pub entry_token: String,
+    /// Write `/etc/machine-id` empty rather than baking one in.
+    ///
+    /// systemd's documented first-boot marker: it generates and commits a
+    /// unique id on the first boot. Right for an install, where a baked id
+    /// means every machine installed from one medium claims the same
+    /// identity; wrong for an image, which should be the same machine on
+    /// every boot. Safe only because [`GuestConfig::entry_token`] pins the
+    /// BLS namespace independently -- blanking the id alone would orphan the
+    /// composed entry one kernel upgrade later.
+    pub generate_machine_id: bool,
 }
 
 impl GuestConfig {
@@ -126,7 +144,7 @@ impl GuestConfig {
 impl Default for GuestConfig {
     fn default() -> Self {
         GuestConfig {
-            machine_id: "0ec1a5d4b7f24c0e9a3b6d8f10245c37".into(),
+            machine_id: PINNED_MACHINE_ID.into(),
             cmdline: default_cmdline(),
             root_password_hash: None,
             autologin_console: None,
@@ -140,6 +158,8 @@ impl Default for GuestConfig {
             root: RootShape::WritableExt4,
             root_partuuid: ROOT_PARTUUID.into(),
             esp_partuuid: None,
+            entry_token: PINNED_MACHINE_ID.into(),
+            generate_machine_id: false,
         }
     }
 }
@@ -304,7 +324,14 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
         RootShape::ReadOnlyErofs => boot_line,
     };
     write(&etc.join("fstab"), &fstab)?;
-    write(&etc.join("machine-id"), &format!("{}\n", cfg.machine_id))?;
+    // Empty, not absent: systemd reads a zero-length /etc/machine-id as "this
+    // is the first boot" and commits a generated one. An absent file is a
+    // different case, and one several units treat as a fatal condition.
+    if cfg.generate_machine_id {
+        write(&etc.join("machine-id"), "")?;
+    } else {
+        write(&etc.join("machine-id"), &format!("{}\n", cfg.machine_id))?;
+    }
     write(&etc.join("kernel/cmdline"), &format!("{}\n", cfg.cmdline))?;
     // entry_token pins the BLS namespace independently of /etc/machine-id.
     // Without it boot-manager falls back to the machine-id at runtime, which
@@ -322,7 +349,7 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
              extra = {}\n\
              \n\
              {}",
-            cfg.machine_id,
+            cfg.entry_token,
             cfg.boot_timeout,
             cfg.boot_extra,
             initrd_section(cfg.root, Path::new("/")),
@@ -625,7 +652,7 @@ pub fn seed_boot_entries(
              [initrd]\n\
              tier = \"none\"\n",
             staging.join("boot").display(),
-            cfg.machine_id,
+            cfg.entry_token,
             cfg.cmdline,
             cfg.boot_timeout,
             cfg.boot_extra,

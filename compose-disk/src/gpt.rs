@@ -160,6 +160,11 @@ pub struct DiskIdentity {
     pub xfs_fs: Option<String>,
     pub esp_volume: Option<String>,
     pub seed_volume: Option<String>,
+    /// boot-manager's BLS namespace. `None` leaves the caller's, which for an
+    /// image is its pinned machine-id. An install takes its own, because its
+    /// `/etc/machine-id` is blanked for systemd to generate on first boot and
+    /// the entries written now have to keep their names when it does.
+    pub entry_token: Option<String>,
 }
 
 impl DiskIdentity {
@@ -176,6 +181,7 @@ impl DiskIdentity {
             xfs_fs: Some(XFS_FS_UUID.into()),
             esp_volume: Some(ESP_VOLUME_ID.into()),
             seed_volume: Some(SEED_VOLUME_ID.into()),
+            entry_token: None,
         }
     }
 
@@ -192,6 +198,9 @@ impl DiskIdentity {
             xfs_fs: None,
             esp_volume: None,
             seed_volume: None,
+            // 32 hex digits, the shape boot-manager and systemd both read a
+            // machine-id-like token in.
+            entry_token: Some(random_uuid()?.replace('-', "")),
         })
     }
 }

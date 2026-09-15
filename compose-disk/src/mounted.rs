@@ -461,6 +461,28 @@ mod tests {
 
     /// `/dev/vdb3`, `/dev/nvme0n1p3` and `/dev/loop0p3` are all partition 3,
     /// so the number is read from sysfs rather than the name being spelled.
+    /// An install leaves the id for systemd to generate on the first boot,
+    /// and pins the BLS namespace to this disk's own token so the entries
+    /// composed onto its ESP survive that.
+    #[test]
+    fn an_install_blanks_the_machine_id_and_pins_its_own_entry_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = DiskIdentity::fresh().unwrap();
+        let cfg = crate::installed_guest(&crate::GuestConfig::default(), &id);
+        crate::guest::apply(dir.path(), &cfg).unwrap();
+
+        let machine_id = std::fs::read_to_string(dir.path().join("etc/machine-id")).unwrap();
+        assert!(machine_id.is_empty(), "left for first boot: {machine_id:?}");
+
+        let token = id.entry_token.clone().unwrap();
+        let boot = std::fs::read_to_string(dir.path().join("etc/boot-manager.toml")).unwrap();
+        assert!(
+            boot.contains(&format!("entry_token = \"{token}\"")),
+            "{boot}"
+        );
+        assert_ne!(token, crate::GuestConfig::default().entry_token);
+    }
+
     #[test]
     fn a_partition_is_found_by_its_number_not_its_name() {
         let disk = tempfile::tempdir().unwrap();

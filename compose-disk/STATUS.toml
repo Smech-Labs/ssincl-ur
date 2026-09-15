@@ -4,6 +4,30 @@ spec = "docs/components/compose-disk.md"
 progress_pct = 87
 last_updated = "2026-09-15"
 notes = """
+2026-09-15 (an install generates its machine-id and its BLS token). The
+second half of the machine-id gap, and the ordering bootable-images.md calls
+load-bearing: pin the token, then blank the id. GuestConfig gains
+entry_token and generate_machine_id; DiskIdentity::fresh() carries a token
+of its own (32 hex, from the same /dev/urandom read as the GUIDs), and
+installed_guest() sets both. bake_boot_config writes /etc/machine-id empty
+-- systemd's first-boot marker, and empty rather than absent, which several
+units treat as fatal -- and writes entry_token into /etc/boot-manager.toml;
+seed_boot_entries hands the same token to the compose-time boot-manager run,
+so the entries on the ESP are named for it rather than for an id the guest
+has not generated yet. An image is unchanged: pinned machine-id, and the id
+doubles as the token.
+
+Verified: unit tests cover apply() writing an empty id and this disk's
+token; live_device asserts both installs carry an empty machine-id and their
+own token. End to end onto a loop device, machine-id 0 bytes, entry_token
+6fcd449b..., and both the BLS entry and the kernel directory on the ESP
+named for that token.
+
+Worth knowing for the next end-to-end check: `cargo test -p compose-disk`
+does not relink `pkg`. A verification run against a stale target/debug/pkg
+reported the old pinned machine-id and looked like the change had not
+worked; `cargo build -p pkg-cli` first.
+
 2026-09-15 (an installed disk is no longer the medium). The first installs
 off the medium would not boot: the firmware kept booting the live USB, and
 an XFS install panicked with "unable to mount root fs". Both are one cause.

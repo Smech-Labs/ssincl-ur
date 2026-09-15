@@ -191,6 +191,15 @@ fn installed_guest(guest: &GuestConfig, id: &DiskIdentity) -> GuestConfig {
         cmdline: guest.cmdline.replace(ROOT_PARTUUID, &id.root),
         root_partuuid: id.root.clone(),
         esp_partuuid: Some(id.esp.clone()),
+        // systemd generates the machine-id on this disk's first boot, so no
+        // two machines installed from one medium claim the same identity. The
+        // BLS namespace is pinned to this disk's own token instead, which is
+        // what keeps the entries written now valid once the id appears.
+        generate_machine_id: true,
+        entry_token: id
+            .entry_token
+            .clone()
+            .unwrap_or_else(|| guest.entry_token.clone()),
         ..guest.clone()
     }
 }

@@ -629,7 +629,7 @@ fn each_install_gets_its_own_identifiers() {
     let Some(()) = gate("install identity") else {
         return;
     };
-    let mut seen: Vec<(String, String, String)> = Vec::new();
+    let mut seen: Vec<(String, String, String, String)> = Vec::new();
     for tag in ["identity-a", "identity-b"] {
         let lo = Loop::new(tag, DISK_BYTES, true);
         let root = lo.dir.join("root");
@@ -668,8 +668,23 @@ fn each_install_gets_its_own_identifiers() {
             ],
         );
         let fstab = std::fs::read_to_string(mnt.join("etc/fstab"));
+        let machine_id = std::fs::read_to_string(mnt.join("etc/machine-id"));
+        let boot_cfg = std::fs::read_to_string(mnt.join("etc/boot-manager.toml"));
         let _ = Command::new("umount").arg(&mnt).output();
         let fstab = fstab.expect("the guest facts were written to the installed root");
+
+        let machine_id = machine_id.expect("machine-id");
+        assert!(
+            machine_id.is_empty(),
+            "systemd generates it on the first boot: {machine_id:?}"
+        );
+        let boot_cfg = boot_cfg.expect("boot-manager.toml");
+        let token = boot_cfg
+            .lines()
+            .find_map(|l| l.strip_prefix("entry_token = "))
+            .map(|v| v.trim().trim_matches('"').to_string())
+            .expect("an entry token pins the BLS namespace");
+        assert!(!token.is_empty());
         assert!(
             fstab.contains(&format!("PARTUUID={root_uuid}\t/")),
             "{fstab}"
@@ -679,7 +694,7 @@ fn each_install_gets_its_own_identifiers() {
             !fstab.contains("LABEL=ESP"),
             "the medium answers to that label too: {fstab}"
         );
-        seen.push((disk, esp, root_uuid));
+        seen.push((disk, esp, root_uuid, token));
     }
     assert_ne!(seen[0], seen[1], "two installs must not share identifiers");
 }

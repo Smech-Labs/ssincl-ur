@@ -256,18 +256,20 @@ can close it.
   probe, the seed authoring and the GUI live in the `live-install`
   repository, out of tree per [`source-layout.md`](source-layout.md), and
   its `docs/DESIGN.md` is where that design is written down.
-- **An installed system's `machine-id` is not unique.** A `type = "disk"`
-  descriptor pins `[guest] machine_id`, which is right for an image that
-  should be the same machine on every boot and wrong for one an installer
-  writes to a disk: every machine installed from one medium claims the same
-  identity. The fix is to write `/etc/machine-id` empty, systemd's
-  documented first-boot marker, so a unique one is generated on first boot.
-  The half that had to land first has: `machine_id` is also boot-manager's
+- **An installed system's `machine-id` is unique as of 2026-09-15; an
+  image's is still pinned.** A `type = "disk"` descriptor pins
+  `[guest] machine_id`, which is right for an image that should be the same
+  machine on every boot and was wrong for one an installer writes to a disk,
+  where every machine installed from one medium claimed the same identity.
+  An install now writes `/etc/machine-id` empty -- systemd's documented
+  first-boot marker, so a unique one is generated on first boot -- and takes
+  a generated `entry_token` of its own. The ordering is load-bearing and is
+  what took two changes to get right: `machine_id` is also boot-manager's
   entry token, which namespaces the BLS entries, so blanking it alone would
-  orphan the composed entry one kernel upgrade later, with nothing failing
-  at install or at first boot. `compose-disk` now writes `entry_token` into
-  the staged `/etc/boot-manager.toml`, pinning that namespace independently.
-  Ordering is load-bearing: pin the token, then blank the id.
+  orphan the composed entry one kernel upgrade later, with nothing failing at
+  install or at first boot. `compose-disk` writes `entry_token` into the
+  staged `/etc/boot-manager.toml` first, pinning that namespace
+  independently, and only then blanks the id.
 - **`runcmd` / `fbootcmd` are inert.** They are seeded into
   `/run/instance-setup/commands.json` and the commands unit runs, but the
   published instance-setup reports the keyword as unimplemented.
