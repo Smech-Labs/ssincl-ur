@@ -12,6 +12,11 @@ Type=oneshot
 RemainAfterExit=yes
 User=dispatch
 Group=dispatch
+# The build sandbox maps a multi-range user namespace for this account, which
+# needs a range in /etc/subuid and /etc/subgid, and sysusers.d cannot grant one.
+# `+` runs this one step as root, outside User= and the sandboxing below; it
+# only appends a range, and leaves an existing one alone.
+ExecStartPre=+/usr/bin/dispatch subids
 ExecStart=/usr/bin/dispatch init
 StateDirectory=dispatcher
 StateDirectoryMode=0750

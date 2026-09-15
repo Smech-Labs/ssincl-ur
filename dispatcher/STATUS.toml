@@ -4,6 +4,32 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-15"
 notes = """
+2026-09-15 (the packages install everything make install does): the producer
+recipes stage their crate's contrib/ payload in `[build] post_install`,
+mirroring the root Makefile's install-aux loop line for line with its
+`test -e` guards -- the pattern instance-setup and live-install recipes use for
+their units, desktop files and polkit policy. Before this a package install
+shipped only /usr/bin/<name>: no units, no sysusers or tmpfiles drop, no
+factory config, so `pkg install dispatch` produced a node that could not start.
+dispatch also stages autobuilder-core's factory probes.toml (dispatcher.conf's
+tmpfiles line copies it into /etc) and deployment-layout.md (every unit's
+Documentation=), and now requires shadow/bin (newuidmap/newgidmap) and
+systemd/bin (systemd-sysusers), which the build sandbox runs and autodep cannot
+see. Recipes for all ten producer packages with a contrib/ tree are in
+producer-aux-20260915/ at 0.0.25 release+1 (dispatch and designer from their
+ur25 recipes, the other eight from gen-rust-internal-recipes.sh, which now
+emits the same block), each checked against the published pkg-meta and
+dry-run against the 0.0.25 release tarball.
+
+New `dispatch subids`: grants the service account a subuid/subgid range above
+every existing one and never moves one already granted. dispatcher-init.service
+runs it as root (`ExecStartPre=+`) before `dispatch init`, because sysusers.d
+cannot grant ranges and pkg-build's install phase refuses to run without one.
+Needs the next release to ship; the 0.0.25-based recipes do not carry it.
+tests/init.rs: range above every other, an absent file created 0644, an
+existing range never moved across re-runs, a bad --count refused before any
+write. Doc: deployment-layout.md, header and "First-run provisioning".
+
 2026-09-15 (remote floor: on-demand payloads for federated repos): a
 `[[stage_repos]]` entry with a `url` gains `payloads = "mirror" | "on-demand"`
 (default mirror, so nothing changes for an existing node). On-demand,

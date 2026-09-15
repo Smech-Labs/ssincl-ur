@@ -23,6 +23,7 @@ fn main() -> ExitCode {
     let result = match cmd {
         "version" | "-V" | "--version" => print_version(),
         "init" => init(&args),
+        "subids" => subids(&args),
         "check-config" => check_config(&args),
         "serve" => serve_stub(),
         "worker" => worker(&args),
@@ -34,13 +35,13 @@ fn main() -> ExitCode {
         "reconcile-pins" => reconcile_pins(&args),
         "" => {
             eprintln!(
-                "{exe}: no subcommand. usage: {exe} <init|serve|worker|check-config|token-mint|stage-repo|base-sync|federation-gc|gc|reconcile-pins|version>"
+                "{exe}: no subcommand. usage: {exe} <init|subids|serve|worker|check-config|token-mint|stage-repo|base-sync|federation-gc|gc|reconcile-pins|version>"
             );
             return ExitCode::from(2);
         }
         other => {
             eprintln!(
-                "{exe}: unknown subcommand '{other}'. usage: {exe} <init|serve|worker|check-config|token-mint|stage-repo|base-sync|federation-gc|gc|reconcile-pins|version>"
+                "{exe}: unknown subcommand '{other}'. usage: {exe} <init|subids|serve|worker|check-config|token-mint|stage-repo|base-sync|federation-gc|gc|reconcile-pins|version>"
             );
             return ExitCode::from(2);
         }
@@ -174,6 +175,94 @@ fn seed_trust_roots(layout: &deploy_env::Layout) -> Result<(), Error> {
         );
     }
     Ok(())
+}
+
+/// `dispatch subids` -- grant the service account a subordinate uid and gid
+/// range. Run as root by dispatcher-init.service, ahead of `dispatch init`.
+///
+/// pkg-build's install phase maps a multi-range user namespace and refuses to
+/// run without a range for the user building. sysusers.d can create the
+/// account but never its ranges -- /etc/subuid is shadow-utils' file, not
+/// systemd's -- so no package can carry them, and first-run is where they come
+/// from. `--user` (default `dispatch`) and `--count` (default 65536) match the
+/// Makefile's `provision`.
+///
+/// Idempotent: an existing entry is left exactly as it is, and a new range
+/// starts above every range already granted rather than assuming the file is
+/// empty.
+fn subids(args: &[String]) -> Result<(), Error> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let layout = layout_of(args);
+    let user = parse_flag(args, "--user").unwrap_or_else(|| "dispatch".to_string());
+    let count = match parse_flag(args, "--count") {
+        None => 65536,
+        Some(c) => c
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| Error::ConfigInvalid {
+                message: format!("--count {c:?} is not a positive number"),
+            })?,
+    };
+    for name in ["subuid", "subgid"] {
+        let path = match layout.prefix() {
+            None => PathBuf::from("/etc").join(name),
+            Some(root) => root.join("etc").join(name),
+        };
+        let existing = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                return Err(Error::ConfigInvalid {
+                    message: format!("read {}: {e}", path.display()),
+                });
+            }
+        };
+        let Some(entry) = subid_entry(&existing, &user, count) else {
+            println!("dispatch subids: {} already grants {user} a range", path.display());
+            continue;
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::ConfigInvalid {
+                message: format!("create {}: {e}", parent.display()),
+            })?;
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o644)
+            .open(&path)
+            .map_err(|e| Error::ConfigInvalid {
+                message: format!("open {}: {e}", path.display()),
+            })?;
+        let sep = if existing.is_empty() || existing.ends_with('\n') { "" } else { "\n" };
+        writeln!(f, "{sep}{entry}").map_err(|e| Error::ConfigInvalid {
+            message: format!("append to {}: {e}", path.display()),
+        })?;
+        println!("dispatch subids: {} grants {entry}", path.display());
+    }
+    Ok(())
+}
+
+/// The line granting `user` a range in a subuid or subgid file that holds
+/// `existing`, or `None` when the user already has an entry.
+fn subid_entry(existing: &str, user: &str, count: u64) -> Option<String> {
+    let mut next = 100_000u64;
+    for line in existing.lines() {
+        let mut parts = line.trim().splitn(3, ':');
+        let name = parts.next().unwrap_or("");
+        if name == user && line.contains(':') {
+            return None;
+        }
+        if let (Some(Ok(start)), Some(Ok(len))) = (
+            parts.next().map(str::parse::<u64>),
+            parts.next().map(str::parse::<u64>),
+        ) {
+            next = next.max(start + len);
+        }
+    }
+    Some(format!("{user}:{next}:{count}"))
 }
 
 fn create_dir(path: &Path, mode: u32) -> Result<(), Error> {
