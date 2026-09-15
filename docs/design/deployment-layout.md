@@ -14,11 +14,13 @@ targets carries all of them, which is how 19 executables fit in 13 packages.
 `pkg`, so installing it brings the whole floor rather than a daemon with no
 tools to hand work to.
 
-This doc is the contract and `make install` implements it. The recipes cover
-what `make install-bin` produces. The `make install-aux` payload -- units,
-sysusers and tmpfiles drops, and the `/usr/share/factory` seeds enumerated
-below -- is not yet carried by any recipe; it is installed by hand on this
-machine.
+This doc is the contract and `make install` implements it. Each recipe stages
+its binary, and then, in `[build] post_install`, its crate's `contrib/`
+payload -- units, presets, sysusers and tmpfiles drops, the `/usr/share/factory`
+seeds enumerated below, package data and docs -- mirroring `make install-aux`
+line for line, so installing the packages and `make install` place the same
+files. `dispatch` also carries the two files that live outside its crate:
+`probes.toml` from `autobuilder-core` and this document.
 
 ## Why fixed paths
 
@@ -194,6 +196,13 @@ case to "systemd / service first-run", and that is what happens.
 `/var/lib/dispatcher/keys/` at 0700, writes a starting `topology.toml`, and mints
 the operator token. Re-running it is a no-op; the condition sees the key and
 skips.
+
+Before `dispatch init`, the same unit runs `dispatch subids` as root
+(`ExecStartPre=+`). The build sandbox maps a multi-range user namespace for
+the `dispatch` account, which needs a range in `/etc/subuid` and
+`/etc/subgid`; sysusers.d creates accounts but cannot grant ranges, so no
+package can either. The step appends a range above every one already granted,
+and leaves an existing entry alone.
 
 **No secret ever appears in a TOML file.** `dispatch.toml` and `topology.toml`
 reference key material by path only. The `trust_key_dir` mechanism already
