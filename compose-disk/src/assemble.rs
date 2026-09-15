@@ -357,6 +357,30 @@ pub fn assemble_live_raw(img: &LiveImage) -> Result<GptLayout, Error> {
     Ok(layout)
 }
 
+/// Create the menu's directories and put systemd-boot on an ESP mounted at
+/// `esp`: the device-install counterpart of the initial ESP seeding plus
+/// [`install_bootloader`].
+pub(crate) fn install_bootloader_into(
+    esp: &Path,
+    staging: &Path,
+    bootloader: Bootloader,
+) -> Result<bool, Error> {
+    if bootloader == Bootloader::Grub {
+        return Err(Error::Unimplemented("Bootloader::Grub"));
+    }
+    for dir in ESP_DIRS {
+        let d = esp.join(dir.trim_start_matches('/'));
+        std::fs::create_dir_all(&d).map_err(|e| Error::io(&d, e))?;
+    }
+    let src = staging.join(SD_BOOT_SRC);
+    if !src.exists() {
+        return Ok(false);
+    }
+    let dest = esp.join(SD_BOOT_DEST.trim_start_matches('/'));
+    std::fs::copy(&src, &dest).map_err(|e| Error::io(&dest, e))?;
+    Ok(true)
+}
+
 /// Put the bootloader on the ESP, if the staged tree carries one.
 ///
 /// Returns whether one was installed. A missing sd-boot is **not** an error:

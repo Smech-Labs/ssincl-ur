@@ -57,6 +57,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::error::Error;
+use crate::guest::RootShape;
 
 /// Logical sector size. Fixed at 512: both `sgdisk` and the firmware assume it
 /// for a plain image file.
@@ -346,6 +347,22 @@ impl GptLayout {
         self.total_bytes - self.persist_offset() - self.persist_len() - ALIGN
     }
 
+    /// The ESP's partition number. Always the first.
+    pub fn esp_number(&self) -> u32 {
+        1
+    }
+
+    /// The seed's partition number, when the layout carries one.
+    pub fn seed_number(&self) -> Option<u32> {
+        self.has_seed().then_some(2)
+    }
+
+    /// The root's partition number. It comes after the seed, so it moves
+    /// with the seed's presence.
+    pub fn root_number(&self) -> u32 {
+        if self.has_seed() { 3 } else { 2 }
+    }
+
     fn esp_first_sector(&self) -> u64 {
         self.esp_offset() / SECTOR
     }
@@ -428,7 +445,8 @@ pub fn partition(image: &Path, layout: &GptLayout) -> Result<(), Error> {
     // seed's presence. Nothing resolves the root by partition number -- the
     // cmdline names ROOT_PARTUUID and the type GUID is what gpt-auto-generator
     // reads -- so the shift costs nothing.
-    let root_no = if layout.has_seed() {
+    let root_no = layout.root_number();
+    if layout.has_seed() {
         args.extend([
             "-n".into(),
             format!(
@@ -443,10 +461,7 @@ pub fn partition(image: &Path, layout: &GptLayout) -> Result<(), Error> {
             "-u".into(),
             format!("2:{SEED_GUID}"),
         ]);
-        3
-    } else {
-        2
-    };
+    }
     args.extend([
         "-n".into(),
         format!(
@@ -551,7 +566,7 @@ fn fat_force(image: &Path) -> Vec<String> {
     }
 }
 
-pub fn format_esp(image: &Path, layout: &GptLayout, label: &str) -> Result<(), Error> {
+fn check_esp_clusters(layout: &GptLayout) -> Result<(), Error> {
     let clusters = esp_cluster_estimate(layout.esp_len());
     if clusters < FAT32_MIN_CLUSTERS {
         return Err(Error::Layout(format!(
@@ -562,6 +577,48 @@ pub fn format_esp(image: &Path, layout: &GptLayout, label: &str) -> Result<(), E
             ESP_SECTORS_PER_CLUSTER * SECTOR / 1024,
         )));
     }
+    Ok(())
+}
+
+/// Format the ESP on its own partition node, as FAT32: the device-install
+/// counterpart of [`format_esp`], with the same geometry and volume id.
+pub fn format_esp_node(node: &Path, layout: &GptLayout, label: &str) -> Result<(), Error> {
+    check_esp_clusters(layout)?;
+    run(
+        "mkfs.fat",
+        &[
+            "-F".into(),
+            "32".into(),
+            "-s".into(),
+            ESP_SECTORS_PER_CLUSTER.to_string(),
+            "-n".into(),
+            label.into(),
+            "-i".into(),
+            ESP_VOLUME_ID.into(),
+            node.display().to_string(),
+        ],
+    )
+}
+
+/// Format the seed partition on its own node, as FAT16: the device-install
+/// counterpart of [`format_seed`].
+pub fn format_seed_node(node: &Path, label: &str) -> Result<(), Error> {
+    run(
+        "mkfs.fat",
+        &[
+            "-F".into(),
+            "16".into(),
+            "-n".into(),
+            label.into(),
+            "-i".into(),
+            SEED_VOLUME_ID.into(),
+            node.display().to_string(),
+        ],
+    )
+}
+
+pub fn format_esp(image: &Path, layout: &GptLayout, label: &str) -> Result<(), Error> {
+    check_esp_clusters(layout)?;
     let mut args = fat_force(image);
     args.extend([
             "-F".into(),
@@ -869,6 +926,15 @@ pub const ROOT_SOURCE_DATE_EPOCH: &str = "1";
 /// number the descriptor has to change.
 const XFS_MIN_BYTES: u64 = 300 * 1024 * 1024;
 
+fn xfs_too_small(bytes: u64) -> Error {
+    Error::Layout(format!(
+        "an XFS root needs at least {} MiB and this partition is {} MiB; \
+         grow the disk or the root",
+        XFS_MIN_BYTES / (1024 * 1024),
+        bytes / (1024 * 1024),
+    ))
+}
+
 /// Build a standalone XFS of `bytes` at `out`, populated from `staging`.
 ///
 /// Standalone and then dropped in by [`place_root_image`], because mkfs.xfs
@@ -893,12 +959,7 @@ const XFS_MIN_BYTES: u64 = 300 * 1024 * 1024;
 /// nowhere else. See STATUS.toml.
 pub fn build_xfs_image(staging: &Path, out: &Path, bytes: u64, label: &str) -> Result<(), Error> {
     if bytes < XFS_MIN_BYTES {
-        return Err(Error::Layout(format!(
-            "an XFS root needs at least {} MiB and this partition is {} MiB; \
-             grow the disk or the root",
-            XFS_MIN_BYTES / (1024 * 1024),
-            bytes / (1024 * 1024),
-        )));
+        return Err(xfs_too_small(bytes));
     }
     if out.exists() {
         std::fs::remove_file(out).map_err(|e| Error::io(out, e))?;
@@ -1102,14 +1163,123 @@ impl SubvolTree {
     }
 }
 
+/// The mkfs that makes an empty root filesystem on the root partition's own
+/// node, for a device install that mounts it and extracts into it.
+///
+/// The identities match the image builders -- label, pinned UUIDs, and for
+/// btrfs `@` as the default subvolume with `@home` beside it -- with no
+/// offset, size or population: the node is the whole filesystem. btrfs still
+/// takes a `--rootdir`, because `--subvol` is the only way mkfs.btrfs makes a
+/// subvolume; `skeleton` holds nothing but the empty directories it needs.
+pub(crate) fn root_mkfs_argv(
+    shape: RootShape,
+    node: &Path,
+    label: &str,
+    skeleton: &Path,
+) -> Result<(&'static str, Vec<String>), Error> {
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+    let node = node.display().to_string();
+    Ok(match shape {
+        RootShape::WritableExt4 => (
+            "mke2fs",
+            strings(&[
+                "-q",
+                "-F",
+                "-t",
+                "ext4",
+                "-b",
+                "4096",
+                "-L",
+                label,
+                "-U",
+                ROOT_FS_UUID,
+                &node,
+            ]),
+        ),
+        RootShape::WritableXfs => (
+            "mkfs.xfs",
+            strings(&[
+                "-q",
+                "-f",
+                "-m",
+                &format!("uuid={XFS_FS_UUID}"),
+                "-L",
+                label,
+                &node,
+            ]),
+        ),
+        RootShape::WritableBtrfs => (
+            "mkfs.btrfs",
+            strings(&[
+                "-q",
+                "-f",
+                "-U",
+                ROOT_FS_UUID,
+                "--device-uuid",
+                BTRFS_DEVICE_UUID,
+                "-L",
+                label,
+                "--rootdir",
+                &skeleton.display().to_string(),
+                "--subvol",
+                &format!("default:{BTRFS_ROOT_SUBVOL}"),
+                "--subvol",
+                &format!("rw:{BTRFS_HOME_SUBVOL}"),
+                &node,
+            ]),
+        ),
+        RootShape::ReadOnlyErofs => {
+            return Err(Error::Layout(
+                "a read-only erofs root is built and placed, not made on its partition \
+                 and installed into"
+                    .into(),
+            ));
+        }
+    })
+}
+
+/// Make the empty root filesystem on its partition node. See [`root_mkfs_argv`].
+pub(crate) fn format_root_node(
+    node: &Path,
+    layout: &GptLayout,
+    shape: RootShape,
+    label: &str,
+    work: &Path,
+) -> Result<(), Error> {
+    if shape == RootShape::WritableXfs && layout.root_len() < XFS_MIN_BYTES {
+        return Err(xfs_too_small(layout.root_len()));
+    }
+    let skeleton = work.join("btrfs-skeleton");
+    if shape == RootShape::WritableBtrfs {
+        for dir in [
+            skeleton.join(BTRFS_ROOT_SUBVOL).join("home"),
+            skeleton.join(BTRFS_HOME_SUBVOL),
+        ] {
+            std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+        }
+    }
+    let (tool, args) = root_mkfs_argv(shape, node, label, &skeleton)?;
+    let made = run(tool, &args);
+    let _ = std::fs::remove_dir_all(&skeleton);
+    made
+}
+
 /// Write a prebuilt filesystem image into the root partition.
 ///
 /// The counterpart to [`build_root_ext4`] for a filesystem that cannot be
 /// built in place. Refuses an image that does not fit rather than truncating
 /// it: a short erofs mounts and then fails on the first read past the end,
 /// which surfaces as unrelated corruption much later.
+///
+/// An image file was created sparse and still reads as zeros at the root
+/// partition, so an all-zero MiB of the source is skipped there rather than
+/// written: an XFS or btrfs root image is mostly holes, and copying them
+/// turned a sparse disk image into a full one. A block device gets every byte,
+/// since nothing says what it held before.
 pub fn place_root_image(image: &Path, layout: &GptLayout, src: &Path) -> Result<(), Error> {
-    use std::io::{Seek, SeekFrom};
+    use std::io::{Read, Seek, SeekFrom, Write};
 
     let len = std::fs::metadata(src).map_err(|e| Error::io(src, e))?.len();
     if len > layout.root_len() {
@@ -1118,6 +1288,7 @@ pub fn place_root_image(image: &Path, layout: &GptLayout, src: &Path) -> Result<
             layout.root_len()
         )));
     }
+    let skip_zeros = !crate::device::is_block_device(image);
     let mut from = std::fs::File::open(src).map_err(|e| Error::io(src, e))?;
     let mut to = std::fs::OpenOptions::new()
         .write(true)
@@ -1125,7 +1296,26 @@ pub fn place_root_image(image: &Path, layout: &GptLayout, src: &Path) -> Result<
         .map_err(|e| Error::io(image, e))?;
     to.seek(SeekFrom::Start(layout.root_offset()))
         .map_err(|e| Error::io(image, e))?;
-    std::io::copy(&mut from, &mut to).map_err(|e| Error::io(image, e))?;
+    let mut buf = vec![0u8; ALIGN as usize];
+    loop {
+        let mut n = 0;
+        while n < buf.len() {
+            match from.read(&mut buf[n..]).map_err(|e| Error::io(src, e))? {
+                0 => break,
+                got => n += got,
+            }
+        }
+        if n == 0 {
+            break;
+        }
+        if skip_zeros && buf[..n].iter().all(|&b| b == 0) {
+            to.seek(SeekFrom::Current(n as i64))
+                .map_err(|e| Error::io(image, e))?;
+        } else {
+            to.write_all(&buf[..n]).map_err(|e| Error::io(image, e))?;
+        }
+    }
+    to.sync_all().map_err(|e| Error::io(image, e))?;
     Ok(())
 }
 
@@ -1233,7 +1423,7 @@ pub fn to_qcow2(raw: &Path, out: &Path) -> Result<(), Error> {
     )
 }
 
-fn run(tool: &str, args: &[String]) -> Result<(), Error> {
+pub(crate) fn run(tool: &str, args: &[String]) -> Result<(), Error> {
     run_cmd(Command::new(tool), tool, args)
 }
 

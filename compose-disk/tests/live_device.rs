@@ -434,14 +434,11 @@ fn composing_onto_a_device_writes_it_in_place_at_the_device_s_own_size() {
         return;
     };
     // partscan: the whole point. Without it the loop device never publishes
-    // /dev/loopNp1..3, so mkfs.fat sees no partitions on the target and its
-    // safety check never fires -- which is precisely how a compose that
-    // cannot work on a real disk passed here. A real /dev/vdb has its
-    // partitions the moment sgdisk writes the table.
+    // /dev/loopNp1..3, and an install formats and mounts exactly those nodes.
+    // A real /dev/vdb has its partitions the moment sgdisk writes the table.
     let lo = Loop::new("compose", DISK_BYTES, true);
-    let staging = lo.dir.join("staging");
-    std::fs::create_dir_all(staging.join("usr/bin")).expect("staging");
-    std::fs::write(staging.join("usr/bin/marker"), b"composed\n").expect("marker");
+    let root = lo.dir.join("root");
+    std::fs::create_dir_all(&root).expect("mountpoint");
 
     let spec = DiskImageSpec {
         // Deliberately not the device's size. A descriptor's size_mib is a
@@ -454,8 +451,25 @@ fn composing_onto_a_device_writes_it_in_place_at_the_device_s_own_size() {
         ..DiskImageSpec::default()
     };
     let repo = RepoIndex::new();
-    let composer = compose_disk::open(spec, &staging, &repo, &NoStore);
+    let mut composer = compose_disk::open(spec, &root, &repo, &NoStore);
+    composer
+        .prepare()
+        .expect("partition, format and mount the device");
+    assert!(
+        is_mountpoint(&root),
+        "the root is installed into, so it is mounted first"
+    );
+    std::fs::create_dir_all(root.join("usr/bin")).expect("usr/bin");
+    std::fs::write(root.join("usr/bin/marker"), b"composed\n").expect("marker");
     let out = composer.finalize().expect("finalize onto a device");
+    assert!(
+        !is_mountpoint(&root),
+        "nothing may stay mounted after the install"
+    );
+    assert!(
+        !lo.dir.join("root.work").exists(),
+        "the work directory is removed"
+    );
 
     assert_eq!(out.artifact, lo.dev, "the device is the artifact");
     assert!(lo.dev.exists(), "the device node must survive");
@@ -488,6 +502,129 @@ fn composing_onto_a_device_writes_it_in_place_at_the_device_s_own_size() {
             .any(|r| matches!(r, Refusal::PartitionTable { .. })),
         "{again:?}"
     );
+}
+
+/// XFS and btrfs are made on the partition and installed into -- never built
+/// as a root image beside a staging tree first, which is what ran the live
+/// medium's scratch space out of room.
+#[test]
+fn an_xfs_root_is_installed_into_the_mounted_partition() {
+    installs_into(RootShape::WritableXfs, ("mkfs.xfs", "-V"), "xfs", None);
+}
+
+#[test]
+fn a_btrfs_root_is_installed_into_its_subvolumes() {
+    installs_into(
+        RootShape::WritableBtrfs,
+        ("mkfs.btrfs", "--version"),
+        "btrfs",
+        Some("subvol=@"),
+    );
+}
+
+fn installs_into(shape: RootShape, mkfs: (&str, &str), fstype: &str, subvol: Option<&str>) {
+    let what = format!("{shape:?} onto a device");
+    let Some(()) = gate(&what) else {
+        return;
+    };
+    if !have(mkfs.0, mkfs.1) {
+        eprintln!("skip {what}: no {}", mkfs.0);
+        return;
+    }
+    let lo = Loop::new(&format!("{fstype}-install"), DISK_BYTES, true);
+    let root = lo.dir.join("root");
+    std::fs::create_dir_all(&root).expect("mountpoint");
+    let spec = DiskImageSpec {
+        esp_bytes: ESP_BYTES,
+        root: shape,
+        target: ImageTarget::Device(lo.dev.clone()),
+        ..DiskImageSpec::default()
+    };
+    let repo = RepoIndex::new();
+    let mut composer = compose_disk::open(spec, &root, &repo, &NoStore);
+    composer.prepare().expect("partition, format and mount");
+    std::fs::create_dir_all(root.join("usr/bin")).expect("usr/bin");
+    std::fs::write(root.join("usr/bin/marker"), b"composed\n").expect("marker");
+    std::fs::create_dir_all(root.join("home/someone")).expect("home");
+    composer.finalize().expect("finalize onto a device");
+    assert!(
+        !is_mountpoint(&root),
+        "nothing may stay mounted after the install"
+    );
+    let left: Vec<_> = std::fs::read_dir(&lo.dir)
+        .expect("scratch")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !left
+            .iter()
+            .any(|n| n == "root.fs" || n.ends_with(".subvols")),
+        "no root image and no rearranged tree beside the install: {left:?}"
+    );
+
+    let node = format!("{}p2", lo.dev.display());
+    let check = lo.dir.join("check");
+    std::fs::create_dir_all(&check).expect("check");
+    let check_s = check.display().to_string();
+    let opts = subvol.map_or("ro".to_string(), |s| format!("ro,{s}"));
+    run("mount", &["-t", fstype, "-o", &opts, &node, &check_s]);
+    let marker = std::fs::read(check.join("usr/bin/marker"));
+    let home_in_root = check.join("home/someone").exists();
+    let _ = Command::new("umount").arg(&check).output();
+    assert_eq!(
+        marker.expect("the marker is on the root filesystem"),
+        b"composed\n"
+    );
+
+    if subvol.is_some() {
+        assert!(
+            !home_in_root,
+            "/home is its own subvolume, so @ carries only the empty mount point"
+        );
+        run(
+            "mount",
+            &["-t", "btrfs", "-o", "ro,subvol=@home", &node, &check_s],
+        );
+        let in_home = check.join("someone").exists();
+        let _ = Command::new("umount").arg(&check).output();
+        assert!(in_home, "what was written under /home is in @home");
+    }
+}
+
+/// Every mount is undone when a prepared install is abandoned, not only when
+/// one finishes -- the failure path is where a leftover mount would appear.
+#[test]
+fn an_abandoned_install_leaves_nothing_mounted() {
+    let Some(()) = gate("abandoned install") else {
+        return;
+    };
+    let lo = Loop::new("abandoned", DISK_BYTES, true);
+    let root = lo.dir.join("root");
+    std::fs::create_dir_all(&root).expect("mountpoint");
+    let spec = DiskImageSpec {
+        esp_bytes: ESP_BYTES,
+        target: ImageTarget::Device(lo.dev.clone()),
+        ..DiskImageSpec::default()
+    };
+    let repo = RepoIndex::new();
+    let mut composer = compose_disk::open(spec, &root, &repo, &NoStore);
+    composer.prepare().expect("partition, format and mount");
+    assert!(is_mountpoint(&root));
+    drop(composer);
+    assert!(
+        !is_mountpoint(&root),
+        "dropping the composer unmounts the target"
+    );
+}
+
+fn is_mountpoint(path: &Path) -> bool {
+    let want = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    std::fs::read_to_string("/proc/self/mountinfo")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split(' ').nth(4))
+        .any(|m| Path::new(m) == want)
 }
 
 fn sgdisk_last_sector(dev: &Path, index: u32) -> u64 {

@@ -1,14 +1,13 @@
 //! Composing onto a block device instead of an image file.
 //!
-//! Everything after `create_raw` already works on a device node: `sgdisk`,
-//! `mkfs.fat` and mtools at byte offsets, `mke2fs -E offset=`, `mkfs.erofs`,
-//! `dd` and `boot-manager --offline` do not care whether the path they are
-//! handed is a file or a disk. Three things change, and this module is two of
-//! them -- the size comes from the device rather than from `size_mib`, and
-//! `create_raw` must not create, remove or truncate it. The third, skipping
-//! the finalize copy, belongs to the caller: `to_raw`/`to_qcow2` publish an
-//! intermediate at an operator's path, and a device has already been written
-//! in place.
+//! A writable root is installed into the mounted device -- see `mounted.rs`
+//! -- and needs two things from here: the size, which comes from the device
+//! rather than from `size_mib`, and the partition nodes the kernel publishes
+//! once the table is written. A read-only root still stages and writes at
+//! byte offsets, for which `create_raw` must not create, remove or truncate
+//! the device. Either way there is no finalize copy: `to_raw`/`to_qcow2`
+//! publish an intermediate at an operator's path, and a device has already
+//! been written in place.
 //!
 //! ## Why the refusal lives here
 //!
@@ -282,6 +281,23 @@ fn partitions(disk: &Path) -> Vec<(u64, String, PathBuf)> {
     }
     out.sort_by(|a, b| a.1.cmp(&b.1));
     out
+}
+
+/// The node the kernel published for partition `number` of `disk`, if any.
+///
+/// Found through sysfs rather than by spelling a name: `/dev/vdb3`,
+/// `/dev/nvme0n1p3` and `/dev/loop0p3` are all partition 3.
+pub(crate) fn partition_node(disk: &Path, number: u32) -> Result<Option<PathBuf>, Error> {
+    let meta = std::fs::metadata(disk).map_err(|e| Error::io(disk, e))?;
+    Ok(partition_name(&sysfs_dir(meta.rdev()), number).map(|n| PathBuf::from("/dev").join(n)))
+}
+
+/// Which partition under a sysfs disk directory carries number `number`.
+pub(crate) fn partition_name(disk_dir: &Path, number: u32) -> Option<String> {
+    partitions(disk_dir).into_iter().find_map(|(_, name, dir)| {
+        let n = std::fs::read_to_string(dir.join("partition")).ok()?;
+        (n.trim().parse::<u32>().ok()? == number).then_some(name)
+    })
 }
 
 /// A sysfs `dev` file holds `major:minor`; re-encode it the way `st_rdev`

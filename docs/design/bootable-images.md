@@ -249,9 +249,10 @@ can close it.
 - **Secure Boot must be off.** Our systemd-boot is unsigned and enrolled in no
   vendor chain, so firmware with Secure Boot enabled refuses it.
 - **No installer GUI.** A live image is a live system only. The seam is in
-  place as of 2026-09-12: `compose-disk` takes a device target (`create_raw`
-  skipped, size read from the device, finalize copy skipped) and enforces
-  the empty-disk rule, and `pkg compose --target <device>` drives it. The
+  place as of 2026-09-12: `compose-disk` takes a device target, enforces the
+  empty-disk rule, and -- since 2026-09-14, for a writable root -- partitions
+  and formats the disk, mounts it, and installs the closure straight onto it
+  with nothing staged; `pkg compose --target <device>` drives it. The
   probe, the seed authoring and the GUI live in the `live-install`
   repository, out of tree per [`source-layout.md`](source-layout.md), and
   its `docs/DESIGN.md` is where that design is written down.

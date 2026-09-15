@@ -41,6 +41,7 @@ mod device;
 mod error;
 mod guest;
 mod initramfs;
+mod mounted;
 mod selection;
 mod repo;
 mod gpt;
@@ -92,16 +93,14 @@ pub enum Bootloader {
 
 /// What the composer writes into.
 ///
-/// A device target differs from a file target in exactly three places, and
-/// two of them are here: the backing store is never created (see
-/// [`create_raw`]) and the total size comes from the device rather than from
-/// [`DiskImageSpec::size`]. The third is the caller's -- `to_raw`/`to_qcow2`
-/// publish an intermediate at an operator's path, and a device has already
-/// been written in place, so the finalize copy is skipped.
-///
-/// Partition addressing stays offset-based either way, even though the kernel
-/// exposes real partition nodes once `sgdisk` has run: one code path is worth
-/// more than the convenience, and the offsets are what the tests assert.
+/// A file target stages the closure, builds each filesystem at its offset
+/// inside a sparse image, and publishes the result. A device target with a
+/// writable root does neither: the disk is partitioned, formatted and mounted
+/// first, and the closure is installed straight onto it -- see
+/// [`DiskImageComposer::prepare`]. Its size comes from the device rather than
+/// from [`DiskImageSpec::size`], and there is no image to publish. A read-only
+/// erofs root on a device still stages, because the erofs has to exist before
+/// its partition can be cut.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ImageTarget {
     /// A raw image file beside the staging tree, for the caller to publish.
@@ -170,6 +169,19 @@ impl Default for DiskImageSpec {
     }
 }
 
+impl DiskImageSpec {
+    /// Whether this compose installs into the mounted target instead of
+    /// staging a tree and imaging it: a writable root on a device. The staging
+    /// directory handed to [`open`] is then only a mountpoint.
+    pub fn installs_in_place(&self) -> bool {
+        installs_in_place(&self.target, self.root)
+    }
+}
+
+fn installs_in_place(target: &ImageTarget, root: RootShape) -> bool {
+    matches!(target, ImageTarget::Device(_)) && root.is_writable()
+}
+
 /// Default total image size when the caller does not pin one.
 pub const DEFAULT_DISK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
@@ -202,6 +214,8 @@ pub struct DiskImageComposer<'r, 's> {
     output: PathBuf,
     repo: &'r RepoIndex,
     store: &'s dyn PayloadStore,
+    /// The mounted target of an in-place install, once prepared.
+    mounted: Option<mounted::Mounted>,
 }
 
 /// Construct a [`DiskImageComposer`] over a staging tree.
@@ -237,19 +251,25 @@ pub fn open<'r, 's>(
         staging_dir: staging_dir.to_path_buf(),
         repo,
         store,
+        mounted: None,
     }
 }
 
 /// Where the raw image lands for a given staging tree: a sibling named
 /// `<name>.raw`. Never inside `staging_dir`, which is about to be imaged.
 fn raw_output_path(staging_dir: &Path) -> PathBuf {
-    let name = staging_dir
+    sibling(staging_dir, "raw")
+}
+
+/// `<dir>.<ext>`, beside `dir` rather than inside it.
+fn sibling(dir: &Path, ext: &str) -> PathBuf {
+    let name = dir
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "disk".to_string());
-    match staging_dir.parent() {
-        Some(parent) => parent.join(format!("{name}.raw")),
-        None => PathBuf::from(format!("{name}.raw")),
+    match dir.parent() {
+        Some(parent) => parent.join(format!("{name}.{ext}")),
+        None => PathBuf::from(format!("{name}.{ext}")),
     }
 }
 
@@ -261,6 +281,68 @@ impl DiskImageComposer<'_, '_> {
     /// Where `finalize` will write the raw image.
     pub fn output_path(&self) -> &Path {
         &self.output
+    }
+
+    /// See [`DiskImageSpec::installs_in_place`].
+    pub fn installs_in_place(&self) -> bool {
+        installs_in_place(&self.target, self.root)
+    }
+
+    /// Partition, format and mount the target of an in-place install, after
+    /// which [`Self::staging_dir`] is the mounted root. Idempotent, and a
+    /// no-op for every other compose.
+    ///
+    /// `write_files` calls it, being the first step that needs the disk; it is
+    /// public for a caller that places content without a closure.
+    pub fn prepare(&mut self) -> Result<(), Error> {
+        if !self.installs_in_place() || self.mounted.is_some() {
+            return Ok(());
+        }
+        let ImageTarget::Device(disk) = &self.target else {
+            return Ok(());
+        };
+        let layout = self.gpt_layout()?;
+        let work = sibling(&self.staging_dir, "work");
+        let mounted = mounted::Mounted::prepare(&mounted::Prepare {
+            disk,
+            layout: &layout,
+            shape: self.root,
+            root: &self.staging_dir,
+            work: &work,
+            esp_label: &self.esp_label,
+            root_label: &self.root_label,
+        })?;
+        self.mounted = Some(mounted);
+        Ok(())
+    }
+
+    /// Finish an in-place install: the guest facts, the ESP over `/boot`, the
+    /// bootloader and boot menu written straight onto it, the seed, and every
+    /// mount taken down.
+    ///
+    /// [`Self::assemble`]'s order with the copies removed. The ESP is mounted
+    /// only now, after the triggers, and whatever they left in `/boot` is moved
+    /// onto it rather than shadowed by it.
+    fn install_in_place(&mut self) -> Result<PathBuf, Error> {
+        self.prepare()?;
+        let Some(mut m) = self.mounted.take() else {
+            return Err(Error::Layout(
+                "an in-place install reached finalize with nothing mounted".into(),
+            ));
+        };
+        let root = self.staging_dir.clone();
+        if let Some(guest) = &self.guest {
+            guest::apply(&root, guest)?;
+        }
+        m.mount_esp()?;
+        assemble::install_bootloader_into(&root.join("boot"), &root, self.bootloader)?;
+        if let Some(guest) = &self.guest {
+            if guest.seed_boot_entries {
+                guest::seed_boot_entries(&root, m.work(), guest)?;
+            }
+        }
+        m.finish(self.seed.as_ref())?;
+        Ok(self.output.clone())
     }
 
     /// The partition layout this spec resolves to.
@@ -434,6 +516,7 @@ impl DiskImageComposer<'_, '_> {
 
 impl Composer for DiskImageComposer<'_, '_> {
     fn write_files(&mut self, closure: &Closure) -> Result<(), compose_core::Error> {
+        self.prepare().map_err(Error::into_compose_core)?;
         compose_core::extract_closure(closure, self.repo, self.store, &self.staging_dir)?;
         // Files alone are not packages. Without this the guest's own `pkg` sees
         // an empty system and has no baseline to upgrade from.
@@ -467,8 +550,13 @@ impl Composer for DiskImageComposer<'_, '_> {
     /// baked into the root filesystem where the ESP mount permanently shadows
     /// it. Seeding the boot menu is the caller's step, run before this one --
     /// it writes into the staging tree, not the image.
-    fn finalize(self) -> Result<CompositionOutput, compose_core::Error> {
-        let artifact = self.assemble().map_err(Error::into_compose_core)?;
+    fn finalize(mut self) -> Result<CompositionOutput, compose_core::Error> {
+        let artifact = if self.installs_in_place() {
+            self.install_in_place()
+        } else {
+            self.assemble()
+        }
+        .map_err(Error::into_compose_core)?;
         Ok(CompositionOutput {
             artifact,
             triggers: TriggerResults::default(),

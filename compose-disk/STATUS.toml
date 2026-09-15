@@ -2,8 +2,49 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-disk.md"
 progress_pct = 87
-last_updated = "2026-09-12"
+last_updated = "2026-09-14"
 notes = """
+2026-09-14 (a device install mounts its target; nothing is staged). XFS and
+btrfs installs from the live medium failed with ENOSPC and short writes. The
+device path staged the whole closure under /var/tmp -- on the medium the
+overlay's upper, a persistence partition or a tmpfs at half of RAM -- and
+then, because neither mkfs can write at an offset, built a second copy of
+the root as root.fs beside it and copied that onto the partition, zeros and
+all. ext4 survived only because the server closure is small.
+
+A writable root on a device now installs in place (mounted.rs). prepare()
+writes the GPT, waits for the kernel's partition nodes (found through sysfs
+by number, so vdb3, nvme0n1p3 and loop0p3 are all partition 3), formats the
+ESP and an empty root on those nodes, and mounts the root -- btrfs as @ with
+@home over /home, made by mkfs.btrfs --rootdir on a two-directory skeleton
+because --subvol is its only way to make one. write_files extracts straight
+onto the disk. finalize applies the guest facts, moves whatever the triggers
+left in /boot onto the ESP and mounts it there, installs sd-boot, runs
+boot-manager --offline against the mounted ESP, writes the seed through a
+mount, and unmounts; a failed unmount is an error, since it is the flush.
+vfat is mounted `quiet` so copies and boot-manager chmod as no-ops. Every
+mount is undone on drop, and pkg-cli puts a root compose in a private mount
+namespace (MS_REC|MS_PRIVATE on /) so nothing shows on the host and a killed
+install leaves no mount.
+
+Image files keep the unprivileged, mount-free, reproducible staging path; a
+read-only erofs root on a device still stages. place_root_image skips
+all-zero MiB when the destination is a sparse file and syncs; a block device
+still gets every byte.
+
+Verified as root: live_device 11/11 against loop devices (none skipped),
+including XFS and btrfs installed into and read back, and an abandoned
+prepare leaving nothing mounted. End to end, the server profile composed by
+pkg onto an 8 GiB loop device as ext4, XFS and btrfs: exit 0 each, ~160 s on
+a cold network; root carries bash, fstab and 71 pkg-state entries with an
+empty /boot underneath; ESP carries BOOTX64.EFI, loader.conf, the BLS entry
+and the kernel; seed carries meta-data and user-data; nothing left in
+/var/tmp or /run; mid-install the root was mounted only inside pkg's own
+mount namespace. Not booted: that is ur-test and the maintainer's VM.
+
+Known: udisks may automount a USB target's new FAT partitions on a desktop
+before they are formatted and mounted; internal disks are not automounted.
+
 2026-09-13 (mtools can never prompt again). A compose onto a device stopped
 dead with no error: `pkg` in poll(3) with a live child, and the child `mmd`
 blocked reading /dev/tty. copy_tree_to_esp re-creates /EFI and /loader, the
