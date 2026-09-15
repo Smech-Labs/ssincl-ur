@@ -3740,19 +3740,6 @@ mod tests {
         );
     }
 
-    fn test_registry(buildroot_line: &str) -> RegistryConfig {
-        // Built via TOML so the test does not name the private BuildMode
-        // enum; default_mode and buildroot_repo both serde-default.
-        let toml = format!(
-            "name = \"bootstrap\"\n\
-             git_url = \"\"\n\
-             local_path = \"/tmp/stub\"\n\
-             default_stage_repo = \"bootstrap-stage1\"\n\
-             {buildroot_line}\n"
-        );
-        toml::from_str(&toml).unwrap()
-    }
-
     // The configured default buildroot (config `scratch_buildroot_repo`)
     // a scratch / unconfigured build falls back to.
     const DEF_BUILDROOT: &str = "the-default";

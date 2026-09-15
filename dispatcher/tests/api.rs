@@ -1222,8 +1222,6 @@ async fn reload_trust_installs_and_revokes_a_key_without_ever_persisting_it() {
     use dispatcher::{LayoutControl, LayoutWriter, Topology, load_config};
 
     let tmp = tempfile::tempdir().unwrap();
-    let state_dir = tmp.path().join("state");
-    let key_dir = tmp.path().join("keys");
     let layout = write_layout_tree(tmp.path(), "");
     let state_dir = layout.state();
     let key_dir = layout.keys();

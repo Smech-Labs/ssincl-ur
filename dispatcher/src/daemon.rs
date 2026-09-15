@@ -1785,7 +1785,7 @@ mod tests {
         }
     }
 
-    fn reg_cfg(mode: BuildMode, buildroot: Option<&str>) -> RegistryConfig {
+    fn reg_cfg(mode: BuildMode) -> RegistryConfig {
         RegistryConfig {
             name: "bootstrap".into(),
             git_url: "https://example.invalid/b".into(),
@@ -1816,7 +1816,7 @@ mod tests {
     #[test]
     fn preflight_skips_release_registries() {
         assert!(
-            bootstrap_closed_preflight(&reg_cfg(BuildMode::Release, None), &empty_registry(), &[])
+            bootstrap_closed_preflight(&reg_cfg(BuildMode::Release), &empty_registry(), &[])
                 .is_none()
         );
     }
@@ -1826,7 +1826,7 @@ mod tests {
         // default_stage_repo absent from stage_repos -> nothing to
         // resolve against yet -> skip.
         assert!(
-            bootstrap_closed_preflight(&reg_cfg(BuildMode::Bootstrap, None), &empty_registry(), &[])
+            bootstrap_closed_preflight(&reg_cfg(BuildMode::Bootstrap), &empty_registry(), &[])
                 .is_none()
         );
     }
@@ -1837,7 +1837,7 @@ mod tests {
         let repos = vec![stage_cfg("bootstrap-stage1", out.path().to_path_buf())];
         assert!(
             bootstrap_closed_preflight(
-                &reg_cfg(BuildMode::Bootstrap, None),
+                &reg_cfg(BuildMode::Bootstrap),
                 &empty_registry(),
                 &repos,
             )
@@ -1853,7 +1853,7 @@ mod tests {
         // Empty registry has nothing to escape -> closed.
         assert!(
             bootstrap_closed_preflight(
-                &reg_cfg(BuildMode::Bootstrap, None),
+                &reg_cfg(BuildMode::Bootstrap),
                 &empty_registry(),
                 &repos,
             )
@@ -1941,7 +1941,7 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         write_bar_pkg_meta(out.path());
         let repos = vec![stage_cfg("bootstrap-stage1", out.path().to_path_buf())];
-        let got = bootstrap_closed_preflight(&reg_cfg(BuildMode::Bootstrap, None), &registry, &repos);
+        let got = bootstrap_closed_preflight(&reg_cfg(BuildMode::Bootstrap), &registry, &repos);
         let msg = got.expect("non-closed bootstrap registry must report an escape");
         assert!(msg.contains("bar"), "escape should name the missing capability: {msg}");
     }
@@ -1959,7 +1959,7 @@ mod tests {
         write_bar_pkg_meta(out.path());
         let repos = vec![stage_cfg("bootstrap-stage1", out.path().to_path_buf())];
         assert!(
-            bootstrap_closed_preflight(&reg_cfg(BuildMode::Release, None), &registry, &repos)
+            bootstrap_closed_preflight(&reg_cfg(BuildMode::Release), &registry, &repos)
                 .is_none()
         );
     }
