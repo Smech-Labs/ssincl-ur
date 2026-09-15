@@ -2,7 +2,8 @@
 #
 # pkg-build-demo.sh -- the contributor flow end to end, on a package the
 # distribution does not ship: fetch an upstream tarball, write a recipe for
-# it, `pkg build` it into a local repo, and roll a .pkgtar of that repo.
+# it, `pkg build` it into a local repo, roll a .pkgtar of that repo, and print
+# the `pkg bundle install` line -- trust key included -- that installs it.
 #
 # Run it from a scratch directory: everything it makes lands in ./pkg-build-demo
 # there, and nothing outside that subdirectory is touched. Give it a few GB on
@@ -40,7 +41,7 @@ run() { printf '$ %s\n' "$*"; "$@"; }
 # copy of this script work outside a checkout at all.
 if [ -n "${PKG:-}" ]; then
     PKG=$(readlink -f "$PKG")
-elif [ -x "$top/target/debug/pkg" ]; then
+elif [ -x "$top/target/release/pkg" ]; then
     PKG=$top/target/debug/pkg
 elif command -v pkg >/dev/null 2>&1; then
     PKG=$(readlink -f "$(command -v pkg)")
@@ -116,10 +117,6 @@ name = "hello"
 url = "$URL"
 sha256 = "$sha"
 unpack_to = "."
-
-[build_deps]
-host_only = []
-needed = []
 EOF
 # A recipe is a directory -- recipe.toml plus any patches/ and overrides.lua --
 # so show the shape before the content.
@@ -137,6 +134,18 @@ run pkg build "$recipe" --out "$out" --work "$DEMO_DIR/work"
 
 step "5. Roll a .pkgtar of the output repo"
 run pkg bundle create --from-repo-dir "$out" --output "$bundle"
+
+# Printed, not run: installing needs root and changes the system this runs on.
+# A .pkgtar leaves out its own trust anchor, so a system that has never
+# installed anything signed by this build key has to be told the key by hand.
+step "6. Install the bundle"
+key=$(grep -o '"public" *: *"[0-9a-f]*"' "$out/metadata/1.root.json" | cut -d'"' -f4 | sort -u)
+if [ "$(printf '%s\n' "$key" | wc -l)" -ne 1 ] || [ -z "$key" ]; then
+    echo "expected exactly one signing key in $out/metadata/1.root.json, found: ${key:-none}" >&2
+    exit 1
+fi
+echo "signed by build key $key; to install it, as root:"
+echo "  pkg bundle install $(readlink -f "$bundle") --trust-key $key"
 
 step "Done"
 echo "recipe:  $recipe/recipe.toml"
