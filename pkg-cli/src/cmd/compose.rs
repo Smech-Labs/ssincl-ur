@@ -253,10 +253,12 @@ pub fn image_with_format(
     )?;
 
     // The staging tree the closure materializes into, alongside the image the
-    // backend will build from it. A device has no directory to sit beside, so
-    // its staging tree goes under /var/tmp -- large, and deliberately not the
-    // tmpfs /tmp (installer.md, "Scratch space").
+    // backend will build from it. A writable root on a device is not staged at
+    // all: compose-disk mounts the target there and installs straight onto it,
+    // so the path is only a mountpoint. A read-only root on a device still
+    // stages, under /var/tmp -- large, and deliberately not the tmpfs /tmp.
     let staging = match (&args.target, &args.output) {
+        (Some(dev), _) if spec.installs_in_place() => install_root_for_device(dev),
         (Some(dev), _) => staging_for_device(dev),
         (None, Some(out)) => out.with_extension("staging"),
         (None, None) => return Err(Error::InvalidArg("compose image needs --output or --target".into())),
@@ -278,6 +280,10 @@ pub fn image_with_format(
     )
     .map_err(|e| Error::Compose(e.to_string()))?;
     p.done_with(out.artifact.display().to_string());
+    if device.is_some() {
+        // The mountpoint or the staging tree's own directory, now empty.
+        let _ = std::fs::remove_dir(&staging);
+    }
 
     // A device target has already been written in place: to_raw/to_qcow2
     // exist to publish an intermediate at an operator's path, and there is no
@@ -322,6 +328,19 @@ pub fn image_with_format(
         println!("  raw intermediate: {}", out.artifact.display());
     }
     Ok(())
+}
+
+/// Where a device install mounts the target's root while installing onto it.
+///
+/// Under /run: it only ever holds a mountpoint. Named after the device, as
+/// [`staging_for_device`] is, so two installs onto different disks cannot
+/// collide.
+fn install_root_for_device(dev: &Path) -> std::path::PathBuf {
+    let name = dev
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "disk".to_string());
+    std::path::PathBuf::from("/run").join(format!("pkg-compose-{name}.root"))
 }
 
 /// Where a device target's closure is materialized before it is imaged.

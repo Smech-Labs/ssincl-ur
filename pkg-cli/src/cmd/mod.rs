@@ -209,7 +209,16 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
                         "entered a user namespace as uid 0".to_string(),
                     );
                 }
-                crate::common::userns::Entered::AlreadyRoot => {}
+                // Real root is what a device install runs as, and it mounts
+                // the target while writing it. Not fatal: every mount is also
+                // undone on drop, and only a killed process would leave one.
+                crate::common::userns::Entered::AlreadyRoot => {
+                    if let Err(e) = crate::common::userns::private_mounts() {
+                        eprintln!(
+                            "pkg: warning: {e}; mounts made while composing are visible system-wide"
+                        );
+                    }
+                }
             }
             match a.backend.take() {
                 None => compose::from_composition(ctx, a),

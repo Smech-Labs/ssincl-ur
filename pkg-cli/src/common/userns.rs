@@ -65,6 +65,46 @@ pub fn enter() -> Result<Entered, Error> {
     Ok(Entered::NewNamespace)
 }
 
+/// Give this process a mount namespace of its own, with nothing propagating
+/// back out of it.
+///
+/// A device install mounts the target's filesystems while it writes them. In
+/// a private namespace those mounts are invisible to the rest of the system,
+/// and they go away with the process however it ends -- including the SIGTERM
+/// the installer window sends as it closes, which no unmount guard survives.
+/// MS_PRIVATE is the half that matters: `/` is a shared mount under systemd,
+/// and without it every mount made here would propagate straight back out.
+///
+/// Like [`enter`], only before any thread exists: CLONE_NEWNS unshares the
+/// filesystem context, which a multi-threaded process cannot.
+pub fn private_mounts() -> Result<(), Error> {
+    // SAFETY: unshare with a namespace flag has no memory effects.
+    if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
+        let e = std::io::Error::last_os_error();
+        return Err(Error::Compose(format!(
+            "cannot create a mount namespace: {e}"
+        )));
+    }
+    // SAFETY: the target is a NUL-terminated literal and every other pointer
+    // is null, which mount(2) accepts for a propagation change.
+    let rc = unsafe {
+        libc::mount(
+            std::ptr::null(),
+            c"/".as_ptr(),
+            std::ptr::null(),
+            libc::MS_REC | libc::MS_PRIVATE,
+            std::ptr::null(),
+        )
+    };
+    if rc != 0 {
+        let e = std::io::Error::last_os_error();
+        return Err(Error::Compose(format!(
+            "cannot make this process's mounts private: {e}"
+        )));
+    }
+    Ok(())
+}
+
 /// Write one of the namespace control files, reporting which one failed.
 ///
 /// These take a single `write(2)` and reject a second one, so this deliberately
