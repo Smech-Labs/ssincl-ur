@@ -261,39 +261,55 @@ mod tests {
     /// about it looked wrong in either file alone.
     #[test]
     fn upstreams_table_columns_match_their_css_width_ladder() {
-        let css = std::str::from_utf8(STYLE_CSS).expect("css is utf-8");
         let js = std::str::from_utf8(BUNDLE_JS).expect("bundle is utf-8");
+        // The header row of renderUpstreams: the first thead in the bundle
+        // at this indentation.
+        let head = js
+            .split_once("h(\n          \"thead\",")
+            .expect("renderUpstreams thead")
+            .1;
+        assert_ladder_matches("table.upstreams", head);
+    }
 
+    /// The images page repeats one build table per composition; the ladder
+    /// is what makes them line up with each other.
+    #[test]
+    fn image_builds_table_columns_match_their_css_width_ladder() {
+        let js = std::str::from_utf8(BUNDLE_JS).expect("bundle is utf-8");
+        let head = js
+            .split_once("{ class: \"catalog-list image-builds\" }")
+            .expect("viewImages build table")
+            .1;
+        assert_ladder_matches("table.image-builds", head);
+    }
+
+    /// `head` starts at a table's thead; its h("th") run up to the tbody must
+    /// have one column per nth-child width `table` sets, summing to 100.
+    fn assert_ladder_matches(table: &str, head: &str) {
+        let css = std::str::from_utf8(STYLE_CSS).expect("css is utf-8");
         let widths: Vec<u32> = css
             .lines()
-            .filter(|l| l.starts_with("table.upstreams th:nth-child"))
+            .filter(|l| l.starts_with(&format!("{table} th:nth-child")))
             .filter_map(|l| {
                 let at = l.find("width: ")? + 7;
                 l[at..].split('%').next()?.trim().parse().ok()
             })
             .collect();
-        assert!(!widths.is_empty(), "no table.upstreams width ladder in style.css");
+        assert!(!widths.is_empty(), "no {table} width ladder in style.css");
 
-        // The header row of renderUpstreams: the run of h("th", ...) between
-        // the thead marker and the tbody that follows it.
-        let head = js
-            .split_once("h(\n          \"thead\",")
-            .expect("renderUpstreams thead")
-            .1;
         let head = head.split_once("\"tbody\"").expect("thead is followed by tbody").0;
         let ths = head.matches("h(\"th\"").count();
-
         assert_eq!(
             ths,
             widths.len(),
-            "the upstreams table has {ths} columns but style.css sizes {}; \
+            "{table} has {ths} columns but style.css sizes {}; \
              extend the nth-child ladder in style.css",
             widths.len()
         );
         assert_eq!(
             widths.iter().sum::<u32>(),
             100,
-            "table.upstreams column widths must sum to 100 (fixed layout), got {widths:?}"
+            "{table} column widths must sum to 100 (fixed layout), got {widths:?}"
         );
     }
 

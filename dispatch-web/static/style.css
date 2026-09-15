@@ -648,6 +648,20 @@ table.runs {
   table-layout: auto;
 }
 
+/* The images page draws one build table per composition, one under the
+   next. Auto layout sized each from its own contents, so no two lined up;
+   fixed layout and one ladder make them the same table repeated. SIX
+   columns: build | published | artifact | size | tests | flags. Positional,
+   like table.upstreams: inserting a column means redoing the ladder, and
+   assets.rs checks the count and the sum. */
+table.image-builds { table-layout: fixed; }
+table.image-builds th:nth-child(1), table.image-builds td:nth-child(1) { width: 25%; }
+table.image-builds th:nth-child(2), table.image-builds td:nth-child(2) { width: 10%; }
+table.image-builds th:nth-child(3), table.image-builds td:nth-child(3) { width: 20%; }
+table.image-builds th:nth-child(4), table.image-builds td:nth-child(4) { width: 9%; }
+table.image-builds th:nth-child(5), table.image-builds td:nth-child(5) { width: 26%; }
+table.image-builds th:nth-child(6), table.image-builds td:nth-child(6) { width: 10%; }
+
 /* Runs timeline: the recipes hint is the wide column; when / run id /
    repo / manifest / signed stay content-sized under auto layout. */
 table.runs td.run-recipes {

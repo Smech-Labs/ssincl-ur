@@ -6030,7 +6030,7 @@
       slot.appendChild(
         h(
           "table",
-          { class: "catalog-list" },
+          { class: "catalog-list image-builds" },
           h(
             "thead",
             null,
