@@ -20,7 +20,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::error::Error;
-use crate::gpt::{self, BTRFS_HOME_SUBVOL, BTRFS_ROOT_SUBVOL, GptLayout};
+use crate::gpt::{self, BTRFS_HOME_SUBVOL, BTRFS_ROOT_SUBVOL, DiskIdentity, GptLayout};
 use crate::guest::RootShape;
 use crate::seed::SeedSpec;
 
@@ -107,6 +107,8 @@ pub(crate) struct Prepare<'a> {
     pub work: &'a Path,
     pub esp_label: &'a str,
     pub root_label: &'a str,
+    /// The identifiers this disk is to carry. See [`DiskIdentity`].
+    pub identity: &'a DiskIdentity,
 }
 
 /// A device whose filesystems are made and mounted, and the record of how to
@@ -116,6 +118,7 @@ pub(crate) struct Mounted {
     work: PathBuf,
     esp: PathBuf,
     seed: Option<PathBuf>,
+    seed_volume: Option<String>,
     /// Mountpoints in the order they were mounted.
     stack: Vec<PathBuf>,
 }
@@ -126,7 +129,7 @@ impl Mounted {
         refuse_occupied(p.root)?;
         std::fs::create_dir_all(p.work).map_err(|e| Error::io(p.work, e))?;
 
-        gpt::partition(p.disk, p.layout)?;
+        gpt::partition_with(p.disk, p.layout, p.identity)?;
         let esp = wait_for_partition(p.disk, p.layout.esp_number())?;
         let seed = match p.layout.seed_number() {
             Some(n) => Some(wait_for_partition(p.disk, n)?),
@@ -134,14 +137,27 @@ impl Mounted {
         };
         let root_node = wait_for_partition(p.disk, p.layout.root_number())?;
 
-        gpt::format_esp_node(&esp, p.layout, p.esp_label)?;
-        gpt::format_root_node(&root_node, p.layout, p.shape, p.root_label, p.work)?;
+        gpt::format_esp_node(
+            &esp,
+            p.layout,
+            p.esp_label,
+            p.identity.esp_volume.as_deref(),
+        )?;
+        gpt::format_root_node(
+            &root_node,
+            p.layout,
+            p.shape,
+            p.root_label,
+            p.work,
+            p.identity,
+        )?;
 
         let mut m = Mounted {
             root: p.root.to_path_buf(),
             work: p.work.to_path_buf(),
             esp,
             seed,
+            seed_volume: p.identity.seed_volume.clone(),
             stack: Vec::new(),
         };
         for step in root_mounts(p.shape, &root_node, p.root) {
@@ -191,7 +207,7 @@ impl Mounted {
     /// its writes are still in the page cache is not.
     pub(crate) fn finish(mut self, seed: Option<&SeedSpec>) -> Result<(), Error> {
         if let (Some(node), Some(spec)) = (self.seed.clone(), seed) {
-            gpt::format_seed_node(&node, &spec.label)?;
+            gpt::format_seed_node(&node, &spec.label, self.seed_volume.as_deref())?;
             let dir = self.work.join("seed");
             self.mount(&MountStep::vfat(&node, &dir))?;
             for (name, body) in spec.documents() {
@@ -349,7 +365,8 @@ mod tests {
                 RootShape::ReadOnlyErofs,
                 Path::new("/dev/x"),
                 "l",
-                Path::new("/s")
+                Path::new("/s"),
+                &DiskIdentity::pinned()
             )
             .is_err()
         );
@@ -377,7 +394,8 @@ mod tests {
             (RootShape::WritableXfs, &["-p", "-d"][..]),
             (RootShape::WritableBtrfs, &["-b"][..]),
         ] {
-            let (_, args) = gpt::root_mkfs_argv(shape, node, "ur-root", skel).unwrap();
+            let (_, args) =
+                gpt::root_mkfs_argv(shape, node, "ur-root", skel, &DiskIdentity::pinned()).unwrap();
             assert_eq!(
                 args.last().map(String::as_str),
                 Some("/dev/nvme0n1p3"),
@@ -391,8 +409,14 @@ mod tests {
             }
             assert!(args.windows(2).any(|w| w == ["-L", "ur-root"]), "{shape:?}");
         }
-        let (tool, btrfs) =
-            gpt::root_mkfs_argv(RootShape::WritableBtrfs, node, "ur-root", skel).unwrap();
+        let (tool, btrfs) = gpt::root_mkfs_argv(
+            RootShape::WritableBtrfs,
+            node,
+            "ur-root",
+            skel,
+            &DiskIdentity::pinned(),
+        )
+        .unwrap();
         assert_eq!(tool, "mkfs.btrfs");
         for pair in [
             ["--rootdir", "/run/x.work/btrfs-skeleton"],
@@ -402,9 +426,15 @@ mod tests {
             assert!(btrfs.windows(2).any(|w| w == pair), "{pair:?} in {btrfs:?}");
         }
         assert_eq!(
-            gpt::root_mkfs_argv(RootShape::WritableXfs, node, "ur-root", skel)
-                .unwrap()
-                .0,
+            gpt::root_mkfs_argv(
+                RootShape::WritableXfs,
+                node,
+                "ur-root",
+                skel,
+                &DiskIdentity::pinned()
+            )
+            .unwrap()
+            .0,
             "mkfs.xfs"
         );
     }

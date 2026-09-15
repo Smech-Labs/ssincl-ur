@@ -97,6 +97,14 @@ pub struct GuestConfig {
     pub seed_boot_entries: bool,
     /// Which root shape this image boots. See [`RootShape`].
     pub root: RootShape,
+    /// The root partition's PARTUUID, which the cmdline and the fstab name.
+    /// An installed disk is given its own, so that it does not resolve to the
+    /// medium it was installed from.
+    pub root_partuuid: String,
+    /// What fstab mounts `/boot` from. `Some` names the ESP's PARTUUID, which
+    /// is what an install needs; `None` falls back to `LABEL=<esp_label>`,
+    /// which every disk this composer writes would answer to.
+    pub esp_partuuid: Option<String>,
 }
 
 impl GuestConfig {
@@ -130,6 +138,8 @@ impl Default for GuestConfig {
             boot_extra: 3,
             seed_boot_entries: true,
             root: RootShape::WritableExt4,
+            root_partuuid: ROOT_PARTUUID.into(),
+            esp_partuuid: None,
         }
     }
 }
@@ -241,10 +251,17 @@ fn names_root_subvol(cmdline: &str) -> bool {
 fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
     let etc = staging.join("etc");
 
-    let boot_line = format!(
-        "LABEL={}\t/boot\tvfat\tumask=0077,shortname=winnt\t0 2\n",
-        cfg.esp_label
-    );
+    // By PARTUUID where there is one: an installed disk and the medium it came
+    // from both carry a volume labelled ESP, and LABEL= picks whichever the
+    // kernel saw first.
+    let boot_line = match &cfg.esp_partuuid {
+        Some(uuid) => format!("PARTUUID={uuid}\t/boot\tvfat\tumask=0077,shortname=winnt\t0 2\n"),
+        None => format!(
+            "LABEL={}\t/boot\tvfat\tumask=0077,shortname=winnt\t0 2\n",
+            cfg.esp_label
+        ),
+    };
+    let root_partuuid = &cfg.root_partuuid;
     if cfg.root == RootShape::WritableBtrfs && !names_root_subvol(&cfg.cmdline) {
         return Err(Error::Layout(format!(
             "a btrfs root is mounted from the {BTRFS_ROOT_SUBVOL} subvolume and this cmdline \
@@ -262,22 +279,22 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
         // `x-systemd.growfs` is the second half of growing onto the medium;
         // see `write_root_repart_drop`.
         RootShape::WritableExt4 => format!(
-            "PARTUUID={ROOT_PARTUUID}\t/\text4\tdefaults,x-systemd.growfs\t0 1\n{boot_line}"
+            "PARTUUID={root_partuuid}\t/\text4\tdefaults,x-systemd.growfs\t0 1\n{boot_line}"
         ),
         // Pass 0, not 1: fsck.xfs is a stub that does nothing, and a non-zero
         // pass would have the fstab generator pull in systemd-fsck-root for
         // it. Same for btrfs below.
-        RootShape::WritableXfs => format!(
-            "PARTUUID={ROOT_PARTUUID}\t/\txfs\tdefaults,x-systemd.growfs\t0 0\n{boot_line}"
-        ),
+        RootShape::WritableXfs => {
+            format!("PARTUUID={root_partuuid}\t/\txfs\tdefaults,x-systemd.growfs\t0 0\n{boot_line}")
+        }
         // Two entries over one partition, distinguished only by `subvol=`.
         // `x-systemd.growfs` goes on `/` alone: both name the same filesystem,
         // one resize covers every subvolume in it, and a second growfs unit
         // would run the same ioctl again for nothing.
         RootShape::WritableBtrfs => format!(
-            "PARTUUID={ROOT_PARTUUID}\t/\tbtrfs\t\
+            "PARTUUID={root_partuuid}\t/\tbtrfs\t\
              defaults,subvol={BTRFS_ROOT_SUBVOL},x-systemd.growfs\t0 0\n\
-             PARTUUID={ROOT_PARTUUID}\t/home\tbtrfs\t\
+             PARTUUID={root_partuuid}\t/home\tbtrfs\t\
              defaults,subvol={BTRFS_HOME_SUBVOL}\t0 0\n{boot_line}"
         ),
         // No root entry at all. `/` here is an overlay that live-init

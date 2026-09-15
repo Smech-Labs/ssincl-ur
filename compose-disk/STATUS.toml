@@ -2,8 +2,45 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-disk.md"
 progress_pct = 87
-last_updated = "2026-09-14"
+last_updated = "2026-09-15"
 notes = """
+2026-09-15 (an installed disk is no longer the medium). The first installs
+off the medium would not boot: the firmware kept booting the live USB, and
+an XFS install panicked with "unable to mount root fs". Both are one cause.
+Every disk this crate wrote carried the same pinned identifiers, so with the
+stick still attached the boot entry live-install creates -- efibootmgr writes
+a short-form HD(1,GPT,<esp guid>) by default; confirmed in efibootmgr 18
+src/efi.c get_path_options -- resolved to whichever ESP the firmware found
+first, and root=PARTUUID=55524c49-...0002 resolved to the medium's read-only
+erofs root, which the kernel then panicked mounting rw. LABEL=ESP in fstab
+and the cidata seed label are ambiguous the same way. Verified against the
+published live-usb.img: its GPT carries disk ...0000, ESP ...0001, root
+...0002, seed ...0003 -- exactly what an install was writing too.
+
+DiskIdentity now carries the GPT GUIDs and the filesystem/volume ids.
+pinned() is what an image gets, because a published artifact has to rebuild
+byte-identically. fresh() is what an install gets: random v4 GUIDs from
+/dev/urandom for disk, ESP, seed, root and persist, and None for every
+filesystem id, which leaves mke2fs, mkfs.xfs, mkfs.btrfs and mkfs.fat to
+draw their own. installed_guest() then rewrites the descriptor's cmdline --
+only the pinned PARTUUID, since the rest of a cmdline is reviewed content --
+and points fstab at this disk's own root and ESP PARTUUIDs rather than
+LABEL=ESP.
+
+Verified as root: live_device 12/12 on loop devices, including a new test
+that installs onto two disks and asserts their disk, ESP and root GUIDs
+differ from each other and from the pinned ones, and that each fstab names
+its own partitions and no LABEL=ESP. End to end, the server profile composed
+onto an 8 GiB loop device as ext4, XFS and btrfs: exit 0 each, fstab,
+/etc/kernel/cmdline and the BLS entry on the ESP all naming that disk's own
+fresh PARTUUIDs, and no occurrence of the pinned root PARTUUID anywhere in
+them. Not booted with a medium attached: that is the maintainer's VM.
+
+Still shared with the medium, and not fixed here: /etc/machine-id (pinned in
+the descriptor) and the seed's cidata label, which is how instance-setup
+finds a seed at all -- an installed system first-booted with the stick still
+in may read the medium's seed.
+
 2026-09-14 (a device install mounts its target; nothing is staged). XFS and
 btrfs installs from the live medium failed with ENOSPC and short writes. The
 device path staged the whole closure under /var/tmp -- on the medium the

@@ -135,6 +135,92 @@ const TYPE_PERSIST: &str = "8300";
 /// therefore no `/dev/disk/by-partuuid`.
 pub const PERSIST_PARTUUID: &str = "55524c49-4e55-4d00-0000-000000000004";
 
+/// The identifiers a disk carries: its GPT GUIDs, and the filesystem UUIDs
+/// and FAT volume ids of what is on it.
+///
+/// Pinned for an image, because a published artifact has to rebuild to the
+/// same bytes. Fresh for an install, because the alternative is what an
+/// installed disk actually did: it carried the medium's identifiers, and with
+/// the stick still plugged in the firmware resolved our own boot entry --
+/// short-form `HD(1,GPT,<esp guid>)`, which efibootmgr writes by default --
+/// to whichever disk matched first, while `root=PARTUUID=` matched the
+/// medium's read-only erofs root and the kernel panicked mounting it `rw`.
+/// `LABEL=ESP` and the `cidata` seed label are ambiguous the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskIdentity {
+    pub disk: String,
+    pub esp: String,
+    pub seed: String,
+    pub root: String,
+    pub persist: String,
+    /// `None` leaves the id to mkfs, which draws a random one. That is what
+    /// an install wants and what an image must not have.
+    pub root_fs: Option<String>,
+    pub btrfs_device: Option<String>,
+    pub xfs_fs: Option<String>,
+    pub esp_volume: Option<String>,
+    pub seed_volume: Option<String>,
+}
+
+impl DiskIdentity {
+    /// What every image carries, and what the tests assert.
+    pub fn pinned() -> DiskIdentity {
+        DiskIdentity {
+            disk: DISK_GUID.into(),
+            esp: ESP_GUID.into(),
+            seed: SEED_GUID.into(),
+            root: ROOT_PARTUUID.into(),
+            persist: PERSIST_PARTUUID.into(),
+            root_fs: Some(ROOT_FS_UUID.into()),
+            btrfs_device: Some(BTRFS_DEVICE_UUID.into()),
+            xfs_fs: Some(XFS_FS_UUID.into()),
+            esp_volume: Some(ESP_VOLUME_ID.into()),
+            seed_volume: Some(SEED_VOLUME_ID.into()),
+        }
+    }
+
+    /// Identifiers of this disk's own, for an install.
+    pub fn fresh() -> Result<DiskIdentity, Error> {
+        Ok(DiskIdentity {
+            disk: random_uuid()?,
+            esp: random_uuid()?,
+            seed: random_uuid()?,
+            root: random_uuid()?,
+            persist: random_uuid()?,
+            root_fs: None,
+            btrfs_device: None,
+            xfs_fs: None,
+            esp_volume: None,
+            seed_volume: None,
+        })
+    }
+}
+
+/// A random version-4 UUID, from the kernel's pool.
+///
+/// Read rather than pulled in as a dependency: sixteen bytes and two masks
+/// against a crate this composition layer would otherwise not need.
+fn random_uuid() -> Result<String, Error> {
+    use std::io::Read;
+
+    const URANDOM: &str = "/dev/urandom";
+    let mut b = [0u8; 16];
+    std::fs::File::open(URANDOM)
+        .and_then(|mut f| f.read_exact(&mut b))
+        .map_err(|e| Error::io(URANDOM, e))?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
+}
+
 /// Where each partition sits inside the image file.
 ///
 /// Pure arithmetic -- no I/O -- so the offsets the formatters and the mounters
@@ -418,13 +504,14 @@ pub fn create_raw(image: &Path, layout: &GptLayout) -> Result<(), Error> {
 /// Write the GPT: an ESP, an optional seed partition, and a discoverable
 /// x86-64 root partition.
 pub fn partition(image: &Path, layout: &GptLayout) -> Result<(), Error> {
-    run(
-        "sgdisk",
-        &[
-            "-Z".into(),
-            image.display().to_string(),
-        ],
-    )?;
+    partition_with(image, layout, &DiskIdentity::pinned())
+}
+
+/// As [`partition`], with the identifiers this disk is to carry. See
+/// [`DiskIdentity`]: an install passes fresh ones so that it does not answer
+/// to the medium's.
+pub fn partition_with(image: &Path, layout: &GptLayout, id: &DiskIdentity) -> Result<(), Error> {
+    run("sgdisk", &["-Z".into(), image.display().to_string()])?;
     let mut args: Vec<String> = vec![
         "-a".into(),
         (ALIGN / SECTOR).to_string(),
@@ -439,7 +526,7 @@ pub fn partition(image: &Path, layout: &GptLayout) -> Result<(), Error> {
         "-c".into(),
         "1:esp".into(),
         "-u".into(),
-        format!("1:{ESP_GUID}"),
+        format!("1:{}", id.esp),
     ];
     // The root is the LAST partition either way, so its number moves with the
     // seed's presence. Nothing resolves the root by partition number -- the
@@ -459,7 +546,7 @@ pub fn partition(image: &Path, layout: &GptLayout) -> Result<(), Error> {
             "-c".into(),
             "2:seed".into(),
             "-u".into(),
-            format!("2:{SEED_GUID}"),
+            format!("2:{}", id.seed),
         ]);
     }
     args.extend([
@@ -474,7 +561,7 @@ pub fn partition(image: &Path, layout: &GptLayout) -> Result<(), Error> {
         "-c".into(),
         format!("{root_no}:root"),
         "-u".into(),
-        format!("{root_no}:{ROOT_PARTUUID}"),
+        format!("{root_no}:{}", id.root),
     ]);
     if layout.has_persist() {
         let no = root_no + 1;
@@ -490,14 +577,10 @@ pub fn partition(image: &Path, layout: &GptLayout) -> Result<(), Error> {
             "-c".into(),
             format!("{no}:persist"),
             "-u".into(),
-            format!("{no}:{PERSIST_PARTUUID}"),
+            format!("{no}:{}", id.persist),
         ]);
     }
-    args.extend([
-        "-U".into(),
-        DISK_GUID.into(),
-        image.display().to_string(),
-    ]);
+    args.extend(["-U".into(), id.disk.clone(), image.display().to_string()]);
     run("sgdisk", &args)
 }
 
@@ -582,39 +665,40 @@ fn check_esp_clusters(layout: &GptLayout) -> Result<(), Error> {
 
 /// Format the ESP on its own partition node, as FAT32: the device-install
 /// counterpart of [`format_esp`], with the same geometry and volume id.
-pub fn format_esp_node(node: &Path, layout: &GptLayout, label: &str) -> Result<(), Error> {
+pub fn format_esp_node(
+    node: &Path,
+    layout: &GptLayout,
+    label: &str,
+    volume_id: Option<&str>,
+) -> Result<(), Error> {
     check_esp_clusters(layout)?;
-    run(
-        "mkfs.fat",
-        &[
-            "-F".into(),
-            "32".into(),
-            "-s".into(),
-            ESP_SECTORS_PER_CLUSTER.to_string(),
-            "-n".into(),
-            label.into(),
-            "-i".into(),
-            ESP_VOLUME_ID.into(),
-            node.display().to_string(),
-        ],
-    )
+    let mut args: Vec<String> = vec![
+        "-F".into(),
+        "32".into(),
+        "-s".into(),
+        ESP_SECTORS_PER_CLUSTER.to_string(),
+        "-n".into(),
+        label.into(),
+    ];
+    // No `-i` leaves mkfs.fat to pick one, which is what an install wants:
+    // two volumes carrying one id are two volumes the firmware cannot tell
+    // apart.
+    if let Some(v) = volume_id {
+        args.extend(["-i".to_string(), v.to_string()]);
+    }
+    args.push(node.display().to_string());
+    run("mkfs.fat", &args)
 }
 
 /// Format the seed partition on its own node, as FAT16: the device-install
 /// counterpart of [`format_seed`].
-pub fn format_seed_node(node: &Path, label: &str) -> Result<(), Error> {
-    run(
-        "mkfs.fat",
-        &[
-            "-F".into(),
-            "16".into(),
-            "-n".into(),
-            label.into(),
-            "-i".into(),
-            SEED_VOLUME_ID.into(),
-            node.display().to_string(),
-        ],
-    )
+pub fn format_seed_node(node: &Path, label: &str, volume_id: Option<&str>) -> Result<(), Error> {
+    let mut args: Vec<String> = vec!["-F".into(), "16".into(), "-n".into(), label.into()];
+    if let Some(v) = volume_id {
+        args.extend(["-i".to_string(), v.to_string()]);
+    }
+    args.push(node.display().to_string());
+    run("mkfs.fat", &args)
 }
 
 pub fn format_esp(image: &Path, layout: &GptLayout, label: &str) -> Result<(), Error> {
@@ -1176,60 +1260,55 @@ pub(crate) fn root_mkfs_argv(
     node: &Path,
     label: &str,
     skeleton: &Path,
+    id: &DiskIdentity,
 ) -> Result<(&'static str, Vec<String>), Error> {
-    fn strings(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
+    fn push(args: &mut Vec<String>, v: &[&str]) {
+        args.extend(v.iter().map(|s| s.to_string()));
     }
-    let node = node.display().to_string();
-    Ok(match shape {
-        RootShape::WritableExt4 => (
-            "mke2fs",
-            strings(&[
-                "-q",
-                "-F",
-                "-t",
-                "ext4",
-                "-b",
-                "4096",
-                "-L",
-                label,
-                "-U",
-                ROOT_FS_UUID,
-                &node,
-            ]),
-        ),
-        RootShape::WritableXfs => (
-            "mkfs.xfs",
-            strings(&[
-                "-q",
-                "-f",
-                "-m",
-                &format!("uuid={XFS_FS_UUID}"),
-                "-L",
-                label,
-                &node,
-            ]),
-        ),
-        RootShape::WritableBtrfs => (
-            "mkfs.btrfs",
-            strings(&[
-                "-q",
-                "-f",
-                "-U",
-                ROOT_FS_UUID,
-                "--device-uuid",
-                BTRFS_DEVICE_UUID,
-                "-L",
-                label,
-                "--rootdir",
-                &skeleton.display().to_string(),
-                "--subvol",
-                &format!("default:{BTRFS_ROOT_SUBVOL}"),
-                "--subvol",
-                &format!("rw:{BTRFS_HOME_SUBVOL}"),
-                &node,
-            ]),
-        ),
+    let mut args: Vec<String> = Vec::new();
+    // A `None` id is left to mkfs, which draws a random one. Two roots
+    // carrying one filesystem UUID is a refused second mount for ext4 and
+    // XFS, and for btrfs a scanner that reads the two disks as one
+    // filesystem.
+    let tool = match shape {
+        RootShape::WritableExt4 => {
+            push(
+                &mut args,
+                &["-q", "-F", "-t", "ext4", "-b", "4096", "-L", label],
+            );
+            if let Some(u) = &id.root_fs {
+                push(&mut args, &["-U", u]);
+            }
+            "mke2fs"
+        }
+        RootShape::WritableXfs => {
+            push(&mut args, &["-q", "-f", "-L", label]);
+            if let Some(u) = &id.xfs_fs {
+                push(&mut args, &["-m", &format!("uuid={u}")]);
+            }
+            "mkfs.xfs"
+        }
+        RootShape::WritableBtrfs => {
+            push(&mut args, &["-q", "-f", "-L", label]);
+            if let Some(u) = &id.root_fs {
+                push(&mut args, &["-U", u]);
+            }
+            if let Some(u) = &id.btrfs_device {
+                push(&mut args, &["--device-uuid", u]);
+            }
+            push(
+                &mut args,
+                &[
+                    "--rootdir",
+                    &skeleton.display().to_string(),
+                    "--subvol",
+                    &format!("default:{BTRFS_ROOT_SUBVOL}"),
+                    "--subvol",
+                    &format!("rw:{BTRFS_HOME_SUBVOL}"),
+                ],
+            );
+            "mkfs.btrfs"
+        }
         RootShape::ReadOnlyErofs => {
             return Err(Error::Layout(
                 "a read-only erofs root is built and placed, not made on its partition \
@@ -1237,7 +1316,9 @@ pub(crate) fn root_mkfs_argv(
                     .into(),
             ));
         }
-    })
+    };
+    args.push(node.display().to_string());
+    Ok((tool, args))
 }
 
 /// Make the empty root filesystem on its partition node. See [`root_mkfs_argv`].
@@ -1247,6 +1328,7 @@ pub(crate) fn format_root_node(
     shape: RootShape,
     label: &str,
     work: &Path,
+    id: &DiskIdentity,
 ) -> Result<(), Error> {
     if shape == RootShape::WritableXfs && layout.root_len() < XFS_MIN_BYTES {
         return Err(xfs_too_small(layout.root_len()));
@@ -1260,7 +1342,7 @@ pub(crate) fn format_root_node(
             std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
         }
     }
-    let (tool, args) = root_mkfs_argv(shape, node, label, &skeleton)?;
+    let (tool, args) = root_mkfs_argv(shape, node, label, &skeleton, id)?;
     let made = run(tool, &args);
     let _ = std::fs::remove_dir_all(&skeleton);
     made

@@ -618,6 +618,105 @@ fn an_abandoned_install_leaves_nothing_mounted() {
     );
 }
 
+/// Two installs must not be the same disk, and neither may be the medium.
+///
+/// With the stick still attached, one shared set of GUIDs meant the firmware
+/// resolved our own boot entry -- short-form HD(1,GPT,<esp guid>) -- to
+/// whichever ESP it found first, and the kernel resolved root=PARTUUID= to
+/// the medium's read-only erofs root, which it then panicked mounting rw.
+#[test]
+fn each_install_gets_its_own_identifiers() {
+    let Some(()) = gate("install identity") else {
+        return;
+    };
+    let mut seen: Vec<(String, String, String)> = Vec::new();
+    for tag in ["identity-a", "identity-b"] {
+        let lo = Loop::new(tag, DISK_BYTES, true);
+        let root = lo.dir.join("root");
+        std::fs::create_dir_all(&root).expect("mountpoint");
+        let spec = DiskImageSpec {
+            esp_bytes: ESP_BYTES,
+            target: ImageTarget::Device(lo.dev.clone()),
+            guest: Some(compose_disk::GuestConfig::default()),
+            ..DiskImageSpec::default()
+        };
+        let repo = RepoIndex::new();
+        let mut composer = compose_disk::open(spec, &root, &repo, &NoStore);
+        composer.prepare().expect("partition, format and mount");
+        composer.finalize().expect("finalize onto a device");
+
+        let disk = sgdisk_disk_guid(&lo.dev);
+        let esp = sgdisk_part_guid(&lo.dev, 1);
+        let root_uuid = sgdisk_part_guid(&lo.dev, 2);
+        assert_ne!(
+            root_uuid,
+            compose_disk::ROOT_PARTUUID,
+            "an install must not carry the medium's root PARTUUID"
+        );
+
+        let mnt = lo.dir.join("check");
+        std::fs::create_dir_all(&mnt).expect("check");
+        run(
+            "mount",
+            &[
+                "-t",
+                "ext4",
+                "-o",
+                "ro",
+                &format!("{}p2", lo.dev.display()),
+                &mnt.display().to_string(),
+            ],
+        );
+        let fstab = std::fs::read_to_string(mnt.join("etc/fstab"));
+        let _ = Command::new("umount").arg(&mnt).output();
+        let fstab = fstab.expect("the guest facts were written to the installed root");
+        assert!(
+            fstab.contains(&format!("PARTUUID={root_uuid}\t/")),
+            "{fstab}"
+        );
+        assert!(fstab.contains(&format!("PARTUUID={esp}\t/boot")), "{fstab}");
+        assert!(
+            !fstab.contains("LABEL=ESP"),
+            "the medium answers to that label too: {fstab}"
+        );
+        seen.push((disk, esp, root_uuid));
+    }
+    assert_ne!(seen[0], seen[1], "two installs must not share identifiers");
+}
+
+/// sgdisk prints GUIDs upper-cased; everything else here is lower-case.
+fn sgdisk_field(out: &str, field: &str) -> String {
+    out.lines()
+        .find_map(|l| l.trim().strip_prefix(field))
+        .map(|v| v.trim().to_lowercase())
+        .unwrap_or_else(|| panic!("no {field:?} in:\n{out}"))
+}
+
+fn sgdisk_part_guid(dev: &Path, index: u32) -> String {
+    let out = Command::new("sgdisk")
+        .arg("-i")
+        .arg(index.to_string())
+        .arg(dev)
+        .output()
+        .expect("sgdisk -i");
+    sgdisk_field(
+        &String::from_utf8_lossy(&out.stdout),
+        "Partition unique GUID: ",
+    )
+}
+
+fn sgdisk_disk_guid(dev: &Path) -> String {
+    let out = Command::new("sgdisk")
+        .arg("-p")
+        .arg(dev)
+        .output()
+        .expect("sgdisk -p");
+    sgdisk_field(
+        &String::from_utf8_lossy(&out.stdout),
+        "Disk identifier (GUID): ",
+    )
+}
+
 fn is_mountpoint(path: &Path) -> bool {
     let want = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     std::fs::read_to_string("/proc/self/mountinfo")

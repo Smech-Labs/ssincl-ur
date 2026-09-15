@@ -64,6 +64,7 @@ pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore
 pub use gpt::{
     align_up, build_btrfs_image, build_erofs_image, build_root_ext4, build_xfs_image, create_raw,
     esp_copy, esp_list, esp_mkdir, format_esp, format_persist, format_seed, partition,
+    partition_with, DiskIdentity,
     place_root_image, seed_copy, seed_list, to_qcow2, to_raw, GptLayout, ALIGN,
     BTRFS_HOME_SUBVOL, BTRFS_ROOT_SUBVOL, DEFAULT_ROOT_COMPRESSION, PERSIST_PARTUUID,
     ROOT_PARTUUID, ROOT_SOURCE_DATE_EPOCH, SECTOR,
@@ -178,6 +179,22 @@ impl DiskImageSpec {
     }
 }
 
+/// The guest facts an installed disk gets: its own root PARTUUID wherever the
+/// descriptor named the pinned one, and its own ESP named by PARTUUID rather
+/// than by a label the medium answers to as well.
+///
+/// The cmdline is rewritten rather than rebuilt, because a descriptor's
+/// cmdline is reviewed content -- consoles, `audit=0`, `rootflags=` -- and the
+/// only part of it this may touch is the identifier that has to change.
+fn installed_guest(guest: &GuestConfig, id: &DiskIdentity) -> GuestConfig {
+    GuestConfig {
+        cmdline: guest.cmdline.replace(ROOT_PARTUUID, &id.root),
+        root_partuuid: id.root.clone(),
+        esp_partuuid: Some(id.esp.clone()),
+        ..guest.clone()
+    }
+}
+
 fn installs_in_place(target: &ImageTarget, root: RootShape) -> bool {
     matches!(target, ImageTarget::Device(_)) && root.is_writable()
 }
@@ -216,6 +233,10 @@ pub struct DiskImageComposer<'r, 's> {
     store: &'s dyn PayloadStore,
     /// The mounted target of an in-place install, once prepared.
     mounted: Option<mounted::Mounted>,
+    /// What the disk being written identifies itself by. Pinned for an image;
+    /// [`prepare`](DiskImageComposer::prepare) replaces it with fresh
+    /// identifiers for an install. See [`DiskIdentity`].
+    identity: DiskIdentity,
 }
 
 /// Construct a [`DiskImageComposer`] over a staging tree.
@@ -252,6 +273,7 @@ pub fn open<'r, 's>(
         repo,
         store,
         mounted: None,
+        identity: DiskIdentity::pinned(),
     }
 }
 
@@ -303,6 +325,10 @@ impl DiskImageComposer<'_, '_> {
         };
         let layout = self.gpt_layout()?;
         let work = sibling(&self.staging_dir, "work");
+        // Its own, before the table is written: an installed disk that
+        // answers to the medium's identifiers is one the firmware and the
+        // kernel cannot tell from it.
+        let identity = DiskIdentity::fresh()?;
         let mounted = mounted::Mounted::prepare(&mounted::Prepare {
             disk,
             layout: &layout,
@@ -311,7 +337,9 @@ impl DiskImageComposer<'_, '_> {
             work: &work,
             esp_label: &self.esp_label,
             root_label: &self.root_label,
+            identity: &identity,
         })?;
+        self.identity = identity;
         self.mounted = Some(mounted);
         Ok(())
     }
@@ -331,12 +359,16 @@ impl DiskImageComposer<'_, '_> {
             ));
         };
         let root = self.staging_dir.clone();
-        if let Some(guest) = &self.guest {
+        let guest = self
+            .guest
+            .as_ref()
+            .map(|g| installed_guest(g, &self.identity));
+        if let Some(guest) = &guest {
             guest::apply(&root, guest)?;
         }
         m.mount_esp()?;
         assemble::install_bootloader_into(&root.join("boot"), &root, self.bootloader)?;
-        if let Some(guest) = &self.guest {
+        if let Some(guest) = &guest {
             if guest.seed_boot_entries {
                 guest::seed_boot_entries(&root, m.work(), guest)?;
             }
