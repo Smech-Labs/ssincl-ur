@@ -38,8 +38,9 @@ pass/fail:
 - A build **passes on** a triple when that triple's newest run has no
   `fail` and no `error` check.
 - The build view shows every triple that reported, and the headline is
-  "passes on N of M". One host passing says nothing about another, and a
-  build no host has tested yet is "untested", not "passing".
+  "passes on N of M" -- "fails on N of M" once any triple fails. One host
+  passing says nothing about another, and a build no host has tested yet is
+  "untested", not "passing".
 - An older run for the same triple is history, not a vote.
 
 ## Transport and authentication
@@ -294,8 +295,9 @@ All require `viewer`.
 | `GET /api/v1/image-tests/runs/{run_id}` | The full run: report, host, derived counts and verdict, completeness, and which artifacts are present. |
 | `GET /api/v1/image-tests/runs/{run_id}/artifacts/{name}` | The artifact's bytes under its declared media type. |
 
-dispatch-web shows each build's "passes on N of M" headline in the images
-and composition pages' build tables. Clicking it opens a modal that frames
+dispatch-web shows each build's "passes on N of M" (or "fails on N of M")
+headline in the images and composition pages' build tables. Clicking it
+opens a modal that frames
 the HTML report of each of the build's runs, one at a time, by artifact URL.
 The harness's report is the detail view; dispatch-web renders no check
 matrix or run page of its own.

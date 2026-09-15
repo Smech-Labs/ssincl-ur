@@ -6208,10 +6208,11 @@
   // -- Image test results (docs/design/image-testing.md) -------------
   // Test hosts run ur-test against published builds and publish back to
   // /api/v1/image-tests. A build is never reduced to one pass: every
-  // headline is "passes on N of M", counted over (host, environment) pairs
-  // by each pair's newest run. The detail is the harness's own HTML report,
-  // shown in a modal. Everything rendered here comes from a test host, so it
-  // goes through h() text nodes only.
+  // headline is "passes on N of M", or "fails on N of M" once any pair fails,
+  // counted over (host, environment) pairs by each pair's newest run. The
+  // detail is the harness's own HTML report, shown in a modal. Everything
+  // rendered here comes from a test host, so it goes through h() text nodes
+  // only.
 
   function imageTestArtifactUrl(runId, name) {
     return `/api/v1/image-tests/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(name)}`;
@@ -6225,11 +6226,12 @@
   }
 
   function imageTestHeadline(passing, reporting, notes) {
+    const failing = reporting - passing;
     const kids = [
       h(
         "span",
-        { class: passing === reporting ? "cstate-ok" : "cstate-bad" },
-        `passes on ${passing} of ${reporting}`,
+        { class: failing ? "cstate-bad" : "cstate-ok" },
+        failing ? `fails on ${failing} of ${reporting}` : `passes on ${passing} of ${reporting}`,
       ),
     ];
     const extra = (notes || []).filter(Boolean);
