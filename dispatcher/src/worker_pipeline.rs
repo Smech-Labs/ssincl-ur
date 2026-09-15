@@ -349,6 +349,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             &dep_pins,
             pins_soft,
             &consumed_repos,
+            &crate::base_sync::cache_root_for(&cfg.cache_dir),
         )
         .inspect_err(|e| {
             // Classify before propagating so the executor's
@@ -692,6 +693,7 @@ fn run_real_pipeline(
     dep_pins: &BTreeMap<String, (String, u32)>,
     pins_soft: bool,
     consumed_repos: &[PathBuf],
+    upstream_cache: &Path,
 ) -> Result<Vec<ArtifactRef>, Error> {
     // Coarse build-phase progress for the job-detail view. The worker
     // is the only place that sees these boundaries (the daemon spawns
@@ -749,7 +751,7 @@ fn run_real_pipeline(
 
     phase_start("sysroot");
     let sysroot_started = Instant::now();
-    let (sysroot, closure_manifests, buildroot_inputs) = match assemble_sysroot_if_needed(&job_work, &cache_root, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY, &probe_tools, &buildroot_cfg.floor.base, dep_pins, pins_soft, consumed_repos)? {
+    let (sysroot, closure_manifests, buildroot_inputs) = match assemble_sysroot_if_needed(&job_work, &cache_root, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY, &probe_tools, &buildroot_cfg.floor.base, dep_pins, pins_soft, consumed_repos, upstream_cache)? {
         Some((dir, manifests, inputs)) => (Some(dir), manifests, inputs),
         None => (None, Vec::new(), Vec::new()),
     };
@@ -1415,6 +1417,26 @@ fn assemble_overlay_repos<'a>(
     overlay_repos
 }
 
+/// Bring the payloads an install set needs from any `on-demand` federated
+/// repo in `chain` into that repo's view, so pkg-sysroot finds them local.
+fn fetch_on_demand(
+    stage_repos: &[StageRepoConfig],
+    upstream_cache: &Path,
+    chain: &[&Path],
+    install: &[String],
+) -> Result<(), Error> {
+    let got = crate::floor_fetch::ensure_payloads(stage_repos, upstream_cache, chain, install)?;
+    if got.blobs > 0 {
+        eprintln!(
+            "worker: fetched {} payload(s), {} bytes, on demand from {}",
+            got.blobs,
+            got.bytes,
+            got.repos.join(", ")
+        );
+    }
+    Ok(())
+}
+
 fn assemble_sysroot_if_needed(
     job_work: &Path,
     cache_root: &Path,
@@ -1429,6 +1451,7 @@ fn assemble_sysroot_if_needed(
     pins: &BTreeMap<String, (String, u32)>,
     pins_soft: bool,
     consumed_repos: &[PathBuf],
+    upstream_cache: &Path,
 ) -> Result<Option<(PathBuf, Vec<pkg_format::Manifest>, Vec<pkg_format::provenance::InputRef>)>, Error> {
     // The buildroot is installed wholesale: every build's sysroot
     // starts as the full prior-stage set (all of stage0's
@@ -1576,7 +1599,9 @@ fn assemble_sysroot_if_needed(
     // llvm + kernel source).
     let effective_base: &[String] = if wholesale_floor { &[] } else { floor_base };
     let stage0_install = resolve_floor_install(&floor_chain, effective_base)?;
-    let floor = crate::floor_cache::ensure_floor(cache_root, &floor_chain, &stage0_install)?;
+    let floor = crate::floor_cache::ensure_floor(cache_root, &floor_chain, &stage0_install, &|| {
+        fetch_on_demand(stage_repos, upstream_cache, &floor_chain, &stage0_install)
+    })?;
     crate::floor_cache::clone_tree(&floor.tree, &sysroot_dir)?;
     // A lib-only native floor clones `/usr/lib64` as a symlink into `lib`;
     // reopen it as a real dir so the overlay passes below can extract a
@@ -1675,6 +1700,7 @@ fn assemble_sysroot_if_needed(
         }
     }
     if !dev_install.is_empty() {
+        fetch_on_demand(stage_repos, upstream_cache, &chain, &dev_install)?;
         let (summary1, pending1) = pkg_sysroot::assemble_deferred_dir_chmod(
             &pkg_sysroot::AssembleRequest {
                 stage_repos: &chain,
@@ -1764,6 +1790,7 @@ fn assemble_sysroot_if_needed(
             }
         }
         if !host_install.is_empty() {
+            fetch_on_demand(stage_repos, upstream_cache, &host_chain, &host_install)?;
             let (summary_host, pending_host) = pkg_sysroot::assemble_deferred_dir_chmod(
                 &pkg_sysroot::AssembleRequest {
                     stage_repos: &host_chain,
@@ -1838,6 +1865,7 @@ fn assemble_sysroot_if_needed(
             }
         }
         if !tool_install.is_empty() {
+            fetch_on_demand(stage_repos, upstream_cache, &tool_chain, &tool_install)?;
             let (summary_tools, pending_tools) = pkg_sysroot::assemble_deferred_dir_chmod(
                 &pkg_sysroot::AssembleRequest {
                     stage_repos: &tool_chain,
@@ -1884,6 +1912,7 @@ fn assemble_sysroot_if_needed(
         let extra_specs =
             runtime_closure_specs(&closure_manifests, &seed_installed, &closure_chain, pins)?;
         if !extra_specs.is_empty() {
+            fetch_on_demand(stage_repos, upstream_cache, &closure_chain, &extra_specs)?;
             let (summary_rt, pending_rt) = pkg_sysroot::assemble_deferred_dir_chmod(
                 &pkg_sysroot::AssembleRequest {
                     stage_repos: &closure_chain,
@@ -1948,6 +1977,7 @@ fn assemble_sysroot_if_needed(
         let sys_specs =
             sysbuild_pkgconfig_specs(&closure_manifests, &pkgconfig_reqs, &sys_chain, pins)?;
         if !sys_specs.is_empty() {
+            fetch_on_demand(stage_repos, upstream_cache, &sys_chain, &sys_specs)?;
             let (summary_sys, pending_sys) = pkg_sysroot::assemble_deferred_dir_chmod(
                 &pkg_sysroot::AssembleRequest {
                     stage_repos: &sys_chain,

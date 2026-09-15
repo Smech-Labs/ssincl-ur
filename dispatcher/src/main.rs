@@ -347,13 +347,14 @@ fn base_sync(args: &[String]) -> Result<(), Error> {
             continue;
         }
         println!(
-            "base-sync {}: v{}, {} manifest(s), {} blob(s) fetched ({}), {} reused, {} skipped (debug/doc/lang), from {}",
+            "base-sync {}: v{}, {} manifest(s), {} blob(s) fetched ({}), {} reused, {} left for builds to fetch, {} skipped (debug/doc/lang), from {}",
             r.name,
             r.timestamp_version,
             r.manifests,
             r.blobs_fetched,
             fmt_bytes(r.bytes_fetched),
             r.blobs_reused,
+            r.blobs_deferred,
             r.skipped,
             r.url,
         );

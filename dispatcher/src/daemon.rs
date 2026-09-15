@@ -547,12 +547,13 @@ async fn federation_poll_loop(
                         continue;
                     }
                     eprintln!(
-                        "federation: {} v{} synced ({} blob(s) fetched {}, {} reused)",
+                        "federation: {} v{} synced ({} blob(s) fetched {}, {} reused, {} on demand)",
                         r.name,
                         r.timestamp_version,
                         r.blobs_fetched,
                         crate::gc::fmt_bytes(r.bytes_fetched),
                         r.blobs_reused,
+                        r.blobs_deferred,
                     );
                     // Audit the upstream fetch. A background loop has no
                     // token, so use a synthetic "daemon" subject (empty

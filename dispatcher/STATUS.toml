@@ -2,8 +2,35 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-09-13"
+last_updated = "2026-09-15"
 notes = """
+2026-09-15 (remote floor: on-demand payloads for federated repos): a
+`[[stage_repos]]` entry with a `url` gains `payloads = "mirror" | "on-demand"`
+(default mirror, so nothing changes for an existing node). On-demand,
+base-sync still TUF-verifies and writes every build-relevant pkg-meta into the
+view -- the resolver and floor enumeration need them, and for Sandcastle Base
+plus Common that is about 65 MB -- but leaves payloads not already in the
+upstream/ cache alone. Before each pkg_sysroot pass (floor cold path via a new
+ensure_floor `prepare` hook, then build-dep, host-only, probe-tool,
+runtime-closure and -sys pkgconfig passes) floor_fetch::ensure_payloads walks
+the install set's manifests in every on-demand chain repo, fetches missing
+payloads with pkg_fetch_blob::fetch_to into the content-addressed cache
+(sha256-verified, pid-tmp + rename), and hardlinks them into the view, so
+pkg_sysroot still reads a local repo. The cached payload serves later builds
+until the upstream drops that version; prune_view and federation GC then reap
+it as for a mirror. base-sync's validation counts no missing payloads for an
+on-demand view (orphans still count), and reports `blobs_deferred`.
+Persisted: migration v21 adds topology_repos.payloads (TEXT, default
+'mirror'). Config::validate refuses on-demand without a url. Doc first:
+docs/design/deployment-layout.md, "Bringing one up".
+
+Tests: floor_fetch unit tests against a local HTTP peer (fetch once then
+reuse, corrupt payload refused and lands nowhere, cached payload linked with
+no network, mirror and local repos untouched, only the pass's subpackages,
+bare names, `..` specs ignored, serde default and serialization), topology
+round-trip of an on-demand repo. Full dispatcher suite green. Not yet
+exercised against a live peer or in a real build.
+
 2026-09-13 (HTML reports): text/html joins the accepted artifact media
 types, for a harness's own report page, and is served as
 text/html; charset=utf-8 under the same bare Content-Security-Policy:

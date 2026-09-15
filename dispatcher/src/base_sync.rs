@@ -32,7 +32,7 @@ use std::path::Path;
 use sha2::Digest;
 
 use crate::Error;
-use crate::config::{Config, StageRepoConfig};
+use crate::config::{Config, PayloadSync, StageRepoConfig};
 
 /// Subpackage classes a build base never installs into a sysroot, so the
 /// mirror skips them: debuginfo (`debug`/`debugsrc`), documentation
@@ -51,7 +51,7 @@ const SKIP_SUBPKG_CLASSES: &[&str] =
 /// debuginfo classes above are skipped; a legitimately larger build blob
 /// still rides through, while the 4 GiB `HttpStore` default -- meant for
 /// install-time payloads -- would reject it.
-const BASE_SYNC_MAX_BLOB_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+pub(crate) const BASE_SYNC_MAX_BLOB_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 /// The subpkg's first path segment for a `pkgs/<name>/<subpkg...>/<v>/<r>/
 /// <a>/pkg-meta` target key: `key.split('/')` -> [pkgs, name, seg, ...].
@@ -110,6 +110,9 @@ pub struct RepoSyncReport {
     pub blobs_fetched: usize,
     /// Payload blobs already in the cache or view (no download).
     pub blobs_reused: usize,
+    /// Payload blobs an `on-demand` view left for the build that installs
+    /// them. Always zero for a mirror.
+    pub blobs_deferred: usize,
     /// pkg-metas skipped as non-build-relevant subpackage classes
     /// (debug/debugsrc/doc/man/info/lang/sources).
     pub skipped: usize,
@@ -215,6 +218,7 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
                     manifests: 0,
                     blobs_fetched: 0,
                     blobs_reused: 0,
+                    blobs_deferred: 0,
                     skipped: 0,
                     bytes_fetched: 0,
                     validate_missing: 0,
@@ -240,6 +244,7 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
     let mut manifests = 0usize;
     let mut blobs_fetched = 0usize;
     let mut blobs_reused = 0usize;
+    let mut blobs_deferred = 0usize;
     let mut bytes_fetched = 0u64;
     let mut skipped = 0usize;
     let mut seen_blobs: BTreeSet<String> = BTreeSet::new();
@@ -286,9 +291,14 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
 
         // Download into the shared cache only on a cache miss (dedup across
         // upstreams). fetch_to streams through a sha256 verifier and only
-        // lands the bytes once the body EOFs with the expected hash.
+        // lands the bytes once the body EOFs with the expected hash. An
+        // on-demand view leaves a miss to the build that installs it (see
+        // crate::floor_fetch) but still links whatever the cache holds.
         if cache_blob.exists() {
             blobs_reused += 1;
+        } else if s.payloads == PayloadSync::OnDemand {
+            blobs_deferred += 1;
+            continue;
         } else {
             mkdir_parent(&cache_blob, &s.name)?;
             let n =
@@ -345,9 +355,14 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
         manifests,
         blobs_fetched,
         blobs_reused,
+        blobs_deferred,
         skipped,
         bytes_fetched,
-        validate_missing: report.missing_blobs.len(),
+        // An on-demand view lacks payloads by design; an orphan is still wrong.
+        validate_missing: match s.payloads {
+            PayloadSync::OnDemand => 0,
+            PayloadSync::Mirror => report.missing_blobs.len(),
+        },
         validate_orphan: report.orphan_blobs.len(),
         timestamp_version,
         up_to_date: false,
@@ -449,7 +464,7 @@ fn mkdir_parent(path: &Path, name: &str) -> Result<(), Error> {
 /// costs a subprocess/ioctl per blob for no gain on immutable data. Falls
 /// back to a plain copy only if the link fails (e.g. cache and view somehow
 /// land on different filesystems).
-fn link_into_view(cache_blob: &Path, view_blob: &Path, name: &str) -> Result<(), Error> {
+pub(crate) fn link_into_view(cache_blob: &Path, view_blob: &Path, name: &str) -> Result<(), Error> {
     mkdir_parent(view_blob, name)?;
     match std::fs::hard_link(cache_blob, view_blob) {
         Ok(()) => Ok(()),

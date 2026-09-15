@@ -322,6 +322,11 @@ const MIGRATIONS: &[&str] = &[
      );
      CREATE INDEX idx_image_test_artifacts_sha256 ON image_test_artifacts(sha256);
      ",
+    // v21: how much of a federated repo base-sync copies. Defaults to
+    // 'mirror' so every existing federated repo keeps syncing exactly as it
+    // did; 'on-demand' leaves payloads to the builds that install them. See
+    // docs/design/deployment-layout.md.
+    "ALTER TABLE topology_repos ADD COLUMN payloads TEXT NOT NULL DEFAULT 'mirror';",
 ];
 
 impl SqliteStateStore {
@@ -1696,7 +1701,7 @@ impl StateStore for SqliteStateStore {
         let mut sstmt = conn.prepare(
             "SELECT name, root, url, trust_root_path, retention_days, kind, signing_key_seed_hex, \
              realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump, scratch_floor, watch_malware, \
-             stream \
+             stream, payloads \
              FROM topology_repos ORDER BY ord",
         )?;
         let stage_repos: Vec<StageRepoConfig> = sstmt
@@ -1718,6 +1723,7 @@ impl StateStore for SqliteStateStore {
                     scratch_floor: row.get::<_, i64>(13)? != 0,
                     watch_malware: row.get::<_, i64>(14)? != 0,
                     stream: row.get(15)?,
+                    payloads: parse_payload_sync(&row.get::<_, String>(16)?),
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1752,8 +1758,8 @@ impl StateStore for SqliteStateStore {
                 "INSERT INTO topology_repos \
                  (name, root, url, trust_root_path, retention_days, kind, signing_key_seed_hex, \
                   realizes, is_primary, buildroot_repo, watch_upstream, watch_cve, watch_bump, watch_malware, \
-                  scratch_floor, stream, ord) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                  scratch_floor, stream, payloads, ord) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
                 params![
                     s.name,
                     s.root.to_string_lossy(),
@@ -1771,6 +1777,7 @@ impl StateStore for SqliteStateStore {
                     s.watch_malware as i64,
                     s.scratch_floor as i64,
                     s.stream,
+                    payload_sync_str(s.payloads),
                     i as i64,
                 ],
             )?;
@@ -1832,6 +1839,21 @@ fn parse_stage_repo_kind(s: &str) -> crate::config::StageRepoKind {
     }
 }
 
+fn payload_sync_str(p: crate::config::PayloadSync) -> &'static str {
+    match p {
+        crate::config::PayloadSync::Mirror => "mirror",
+        crate::config::PayloadSync::OnDemand => "on-demand",
+    }
+}
+
+fn parse_payload_sync(s: &str) -> crate::config::PayloadSync {
+    if s == "on-demand" {
+        crate::config::PayloadSync::OnDemand
+    } else {
+        crate::config::PayloadSync::Mirror
+    }
+}
+
 
 fn event_ts(event: &JobEvent) -> &str {
     match event {
@@ -1866,6 +1888,7 @@ mod tests {
                 name: "Common".into(),
                 root: "/repo/Common".into(),
                 url: None,
+                payloads: crate::config::PayloadSync::Mirror,
                 trust_root_path: "/t/Common.root.json".into(),
                 retention_days: 30,
                 kind: StageRepoKind::Native,
@@ -1890,6 +1913,27 @@ mod tests {
         let loaded = store.load_topology().unwrap().unwrap();
         assert!(loaded.registries.is_empty());
         assert_eq!(loaded.stage_repos, topo.stage_repos);
+    }
+
+    // Dropping `payloads` on a save would turn a remote floor back into a full
+    // mirror at the next restart, silently.
+    #[test]
+    fn an_on_demand_federated_repo_keeps_its_payload_mode() {
+        use crate::config::{PayloadSync, StageRepoConfig, Topology};
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        let topo = Topology {
+            registries: Vec::new(),
+            stage_repos: vec![StageRepoConfig {
+                name: "Sandcastle-Common".into(),
+                root: "/repos/Sandcastle/Common".into(),
+                url: Some("http://ur-build.lan/Sandcastle/Common".into()),
+                payloads: PayloadSync::OnDemand,
+                trust_root_path: "/t/Sandcastle-Common.root.json".into(),
+                ..Default::default()
+            }],
+        };
+        store.save_topology(&topo).unwrap();
+        assert_eq!(store.load_topology().unwrap().unwrap(), topo);
     }
 
     // Every row written before the v18 migration has stream NULL, and must

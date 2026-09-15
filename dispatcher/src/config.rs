@@ -1033,6 +1033,15 @@ pub fn validate_topology(
                 });
             }
         }
+        if s.url.is_none() && s.payloads == PayloadSync::OnDemand {
+            return Err(Error::ConfigInvalid {
+                message: format!(
+                    "stage repo '{}' sets `payloads = \"on-demand\"` but has no `url`: only a \
+                     federated repo has a peer to fetch payloads from",
+                    s.name
+                ),
+            });
+        }
         if let Some(url) = s.url.as_deref() {
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 return Err(Error::ConfigInvalid {
@@ -1144,6 +1153,23 @@ pub enum StageRepoKind {
     Native,
 }
 
+/// How much of a federated (`url`) repo `base-sync` copies into its view.
+/// See docs/design/deployment-layout.md, "Bringing one up".
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PayloadSync {
+    /// Every build-relevant manifest and its payload, at sync.
+    #[default]
+    Mirror,
+    /// Every build-relevant manifest at sync; a payload only when a build
+    /// installs its package (`crate::floor_fetch`).
+    OnDemand,
+}
+
+fn is_mirror(p: &PayloadSync) -> bool {
+    *p == PayloadSync::Mirror
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StageRepoConfig {
     pub name: String,
@@ -1160,6 +1186,10 @@ pub struct StageRepoConfig {
     /// repo either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// With `url`: whether `base-sync` mirrors payloads or leaves each to be
+    /// fetched when a build installs it. Meaningless without a `url`.
+    #[serde(default, skip_serializing_if = "is_mirror")]
+    pub payloads: PayloadSync,
     pub trust_root_path: PathBuf,
     #[serde(default = "default_retention_days")]
     pub retention_days: u32,
@@ -1268,6 +1298,7 @@ impl Default for StageRepoConfig {
             name: String::new(),
             root: PathBuf::new(),
             url: None,
+            payloads: PayloadSync::Mirror,
             trust_root_path: PathBuf::new(),
             retention_days: default_retention_days(),
             kind: StageRepoKind::default(),

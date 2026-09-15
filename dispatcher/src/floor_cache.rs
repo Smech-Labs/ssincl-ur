@@ -80,11 +80,13 @@ struct FloorMeta {
 /// floors on, nearest-first, so an upper layer's rebuild of a name
 /// shadows the lower layer's. Concurrent cold builders are serialized by
 /// a per-key advisory lock so a round's first wave extracts the floor
-/// once, not once per job.
+/// once, not once per job. `prepare` runs only when the floor has to be
+/// extracted, under the lock, before anything reads a payload.
 pub fn ensure_floor(
     cache_root: &Path,
     chain: &[&Path],
     install: &[String],
+    prepare: &dyn Fn() -> Result<(), Error>,
 ) -> Result<Floor, Error> {
     let key = content_key(chain, install)?;
     let floor_root = cache_root.join("floor");
@@ -110,6 +112,10 @@ pub fn ensure_floor(
     if meta_path.is_file() && tree.is_dir() {
         return load_floor(tree, &meta_path);
     }
+
+    // An on-demand federated floor holds only manifests until a build needs
+    // the payloads; a cached template needs none, so fetch only here.
+    prepare()?;
 
     let tmp = floor_root.join(format!(".build-{key}.{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
@@ -713,7 +719,7 @@ mod tests {
         )
         .unwrap();
 
-        let floor = ensure_floor(&cache, &[&buildroot], &install).unwrap();
+        let floor = ensure_floor(&cache, &[&buildroot], &install, &|| Ok(())).unwrap();
         assert_eq!(floor.tree, entry.join("tree"));
         assert_eq!(floor.bytes, 4242);
         assert_eq!(floor.pending, vec![(PathBuf::from("usr/include"), 0o555)]);

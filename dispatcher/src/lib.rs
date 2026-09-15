@@ -44,6 +44,7 @@ mod event_bus;
 mod executor;
 mod federation_gc;
 mod floor_cache;
+mod floor_fetch;
 mod gc;
 mod image_tests;
 mod layout;
