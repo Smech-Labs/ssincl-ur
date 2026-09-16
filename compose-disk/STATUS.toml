@@ -4,6 +4,18 @@ spec = "docs/components/compose-disk.md"
 progress_pct = 87
 last_updated = "2026-09-15"
 notes = """
+2026-09-15 (a btrfs image test that could not pass). live_root_fs's
+a_composed_btrfs_image_carries_the_fstab_and_cmdline_its_subvolumes_need
+composed btrfs into an image file and expected finalize to succeed. 98948912
+made exactly that a refusal the day after the test landed in a3dcf586, so it
+has failed since 2026-09-13 -- unnoticed because it needs root and
+mkfs.btrfs, and the device suite is what gets run. Removed rather than
+repaired: nothing it asserted is uncovered. The refusal it now hits is
+smoke.rs's a_non_reproducible_root_is_refused_for_an_image_file, the fstab
+and cmdline facts are guest.rs unit tests, and the btrfs install end to end
+is live_device, which composes a for_root guest onto a real device and reads
+the cmdline back off the disk. Its NoStore and five imports went with it.
+
 2026-09-15 (a cmdline carrying mount data must name its filesystem). A btrfs
 install off the medium composed cleanly and then hung on the first boot:
 btrfs loaded, then "ext3: unknown parameter subvol". The cmdline carried
