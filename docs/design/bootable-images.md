@@ -45,6 +45,18 @@ point, so without `rootwait` the boot ends at `VFS: Unable to mount root fs`
 before the stick exists. A SATA or NVMe root never needs it; a USB root always
 does.
 
+**An install cannot tell which of those it is, so it always sets it.** The
+medium is knowably removable; the disk someone installs onto is not. Measured
+on a composed disk attached as `usb-storage`: the root enumerates at 1.861s
+and the kernel gives up at 0.778s with
+`VFS: Cannot open root device "PARTUUID=..." or unknown-block(0,0)`, naming a
+PARTUUID that is entirely correct, then panics. The same image boots over
+virtio, and boots over USB once `rootwait` is added. sysfs `removable` is not
+the discriminator it looks like -- a USB SSD or an enclosure reports 0 while
+enumerating just as slowly -- and the flag costs nothing where the device is
+already present (0.734s to mount with it, 0.771s without). The installer that
+writes the cmdline is where this is applied; see live-install's DESIGN.md.
+
 No initramfs is a deliberate choice and it holds because the USB root path is
 builtin rather than modular -- `USB_XHCI_HCD`, `USB_STORAGE`, `USB_UAS`, `SCSI`,
 `BLK_DEV_SD`, `EFI_PARTITION`, and the root filesystem itself: `EXT4_FS`,
