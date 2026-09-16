@@ -751,26 +751,25 @@
     return out.filter(Boolean);
   }
 
-  // name -> {id, name, state, proposal, closure, stage_mode} across every
-  // closure in /local/designer. A journal we cannot read resolves to an
-  // empty index: the dialog still renders, just without links. Never
+  // One pass over /local/designer, keyed both ways every caller needs:
+  // `names` is name -> {id, name, state, proposal, closure, stage_mode}
+  // for turning a name in a refusal into somewhere to go, `closureOf` is
+  // target id -> closure name, for deciding which closures' provider
+  // maps are worth fetching. A journal we cannot read resolves to two
+  // empty maps: the dialog still renders, just without links. Never
   // throws -- an explanation must not fail louder than the error it is
   // explaining.
-  async function designerNameIndex() {
-    const map = new Map();
-    let res = null;
-    try {
-      res = await fetchDesigner();
-    } catch (_e) {
-      return map;
-    }
-    if (!res || !res.ok || !res.data) return map;
-    for (const c of res.data.closures || []) {
+  function indexDesigner(data) {
+    const names = new Map();
+    const closureOf = new Map();
+    for (const c of (data && data.closures) || []) {
       for (const t of c.targets || []) {
+        if (!t || !t.id) continue;
+        closureOf.set(t.id, c.name);
         // First closure wins: a name in two closures is rare, and the
         // ordering here is the view's own (active work first).
-        if (!t || !t.name || map.has(t.name)) continue;
-        map.set(t.name, {
+        if (!t.name || names.has(t.name)) continue;
+        names.set(t.name, {
           id: t.id,
           name: t.name,
           state: t.state,
@@ -780,7 +779,25 @@
         });
       }
     }
-    return map;
+    return { names, closureOf };
+  }
+
+  // `res` is an already-fetched /local/designer response, or the promise
+  // of one still in flight -- /local/designer is the most expensive read
+  // in the app, and the pages that draw gated buttons are the pages that
+  // were already fetching it.
+  async function designerIndex(res) {
+    try {
+      const r = await (res || fetchDesigner());
+      if (r && r.ok && r.data) return indexDesigner(r.data);
+    } catch (_e) {
+      /* fall through to the empty index */
+    }
+    return { names: new Map(), closureOf: new Map() };
+  }
+
+  async function designerNameIndex() {
+    return (await designerIndex()).names;
   }
 
   // A recipe name rendered in target purple, linked to its target page
@@ -789,7 +806,7 @@
   // I can see").
   function errName(name, index) {
     const hit = index && index.get(name);
-    if (!hit) return h("span", { class: "mono err-name" }, name);
+    if (!hit) return h("span", { class: "mono" }, name);
     const title = [
       `state: ${hit.state}`,
       `closure: ${hit.closure}`,
@@ -904,11 +921,32 @@
             { name },
             ` needs ${unmet.length} library interfaces that ${repo} does not provide yet.`,
           ]);
-    // The provider we would send them to. Only the first unmet soname
-    // gets a jump: with several, the operator needs the list, not a
-    // arbitrary one of them.
-    let hit = null;
-    if (unmet.length) {
+    // Who ships each unmet soname, read off the closure's candidate
+    // manifests. This is the whole shortcut: the answer to "what has to
+    // land first" is a name the refusal does not contain and the soname
+    // does not imply (libKF6ConfigCore.so.6 ships in kconfig), so it is
+    // looked up rather than guessed. Ordered so a member with a proposal
+    // waiting -- the one an operator can act on now -- comes first.
+    const provs = sonameProvidersFor((index.get(name) || {}).closure);
+    const providersOf = (soname) => {
+      const who = (provs && provs.get(soname)) || [];
+      return who
+        .map((n) => index.get(n))
+        .filter(Boolean)
+        .sort((a, b) => (b.proposal ? 1 : 0) - (a.proposal ? 1 : 0));
+    };
+    const blockers = [];
+    for (const u of unmet) {
+      u.providers = providersOf(u.soname);
+      for (const hitp of u.providers) {
+        if (!blockers.some((b) => b.id === hitp.id)) blockers.push(hitp);
+      }
+    }
+    // The jump. A resolved provider beats the name guess below it, which
+    // hits 1 candidate in 48 on a live closure -- kept only as the answer
+    // for an instance whose provider map could not be read.
+    let hit = blockers.find((b) => b.proposal) || blockers[0] || null;
+    if (!hit && unmet.length) {
       for (const stem of sonameStems(unmet[0].soname)) {
         if (index.has(stem)) {
           hit = index.get(stem);
@@ -921,28 +959,58 @@
     // once something is there to compare it against.
     const facts = unmet.map((u) => [
       u.soname,
-      !u.floor || u.have === "no provider"
-        ? `no provider in ${repo}`
-        : `needs interface >= ${u.floor}, ${repo} has ${u.have}`,
+      [
+        !u.floor || u.have === "no provider"
+          ? `no provider in ${repo}`
+          : `needs interface >= ${u.floor}, ${repo} has ${u.have}`,
+        u.providers.length ? " -- ships in " : null,
+        u.providers.map((x, i) => [i ? ", " : null, errName(x.name, index)]),
+      ],
     ]);
-    const next = [
-      "Promote the package that provides ",
-      unmet.length === 1 ? unmet[0].soname : "each of these",
-      " first, then accept ",
-      errName(name, index),
-      " again. In a staged closure it is enough to accept the provider's proposal into this same closure -- the batch flushes together, so the provider never has to reach ",
-      repo,
-      " on its own.",
-    ];
+    // Naming them is the point, so the step names them. Without a
+    // provider map it falls back to the shape it had: what to do, minus
+    // who to do it to.
+    const nameList = (nodes) =>
+      nodes.map((x, i) => [i ? (i === nodes.length - 1 ? " and " : ", ") : null, x]);
+    const gotoWhy = (target) => {
+      const u = unmet.find((x) => x.providers.includes(target));
+      return u ? `ships ${u.soname}` : `likely provider of ${unmet[0].soname}`;
+    };
+    const next = blockers.length
+      ? [
+          "Accept ",
+          nameList(blockers.map((b) => errName(b.name, index))),
+          " in this closure first, then accept ",
+          errName(name, index),
+          " again -- the batch flushes together, so a provider accepted here never has to reach ",
+          repo,
+          " on its own.",
+        ]
+      : [
+          "Promote the package that provides ",
+          unmet.length === 1 ? unmet[0].soname : "each of these",
+          " first, then accept ",
+          errName(name, index),
+          " again. In a staged closure it is enough to accept the provider's proposal into this same closure -- the batch flushes together, so the provider never has to reach ",
+          repo,
+          " on its own.",
+        ];
     return {
       reason,
       facts,
       next,
-      tip:
-        unmet.length === 1
+      tip: blockers.length
+        ? [
+            "Accept ",
+            nameList(blockers.map((b) => errName(b.name, index))),
+            " in this closure first, then accept ",
+            errName(name, index),
+            " again.",
+          ]
+        : unmet.length === 1
           ? `Promote a package that provides ${unmet[0].soname} into ${repo} or into this closure, then accept again.`
           : `Promote the providers of these ${unmet.length} interfaces first, then accept again.`,
-      goto: hit ? errGoto(hit, `likely provider of ${unmet[0].soname}`) : null,
+      goto: hit ? errGoto(hit, gotoWhy(hit)) : null,
       note: "The soname major is unchanged, so the dependency graph cannot see this gap on its own -- that is why the refusal comes at accept time rather than at build time.",
       raw: p.raw,
     };
@@ -1250,7 +1318,10 @@
   // dialog they would have got by clicking it -- links, jump and all --
   // without the pointless round trip.
   async function explainGateRefusal(gate) {
-    return errExplain(explainSpec(parseGateRefusal(gate), await designerNameIndex()));
+    // The views that draw a gated button prefill the index; a page that
+    // somehow has one without it still gets links, one fetch later.
+    const index = designerNames.size ? designerNames : await designerNameIndex();
+    return errExplain(explainSpec(parseGateRefusal(gate), index));
   }
 
   // A decision-action button. On click it runs `run()` (which POSTs
@@ -1327,11 +1398,28 @@
   // because it greys the wrong rows and green-lights the ones that fail.
   let proposalGates = new Map();
 
+  // What the soname-abi explanation needs to turn the soname a refusal
+  // names into the closure member that ships it: closure -> soname ->
+  // recipe names, from dispatch-web's own walk of the candidate
+  // manifests. Module-scoped for the same reason `proposalGates` is --
+  // the hover card is built synchronously on hover, so anything it needs
+  // has to already be here.
+  let sonameProviders = new Map();
+
+  // Names, for the same reason. A thrown refusal can still fetch its own
+  // index (any page can throw); a card cannot, so the views that draw
+  // gated buttons fill this first.
+  let designerNames = new Map();
+
+  function sonameProvidersFor(closureName) {
+    return (closureName && sonameProviders.get(closureName)) || null;
+  }
+
   // Empty map on any failure -- no token, designer down, old build
   // without the route. Unknown must render as "not known to be blocked":
   // a wrong grey blocks work that would have succeeded, while a missing
   // grey costs one click and the error that was already there.
-  async function refreshProposalGates(closureName) {
+  async function refreshProposalGates(closureName, designerRes) {
     const q = closureName ? `?closure=${encodeURIComponent(closureName)}` : "";
     try {
       const r = await apiGet(`/designer/v1/proposal-gates${q}`);
@@ -1341,6 +1429,36 @@
     } catch (_e) {
       proposalGates = new Map();
     }
+    await refreshGateContext(designerRes);
+  }
+
+  // The names and provider maps the refusals above resolve against.
+  // Only the closures that actually hold a gated proposal get a map:
+  // each one is a store walk, and on a live instance that is one
+  // closure, not the hundred on disk. Every failure degrades to an
+  // empty map, which renders as the unlinked prose this replaced.
+  async function refreshGateContext(designerRes) {
+    const { names, closureOf } = await designerIndex(designerRes);
+    designerNames = names;
+    const want = new Set();
+    for (const g of proposalGates.values()) {
+      const c = closureOf.get(g.target_id);
+      if (c) want.add(c);
+    }
+    const maps = new Map();
+    await Promise.all(
+      [...want].map(async (c) => {
+        try {
+          const r = await apiGet(
+            `/local/designer/soname-providers?closure=${encodeURIComponent(c)}`,
+          );
+          maps.set(c, new Map(Object.entries((r && r.providers) || {})));
+        } catch (_e) {
+          /* no map for this closure -- the explanation stays unlinked */
+        }
+      }),
+    );
+    sonameProviders = maps;
   }
 
   // The hover card on a gated approve: the dialog's spine -- what is
@@ -1349,15 +1467,20 @@
   // to five sentences of prose, and the browser renders them as one
   // unbroken block with no way to mark the part that matters.
   //
-  // Built against an empty name index on purpose. The card is inert
-  // (`pointer-events: none`, or it would flicker as the pointer crossed
-  // into it), so every name renders as text -- a link nothing can click
-  // is worse than no link, and the clickable copy is one click away in
-  // the dialog.
+  // The card is reachable, not inert: the whole value of naming the
+  // member that has to land first is being able to go there, and making
+  // that cost a click into the dialog first is the loop this shortens.
+  // Reachable means it must survive the pointer crossing the gap between
+  // button and card, hence the grace period below rather than a plain
+  // mouseleave.
   const GATE_TIP_FACTS = 3;
 
+  // Long enough to cross a 6px gap with a normal hand, short enough
+  // that a card left behind does not read as stuck.
+  const GATE_TIP_GRACE_MS = 240;
+
   function gateTipNode(gate) {
-    const spec = explainSpec(parseGateRefusal(gate), new Map());
+    const spec = explainSpec(parseGateRefusal(gate), designerNames);
     const all = spec.facts || [];
     const shown = all.slice(0, GATE_TIP_FACTS);
     const hidden = all.length - shown.length;
@@ -1398,11 +1521,27 @@
   // viewport either way.
   let gateTip = null;
 
+  let gateTipTimer = null;
+
   function hideGateTip() {
+    clearTimeout(gateTipTimer);
+    gateTipTimer = null;
     if (!gateTip) return;
     gateTip.node.remove();
     gateTip.btn.removeAttribute("aria-describedby");
     gateTip = null;
+  }
+
+  // Leaving the button does not close the card -- the pointer is usually
+  // on its way into it. Entering either one cancels the close.
+  function scheduleHideGateTip() {
+    clearTimeout(gateTipTimer);
+    gateTipTimer = setTimeout(hideGateTip, GATE_TIP_GRACE_MS);
+  }
+
+  function keepGateTip() {
+    clearTimeout(gateTipTimer);
+    gateTipTimer = null;
   }
 
   function showGateTip(btn, node) {
@@ -1455,12 +1594,18 @@
       if (!node) {
         node = gateTipNode(gate);
         node.id = `gate-tip-${++gateTipSeq}`;
+        node.addEventListener("mouseenter", keepGateTip);
+        node.addEventListener("mouseleave", scheduleHideGateTip);
       }
       showGateTip(btn, node);
     };
     btn.addEventListener("mouseenter", show);
     btn.addEventListener("focus", show);
-    btn.addEventListener("mouseleave", hideGateTip);
+    btn.addEventListener("mouseleave", scheduleHideGateTip);
+    // Keyboard focus leaving the button closes it outright: there is no
+    // pointer in flight to wait for, and tabbing into the card's links
+    // is what `focusout` on the card would have to allow -- the dialog
+    // is the keyboard path, and it is one Enter away.
     btn.addEventListener("blur", hideGateTip);
     return btn;
   }
@@ -7181,8 +7326,8 @@
     }
   }
 
-  async function loadDesignerInto(slot, render) {
-    const res = await fetchDesigner();
+  async function loadDesignerInto(slot, render, pre) {
+    const res = await (pre || fetchDesigner());
     clear(slot);
     if (!res.ok && res.status === 404) {
       slot.appendChild(h("p", { class: "empty" }, `no local designer: ${res.reason}`));
@@ -7202,8 +7347,9 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     // Unfiltered: this page's pending-proposal table spans every closure.
-    await refreshProposalGates(null);
-    await loadDesignerInto(slot, renderDesigner);
+    const dz = fetchDesigner();
+    await refreshProposalGates(null, dz);
+    await loadDesignerInto(slot, renderDesigner, dz);
     return root;
   }
 
@@ -7253,7 +7399,8 @@
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
-    const [dz] = await Promise.all([fetchDesigner(), refreshProposalGates(name)]);
+    const dzp = fetchDesigner();
+    const [dz] = await Promise.all([dzp, refreshProposalGates(name, dzp)]);
     clear(slot);
     if (!dz.ok) {
       slot.appendChild(

@@ -2006,13 +2006,12 @@ a.act:hover { border-color: var(--fg-mute); }
    the dialog above -- what is wrong, the facts, the step -- narrowed to
    something that can sit over a dense table. Fixed-positioned and
    parented to <body>, because the action cell it belongs to is inside a
-   table that clips its own overflow. Inert: the pointer never enters it,
-   or it would flicker on the way in, so the links and the raw server
-   message stay in the dialog a click away. */
+   table that clips its own overflow. Hoverable, so the member that has
+   to land first can be clicked straight from the card; the raw server
+   message and the jump button stay in the dialog. */
 .gate-tip {
   position: fixed;
   z-index: 30; /* over the nav menu (20), under a modal (100) */
-  pointer-events: none;
   max-width: 34em;
   display: flex;
   flex-direction: column;
@@ -2060,11 +2059,13 @@ a.act:hover { border-color: var(--fg-mute); }
 .gate-tip-facts { padding: 0.35em 0.5em; font-size: 0.95em; }
 .gate-tip-more { color: var(--fg-mute); font-style: italic; }
 .gate-tip-foot { color: var(--fg-mute); font-size: 0.9em; }
-/* In the dialog an unlinked recipe name is deliberately plain -- the
-   absence of a link says "not in a closure I can see". The card has no
-   links at all, so the same spans are free to carry the target hue every
-   other surface gives a recipe. */
-.gate-tip .err-name { color: var(--c-target); }
+/* Names in the card follow the same rule as in the dialog: a linked one
+   carries the target hue from .id-target, an unlinked one stays plain
+   mono, and the difference is the information -- purple means there is
+   somewhere to go. The card only adds a hover affordance, since an
+   underline under every name would be more texture than signal. */
+.gate-tip a { text-decoration: none; }
+.gate-tip a:hover { text-decoration: underline; }
 .modal-action .modal-foot {
   display: flex;
   justify-content: flex-end;
