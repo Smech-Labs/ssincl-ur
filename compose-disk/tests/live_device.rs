@@ -538,6 +538,10 @@ fn installs_into(shape: RootShape, mkfs: (&str, &str), fstype: &str, subvol: Opt
         esp_bytes: ESP_BYTES,
         root: shape,
         target: ImageTarget::Device(lo.dev.clone()),
+        // for_root, so the cmdline that lands on the disk is the one this
+        // shape needs. The installer supplies its own and that is where this
+        // went wrong once; see the cmdline assertion below.
+        guest: Some(compose_disk::GuestConfig::for_root(shape)),
         ..DiskImageSpec::default()
     };
     let repo = RepoIndex::new();
@@ -571,11 +575,28 @@ fn installs_into(shape: RootShape, mkfs: (&str, &str), fstype: &str, subvol: Opt
     run("mount", &["-t", fstype, "-o", &opts, &node, &check_s]);
     let marker = std::fs::read(check.join("usr/bin/marker"));
     let home_in_root = check.join("home/someone").exists();
+    let cmdline = std::fs::read_to_string(check.join("etc/kernel/cmdline"));
     let _ = Command::new("umount").arg(&check).output();
     assert_eq!(
         marker.expect("the marker is on the root filesystem"),
         b"composed\n"
     );
+
+    // The kernel is told what this filesystem is, on the disk, in the shape
+    // it will be read in. Without it a root carrying mount data is offered to
+    // every filesystem in turn and dies in the first that refuses the
+    // parameter -- `ext3: unknown parameter subvol`, and a hung first boot.
+    let cmdline = cmdline.expect("the guest facts were written to the installed root");
+    assert!(
+        cmdline.contains(&format!("rootfstype={fstype}")),
+        "the installed cmdline names no filesystem: {cmdline}"
+    );
+    if let Some(s) = subvol {
+        assert!(
+            cmdline.contains(&format!("rootflags={s}")),
+            "the installed cmdline names no subvolume: {cmdline}"
+        );
+    }
 
     if subvol.is_some() {
         assert!(

@@ -171,9 +171,13 @@ systemd-boot + UEFI.
 **what compose-disk builds today**: a single writable root, the Milestone A
 shape that boots. `btrfs` is the one with structure -- `/` is the `@`
 subvolume and `/home` is `@home`, the names grub-btrfs, snapper and timeshift
-expect -- and it is the one whose `cmdline` must carry `rootflags=subvol=@`,
-since with no initramfs that is the only channel naming the subvolume that is
-root. `xfs` grows onto a larger medium and can never be shrunk back, which
+expect -- and it is the one whose `cmdline` must carry both
+`rootflags=subvol=@`, since with no initramfs that is the only channel naming
+the subvolume that is root, and `rootfstype=btrfs`, since mount data is
+filesystem-specific and a kernel told no type offers `subvol=@` to every
+filesystem it has, failing on the first that does not understand it rather
+than trying the next. `xfs` names its type for the same reason; `ext4` needs
+neither. `xfs` grows onto a larger medium and can never be shrunk back, which
 constrains nothing here because nothing shrinks a root. `erofs` is the spec
 layout (signed read-only `/usr` + writable `/etc`,`/var`) and is still
 scaffold, so an image asking for it is refused by name rather than silently

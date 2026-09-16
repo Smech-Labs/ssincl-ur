@@ -65,6 +65,17 @@ impl RootShape {
     pub fn is_writable(self) -> bool {
         !matches!(self, RootShape::ReadOnlyErofs)
     }
+
+    /// The name the kernel knows this filesystem by, as `rootfstype=` spells
+    /// it.
+    pub fn fs_name(self) -> &'static str {
+        match self {
+            RootShape::WritableExt4 => "ext4",
+            RootShape::WritableXfs => "xfs",
+            RootShape::WritableBtrfs => "btrfs",
+            RootShape::ReadOnlyErofs => "erofs",
+        }
+    }
 }
 
 /// The machine-id an image carries, which is also its default BLS entry
@@ -267,6 +278,20 @@ fn names_root_subvol(cmdline: &str) -> bool {
         .any(|v| v.split(',').any(|o| o == format!("subvol={BTRFS_ROOT_SUBVOL}")))
 }
 
+/// The filesystem a cmdline's `rootfstype=` names, if it names one.
+fn names_root_fstype(cmdline: &str) -> Option<&str> {
+    cmdline
+        .split_whitespace()
+        .find_map(|t| t.strip_prefix("rootfstype="))
+}
+
+/// Whether a cmdline hands the kernel filesystem-specific mount data.
+fn carries_root_mount_data(cmdline: &str) -> bool {
+    cmdline
+        .split_whitespace()
+        .any(|t| t.starts_with("rootflags="))
+}
+
 /// fstab, machine-id, the kernel cmdline and boot-manager's own config.
 fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
     let etc = staging.join("etc");
@@ -289,6 +314,36 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
              rootflags=subvol={BTRFS_ROOT_SUBVOL} to: {}",
             cfg.cmdline
         )));
+    }
+
+    // rootflags= is mount data only the filesystem it was written for
+    // understands. A kernel told no rootfstype= walks /proc/filesystems
+    // offering it to each filesystem in turn, and an unknown parameter there
+    // is fatal rather than a reason to try the next one -- so a btrfs root
+    // carrying rootflags=subvol=@ and no type dies in ext3, several
+    // filesystems before btrfs is reached.
+    if carries_root_mount_data(&cfg.cmdline) && names_root_fstype(&cfg.cmdline).is_none() {
+        return Err(Error::Layout(format!(
+            "this cmdline carries rootflags= but names no rootfstype=, so the kernel offers \
+             the mount data to every filesystem it has and fails on the first one that does \
+             not understand it, long before {}; add rootfstype={} to: {}",
+            cfg.root.fs_name(),
+            cfg.root.fs_name(),
+            cfg.cmdline
+        )));
+    }
+
+    // A type that disagrees with the filesystem actually made is the same
+    // failure arriving by a shorter route.
+    match names_root_fstype(&cfg.cmdline) {
+        Some(named) if named != cfg.root.fs_name() => {
+            return Err(Error::Layout(format!(
+                "this cmdline names rootfstype={named} and the root being composed is {}: {}",
+                cfg.root.fs_name(),
+                cfg.cmdline
+            )));
+        }
+        _ => {}
     }
 
     let fstab = match cfg.root {
@@ -941,6 +996,42 @@ mod tests {
         let c = cmdline_for(RootShape::WritableXfs);
         assert!(c.contains("rootfstype=xfs"), "{c}");
         assert!(!c.contains("rootflags="), "xfs needs no mount data: {c}");
+    }
+
+    /// A cmdline can carry the subvolume and still not boot. Composed with
+    /// no rootfstype=, the kernel offered subvol=@ to ext3 first and stopped
+    /// there -- `ext3: unknown parameter subvol`, and a hang. The descriptor
+    /// that did it came from the installer, which is why this is refused here
+    /// rather than trusted to the caller.
+    #[test]
+    fn mount_data_with_no_filesystem_named_is_refused() {
+        let s = Scratch::new("nofstype");
+        let cfg = GuestConfig {
+            cmdline: format!(
+                "root=PARTUUID={ROOT_PARTUUID} rw rootflags=subvol={BTRFS_ROOT_SUBVOL} \
+                 console=tty0"
+            ),
+            ..GuestConfig::for_root(RootShape::WritableBtrfs)
+        };
+        let r = apply(&s.0, &cfg);
+        assert!(
+            matches!(&r, Err(Error::Layout(m)) if m.contains("rootfstype=btrfs")),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn a_cmdline_naming_a_filesystem_the_root_is_not_is_refused() {
+        let s = Scratch::new("wrongfstype");
+        let cfg = GuestConfig {
+            cmdline: format!("root=PARTUUID={ROOT_PARTUUID} rw rootfstype=ext4 console=tty0"),
+            ..GuestConfig::for_root(RootShape::WritableXfs)
+        };
+        let r = apply(&s.0, &cfg);
+        assert!(
+            matches!(&r, Err(Error::Layout(m)) if m.contains("rootfstype=ext4")),
+            "{r:?}"
+        );
     }
 
     /// Two entries over one partition, told apart only by `subvol=`, and the

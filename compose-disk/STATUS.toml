@@ -4,6 +4,30 @@ spec = "docs/components/compose-disk.md"
 progress_pct = 87
 last_updated = "2026-09-15"
 notes = """
+2026-09-15 (a cmdline carrying mount data must name its filesystem). A btrfs
+install off the medium composed cleanly and then hung on the first boot:
+btrfs loaded, then "ext3: unknown parameter subvol". The cmdline carried
+rootflags=subvol=@ and no rootfstype=, so the kernel walked /proc/filesystems
+offering the mount data to each filesystem in turn -- where an unknown
+parameter is fatal rather than a reason to try the next one -- and died in
+ext3, several filesystems before btrfs was reached. GuestConfig::for_root has
+always written rootfstype= beside the flags; what lost it is that pkg-cli's
+compose overwrites the whole cmdline with [guest].cmdline from the
+descriptor, and the installer that wrote that descriptor added only the
+subvolume token. Fixed on both sides: live-install now writes what
+cmdline_for would have (its own repo), and bake_boot_config refuses mount
+data with no rootfstype=, and a rootfstype= disagreeing with the shape being
+built.
+
+Verified: unit tests for both refusals; the xfs and btrfs live device installs
+now compose a for_root guest and assert that the cmdline on the installed
+disk names the filesystem. 12 live tests as root, none skipped.
+
+Worth knowing: bake_boot_config runs inside finalize, after the closure is
+extracted, so a descriptor that gets this wrong is refused only once the
+download has happened. Checking the cmdline against [disk].filesystem_root at
+prepare() would refuse it in the first second instead.
+
 2026-09-15 (an install generates its machine-id and its BLS token). The
 second half of the machine-id gap, and the ordering bootable-images.md calls
 load-bearing: pin the token, then blank the id. GuestConfig gains
