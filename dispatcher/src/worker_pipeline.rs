@@ -1297,6 +1297,35 @@ fn with_strip_toolchain(
     deps
 }
 
+/// The subset of the dev pass's staged manifests that may seed the
+/// inherited-pkgconfig harvest.
+///
+/// The dev pass installs `with_strip_toolchain(genuine_deps, strip)`, so its
+/// `installed` set covers the recipe's own `[build_deps]` closure AND the
+/// injected strip toolchain. `inherited_pkgconfig_reqs` requires that only the
+/// recipe's own deps reach it: elfutils/dev carries `pkgconfig:liblzma`, so
+/// letting the injected copy through harvests liblzma as if the recipe had
+/// named elfutils, and any build whose deps do not otherwise stage
+/// `liblzma.pc` fails the `-sys` resolve outright. That wedged every base
+/// build from the moment elfutils 0.196-1 -- the first release whose autodep
+/// picked up that require -- reached the floor; builds before it passed
+/// because 0.195-11 and earlier declare no pkgconfig requires at all.
+///
+/// A recipe that genuinely names elfutils keeps it, which is the documented
+/// way to ask for liblzma's `.pc` chain.
+fn dev_pass_declared(
+    staged: &[pkg_format::Manifest],
+    genuine_deps: &[String],
+    strip: autobuilder_core::StripPolicy,
+) -> Vec<pkg_format::Manifest> {
+    let injected = strip.is_on() && !genuine_deps.iter().any(|d| d == STRIP_TOOLCHAIN_PKG);
+    staged
+        .iter()
+        .filter(|m| !(injected && m.package.name == STRIP_TOOLCHAIN_PKG))
+        .cloned()
+        .collect()
+}
+
 /// Pins with the recipe's own **self-pin** and every **injected build tool**
 /// dropped, so those names resolve to the newest available build (soft) instead
 /// of hard-pinning to a bumped-but-unbuilt closure N-V-R.
@@ -1733,7 +1762,12 @@ fn assemble_sysroot_if_needed(
         total_bytes += summary1.bytes_extracted;
         seed_installed.extend(summary1.installed.iter().cloned());
         let staged1 = collect_closure_manifests(&summary1.installed, &chain);
-        declared_manifests.extend(staged1.iter().cloned());
+        // `cross_deps` is `genuine_deps` plus the INJECTED strip toolchain, so
+        // filter the latter back out before it can seed the inherited-pkgconfig
+        // harvest -- see `dev_pass_declared`. `closure_manifests` still takes
+        // the full set: the toolchain is genuinely staged, it just is not a
+        // thing the recipe asked for.
+        declared_manifests.extend(dev_pass_declared(&staged1, &genuine_deps, strip));
         closure_manifests.extend(staged1);
     }
 
@@ -5409,6 +5443,83 @@ mod tests {
         );
         // Staged (injected tool), but NOT declared.
         assert!(inherited_pkgconfig_reqs(&[], &[elfutils]).is_empty());
+    }
+
+    /// The dev pass stages `genuine_deps` + the injected strip toolchain in one
+    /// go, so the caller has to put the toolchain back out of `declared`. It did
+    /// not, and every base build wedged once elfutils 0.196-1 reached the floor.
+    /// The test above only ever proved the callee behaves given a correct
+    /// `declared`; these cover the split itself.
+    #[test]
+    fn dev_pass_declared_drops_the_injected_strip_toolchain() {
+        use pkg_format::Capability;
+        let elfutils = manifest_with_deps(
+            "elfutils",
+            "dev",
+            "0.196",
+            1,
+            &[(Capability::pkgconfig("liblzma"), "")],
+            &[Capability::pkgconfig("libelf")],
+        );
+        let gmp = manifest_with_deps("gmp", "dev", "6.3.0", 1, &[], &[Capability::pkgconfig("gmp")]);
+        let staged = vec![elfutils, gmp.clone()];
+        // coreutils: declares openssl + gmp, never elfutils.
+        let genuine = vec!["openssl".to_string(), "gmp".to_string()];
+        let declared =
+            dev_pass_declared(&staged, &genuine, autobuilder_core::StripPolicy::Separate);
+        assert_eq!(
+            declared.iter().map(|m| m.package.name.as_str()).collect::<Vec<_>>(),
+            vec!["gmp"],
+        );
+        // The wedge itself: liblzma must not be harvested from the injected copy.
+        assert!(inherited_pkgconfig_reqs(&declared, &staged).is_empty());
+        // ... and it very much would be without the filter.
+        assert_eq!(
+            inherited_pkgconfig_reqs(&staged, &[gmp]),
+            vec!["pkgconfig:liblzma".to_string()],
+        );
+    }
+
+    #[test]
+    fn dev_pass_declared_keeps_elfutils_when_the_recipe_names_it() {
+        use pkg_format::Capability;
+        let elfutils = manifest_with_deps(
+            "elfutils",
+            "dev",
+            "0.196",
+            1,
+            &[(Capability::pkgconfig("liblzma"), "")],
+            &[Capability::pkgconfig("libelf")],
+        );
+        let staged = vec![elfutils];
+        // elfutils' own recipe declares xz; a consumer naming elfutils is
+        // asking for its .pc chain and must keep getting it.
+        let genuine = vec!["elfutils".to_string()];
+        let declared =
+            dev_pass_declared(&staged, &genuine, autobuilder_core::StripPolicy::Separate);
+        assert_eq!(declared.len(), 1);
+        assert_eq!(
+            inherited_pkgconfig_reqs(&declared, &declared),
+            vec!["pkgconfig:liblzma".to_string()],
+        );
+    }
+
+    #[test]
+    fn dev_pass_declared_is_a_passthrough_when_strip_is_off() {
+        use pkg_format::Capability;
+        // Strip off means nothing was injected, so anything staged under the
+        // name is there because the recipe asked for it.
+        let elfutils = manifest_with_deps(
+            "elfutils",
+            "dev",
+            "0.196",
+            1,
+            &[(Capability::pkgconfig("liblzma"), "")],
+            &[Capability::pkgconfig("libelf")],
+        );
+        let staged = vec![elfutils];
+        let declared = dev_pass_declared(&staged, &[], autobuilder_core::StripPolicy::Off);
+        assert_eq!(declared.len(), 1);
     }
 
     #[test]
