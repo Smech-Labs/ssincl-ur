@@ -507,6 +507,10 @@ fn router(
             "/local/designer/targets/{id}",
             get(serve_local_designer_target),
         )
+        .route(
+            "/local/designer/soname-providers",
+            get(serve_local_soname_providers),
+        )
         .with_state(local_designer.clone());
     let local_pkg = Router::new()
         .route("/local/packages", get(serve_local_packages))
@@ -930,6 +934,55 @@ async fn serve_local_candidates(State(ld): State<LocalDesigner>) -> Response {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "candidates", &reason),
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct SonameProvidersQuery {
+    /// The closure whose store to read. Required: the map is only
+    /// meaningful per closure ("is the provider in *this* batch"), and a
+    /// union across every closure on disk would walk gigabytes to answer
+    /// a question nobody asked.
+    closure: Option<String>,
+}
+
+/// `GET /local/designer/soname-providers?closure=<name>` -- soname -> the
+/// recipes in that closure whose candidate build ships it.
+///
+/// Read by the review surface when the soname-abi gate has already
+/// refused a candidate, to turn the soname the refusal names into a link
+/// to the proposal that would clear it. It reports who provides what and
+/// nothing else: the verdict stays designer's, from its own gate chain.
+async fn serve_local_soname_providers(
+    State(ld): State<LocalDesigner>,
+    Query(q): Query<SonameProvidersQuery>,
+) -> Response {
+    // The parameter is checked before the configuration, unlike the
+    // routes above: a malformed request is malformed whatever this server
+    // was launched with, and answering `?closure=../../etc` with a 404
+    // would tell whoever sent it that the closure merely does not exist.
+    let Some(closure) = q.closure.as_deref() else {
+        return json_error_static(
+            StatusCode::BAD_REQUEST,
+            "closure required",
+            "pass ?closure=<name>: the provider map is per closure store",
+        );
+    };
+    if !repo_layout::is_safe_path_component(closure) {
+        return json_error_static(
+            StatusCode::BAD_REQUEST,
+            "bad closure name",
+            "the closure name is joined onto the closures root, so it must be a single safe path component",
+        );
+    }
+    let Some(root) = ld.closures_root.as_deref() else {
+        return json_error_static(
+            StatusCode::NOT_FOUND,
+            "local designer not configured",
+            "dispatch-web was launched without a data-dir, so there is no <data-dir>/designer/closures/ to read candidate manifests from",
+        );
+    };
+    let providers = crate::sonames::cached_closure_soname_providers(root, closure);
+    json_ok(&serde_json::json!({ "closure": closure, "providers": providers }))
 }
 
 async fn serve_local_designer_run_index(State(ld): State<LocalDesigner>) -> Response {

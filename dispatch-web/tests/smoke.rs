@@ -360,6 +360,33 @@ fn serve_data_dir_local_designer_run_index_route_is_registered_and_404s_when_abs
 }
 
 #[test]
+fn serve_data_dir_local_soname_providers_rejects_a_traversing_closure_name() {
+    // The closure name is joined onto the closures root to find the
+    // store, so the guard is the whole security story for this route.
+    // A missing name is 400 too -- the map is only meaningful per
+    // closure -- and both must land before any filesystem join.
+    let tmp = make_tree();
+    let mut cmd = Command::new(bin());
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
+
+    let traversal = wait_for_status(
+        &listen,
+        "/local/designer/soname-providers?closure=..%2F..%2Fetc",
+        Duration::from_secs(5),
+    );
+    let missing = wait_for_status(
+        &listen,
+        "/local/designer/soname-providers",
+        Duration::from_secs(5),
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(traversal.expect("traversing closure name"), 400);
+    assert_eq!(missing.expect("no closure name"), 400);
+}
+
+#[test]
 fn serve_data_dir_local_packages_404_when_absent() {
     let tmp = make_tree();
     let mut cmd = Command::new(bin());

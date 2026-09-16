@@ -29,6 +29,7 @@ mod scratch;
 mod search;
 mod server;
 mod sets;
+mod sonames;
 mod stages;
 mod supply_chain;
 mod topology;
