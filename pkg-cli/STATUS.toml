@@ -2,8 +2,48 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 89
-last_updated = "2026-09-11"
+last_updated = "2026-09-16"
 notes = """
+2026-09-16 (provenance rebuild: target arch came from the wrong output):
+`rebuild` derived the package-level target arch as
+`record.output.first().arch`. `[[output]]` is sorted by subpackage name, so
+that reads whichever subpackage sorts first alphabetically, not one that
+carries the arch. For a package whose first subpackage is `data` -- 147 of the
+1474 currently published, 164 counting other noarch-first shapes, 11% of the
+archive -- the replay ran with target_arch = "noarch", and
+`arch_detect::subpackage_arch` stamps that value onto every subpackage where
+it finds arch magic. libtirpc replayed as lib/debug/staticdev `noarch` against
+attested `x86_64` and reported 3 MISSING + 3 EXTRA: a total divergence report
+for a build whose payload bytes were fine. Worse than an error, because it
+reads as a reproducibility failure that is not one.
+
+Replaced with `record_target_arch`: the first non-noarch output names the
+build's arch (every arch-bearing output of one build shares it); an all-noarch
+package keeps noarch, which `subpackage_arch` never consults anyway since
+nothing in its tree carries arch magic; an output-less record keeps the old
+x86_64 fallback. 5 tests, including order-independence and the libtirpc shape.
+
+Still the inference buildroot-attestation.md flags under "Stop inferring build
+configuration from build output". The real fix is a target arch in the record
+header; this reads the outputs correctly in the meantime.
+
+Verified against the live repos: libtirpc 1.3.8-2 now replays with every
+coordinate correct -- 0 missing, 0 extra, 0 unverified, where it previously
+reported 3/3/3.
+
+That uncovered a real non-reproducibility the coordinate bug had been hiding,
+outside this crate and NOT fixed here: libtirpc/staticdev diverges because
+`ar` stamps the building user's uid/gid into every archive member (farm 989 vs
+replay 1000; mtime and mode match, SOURCE_DATE_EPOCH covers those).
+pkg-build/src/canonical.rs sets RANLIB="ranlib -D" but deliberately not the
+`ar` side, on the stated assumption that "Fedora's binutils ships with
+--enable-deterministic-archives". urlinux's own binutils 2.47.20260726 does
+not: plain `ar rcs` here writes uid/gid 1000 and honours SOURCE_DATE_EPOCH for
+mtime only, while `ar rcsD` zeroes all of it. The comment's stated safety net
+-- "the repro gate catches any package where that does not hold" -- cannot,
+because both of the gate's runs execute as the same uid. 117 current packages
+ship a staticdev. Toolchain fix, pre-wave: see REPRODUCIBILITY-AUDIT.md.
+
 2026-09-11 (bundle install installs onto the system): it extracted the
 bundle into --repo and called that done, which on a machine with
 configured repos is a dead end -- the chain shadows --repo entirely, so

@@ -759,6 +759,39 @@ fn restore_probe_policy(root: &Path, header: &pkg_format::provenance::Header) ->
     Ok(())
 }
 
+/// The package-level target arch to replay a record under.
+///
+/// `arch_detect::subpackage_arch` stamps a subpackage with this value whenever
+/// it finds arch magic among that subpackage's files, so getting it wrong
+/// renames every arch-bearing output the replay emits. `[[output]]` is sorted
+/// by subpackage name, which makes the first entry alphabetical rather than
+/// representative: reading the arch off it replays a package whose first
+/// subpackage is `data` -- 147 of the 1474 currently published -- under
+/// `noarch`, and re-emits its `lib`, `debug` and `staticdev` as `noarch` too.
+/// That reports as a wholesale MISSING/EXTRA divergence even when every
+/// payload byte matches, which is worse than an error: it looks like a
+/// reproducibility failure and is not one.
+///
+/// Every arch-bearing output of a build carries that build's one target arch,
+/// so the first non-`noarch` output names it. A package with no arch-bearing
+/// output has no arch to recover, and needs none: nothing in its tree carries
+/// arch magic, so `subpackage_arch` never reaches for this value.
+///
+/// This remains the inference `docs/design/buildroot-attestation.md` flags
+/// under "Stop inferring build configuration from build output" -- build
+/// configuration recovered from build results. The real fix is a target arch
+/// in the record header; until a schema carries one, this at least reads the
+/// outputs correctly instead of trusting their sort order.
+fn record_target_arch(outputs: &[pkg_format::provenance::OutputRef]) -> String {
+    outputs
+        .iter()
+        .map(|o| o.arch.as_str())
+        .find(|a| *a != "noarch")
+        .or_else(|| outputs.first().map(|o| o.arch.as_str()))
+        .unwrap_or("x86_64")
+        .to_string()
+}
+
 pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     // Target is a pkg-meta PATH when it names an existing file, else an
     // installed package NAME whose build we locate -- locally under --repo, or
@@ -822,11 +855,7 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
         )));
     }
 
-    let arch = record
-        .output
-        .first()
-        .map(|o| o.arch.clone())
-        .unwrap_or_else(|| "x86_64".to_string());
+    let arch = record_target_arch(&record.output);
 
     // Scratch layout: sysroot / cache / build all under one work dir, so
     // --keep or the temp cleanup is a single subtree.
@@ -2497,6 +2526,69 @@ mod tests {
             repo_root_for(base, "Buildroot-1.5"),
             PathBuf::from("/data/repo/Buildroot-1.5")
         );
+    }
+
+    fn out_arch(subpkg: &str, arch: &str) -> OutputRef {
+        OutputRef {
+            name: "libtirpc".into(),
+            subpkg: subpkg.into(),
+            version: "1.3.8".into(),
+            release: 2,
+            arch: arch.into(),
+            payload_sha256: "00".repeat(32),
+        }
+    }
+
+    /// The bug this helper exists for. `[[output]]` is sorted by subpackage, so
+    /// libtirpc's first entry is `data`, which is noarch -- reading the arch off
+    /// it replayed the build under `noarch` and re-stamped lib, debug and
+    /// staticdev as noarch, reporting 3 MISSING + 3 EXTRA against a build whose
+    /// payload bytes all matched.
+    #[test]
+    fn target_arch_ignores_a_leading_noarch_output() {
+        let outputs = vec![
+            out_arch("data", "noarch"),
+            out_arch("debug", "x86_64"),
+            out_arch("debugsrc", "noarch"),
+            out_arch("dev", "noarch"),
+            out_arch("lib", "x86_64"),
+            out_arch("man", "noarch"),
+            out_arch("staticdev", "x86_64"),
+        ];
+        assert_eq!(super::record_target_arch(&outputs), "x86_64");
+    }
+
+    /// The shape that happened to work before, and still must: `bin` sorts
+    /// first and carries the arch.
+    #[test]
+    fn target_arch_reads_an_arch_specific_first_output() {
+        let outputs = vec![out_arch("bin", "x86_64"), out_arch("man", "noarch")];
+        assert_eq!(super::record_target_arch(&outputs), "x86_64");
+    }
+
+    /// A genuinely arch-neutral package has no arch to recover. `noarch` is the
+    /// honest answer, and `subpackage_arch` never consults it anyway -- nothing
+    /// in the tree carries arch magic.
+    #[test]
+    fn target_arch_of_an_all_noarch_package_is_noarch() {
+        let outputs = vec![out_arch("data", "noarch"), out_arch("man", "noarch")];
+        assert_eq!(super::record_target_arch(&outputs), "noarch");
+    }
+
+    /// A record with no outputs is malformed; the replay host's arch is the
+    /// only defensible guess and matches what this did before.
+    #[test]
+    fn target_arch_falls_back_when_a_record_has_no_outputs() {
+        assert_eq!(super::record_target_arch(&[]), "x86_64");
+    }
+
+    /// Order independence: the arch is a property of the build, not of where
+    /// the arch-bearing output happens to sort.
+    #[test]
+    fn target_arch_does_not_depend_on_output_order() {
+        let a = vec![out_arch("data", "noarch"), out_arch("lib", "x86_64")];
+        let b = vec![out_arch("lib", "x86_64"), out_arch("data", "noarch")];
+        assert_eq!(super::record_target_arch(&a), super::record_target_arch(&b));
     }
 
     fn out(subpkg: &str, payload: &str) -> OutputRef {
