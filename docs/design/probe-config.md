@@ -629,15 +629,15 @@ Two levels, by cost:
   at startup, before any build. That line lands in the job's build
   log, so every build's audit trail names the flag contract that
   produced it.
-- **Provenance record (done, schema 6).** The per-build buildroot
+- **Provenance record (done, schema 7).** The per-build buildroot
   attestation ([`buildroot-attestation.md`](buildroot-attestation.md))
   carries the policy hash as `probe_policy_sha256`, and the policy
   *text* is published content-addressed under `policies/<sha>` so the
   hash resolves to bytes rather than being merely comparable. A
   consumer of the artifact, not just whoever holds the build log, can
-  now read and fetch the flag contract that produced it. Empty means
-  the build ran on the compiled-in default, which is in version
-  control at the record's `builder_version`.
+  now read and fetch the flag contract that produced it. Schema 7 pins
+  every policy including the compiled-in default; on schema 1-6 an
+  empty field is legacy and replay cannot verify which default ran.
 - **Manifest embed (deferred).** Embedding the pointer in the emitted
   pkg-meta itself -- so the policy is reachable without first resolving
   the provenance stub -- still needs a new provenance section in the

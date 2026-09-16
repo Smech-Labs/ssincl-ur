@@ -78,7 +78,7 @@ env_fingerprint   = "sha256:..."             # sha256 of pkg-build's canonical b
 winning_probe     = "make"                   # the probe that drove the build
 builder           = "ur"                     # schema 6: producing tool tree
 builder_version   = "v0.3.1-42-gda5cbbe3"    # schema 6: its version (audit, SBOM)
-probe_policy_sha256 = "..."                  # schema 6: the probes.toml the build ran under
+probe_policy_sha256 = "..."                  # schema 7: the probes.toml the build ran under
 
 [recipe]
 name          = "zstd"
@@ -319,36 +319,51 @@ returns -- it hashes the policy's *source text*, not the parsed structure, so
 the existing provenance stamp is the content address and no second hash is
 needed. `ProbePolicy::source_text()` retains those bytes for the publisher.
 
-**Landed (schema 6).** The policy is published content-addressed under
-`policies/<sha[:2]>/<sha[2:4]>/<sha>` (`repo_layout::policies_path`, a sixth
-sibling of `data/`, `provenance/`, `license-refs/`, `sources/` and `recipes/`)
-by `FilesystemPublisher::publish_probe_policy`, and pinned by the record's
-`probe_policy_sha256`. Two rules govern the field:
+**Landed (schema 6), tightened (schema 7).** The policy is published
+content-addressed under `policies/<sha[:2]>/<sha[2:4]>/<sha>`
+(`repo_layout::policies_path`, a sixth sibling of `data/`, `provenance/`,
+`license-refs/`, `sources/` and `recipes/`) by
+`FilesystemPublisher::publish_probe_policy`, and pinned by the record's
+`probe_policy_sha256`. Three rules govern the field:
 
-- **A builtin-equal policy stores nothing and records nothing.**
-  `ProbePolicy::is_builtin()` compares *content*, not where the policy was
-  loaded from, so a distro whose `probes.toml` happens to equal the default is
-  in the same position as a clone with no file at all. An empty
-  `probe_policy_sha256` on a schema-6 record therefore means "built on the
-  compiled-in default", which is in version control at the recorded
-  `builder_version` -- a complete answer, not a gap. On a schema 1-5 record the
-  same empty field means nothing was recorded. `pkg provenance verify` renders
-  the two differently for that reason.
+- **Every policy is pinned, including the builtin.** Schema 6 recorded
+  nothing for a builtin-equal policy, reasoning that its text is already in
+  version control at the recorded `builder_version`. That reasoning holds only
+  while `builder_version` names a reconstructible tree, and in practice it does
+  not: a `-dirty` builder names a tree nobody can rebuild, and a verifier that
+  never compares `builder_version` to its own replays under whatever default it
+  happens to have compiled in. Nor is the compiled-in default a fixed input --
+  its flag *ordering* moved twice over 2026-08/09, and `DW_AT_producer` records
+  the order verbatim, so a reorder alone is enough to break byte equality with
+  no flag set change at all. Pinning always costs one blob per repo rather than
+  one per record, because the store is content-addressed.
+- **An empty `probe_policy_sha256` is legacy, not a claim.** On a schema-6
+  record it means "built on the compiled-in default at the recorded
+  `builder_version`" -- the schema-6 rule, still honoured on read, but not
+  something replay can verify, so it warns. On a schema 1-5 record it means
+  nothing was ever recorded. On a schema-7 record it cannot occur: a reader
+  that sees one is looking at a malformed record.
 - **A publish failure still records the sha.** Unlike the recipe bundle, this
-  field cannot degrade to empty on error, because empty is not "unknown" here
-  -- it is a positive claim that the default was used. An unresolvable sha is
-  an incomplete store; an empty one is a false record.
+  field does not degrade to empty on error -- an unresolvable sha is an
+  incomplete store, an empty one is a false record.
 
 **Replay restores it (landed).** `pkg provenance rebuild` reads
 `policies/<sha>`, re-verifies the content address, parses and activates the
 policy before any build plan is rendered -- `ProbePolicy::active()` is what
 every probe renders through, so a late activation would leave earlier reads on
-the default. The three cases are deliberately distinct: a pinned sha whose blob
-is missing or corrupt is **fatal** (compiling under a different contract than
-the record attests is the exact bug this closes); an empty pin on a schema-6
-record is silent and correct (the build used the default, which is what
-`active()` already returns); an empty pin on an older record warns, because
-nothing was ever recorded and replay cannot know whether it diverges.
+the default. The cases are deliberately distinct:
+
+- A pinned sha equal to the verifier's *own* builtin fingerprint needs no blob
+  at all: `active()` already returns that policy, byte for byte. This is what
+  keeps ordinary replay offline-capable now that the builtin is pinned like
+  everything else, and it fails safe -- a verifier whose builtin has drifted
+  does not match the sha and falls through to the next case.
+- A pinned sha that is not the verifier's builtin is read from
+  `policies/<sha>`; a missing or corrupt blob is **fatal**, because compiling
+  under a different contract than the record attests is the exact bug this
+  closes.
+- An empty pin warns, on every schema that can carry one, because replay cannot
+  verify which default the build used.
 
 Inlining the policy text into the record was considered and rejected for the
 same reason the recipe is a bundle rather than inlined sections: it bloats

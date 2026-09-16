@@ -2,8 +2,54 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-09-01"
+last_updated = "2026-09-16"
 notes = """
+2026-09-16 (provenance schema 7: every probe policy is pinned): SCHEMA
+bumped 6 -> 7. Schema 6 recorded an empty `probe_policy_sha256` for a
+builtin-equal policy, on the grounds that the text was in version control at
+the record's `builder_version`. Two things break that: a `-dirty` builder
+names a tree nobody can rebuild (201 of the 386 packages published in the week
+to 2026-09-15 did), and the compiled-in default is not fixed -- its flag
+*ordering* moved over 2026-08/09, and `DW_AT_producer` records the order
+verbatim, so a reorder alone breaks byte equality with no flag set change.
+Traced from a real divergence: `less-704-7` replayed with identical codegen
+but a different build-id, the whole delta being 20 bytes of build-id note plus
+the 4-byte .gnu_debuglink CRC, both derived from a producer-string reorder.
+
+Empty is now legacy on every schema that can carry one, and impossible on 7.
+
+Cross-crate, maintainer-directed (the provenance format is pkg-format's, the
+writer and reader are not):
+  - pkg-format/src/provenance.rs -- SCHEMA = 7, field contract rewritten.
+  - dispatcher/src/worker_pipeline.rs -- `pin_probe_policy` no longer skips a
+    builtin-equal policy; publisher_fs doc updated. The store is
+    content-addressed and the publish idempotent, so the builtin costs one
+    blob per repo, not one per record.
+  - pkg-cli/src/cmd/provenance.rs -- `restore_probe_policy` gains a fast path
+    for a pin equal to the verifier's *own* builtin fingerprint (no blob
+    needed, replay stays offline-capable) which fails safe: a drifted builtin
+    does not match, falls through to the store, and refuses. An empty pin now
+    warns on schema 6 too, where it used to be silent -- that silence was the
+    bug. `policy_identity` renders three states, not two.
+  - autobuilder-core/src/probe_policy.rs -- `is_builtin` doc only; it is now
+    diagnostic (a build-log line) rather than the provenance rule.
+  - docs/design/buildroot-attestation.md (rules + replay contract),
+    probe-config.md, repo.md.
+
+Verified end to end against the live repos: `libwacom 2.20.0-2` (a schema-6
+record) now warns "pins no probe policy" where it was silent, and still
+rebuilds REPRODUCED 7/7 full-manifest. Tests: 2 new in dispatcher (builtin is
+pinned and published; the pin is the fingerprint a verifier can match), 4 in
+pkg-cli (no blob needed for our own builtin and the store is untouched; a
+drifted builtin refuses; schema-6 empty warns; policy_identity's three
+states). Workspace crates affected all green; no new clippy warning in any
+edited region.
+
+Not done here, from REPRODUCIBILITY-AUDIT.md: the `published` field still
+lacks `skip_serializing_if`, which fails the round-trip gate for every record
+predating it (23 of 278 installed, 31 of 1474 current). Same class of defect
+as this one -- a schema-added field whose default is serialized.
+
 2026-09-01 (first review of this crate, findings acted on): the crate was
 excluded from the 2026-07 sweep as a big-logic candidate and that pass never
 happened, so the format every other crate decodes through had never been

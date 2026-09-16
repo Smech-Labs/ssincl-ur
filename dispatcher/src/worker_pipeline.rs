@@ -2682,7 +2682,7 @@ fn format_installed(p: &pkg_sysroot::InstalledPackage, repo: &str) -> String {
 /// names the implementation, while `builder_version` names the build of it.
 const BUILDER: &str = "ur";
 
-/// Pin the flag contract (schema 6): the `probes.toml` this build ran under.
+/// Pin the flag contract (schema 7): the `probes.toml` this build ran under.
 /// Publishes the policy text via `publish` and returns the sha to record.
 ///
 /// Unlike the recipe and the sources, the policy is not in version control (it
@@ -2692,20 +2692,24 @@ const BUILDER: &str = "ur";
 ///
 /// Two rules, both load-bearing:
 ///
-/// - A **builtin-equal** policy publishes nothing and records nothing. Its text
-///   ships in the tree at the `builder_version` the record already carries, so
-///   a per-repo copy would be dead weight.
+/// - **Every policy is pinned, the builtin included.** Schema 6 skipped the
+///   builtin because its text ships in the tree at the recorded
+///   `builder_version` -- which only answers the question while that version
+///   names a rebuildable tree, and says nothing to a verifier that never
+///   compares it. The compiled-in default is not fixed either: reordering its
+///   flags changes `DW_AT_producer` and breaks byte equality on its own. The
+///   store is content-addressed, so pinning it costs one blob per repo.
 /// - A **publish failure records the sha anyway**, where the recipe-bundle path
-///   safely degrades to no pin. Empty here does not mean "unknown", it means
-///   "built on the compiled-in default", so degrading would make the record
-///   assert something false. An unresolvable sha is an incomplete store; an
-///   empty one is a wrong record.
+///   safely degrades to no pin. Empty is never a claim about which policy ran
+///   -- on schema 7 it cannot occur at all -- so degrading would make the
+///   record assert something false. An unresolvable sha is an incomplete store;
+///   an empty one is a wrong record.
 fn pin_probe_policy(
     policy: &autobuilder_core::ProbePolicy,
     publish: impl FnOnce(&str, &[u8]) -> Result<(), Error>,
 ) -> String {
     if policy.is_builtin() {
-        return String::new();
+        eprintln!("provenance: probe policy is the compiled-in default; pinning it anyway");
     }
     let sha = policy.fingerprint().to_string();
     if let Err(e) = publish(&sha, policy.source_text().as_bytes()) {
@@ -6000,18 +6004,37 @@ mod tests {
         );
     }
 
-    /// A policy byte-equal to the compiled-in default publishes nothing and
-    /// records nothing: its text is in version control at the recorded
-    /// builder_version, so an empty probe_policy_sha256 is a complete answer.
+    /// Schema 7: the compiled-in default is pinned and published like any other
+    /// policy. Schema 6 recorded nothing here, leaning on `builder_version` to
+    /// name a tree the text could be recovered from; that is not a promise a
+    /// `-dirty` builder can keep, and the default's flag *order* moves between
+    /// versions, which alone changes `DW_AT_producer`.
     #[test]
-    fn builtin_policy_pins_nothing_and_publishes_nothing() {
-        let mut published = false;
-        let sha = super::pin_probe_policy(autobuilder_core::ProbePolicy::builtin(), |_, _| {
-            published = true;
+    fn the_builtin_policy_is_pinned_and_published_like_any_other() {
+        let builtin = autobuilder_core::ProbePolicy::builtin();
+        let mut seen: Option<(String, Vec<u8>)> = None;
+        let sha = super::pin_probe_policy(builtin, |s, b| {
+            seen = Some((s.to_string(), b.to_vec()));
             Ok(())
         });
-        assert_eq!(sha, "");
-        assert!(!published, "the builtin default needs no policies/ blob");
+        let (pub_sha, bytes) = seen.expect("the builtin is published, not skipped");
+        assert_eq!(sha, builtin.fingerprint());
+        assert_eq!(pub_sha, sha);
+        assert_eq!(
+            bytes,
+            builtin.source_text().as_bytes(),
+            "the stored blob is the builtin policy verbatim"
+        );
+    }
+
+    /// The pin is what a verifier matches against its own builtin to decide
+    /// whether it needs the blob, so it has to be the fingerprint of the text
+    /// -- not a marker meaning "default".
+    #[test]
+    fn the_builtin_pin_is_the_fingerprint_a_verifier_can_match() {
+        let sha = super::pin_probe_policy(autobuilder_core::ProbePolicy::builtin(), |_, _| Ok(()));
+        assert!(!sha.is_empty(), "schema 7 never records an empty policy pin");
+        assert_eq!(sha, autobuilder_core::ProbePolicy::builtin().fingerprint());
     }
 
     #[test]

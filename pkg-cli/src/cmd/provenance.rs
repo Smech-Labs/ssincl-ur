@@ -307,17 +307,21 @@ fn builder_identity(h: &pkg_format::provenance::Header) -> String {
     }
 }
 
-/// The flag contract a build ran under. An empty `probe_policy_sha256` on a
-/// schema-6 record means the build used the compiled-in default -- which is in
-/// version control at the recorded builder version, so there is nothing to
-/// fetch. On an older record it means nothing was recorded at all. The two
-/// must not read the same: one is a complete answer, the other is a gap.
+/// The flag contract a build ran under. Schema 7 always pins it, so an empty
+/// `probe_policy_sha256` is legacy and never a complete answer. On a schema-6
+/// record it meant the build used the compiled-in default at the recorded
+/// builder version -- but that default is not fixed across versions, so it is
+/// an unverifiable claim rather than the settled one schema 6 took it for. On
+/// an older record nothing was recorded at all. The three must not read the
+/// same.
 fn policy_identity(h: &pkg_format::provenance::Header) -> String {
     if !h.probe_policy_sha256.is_empty() {
         return format!("{} (policies/)", abbrev(&h.probe_policy_sha256));
     }
-    if h.schema >= 6 {
-        "builtin default".to_string()
+    if h.schema >= 7 {
+        "MALFORMED: schema 7 pins every policy".to_string()
+    } else if h.schema == 6 {
+        "builtin default, unpinned (schema 6, unverifiable)".to_string()
     } else {
         "unrecorded (record predates schema 6)".to_string()
     }
@@ -699,26 +703,42 @@ fn load_pinned_policy(
 /// `docs/design/buildroot-attestation.md` documents ("Probe policy is an
 /// unpinned input, and it is already diverged").
 ///
-/// The three cases are distinct and only one is an error:
+/// The cases are distinct and only one is an error:
 ///
-/// - **A pinned sha** -- read `policies/<sha>`, re-verify the content address,
-///   parse and activate. A missing or corrupt blob is fatal: the record says
-///   which flags built this, and quietly compiling with different ones is the
-///   exact bug this exists to close.
-/// - **Empty on a schema-6 record** -- the build used the compiled-in default,
-///   which is what `active()` already returns. Correct, silent, nothing to do.
-/// - **Empty on an older record** -- nothing was ever recorded. Replay may
-///   diverge and cannot know; warn rather than fail, because those records are
-///   still worth rebuilding and refusing them helps no one.
+/// - **A pinned sha equal to our own builtin's fingerprint** -- `active()`
+///   already returns exactly those bytes, so there is nothing to load and no
+///   blob to fetch. This is what keeps ordinary replay offline-capable now that
+///   schema 7 pins the builtin like every other policy, and it fails safe: a
+///   verifier whose builtin has drifted does not match and falls to the next
+///   case, which is the whole point of pinning it.
+/// - **Any other pinned sha** -- read `policies/<sha>`, re-verify the content
+///   address, parse and activate. A missing or corrupt blob is fatal: the
+///   record says which flags built this, and quietly compiling with different
+///   ones is the exact bug this exists to close.
+/// - **Empty** -- legacy. On schema 1-5 nothing was ever recorded; on schema 6
+///   it meant "the compiled-in default at the recorded `builder_version`",
+///   which replay cannot verify, because that default is not fixed across
+///   versions. Both warn rather than fail: those records are still worth
+///   rebuilding, and refusing them helps no one. Schema 7 cannot produce one.
 fn restore_probe_policy(root: &Path, header: &pkg_format::provenance::Header) -> Result<(), Error> {
     let sha = header.probe_policy_sha256.as_str();
     if sha.is_empty() {
-        if header.schema < 6 {
-            eprintln!(
-                "rebuild: record predates schema 6 and pins no probe policy -- replaying with \
-                 the compiled-in default, which may differ from the flags this was built with"
-            );
-        }
+        eprintln!(
+            "rebuild: record (schema {}) pins no probe policy -- replaying with the \
+             compiled-in default, which may differ from the flags this was built with",
+            header.schema
+        );
+        return Ok(());
+    }
+
+    // The builtin is pinned from schema 7 on, so the overwhelmingly common
+    // replay names a policy this binary already has. Short-circuiting keeps it
+    // from needing a `policies/` blob it would only compare against itself.
+    if sha == autobuilder_core::ProbePolicy::builtin().fingerprint() {
+        eprintln!(
+            "rebuild: record pins probe policy {} -- the compiled-in default, already active",
+            abbrev(sha)
+        );
         return Ok(());
     }
 
@@ -1791,14 +1811,48 @@ mod tests {
         assert!(err.contains("not valid UTF-8"), "{err}");
     }
 
-    /// An empty pin on a schema-6 record is a complete answer: the build used
-    /// the compiled-in default, which is what active() already returns. No
-    /// store read, no activation, no error.
+    /// An empty pin on a schema-6 record is legacy: it meant "the compiled-in
+    /// default at the recorded builder_version", which replay cannot verify,
+    /// because that default is not fixed across versions. Warn and continue --
+    /// those records are still worth rebuilding.
     #[test]
-    fn restore_is_a_noop_for_a_schema_6_builtin_build() {
+    fn restore_warns_but_succeeds_for_a_schema_6_unpinned_build() {
         let td = tempfile::tempdir().unwrap();
         super::restore_probe_policy(td.path(), &hdr(6, "ur", "v0.3.1", ""))
-            .expect("builtin needs no restore");
+            .expect("an unpinned schema-6 policy is not fatal");
+    }
+
+    /// Schema 7 pins the builtin, so the common replay names a policy this
+    /// binary already has. It must resolve with no `policies/` blob anywhere --
+    /// otherwise pinning the builtin would make every offline replay depend on
+    /// fetching a blob it would only compare against itself.
+    #[test]
+    fn restore_needs_no_blob_when_the_pin_is_our_own_builtin() {
+        let td = tempfile::tempdir().unwrap();
+        let builtin = autobuilder_core::ProbePolicy::builtin().fingerprint();
+        super::restore_probe_policy(td.path(), &hdr(7, "ur", "v0.3.1", builtin))
+            .expect("our own builtin needs no store read");
+        assert!(
+            !td.path().join("policies").exists(),
+            "the fast path must not touch the store"
+        );
+    }
+
+    /// The safety half of that fast path, and the reason pinning the builtin is
+    /// worth doing at all: a verifier whose builtin has drifted from the
+    /// builder's does NOT match the pinned sha, so it falls through to the
+    /// store and refuses rather than silently compiling under its own default.
+    /// Schema 6 had no way to notice this.
+    #[test]
+    fn a_drifted_builtin_does_not_satisfy_the_pin() {
+        let td = tempfile::tempdir().unwrap();
+        let builtin = autobuilder_core::ProbePolicy::builtin().fingerprint();
+        let other = "ab".repeat(32);
+        assert_ne!(other, builtin, "fixture must differ from our builtin");
+        let err = super::restore_probe_policy(td.path(), &hdr(7, "ur", "v0.3.1", &other))
+            .expect_err("a pin we cannot satisfy is fatal")
+            .to_string();
+        assert!(err.contains("absent"), "refuses and says why: {err}");
     }
 
     /// An empty pin on an older record means nothing was recorded. Replay may
@@ -1836,17 +1890,24 @@ mod tests {
         );
     }
 
-    /// The distinction the field exists for: "built on the default" and "we
-    /// never recorded it" are different answers and must not render alike.
+    /// The distinction the field exists for. Schema 7 always pins, so an empty
+    /// field is legacy on every schema that can carry one -- and a schema-6
+    /// empty is an unverifiable claim, not the settled answer schema 6 read it
+    /// as. Three states, three renderings.
     #[test]
     fn policy_identity_separates_builtin_from_unrecorded() {
         assert_eq!(
             super::policy_identity(&hdr(6, "ur", "v0.3.1", "")),
-            "builtin default"
+            "builtin default, unpinned (schema 6, unverifiable)"
         );
         assert_eq!(
             super::policy_identity(&hdr(5, "", "", "")),
             "unrecorded (record predates schema 6)"
+        );
+        assert_eq!(
+            super::policy_identity(&hdr(7, "ur", "v0.3.1", "")),
+            "MALFORMED: schema 7 pins every policy",
+            "schema 7 cannot produce an empty pin; saying so beats rendering it as an answer"
         );
         let sha = "ab".repeat(32);
         let shown = super::policy_identity(&hdr(6, "ur", "v0.3.1", &sha));

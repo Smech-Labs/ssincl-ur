@@ -326,13 +326,17 @@ impl ProbePolicy {
 
     /// True when this policy is byte-identical to the compiled-in default.
     ///
-    /// The provenance rule rides on this: a builtin-equal policy needs no
-    /// `policies/<sha>` blob and records no `probe_policy_sha256`, because its
-    /// text is already in version control at the builder version the record
-    /// names. Comparing content rather than tracking where the policy was
-    /// loaded from is deliberate -- a distro whose `probes.toml` happens to
-    /// equal the default is in exactly the same position as one with no file
-    /// at all, and should produce the same record.
+    /// Comparing content rather than tracking where the policy was loaded from
+    /// is deliberate: a distro whose `probes.toml` happens to equal the default
+    /// is in exactly the same position as one with no file at all, and should
+    /// produce the same record.
+    ///
+    /// Schema 6 hung the provenance rule on this -- a builtin-equal policy
+    /// stored no blob and recorded no `probe_policy_sha256`. Schema 7 pins
+    /// every policy instead (see `docs/design/buildroot-attestation.md`), so
+    /// this is now diagnostic: the dispatcher says so in the build log, and the
+    /// verifier compares the pinned sha against `builtin().fingerprint()` to
+    /// decide whether it needs the blob at all.
     pub fn is_builtin(&self) -> bool {
         self.fingerprint == ProbePolicy::builtin().fingerprint
     }

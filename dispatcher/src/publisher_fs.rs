@@ -293,9 +293,11 @@ impl FilesystemPublisher {
     /// bytes, idempotent, trust riding the stage-key signed provenance record
     /// that pins this sha as `probe_policy_sha256`.
     ///
-    /// Callers pass only a non-builtin policy. The compiled-in default is in
-    /// version control at the `builder_version` the record already names, so
-    /// storing a copy of it per repo would be dead weight.
+    /// Callers pass every policy, the compiled-in default included (schema 7).
+    /// The store is content-addressed and this is idempotent, so the builtin
+    /// costs one blob per repo rather than one per record -- cheap enough that
+    /// pinning it beats relying on `builder_version` to name a tree from which
+    /// it could be recovered.
     pub fn publish_probe_policy(
         &self,
         stage_repo: &StageRepoName,

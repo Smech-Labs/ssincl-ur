@@ -24,7 +24,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const KIND: &str = "buildroot-attestation";
-pub const SCHEMA: u32 = 6;
+pub const SCHEMA: u32 = 7;
 
 /// One artifact installed into the build sysroot, pinned by content
 /// hash. `payload_sha256` is the replay key (it distinguishes two
@@ -155,8 +155,14 @@ pub struct Header {
     /// sources there is no external record of what it said; the text is
     /// published content-addressed under `policies/<sha>` so this pins bytes a
     /// consumer can actually fetch rather than a hash they can only compare.
-    /// Empty when the build ran on the compiled-in default, which IS in version
-    /// control and needs no store entry.
+    ///
+    /// Schema 7 pins every policy, the compiled-in default included. Schema 6
+    /// left this empty for a builtin-equal policy on the grounds that its text
+    /// was in version control at the recorded `builder_version`; that only held
+    /// while `builder_version` named a rebuildable tree, and the default itself
+    /// is not fixed -- a flag *reorder* alone changes `DW_AT_producer` and
+    /// breaks byte equality. Empty is therefore legacy: the schema-6 meaning on
+    /// a schema 1-6 record, and impossible on schema 7.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub probe_policy_sha256: String,
 }
