@@ -23,10 +23,11 @@ Verified: unit tests for both refusals; the xfs and btrfs live device installs
 now compose a for_root guest and assert that the cmdline on the installed
 disk names the filesystem. 12 live tests as root, none skipped.
 
-Worth knowing: bake_boot_config runs inside finalize, after the closure is
-extracted, so a descriptor that gets this wrong is refused only once the
-download has happened. Checking the cmdline against [disk].filesystem_root at
-prepare() would refuse it in the first second instead.
+Worth knowing: this is checked in prepare(), ahead of its early returns --
+so before the partition table is written and before write_files extracts a
+single payload. A descriptor that gets it wrong now costs neither the
+download nor the target disk. bake_boot_config checks it again, apply()
+being an exported way in of its own.
 
 2026-09-15 (an install generates its machine-id and its BLS token). The
 second half of the machine-id gap, and the ordering bootable-images.md calls

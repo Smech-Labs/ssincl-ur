@@ -326,6 +326,14 @@ impl DiskImageComposer<'_, '_> {
     /// `write_files` calls it, being the first step that needs the disk; it is
     /// public for a caller that places content without a closure.
     pub fn prepare(&mut self) -> Result<(), Error> {
+        // Before the early returns, and so before the table is written and
+        // before write_files extracts a single payload: a cmdline that cannot
+        // mount the root being composed beside it is refused while the target
+        // disk is still untouched and nothing has been downloaded. It used to
+        // be caught in the bake, which is after both.
+        if let Some(guest) = &self.guest {
+            guest::check_root_cmdline(self.root, &guest.cmdline)?;
+        }
         if !self.installs_in_place() || self.mounted.is_some() {
             return Ok(());
         }

@@ -50,6 +50,35 @@ fn write_image_is_unimplemented_in_scaffold() {
     assert!(matches!(r, Err(Error::Unimplemented(_))));
 }
 
+/// A cmdline that cannot mount the root it is composed beside is refused by
+/// prepare(), which is what write_files calls before it extracts anything --
+/// so the refusal costs neither the download nor, on a device, the partition
+/// table. It used to arrive in the bake, after both.
+#[test]
+fn a_cmdline_that_cannot_mount_the_root_is_refused_before_anything_is_written() {
+    use compose_core::{Closure, Composer};
+
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    let spec = DiskImageSpec {
+        root: compose_disk::RootShape::WritableBtrfs,
+        guest: Some(compose_disk::GuestConfig {
+            // The subvolume, and no filesystem to hand it to.
+            cmdline: "root=PARTUUID=x rw rootflags=subvol=@ console=tty0".into(),
+            ..compose_disk::GuestConfig::for_root(compose_disk::RootShape::WritableBtrfs)
+        }),
+        ..spec()
+    };
+    let mut c = open(spec, t.path(), &repo, &NoStore);
+    let r = c.prepare();
+    assert!(
+        matches!(&r, Err(Error::Layout(m)) if m.contains("rootfstype=btrfs")),
+        "{r:?}"
+    );
+    let e = c.write_files(&Closure::default()).unwrap_err();
+    assert!(e.to_string().contains("rootfstype"), "{e}");
+}
+
 // The staged half runs end to end; finalize then stops only on the unpinned
 // size, not because assembly is missing.
 #[test]

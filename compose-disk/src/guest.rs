@@ -292,6 +292,49 @@ fn carries_root_mount_data(cmdline: &str) -> bool {
         .any(|t| t.starts_with("rootflags="))
 }
 
+/// Refuse a cmdline that cannot mount the root being built.
+///
+/// Three ways to get this wrong, and all of them compose cleanly and fail on
+/// the guest's first boot, which is the worst place to find out. Called from
+/// [`crate::DiskImageComposer::prepare`] before the disk is touched as well as
+/// from the bake, so a descriptor that gets it wrong costs neither the
+/// download nor the partition table.
+pub(crate) fn check_root_cmdline(root: RootShape, cmdline: &str) -> Result<(), Error> {
+    if root == RootShape::WritableBtrfs && !names_root_subvol(cmdline) {
+        return Err(Error::Layout(format!(
+            "a btrfs root is mounted from the {BTRFS_ROOT_SUBVOL} subvolume and this cmdline \
+             does not name it, which boots to the top-level subvolume and no /usr; add \
+             rootflags=subvol={BTRFS_ROOT_SUBVOL} to: {cmdline}"
+        )));
+    }
+
+    // rootflags= is mount data only the filesystem it was written for
+    // understands. A kernel told no rootfstype= walks /proc/filesystems
+    // offering it to each filesystem in turn, and an unknown parameter there
+    // is fatal rather than a reason to try the next one -- so a btrfs root
+    // carrying rootflags=subvol=@ and no type dies in ext3, several
+    // filesystems before btrfs is reached.
+    if carries_root_mount_data(cmdline) && names_root_fstype(cmdline).is_none() {
+        return Err(Error::Layout(format!(
+            "this cmdline carries rootflags= but names no rootfstype=, so the kernel offers \
+             the mount data to every filesystem it has and fails on the first one that does \
+             not understand it, long before {}; add rootfstype={} to: {cmdline}",
+            root.fs_name(),
+            root.fs_name()
+        )));
+    }
+
+    // A type that disagrees with the filesystem actually made is the same
+    // failure arriving by a shorter route.
+    match names_root_fstype(cmdline) {
+        Some(named) if named != root.fs_name() => Err(Error::Layout(format!(
+            "this cmdline names rootfstype={named} and the root being composed is {}: {cmdline}",
+            root.fs_name()
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// fstab, machine-id, the kernel cmdline and boot-manager's own config.
 fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
     let etc = staging.join("etc");
@@ -307,44 +350,9 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
         ),
     };
     let root_partuuid = &cfg.root_partuuid;
-    if cfg.root == RootShape::WritableBtrfs && !names_root_subvol(&cfg.cmdline) {
-        return Err(Error::Layout(format!(
-            "a btrfs root is mounted from the {BTRFS_ROOT_SUBVOL} subvolume and this cmdline \
-             does not name it, which boots to the top-level subvolume and no /usr; add \
-             rootflags=subvol={BTRFS_ROOT_SUBVOL} to: {}",
-            cfg.cmdline
-        )));
-    }
-
-    // rootflags= is mount data only the filesystem it was written for
-    // understands. A kernel told no rootfstype= walks /proc/filesystems
-    // offering it to each filesystem in turn, and an unknown parameter there
-    // is fatal rather than a reason to try the next one -- so a btrfs root
-    // carrying rootflags=subvol=@ and no type dies in ext3, several
-    // filesystems before btrfs is reached.
-    if carries_root_mount_data(&cfg.cmdline) && names_root_fstype(&cfg.cmdline).is_none() {
-        return Err(Error::Layout(format!(
-            "this cmdline carries rootflags= but names no rootfstype=, so the kernel offers \
-             the mount data to every filesystem it has and fails on the first one that does \
-             not understand it, long before {}; add rootfstype={} to: {}",
-            cfg.root.fs_name(),
-            cfg.root.fs_name(),
-            cfg.cmdline
-        )));
-    }
-
-    // A type that disagrees with the filesystem actually made is the same
-    // failure arriving by a shorter route.
-    match names_root_fstype(&cfg.cmdline) {
-        Some(named) if named != cfg.root.fs_name() => {
-            return Err(Error::Layout(format!(
-                "this cmdline names rootfstype={named} and the root being composed is {}: {}",
-                cfg.root.fs_name(),
-                cfg.cmdline
-            )));
-        }
-        _ => {}
-    }
+    // Checked again here, and not only in prepare(): apply() is exported, so
+    // the bake is a way in of its own.
+    check_root_cmdline(cfg.root, &cfg.cmdline)?;
 
     let fstab = match cfg.root {
         // The root entry matches the kernel's `root=` exactly, so the fstab
