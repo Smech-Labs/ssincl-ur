@@ -1318,10 +1318,9 @@
   // dialog they would have got by clicking it -- links, jump and all --
   // without the pointless round trip.
   async function explainGateRefusal(gate) {
-    // The views that draw a gated button prefill the index; a page that
-    // somehow has one without it still gets links, one fetch later.
-    const index = designerNames.size ? designerNames : await designerNameIndex();
-    return errExplain(explainSpec(parseGateRefusal(gate), index));
+    // The dialog can wait for the names; the card cannot.
+    await ensureGateContext();
+    return errExplain(explainSpec(parseGateRefusal(gate), designerNames));
   }
 
   // A decision-action button. On click it runs `run()` (which POSTs
@@ -1429,15 +1428,38 @@
     } catch (_e) {
       proposalGates = new Map();
     }
-    await refreshGateContext(designerRes);
+    // Armed, not loaded. See `ensureGateContext`.
+    gateContextLoad = null;
+    gateContextRes = designerRes || null;
+    designerNames = new Map();
+    sonameProviders = new Map();
   }
 
-  // The names and provider maps the refusals above resolve against.
-  // Only the closures that actually hold a gated proposal get a map:
-  // each one is a store walk, and on a live instance that is one
-  // closure, not the hundred on disk. Every failure degrades to an
-  // empty map, which renders as the unlinked prose this replaced.
-  async function refreshGateContext(designerRes) {
+  // The context is loaded only when a gated button is actually drawn.
+  // A page with none draws no card and needs no names, and the target
+  // page -- unlike the two list views, which share the read they were
+  // already making -- has no /local/designer read of its own, which is
+  // the most expensive read in the app. Its gates are closure-scoped, so
+  // deciding on `proposalGates` being non-empty would charge every member
+  // of a gated closure for a button its own row does not draw.
+  //
+  // `gatedBtn` asks during render, which is a human's reaction time
+  // before any hover. If it lands after a card was already built, the
+  // generation counter below makes the next hover rebuild it.
+  let gateContextGen = 0;
+  let gateContextLoad = null;
+  let gateContextRes = null;
+
+  function ensureGateContext() {
+    if (!gateContextLoad) gateContextLoad = loadGateContext(gateContextRes);
+    return gateContextLoad;
+  }
+
+  // Only the closures that actually hold a gated proposal get a provider
+  // map: each one is a store walk, and on a live instance that is one
+  // closure, not the hundred on disk. Every failure degrades to an empty
+  // map, which renders as the unlinked prose this replaced.
+  async function loadGateContext(designerRes) {
     const { names, closureOf } = await designerIndex(designerRes);
     designerNames = names;
     const want = new Set();
@@ -1459,6 +1481,7 @@
       }),
     );
     sonameProviders = maps;
+    gateContextGen += 1;
   }
 
   // The hover card on a gated approve: the dialog's spine -- what is
@@ -1586,13 +1609,18 @@
       },
       label,
     );
+    // Drawing one is what makes the names worth fetching.
+    ensureGateContext();
     // Lazily: a closure page draws dozens of these and almost none get
     // hovered, so the parse and the DOM are built on first approach and
-    // then kept for the life of the button.
+    // then kept for the life of the button -- until the context lands,
+    // which is what the generation check rebuilds for.
     let node = null;
+    let nodeGen = -1;
     const show = () => {
-      if (!node) {
+      if (!node || nodeGen !== gateContextGen) {
         node = gateTipNode(gate);
+        nodeGen = gateContextGen;
         node.id = `gate-tip-${++gateTipSeq}`;
         node.addEventListener("mouseenter", keepGateTip);
         node.addEventListener("mouseleave", scheduleHideGateTip);
