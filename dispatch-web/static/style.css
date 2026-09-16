@@ -2001,6 +2001,70 @@ a.act:hover { border-color: var(--fg-mute); }
   border-radius: 3px;
   color: var(--fg-mute);
 }
+
+/* The hover card on a gated approve button (gateTipNode). Same spine as
+   the dialog above -- what is wrong, the facts, the step -- narrowed to
+   something that can sit over a dense table. Fixed-positioned and
+   parented to <body>, because the action cell it belongs to is inside a
+   table that clips its own overflow. Inert: the pointer never enters it,
+   or it would flicker on the way in, so the links and the raw server
+   message stay in the dialog a click away. */
+.gate-tip {
+  position: fixed;
+  z-index: 30; /* over the nav menu (20), under a modal (100) */
+  pointer-events: none;
+  max-width: 34em;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45em;
+  padding: 0.55em 0.7em;
+  font-size: 0.85em;
+  line-height: 1.4;
+  color: var(--fg);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  /* The one coloured edge. A gate is a refusal, and the card has to read
+     as one before a word of it is read. */
+  border-top: 2px solid var(--fail);
+  border-radius: 3px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+.gate-tip p { margin: 0; }
+.gate-tip-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1.2em;
+}
+.gate-tip-title {
+  font-size: 0.85em;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--fail);
+}
+/* The gate's own name, which is the word to quote when asking about it. */
+.gate-tip-field {
+  font-family: var(--mono);
+  font-size: 0.85em;
+  color: var(--fg-mute);
+}
+.gate-tip-reason { font-size: 1.05em; }
+/* The step is what the operator came for, so it gets the one internal
+   rule -- everything above it is the case, everything below is a hint. */
+.gate-tip-next {
+  padding-top: 0.4em;
+  border-top: 1px dashed var(--border);
+}
+/* Tighter than .err-facts, whose padding is sized for a dialog. */
+.gate-tip-facts { padding: 0.35em 0.5em; font-size: 0.95em; }
+.gate-tip-more { color: var(--fg-mute); font-style: italic; }
+.gate-tip-foot { color: var(--fg-mute); font-size: 0.9em; }
+/* In the dialog an unlinked recipe name is deliberately plain -- the
+   absence of a link says "not in a closure I can see". The card has no
+   links at all, so the same spans are free to carry the target hue every
+   other surface gives a recipe. */
+.gate-tip .err-name { color: var(--c-target); }
 .modal-action .modal-foot {
   display: flex;
   justify-content: flex-end;

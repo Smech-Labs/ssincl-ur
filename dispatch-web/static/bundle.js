@@ -703,9 +703,31 @@
       field = fd[1];
       rest = rest.slice(fd.index + fd[0].length);
     }
-    const refused = /^accept refused:\s*/.exec(rest);
-    if (refused) rest = rest.slice(refused[0].length);
-    return { status, field, detail: rest.trim(), raw: text };
+    return { status, field, detail: stripRefusalPrefix(rest), raw: text };
+  }
+
+  // "accept refused" repeats the dialog's own title and "promote" names
+  // the phase the operator is already in; neither survives into the
+  // explanation. One place, because the same reason string arrives two
+  // ways -- thrown by a decision, and previewed by a gate row.
+  function stripRefusalPrefix(s) {
+    return String(s == null ? "" : s)
+      .replace(/^(?:accept refused|promote):\s*/, "")
+      .trim();
+  }
+
+  // A /designer/v1/proposal-gates row in parseActionError's shape. The
+  // gate carries the reason the accept would have thrown, minus the HTTP
+  // status and the `config field "..."` wrapper -- the field is its own
+  // column here, so it is threaded in rather than parsed out.
+  function parseGateRefusal(gate) {
+    const reason = String((gate && gate.reason) || "");
+    return {
+      status: null,
+      field: (gate && gate.field) || null,
+      detail: stripRefusalPrefix(reason),
+      raw: reason,
+    };
   }
 
   // Recipe names a soname might plausibly be built by, most specific
@@ -767,7 +789,7 @@
   // I can see").
   function errName(name, index) {
     const hit = index && index.get(name);
-    if (!hit) return h("span", { class: "mono" }, name);
+    if (!hit) return h("span", { class: "mono err-name" }, name);
     const title = [
       `state: ${hit.state}`,
       `closure: ${hit.closure}`,
@@ -787,10 +809,12 @@
     );
   }
 
-  // The dialog body every recognizer returns. `facts` is a list of
+  // Renders the spec every recognizer returns. `facts` is a list of
   // [label, value-nodes] rows; `next` the imperative step; `note` the
   // muted why-this-is-happening footnote; `goto` an optional jump.
-  // Everything except `reason` may be omitted.
+  // Everything except `reason` may be omitted. A recognizer also sets
+  // `tip`: the step in one short sentence, for the hover card, which
+  // has no room for the full `next` and cannot be clicked through.
   function errExplain(spec) {
     const box = h("div", { class: "err-explain" });
     box.appendChild(
@@ -910,14 +934,18 @@
       repo,
       " on its own.",
     ];
-    return errExplain({
+    return {
       reason,
       facts,
       next,
+      tip:
+        unmet.length === 1
+          ? `Promote a package that provides ${unmet[0].soname} into ${repo} or into this closure, then accept again.`
+          : `Promote the providers of these ${unmet.length} interfaces first, then accept again.`,
       goto: hit ? errGoto(hit, `likely provider of ${unmet[0].soname}`) : null,
       note: "The soname major is unchanged, so the dependency graph cannot see this gap on its own -- that is why the refusal comes at accept time rather than at build time.",
       raw: p.raw,
-    });
+    };
   }
 
   // abi-cascade: this candidate bumps an ABI, so every in-closure
@@ -937,7 +965,7 @@
     // review; a dependent still building has nothing to click yet.
     const ready = deps.map((d) => index.get(d)).filter((x) => x && x.proposal);
     const hit = ready[0] || deps.map((d) => index.get(d)).find(Boolean) || null;
-    return errExplain({
+    return {
       reason: errText(index, [
         " ",
         { name },
@@ -962,12 +990,13 @@
         errName(name, index),
         " -- the whole set promotes atomically.",
       ],
+      tip: `Accept ${deps.length === 1 ? "the dependent's" : "each dependent's"} rebuild first -- the whole set promotes atomically.`,
       goto: hit
         ? errGoto(hit, hit.proposal ? "waiting on your review" : "not reviewable yet")
         : null,
       note: "To strand a dependent deliberately, the accept has to be re-run with --abi-override <reason>; that bypass is recorded on the decision note.",
       raw: p.raw,
-    });
+    };
   }
 
   // rustlib-abi: the mirror image -- not "what does this need" but
@@ -986,7 +1015,7 @@
       .map((s) => s.trim())
       .filter(Boolean);
     const hit = consumers.map((c) => index.get(c)).find(Boolean) || null;
-    return errExplain({
+    return {
       reason: errText(index, [
         " Promoting ",
         { name },
@@ -1009,24 +1038,151 @@
         errName(name, index),
         " -- the set flushes atomically.",
       ],
+      tip: "Re-plan the lock closure (rust_plan) so those consumers rebuild, then accept them into this closure first.",
       goto: hit ? errGoto(hit, "one of the affected consumers") : null,
       note: "A rustlib require is an exact hash match, so there is no slack here: the moment the provider republishes, every consumer of the old hash has no provider at all.",
       raw: p.raw,
-    });
+    };
+  }
+
+  // license_scans: the scanner ran but would not commit to an answer, so
+  // the SPDX expression is a curator's to settle. Two shapes -- an
+  // ambiguous scan, and no scan matching the current sources at all.
+  function explainLicenseScan(p, index) {
+    if (p.field !== "license_scans") return null;
+    const nr =
+      /^the license scan for '([^']+)' needs review \(reason: ([^;]+); computed aggregate: "([^"]*)"\)/s.exec(
+        p.detail,
+      );
+    if (nr) {
+      const [, name, why, aggregate] = nr;
+      const scan = (/\/license-scans\/([^/]+)\/resolve/.exec(p.detail) || [])[1] || null;
+      return {
+        reason: errText(index, [
+          " The license scan for ",
+          { name },
+          " came back ambiguous, so its SPDX expression has to be settled by hand before it can be promoted.",
+        ]),
+        facts: [
+          ["needs review", why],
+          ["scanner read", h("span", { class: "mono" }, aggregate)],
+        ],
+        next: [
+          "Resolve the final expression in the ",
+          h("a", { href: "#/license" }, "License view"),
+          scan ? [" (scan ", h("span", { class: "mono" }, scan), ")"] : null,
+          ", then accept ",
+          errName(name, index),
+          " again.",
+        ],
+        tip: "Resolve the final SPDX expression in the License view, then accept again.",
+        raw: p.raw,
+      };
+    }
+    const miss = /^no completed license scan recorded for '([^']+)'[^;]*;\s*([^.]+)\./s.exec(p.detail);
+    if (!miss) return null;
+    const [, name, hint] = miss;
+    return {
+      reason: errText(index, [
+        " No completed license scan matches ",
+        { name },
+        "'s current sources, so there is no verdict to promote against.",
+      ]),
+      facts: [["why", hint]],
+      next: [
+        "Run `designer license-gaps --scan` to scan the recipe as it is built now, then accept ",
+        errName(name, index),
+        " again. A recipe dispatched after `license_api_socket` was configured is scanned before its first build and never reaches this.",
+      ],
+      tip: "Run `designer license-gaps --scan`, then accept again.",
+      raw: p.raw,
+    };
+  }
+
+  // malware_scans: same shape of gate as the license one, but its
+  // rejection is terminal -- worth saying so on the card rather than
+  // sending an operator to a queue that has nothing for them to do.
+  function explainMalwareScan(p, index) {
+    if (p.field !== "malware_scans") return null;
+    const scanHref = (id) => `#/malware/scans/${encodeURIComponent(id)}`;
+    const nr =
+      /^the malware scan for '([^']+)' needs review \((\d+) gating finding\(s\), max severity ([^)]+)\)\..*?\(scan ([^)]+)\)/s.exec(
+        p.detail,
+      );
+    if (nr) {
+      const [, name, count, severity, scan] = nr;
+      return {
+        reason: errText(index, [
+          " The malware scan for ",
+          { name },
+          ` flagged ${count} gating finding${count === "1" ? "" : "s"}, and a curator has to decide them before it can be promoted.`,
+        ]),
+        facts: [
+          ["gating findings", count],
+          ["max severity", severity],
+        ],
+        next: [
+          "Decide the findings on ",
+          h("a", { href: scanHref(scan) }, "the scan"),
+          ", then accept ",
+          errName(name, index),
+          " again.",
+        ],
+        tip: "Decide the findings on the scan in the malware queue, then accept again.",
+        goto: h(
+          "div",
+          { class: "err-goto" },
+          h("a", { class: "act ok", href: scanHref(scan) }, "take me to the scan"),
+          h("span", { class: "err-goto-note" }, `${count} finding(s), max severity ${severity}`),
+        ),
+        raw: p.raw,
+      };
+    }
+    const rejected = /^the malware scan for '([^']+)' was REJECTED \(scan ([^)]+)\):\s*(.*?)\.\s*Rejection/s.exec(
+      p.detail,
+    );
+    if (rejected) {
+      const [, name, scan, rationale] = rejected;
+      return {
+        reason: errText(index, [" The malware scan for ", { name }, " was rejected, so this candidate cannot be promoted at all."]),
+        facts: [["rationale", rationale]],
+        next: [
+          "Nothing here can lift this. The rejection is permanent for this sha-set -- only a new upstream artifact gets a fresh verdict. Withdraw the proposal and bump the source, or read ",
+          h("a", { href: scanHref(scan) }, "the scan"),
+          " for the rationale in full.",
+        ],
+        tip: "Permanent for these sources: only a new upstream artifact gets a fresh verdict.",
+        note: "A rejected sha-set stays rejected however many times it is rebuilt, which is the point -- the verdict is about the bytes, not about the build.",
+        raw: p.raw,
+      };
+    }
+    const noscan = /^no malware scan recorded for '([^']+)' at version "([^"]*)"/s.exec(p.detail);
+    if (noscan) {
+      const [, name, version] = noscan;
+      return {
+        reason: errText(index, [" No malware scan was ever recorded for ", { name }, ", and a promotion will not proceed without a verdict."]),
+        facts: [["version", h("span", { class: "mono" }, version || "(unset)")]],
+        next: "Designer's runner scans sources before the first build, so a missing row means the scan never ran -- check that the malware journal and the scanner are reachable, then re-dispatch the build.",
+        tip: "The scan never ran: check the scanner, then re-dispatch the build.",
+        raw: p.raw,
+      };
+    }
+    return null;
   }
 
   // Auth is the other refusal an operator hits routinely, and the
   // server's wording ("forbidden") does not say what to do about it.
   function explainAuth(p) {
     if (p.status !== 401 && p.status !== 403) return null;
-    return errExplain({
+    return {
       reason:
         p.status === 401
           ? " No designer token was sent with this request, so the server could not tell who is asking."
           : " The designer token in the header does not carry the role this action needs (decisions are Curator-gated).",
       next: "Paste a token with the right role into the token box in the page header, then try the action again.",
+      tip: "Paste a token with the right role into the header token box.",
       raw: p.raw,
-    });
+    };
   }
 
   // Fallback: no recognizer claimed it. Still worth breaking the prose
@@ -1039,11 +1195,39 @@
       .map((s) => s.trim())
       .filter(Boolean);
     const [first, ...rest] = sentences.length ? sentences : [body];
-    return errExplain({
+    return {
       reason: ` ${first}`,
       paras: rest.length ? rest : null,
+      // No `tip`: an unrecognized refusal has no step this code knows,
+      // and inventing one would be worse than the card saying nothing.
       raw: sentences.length > 1 ? p.raw : null,
-    });
+    };
+  }
+
+  // The recognizer chain, shared by the thrown-refusal dialog and by the
+  // gated approve button's hover card. An empty `index` is a valid call:
+  // every recognizer degrades to unlinked names, which is exactly what
+  // an inert card wants. A recognizer that throws on unexpected prose is
+  // skipped rather than allowed to swallow the refusal.
+  function explainSpec(p, index) {
+    const auth = explainAuth(p);
+    if (auth) return auth;
+    for (const rec of [
+      explainSonameAbi,
+      explainAbiCascade,
+      explainRustlibAbi,
+      explainLicenseScan,
+      explainMalwareScan,
+    ]) {
+      let spec = null;
+      try {
+        spec = rec(p, index);
+      } catch (_e) {
+        spec = null;
+      }
+      if (spec) return spec;
+    }
+    return explainGeneric(p);
   }
 
   // Turn a thrown Error (or any string) into a dialog body. Async
@@ -1052,20 +1236,21 @@
   // something actually failed.
   async function explainActionError(raw) {
     const p = parseActionError(raw);
+    // Auth needs no names, and an index fetch that is about to fail the
+    // same way would only stack a second error on the first.
     const auth = explainAuth(p);
-    if (auth) return auth;
+    if (auth) return errExplain(auth);
     let index = new Map();
     if (p.field) index = await designerNameIndex();
-    for (const rec of [explainSonameAbi, explainAbiCascade, explainRustlibAbi]) {
-      let node = null;
-      try {
-        node = rec(p, index);
-      } catch (_e) {
-        node = null;
-      }
-      if (node) return node;
-    }
-    return explainGeneric(p);
+    return errExplain(explainSpec(p, index));
+  }
+
+  // The same explanation for a refusal that has not been thrown yet: the
+  // gate preview says the accept would fail, so the operator gets the
+  // dialog they would have got by clicking it -- links, jump and all --
+  // without the pointless round trip.
+  async function explainGateRefusal(gate) {
+    return errExplain(explainSpec(parseGateRefusal(gate), await designerNameIndex()));
   }
 
   // A decision-action button. On click it runs `run()` (which POSTs
@@ -1158,26 +1343,126 @@
     }
   }
 
+  // The hover card on a gated approve: the dialog's spine -- what is
+  // wrong, the facts, the step -- trimmed to what can sit over a dense
+  // table. A native `title` cannot do this: the gate reasons are three
+  // to five sentences of prose, and the browser renders them as one
+  // unbroken block with no way to mark the part that matters.
+  //
+  // Built against an empty name index on purpose. The card is inert
+  // (`pointer-events: none`, or it would flicker as the pointer crossed
+  // into it), so every name renders as text -- a link nothing can click
+  // is worse than no link, and the clickable copy is one click away in
+  // the dialog.
+  const GATE_TIP_FACTS = 3;
+
+  function gateTipNode(gate) {
+    const spec = explainSpec(parseGateRefusal(gate), new Map());
+    const all = spec.facts || [];
+    const shown = all.slice(0, GATE_TIP_FACTS);
+    const hidden = all.length - shown.length;
+    return h(
+      "div",
+      { class: "gate-tip", role: "tooltip" },
+      h(
+        "div",
+        { class: "gate-tip-head" },
+        h("span", { class: "gate-tip-title" }, "approve is blocked"),
+        h("span", { class: "gate-tip-field" }, gate.field),
+      ),
+      h("p", { class: "gate-tip-reason" }, spec.reason),
+      shown.length
+        ? h(
+            "dl",
+            { class: "err-facts gate-tip-facts" },
+            shown.map(([label, value]) =>
+              h("div", null, h("dt", null, label), h("dd", null, value)),
+            ),
+            hidden > 0
+              ? h("div", null, h("dt", { class: "gate-tip-more" }, `+${hidden} more`), h("dd", null))
+              : null,
+          )
+        : null,
+      spec.tip
+        ? h("p", { class: "gate-tip-next" }, h("span", { class: "err-lbl" }, "What to do"), spec.tip)
+        : null,
+      h("p", { class: "gate-tip-foot" }, "click the button for the full explanation"),
+    );
+  }
+
+  // One card at a time, parented to <body> rather than to the button:
+  // the action cell it sits in is inside a table that clips its own
+  // overflow, so an absolutely-positioned card would be cut off at the
+  // cell edge. Fixed-positioned from the button's rect instead -- above
+  // it when there is room, below it when there is not, clamped into the
+  // viewport either way.
+  let gateTip = null;
+
+  function hideGateTip() {
+    if (!gateTip) return;
+    gateTip.node.remove();
+    gateTip.btn.removeAttribute("aria-describedby");
+    gateTip = null;
+  }
+
+  function showGateTip(btn, node) {
+    hideGateTip();
+    document.body.appendChild(node);
+    btn.setAttribute("aria-describedby", node.id);
+    gateTip = { node, btn };
+    const gap = 6;
+    const r = btn.getBoundingClientRect();
+    // Measure from a known corner. A fixed card with auto insets is laid
+    // out at its static position -- the end of <body>, which may be off
+    // screen -- and a shrink-to-fit width measured there is not the width
+    // it will have once placed. Nothing paints between here and the two
+    // assignments below, so there is no flash at the corner.
+    node.style.top = "0";
+    node.style.left = "0";
+    const box = node.getBoundingClientRect();
+    let top = r.top - box.height - gap;
+    if (top < gap) top = Math.min(r.bottom + gap, window.innerHeight - box.height - gap);
+    const left = Math.min(Math.max(gap, r.left), Math.max(gap, window.innerWidth - box.width - gap));
+    node.style.top = `${Math.max(gap, top)}px`;
+    node.style.left = `${left}px`;
+  }
+
+  let gateTipSeq = 0;
+
   // An approve the promotion gate would refuse. Greying IS the whole
   // indicator: these tables are dense, and a column would cost every row
   // to explain a few.
   //
   // Inert but not `disabled`: a natively disabled button swallows mouse
-  // events in some browsers, which takes the title tooltip with it, and
-  // a dead control that cannot say why it is dead is the thing this
-  // change exists to remove. Clicking explains instead of acting.
+  // events in some browsers, which takes the hover card with it, and a
+  // dead control that cannot say why it is dead is the thing this change
+  // exists to remove. Clicking explains instead of acting.
   function gatedBtn(label, cls, gate) {
-    const why = `${gate.field}: ${gate.reason}`;
-    return h(
+    const btn = h(
       "button",
       {
         class: cls ? `act ${cls} gated` : "act gated",
         "aria-disabled": "true",
-        title: `approve would be refused -- ${why}`,
-        onclick: () => modalInfo("approve is gated", why),
+        onclick: async () => modalInfo("approve is gated", await explainGateRefusal(gate)),
       },
       label,
     );
+    // Lazily: a closure page draws dozens of these and almost none get
+    // hovered, so the parse and the DOM are built on first approach and
+    // then kept for the life of the button.
+    let node = null;
+    const show = () => {
+      if (!node) {
+        node = gateTipNode(gate);
+        node.id = `gate-tip-${++gateTipSeq}`;
+      }
+      showGateTip(btn, node);
+    };
+    btn.addEventListener("mouseenter", show);
+    btn.addEventListener("focus", show);
+    btn.addEventListener("mouseleave", hideGateTip);
+    btn.addEventListener("blur", hideGateTip);
+    return btn;
   }
 
   function proposalDecideButtons(proposalId, afterDecide, titles) {
@@ -15508,6 +15793,9 @@
   }
 
   async function route(opts) {
+    // The card is positioned from a rect and anchored to a button this
+    // repaint is about to drop, and a removed button fires no mouseleave.
+    hideGateTip();
     const keepScroll = opts && opts.keepScroll === true;
     const soft = opts && opts.soft === true;
     const y = window.scrollY;
@@ -18692,6 +18980,13 @@
     updateFixedPointBadge();
     setInterval(updateFixedPointBadge, 120000);
     window.addEventListener("hashchange", route);
+    // Same reason as the repaint above: a fixed-position card is wrong
+    // the moment the page moves under it.
+    window.addEventListener("scroll", hideGateTip, true);
+    window.addEventListener("resize", hideGateTip);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") hideGateTip();
+    });
     route();
   }
 

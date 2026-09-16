@@ -44,6 +44,31 @@ fn designer_refusal_wording_still_matches_the_spa_recognizers() {
             "publishes {}, and {} package(s) in",
             r"publishes (.+?), and (\d+) package\(s\) in",
         ),
+        (
+            "license_scans (needs review)",
+            "the license scan for '{name}' needs review",
+            r"the license scan for '([^']+)' needs review",
+        ),
+        (
+            "license_scans (no scan)",
+            "no completed license scan recorded for",
+            "no completed license scan recorded for",
+        ),
+        (
+            "malware_scans (needs review)",
+            "the malware scan for '{name}' needs review",
+            r"the malware scan for '([^']+)' needs review",
+        ),
+        (
+            "malware_scans (rejected)",
+            "was REJECTED (scan",
+            r"was REJECTED \(scan",
+        ),
+        (
+            "malware_scans (no scan)",
+            "no malware scan recorded for",
+            "no malware scan recorded for",
+        ),
     ] {
         assert!(
             promote.contains(in_promote),
@@ -58,13 +83,33 @@ fn designer_refusal_wording_still_matches_the_spa_recognizers() {
     }
 }
 
+/// The license and malware recognizers dispatch on the field name before
+/// they look at the prose, so a rename there is silent in a way the
+/// prose anchors above would not catch.
+#[test]
+fn the_field_dispatching_recognizers_name_the_gates_designer_raises() {
+    let bundle = read("static/bundle.js");
+    for gate in ["license_scans", "malware_scans"] {
+        assert!(
+            bundle.contains(&format!("p.field !== \"{gate}\"")),
+            "bundle.js no longer dispatches a recognizer on field {gate:?}"
+        );
+    }
+}
+
 #[test]
 fn refusal_gate_names_are_the_ones_the_explainer_expects() {
     // The `field` of the typed error is what tells the explainer a
     // refusal is worth resolving names for. These are designer's own
     // constants; a rename lands here before it lands in a dialog.
     let promote = read("../designer/src/promote.rs");
-    for gate in ["soname-abi", "abi-cascade", "rustlib-abi"] {
+    for gate in [
+        "soname-abi",
+        "abi-cascade",
+        "rustlib-abi",
+        "license_scans",
+        "malware_scans",
+    ] {
         assert!(
             promote.contains(&format!("field: \"{gate}\"")),
             "designer no longer raises ConfigInvalid {{ field: {gate:?} }}"
