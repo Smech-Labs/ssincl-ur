@@ -232,8 +232,10 @@ blobs byte-preserve their canonical bytes and their signatures still verify.
 `builder_version` is the human and regulatory field: what `sbom-core`
 projects into the per-component "tool name and version" the 2026 CISA minimum
 elements require (see [`sbom.md`](sbom.md)), and what an operator reads when a
-rebuild diverges. It is deliberately **diagnostic, not a gate**, for a reason
-worth stating precisely, because the obvious design is wrong.
+rebuild diverges. It is deliberately **not a replay gate**, for a reason worth
+stating precisely, because the obvious design is wrong. It *is* a promotion
+gate, which is a different question asked at a different moment -- see
+"Builder identity is a promotion gate" below.
 
 ### Why builder identity is not the replay gate
 
@@ -268,6 +270,33 @@ Pinning the builder by content hash (the `[[license_ref]]` treatment) was
 also considered and rejected: unlike a license text the builder is not
 fetchable from the repo, so a verifier could confirm a mismatch but could not
 obtain the right builder to resolve it.
+
+### Builder identity is a promotion gate
+
+The section above rejects comparing the record's `builder_version` against the
+replayer's. That argument is about *replay*, and it does not carry over to
+promotion, where the question is not "do these two versions match" but "does
+this version identify anything at all".
+
+A `-dirty` suffix means the builder's tree carried uncommitted changes. Nobody
+can check that tree out, so the package cannot be reproduced by any third
+party no matter what else the record pins -- and reproducing it is the point
+of recording the version. The same holds for a record with no
+`builder_version`, which is every pre-schema-6 build.
+
+`designer`'s promotion chain therefore refuses a candidate whose winning build
+names a dirty or absent builder (`promote::refuse_on_dirty_builder`). A
+scratch build from a dirty tree is ordinary development; a *promoted* one is
+the artifact somebody will later try to verify, which is why the gate sits at
+promotion rather than at build time. It was not academic when it landed: 201
+of the 386 packages published in the week to 2026-09-15 named a `-dirty`
+builder.
+
+Unlike the malware criterion this is not per-registry: a builder nobody can
+check out is not a property of the registry the package lands in. The gate
+reads the record from the closure store, so a store with no provenance stub is
+a no-op -- the same degradation the other store-reading gates take, and a gap
+that closes when every build path writes a record.
 
 ### Replayer schema bound
 

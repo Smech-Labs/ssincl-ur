@@ -481,6 +481,10 @@ impl ApproveContext {
             topology_unavailable: self.topology_unavailable,
             malware_journal_dir: ctx.malware_journal_dir.as_deref(),
             malware_enabled: self.malware_enabled,
+            // Deliberately not a per-registry knob like `malware_enabled`: a
+            // builder nobody can check out is not a property of the registry
+            // the package lands in. See `promote::refuse_on_dirty_builder`.
+            refuse_dirty_builder: true,
             rustlib_overlay,
             soname_overlay,
             resolution_index,

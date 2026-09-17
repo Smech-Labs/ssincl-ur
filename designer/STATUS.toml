@@ -2,8 +2,57 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-09-12"
+last_updated = "2026-09-17"
 notes = """
+2026-09-17 (promotion gate: refuse a build from a `-dirty` builder): new
+`promote::refuse_on_dirty_builder`, wired into `check_promotion_gates` right
+after `candidate_store` so it fails fast, and on by default via
+`AbiGate::refuse_dirty_builder` (the `malware_enabled` precedent -- absence
+must not disable the gate).
+
+Why: `builder_version` is `version_stamp::VERSION`, a git describe of the
+workspace that built the package. A `-dirty` suffix means that tree carried
+uncommitted changes, so nobody can check out the tool that produced the bytes
+and no third party can reproduce them -- which is the entire reason the field
+is recorded. 201 of the 386 packages published in the week to 2026-09-15 named
+a dirty builder. A scratch build from a dirty tree is ordinary development; a
+promoted one is the artifact someone will later try to verify, which is why
+the gate is at promotion and not at build.
+
+Deliberately NOT per-registry, unlike the malware criterion: a builder nobody
+can check out is not a property of the registry the package lands in. There is
+also no override -- distribution-principles.md lists "reproducibility gate
+yellow-lighted just this once" as an anti-pattern, and the fix (deploy from a
+tag, rebuild) is cheap.
+
+An empty `builder_version` refuses too: a pre-schema-6 record is equally
+unidentifiable. A store with no provenance stub is a no-op, the same
+degradation the other store-reading gates take on `data_dirs: None`; that gap
+closes when every build path writes a record.
+
+Operational note: the deployed dispatcher at the time of writing stamps
+`builder_version = "0.0.28"` (clean), so turning this on blocks nothing today.
+It will bite the moment a dirty dev build of the dispatcher is deployed and
+asked to promote -- which is the intended behaviour, not a regression.
+
+Tests (5, all in promote.rs): clean version passes; dirty refuses naming the
+version and the fix; empty refuses and says "pre-schema-6"; no stub and no
+store are both no-ops; the switch actually disables it. Full designer lib
+suite 1210 green, no new clippy warning in the gate.
+
+Doc: docs/design/buildroot-attestation.md gains "Builder identity is a
+promotion gate", and the "diagnostic, not a gate" line is corrected to "not a
+*replay* gate" -- the existing argument there is about replay epochs and does
+not carry over to promotion.
+
+Noted, not done: docs/design/buildroot-attestation.md "Replayer schema bound"
+specifies that `pkg provenance rebuild` must refuse a record whose `schema`
+exceeds the maximum it understands, and says it has to be deployed AHEAD of
+the bump that needs it. It is not implemented, and provenance SCHEMA was just
+bumped 6 -> 7 (commit 502c65f9). Schema 7 is safe for an older replayer -- it
+adds no fields and only populates an existing one whose blob is published --
+but the bound should land before the next bump.
+
 2026-09-12 (back out a whole staged set):
 POST closures/{name}/revert-staged and Journal::revert_staged_acceptances
 revert every Accepted member of a closure in one transaction,
