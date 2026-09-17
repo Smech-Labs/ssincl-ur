@@ -246,3 +246,42 @@ fn a_reproducible_root_is_accepted_for_an_image_file() {
     let c = open(s, t.path(), &repo, &NoStore);
     c.gpt_layout().expect("ext4 in a file is the published shape");
 }
+
+/// A real disk is not a whole number of MiB, and the layout may not refuse it
+/// for that.
+///
+/// 2048408248320 bytes is the common 2 TB drive -- 4000797360 sectors, 344 KiB
+/// past a MiB boundary -- and it is what a ThinkPad install failed on: "total
+/// (2048408248320), ESP (...) and seed (...) sizes must be whole MiB". The
+/// remainder joins the tail the backup GPT already reserves.
+#[test]
+fn a_device_whose_size_is_not_a_whole_mib_is_floored_rather_than_refused() {
+    const TWO_TB: u64 = 2048408248320;
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    let dev = t.path().join("disk");
+    let f = std::fs::File::create(&dev).unwrap();
+    f.set_len(TWO_TB).unwrap();
+    drop(f);
+
+    let s = DiskImageSpec {
+        // The size a descriptor asks for is ignored for a device; this one is
+        // deliberately nothing like the medium.
+        size: DiskSize::Bytes(4 * 1024 * 1024 * 1024),
+        root: compose_disk::RootShape::WritableBtrfs,
+        target: compose_disk::ImageTarget::Device(dev.clone()),
+        ..DiskImageSpec::default()
+    };
+    let l = open(s, t.path(), &repo, &NoStore)
+        .gpt_layout()
+        .expect("a 2 TB disk is a valid install target");
+
+    assert_eq!(l.total_bytes(), compose_disk::align_down(TWO_TB));
+    assert!(l.total_bytes() <= TWO_TB, "the layout must fit the device");
+    assert!(
+        TWO_TB - l.total_bytes() < compose_disk::ALIGN,
+        "and must not give up more than the alignment remainder"
+    );
+    assert_eq!(l.root_offset() % compose_disk::ALIGN, 0);
+    assert_eq!(l.root_len() % compose_disk::ALIGN, 0);
+}

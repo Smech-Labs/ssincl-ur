@@ -62,8 +62,8 @@ pub use guest::{
 pub use selection::{expand_selection, is_runtime, NON_RUNTIME};
 pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore, RepoChain};
 pub use gpt::{
-    align_up, build_btrfs_image, build_erofs_image, build_root_ext4, build_xfs_image, create_raw,
-    esp_copy, esp_list, esp_mkdir, format_esp, format_persist, format_seed, partition,
+    align_down, align_up, build_btrfs_image, build_erofs_image, build_root_ext4, build_xfs_image,
+    create_raw, esp_copy, esp_list, esp_mkdir, format_esp, format_persist, format_seed, partition,
     partition_with, DiskIdentity,
     place_root_image, seed_copy, seed_list, to_qcow2, to_raw, GptLayout, ALIGN,
     BTRFS_HOME_SUBVOL, BTRFS_ROOT_SUBVOL, DEFAULT_ROOT_COMPRESSION, PERSIST_PARTUUID,
@@ -504,7 +504,12 @@ impl DiskImageComposer<'_, '_> {
     fn total_size(&self) -> Result<DiskSize, Error> {
         match &self.target {
             ImageTarget::File => Ok(self.size),
-            ImageTarget::Device(dev) => Ok(DiskSize::Bytes(device::size_bytes(dev)?)),
+            // Floored to a whole MiB, because a device's size is a physical
+            // fact and almost never one: a 2 TB disk is 4000797360 sectors,
+            // 344 KiB past a MiB boundary. The layout wants aligned
+            // partitions, so the remainder joins the 1 MiB tail the backup
+            // GPT already reserves rather than failing the install.
+            ImageTarget::Device(dev) => Ok(DiskSize::Bytes(align_down(device::size_bytes(dev)?))),
         }
     }
 

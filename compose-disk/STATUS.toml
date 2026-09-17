@@ -2,8 +2,23 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/compose-disk.md"
 progress_pct = 87
-last_updated = "2026-09-15"
+last_updated = "2026-09-17"
 notes = """
+2026-09-17 (a real disk is not a whole number of MiB). An install onto a
+2 TB ThinkPad disk was refused before anything was written: "total
+(2048408248320), ESP (...) and seed (...) sizes must be whole MiB".
+2048408248320 is 4000797360 sectors, 344 KiB past a MiB boundary, which is
+the ordinary case rather than an odd one -- a drive reports what its sector
+count says and nothing rounds it. Every other input to GptLayout is a MiB
+count by construction ([disk] esp_mib/seed_mib/size_mib, multiplied by pkg-cli),
+so the alignment rule only ever bit the one size that is a physical fact.
+total_size now floors a device's size with the new gpt::align_down; the
+remainder joins the 1 MiB tail the layout already reserves for the backup
+GPT, which sgdisk writes at the device's true last LBA either way. The
+descriptor's size_mib is still ignored for a device. Covered by smoke.rs's
+a_device_whose_size_is_not_a_whole_mib_is_floored_rather_than_refused, which
+fails with the pre-fix line restored.
+
 2026-09-15 (a btrfs image test that could not pass). live_root_fs's
 a_composed_btrfs_image_carries_the_fstab_and_cmdline_its_subvolumes_need
 composed btrfs into an image file and expected finalize to succeed. 98948912

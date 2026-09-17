@@ -939,6 +939,16 @@ pub fn align_up(bytes: u64) -> u64 {
     bytes.div_ceil(ALIGN) * ALIGN
 }
 
+/// Round `bytes` down to a partition alignment boundary.
+///
+/// For a size that is a physical fact rather than a choice: a disk reports
+/// whatever its sector count says -- 2048408248320 bytes for the common 2 TB
+/// drive, 344 KiB past a MiB boundary -- and the layout may only claim the
+/// whole MiB it can align to.
+pub fn align_down(bytes: u64) -> u64 {
+    bytes / ALIGN * ALIGN
+}
+
 /// Default erofs compression for a root image.
 ///
 /// Measured on this distribution's own 2.3 GiB root tree, one run each:
