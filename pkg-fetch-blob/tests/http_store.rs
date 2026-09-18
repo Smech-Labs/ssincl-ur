@@ -260,7 +260,12 @@ fn server_500_surfaces_as_other_io_error() {
     let sha = sha256_hex(&body);
     let route = format!("/data/{}/{}/{}", &sha[..2], &sha[2..4], sha);
     let server = StubServer::new([(route, 500, body)]);
-    let store = HttpStore::new(&server.base_url).unwrap();
+    // A 500 is transient, so the store retries it and then gives up. Zero
+    // backoff keeps that instant: the default schedule would sleep out its
+    // whole budget here re-proving a failure this server serves forever.
+    let store = HttpStore::new(&server.base_url)
+        .unwrap()
+        .with_retry_backoff(Duration::ZERO);
     let err = match store.open(&sha) {
         Ok(_) => panic!("expected error"),
         Err(e) => e,

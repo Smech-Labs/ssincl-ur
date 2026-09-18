@@ -71,14 +71,32 @@ pub const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const DEFAULT_READ_TIMEOUT_SECS: u64 = 60;
 
 /// Retries (beyond the first attempt) on a transient GET failure.
-/// A `pkg update` over a real network hits transient transport
-/// resets and 5xx/429 blips; 2 retries (3 attempts total) rides
-/// out the common cases without masking a genuinely-down repo.
-pub const DEFAULT_RETRIES: u32 = 2;
+///
+/// Three retries, four attempts, matching `pkg-fetch`'s
+/// `DEFAULT_FETCH_ATTEMPTS` so the two fetchers give up at the same
+/// point. The count was never the whole story: it is only meaningful
+/// beside [`DEFAULT_RETRY_BACKOFF`], and the delay is what was wrong.
+pub const DEFAULT_RETRIES: u32 = 3;
 
-/// Fixed delay between retry attempts. Small enough to stay
-/// interactive, large enough to let a momentary blip clear.
-pub const DEFAULT_RETRY_BACKOFF: Duration = Duration::from_millis(200);
+/// Base delay before the first retry; each later attempt waits twice
+/// the last, capped at eight times this. With [`DEFAULT_RETRIES`] that
+/// is 1s, 2s, 4s.
+///
+/// It was a flat 200ms, making the whole budget 400ms. Measured against
+/// a repo resolve inside a qemu user-networking guest: a compose walks
+/// Common's 20,119 pkg-meta targets, the guest's TIME_WAIT table
+/// saturates at its `tcp_max_tw_buckets` of 8192, and slirp begins
+/// answering connects with ICMP unreachable, which arrives here as a
+/// transient `ureq::Error::Transport`. That condition lasts tens of
+/// seconds, so all three attempts inside 400ms failed and a
+/// 20k-request resolve died on one arbitrary manifest. An ordinary
+/// shell connect from the same guest succeeded throughout, so the repo
+/// was never down and no number of instant retries would have helped.
+///
+/// Retrying is safe here for the reason it is in `pkg-fetch`: every
+/// body is verified against a sha256 out of signed metadata, so another
+/// attempt can only complete a fetch, never widen what is accepted.
+pub const DEFAULT_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 
 /// Whole-request deadline backstop for a single GET (connect + body).
 /// Generous so it never trips a legitimate large-blob transfer at even a
@@ -111,7 +129,8 @@ pub(crate) fn is_transient(err: &ureq::Error) -> bool {
 }
 
 /// Issue `agent.get(url).call()`, retrying transient failures up to
-/// `retries` times with `backoff` between attempts. The retry loop
+/// `retries` times, waiting [`retry_delay`] from `backoff` before each
+/// (so `backoff` is the first wait, not every wait). The retry loop
 /// wraps only connection establishment (before any body byte is
 /// handed to the caller), so it never re-drives a partially-consumed
 /// stream. Terminal errors (404, 4xx, or an exhausted retry budget)
@@ -127,15 +146,16 @@ pub(crate) fn get_with_retry(
     retries: u32,
     backoff: Duration,
 ) -> Result<ureq::Response, ureq::Error> {
-    let mut remaining = retries;
+    let mut attempt: u32 = 0;
     loop {
         match agent.get(url).call() {
             Ok(resp) => return Ok(resp),
             Err(e) => {
-                if remaining > 0 && is_transient(&e) {
-                    remaining -= 1;
-                    if !backoff.is_zero() {
-                        std::thread::sleep(backoff);
+                if attempt < retries && is_transient(&e) {
+                    attempt += 1;
+                    let delay = retry_delay(backoff, attempt);
+                    if !delay.is_zero() {
+                        std::thread::sleep(delay);
                     }
                     continue;
                 }
@@ -143,6 +163,23 @@ pub(crate) fn get_with_retry(
             }
         }
     }
+}
+
+/// Delay before retry `attempt` (1-based): `base`, doubling each time,
+/// capped at eight times `base`.
+///
+/// Growing rather than flat because the conditions worth waiting out do
+/// not clear on a fixed schedule. A one-off connection reset is gone by
+/// the first wait, while a saturated socket table or a loaded server
+/// needs seconds; a flat delay sized for the first is useless against
+/// the second. The cap stops a caller that asked for many retries from
+/// shifting into an absurd wait, the same guard `pkg-fetch`'s
+/// `retry_delay` applies.
+///
+/// A zero base stays zero at every attempt, which is how the
+/// attempt-counting tests run without waiting.
+pub(crate) fn retry_delay(base: Duration, attempt: u32) -> Duration {
+    base * 2u32.pow(attempt.saturating_sub(1).min(3))
 }
 
 /// HTTP-backed [`PayloadStore`].
@@ -417,6 +454,40 @@ mod tests {
         // (4 * 1024 * 1024 * 1024) cannot drift to a different operator.
         assert_eq!(DEFAULT_MAX_BYTES, 4u64 * 1024 * 1024 * 1024);
         assert_eq!(DEFAULT_MAX_BYTES, 4_294_967_296);
+    }
+
+    #[test]
+    fn retry_delay_doubles_and_is_capped() {
+        let base = Duration::from_secs(1);
+        assert_eq!(retry_delay(base, 1), Duration::from_secs(1));
+        assert_eq!(retry_delay(base, 2), Duration::from_secs(2));
+        assert_eq!(retry_delay(base, 3), Duration::from_secs(4));
+        // Eight times the base and no further, so a large retry count
+        // cannot shift into an absurd wait.
+        assert_eq!(retry_delay(base, 4), Duration::from_secs(8));
+        assert_eq!(retry_delay(base, 99), Duration::from_secs(8));
+    }
+
+    #[test]
+    fn a_zero_base_never_sleeps() {
+        // What the attempt-counting tests in tests/http_store.rs rest
+        // on: with_retry_backoff(Duration::ZERO) has to stay instant at
+        // every attempt, the cap included.
+        for attempt in [1, 2, 3, 4, 99] {
+            assert!(retry_delay(Duration::ZERO, attempt).is_zero(), "{attempt}");
+        }
+    }
+
+    #[test]
+    fn the_retry_budget_spans_seconds_not_milliseconds() {
+        // The failure this budget exists for lasts tens of seconds, and
+        // the previous budget was three attempts inside 400ms. Pinned as
+        // a pair: either constant alone says nothing about the budget.
+        let total: Duration = (1..=DEFAULT_RETRIES)
+            .map(|a| retry_delay(DEFAULT_RETRY_BACKOFF, a))
+            .sum();
+        assert_eq!(DEFAULT_RETRIES, 3, "four attempts, as pkg-fetch takes");
+        assert_eq!(total, Duration::from_secs(7), "1s + 2s + 4s");
     }
 
     #[test]
