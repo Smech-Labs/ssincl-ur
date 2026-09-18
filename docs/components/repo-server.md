@@ -219,10 +219,10 @@ shape.
   `timestamp.json` rename. Legacy unprefixed copies are written too
   until they are retired. See `design/repo.md`, "Consistent
   snapshots".
-- **`gc(min_age)` also collects superseded metadata.** Old
-  `<V>.snapshot.json` / `<V>.targets.json` and hash-named targets no
-  retained targets version references, once older than `min_age`.
-  Never the current chain, never a root.
+- **Every roll prunes superseded metadata.** Write-once files the
+  new chain does not pin and that were last written or superseded
+  more than `METADATA_RETENTION` ago. Never the current chain, a
+  root, or a legacy name.
 - **Trust roots stay separate.** Stage hot key and release key are
   configured per-`Repo`; this crate does not see across them.
 
