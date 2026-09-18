@@ -322,10 +322,16 @@ mod tests {
 
     // Port 9 (discard) is closed on any test host, so the remote side fails
     // fast; it stands in for a distro repo that does not carry the blob.
+    //
+    // Retries off, or "fast" stops being true: a refused connect is
+    // transient to the fetcher, so the default budget would spend its whole
+    // backoff schedule here re-proving what these tests already arranged.
     fn unreachable_remote() -> MultiHttpStore {
         MultiHttpStore {
             stores: vec![
-                pkg_fetch_blob::HttpStore::new("http://127.0.0.1:9/".to_string()).unwrap(),
+                pkg_fetch_blob::HttpStore::new("http://127.0.0.1:9/".to_string())
+                    .unwrap()
+                    .with_retries(0),
             ],
         }
     }
