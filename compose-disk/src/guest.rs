@@ -56,6 +56,10 @@ pub enum RootShape {
     /// by live-init from an initramfs, and a persistence partition that grows
     /// onto the medium on first boot.
     ReadOnlyErofs,
+    /// The same erofs carried as a file on a hybrid ISO, found by the ISO's
+    /// volume id rather than a PARTUUID. Always volatile: a CD has nowhere to
+    /// write, so there is no persistence, no repart policy and no `/boot`.
+    LiveIso,
 }
 
 impl RootShape {
@@ -63,7 +67,7 @@ impl RootShape {
     /// systemd-repart grows in place. The erofs shape is the one that is not:
     /// its root is a fixed image and the partition beside it is what grows.
     pub fn is_writable(self) -> bool {
-        !matches!(self, RootShape::ReadOnlyErofs)
+        !matches!(self, RootShape::ReadOnlyErofs | RootShape::LiveIso)
     }
 
     /// The name the kernel knows this filesystem by, as `rootfstype=` spells
@@ -73,7 +77,7 @@ impl RootShape {
             RootShape::WritableExt4 => "ext4",
             RootShape::WritableXfs => "xfs",
             RootShape::WritableBtrfs => "btrfs",
-            RootShape::ReadOnlyErofs => "erofs",
+            RootShape::ReadOnlyErofs | RootShape::LiveIso => "erofs",
         }
     }
 }
@@ -206,6 +210,7 @@ pub fn cmdline_for(shape: RootShape) -> String {
             format!("rootfstype=btrfs rootflags=subvol={BTRFS_ROOT_SUBVOL} ")
         }
         RootShape::ReadOnlyErofs => return live_cmdline(),
+        RootShape::LiveIso => return iso_cmdline(DEFAULT_ISO_LABEL),
     };
     format!(
         "root=PARTUUID={ROOT_PARTUUID} rw {fs}console=ttyS0,115200 console=tty0 \
@@ -231,13 +236,49 @@ pub fn live_cmdline() -> String {
     )
 }
 
+/// The ISO volume id an ISO carries when the descriptor names none.
+pub const DEFAULT_ISO_LABEL: &str = "UR_LIVE";
+
+/// The cmdline an ISO medium labelled `label` needs.
+///
+/// live-init finds the medium by reading every block device's ISO9660 volume
+/// id, since Linux never scans a CD for partitions. No `ur.persist=`: the
+/// upper is always tmpfs. `tty0` last, because VNC is the one console every
+/// ISO-only provider offers.
+pub fn iso_cmdline(label: &str) -> String {
+    format!(
+        "root=live:LABEL={label} ro rootfstype=erofs console=ttyS0,115200 console=tty0 \
+         systemd.firstboot=off audit=0"
+    )
+}
+
+/// Refuse an ISO cmdline that does not name the medium's own volume id.
+///
+/// The last `root=` wins, as it does for the kernel and for live-init. A
+/// mismatch composes cleanly and surfaces as a live-init timeout on the guest.
+pub(crate) fn check_iso_cmdline(cmdline: &str, label: &str) -> Result<(), Error> {
+    let root = cmdline
+        .split_whitespace()
+        .filter_map(|t| t.strip_prefix("root="))
+        .next_back();
+    let want = format!("live:LABEL={label}");
+    if root == Some(want.as_str()) {
+        return Ok(());
+    }
+    Err(Error::Layout(format!(
+        "an ISO is found by its volume id {label}, and this cmdline names root={}; \
+         use root={want} in: {cmdline}",
+        root.unwrap_or("nothing")
+    )))
+}
+
 /// Write every guest fact into the staged tree.
 pub fn apply(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
     bake_boot_config(staging, cfg)?;
-    if cfg.root.is_writable() {
-        write_root_repart_drop(staging)?;
-    } else {
-        write_persist_repart_drop(staging)?;
+    match cfg.root {
+        RootShape::LiveIso => {}
+        RootShape::ReadOnlyErofs => write_persist_repart_drop(staging)?,
+        _ => write_root_repart_drop(staging)?,
     }
     if cfg.dhcp {
         bake_dhcp_network(staging)?;
@@ -385,6 +426,10 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
         // fstab line for it would describe the erofs underneath instead, and
         // the generator's `-.mount` would try to make that `/`.
         RootShape::ReadOnlyErofs => boot_line,
+        // Not even /boot: on a CD the ESP exists only inside the El Torito
+        // image, and an fstab line for a volume that never appears fails
+        // local-fs.target into emergency mode.
+        RootShape::LiveIso => String::new(),
     };
     write(&etc.join("fstab"), &fstab)?;
     // Empty, not absent: systemd reads a zero-length /etc/machine-id as "this
@@ -828,6 +873,54 @@ mod tests {
             s.read("etc/boot-manager.toml").contains("tier = \"host\""),
             "a read-only root cannot boot without an initrd"
         );
+    }
+
+    fn iso_cfg() -> GuestConfig {
+        GuestConfig::for_root(RootShape::LiveIso)
+    }
+
+    #[test]
+    fn an_iso_cmdline_names_the_medium_by_label_and_no_persistence() {
+        let c = iso_cmdline("UR_LIVE");
+        assert!(c.starts_with("root=live:LABEL=UR_LIVE ro rootfstype=erofs "), "{c}");
+        assert!(!c.contains("ur.persist"), "{c}");
+        assert!(c.contains("console=ttyS0,115200 console=tty0 "), "tty0 last: {c}");
+        assert_eq!(cmdline_for(RootShape::LiveIso), iso_cmdline(DEFAULT_ISO_LABEL));
+        check_root_cmdline(RootShape::LiveIso, &c).expect("a live ISO cmdline mounts erofs");
+    }
+
+    #[test]
+    fn an_iso_cmdline_must_name_its_own_label() {
+        check_iso_cmdline(&iso_cmdline("UR_LIVE"), "UR_LIVE").expect("own label");
+        let r = check_iso_cmdline(&iso_cmdline("OTHER"), "UR_LIVE");
+        assert!(
+            matches!(&r, Err(Error::Layout(m)) if m.contains("root=live:LABEL=UR_LIVE")),
+            "{r:?}"
+        );
+        let partuuid = check_iso_cmdline(&live_cmdline(), "UR_LIVE");
+        assert!(matches!(&partuuid, Err(Error::Layout(m)) if m.contains("PARTUUID")), "{partuuid:?}");
+        let none = check_iso_cmdline("ro quiet", "UR_LIVE");
+        assert!(matches!(&none, Err(Error::Layout(m)) if m.contains("root=nothing")), "{none:?}");
+    }
+
+    #[test]
+    fn the_last_root_is_the_one_an_iso_cmdline_is_judged_by() {
+        let c = format!("root=live:LABEL=UR_LIVE {} root=/dev/sr0", "ro");
+        assert!(check_iso_cmdline(&c, "UR_LIVE").is_err());
+        let c = "root=/dev/sr0 root=live:LABEL=UR_LIVE ro";
+        check_iso_cmdline(c, "UR_LIVE").expect("the later root= wins");
+    }
+
+    #[test]
+    fn an_iso_mounts_nothing_from_fstab_and_grows_nothing() {
+        let s = Scratch::new("isofstab");
+        apply(&s.0, &iso_cfg()).expect("apply");
+        assert_eq!(s.read("etc/fstab"), "", "a CD has no ESP to mount on /boot");
+        assert!(!s.0.join("usr/lib/repart.d").exists(), "nothing to grow on a CD");
+        assert!(!s.0.join("etc/systemd/system/live-repart.service").exists());
+        assert!(s.read("etc/boot-manager.toml").contains("tier = \"host\""));
+        assert!(!RootShape::LiveIso.is_writable());
+        assert_eq!(RootShape::LiveIso.fs_name(), "erofs");
     }
 
     /// Each shape grows exactly one partition, and never the other one's.

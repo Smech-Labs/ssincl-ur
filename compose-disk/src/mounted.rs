@@ -91,7 +91,7 @@ pub(crate) fn root_mounts(shape: RootShape, node: &Path, root: &Path) -> Vec<Mou
                 Some(format!("subvol={BTRFS_HOME_SUBVOL}")),
             ),
         ],
-        RootShape::ReadOnlyErofs => Vec::new(),
+        RootShape::ReadOnlyErofs | RootShape::LiveIso => Vec::new(),
     }
 }
 

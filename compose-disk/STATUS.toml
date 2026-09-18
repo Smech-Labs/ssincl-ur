@@ -4,6 +4,37 @@ spec = "docs/components/compose-disk.md"
 progress_pct = 87
 last_updated = "2026-09-17"
 notes = """
+2026-09-17 (a hybrid ISO for providers that take nothing else).
+RootShape::LiveIso + ImageFormat::Iso + Firmware::Hybrid. assemble_iso
+builds the erofs as /live/root.erofs in an ISO9660 tree, a FAT image
+sized to its content as the El Torito EFI entry (appended as a GPT EF00
+partition, named by interval so it is on the medium once), and for
+Hybrid isolinux + the newest BLS entry's kernel/initrd/options as the
+BIOS entry with isohdpfx.bin as the MBR. xorriso does the container;
+xorriso must be installed wherever pkg compose runs (packaged, not
+installed on this host). The root is found by root=live:LABEL=<root_label>
+(live-init, unreleased past 0.1.2), checked in prepare(); no seed, no
+persistence, no repart drop, and an empty fstab -- a /boot line for an
+ESP that exists only inside El Torito fails local-fs.target. Refused: an
+ISO onto a device, a seed, a cmdline naming another label, Hybrid on a
+disk shape, and a format/shape disagreement (check_format).
+
+Reproducible, verified by tests/live_iso.rs with two builds 2.1s apart
+(gated on the tools being on PATH; ran here with a private xorriso). Three
+clock leaks found and closed: xorriso dates each file from the file, so
+the tree is pinned to epoch 1; mkfs.fat dates the volume label from the
+clock whatever SOURCE_DATE_EPOCH says, so --invariant; and mmd/mcopy date
+every entry they create, so directories are made by copying a pinned
+empty one and files with -m, under TZ=UTC, at 1980-01-02 (FAT dates
+cannot go below 1980; epoch 1 wraps to 2097). FLAG, not fixed here: the
+disk ESP path (esp_mkdir/esp_copy) has the same mmd/mcopy leak, so a disk
+image's ESP is not byte-reproducible across a two-second boundary.
+
+Not yet done: a real boot (needs live-init with root=live: in a
+closure), and pkg-cli/dispatcher accepting format = "iso". A live ISO
+must name linux-kernel-stable/mod until boot-manager-modules can put its
+upper on a tmpfs (the overlay-on-overlay FLAG below).
+
 2026-09-17 (a seed baked into the installed root). SeedSpec gains a
 layout: NoCloud (unchanged) or Baked, which cuts no partition. For an
 in-place device install, install_in_place runs the target's

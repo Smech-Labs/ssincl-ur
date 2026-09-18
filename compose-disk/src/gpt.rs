@@ -83,7 +83,7 @@ const TYPE_SEED: &str = "0700";
 /// byte-reproducible in the meantime.
 const DISK_GUID: &str = "55524c49-4e55-4d00-0000-000000000000";
 const ESP_GUID: &str = "55524c49-4e55-4d00-0000-000000000001";
-const ESP_VOLUME_ID: &str = "55524c49";
+pub(crate) const ESP_VOLUME_ID: &str = "55524c49";
 
 /// The root partition's GUID, which is also its `PARTUUID`. A kernel with no
 /// initramfs cannot resolve `root=LABEL=` -- that needs udev -- but it does
@@ -827,6 +827,31 @@ pub fn esp_copy(image: &Path, layout: &GptLayout, src: &Path, dest: &str) -> Res
     )
 }
 
+/// Copy `src` -- a file, or a directory with whatever is in it -- onto the
+/// FAT image at `spec`, keeping its mtime.
+///
+/// The reproducible counterpart of [`esp_mkdir`] and [`esp_copy`], which stamp
+/// what they create with the wall clock: `mmd` always, `mcopy` without `-m`.
+/// So a directory is made by copying an empty one of the same name, and the
+/// caller pins every mtime first. `TZ=UTC` because mtools converts to the
+/// local time FAT stores, and a date the caller pinned should not move with
+/// the host's zone.
+pub(crate) fn fat_put(spec: &str, src: &Path, dest: &str) -> Result<(), Error> {
+    let args: Vec<String> = vec![
+        "-s".into(),
+        "-m".into(),
+        "-o".into(),
+        "-Q".into(),
+        "-i".into(),
+        spec.into(),
+        src.display().to_string(),
+        format!("::{dest}"),
+    ];
+    let mut cmd = mtools("mcopy");
+    cmd.env("TZ", "UTC");
+    run_cmd(cmd, "mcopy", &args)
+}
+
 /// List the ESP, for verification after a build.
 pub fn esp_list(image: &Path, layout: &GptLayout) -> Result<String, Error> {
     mdir(&esp_spec(image, layout))
@@ -1328,7 +1353,7 @@ pub(crate) fn root_mkfs_argv(
             );
             "mkfs.btrfs"
         }
-        RootShape::ReadOnlyErofs => {
+        RootShape::ReadOnlyErofs | RootShape::LiveIso => {
             return Err(Error::Layout(
                 "a read-only erofs root is built and placed, not made on its partition \
                  and installed into"
@@ -1548,7 +1573,7 @@ fn run_cmd(mut cmd: Command, tool: &str, args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
-fn spawn_err(tool: &str, e: std::io::Error) -> Error {
+pub(crate) fn spawn_err(tool: &str, e: std::io::Error) -> Error {
     if compose_core::spawn_missing(&e) {
         Error::ToolMissing(tool.to_string())
     } else {

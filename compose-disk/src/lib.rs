@@ -41,6 +41,7 @@ mod device;
 mod error;
 mod guest;
 mod initramfs;
+mod iso;
 mod mounted;
 mod selection;
 mod repo;
@@ -55,9 +56,10 @@ pub use assemble::{
 pub use device::{inspect as inspect_device, is_block_device, open_target, DeviceTarget, Refusal};
 pub use error::Error;
 pub use initramfs::build as build_initramfs;
+pub use iso::{assemble_iso, Firmware, IsoImage, ISO_ROOT_IMAGE};
 pub use guest::{
     apply as apply_guest_config, cmdline_for, default_cmdline, live_cmdline, seed_boot_entries,
-    GuestConfig, RootShape, LIVE_INITRAMFS, LIVE_INIT_BIN,
+    iso_cmdline, GuestConfig, RootShape, DEFAULT_ISO_LABEL, LIVE_INITRAMFS, LIVE_INIT_BIN,
 };
 pub use selection::{expand_selection, is_runtime, NON_RUNTIME};
 pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore, RepoChain};
@@ -132,6 +134,9 @@ pub enum PartitionLayout {
 pub struct DiskImageSpec {
     pub size: DiskSize,
     pub bootloader: Bootloader,
+    /// BIOS as well as UEFI. [`Firmware::Hybrid`] is implemented for an ISO
+    /// only, where isolinux is the BIOS loader.
+    pub firmware: Firmware,
     pub layout: PartitionLayout,
     /// ESP size in bytes. The ESP holds the kernel (16 MiB of it) plus the
     /// bootloader and BLS entries, so it is sized independently of the disk.
@@ -160,6 +165,7 @@ impl Default for DiskImageSpec {
         DiskImageSpec {
             size: DiskSize::Bytes(DEFAULT_DISK_BYTES),
             bootloader: Bootloader::SystemdBoot,
+            firmware: Firmware::Uefi,
             layout: PartitionLayout::Default,
             esp_bytes: GptLayout::DEFAULT_ESP_BYTES,
             esp_label: "ESP".to_string(),
@@ -223,6 +229,7 @@ pub const DEFAULT_DISK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub struct DiskImageComposer<'r, 's> {
     pub size: DiskSize,
     pub bootloader: Bootloader,
+    pub firmware: Firmware,
     pub layout: PartitionLayout,
     pub esp_bytes: u64,
     pub esp_label: String,
@@ -265,6 +272,7 @@ pub fn open<'r, 's>(
     store: &'s dyn PayloadStore,
 ) -> DiskImageComposer<'r, 's> {
     let output = match &spec.target {
+        ImageTarget::File if spec.root == RootShape::LiveIso => sibling(staging_dir, "iso"),
         ImageTarget::File => raw_output_path(staging_dir),
         // The device *is* the artifact: there is no intermediate to publish.
         ImageTarget::Device(dev) => dev.clone(),
@@ -272,6 +280,7 @@ pub fn open<'r, 's>(
     DiskImageComposer {
         size: spec.size,
         bootloader: spec.bootloader,
+        firmware: spec.firmware,
         layout: spec.layout,
         esp_bytes: spec.esp_bytes,
         esp_label: spec.esp_label,
@@ -339,6 +348,7 @@ impl DiskImageComposer<'_, '_> {
             guest::check_root_cmdline(self.root, &guest.cmdline)?;
         }
         self.check_seed()?;
+        self.check_medium()?;
         if !self.installs_in_place() || self.mounted.is_some() {
             return Ok(());
         }
@@ -412,6 +422,7 @@ impl DiskImageComposer<'_, '_> {
     /// [`write_image`] so the two cannot drift.
     fn assemble(&self) -> Result<PathBuf, Error> {
         self.check_seed()?;
+        self.check_medium()?;
         // Beside the staging tree, not beside the output: for a file target
         // those are the same directory, and for a device target the output's
         // parent is /dev, which is not somewhere an intermediate belongs.
@@ -423,7 +434,7 @@ impl DiskImageComposer<'_, '_> {
 
         // The initramfs goes in before the guest facts, because boot-manager's
         // template copies it and boot-manager runs during seeding.
-        if self.root == RootShape::ReadOnlyErofs {
+        if !self.root.is_writable() {
             self.stage_initramfs()?;
         }
 
@@ -435,13 +446,27 @@ impl DiskImageComposer<'_, '_> {
             guest::apply(&self.staging_dir, guest)?;
             if guest.seed_boot_entries {
                 guest::seed_boot_entries(&self.staging_dir, &work, guest)?;
-                if self.root == RootShape::ReadOnlyErofs {
+                if !self.root.is_writable() {
                     assemble::attach_initrd(
                         &self.staging_dir.join("boot"),
                         &self.staging_dir.join(guest::LIVE_INITRAMFS),
                     )?;
                 }
             }
+        }
+
+        if self.root == RootShape::LiveIso {
+            iso::assemble_iso(&IsoImage {
+                out: &self.output,
+                staging: &self.staging_dir,
+                work: &work,
+                firmware: self.firmware,
+                label: &self.root_label,
+                esp_label: &self.esp_label,
+                compression: &self.root_compression,
+                timeout_secs: self.guest.as_ref().map_or(5, |g| g.boot_timeout),
+            })?;
+            return Ok(self.output.clone());
         }
 
         let layout = match self.root {
@@ -544,7 +569,7 @@ impl DiskImageComposer<'_, '_> {
     fn check_reproducible_root(&self) -> Result<(), Error> {
         let reproducible = matches!(
             self.root,
-            RootShape::WritableExt4 | RootShape::ReadOnlyErofs
+            RootShape::WritableExt4 | RootShape::ReadOnlyErofs | RootShape::LiveIso
         );
         if reproducible || matches!(self.target, ImageTarget::Device(_)) {
             return Ok(());
@@ -556,6 +581,33 @@ impl DiskImageComposer<'_, '_> {
              where nothing is published. Use ext4 or erofs for an image.",
             self.root
         )))
+    }
+
+    /// An ISO is a file, carries no seed, and is found by the volume id its
+    /// cmdline must name; BIOS boot exists for an ISO only.
+    fn check_medium(&self) -> Result<(), Error> {
+        if self.root != RootShape::LiveIso {
+            if self.firmware == Firmware::Hybrid {
+                return Err(Error::Unimplemented("BIOS boot of a disk image"));
+            }
+            return Ok(());
+        }
+        if let ImageTarget::Device(d) = &self.target {
+            return Err(Error::Layout(format!(
+                "an ISO is an image file to upload or write whole, not an install onto {}",
+                d.display()
+            )));
+        }
+        if self.seed.is_some() {
+            return Err(Error::Layout(
+                "an ISO has nowhere to carry a seed; attach it as a second ISO labelled cidata"
+                    .into(),
+            ));
+        }
+        if let Some(guest) = &self.guest {
+            guest::check_iso_cmdline(&guest.cmdline, &self.root_label)?;
+        }
+        Ok(())
     }
 
     /// A baked seed needs a mounted writable root to run instance-setup
@@ -668,6 +720,9 @@ pub enum ImageFormat {
     Qcow2,
     /// What `dd` and every USB writer take: the image *is* the disk.
     Raw,
+    /// A hybrid ISO9660 image, for providers that take nothing else. Only
+    /// [`RootShape::LiveIso`] composes one, and it composes nothing else.
+    Iso,
 }
 
 /// Assemble the image and write it to `out` as qcow2.
@@ -697,9 +752,22 @@ pub fn write_image_as(
             out.display()
         )));
     }
+    check_format(composer.root, format)?;
     let raw = composer.assemble()?;
     match format {
         ImageFormat::Qcow2 => gpt::to_qcow2(&raw, out),
-        ImageFormat::Raw => gpt::to_raw(&raw, out),
+        ImageFormat::Raw | ImageFormat::Iso => gpt::to_raw(&raw, out),
     }
+}
+
+/// An ISO is its own assembly, not a conversion of a disk image, so the root
+/// shape and the format have to agree.
+pub fn check_format(root: RootShape, format: ImageFormat) -> Result<(), Error> {
+    if (root == RootShape::LiveIso) == (format == ImageFormat::Iso) {
+        return Ok(());
+    }
+    Err(Error::Layout(format!(
+        "{root:?} cannot be published as {format:?}: an ISO is assembled as one from the \
+         start, and a disk image cannot become one"
+    )))
 }

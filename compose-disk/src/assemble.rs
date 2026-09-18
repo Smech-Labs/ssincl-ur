@@ -25,12 +25,12 @@ use crate::{Bootloader, DiskSize};
 
 /// Directories systemd-boot and boot-manager expect to find on the ESP.
 /// boot-manager writes loader.conf and the per-kernel entries into them.
-const ESP_DIRS: [&str; 4] = ["/EFI", "/EFI/BOOT", "/loader", "/loader/entries"];
+pub(crate) const ESP_DIRS: [&str; 4] = ["/EFI", "/EFI/BOOT", "/loader", "/loader/entries"];
 
 /// Where sd-boot lives in a staged tree, and where it has to land on the ESP
 /// for the firmware's fallback path to find it.
-const SD_BOOT_SRC: &str = "usr/lib/systemd/boot/efi/systemd-bootx64.efi";
-const SD_BOOT_DEST: &str = "/EFI/BOOT/BOOTX64.EFI";
+pub(crate) const SD_BOOT_SRC: &str = "usr/lib/systemd/boot/efi/systemd-bootx64.efi";
+pub(crate) const SD_BOOT_DEST: &str = "/EFI/BOOT/BOOTX64.EFI";
 
 /// Mirror `<staging>/boot` onto the ESP, then clear it.
 ///
@@ -86,7 +86,7 @@ pub fn copy_tree_to_esp(raw: &Path, layout: &GptLayout, tree: &Path) -> Result<u
 }
 
 /// Collect every directory and file under `dir`, as ESP-rooted paths.
-fn walk_boot(
+pub(crate) fn walk_boot(
     root: &Path,
     dir: &Path,
     dirs: &mut Vec<String>,
@@ -170,7 +170,9 @@ fn build_root(img: &WritableImage) -> Result<(), Error> {
         RootShape::WritableBtrfs => place_standalone(img, |out, bytes| {
             gpt::build_btrfs_image(img.staging, out, bytes, img.root_label)
         }),
-        RootShape::ReadOnlyErofs => Err(Error::Unimplemented("erofs root through assemble_raw")),
+        RootShape::ReadOnlyErofs | RootShape::LiveIso => {
+            Err(Error::Unimplemented("erofs root through assemble_raw"))
+        }
     }
 }
 
@@ -299,28 +301,7 @@ pub struct LiveImage<'a> {
 /// reason in the module note: a kernel left in `<staging>/boot` is baked into
 /// the root image and then permanently shadowed by the ESP mount.
 pub fn assemble_live_raw(img: &LiveImage) -> Result<GptLayout, Error> {
-    let boot = img.staging.join("boot");
-    let stash = img.work.join("boot-stash");
-    if stash.exists() {
-        std::fs::remove_dir_all(&stash).map_err(|source| Error::Io {
-            path: stash.clone(),
-            source,
-        })?;
-    }
-    if boot.is_dir() {
-        std::fs::create_dir_all(img.work).map_err(|source| Error::Io {
-            path: img.work.to_path_buf(),
-            source,
-        })?;
-        std::fs::rename(&boot, &stash).map_err(|source| Error::Io {
-            path: boot.clone(),
-            source,
-        })?;
-        std::fs::create_dir(&boot).map_err(|source| Error::Io {
-            path: boot.clone(),
-            source,
-        })?;
-    }
+    let stash = stash_boot(img.staging, img.work)?;
 
     let erofs = img.work.join("root.erofs");
     let built = gpt::build_erofs_image(img.staging, &erofs, img.compression)?;
@@ -355,6 +336,27 @@ pub fn assemble_live_raw(img: &LiveImage) -> Result<GptLayout, Error> {
     // shows which kernel went on the ESP if the image turns out not to boot.
     let _ = std::fs::remove_file(&erofs);
     Ok(layout)
+}
+
+/// Move `<staging>/boot` to `<work>/boot-stash`, leaving an empty `/boot`
+/// behind, and return the stash.
+///
+/// For the shapes whose root is imaged before the ESP exists: the boot tree
+/// has to be out of the staging directory first, and set aside rather than
+/// copied, or the kernel is baked into the root image as well and then
+/// permanently shadowed by the ESP mount.
+pub(crate) fn stash_boot(staging: &Path, work: &Path) -> Result<PathBuf, Error> {
+    let boot = staging.join("boot");
+    let stash = work.join("boot-stash");
+    if stash.exists() {
+        std::fs::remove_dir_all(&stash).map_err(|e| Error::io(&stash, e))?;
+    }
+    if boot.is_dir() {
+        std::fs::create_dir_all(work).map_err(|e| Error::io(work, e))?;
+        std::fs::rename(&boot, &stash).map_err(|e| Error::io(&boot, e))?;
+        std::fs::create_dir(&boot).map_err(|e| Error::io(&boot, e))?;
+    }
+    Ok(stash)
 }
 
 /// Create the menu's directories and put systemd-boot on an ESP mounted at
