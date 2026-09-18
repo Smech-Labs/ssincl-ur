@@ -8,21 +8,23 @@ This document covers the **release** repository -- the long-retention, release-k
 
 ```
 repo.example.com/
-  metadata/                                    # TUF -- short TTL; all .json control files
-    1.root.json
-    2.root.json                                # if rotated
-    targets.json                               # signed CURRENT set + archive pointer
-    snapshot.json
-    timestamp.json
-    pins.json                                  # name -> current N-V-R; release-key; TUF target
-    provisional_pins.json                      # same schema; dispatcher/stage-key; pre-curation
-    archive.json                               # full N-V-R enumeration (history); TUF target; cold
-    sets.json                                  # set name -> member list; TUF target; ungated (see package-sets.md)
+  metadata/                                    # TUF + .json control files
+    timestamp.json                             # the ONLY file ever rewritten in place; short TTL
+    <N>.root.json                              # 1.root.json, 2.root.json if rotated, ...
+    <V>.snapshot.json                          # named for the version timestamp.json pins
+    <V>.targets.json                           # signed CURRENT set + archive pointer
+    <sha256>.pins.json                         # name -> current N-V-R; release-key; TUF target
+    <sha256>.provisional_pins.json             # same schema; dispatcher/stage-key; pre-curation
+    <sha256>.archive.json                      # full N-V-R enumeration (history); TUF target; cold
+    <sha256>.sets.json                         # set name -> member list; TUF target; ungated (see package-sets.md)
+    <sha256>.resolve-index                     # advisory resolution index; TUF target
   pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/
     pkg-meta                                   # immutable; long-cache
   data/<sha[:2]>/<sha[2:4]>/<sha>             # content-addressed; immutable
   sources/<sha[:2]>/<sha[2:4]>/<sha>          # upstream source archives; content-addressed; immutable
 ```
+
+Every path except `metadata/timestamp.json` is write-once: its bytes never change after the first write, and it is removed only by GC. See "Consistent snapshots" below. The unprefixed legacy names (`snapshot.json`, `targets.json`, `archive.json`, ...) are still written during the transition described there.
 
 ## Path-safe encoding of `<subpkg>`
 
@@ -112,7 +114,7 @@ The pin pointers are also materialized as a compact `name -> N-V-R` map so a cli
 - **`pins.json`** -- the curated pin set, standing behind the **release** key (its hash is a target in `targets.json`). Produced by the promotion / full-signer path.
 - **`provisional_pins.json`** -- the same schema, produced by the **dispatcher** and standing behind the **stage hot key**. It exists so consumers have a working "current" answer before a release signer has curated `pins.json`.
 
-All three (`pins.json`, `provisional_pins.json`, `archive.json`) live under `metadata/` alongside the TUF role files -- they are `.json` control files, so the repo root stays directories-only and they inherit the `metadata/` cache/freshness rule. Their TUF target keys are therefore `metadata/pins.json` etc. They remain *targets* (hash-pinned in `targets.json`), not roles; sharing the directory is a filing convenience, not a trust change.
+All three (`pins.json`, `provisional_pins.json`, `archive.json`) live under `metadata/` alongside the TUF role files -- they are `.json` control files, so the repo root stays directories-only and they inherit the `metadata/` cache/freshness rule. Their TUF target keys are therefore `metadata/pins.json` etc.; on disk each is stored hash-named (`metadata/<sha256>.pins.json`, see "Consistent snapshots"). They remain *targets* (hash-pinned in `targets.json`), not roles; sharing the directory is a filing convenience, not a trust change.
 
 Both are hash-pinned targets; a client trusts them only after verifying `targets.json` and hash-checking the blob. Client preference order (see "Read model"):
 
@@ -169,9 +171,44 @@ A roll with no publish is therefore re-emitted for three reasons only: an explic
 
 One consequence worth stating: the pointer is now state rather than a derivation, so a lost or hand-edited `provisional_pins.json` cannot be rebuilt from the registry. Reconstructing it from the archive is max-over-repo, which is exactly the rule this section forbids, so it stays an explicit operator action rather than implicit repair.
 
+## Consistent snapshots
+
+A client's view of a repo is one `timestamp.json` and everything it transitively pins. If the files it pins are rewritten in place, that view can come apart in three ways, and each one is a hard chain-verification failure:
+
+- **A reader straddles a roll.** A client that reads the old `timestamp.json` and the new `snapshot.json` fails on the hash. The window is not the few milliseconds of the write: a command fetches `archive.json`, the pins or the resolve index long after `targets.json`, so the window is the whole command.
+- **A mirror push cannot swap a set of files atomically.** A transport copies one file at a time, so a live mirror passes through states that match no roll the origin ever published.
+- **A CDN expires files independently.** A fresh `timestamp.json` next to a stale `snapshot.json` at one edge is the same mismatch, lasting a full TTL.
+
+The fix is the TUF consistent-snapshot rule, which every root this project writes already declares (`consistent_snapshot: true`). **`metadata/timestamp.json` is the only file that is ever rewritten in place.** Every other file is write-once, so a reader holding any timestamp that is still inside the retention window finds every byte it pins.
+
+**Naming.**
+
+- `timestamp.json` -- fixed name, replaced by atomic rename. The single commit point, for the origin and for every mirror.
+- `<N>.root.json` -- unchanged; roots were already versioned.
+- `<V>.snapshot.json` -- `V` is the version `timestamp.json` records under its `snapshot.json` meta entry.
+- `<V>.targets.json` -- `V` is the version `snapshot.json` records under its `targets.json` meta entry.
+- **A target whose key can name different bytes over time** is stored at `<dir>/<sha256>.<basename>`, where `<sha256>` is the hash its `targets.json` entry carries. Today that is every `metadata/` target: `pins.json`, `provisional_pins.json`, `archive.json`, `sets.json`, `resolve-index`. The target **key** is unchanged (`metadata/archive.json`); only the path it is fetched from changes. Code that matches on target keys sees no difference.
+- **A target that is already write-once is fetched at its key.** `pkgs/**/pkg-meta` is path-immutable, and `data/` is content-addressed, so neither needs a prefix or a second copy.
+
+**Writing a roll.** Every new write-once file (payloads, manifests, hash-named targets, `<V>.targets.json`, `<V>.snapshot.json`, any new `<N>.root.json`) goes down via tmp + fsync + rename first; `timestamp.json` goes last. Writing a versioned or hash-named path that already exists with different bytes is an error, on the same terms as path immutability. Versions strictly increase per roll, so this can only fire on a bug.
+
+**Retention.** `Repo::gc(min_age)` removes a superseded `<V>.snapshot.json` or `<V>.targets.json`, and any hash-named target that no retained targets version references, once it is older than `min_age`. That is the window that already protects in-flight `data/` downloads. The chain the current `timestamp.json` pins is never collected, and roots are never collected. The window has to cover the longest client command and the longest mirror push (see "Mirroring").
+
+**Reading.** A client fetches `timestamp.json`, then `<V>.snapshot.json`, `<V>.targets.json`, and `metadata/<sha256>.<basename>` for a `metadata/` target, taking `V` and `<sha256>` from the parent it has already verified. When a hash that a role pins does not match, the client restarts the refresh once from a fresh `timestamp.json` before failing. Against a consistent-snapshot repo that can only happen through the transition fallback below or a misbehaving cache. The retry never accepts bytes that fail verification; it only fetches them again.
+
+**Transition.** Repos and clients deployed before this rule use the unprefixed names. Until the legacy names are retired:
+
+- The writer writes both, in this order: the write-once names, then the legacy names, then `timestamp.json`. Old clients keep working, and keep today's race.
+- A client that gets a 404 on a versioned or hash-named path falls back to the legacy name. The bytes are verified against the same pinned hash either way, so the fallback gives up the race protection and never integrity.
+
+Retiring the legacy names is tracked under "What's still open".
+
 ## CDN configuration
 
-- `metadata/*` -- short TTL (30s-5min) + `must-revalidate` (ETag). Covers the TUF roles (targets/snapshot/timestamp roll forward regularly) AND the pointer/index targets that share the directory: `pins.json` / `provisional_pins.json` (on the update hot path -- must not be pinned stale) and `archive.json` (cold: only refetched on a history-spanning query, but it rolls in place as history grows, so it takes the same revalidate rule rather than a long immutable cache). One rule for the whole `metadata/` directory; no per-file special case.
+- `metadata/timestamp.json` -- short TTL (30s-5min) + `must-revalidate` (ETag). The only file that needs it.
+- `metadata/<N>.root.json`, `metadata/<V>.*`, `metadata/<sha256>.*` -- `Cache-Control: public, immutable, max-age=31536000`. Write-once.
+- **Negative caching under `metadata/` stays short** (same TTL as `timestamp.json`). A client discovers a root rotation by fetching `<N+1>.root.json` and expecting a 404, so a long-cached 404 hides the rotation for as long as the edge keeps it.
+- Legacy unprefixed metadata names, while the transition lasts -- same rule as `timestamp.json`.
 - `pkgs/**/pkg-meta` -- `Cache-Control: public, immutable, max-age=31536000`. Once published, never changes.
 - `data/**` -- same as `pkgs/`. Content-addressed -> cannot mutate.
 - `sources/**` -- same as `data/`. Content-addressed -> immutable, long-cache.
@@ -181,6 +218,25 @@ CDN origin is any S3-compatible object store (Garage as the Rust-native open-sou
 ## Mirroring
 
 Mirrors are `rsync` of the tree. Run nightly or on push-trigger. CDN can pull-through-cache from a mirror network.
+
+rsync is the transport; the ordering is the contract. The same procedure applies to the origin pushing to the official repo server and to a mirror pulling from anywhere upstream:
+
+1. **Freeze.** Copy the source's `metadata/timestamp.json` aside. It is replaced by atomic rename, so the copy is always one whole roll, and no lock is needed. This is the timestamp the push will publish.
+2. **Content.** Copy everything except `metadata/timestamp.json` and `.repo.lock`, **without deletes**. Every file is write-once, so this never overwrites bytes that a live reader depends on. Files from rolls newer than the frozen timestamp are harmless extras.
+3. **Verify.** Walk the chain from the frozen timestamp against the destination: every role and `metadata/` target must be present and hash-correct, and every current `pkg-meta` and `data/` blob must be present. A failure aborts before the flip, and the destination keeps serving its previous timestamp, whole.
+4. **Flip.** Install the frozen timestamp as the destination's `metadata/timestamp.json` by atomic rename (rsync's default temp-file-then-rename does this). This is the mirror's commit point.
+5. **Delete.** Remove destination paths the source no longer has. This is safe because the source removes only files that are outside `min_age` and unreferenced by its current chain. A push that took longer than `min_age` from step 1 skips this step, and the next push catches up.
+
+With rsync as the transport:
+
+```
+rsync -a  --exclude=/metadata/timestamp.json --exclude=/.repo.lock SRC/ DST/         # 2
+rsync -a  FROZEN/timestamp.json DST/metadata/timestamp.json                         # 4
+rsync -r  --delete --existing --ignore-existing \
+          --exclude=/metadata/timestamp.json --exclude=/.repo.lock SRC/ DST/         # 5: deletes only
+```
+
+repo-server ships the procedure as a binary (`repo-mirror`) that does steps 1 and 3 itself and drives rsync for steps 2, 4 and 5. Hand-written sync scripts get step 3 wrong. The procedure assumes a repo that writes the consistent-snapshot names. Against a legacy-only repo, the best it can do is send `metadata/` after the content and `timestamp.json` last, which still leaves the races described above.
 
 For air-gapped sites: produce a `.pkgtar` containing the closure of interest, copy it physically. See [`format.md`](format.md).
 
@@ -228,7 +284,7 @@ The stage repo has a different retention story (bounded by last-N runs / M weeks
 The release repo is a static file tree. Reaching users is:
 
 1. **Originating host:** repo-server writes the tree onto a local filesystem (or directly to an object store; see future work below).
-2. **Mirror push:** `rsync -a` (or any `rsync`-compatible incremental transport) from the originating host to wherever clients will read from -- a plain static-files HTTP server, an S3-compatible object store (Garage / SeaweedFS / R2 / B2 / plain S3 / ...), a mirror tree on another host. The push is incremental; only changed files cross the wire (essentially `timestamp.json`, `snapshot.json`, `targets.json`, and the deltas under `pkgs/` and `data/`). The Ur Project does not depend on any specific serving layer -- the canonical layout is the contract; everything else is a deployment choice.
+2. **Mirror push:** `rsync -a` (or any `rsync`-compatible incremental transport) from the originating host to wherever clients will read from -- a plain static-files HTTP server, an S3-compatible object store (Garage / SeaweedFS / R2 / B2 / plain S3 / ...), a mirror tree on another host. The push is incremental; only new files cross the wire (the roll's versioned and hash-named metadata, the deltas under `pkgs/` and `data/`, and `timestamp.json` last), in the order given under "Mirroring". The Ur Project does not depend on any specific serving layer -- the canonical layout is the contract; everything else is a deployment choice.
 3. **CDN serves the bucket.** HTTPS, cache rules per the "CDN configuration" section above. Clients fetch via [`pkg-fetch-blob`](../components/pkg-fetch-blob.md).
 
 This deliberately avoids:
@@ -244,8 +300,8 @@ Clients are dumb -- they fetch static files over HTTPS and verify locally. Two p
 
 **Update / install (hot path):**
 
-1. Fetch `metadata/timestamp.json`, verify against the local trust root; follow snapshot -> targets.
-2. Resolve "current" from the pin files, preferring `pins.json` (release-signed) over `provisional_pins.json` (stage-signed); if neither is present, derive current from `targets.json`. Each pin file is hash-checked against its entry in the verified `targets.json` before use.
+1. Fetch `metadata/timestamp.json`, verify against the local trust root; follow `<V>.snapshot.json` -> `<V>.targets.json` (see "Consistent snapshots").
+2. Resolve "current" from the pin files, preferring `pins.json` (release-signed) over `provisional_pins.json` (stage-signed); if neither is present, derive current from `targets.json`. Each pin file is fetched at its hash-named path and hash-checked against its entry in the verified `targets.json` before use.
 3. Following a pin is symmetric: move to the current `N-V-R` whether it is higher or lower than what is installed. A pin resolving below the installed version is a normal move, not refused.
 4. Fetch the resolved `pkg-meta`; verify its hash from `targets.json` (current set) + the signature inside the manifest.
 5. For each `payload.sha256` referenced, fetch `data/<sha[:2]>/<sha[2:4]>/<sha>` via `pkg-fetch-blob`; the streaming verifier ensures the body hashes to the URL's sha before pkg-payload extracts.
@@ -259,6 +315,7 @@ No "list packages" endpoint, no "search" endpoint on the server. Catalog metadat
 - **`archive.json` regeneration cost.** The current set stays bounded, but `archive.json` is rewritten as history grows (an O(all-history) producer-side write, off the client hot path). Mitigations, cheapest first: regenerate lazily / on a cadence rather than every publish; make it append-structured. If either `archive.json` regeneration or the current-`targets.json` re-sign becomes too costly, the scaling escape hatch is TUF **hashed-bin delegation** in `pkg-tuf` (shard history by name-hash so each publish touches one small bin). Gated on measurement; `pkg-tuf` has no delegation support today.
 - **Provisional-to-final handoff.** When a release signer first publishes `pins.json` for a repo that already carries `provisional_pins.json`, both may coexist; clients prefer `pins.json`. Whether the provisional file is then retired or kept as a stage-tier record is a producer-policy decision; see [`stage-repo.md`](stage-repo.md).
 - **Per-pkg `versions.json` index.** Largely subsumed by `pins.json` + `archive.json`; see the "Future" section above. Concrete acceptance criteria TBD only if reintroduced.
+- **Retiring the legacy metadata names.** The writer stops writing unprefixed `snapshot.json` / `targets.json` / `metadata/` targets, and the client drops its 404 fallback, once every deployed client reads the consistent-snapshot names. The official repo server should never serve a client old enough to need them; the local repos are the only reason the transition exists.
 - **Mirror selection by clients.** Today clients use one base URL; future may add `mirrors.json` listing pull-through-cache mirrors with priority. Defer until the mirror network is wider than one CDN.
 - **Air-gap export shape.** `.pkgtar` exists (`format.md`); the release repo does not currently emit one. Likely a `Repo::export_bundle(closure)` API on repo-server.
 - **Atomic multi-pkg promotion.** Today's `publish_layer` is per-call atomic; a promotion that wants "this entire snapshot or nothing" across many calls needs a higher-level transaction shape. Defer until the promoter is automated.

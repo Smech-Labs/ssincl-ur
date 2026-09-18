@@ -212,6 +212,17 @@ shape.
 - **Atomic TUF metadata rotation.** `metadata/.tmp/` writes
   complete + fsync first, then atomic rename onto
   `metadata/<role>.json`.
+- **Consistent snapshots.** `timestamp.json` is the only file
+  rewritten in place. Snapshot and targets are written as
+  `<V>.snapshot.json` / `<V>.targets.json`, every `metadata/` target
+  as `metadata/<sha256>.<basename>`, all write-once, all before the
+  `timestamp.json` rename. Legacy unprefixed copies are written too
+  until they are retired. See `design/repo.md`, "Consistent
+  snapshots".
+- **`gc(min_age)` also collects superseded metadata.** Old
+  `<V>.snapshot.json` / `<V>.targets.json` and hash-named targets no
+  retained targets version references, once older than `min_age`.
+  Never the current chain, never a root.
 - **Trust roots stay separate.** Stage hot key and release key are
   configured per-`Repo`; this crate does not see across them.
 
@@ -274,6 +285,13 @@ shape.
 - [ ] `validate()` rejects a tree with any of: missing pkg-meta
       for a target listed in `targets.json`, dangling `data/`
       reference, sha-content drift.
+- [ ] Consistent-snapshot layout written on every roll; a reader
+      holding any timestamp inside `min_age` resolves its whole chain
+      across later rolls (property test).
+- [ ] `repo-mirror` binary implements the push procedure in
+      `design/repo.md`, "Mirroring" (freeze, content, verify, flip,
+      delete); integration test pushes while a publisher rolls and a
+      reader refreshes in a loop, with zero chain failures.
 - [ ] Output `rsync`-able to a static-files HTTP server and
       (optionally) any S3-compatible object store; HTTPS-fetchable
       via `pkg-fetch-blob`. The Ur Project does NOT depend on any

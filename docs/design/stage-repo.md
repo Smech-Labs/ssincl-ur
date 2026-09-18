@@ -177,14 +177,17 @@ Publish sequence for a single layer:
 4. Commit the publish:
      For each pkg-meta.tmp produced in step 2:
        rename pkg-meta.tmp -> pkg-meta
-     Then, in order (each tmp + fsync + rename):
-       write metadata/archive.json           (its hash goes into targets)
-       write metadata/provisional_pins.json  (a target; hash goes into targets)
-       write metadata/targets.json           (current set + archive/pins hashes)
-       write metadata/snapshot.json          (pins new targets.json hash)
-       write metadata/timestamp.json         (pins new snapshot.json hash)
+     Then, in order (each tmp + fsync + rename; write-once names per
+     repo.md "Consistent snapshots"):
+       write metadata/<sha>.archive.json           (its hash goes into targets)
+       write metadata/<sha>.provisional_pins.json  (a target; hash goes into targets)
+       write metadata/<V>.targets.json             (current set + archive/pins hashes)
+       write metadata/<V>.snapshot.json            (pins new targets.json hash)
+       write the legacy unprefixed copies          (transition only)
+       write metadata/timestamp.json               (pins new snapshot.json hash)
      The timestamp.json rename is the visible commit point. Until then,
-     consumers verifying via TUF do not see the new artifacts.
+     consumers verifying via TUF do not see the new artifacts, and a
+     consumer still reading the previous roll finds every file it pins.
 
 An empty layer (no new artifacts) with a changed pin map is a valid
 publish: the **registry-pin-change reconcile**. Steps 1-2 are no-ops;
