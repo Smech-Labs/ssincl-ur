@@ -62,6 +62,7 @@ Default ruleset (initial):
 /usr/share/doc/**                 -> doc
 /usr/share/locale/<L>/**          -> lang/<L>
 /usr/bin/**, /usr/sbin/**, /usr/libexec/** -> bin
+/usr/lib*/qt6/qml/**              -> lib
 /usr/lib*/**           [elf]      -> lib
 **                     [elf]      -> lib
 default                           -> data
@@ -116,6 +117,28 @@ and `pango/data` was not. Fedora ships typelibs in the main arch package
 alongside the library; Debian splits them into arch-dependent `gir1.2-*`
 packages with explicit dependencies. This rule takes Fedora's placement,
 which needs no per-recipe dependency edge.
+
+The `qt6/qml` rule routes the whole Qt QML module tree to `lib`. A QML
+module is a directory (`/usr/lib/qt6/qml/org/kde/plasma/core/`) holding the
+plugin shared object together with its `qmldir`, `*.qmltypes`, and often
+`*.qml`/`*.js` files, and the QML engine can only load it whole: without the
+`qmldir` the import fails with `module "org.kde.plasma.core" is not
+installed` even though the plugin `.so` is on disk. Before this rule the
+`[elf]` backstop put the plugin in `lib` and the rest fell to `data`, so a
+package reached only by soname autodep -- which pulls `lib` alone, since the
+implicit `data` edge is `bin`-only -- shipped half a module. On a Plasma
+system 45 module directories across 28 packages were stranded that way, and
+plasmashell aborted at login. `.qmltypes` goes with the module rather than to
+`dev`: it is read by tooling (`qmllint`, `qmlls`), but it lives in the module
+directory and Fedora and Arch ship it with the runtime module. The rule sits
+after the `bin` rules, because `lib*` matches `libexec`, and after the
+`staticdev` and `.o` rules, so a static plugin archive or a leaked build
+object inside the tree still routes by kind. Only the Qt 6 tree is covered.
+No package in the live repos ships `/usr/lib*/qt5/qml` or `/usr/lib*/qml`, so
+those paths are left unclaimed. A module with no plugin lands in `lib` too.
+That `lib` is `noarch` when it holds no arch object. A bare-name install
+takes `lib`, but a pull of `name/bin` alone does not: the implicit edge from
+`bin` covers `data` only.
 
 The two `[elf]` rules keep arch objects out of the noarch `data`
 catch-all. The first claims dlopen modules in libdir subtrees (PAM
