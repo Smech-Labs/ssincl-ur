@@ -280,6 +280,66 @@ fn a_target_is_refused_for_a_composition_that_is_not_a_disk() {
     assert!(stderr.contains("only type = \"disk\""), "{stderr}");
 }
 
+/// The fixture's descriptor with a baked seed beside it, which is the shape
+/// the installer emits: `[seed] layout = "baked"` and no seed partition.
+fn baked_fixture(dir: &Path) -> (PathBuf, String) {
+    let (desc, key) = fixture(dir);
+    let seed = dir.join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    std::fs::write(seed.join("user-data"), "#cloud-config\nusers: []\n").unwrap();
+    let mut body = std::fs::read_to_string(&desc).unwrap();
+    body.push_str("\n[seed]\nlayout = \"baked\"\npath = \"seed\"\n");
+    std::fs::write(&desc, body).unwrap();
+    (desc, key)
+}
+
+/// Baking needs a root installed onto a device, so an image file is refused
+/// before anything is resolved or written.
+#[test]
+fn a_baked_seed_is_refused_without_a_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (desc, key) = baked_fixture(tmp.path());
+    let img = tmp.path().join("out.raw");
+    let out = compose(
+        &tmp.path().join("repo"),
+        &[
+            "--composition",
+            desc.to_str().unwrap(),
+            "--output",
+            img.to_str().unwrap(),
+            "--trust-key",
+            &key,
+        ],
+    );
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("baked") && stderr.contains("--target"), "{stderr}");
+    assert!(!img.exists(), "nothing is written");
+}
+
+/// The installer's dry run names no disk, and a baked descriptor must still
+/// dry-run: it is how the size floor is read before a disk is chosen.
+#[test]
+fn a_baked_seed_dry_runs_without_a_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (desc, key) = baked_fixture(tmp.path());
+    let out = compose(
+        &tmp.path().join("repo"),
+        &[
+            "--composition",
+            desc.to_str().unwrap(),
+            "--trust-key",
+            &key,
+            "--dry-run",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 // -- the privileged end-to-end case ----------------------------------------
 
 fn is_root() -> bool {

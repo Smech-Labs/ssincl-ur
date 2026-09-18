@@ -99,7 +99,8 @@ pub struct DiskTable {
     /// must be named by PARTUUID -- a bare kernel cannot resolve a label.
     pub cmdline: Option<String>,
     /// Size of the NoCloud seed partition. `0` omits it, which is the default
-    /// and leaves every other partition offset unchanged.
+    /// and leaves every other partition offset unchanged. Must be 0 for a
+    /// baked seed.
     pub seed_mib: u64,
     /// `qcow2` (a VM consumes it) or `raw` (a physical medium is written from
     /// it byte for byte). Not cosmetic: either one written where the other
@@ -186,22 +187,21 @@ pub struct OciTable {
     pub labels: BTreeMap<String, String>,
 }
 
-/// `[seed]`: the NoCloud documents an image provisions itself from.
+/// `[seed]`: the NoCloud documents a disk provisions its account from.
 ///
-/// Only images that boot where nothing can attach a config drive need this --
-/// a USB stick on bare metal is the case. instance-setup finds a seed as a
-/// block device by filesystem label, and its credential sink is
-/// `/run/credstore`, a tmpfs recreated empty every boot, so there is no way to
-/// hand it content baked into the root. Hence a real partition.
+/// `nocloud` writes them onto a partition instance-setup re-reads every boot;
+/// `baked` has the target's instance-setup write the account into the
+/// installed root once. See docs/design/bootable-images.md.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct SeedTable {
-    /// Only `nocloud` today. `openstack` is the other layout instance-setup
+    /// `nocloud` or `baked`. `openstack` is the other layout instance-setup
     /// reads, and is refused by name rather than silently substituted.
     pub layout: String,
-    /// The filesystem label. This is the entire mechanism by which the seed is
-    /// found, so a correct volume with the wrong label is invisible.
-    pub label: String,
+    /// The nocloud filesystem label, `cidata` when absent. This is the entire
+    /// mechanism by which the seed is found, so a correct volume with the
+    /// wrong label is invisible. Refused for `baked`, which has no volume.
+    pub label: Option<String>,
     /// Directory holding `meta-data`, `user-data` and optionally
     /// `network-config`. Relative paths resolve against the descriptor's own
     /// directory, so a composition and its seed move as a unit.
@@ -212,7 +212,7 @@ impl Default for SeedTable {
     fn default() -> Self {
         SeedTable {
             layout: "nocloud".into(),
-            label: "cidata".into(),
+            label: None,
             path: PathBuf::from("seed"),
         }
     }
@@ -404,41 +404,59 @@ impl CompositionToml {
             }
         }
 
-        // A seed the image has nowhere to put is the quiet failure this pair
-        // invites: the documents are read, the partition is never written, and
-        // the stick boots with no account on it.
-        match (&self.seed, self.disk.as_ref().map(|d| d.seed_mib)) {
-            (Some(_), Some(0)) | (Some(_), None) => {
+        let seed_mib = self.disk.as_ref().map_or(0, |d| d.seed_mib);
+        match &self.seed {
+            None if seed_mib != 0 => {
                 return Err(Error::InvalidArg(format!(
-                    "{where_}: [seed] is set but [disk].seed_mib is 0, so there is no partition \
-                     to write it to. Set seed_mib, or drop [seed]."
+                    "{where_}: [disk].seed_mib = {seed_mib} reserves a seed partition but there \
+                     is no [seed] table saying what to put on it."
                 )));
             }
-            (None, Some(n)) if n != 0 => {
-                return Err(Error::InvalidArg(format!(
-                    "{where_}: [disk].seed_mib = {n} reserves a seed partition but there is no \
-                     [seed] table saying what to put on it."
-                )));
-            }
-            _ => {}
-        }
-
-        if let Some(seed) = &self.seed {
-            if seed.layout != "nocloud" {
-                return Err(Error::InvalidArg(format!(
-                    "{where_}: [seed].layout = \"{}\"; only nocloud is implemented \
-                     (instance-setup also reads openstack config drives, but compose-disk \
-                     writes only the NoCloud document set)",
-                    seed.layout
-                )));
-            }
-            if seed.label.is_empty() {
-                return Err(Error::InvalidArg(format!(
-                    "{where_}: [seed].label is empty. The label is the entire mechanism by \
-                     which instance-setup finds the seed; without one the partition is \
-                     invisible to it."
-                )));
-            }
+            None => {}
+            Some(seed) => match seed.layout.as_str() {
+                // A seed the image has nowhere to put is the quiet failure this
+                // pair invites: the documents are read, the partition is never
+                // written, and the stick boots with no account on it.
+                "nocloud" if seed_mib == 0 => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [seed] layout = \"nocloud\" but [disk].seed_mib is 0, so \
+                         there is no partition to write it to. Set seed_mib, use layout = \
+                         \"baked\" for a device install, or drop [seed]."
+                    )));
+                }
+                "nocloud" => {
+                    if seed.label.as_deref() == Some("") {
+                        return Err(Error::InvalidArg(format!(
+                            "{where_}: [seed].label is empty. The label is the entire mechanism \
+                             by which instance-setup finds the seed; without one the partition \
+                             is invisible to it."
+                        )));
+                    }
+                }
+                "baked" if seed_mib != 0 => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [seed] layout = \"baked\" writes the account into the \
+                         installed root and has no partition, but [disk].seed_mib = {seed_mib} \
+                         reserves one. Set seed_mib = 0 (or drop it), or use layout = \
+                         \"nocloud\"."
+                    )));
+                }
+                "baked" => {
+                    if let Some(label) = &seed.label {
+                        return Err(Error::InvalidArg(format!(
+                            "{where_}: [seed].label = \"{label}\" names a seed volume, and \
+                             layout = \"baked\" has none. Drop the label."
+                        )));
+                    }
+                }
+                other => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [seed].layout = \"{other}\"; expected nocloud or baked \
+                         (instance-setup also reads openstack config drives, but compose-disk \
+                         writes only the NoCloud document set)"
+                    )));
+                }
+            },
         }
 
         Ok(())
@@ -519,6 +537,12 @@ impl CompositionToml {
             )));
         }
         Ok(Some(resolved))
+    }
+
+    /// Whether the seed is written into the installed root rather than onto a
+    /// partition.
+    pub fn is_baked(&self) -> bool {
+        self.seed.as_ref().is_some_and(|s| s.layout == "baked")
     }
 
     /// The `[disk]` table, defaulted when the file omits it.
@@ -633,7 +657,51 @@ needed = ["+sys", "openssh/server"]
         // would produce a seed nothing reads.
         let e = with_disk("seed_mib = 16", "[seed]\nlayout = \"openstack\"\npath = \"seed\"")
             .expect_err("openstack");
-        assert!(format!("{e}").contains("only nocloud"), "{e}");
+        assert!(format!("{e}").contains("expected nocloud or baked"), "{e}");
+    }
+
+    #[test]
+    fn a_baked_seed_takes_no_partition() {
+        let d = with_disk("", "[seed]\nlayout = \"baked\"\npath = \"seed\"").expect("baked, no seed_mib");
+        assert!(d.is_baked());
+        with_disk("seed_mib = 0", "[seed]\nlayout = \"baked\"\npath = \"seed\"")
+            .expect("baked, seed_mib = 0");
+        // No [disk] at all defaults seed_mib to 0 as well.
+        parse(&format!("{MINIMAL}[seed]\nlayout = \"baked\"\n")).expect("baked, no [disk]");
+
+        let e = with_disk("seed_mib = 16", "[seed]\nlayout = \"baked\"\npath = \"seed\"")
+            .expect_err("baked with a partition must be refused");
+        let msg = format!("{e}");
+        assert!(msg.contains("baked") && msg.contains("seed_mib = 16"), "{msg}");
+    }
+
+    #[test]
+    fn only_a_nocloud_seed_needs_a_partition() {
+        let e = with_disk("", "[seed]\nlayout = \"nocloud\"\npath = \"seed\"")
+            .expect_err("nocloud without a partition");
+        assert!(format!("{e}").contains("no partition"), "{e}");
+        let d = with_disk("seed_mib = 16", "[seed]\npath = \"seed\"").expect("nocloud is the default");
+        assert!(!d.is_baked());
+    }
+
+    /// A label says there is a volume to find, and a baked seed has none; an
+    /// author who wrote one expects a partition that will not exist.
+    #[test]
+    fn a_baked_seed_refuses_a_label() {
+        for label in ["cidata", "custom", ""] {
+            let e = with_disk(
+                "",
+                &format!("[seed]\nlayout = \"baked\"\nlabel = \"{label}\"\npath = \"seed\""),
+            )
+            .expect_err("label with baked");
+            assert!(format!("{e}").contains("Drop the label"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_nocloud_label_defaults_to_cidata_and_may_be_set() {
+        let d = with_disk("seed_mib = 16", "[seed]\nlabel = \"CIDATA\"\npath = \"seed\"").expect("label");
+        assert_eq!(d.seed.expect("seed").label.as_deref(), Some("CIDATA"));
     }
 
     #[test]

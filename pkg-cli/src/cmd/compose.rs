@@ -359,6 +359,27 @@ fn staging_for_device(dev: &Path) -> std::path::PathBuf {
         .join(format!("pkg-compose-{name}.staging"))
 }
 
+/// A baked seed runs the target's instance-setup against a mounted root, so
+/// it needs `--target`. Refused here, before the closure is resolved, rather
+/// than by compose-disk after it; a dry run writes nothing and is let through,
+/// being how the installer sizes a disk before one is chosen.
+fn check_baked_target(
+    doc: &crate::common::composition_toml::CompositionToml,
+    descriptor: &Path,
+    has_target: bool,
+    dry_run: bool,
+) -> Result<(), Error> {
+    if !doc.is_baked() || has_target || dry_run {
+        return Ok(());
+    }
+    Err(Error::InvalidArg(format!(
+        "{}: [seed] layout = \"baked\" writes the account into a root installed onto a device, \
+         and needs --target. An image file is a published artifact, where a baked account is a \
+         shared credential; use layout = \"nocloud\" with [disk].seed_mib for one.",
+        descriptor.display()
+    )))
+}
+
 /// Read the `[seed]` documents off disk into the spec compose-disk writes.
 ///
 /// `user-data` is required and the other two are optional, which is what
@@ -383,9 +404,21 @@ fn load_seed(
             Err(e) => Err(Error::Io { path: p, source: e }),
         }
     };
+    let layout = if doc.is_baked() {
+        compose_disk::SeedLayout::Baked
+    } else {
+        compose_disk::SeedLayout::NoCloud
+    };
     Ok(Some(compose_disk::SeedSpec {
+        layout,
         bytes: disk.seed_mib * 1024 * 1024,
-        label: table.label.clone(),
+        label: match layout {
+            compose_disk::SeedLayout::Baked => String::new(),
+            compose_disk::SeedLayout::NoCloud => table
+                .label
+                .clone()
+                .unwrap_or_else(|| compose_disk::NOCLOUD_LABEL.to_string()),
+        },
         meta_data: read("meta-data", false)?,
         user_data: read("user-data", true)?,
         network_config: read("network-config", false)?,
@@ -509,6 +542,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
             doc.meta.kind.as_str()
         )));
     }
+    check_baked_target(&doc, path, args.target.is_some(), args.dry_run)?;
     let output = args
         .output
         .clone()

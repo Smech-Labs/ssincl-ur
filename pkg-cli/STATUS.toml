@@ -2,8 +2,17 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 89
-last_updated = "2026-09-16"
+last_updated = "2026-09-17"
 notes = """
+2026-09-17 ([seed] layout = "baked"). A descriptor may bake its seed into
+the installed root instead of carrying a cidata partition: layout = "baked"
+needs [disk].seed_mib = 0 (or absent) and no [seed].label, and nocloud alone
+still needs a nonzero seed_mib. `pkg compose --composition` refuses a baked
+descriptor without --target before resolving anything, except under
+--dry-run (the installer's size probe names no disk). load_seed hands
+compose-disk SeedLayout::Baked; the bake itself is compose-disk's. Needs an
+instance-setup release with --offline in the target closure.
+
 2026-09-16 (provenance rebuild: target arch came from the wrong output):
 `rebuild` derived the package-level target arch as
 `record.output.first().arch`. `[[output]]` is sorted by subpackage name, so
