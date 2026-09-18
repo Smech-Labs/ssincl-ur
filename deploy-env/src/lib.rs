@@ -241,6 +241,14 @@ impl Layout {
         self.cache().join("work").join(job)
     }
 
+    /// Per-job scratch publishes: `/var/cache/dispatcher/scratch-repos`.
+    /// Kept out of [`repos`] so the published tree mirrors verbatim.
+    ///
+    /// [`repos`]: Self::repos
+    pub fn scratch_repos(&self) -> PathBuf {
+        self.cache().join("scratch-repos")
+    }
+
     /// Federated base blob cache: `/var/cache/dispatcher/upstream`.
     pub fn upstream_cache(&self) -> PathBuf {
         self.cache().join("upstream")

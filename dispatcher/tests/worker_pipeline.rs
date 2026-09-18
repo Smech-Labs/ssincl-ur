@@ -1361,9 +1361,7 @@ fn scratch_dispatch_publishes_per_attempt_and_skips_canonical_stage_repo() {
         "scratch publish must not write TUF metadata to canonical stage repo",
     );
 
-    // Scratch root: <state_dir>/../repo/scratch/<job-id>/, which under the
-    // deployment layout is /var/lib/dispatcher/repo/scratch/<job-id>/.
-    let scratch_root = fx.layout.repos().join("scratch").join("JS");
+    let scratch_root = fx.layout.scratch_repos().join("JS");
     assert!(
         scratch_root.exists(),
         "scratch publish target missing at {scratch_root:?}",

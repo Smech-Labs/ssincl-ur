@@ -451,9 +451,8 @@ fn serve_data_dir_local_scratch_job_filter_scopes_to_one_attempt() {
     // job-id a 400.
     let tmp = make_tree();
     for job in ["01KSJOBA", "01KSJOBB"] {
-        let pkg_dir = statedir(tmp.path())
-            .join("repos")
-            .join("scratch")
+        let pkg_dir = deploy_env::Layout::under(tmp.path())
+            .scratch_repos()
             .join(job)
             .join("pkgs")
             .join("hello")

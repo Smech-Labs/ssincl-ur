@@ -73,8 +73,7 @@ pub struct ResolvedDataDir {
     /// TUF metadata. The `--stage-repo` flag overrides this in main.rs
     /// (it points at the stage repo root, and `metadata/` is appended).
     pub stage_repo_metadata_dir: Option<PathBuf>,
-    /// Scratch-publish root under the conventional location
-    /// `<data-dir>/repos/scratch/`. Designer / scratch dispatches
+    /// Scratch-publish root, `Layout::scratch_repos`. Designer / scratch dispatches
     /// drop per-attempt pkg-meta files into
     /// `<scratch_root>/<job-id>/pkgs/...`. `None` if the directory
     /// does not exist (no scratch attempts have been published
@@ -219,7 +218,7 @@ pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, 
 
     let stage_repo_metadata_dir = default_stage_metadata_dir(&layout.repos());
 
-    let scratch_candidate = layout.repos().join("scratch");
+    let scratch_candidate = layout.scratch_repos();
     let scratch_root = if scratch_candidate.is_dir() {
         Some(scratch_candidate)
     } else {

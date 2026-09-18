@@ -129,8 +129,8 @@ pub struct Config {
     /// pkg-meta + payload artefacts. Each scratch job writes under
     /// `<scratch_repo_root>/<job-id>/...`. No TUF metadata is rolled
     /// for scratch artefacts; they exist purely for the developer
-    /// to inspect a designer attempt's output. `None` means derive
-    /// from `state_dir` (sibling `repo/scratch/` directory); see
+    /// to inspect a designer attempt's output. `None` means
+    /// `<cache_dir>/scratch-repos`; see
     /// [`Config::resolved_scratch_repo_root`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scratch_repo_root: Option<PathBuf>,
@@ -699,19 +699,13 @@ impl Config {
         self.cache_dir.join("sandbox")
     }
 
-    /// Resolve the scratch-publish root. Returns
-    /// [`Config::scratch_repo_root`] when set, otherwise derives a
-    /// default sibling of `state_dir` (`<state_dir>/../repo/scratch`).
-    /// Falls back to `<state_dir>/scratch-repo` if `state_dir` has no
-    /// parent (effectively only the filesystem root).
+    /// Resolve the scratch-publish root: [`Config::scratch_repo_root`]
+    /// when set, else `<cache_dir>/scratch-repos`. Never under the published
+    /// repos tree, which has to mirror without per-job debris appearing in it.
     pub fn resolved_scratch_repo_root(&self) -> PathBuf {
-        if let Some(p) = &self.scratch_repo_root {
-            return p.clone();
-        }
-        self.state_dir
-            .parent()
-            .map(|p| p.join("repos").join("scratch"))
-            .unwrap_or_else(|| self.state_dir.join("scratch-repo"))
+        self.scratch_repo_root
+            .clone()
+            .unwrap_or_else(|| self.cache_dir.join("scratch-repos"))
     }
 
     /// The stage repo scratch / closure-designer builds floor on: the repo
@@ -1538,21 +1532,16 @@ mod tests {
     }
 
     #[test]
-    fn resolved_scratch_repo_root_defaults_to_repo_scratch_sibling_of_state_dir() {
-        let cfg = cfg_with(PathBuf::from("/var/lib/dispatcher/state"), None);
+    fn resolved_scratch_repo_root_defaults_to_cache_and_outside_the_repos_tree() {
+        let mut cfg = cfg_with(PathBuf::from("/var/lib/dispatcher/state"), None);
+        cfg.cache_dir = PathBuf::from("/var/cache/dispatcher");
         assert_eq!(
             cfg.resolved_scratch_repo_root(),
-            PathBuf::from("/var/lib/dispatcher/repos/scratch"),
+            deploy_env::Layout::system().scratch_repos(),
         );
-    }
-
-    #[test]
-    fn resolved_scratch_repo_root_falls_back_when_state_dir_has_no_parent() {
-        let cfg = cfg_with(PathBuf::from("/"), None);
-        assert_eq!(
-            cfg.resolved_scratch_repo_root(),
-            PathBuf::from("/scratch-repo"),
-        );
+        assert!(!cfg
+            .resolved_scratch_repo_root()
+            .starts_with(deploy_env::Layout::system().repos()));
     }
 
     #[test]

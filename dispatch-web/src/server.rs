@@ -1449,7 +1449,7 @@ async fn serve_local_package_contents(
             return json_error_static(
                 StatusCode::NOT_FOUND,
                 "local scratch not configured",
-                "dispatch-web was launched without a data-dir, or no scratch directory at <data-dir>/repos/scratch/ (have any designer/scratch builds published yet?)",
+                "dispatch-web was launched without a data-dir, or no scratch directory at /var/cache/dispatcher/scratch-repos/ (have any designer/scratch builds published yet?)",
             );
         }
         // A closure member's output is keyed by N-V-R in its per-closure
@@ -1604,7 +1604,7 @@ async fn serve_local_scratch(
             return json_error_static(
                 StatusCode::NOT_FOUND,
                 "local scratch not configured",
-                "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at <data-dir>/repos/scratch/ (have any designer/scratch builds published yet?)",
+                "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at /var/cache/dispatcher/scratch-repos/ (have any designer/scratch builds published yet?)",
             );
         };
         return match load_scratch_view(root) {
@@ -1671,7 +1671,7 @@ async fn serve_local_scratch(
         None => json_error_static(
             StatusCode::NOT_FOUND,
             "local scratch not configured",
-            "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at <data-dir>/repos/scratch/ (have any designer/scratch builds published yet?)",
+            "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at /var/cache/dispatcher/scratch-repos/ (have any designer/scratch builds published yet?)",
         ),
     }
 }
