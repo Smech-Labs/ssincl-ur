@@ -219,7 +219,11 @@ root=live:LABEL=<volume id> ro rootfstype=erofs
 live-init reads the volume identifier off every block device -- a CD, a whole
 stick, a partition -- mounts the one that matches read-only at
 `/run/live/medium`, and mounts the erofs straight from the file
-(`CONFIG_EROFS_FS_BACKED_BY_FILE`, no loop device). The volume id is
+(`CONFIG_EROFS_FS_BACKED_BY_FILE`, no loop device). live-init runs as the
+initramfs's only file, with no loader and no libc beside it, so it has to be
+the static build: `live-init/bin-static` puts one at `/usr/lib/live-init/init`,
+and compose-disk refuses a dynamically linked init by name rather than
+composing an image that panics with "No working init found". The volume id is
 `[disk].root_label`, and a cmdline that names any other label is refused
 before anything is extracted: the mismatch otherwise surfaces as a live-init
 timeout on the guest.
