@@ -219,24 +219,28 @@ CDN origin is any S3-compatible object store (Garage as the Rust-native open-sou
 
 Mirrors are `rsync` of the tree. Run nightly or on push-trigger. CDN can pull-through-cache from a mirror network.
 
-rsync is the transport; the ordering is the contract. The same procedure applies to the origin pushing to the official repo server and to a mirror pulling from anywhere upstream:
+rsync is the transport; the ordering is the contract. The same procedure applies to the origin pushing to the official repo server and to a mirror pulling from anywhere upstream. Everything runs on the source host: the destination needs `sshd` and `rsync` (3.2.3 or later, for `--mkpath`) and nothing else, and it never connects back.
 
-1. **Freeze.** Copy the source's `metadata/timestamp.json` aside, then the write-once files it pins. The timestamp is replaced by atomic rename, so the copy is always one whole roll, and no lock is needed. Holding the chain's files as well (a few tens of MB at most) means source-side pruning during a long push cannot take them away. This is the chain the push will publish.
-2. **Content.** Copy everything except `metadata/timestamp.json` and `.repo.lock`, **without deletes**. Every file is write-once, so this never overwrites bytes that a live reader depends on. Files from rolls newer than the frozen timestamp are harmless extras.
-3. **Verify.** Walk the chain from the frozen timestamp against the destination: every role and `metadata/` target must be present and hash-correct, and every current `pkg-meta` and `data/` blob must be present. A failure aborts before the flip, and the destination keeps serving its previous timestamp, whole.
-4. **Flip.** Install the frozen timestamp as the destination's `metadata/timestamp.json` by atomic rename (rsync's default temp-file-then-rename does this). This is the mirror's commit point.
-5. **Delete.** Remove destination paths the source no longer has. This is safe because the source removes only files that are outside `min_age` and unreferenced by its current chain. A push that took longer than `min_age` from step 1 skips this step, and the next push catches up.
+1. **Freeze.** Read the source's `metadata/timestamp.json`, check the chain it pins against the source's root chain, and copy the chain's write-once files, every `<N>.root.json`, and legacy-name copies of the same bytes to a local staging directory. The timestamp is replaced by atomic rename, so the copy is always one whole roll, and no lock on the source is needed. Holding the chain's files (a few tens of MB at most) means source-side pruning during a long push cannot take them away.
+2. **Content.** Copy the tree except `metadata/`, `.repo.lock` and in-flight tmp files, then the staged write-once metadata, **without deletes**. Every file is write-once, so this never overwrites bytes that a live reader depends on.
+3. **Verify.** Ask rsync, in dry-run mode, what it would still send: the staged metadata compared by checksum, and the chain's current `pkg-meta` files and `data/` payloads by size and mtime (rsync already checksums every file it transfers, and those paths never change content). Any answer at all aborts before the flip, and the destination keeps serving its previous timestamp, whole. This reads the destination's real files, not a cache in front of it.
+4. **Flip.** Push the staged legacy names, then the frozen `timestamp.json` on its own. rsync writes each to a temp file and renames it, so the timestamp swap is the mirror's commit point.
+5. **Delete.** List the destination paths the source no longer has, never counting the frozen chain. A path is recorded in a ledger on the source host the first time a push sees it missing, and removed from the destination only once the retention window has passed since then. That gives a client that began reading the destination's previous chain just before the flip the same window the source gives its own readers, however long ago the source itself dropped those files.
 
 With rsync as the transport:
 
 ```
-rsync -a  --exclude=/metadata/timestamp.json --exclude=/.repo.lock SRC/ DST/         # 2
-rsync -a  FROZEN/timestamp.json DST/metadata/timestamp.json                         # 4
-rsync -r  --delete --existing --ignore-existing \
-          --exclude=/metadata/timestamp.json --exclude=/.repo.lock SRC/ DST/         # 5: deletes only
+rsync -a --mkpath --exclude=/metadata/ --exclude=/.repo.lock SRC/ DST/          # 2
+rsync -a --checksum --mkpath STAGE/write-once/ DST/metadata/                    # 2
+rsync -n -a --checksum --itemize-changes STAGE/write-once/ DST/metadata/        # 3: must print nothing
+rsync -n -a --omit-dir-times --itemize-changes --files-from=CONTENT SRC/ DST/   # 3: must print nothing
+rsync -a --checksum --exclude=/timestamp.json STAGE/flip/ DST/metadata/         # 4
+rsync -a --checksum STAGE/flip/timestamp.json DST/metadata/timestamp.json       # 4
+rsync -n -r --delete --existing --ignore-existing --itemize-changes SRC/ DST/   # 5: what the source dropped
+rsync -r --delete-missing-args --files-from=DUE SRC/ DST/                        # 5: remove what aged out
 ```
 
-repo-server ships the procedure as a binary (`repo-mirror`) that does steps 1 and 3 itself and drives rsync for steps 2, 4 and 5. Hand-written sync scripts get step 3 wrong. The procedure assumes a repo that writes the consistent-snapshot names. Against a legacy-only repo, the best it can do is send `metadata/` after the content and `timestamp.json` last, which still leaves the races described above.
+repo-server ships the procedure as `repo-mirror`, which pushes several repos in one run in the order given and refuses an order that puts a repo before one it consumes: the consumer's new pins could otherwise name builds its floor has not published yet. The procedure assumes a repo that writes the consistent-snapshot names; a legacy-only repo is refused until it has rolled once.
 
 For air-gapped sites: produce a `.pkgtar` containing the closure of interest, copy it physically. See [`format.md`](format.md).
 
