@@ -30,6 +30,10 @@ use crate::gpt::{BTRFS_HOME_SUBVOL, BTRFS_ROOT_SUBVOL, PERSIST_PARTUUID, ROOT_PA
 /// the guest's own boot-manager after an image update -- which is why the
 /// initramfs is placed in the tree at all rather than only on the ESP.
 pub const LIVE_INIT_BIN: &str = "usr/bin/live-init";
+/// The statically linked build of the same init, from `live-init/bin-static`.
+/// The initramfs carries no loader or libc, so this is the one that can run
+/// there; [`LIVE_INIT_BIN`] is taken only when it is static itself.
+pub const LIVE_INIT_STATIC: &str = "usr/lib/live-init/init";
 pub const LIVE_INITRAMFS: &str = "usr/lib/live-init/initramfs.img";
 
 /// The shape of the root filesystem.

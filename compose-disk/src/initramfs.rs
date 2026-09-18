@@ -35,6 +35,34 @@ struct Entry<'a> {
     data: Vec<u8>,
 }
 
+/// `PT_INTERP`: the program header that names a dynamic loader.
+const PT_INTERP: u32 = 3;
+
+/// Whether the ELF at `path` asks for a dynamic loader, which an initramfs
+/// holding nothing but `/init` does not have. Anything that is not a
+/// little-endian ELF64 is refused outright: a script needs a shell the
+/// archive does not carry either.
+pub(crate) fn interpreter(path: &Path) -> Result<bool, Error> {
+    let b = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+    let not_elf = || Error::Layout(format!("{} is not an x86-64 ELF executable", path.display()));
+    if b.len() < 64 || &b[..4] != b"\x7fELF" || b[4] != 2 || b[5] != 1 {
+        return Err(not_elf());
+    }
+    let u16_at = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]) as usize;
+    let phoff = u64::from_le_bytes(b[0x20..0x28].try_into().map_err(|_| not_elf())?) as usize;
+    let (entsize, count) = (u16_at(0x36), u16_at(0x38));
+    for i in 0..count {
+        let at = phoff + i * entsize;
+        let Some(p_type) = b.get(at..at + 4) else {
+            return Err(not_elf());
+        };
+        if u32::from_le_bytes(p_type.try_into().map_err(|_| not_elf())?) == PT_INTERP {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Build an initramfs at `out` whose `/init` is the binary at `init`.
 ///
 /// Deterministic: fixed mtimes, sequential inode numbers, uid/gid zero. The
@@ -120,6 +148,45 @@ mod tests {
         let out = dir.path().join("initramfs.img");
         build(&out, &init).unwrap();
         (dir, out)
+    }
+
+    /// A minimal ELF64 header with one program header of `p_type`.
+    fn elf_with(p_type: u32) -> Vec<u8> {
+        let mut b = vec![0u8; 64 + 56];
+        b[..4].copy_from_slice(b"\x7fELF");
+        b[4] = 2;
+        b[5] = 1;
+        b[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+        b[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+        b[0x38..0x3a].copy_from_slice(&1u16.to_le_bytes());
+        b[64..68].copy_from_slice(&p_type.to_le_bytes());
+        b
+    }
+
+    fn interp_of(bytes: &[u8]) -> Result<bool, Error> {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("init");
+        std::fs::write(&p, bytes).unwrap();
+        interpreter(&p)
+    }
+
+    #[test]
+    fn a_loader_header_marks_a_dynamic_init() {
+        assert!(interp_of(&elf_with(PT_INTERP)).unwrap());
+        assert!(!interp_of(&elf_with(1)).unwrap(), "PT_LOAD alone is static");
+    }
+
+    #[test]
+    fn a_real_dynamic_binary_is_seen_as_one() {
+        assert!(interpreter(Path::new("/bin/sh")).unwrap());
+    }
+
+    #[test]
+    fn a_script_or_a_truncated_header_is_not_an_init() {
+        assert!(matches!(interp_of(b"#!/bin/sh\n"), Err(Error::Layout(m)) if m.contains("not an x86-64 ELF")));
+        let mut short = elf_with(1);
+        short[0x38..0x3a].copy_from_slice(&9u16.to_le_bytes());
+        assert!(interp_of(&short).is_err(), "program headers past the end");
     }
 
     #[test]

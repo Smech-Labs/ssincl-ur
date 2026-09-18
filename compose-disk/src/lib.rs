@@ -60,6 +60,7 @@ pub use iso::{assemble_iso, Firmware, IsoImage, ISO_ROOT_IMAGE};
 pub use guest::{
     apply as apply_guest_config, cmdline_for, default_cmdline, live_cmdline, seed_boot_entries,
     iso_cmdline, GuestConfig, RootShape, DEFAULT_ISO_LABEL, LIVE_INITRAMFS, LIVE_INIT_BIN,
+    LIVE_INIT_STATIC,
 };
 pub use selection::{expand_selection, is_runtime, NON_RUNTIME};
 pub use repo::{chain_index, check_pins_agree, load_pinned, ChainRepo, ChainStore, RepoChain};
@@ -517,10 +518,25 @@ impl DiskImageComposer<'_, '_> {
     /// A staged tree without it is refused by name rather than producing an
     /// image that boots to a kernel panic with no init.
     fn stage_initramfs(&self) -> Result<(), Error> {
-        let init = self.staging_dir.join(guest::LIVE_INIT_BIN);
-        if !init.exists() {
+        let Some(init) = [guest::LIVE_INIT_STATIC, guest::LIVE_INIT_BIN]
+            .iter()
+            .map(|p| self.staging_dir.join(p))
+            .find(|p| p.exists())
+        else {
             return Err(Error::Layout(format!(
-                "a read-only root needs an init at {}, and the staged closure has none;                  add the package that provides it to the composition",
+                "a read-only root needs an init at /{} or /{}, and the staged closure has \
+                 neither; add live-init/bin-static to the composition",
+                guest::LIVE_INIT_STATIC,
+                guest::LIVE_INIT_BIN
+            )));
+        };
+        // The archive holds this one file: no ld.so and no libc. A dynamic
+        // init composes cleanly and panics the guest with "No working init
+        // found", which is what every packaged live-init up to 0.1.3-1 did.
+        if initramfs::interpreter(&init)? {
+            return Err(Error::Layout(format!(
+                "{} is dynamically linked, and the initramfs carries no loader or libc to run \
+                 it; add live-init/bin-static to the composition",
                 init.display()
             )));
         }
