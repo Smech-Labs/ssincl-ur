@@ -2,8 +2,40 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
-last_updated = "2026-09-05"
+last_updated = "2026-09-18"
 notes = """
+2026-09-18 (consistent snapshots, client side; step 2 of docs/design/repo.md
+"Consistent snapshots"; maintainer-approved):
+
+When the root declares consistent_snapshot (every root repo-server writes
+does), refresh reads <V>.snapshot.json / <V>.targets.json, and a metadata/
+target is read from metadata/<sha256>.<basename>. A 404 on either falls back
+to the legacy name; the bytes are verified against the same pinned hash
+either way. The targets version is read from the snapshot before
+verification; that only picks a URL, and verify_chain still decides.
+
+A chain failure is retried once from a fresh timestamp, and only when this
+refresh fetched the timestamp itself. A client that already pinned one
+(fetch_target_cached ran first) must describe that instant, so it gets no
+retry.
+
+Fixed along the way: role_bytes stored snapshot/targets in the metadata
+cache BEFORE the chain verified. A stale snapshot fetched across a roll was
+cached under the newer timestamp's hash and returned on every later run
+until the repo rolled again. Roles are now cached only after verify_chain.
+
+Tests: 5 new in tests/tuf_client.rs (write-once URLs requested and no
+legacy ones, a pinned timestamp keeps its chain across a roll, legacy
+fallback, one retry absorbing a mid-roll snapshot with the cache on, a
+persistently stale chain failing after exactly one retry). Each of three
+mutations (no retry, consistent_snapshot ignored, cache-before-verify)
+fails at least one. respin_expiry now re-signs the versioned copy too.
+pkg-cli's resolve_index fixture was updated in its own commit.
+
+Live: a pkg built from this tree against Sandcastle/Common fetched
+11205.snapshot.json, 11205.targets.json and the hash-named resolve-index,
+provisional_pins and sets, with no legacy metadata GET.
+
 2026-09-05 (the trust checks now bind the path a command actually takes):
 
 Rotation, expiry and rollback were all enforced in refresh(), and refresh() is

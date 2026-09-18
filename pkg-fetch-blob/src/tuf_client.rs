@@ -364,23 +364,73 @@ impl TufClient {
         // one would accept metadata signed by keys that have since been
         // revoked -- which is the entire point of revoking them.
         self.update_root()?;
-        let (timestamp_bytes, timestamp) = self.fetch_timestamp()?;
-        let view = self.refresh_from_timestamp(&timestamp_bytes, &timestamp)?;
+        let verified = match self.timestamp.get() {
+            // An earlier read pinned this client's instant; the view has to
+            // describe that same one, so there is nothing to retry against.
+            Some((bytes, ts)) => self.chain_from_timestamp(bytes, ts)?,
+            None => self.chain_from_fresh_timestamp()?,
+        };
+        self.check_freshness(&verified)?;
+        self.check_no_rollback(&verified)?;
         // Only a fully verified view is ever pinned, so a failed refresh is
         // not remembered and a later call retries.
-        let _ = self.view.set(view);
+        let _ = self.view.set(TufView { verified });
         Ok(self.view.get().expect("just set").clone())
     }
 
-    /// [`Self::refresh`] with `timestamp.json` already in hand, so a caller
-    /// that fetched it to check freshness does not pay for it twice.
-    fn refresh_from_timestamp(
+    /// Fetch a timestamp and the chain it pins, and pin the timestamp once the
+    /// chain verifies. A chain failure is retried once from a new timestamp:
+    /// against a repo still serving the legacy fixed names, a roll landing
+    /// between the timestamp and the roles it pins is indistinguishable from
+    /// a broken chain until the timestamp is asked again. The retry never
+    /// accepts bytes that fail verification; it only fetches them again.
+    fn chain_from_fresh_timestamp(&self) -> Result<Verified, Error> {
+        let (mut bytes, mut ts) = self.fetch_verified_timestamp()?;
+        let verified = match self.chain_from_timestamp(&bytes, &ts) {
+            Ok(v) => v,
+            Err(Error::TufChain(_)) => {
+                (bytes, ts) = self.fetch_verified_timestamp()?;
+                self.chain_from_timestamp(&bytes, &ts)?
+            }
+            Err(e) => return Err(e),
+        };
+        if self.timestamp.set((bytes.clone(), ts)).is_err() {
+            // A racing read pinned a different instant first; follow it.
+            let (pinned, pinned_ts) = self.timestamp.get().expect("set failed, so set");
+            if *pinned != bytes {
+                return self.chain_from_timestamp(pinned, pinned_ts);
+            }
+        }
+        Ok(verified)
+    }
+
+    /// Fetch the snapshot and targets `timestamp` pins and verify the chain.
+    ///
+    /// Under consistent snapshots (`docs/design/repo.md`) the roles are read
+    /// from `<V>.snapshot.json` / `<V>.targets.json`, which a later roll never
+    /// rewrites. The targets version comes from the snapshot before it is
+    /// verified; that only chooses a URL, and a snapshot lying about it fails
+    /// the chain check below like any other lie.
+    fn chain_from_timestamp(
         &self,
         timestamp_bytes: &[u8],
         timestamp: &pkg_tuf::Timestamp,
-    ) -> Result<TufView, Error> {
-        let snapshot_bytes = self.role_bytes("snapshot.json", timestamp)?;
-        let targets_bytes = self.role_bytes("targets.json", timestamp)?;
+    ) -> Result<Verified, Error> {
+        let consistent = self.trusted_root().consistent_snapshot;
+        let snapshot_name = timestamp
+            .meta
+            .get("snapshot.json")
+            .filter(|_| consistent)
+            .map(|m| format!("{}.snapshot.json", m.version));
+        let (snapshot_bytes, snapshot_fetched) =
+            self.role_bytes("snapshot.json", snapshot_name.as_deref(), timestamp)?;
+        let targets_name = pkg_tuf::Signed::<pkg_tuf::Snapshot>::parse(&snapshot_bytes)
+            .ok()
+            .filter(|_| consistent)
+            .and_then(|s| s.signed.meta.get("targets.json").map(|m| m.version))
+            .map(|v| format!("{v}.targets.json"));
+        let (targets_bytes, targets_fetched) =
+            self.role_bytes("targets.json", targets_name.as_deref(), timestamp)?;
         let verified = pkg_tuf::verify_chain(
             self.trusted_root(),
             timestamp_bytes,
@@ -388,9 +438,13 @@ impl TufClient {
             &targets_bytes,
         )
         .map_err(|e| Error::TufChain(e.to_string()))?;
-        self.check_freshness(&verified)?;
-        self.check_no_rollback(&verified)?;
-        Ok(TufView { verified })
+        if snapshot_fetched {
+            self.cache_role("snapshot.json", &snapshot_bytes, timestamp);
+        }
+        if targets_fetched {
+            self.cache_role("targets.json", &targets_bytes, timestamp);
+        }
+        Ok(verified)
     }
 
     /// Refuse a set whose versions went backwards from what this client last
@@ -590,41 +644,65 @@ impl TufClient {
     /// [`pkg_tuf::verify_chain`] exactly as a fetched copy does, and
     /// [`MetadataCache::load`] re-hashes them before handing them over, so a
     /// truncated or edited entry is a miss rather than an answer.
-    fn role_bytes(&self, name: &str, timestamp: &pkg_tuf::Timestamp) -> Result<Vec<u8>, Error> {
-        let key = format!("role:{name}");
+    ///
+    /// Returns whether the bytes came off the wire; the caller stores those
+    /// with [`Self::cache_role`] only once the chain has verified. Storing
+    /// first would let a snapshot fetched across a roll be remembered under
+    /// the newer timestamp's hash and answer every run until the repo rolls
+    /// again.
+    fn role_bytes(
+        &self,
+        name: &str,
+        versioned: Option<&str>,
+        timestamp: &pkg_tuf::Timestamp,
+    ) -> Result<(Vec<u8>, bool), Error> {
+        if let (Some(cache), Some(snapshot_sha)) =
+            (self.role_cache.as_ref(), snapshot_sha256(timestamp))
+        {
+            if let Some(c) = cache.load(&self.base_url, &format!("role:{name}")) {
+                // Same rollback resistance the target cache has, and for the
+                // same reason: remembering anything between runs means a
+                // server can try to replay an older chain at us.
+                if timestamp.version < c.timestamp_version {
+                    return Err(Error::TufChain(format!(
+                        "timestamp rollback for {}: trusted version {}, server offered {}",
+                        self.base_url, c.timestamp_version, timestamp.version
+                    )));
+                }
+                if c.snapshot_sha256 == snapshot_sha {
+                    return Ok((c.bytes, false));
+                }
+            }
+        }
+        let bytes = match versioned {
+            // A 404 on the write-once name is a repo that predates consistent
+            // snapshots. The legacy bytes are verified against the same chain,
+            // so falling back costs the race protection, never integrity.
+            Some(v) => match self.fetch_metadata(v) {
+                Err(Error::NotFound { .. }) => self.fetch_metadata(name)?,
+                other => other?,
+            },
+            None => self.fetch_metadata(name)?,
+        };
+        Ok((bytes, true))
+    }
+
+    /// Remember a verified role document. Best-effort: an unwritable cache is
+    /// a slower client, not a broken one.
+    fn cache_role(&self, name: &str, bytes: &[u8], timestamp: &pkg_tuf::Timestamp) {
         let (Some(cache), Some(snapshot_sha)) =
             (self.role_cache.as_ref(), snapshot_sha256(timestamp))
         else {
-            return self.fetch_metadata(name);
+            return;
         };
-        if let Some(c) = cache.load(&self.base_url, &key) {
-            // Same rollback resistance the target cache has, and for the same
-            // reason: remembering anything between runs means a server can try
-            // to replay an older chain at us.
-            if timestamp.version < c.timestamp_version {
-                return Err(Error::TufChain(format!(
-                    "timestamp rollback for {}: trusted version {}, server offered {}",
-                    self.base_url, c.timestamp_version, timestamp.version
-                )));
-            }
-            if c.snapshot_sha256 == snapshot_sha {
-                return Ok(c.bytes);
-            }
-        }
-        let bytes = self.fetch_metadata(name)?;
-        // Best-effort: an unwritable cache is a slower client, not a broken
-        // one. The store is deliberately before verification only in the sense
-        // that refresh_from_timestamp verifies the whole chain either way --
-        // bytes that fail it are never returned to a caller, cached or not.
         let _ = cache.store(&CachedTarget {
             base_url: self.base_url.clone(),
-            target_key: key,
+            target_key: format!("role:{name}"),
             timestamp_version: timestamp.version,
             snapshot_sha256: snapshot_sha,
-            target_sha256: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes)),
-            bytes: bytes.clone(),
+            target_sha256: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes)),
+            bytes: bytes.to_vec(),
         });
-        Ok(bytes)
     }
 
     /// Fetch and signature-verify `timestamp.json` alone -- 475 bytes against
@@ -646,17 +724,23 @@ impl TufClient {
         // superseded root would go on accepting signatures from the key the
         // rotation revoked. Memoized, so the paths that already updated the
         // root pay nothing for asking again.
+        let (bytes, ts) = self.fetch_verified_timestamp()?;
+        // A racing thread may have won; its value is equally verified and
+        // equally this client's snapshot, so take whichever landed.
+        let _ = self.timestamp.set((bytes, ts));
+        let (bytes, ts) = self.timestamp.get().expect("just set");
+        Ok((bytes.clone(), ts.clone()))
+    }
+
+    /// Fetch and verify `timestamp.json` without pinning it.
+    fn fetch_verified_timestamp(&self) -> Result<(Vec<u8>, pkg_tuf::Timestamp), Error> {
         self.update_root()?;
         let bytes = self.fetch_metadata("timestamp.json")?;
         let envelope: pkg_tuf::Signed<pkg_tuf::Timestamp> =
             pkg_tuf::Signed::parse(&bytes).map_err(|e| Error::TufChain(e.to_string()))?;
         pkg_tuf::verify_role::<pkg_tuf::Timestamp>(self.trusted_root(), &envelope)
             .map_err(|e| Error::TufChain(e.to_string()))?;
-        // A racing thread may have won; its value is equally verified and
-        // equally this client's snapshot, so take whichever landed.
-        let _ = self.timestamp.set((bytes, envelope.signed));
-        let (bytes, ts) = self.timestamp.get().expect("just set");
-        Ok((bytes.clone(), ts.clone()))
+        Ok((bytes, envelope.signed))
     }
 
     /// Fetch a metadata target, reusing cached bytes when the repo has not
@@ -779,13 +863,30 @@ impl TufClient {
                 key: key.to_string(),
             })?
             .clone();
-        let url = format!("{}/{}", self.base_url, encode_target_key_for_url(key));
-        let reader = http_get_streaming(
-            &url,
-            self.read_timeout_secs,
-            self.retries,
-            self.retry_backoff,
-        )?;
+        let legacy = format!("{}/{}", self.base_url, encode_target_key_for_url(key));
+        let get = |url: &str| {
+            http_get_streaming(url, self.read_timeout_secs, self.retries, self.retry_backoff)
+        };
+        // A `metadata/` target is rewritten in place under its key, so under
+        // consistent snapshots it is read from its hash-named copy, which a
+        // later roll never touches. `pkgs/` and `data/` are write-once already.
+        let hashed = key
+            .strip_prefix("metadata/")
+            .filter(|base| self.trusted_root().consistent_snapshot && !base.contains('/'))
+            .map(|base| {
+                let name = format!("{expected_sha}.{base}");
+                format!("{}/metadata/{}", self.base_url, encode_target_key_for_url(&name))
+            });
+        let (url, reader) = match hashed {
+            // A 404 is a repo that predates consistent snapshots; the legacy
+            // body is verified against the same hash below.
+            Some(url) => match get(&url) {
+                Ok(r) => (url, r),
+                Err(Error::NotFound { .. }) => (legacy.clone(), get(&legacy)?),
+                Err(e) => return Err(e),
+            },
+            None => (legacy.clone(), get(&legacy)?),
+        };
         let cap = target.length;
         if cap > self.target_max_bytes {
             return Err(Error::BodyTooLarge {

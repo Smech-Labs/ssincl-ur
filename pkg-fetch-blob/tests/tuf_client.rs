@@ -108,6 +108,9 @@ fn fresh_signer() -> pkg_tuf::Signer {
 struct StaticServer {
     base_url: String,
     overrides: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    /// Served for the next request to a path only, then dropped: a response
+    /// caught mid-roll.
+    once: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
     /// Every URL path served, in order. The metadata cache's whole claim is
     /// "one small GET when nothing moved", which is only checkable by
     /// counting what actually crossed the wire.
@@ -123,6 +126,9 @@ impl StaticServer {
         let overrides: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>> =
             Arc::new(Mutex::new(std::collections::HashMap::new()));
         let overrides_thread = overrides.clone();
+        let once: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>> =
+            Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let once_thread = once.clone();
         let hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let hits_thread = hits.clone();
         let (tx, rx) = mpsc::channel::<()>();
@@ -138,7 +144,11 @@ impl StaticServer {
                     }
                     let url = req.url().to_string();
                     hits_thread.lock().unwrap().push(url.clone());
-                    let maybe_override = overrides_thread.lock().unwrap().get(&url).cloned();
+                    let maybe_override = once_thread
+                        .lock()
+                        .unwrap()
+                        .remove(&url)
+                        .or_else(|| overrides_thread.lock().unwrap().get(&url).cloned());
                     if let Some(bytes) = maybe_override {
                         let _ = req.respond(Response::from_data(bytes));
                         continue;
@@ -161,6 +171,7 @@ impl StaticServer {
         Self {
             base_url,
             overrides,
+            once,
             hits,
             _shutdown: tx,
         }
@@ -168,6 +179,13 @@ impl StaticServer {
 
     fn override_route(&self, url_path: &str, bytes: Vec<u8>) {
         self.overrides
+            .lock()
+            .unwrap()
+            .insert(url_path.to_string(), bytes);
+    }
+
+    fn override_once(&self, url_path: &str, bytes: Vec<u8>) {
+        self.once
             .lock()
             .unwrap()
             .insert(url_path.to_string(), bytes);
@@ -360,6 +378,13 @@ fn respin_expiry(repo: &Path, role: &str, signer: &pkg_tuf::Signer, expires: &st
         }
         other => panic!("unsupported role {other}"),
     };
+    // The client reads the write-once copy under consistent snapshots, so the
+    // re-signed body has to replace that one too.
+    let version = doc["signed"]["version"].as_u64().unwrap();
+    let versioned = repo.join(format!("metadata/{version}.{role}.json"));
+    if role != "timestamp" && versioned.exists() {
+        std::fs::write(&versioned, &env).unwrap();
+    }
     std::fs::write(&path, env).unwrap();
 }
 
@@ -1173,4 +1198,140 @@ fn a_client_that_did_nothing_reports_no_versions() {
         idle.observed_versions(),
         pkg_fetch_blob::TrustedVersions::default()
     );
+}
+
+// --- consistent snapshots (docs/design/repo.md) ---
+
+/// Turn a repo back into one that predates consistent snapshots: only the
+/// legacy fixed names remain under metadata/.
+fn strip_write_once_names(root: &Path) {
+    for e in std::fs::read_dir(root.join("metadata")).unwrap() {
+        let name = e.unwrap().file_name().into_string().unwrap();
+        let versioned = name.ends_with(".snapshot.json") || name.ends_with(".targets.json");
+        let hashed = name.len() > 65 && name.as_bytes()[64] == b'.';
+        if (versioned && name != "snapshot.json" && name != "targets.json") || hashed {
+            std::fs::remove_file(root.join("metadata").join(name)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn refresh_and_metadata_targets_read_the_write_once_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view = client.refresh().unwrap();
+    client.fetch_archive(&view).unwrap();
+
+    let hits = server.take_hits();
+    let v = view.verified.snapshot.version;
+    let t = view.verified.targets.version;
+    let archive_sha = &view.target("metadata/archive.json").unwrap().hashes["sha256"];
+    for want in [
+        format!("/metadata/{v}.snapshot.json"),
+        format!("/metadata/{t}.targets.json"),
+        format!("/metadata/{archive_sha}.archive.json"),
+    ] {
+        assert!(hits.contains(&want), "{want} not in {hits:?}");
+    }
+    for legacy in ["/metadata/snapshot.json", "/metadata/targets.json", "/metadata/archive.json"] {
+        assert!(!hits.iter().any(|h| h == legacy), "{legacy} fetched: {hits:?}");
+    }
+}
+
+// The race consistent snapshots exist to close: a command pinned a timestamp,
+// the repo rolled, and the command goes on to read the roles and the archive.
+#[test]
+fn a_pinned_timestamp_keeps_its_chain_across_a_roll() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let (_, pinned) = client.fetch_timestamp().unwrap();
+    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+
+    let view = client.refresh().expect("the pinned chain is still served");
+    assert_eq!(
+        view.verified.snapshot.version,
+        pinned.meta["snapshot.json"].version
+    );
+    assert!(view.target("pkgs/libbar/bin/1.0.0/1/x86_64/pkg-meta").is_none());
+    client.fetch_archive(&view).expect("the pinned archive is still served");
+}
+
+#[test]
+fn a_repo_without_write_once_names_falls_back_to_the_legacy_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    strip_write_once_names(tmp.path());
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view = client.refresh().unwrap();
+    client.fetch_archive(&view).unwrap();
+    let hits = server.take_hits();
+    for legacy in ["/metadata/snapshot.json", "/metadata/targets.json", "/metadata/archive.json"] {
+        assert!(hits.iter().any(|h| h == legacy), "{legacy} not in {hits:?}");
+    }
+}
+
+// Against legacy names a roll can land between the timestamp and the snapshot
+// it pins. One retry from a new timestamp absorbs it -- and must, with the role
+// cache on, not have remembered the stale snapshot under the new timestamp.
+#[test]
+fn a_roll_between_timestamp_and_snapshot_is_retried_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let stale = std::fs::read(tmp.path().join("metadata/snapshot.json")).unwrap();
+    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+    strip_write_once_names(tmp.path());
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    server.override_once("/metadata/snapshot.json", stale);
+    let cache_dir = tempfile::tempdir().unwrap();
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_metadata_cache(pkg_fetch_blob::MetadataCache::new(cache_dir.path()));
+    let view = client.refresh().expect("the retry reads a consistent chain");
+    assert!(view.target("pkgs/libbar/bin/1.0.0/1/x86_64/pkg-meta").is_some());
+    let timestamps = server
+        .take_hits()
+        .iter()
+        .filter(|h| *h == "/metadata/timestamp.json")
+        .count();
+    assert_eq!(timestamps, 2);
+}
+
+#[test]
+fn a_chain_that_stays_broken_fails_after_one_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let stale = std::fs::read(tmp.path().join("metadata/snapshot.json")).unwrap();
+    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+    strip_write_once_names(tmp.path());
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    server.override_route("/metadata/snapshot.json", stale);
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let err = client.refresh().expect_err("a stale snapshot never verifies");
+    assert!(matches!(err, Error::TufChain(_)), "{err}");
+    let timestamps = server
+        .take_hits()
+        .iter()
+        .filter(|h| *h == "/metadata/timestamp.json")
+        .count();
+    assert_eq!(timestamps, 2);
 }
