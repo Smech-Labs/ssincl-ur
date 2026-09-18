@@ -290,6 +290,14 @@ pub fn default_classifier() -> Classifier {
             Rule::fixed("/usr/bin/**", "bin"),
             Rule::fixed("/usr/sbin/**", "bin"),
             Rule::fixed("/usr/libexec/**", "bin"),
+            // A QML module loads only as a whole directory: plugin .so,
+            // qmldir, .qmltypes, .qml. Split across lib and data, a
+            // soname-only pull left it "not installed". .qmltypes stays
+            // with the module (Fedora and Arch do the same) even though
+            // qmllint also reads it. After the bin rules (lib* matches
+            // libexec) and the staticdev/.o rules, which still route by
+            // kind inside the tree.
+            Rule::fixed("/usr/lib*/qt6/qml/**", "lib"),
             // dlopen modules in libdir subtrees (PAM security/, glibc
             // gconv/, p11-kit pkcs11/, perl/python extension dirs),
             // extensionless ELF helpers (bash builtins, e2initrd_helper),

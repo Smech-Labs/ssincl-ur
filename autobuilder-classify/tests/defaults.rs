@@ -638,6 +638,52 @@ fn typelib_rule_does_not_claim_the_gir_tree() {
 }
 
 #[test]
+fn qml_module_tree_routes_to_lib_as_a_whole() {
+    let c = default_classifier();
+    let files = vec![
+        dir("/usr/lib/qt6/qml/org/kde/plasma/core"),
+        reg("/usr/lib/qt6/qml/org/kde/plasma/core/qmldir"),
+        reg("/usr/lib/qt6/qml/org/kde/plasma/core/corebindingsplugin.qmltypes"),
+        reg("/usr/lib/qt6/qml/org/kde/plasma/core/DefaultToolTip.qml"),
+        elf("/usr/lib/qt6/qml/org/kde/plasma/core/libcorebindingsplugin.so"),
+        reg("/usr/lib64/qt6/qml/QtQuick/Controls/qmldir"),
+    ];
+    let by = classify_all(&c, &files);
+    assert_eq!(by.keys().collect::<Vec<_>>(), vec!["lib"]);
+    assert_eq!(paths_in(&by, "lib").len(), files.len());
+}
+
+#[test]
+fn qml_tree_keeps_staticdev_and_object_rules_ahead() {
+    let c = default_classifier();
+    let files = vec![
+        reg("/usr/lib/qt6/qml/QtQuick/libqtquick2plugin.a"),
+        elf("/usr/lib/qt6/qml/Qt/test/controls/objects-RelWithDebInfo/qrc_init.cpp.o"),
+        reg("/usr/libexec/qt6/qml/helper"),
+        reg("/usr/lib/qt6/mkspecs/features/qmltypes.prf"),
+        reg("/usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/qmldir"),
+    ];
+    let by = classify_all(&c, &files);
+    assert_eq!(
+        paths_in(&by, "staticdev"),
+        vec!["/usr/lib/qt6/qml/QtQuick/libqtquick2plugin.a"]
+    );
+    assert_eq!(
+        paths_in(&by, "dev"),
+        vec!["/usr/lib/qt6/qml/Qt/test/controls/objects-RelWithDebInfo/qrc_init.cpp.o"]
+    );
+    assert_eq!(paths_in(&by, "bin"), vec!["/usr/libexec/qt6/qml/helper"]);
+    assert_eq!(
+        paths_in(&by, "data"),
+        vec![
+            "/usr/lib/qt6/mkspecs/features/qmltypes.prf",
+            "/usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/qmldir",
+        ]
+    );
+    assert!(!by.contains_key("lib"));
+}
+
+#[test]
 fn libdir_config_headers_land_in_dev() {
     // The arch-dependent config header a .pc points at with
     // -I${libdir}/<pkg>/include. No ELF and not under /usr/include, so before

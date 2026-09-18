@@ -2,8 +2,27 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-classify.md"
 progress_pct = 100
-last_updated = "2026-09-03"
+last_updated = "2026-09-17"
 notes = """
+2026-09-17: a Qt QML module tree classifies to lib as a whole.
+
+New default rule `/usr/lib*/qt6/qml/** -> lib`, ordered after the three bin
+rules (lib* matches libexec) and the staticdev / `.o` rules, just ahead of
+the `/usr/lib*/** [elf]` backstop. A QML module loads only as a directory
+(plugin .so + qmldir + .qmltypes + .qml); the backstop put the plugin in lib
+and the rest fell to data, so a soname-only pull (lib alone -- the implicit
+data edge is bin-only) left the module "not installed". Observed on a
++plasma VM: 45 module dirs in 28 packages stranded, plasmashell aborted at
+login. `.qmltypes` stays with the module (Fedora/Arch placement). Qt 5
+paths (`qt5/qml`, bare `/usr/lib*/qml`) not covered: no live package ships
+them. Pure-QML modules (sddm SddmComponents, plasma-welcome) move data ->
+lib too; a `name/bin`-only pull no longer gets them, a bare-name install
+does. Spec doc updated first. New tests: defaults.rs
+qml_module_tree_routes_to_lib_as_a_whole,
+qml_tree_keeps_staticdev_and_object_rules_ahead (36 total).
+Operational: code-only; each of the 59 packages shipping under
+/usr/lib/qt6/qml must rebuild (release bump) to re-split.
+
 2026-09-03: proptest model corrected, not the glob.
 
 `prepended_rule_wins_for_any_matching_path` carried a stored counterexample
