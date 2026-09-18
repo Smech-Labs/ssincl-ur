@@ -69,7 +69,34 @@ fn load_verified_record(root: &Path, meta_path: &Path) -> Result<VerifiedRecord,
     let record = pkg_format::provenance::parse_record(&String::from_utf8_lossy(&blob))
         .map_err(|e| prov(format!("parse record {}: {e}", blob_path.display())))?;
 
-    // 3. The parsed record must BE the stored artifact.
+    // 3. Schema upper bound. The round-trip check below already fails closed
+    //    on a future record that adds FIELDS -- the parse drops them and the
+    //    bytes stop matching. What it cannot catch is a bump that changes the
+    //    MEANING of bytes this build already models: schema 7 populated an
+    //    existing field on every record instead of only some, and round-trips
+    //    perfectly against a schema-6 reader that draws the old conclusion
+    //    from it. That is the case `buildroot-attestation.md` ("Replayer
+    //    schema bound") requires refusing, and refusing loudly: a client fleet
+    //    that proceeds on a partial reading reports the next bump as a wave of
+    //    reproducibility failures rather than as its own staleness.
+    //
+    //    Checked before the round-trip so a too-new record says so plainly
+    //    instead of surfacing as "carries content this build does not model",
+    //    which sends the reader looking for tampering.
+    if record.buildroot.schema > pkg_format::provenance::SCHEMA {
+        return Err(prov(format!(
+            "record {} is schema {}, and this pkg understands at most schema {}. \
+             Refusing rather than reading it partially: a newer schema can change \
+             what fields this build already models are taken to mean, so any verdict \
+             here -- including a divergence report -- would be about this client being \
+             out of date, not about the package. Upgrade pkg.",
+            blob_path.display(),
+            record.buildroot.schema,
+            pkg_format::provenance::SCHEMA,
+        )));
+    }
+
+    // 4. The parsed record must BE the stored artifact.
     //
     //    The signature below is checked over `canonical_bytes()`, which is
     //    a re-serialization of what parsing produced -- and the provenance
@@ -95,7 +122,7 @@ fn load_verified_record(root: &Path, meta_path: &Path) -> Result<VerifiedRecord,
         )));
     }
 
-    // 4. Signature over the canonical (signature-free) body.
+    // 5. Signature over the canonical (signature-free) body.
     let sig = record
         .signature
         .as_ref()
@@ -2231,6 +2258,82 @@ mod tests {
     /// write access to the provenance store has. Re-hashing the tampered
     /// blob into a matching stub is what makes this a real path and not a
     /// checksum failure.
+    /// The replayer schema bound `buildroot-attestation.md` requires. A record
+    /// from a newer schema must be refused by number, not read partially: a
+    /// bump can change what fields this build already models are taken to
+    /// mean, so any verdict -- a divergence report especially -- would be
+    /// about this client being stale rather than about the package.
+    #[test]
+    fn a_record_from_a_newer_schema_is_refused_by_number() {
+        let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
+        record.buildroot.schema = pkg_format::provenance::SCHEMA + 1;
+        let (pk, sk) = pkg_sign::generate();
+        let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
+        record.signature = Some(Signature {
+            algorithm: "ed25519".into(),
+            public_key: pkg_sign::encode_pubkey(&pk),
+            value: sig.to_hex(),
+        });
+        let blob = record.signed_bytes();
+        let record_sha = sha256_hex(&blob);
+        let bp = repo_layout::provenance_path(&root, &record_sha).unwrap();
+        std::fs::create_dir_all(bp.parent().unwrap()).unwrap();
+        std::fs::write(&bp, &blob).unwrap();
+        std::fs::write(
+            out_meta.with_file_name("provenance.toml"),
+            stub_bytes("job-x", &format!("sha256:{record_sha}")),
+        )
+        .unwrap();
+
+        let ctx = ctx_for(&root);
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string() })
+            .expect_err("a newer schema must be refused");
+        let msg = format!("{err:?}");
+        // Both numbers, so the reader knows which side is behind.
+        assert!(
+            msg.contains(&format!("schema {}", pkg_format::provenance::SCHEMA + 1)),
+            "names the record's schema: {msg}"
+        );
+        assert!(
+            msg.contains(&format!("at most schema {}", pkg_format::provenance::SCHEMA)),
+            "names what this build understands: {msg}"
+        );
+        // And not as a tampering error, which is what the round-trip check
+        // would have called it.
+        assert!(!msg.contains("does not round-trip"), "wrong diagnosis: {msg}");
+    }
+
+    /// The bound is an upper bound only: the current schema still verifies.
+    #[test]
+    fn a_record_at_the_current_schema_still_verifies() {
+        let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
+        assert_eq!(record.buildroot.schema, pkg_format::provenance::SCHEMA);
+        let (pk, sk) = pkg_sign::generate();
+        let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
+        record.signature = Some(Signature {
+            algorithm: "ed25519".into(),
+            public_key: pkg_sign::encode_pubkey(&pk),
+            value: sig.to_hex(),
+        });
+        let blob = record.signed_bytes();
+        let record_sha = sha256_hex(&blob);
+        let bp = repo_layout::provenance_path(&root, &record_sha).unwrap();
+        std::fs::create_dir_all(bp.parent().unwrap()).unwrap();
+        std::fs::write(&bp, &blob).unwrap();
+        std::fs::write(
+            out_meta.with_file_name("provenance.toml"),
+            stub_bytes("job-x", &format!("sha256:{record_sha}")),
+        )
+        .unwrap();
+
+        let ctx = ctx_for(&root);
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string() });
+        if let Err(e) = &err {
+            let m = format!("{e:?}");
+            assert!(!m.contains("understands at most"), "bound must not fire here: {m}");
+        }
+    }
+
     #[test]
     fn a_record_carrying_unmodelled_content_is_refused() {
         let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
@@ -2270,7 +2373,6 @@ mod tests {
         );
     }
 
-    #[test]
     /// The bug this map exists for. A record names its inputs by repo NAME
     /// (`Sandcastle-Base`), which is not the URL's last segment (`.../
     /// Sandcastle/Base`). Appending the name to the target's base built

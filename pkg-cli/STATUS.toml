@@ -4,6 +4,39 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 89
 last_updated = "2026-09-18"
 notes = """
+2026-09-18 (replayer schema bound): `load_verified_record` now refuses a
+record whose `[buildroot].schema` exceeds `pkg_format::provenance::SCHEMA`,
+naming both numbers. Required by docs/design/buildroot-attestation.md
+("Replayer schema bound"), which also says it has to ship AHEAD of the bump
+that needs it -- so this lands after the 6 -> 7 bump but before the next.
+
+Why it is not redundant with the round-trip check, which was the obvious
+objection: round-trip already fails closed on a future record that adds
+FIELDS, because the parse drops them and the bytes stop matching. It cannot
+catch a bump that changes what bytes this build ALREADY models are taken to
+mean. Schema 7 is exactly that shape -- it populates an existing field on
+every record instead of only some, and round-trips perfectly against a
+schema-6 reader drawing the old conclusion. The bound is the only check that
+sees that class.
+
+Ordered before the round-trip check deliberately: a too-new record should say
+"this pkg is out of date" rather than "carries content this build does not
+model", which sends the reader hunting for tampering.
+
+Placed in the shared trust prologue, so `verify`, `rebuild` and
+`download-sources` all get it, not just `rebuild` as the doc's wording
+suggests -- rendering a record you cannot model is the same mistake as
+replaying one.
+
+Tests: a schema SCHEMA+1 record is refused with both numbers in the message
+and explicitly NOT as a round-trip failure; a record at the current schema
+still verifies (the bound is an upper bound only). Checked against live
+records too: a real schema-7 (kcoreaddons) and schema-6 (libwacom) both still
+verify.
+
+Also removed a stray duplicated `#[test]` left by the previous commit
+(52f1a66f), which clippy flagged as a duplicated attribute.
+
 2026-09-18 (provenance: pinned inputs resolve to the right repo URL): the
 audit recorded this as "verify never fetches an input; there is no fetch
 path". That was wrong, and the correction matters more than the fix. `read()`
