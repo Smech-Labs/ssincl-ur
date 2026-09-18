@@ -456,7 +456,7 @@ shapes.
   `Run.recipe_path.is_some()` (sentinel `Run.registry == "_scratch"`).
   Its build outputs land under
   `<scratch_repo_root>/<job-id>/pkgs/<name>/<sub>/<v>/<r>/<arch>/pkg-meta`
-  (default `<state_dir>/../repo/scratch/<job-id>/`, configurable via
+  (default `<cache_dir>/scratch-repos/<job-id>/`, configurable via
   `Config.scratch_repo_root`). No TUF metadata is written for
   scratch attempts. This is what lets two authors -- or one author
   with two open proposals -- iterate on the same `n-v-r` recipe in

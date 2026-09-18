@@ -63,7 +63,6 @@ single obstacle to all of it, so it is gone.
                                  repos/                 0755, the published package tree
                                  repos/<stream>/<name>  a repo in a stream
                                  repos/<name>           a repo in none
-                                 repos/scratch/<job-id> per-job scratch repos
   designer/ cve/ license/ malware/
   compositions/                  0750   composition.toml descriptors, hand-curated
   images/                        0755   the published image tree
@@ -71,6 +70,7 @@ single obstacle to all of it, so it is gone.
 
 /var/cache/dispatcher/           dispatch:dispatch 0750   regenerable
   work/<job-id>/                 per-job build trees
+  scratch-repos/<job-id>/        per-job scratch publishes, never under repos/
   sources/                       content-addressed fetch cache
   upstream/                      federated base blob cache
 
