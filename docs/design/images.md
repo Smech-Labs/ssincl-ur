@@ -205,6 +205,14 @@ gap for real needs upstream work in xfsprogs and btrfs-progs.
 `esp_mib` is sized independently of the disk because the ESP carries the
 kernel -- 16 MiB of it -- alongside the bootloader and the BLS entries.
 
+`format` is what the artifact is published as: `qcow2` (the default) for a
+VM, `raw` for a medium written byte for byte, or `iso` for a hybrid ISO9660
+image that boots as a CD and from a stick. `iso` requires
+`filesystem_root = "erofs"`, takes `root_label` as the ISO volume id the
+cmdline's `root=live:LABEL=` must name, ignores `size_mib` and `esp_mib`,
+refuses a `[seed]`, and with `firmware = "hybrid"` adds isolinux for BIOS.
+See [`bootable-images.md`](bootable-images.md), "The hybrid ISO".
+
 `cmdline` is not optional in practice for any writable root + UEFI. These
 images carry no initramfs, and a bare kernel cannot resolve a filesystem label
 (that needs udev), so the root must be named by `PARTUUID` -- and for `btrfs`

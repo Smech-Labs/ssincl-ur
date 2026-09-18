@@ -174,6 +174,71 @@ bytes to `/etc/pkg/<name>.root.json` and puts that path in the drop-in. A config
 drive is out-of-band with respect to the repository URL, which is exactly what
 an anchor requires -- one fetched over the URL it authenticates proves nothing.
 
+## The hybrid ISO
+
+Some providers take nothing but an uploaded ISO -- Vultr's custom ISO, the
+Hetzner and OVH consoles, and most small VPS hosts running SeaBIOS. The ISO
+boots as a CD beside the instance's own blank disk, so it is the live medium
+in a third container, not a cloud image: installing onto that disk is
+live-install's job, over whatever remote console the provider offers.
+`[disk] format = "iso"` with `filesystem_root = "erofs"` composes one.
+
+### One file, four ways to boot
+
+The same file boots as a CD and when written to a stick with `dd`, under UEFI
+and under BIOS:
+
+| boot | how |
+|---|---|
+| CD, UEFI | El Torito EFI entry: a FAT image holding systemd-boot, the BLS entries, the kernel and the initrd |
+| CD, BIOS | El Torito entry: `isolinux.bin`, with the kernel and initrd beside it in the ISO9660 tree |
+| disk, UEFI | the same FAT image, appended as a GPT partition of type `EF00` |
+| disk, BIOS | `isohdpfx.bin` as the MBR, chaining to isolinux |
+
+`firmware = "hybrid"` is all four and needs `syslinux/data` in the closure;
+`firmware = "uefi"` drops the two BIOS rows. The FAT image is sized to what it
+holds rather than to `esp_mib`, and the ISO to what the tree holds rather than
+to `size_mib`; neither setting applies. The kernel and initrd are therefore on
+the medium twice, once for each loader -- 20 MiB, against a firmware reading
+the other loader's filesystem.
+
+isolinux shows a plain `boot:` prompt rather than a menu, listening on both
+VGA and the first serial port. A menu module draws with box characters that a
+serial console renders as noise, and the prompt reads the same on both.
+
+### The root is a file, found by label
+
+Linux never scans a CD for partitions, so `root=PARTUUID=` cannot name
+anything on one. The ISO9660 tree carries the erofs as `/live/root.erofs`,
+and the cmdline names the medium instead:
+
+```
+root=live:LABEL=<volume id> ro rootfstype=erofs
+```
+
+live-init reads the volume identifier off every block device -- a CD, a whole
+stick, a partition -- mounts the one that matches read-only at
+`/run/live/medium`, and mounts the erofs straight from the file
+(`CONFIG_EROFS_FS_BACKED_BY_FILE`, no loop device). The volume id is
+`[disk].root_label`, and a cmdline that names any other label is refused
+before anything is extracted: the mismatch otherwise surfaces as a live-init
+timeout on the guest.
+
+### Always volatile, and seeded from a second ISO
+
+A CD has nowhere to write, so the upper is always tmpfs: no persistence
+partition, no repart policy, and no `/boot` line in fstab, because on a CD the
+ESP exists only inside the El Torito image. `[seed]` must be absent. The seed
+arrives the way NoCloud already spells it for this case -- a second ISO with
+volume id `cidata`, attached beside the medium -- and instance-setup finds it
+by label as it finds a partition. live-init cannot mistake one for the other,
+because it matches the medium's label exactly.
+
+### The last `console=` is `tty0`
+
+Every one of these providers offers a VNC console and not all offer serial,
+so `tty0` goes last, the live-USB order. Serial is still listed.
+
 ## Identity and posture
 
 ### The generic image bakes nobody
