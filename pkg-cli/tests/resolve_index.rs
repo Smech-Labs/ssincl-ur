@@ -215,7 +215,7 @@ impl Fixture {
     /// Replace the published index and re-pin it, re-signing targets.json so
     /// the client still verifies it. Used to stage the failure modes.
     fn republish_index(&self, bytes: &[u8]) {
-        repo_layout::atomic_write(&self.repo_root.join(RESOLVE_INDEX_FILE), bytes).unwrap();
+        self.write_target(RESOLVE_INDEX_FILE, bytes);
         self.reseal(|targets| {
             let entry = targets.targets.get_mut(RESOLVE_INDEX_FILE).expect("pinned");
             entry.length = bytes.len() as u64;
@@ -269,7 +269,7 @@ impl Fixture {
     /// Rewrite one published target's bytes and re-pin them, so the client
     /// accepts the fetch and then has to deal with the content.
     fn republish_target(&self, key: &str, bytes: &[u8]) {
-        repo_layout::atomic_write(&self.repo_root.join(key), bytes).unwrap();
+        self.write_target(key, bytes);
         self.reseal(|targets| {
             let entry = targets.targets.get_mut(key).expect("pinned");
             entry.length = bytes.len() as u64;
@@ -277,6 +277,28 @@ impl Fixture {
                 .hashes
                 .insert("sha256".to_string(), hex::encode(Sha256::digest(bytes)));
         });
+    }
+
+    /// Write a target's bytes under its key and, for a `metadata/` target, under
+    /// the hash-named copy a consistent-snapshot client reads.
+    fn write_target(&self, key: &str, bytes: &[u8]) {
+        repo_layout::atomic_write(&self.repo_root.join(key), bytes).unwrap();
+        if let Some(base) = key.strip_prefix("metadata/") {
+            let sha = hex::encode(Sha256::digest(bytes));
+            let hashed = self.repo_root.join(format!("metadata/{sha}.{base}"));
+            repo_layout::atomic_write(&hashed, bytes).unwrap();
+        }
+    }
+
+    /// Take the published index away, under every name it is served at.
+    fn remove_index(&self) {
+        let meta = self.repo_root.join("metadata");
+        for e in std::fs::read_dir(&meta).unwrap() {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            if name == "resolve-index" || name.ends_with(".resolve-index") {
+                std::fs::remove_file(meta.join(name)).unwrap();
+            }
+        }
     }
 
     /// Apply `edit` to `targets.json` and re-sign the whole chain above it.
@@ -291,6 +313,8 @@ impl Fixture {
         let signed = self.signer.sign_role(targets).unwrap();
         let targets_bytes = signed.to_json_bytes().unwrap();
         repo_layout::atomic_write(&meta.join("targets.json"), &targets_bytes).unwrap();
+        let v = signed.signed.version;
+        repo_layout::atomic_write(&meta.join(format!("{v}.targets.json")), &targets_bytes).unwrap();
 
         // The snapshot has to cover the targets we just re-signed, or the
         // client refuses the whole view and we would be testing the wrong
@@ -315,6 +339,8 @@ impl Fixture {
         let signed_snap = self.signer.sign_role(snapshot).unwrap();
         let snap_bytes = signed_snap.to_json_bytes().unwrap();
         repo_layout::atomic_write(&meta.join("snapshot.json"), &snap_bytes).unwrap();
+        let v = signed_snap.signed.version;
+        repo_layout::atomic_write(&meta.join(format!("{v}.snapshot.json")), &snap_bytes).unwrap();
 
         let ts_doc: serde_json::Value =
             serde_json::from_slice(&std::fs::read(meta.join("timestamp.json")).unwrap()).unwrap();
@@ -340,6 +366,12 @@ impl Fixture {
         )
         .unwrap();
     }
+}
+
+/// `metadata/targets.json`, or the `<V>.targets.json` a consistent-snapshot
+/// client reads.
+fn is_targets_fetch(hit: &str) -> bool {
+    hit.starts_with("metadata/") && hit.ends_with("targets.json")
 }
 
 fn pkg_meta_gets(hits: &[String]) -> Vec<&String> {
@@ -370,7 +402,7 @@ fn a_cold_client_fetches_the_index_and_no_manifests() {
         "a published index means no manifest GETs: {hits:?}"
     );
     assert!(
-        hits.iter().any(|h| h == RESOLVE_INDEX_FILE),
+        hits.iter().any(|h| h.ends_with("resolve-index")),
         "the index itself was not fetched: {hits:?}"
     );
 }
@@ -387,7 +419,7 @@ fn the_index_agrees_with_reading_the_manifests() {
 
     // Take the artifact away so the same facet has to read manifests.
     f.cold_cache("from-manifests");
-    std::fs::remove_file(f.repo_root.join(RESOLVE_INDEX_FILE)).unwrap();
+    f.remove_index();
     let from_manifests = repo_index_for(&f.ctx(), Facet::Resolve).expect("manifest walk");
 
     let a: Vec<_> = from_index.manifests().collect();
@@ -405,7 +437,7 @@ fn an_unservable_index_falls_back_to_manifests() {
     let _g = env_lock();
     let f = fixture();
     f.cold_cache("unservable");
-    std::fs::remove_file(f.repo_root.join(RESOLVE_INDEX_FILE)).unwrap();
+    f.remove_index();
     f.server.take_hits();
 
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("falls back");
@@ -447,6 +479,7 @@ fn an_index_that_does_not_cover_the_pointer_falls_back() {
     f.republish_index(&pkg_format::index::encode(&short));
 
     f.cold_cache("short-b");
+    f.next_command();
     f.server.take_hits();
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("falls back");
     assert_eq!(
@@ -776,7 +809,7 @@ fn an_unrolled_repo_does_not_re_fetch_the_target_list() {
     assert_eq!(names_of(&idx), f.names);
     let cold = f.server.take_hits();
     assert!(
-        cold.iter().any(|h| h == "metadata/targets.json"),
+        cold.iter().any(|h| is_targets_fetch(h)),
         "a cold client has to read the target list: {cold:?}"
     );
 
@@ -790,7 +823,7 @@ fn an_unrolled_repo_does_not_re_fetch_the_target_list() {
     );
     let warm = f.server.take_hits();
     assert!(
-        !warm.iter().any(|h| h == "metadata/targets.json"),
+        !warm.iter().any(|h| is_targets_fetch(h)),
         "an unrolled repo re-fetched the target list: {warm:?}"
     );
     assert!(
@@ -820,7 +853,7 @@ fn a_roll_is_picked_up_through_the_cached_chain() {
     );
     let hits = f.server.take_hits();
     assert!(
-        hits.iter().any(|h| h == "metadata/targets.json"),
+        hits.iter().any(|h| is_targets_fetch(h)),
         "a rolled repo has to read the new target list: {hits:?}"
     );
 }
