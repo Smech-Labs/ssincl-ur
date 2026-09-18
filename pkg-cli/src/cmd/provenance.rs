@@ -12,6 +12,7 @@
 //! each input resolves against the sibling repo named on the `InputRef`,
 //! under the parent of the global `--repo` root.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -549,9 +550,23 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
     let p = &m.package;
     let tree_root = provenance_cache_dir();
     let mut tried = Vec::new();
+    // Every configured repo's name -> its own base URL, handed to each
+    // candidate fetcher so a record's `[[input]].repo` resolves to the right
+    // server path rather than being appended to this repo's base.
+    let repo_urls: BTreeMap<String, String> = ctx
+        .configured
+        .iter()
+        .filter_map(|c| c.url.as_deref().map(|u| (c.name.clone(), u.trim_end_matches('/').to_string())))
+        .collect();
     for cfg in &ctx.configured {
         let Some(url) = cfg.url.as_deref() else { continue };
-        let (base, name) = split_repo_url(url);
+        let (base, _seg) = split_repo_url(url);
+        // Key the cache tree by the repo's configured NAME, not the URL's last
+        // segment: a record names its inputs by name, and `repo_root_for`
+        // matches a sibling directory by leaf. Naming the tree after the URL
+        // segment (`Base`) leaves an input naming `Sandcastle-Base` pointing
+        // at a directory that does not exist and a URL that 404s.
+        let name = cfg.name.clone();
         if name.is_empty() {
             continue;
         }
@@ -569,7 +584,11 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
             p.release.into(),
             &p.arch,
         );
-        let fetcher = Fetcher { tree_root: tree_root.clone(), base_url: base };
+        let fetcher = Fetcher {
+            tree_root: tree_root.clone(),
+            base_url: base,
+            repo_urls: repo_urls.clone(),
+        };
         // Already cached from a prior run, or fetch it now. A real fetch/write
         // failure (network, or an unwritable cache) is surfaced -- only a clean
         // 404 moves on to the next repo.
@@ -1542,6 +1561,20 @@ fn prov(msg: String) -> Error {
 struct Fetcher {
     tree_root: PathBuf,
     base_url: String,
+    /// Repo NAME -> that repo's base URL, from the configured drop-ins.
+    ///
+    /// A record names its inputs by repo name (`Sandcastle-Base`), which is
+    /// not the same string as the URL's last path segment (`.../Sandcastle/
+    /// Base`). Appending the name to the target's base URL therefore builds
+    /// `.../Sandcastle/Sandcastle-Base/...` and 404s on every input a record
+    /// pins -- which is what made whole-archive verification look impossible
+    /// when it was one string away. The map resolves the name the record
+    /// actually uses.
+    ///
+    /// Fetching these over plain HTTP is safe without TUF: every byte is
+    /// checked against a hash in the record, and the record itself is
+    /// signature-verified and output-bound before any input is read.
+    repo_urls: BTreeMap<String, String>,
 }
 
 /// Why a fetch did not land a file. `NotFound` (a 404) means the repo simply
@@ -1558,12 +1591,21 @@ impl Fetcher {
         let rel = path.strip_prefix(&self.tree_root).map_err(|_| {
             FetchError::Other(format!("path {} is outside the provenance cache root", path.display()))
         })?;
-        let rel_url = rel
+        let parts: Vec<String> = rel
             .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        Ok(format!("{}/{}", self.base_url.trim_end_matches('/'), rel_url))
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        // `<cache>/<repo-name>/<rest...>`: a configured repo of that name
+        // knows its own URL, whatever path segment it is served under. Only
+        // when the name is unknown does this fall back to appending it to the
+        // target's base, which is right for a repo served as a sibling under
+        // the same base and wrong for one that is not -- see `repo_urls`.
+        if let Some((repo, rest)) = parts.split_first() {
+            if let Some(base) = self.repo_urls.get(repo) {
+                return Ok(format!("{}/{}", base.trim_end_matches('/'), rest.join("/")));
+            }
+        }
+        Ok(format!("{}/{}", self.base_url.trim_end_matches('/'), parts.join("/")))
     }
 
     fn fetch(&self, path: &Path) -> Result<(), FetchError> {
@@ -2229,6 +2271,46 @@ mod tests {
     }
 
     #[test]
+    /// The bug this map exists for. A record names its inputs by repo NAME
+    /// (`Sandcastle-Base`), which is not the URL's last segment (`.../
+    /// Sandcastle/Base`). Appending the name to the target's base built
+    /// `.../Sandcastle/Sandcastle-Base/...` and 404'd on every pinned input --
+    /// which read as "the repo does not have it" when the bytes were served
+    /// all along, one string away.
+    #[test]
+    fn a_configured_repo_name_resolves_to_its_own_url() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let mut urls = BTreeMap::new();
+        urls.insert("Sandcastle-Base".to_string(), "http://h/Sandcastle/Base".to_string());
+        let f = Fetcher {
+            tree_root: root.clone(),
+            base_url: "http://h/Sandcastle".into(),
+            repo_urls: urls,
+        };
+        let p = root.join("Sandcastle-Base/data/ab/cd/abcd");
+        assert_eq!(f.url_for(&p).ok(), Some("http://h/Sandcastle/Base/data/ab/cd/abcd".into()));
+    }
+
+    /// An unknown repo name keeps the old behaviour: appended to the target's
+    /// base, which is right for a repo served as a sibling under it.
+    #[test]
+    fn an_unconfigured_repo_name_falls_back_to_the_base_url() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let f = Fetcher {
+            tree_root: root.clone(),
+            base_url: "http://h/Sandcastle".into(),
+            repo_urls: BTreeMap::new(),
+        };
+        let p = root.join("Base/pkgs/zstd/bin/1.5.7/2/x86_64/pkg-meta");
+        assert_eq!(
+            f.url_for(&p).ok(),
+            Some("http://h/Sandcastle/Base/pkgs/zstd/bin/1.5.7/2/x86_64/pkg-meta".into())
+        );
+    }
+
+    #[test]
     fn split_repo_url_derives_base_and_name() {
         assert_eq!(
             split_repo_url("http://h:8082/Common"),
@@ -2265,6 +2347,7 @@ mod tests {
         let _guard = set_fetcher(Fetcher {
             tree_root: tree_root.clone(),
             base_url: format!("http://127.0.0.1:{port}"),
+            repo_urls: BTreeMap::new(),
         });
         let target = tree_root.join("Common/provenance/ab/cd/abcd");
         assert!(!target.exists());
@@ -2289,7 +2372,7 @@ mod tests {
                 let _ = req.respond(Response::empty(404));
             }
         });
-        let f = Fetcher { tree_root: tree_root.clone(), base_url: format!("http://127.0.0.1:{port}") };
+        let f = Fetcher { tree_root: tree_root.clone(), base_url: format!("http://127.0.0.1:{port}"), repo_urls: BTreeMap::new() };
         // A 404 is NotFound (a probe moves on), never masked as a write success.
         assert!(matches!(
             f.fetch(&tree_root.join("Common/pkgs/x/bin/1/1/x86_64/pkg-meta")),
@@ -2298,7 +2381,7 @@ mod tests {
         handle.join().unwrap();
 
         // An unreachable server is a real failure, not NotFound.
-        let dead = Fetcher { tree_root: tree_root.clone(), base_url: "http://127.0.0.1:1".into() };
+        let dead = Fetcher { tree_root: tree_root.clone(), base_url: "http://127.0.0.1:1".into(), repo_urls: BTreeMap::new() };
         assert!(matches!(
             dead.fetch(&tree_root.join("Base/pkgs/x/bin/1/1/x86_64/pkg-meta")),
             Err(FetchError::Other(_))
@@ -2338,7 +2421,7 @@ mod tests {
             }
         });
 
-        let f = Fetcher { tree_root: tree_root.clone(), base_url: format!("http://127.0.0.1:{port}") };
+        let f = Fetcher { tree_root: tree_root.clone(), base_url: format!("http://127.0.0.1:{port}"), repo_urls: BTreeMap::new() };
         let target = tree_root.join(&rel);
         // A body that does not hash to the path's sha is rejected, not cached.
         assert!(matches!(f.fetch(&target), Err(FetchError::Other(m)) if m.contains("corrupt")));
@@ -2375,6 +2458,7 @@ mod tests {
         let _guard = set_fetcher(Fetcher {
             tree_root: tmp.path().join("cache"),
             base_url: "http://127.0.0.1:1/unused".into(),
+            repo_urls: BTreeMap::new(),
         });
         let outside = tmp.path().join("work/scratch/file");
         let err = read(&outside).unwrap_err();

@@ -2,8 +2,55 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 89
-last_updated = "2026-09-17"
+last_updated = "2026-09-18"
 notes = """
+2026-09-18 (provenance: pinned inputs resolve to the right repo URL): the
+audit recorded this as "verify never fetches an input; there is no fetch
+path". That was wrong, and the correction matters more than the fix. `read()`
+has always routed through `ensure_fetched`, and a remotely-resolved target
+installs a Fetcher, so inputs WERE being fetched -- 271 GETs for one
+libXdamage verify. Every one 404'd, because the URL was built by appending the
+record's repo NAME to the target's base:
+
+  built:   http://ur-build.lan/Sandcastle/Sandcastle-Base/data/...
+  served:  http://ur-build.lan/Sandcastle/Base/data/...
+
+A record names its inputs by repo name (`Sandcastle-Base`); that is not the
+URL's last path segment (`Base`). Whole-archive verification looked impossible
+and was one string away.
+
+Fix: `Fetcher` gains `repo_urls`, a name -> base-URL map built from the
+configured drop-ins, where `RepoConfig` already carries exactly that pairing.
+`url_for` takes the first path component under the cache root as the repo name
+and uses that repo's own URL; an unknown name keeps the old append-to-base
+behaviour, which is right for a sibling-served repo. The cache tree is now
+keyed by the configured NAME rather than the URL segment, so `repo_root_for`'s
+sibling-by-leaf match lines up with what records actually say.
+
+Measured on this host's 280 installed packages, cold cache:
+  before  96 OK / 159 INCOMPLETE / 23 ROUNDTRIP / 2 other
+  after  141 OK / 113 INCOMPLETE / 23 ROUNDTRIP / 5 other
+The three new "other" are sweep timeouts, not failures: bcc (152 inputs),
+bpftrace (150) and mesa (202) pull clang/llvm-scale payloads and exceed the
+120s the sweep allowed. bcc verifies in full given time, so the real count is
+144. Fetching over plain HTTP needs no TUF here: every byte is hash-checked
+against a record that was signature-verified and output-bound first.
+
+Remaining INCOMPLETE are all `Buildroot-N.M` inputs, which no configured repo
+names. 93 currently-PINNED Common packages still carry such an edge (92 on
+Buildroot-2.5, clang on 1.5) -- the long tail never rebuilt since those
+generations, which the rebuild wave scrubs. Base packages legitimately floor
+on a buildroot and always will; a resolution mechanism for those is deliberately
+NOT added here, because its shape is clearer once Buildroot-6.5 is the blessed
+tip and Common no longer references any buildroot.
+
+Perf, worth knowing before anyone verifies the whole archive: `ensure_fetched`
+reads a cached content-addressed file to re-hash it and `read` then reads it
+again, so every input payload is read twice per verify. On bcc that is minutes.
+Halving it is a small change to `read`, not made here. The sweep also pulled
+13 GB into ~/.cache/pkg/provenance; the cache-dir rename means an existing
+cache re-downloads once under the new names.
+
 2026-09-17 ([disk] format = "iso"). Accepted with filesystem_root =
 "erofs", which stays refused for qcow2/raw; firmware = "hybrid" is accepted
 for an iso only. An iso refuses [seed] and seed_mib. The iso maps to
