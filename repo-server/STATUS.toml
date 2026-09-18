@@ -2,8 +2,43 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
 progress_pct = 79
-last_updated = "2026-09-14"
+last_updated = "2026-09-18"
 notes = """
+2026-09-18 (consistent snapshots, step 1 of docs/design/repo.md "Consistent
+snapshots"; maintainer-approved):
+
+Every roll now also writes the write-once names the timestamp pins:
+<V>.targets.json, <V>.snapshot.json, and metadata/<sha256>.<basename> for
+each metadata/ target (archive, provisional_pins, sets, resolve-index).
+All of it lands before the timestamp.json rename, in
+roll_snapshot_and_timestamp, so publish, retract, backfill and
+publish_sets all get it. The legacy unprefixed names are still written, so
+every existing reader is unchanged. A metadata/ target whose file on disk
+does not hash to its pinned sha now fails the roll rather than signing a
+chain nobody can verify. Before this change all four live Sandcastle and
+Buildroot-5.5 repos were checked and matched.
+
+The legacy snapshot.json is written before <V>.snapshot.json because the
+next roll derives V from it. A crash between the two writes would otherwise
+leave a versioned file that a retried roll recomputes with different bytes
+and write_once refuses forever.
+
+Pruning is in the roll, not gc: Common writes ~20 MB of metadata per roll,
+so without pruning this would fill the disk in days. After the commit, the
+roll touches the chain it just superseded and removes unpinned write-once
+files older than METADATA_RETENTION (1 h). Pruning is best effort and never
+fails a committed roll.
+
+Tests: 6 in tests/consistent_snapshot.rs (chain walk and verify from
+write-once names, an old timestamp resolving after later rolls,
+retract/sets rolls, pruning past the window, a long-current chain surviving
+its supersession, a divergent versioned file refused). Stubbing out the
+touch fails 2 of them. dispatcher, dispatch-tui, pkg-cli, pkg-fetch-blob
+suites green.
+
+Next: pkg-fetch-blob reads the new names (404 fallback, one retry), then
+repo-mirror.
+
 2026-09-14 (archive backfill for a pre-split repo; maintainer-approved from
 the dispatch-tui retraction work):
 

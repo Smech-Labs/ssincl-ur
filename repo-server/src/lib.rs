@@ -966,7 +966,7 @@ impl Repo {
         roll_snapshot_and_timestamp(
             &meta_dir,
             signer,
-            signed_targets.signed.version,
+            &signed_targets.signed,
             &targets_bytes,
         )?;
 
@@ -1254,7 +1254,7 @@ impl Repo {
         roll_snapshot_and_timestamp(
             &meta_dir,
             signer,
-            signed_targets.signed.version,
+            &signed_targets.signed,
             &targets_bytes,
         )?;
         out.rolled = true;
@@ -2187,7 +2187,7 @@ fn roll_tuf_metadata(
     roll_snapshot_and_timestamp(
         &meta_dir,
         signer,
-        signed_targets.signed.version,
+        &signed_targets.signed,
         &targets_bytes,
     )
 }
@@ -2221,12 +2221,30 @@ fn ensure_root_json(meta_dir: &Path, signer: &pkg_tuf::Signer) -> Result<(), Err
 /// freshly signed `targets.json`) and `timestamp.json`
 /// (pointing at the new snapshot). The `timestamp.json` rename
 /// is the visibility commit point.
+///
+/// Consistent snapshots (docs/design/repo.md): before that rename, every file
+/// the new timestamp pins is also written under a write-once name --
+/// `<V>.targets.json`, `<V>.snapshot.json`, `<sha256>.<basename>` for each
+/// `metadata/` target -- so a reader holding an older timestamp keeps finding
+/// its chain. The unprefixed names are still written for legacy clients.
 fn roll_snapshot_and_timestamp(
     meta_dir: &Path,
     signer: &pkg_tuf::Signer,
-    targets_version: u64,
+    targets: &Targets,
     targets_bytes: &[u8],
 ) -> Result<(), Error> {
+    let targets_version = targets.version;
+    let superseded = chain_files(meta_dir);
+    let mut current = BTreeSet::new();
+    for (key, tf) in &targets.targets {
+        if key.starts_with("metadata/") {
+            current.insert(write_hashed_target(meta_dir, key, tf)?);
+        }
+    }
+    let versioned_targets = format!("{targets_version}.targets.json");
+    write_once(&meta_dir.join(&versioned_targets), targets_bytes)?;
+    current.insert(versioned_targets);
+
     let snapshot_path = meta_dir.join("snapshot.json");
     let mut snapshot = read_signed_or_init::<Snapshot>(&snapshot_path, |v| {
         Snapshot::new(v, far_future_expires())
@@ -2245,10 +2263,16 @@ fn roll_snapshot_and_timestamp(
     );
     let signed_snapshot = signer.sign_role(snapshot).map_err(Error::tuf)?;
     let snapshot_bytes = signed_snapshot.to_json_bytes().map_err(Error::tuf)?;
+    // Legacy name first: the next roll derives its version from it, so a crash
+    // between the two writes must not leave a `<V>.snapshot.json` that a
+    // retried roll would compute again with different bytes.
     repo_layout::atomic_write(&snapshot_path, &snapshot_bytes).map_err(|source| Error::Io {
         path: snapshot_path.clone(),
         source,
     })?;
+    let versioned_snapshot = format!("{}.snapshot.json", signed_snapshot.signed.version);
+    write_once(&meta_dir.join(&versioned_snapshot), &snapshot_bytes)?;
+    current.insert(versioned_snapshot);
 
     let timestamp_path = meta_dir.join("timestamp.json");
     let mut timestamp = read_signed_or_init::<Timestamp>(&timestamp_path, |v| {
@@ -2272,7 +2296,179 @@ fn roll_snapshot_and_timestamp(
         path: timestamp_path.clone(),
         source,
     })?;
+
+    // The commit is done; what follows only reclaims space, so it never fails
+    // the roll. Touching the chain this roll superseded starts its retention
+    // clock now rather than when it was written -- a chain that stayed current
+    // for a day must still outlive its supersession by the full window.
+    let now = SystemTime::now();
+    let touched = superseded.difference(&current).all(|name| {
+        match std::fs::File::options().write(true).open(meta_dir.join(name)) {
+            Ok(f) => f.set_modified(now).is_ok(),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
+    });
+    if touched {
+        prune_superseded_metadata(meta_dir, &current, now, METADATA_RETENTION);
+    }
     Ok(())
+}
+
+/// How long a superseded consistent-snapshot chain stays on disk: long enough
+/// for a client command that started on it to finish reading it.
+pub const METADATA_RETENTION: Duration = Duration::from_secs(60 * 60);
+
+/// The write-once files the on-disk `timestamp.json` currently pins, by file
+/// name under `metadata/`. Empty for a repo whose last roll predates
+/// consistent snapshots; best effort, since it only feeds pruning.
+fn chain_files(meta_dir: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let Ok(ts) = read_signed_or_init::<Timestamp>(&meta_dir.join("timestamp.json"), |v| {
+        Timestamp::new(v, far_future_expires())
+    }) else {
+        return out;
+    };
+    let Some(snap_meta) = ts.meta.get("snapshot.json") else {
+        return out;
+    };
+    let snapshot_name = format!("{}.snapshot.json", snap_meta.version);
+    let snapshot_path = meta_dir.join(&snapshot_name);
+    if !snapshot_path.exists() {
+        return out;
+    }
+    out.insert(snapshot_name);
+    let Ok(snapshot) = read_signed_or_init::<Snapshot>(&snapshot_path, |v| {
+        Snapshot::new(v, far_future_expires())
+    }) else {
+        return out;
+    };
+    let Some(targets_meta) = snapshot.meta.get("targets.json") else {
+        return out;
+    };
+    let targets_name = format!("{}.targets.json", targets_meta.version);
+    let targets_path = meta_dir.join(&targets_name);
+    if !targets_path.exists() {
+        return out;
+    }
+    out.insert(targets_name);
+    let Ok(targets) = read_signed_or_init::<Targets>(&targets_path, |v| {
+        Targets::new(v, far_future_expires())
+    }) else {
+        return out;
+    };
+    for (key, tf) in &targets.targets {
+        if let (Some(base), Some(sha)) = (key.strip_prefix("metadata/"), tf.hashes.get("sha256")) {
+            out.insert(format!("{sha}.{base}"));
+        }
+    }
+    out
+}
+
+/// Copy a `metadata/` target's legacy file to `metadata/<sha256>.<basename>`,
+/// refusing if the file on disk is not the bytes the target entry pins --
+/// signing that would publish a chain no client can verify.
+fn write_hashed_target(meta_dir: &Path, key: &str, tf: &TargetFile) -> Result<String, Error> {
+    let base = key
+        .strip_prefix("metadata/")
+        .filter(|b| !b.is_empty() && !b.contains('/'))
+        .ok_or_else(|| Error::TufFormat {
+            path: meta_dir.join(key),
+            message: "metadata target key must name a file directly under metadata/".into(),
+        })?;
+    let path = meta_dir.join(base);
+    let want = tf.hashes.get("sha256").ok_or_else(|| Error::TufFormat {
+        path: path.clone(),
+        message: "target entry carries no sha256".into(),
+    })?;
+    let bytes = std::fs::read(&path).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    if sha256_hex(&bytes) != *want {
+        return Err(Error::TufFormat {
+            path,
+            message: format!("bytes on disk do not hash to the pinned {want}"),
+        });
+    }
+    let name = format!("{want}.{base}");
+    write_once(&meta_dir.join(&name), &bytes)?;
+    Ok(name)
+}
+
+/// Atomic write of a consistent-snapshot file. An existing file with the same
+/// bytes is a no-op; one with different bytes is refused, because a reader
+/// may already hold a chain that pins it.
+fn write_once(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    match std::fs::read(path) {
+        Ok(existing) if existing == bytes => return Ok(()),
+        Ok(_) => {
+            return Err(Error::TufFormat {
+                path: path.to_path_buf(),
+                message: "write-once metadata already exists with different bytes".into(),
+            })
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(Error::Io {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
+    }
+    repo_layout::atomic_write(path, bytes).map_err(|source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// A file name this crate writes under the consistent-snapshot scheme and may
+/// therefore reclaim: `<V>.snapshot.json`, `<V>.targets.json`,
+/// `<sha256>.<basename>`. Never a root, a legacy name, or a tmp file.
+fn is_consistent_snapshot_name(name: &str) -> bool {
+    if name.ends_with(".root.json") || name.contains(".tmp") {
+        return false;
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if let Some(v) = name
+        .strip_suffix(".snapshot.json")
+        .or_else(|| name.strip_suffix(".targets.json"))
+    {
+        return digits(v);
+    }
+    match name.split_once('.') {
+        Some((sha, rest)) => is_lowercase_hex(sha, 64) && !rest.is_empty(),
+        None => false,
+    }
+}
+
+/// Remove consistent-snapshot files the current chain does not pin and that
+/// have not been written or superseded within `retention`.
+fn prune_superseded_metadata(
+    meta_dir: &Path,
+    current: &BTreeSet<String>,
+    now: SystemTime,
+    retention: Duration,
+) {
+    let Ok(entries) = std::fs::read_dir(meta_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if current.contains(&name) || !is_consistent_snapshot_name(&name) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        let expired = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age > retention);
+        if meta.is_file() && expired {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn read_signed_or_init<T>(path: &Path, init: impl Fn(u64) -> T) -> Result<T, Error>
