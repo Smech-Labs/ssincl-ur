@@ -4,6 +4,21 @@ spec = "docs/components/compose-disk.md"
 progress_pct = 87
 last_updated = "2026-09-17"
 notes = """
+2026-09-17 (a seed baked into the installed root). SeedSpec gains a
+layout: NoCloud (unchanged) or Baked, which cuts no partition. For an
+in-place device install, install_in_place runs the target's
+usr/bin/instance-setup --offline --root <root> -u <work>/seed/user-data
+right after guest::apply -- after the triggers, before the ESP is mounted
+and before anything is unmounted, with @home already mounted for btrfs.
+INSTANCE_SETUP_BIN overrides the binary, as BOOT_MANAGER_BIN does. A
+missing binary, a nonzero exit (stderr carried in Error::Tool) or a seed
+with no user-data fails the install. check_seed, in prepare() and
+assemble(), refuses Baked for an image file, a read-only root, or with
+nonzero bytes, before the table is written. Depends on an instance-setup
+release that implements --offline (in progress in that repo); until one is
+in the closure a baked install fails loudly rather than bootless. The
+live_device bake test is root-gated and was not run here (no root).
+
 2026-09-17 (a real disk is not a whole number of MiB). An install onto a
 2 TB ThinkPad disk was refused before anything was written: "total
 (2048408248320), ESP (...) and seed (...) sizes must be whole MiB".

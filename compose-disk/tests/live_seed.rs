@@ -63,6 +63,7 @@ fn the_seed_partition_carries_its_documents_and_its_label() {
     let (raw, layout) = build(&dir);
 
     let spec = SeedSpec {
+        layout: compose_disk::SeedLayout::NoCloud,
         bytes: SEED_BYTES,
         label: NOCLOUD_LABEL.to_string(),
         meta_data: Some("instance-id: ur-live\nlocal-hostname: ur-live\n".into()),

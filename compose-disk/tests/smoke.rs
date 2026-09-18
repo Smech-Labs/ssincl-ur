@@ -285,3 +285,81 @@ fn a_device_whose_size_is_not_a_whole_mib_is_floored_rather_than_refused() {
     assert_eq!(l.root_offset() % compose_disk::ALIGN, 0);
     assert_eq!(l.root_len() % compose_disk::ALIGN, 0);
 }
+
+/// A baked seed is written by running the target's instance-setup against a
+/// mounted, writable root, which only an in-place install has. Everything
+/// else is refused before anything is written.
+#[test]
+fn a_baked_seed_is_refused_for_an_image_file() {
+    use compose_core::{Closure, Composer};
+
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    let s = DiskImageSpec {
+        size: DiskSize::Bytes(8 * 1024 * 1024 * 1024),
+        seed: Some(compose_disk::SeedSpec::baked("#cloud-config\n")),
+        ..DiskImageSpec::default()
+    };
+    let mut c = open(s.clone(), t.path(), &repo, &NoStore);
+    let e = c.write_files(&Closure::default()).unwrap_err();
+    assert!(e.to_string().contains("baked seed"), "{e}");
+    assert!(e.to_string().contains("image file"), "{e}");
+
+    let r = compose_disk::write_image(&t.path().join("o.qcow2"), open(s, t.path(), &repo, &NoStore));
+    assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("baked seed")), "{r:?}");
+}
+
+#[test]
+fn a_baked_seed_is_refused_for_a_read_only_root_on_a_device() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    let s = DiskImageSpec {
+        root: compose_disk::RootShape::ReadOnlyErofs,
+        target: compose_disk::ImageTarget::Device("/dev/nonexistent-test-disk".into()),
+        seed: Some(compose_disk::SeedSpec::baked("#cloud-config\n")),
+        ..DiskImageSpec::default()
+    };
+    let r = open(s, t.path(), &repo, &NoStore).prepare();
+    assert!(
+        matches!(&r, Err(Error::Layout(m)) if m.contains("baked seed") && m.contains("ReadOnlyErofs")),
+        "{r:?}"
+    );
+}
+
+/// Caught before the device is looked at, so the refusal costs no table.
+#[test]
+fn a_baked_seed_that_reserves_a_partition_is_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    let s = DiskImageSpec {
+        root: compose_disk::RootShape::WritableExt4,
+        target: compose_disk::ImageTarget::Device("/dev/nonexistent-test-disk".into()),
+        seed: Some(compose_disk::SeedSpec {
+            bytes: compose_disk::DEFAULT_SEED_BYTES,
+            ..compose_disk::SeedSpec::baked("#cloud-config\n")
+        }),
+        ..DiskImageSpec::default()
+    };
+    let r = open(s, t.path(), &repo, &NoStore).prepare();
+    assert!(
+        matches!(&r, Err(Error::Layout(m)) if m.contains("has no partition")),
+        "{r:?}"
+    );
+}
+
+/// On a writable root on a device the gate lets it through; what stops this
+/// one is the device not existing, a different refusal entirely.
+#[test]
+fn a_baked_seed_passes_the_gate_for_a_writable_root_on_a_device() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    let s = DiskImageSpec {
+        root: compose_disk::RootShape::WritableExt4,
+        target: compose_disk::ImageTarget::Device("/dev/nonexistent-test-disk".into()),
+        seed: Some(compose_disk::SeedSpec::baked("#cloud-config\n")),
+        ..DiskImageSpec::default()
+    };
+    let r = open(s, &t.path().join("root"), &repo, &NoStore).prepare();
+    let e = r.expect_err("the device does not exist");
+    assert!(!e.to_string().contains("baked"), "{e}");
+}

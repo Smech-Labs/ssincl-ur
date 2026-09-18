@@ -69,7 +69,10 @@ pub use gpt::{
     BTRFS_HOME_SUBVOL, BTRFS_ROOT_SUBVOL, DEFAULT_ROOT_COMPRESSION, PERSIST_PARTUUID,
     ROOT_PARTUUID, ROOT_SOURCE_DATE_EPOCH, SECTOR,
 };
-pub use seed::{write_seed, SeedSpec, DEFAULT_SEED_BYTES, NOCLOUD_LABEL};
+pub use seed::{
+    write_seed, SeedLayout, SeedSpec, DEFAULT_SEED_BYTES, INSTANCE_SETUP_BIN,
+    NOCLOUD_LABEL,
+};
 pub use writable_root::{
     build_ext4, open_writable_root, PayloadStore, RepoIndex, WritableRootComposer,
     DEFAULT_SIZE_BYTES,
@@ -140,9 +143,9 @@ pub struct DiskImageSpec {
     pub root_label: String,
     /// Guest configuration and boot-menu seeding. `None` skips both.
     pub guest: Option<GuestConfig>,
-    /// A NoCloud seed partition to provision from. `None` omits the partition,
-    /// leaving the two-partition layout byte-identical to what it was. Set it
-    /// for images that boot where no config drive can be attached.
+    /// A NoCloud seed partition to provision from, or a seed baked into the
+    /// installed root (see [`SeedLayout`]). `None` omits the partition,
+    /// leaving the two-partition layout byte-identical to what it was.
     pub seed: Option<SeedSpec>,
     /// Which root filesystem shape to build. See [`RootShape`].
     pub root: RootShape,
@@ -228,7 +231,8 @@ pub struct DiskImageComposer<'r, 's> {
     /// assembly. `None` composes the packages and nothing else -- a tree with
     /// no machine-id, no fstab and no boot menu, which will not boot itself.
     pub guest: Option<GuestConfig>,
-    /// The NoCloud seed partition, written after assembly. `None` omits it.
+    /// The seed: a NoCloud partition written after assembly, or baked into
+    /// the mounted root of an in-place install. `None` omits it.
     pub seed: Option<SeedSpec>,
     pub root: RootShape,
     pub root_compression: String,
@@ -334,6 +338,7 @@ impl DiskImageComposer<'_, '_> {
         if let Some(guest) = &self.guest {
             guest::check_root_cmdline(self.root, &guest.cmdline)?;
         }
+        self.check_seed()?;
         if !self.installs_in_place() || self.mounted.is_some() {
             return Ok(());
         }
@@ -361,9 +366,9 @@ impl DiskImageComposer<'_, '_> {
         Ok(())
     }
 
-    /// Finish an in-place install: the guest facts, the ESP over `/boot`, the
-    /// bootloader and boot menu written straight onto it, the seed, and every
-    /// mount taken down.
+    /// Finish an in-place install: the guest facts, a baked seed, the ESP over
+    /// `/boot`, the bootloader and boot menu written straight onto it, a
+    /// NoCloud seed, and every mount taken down.
     ///
     /// [`Self::assemble`]'s order with the copies removed. The ESP is mounted
     /// only now, after the triggers, and whatever they left in `/boot` is moved
@@ -382,6 +387,9 @@ impl DiskImageComposer<'_, '_> {
             .map(|g| installed_guest(g, &self.identity));
         if let Some(guest) = &guest {
             guest::apply(&root, guest)?;
+        }
+        if let Some(seed) = self.seed.as_ref().filter(|s| s.layout == SeedLayout::Baked) {
+            seed::bake(&root, m.work(), seed)?;
         }
         m.mount_esp()?;
         assemble::install_bootloader_into(&root.join("boot"), &root, self.bootloader)?;
@@ -403,6 +411,7 @@ impl DiskImageComposer<'_, '_> {
     /// Lay out and fill the raw image. Shared by [`Composer::finalize`] and
     /// [`write_image`] so the two cannot drift.
     fn assemble(&self) -> Result<PathBuf, Error> {
+        self.check_seed()?;
         // Beside the staging tree, not beside the output: for a file target
         // those are the same directory, and for a device target the output's
         // parent is /dev, which is not somewhere an intermediate belongs.
@@ -460,7 +469,7 @@ impl DiskImageComposer<'_, '_> {
                 bootloader: self.bootloader,
                 size: self.total_size()?,
                 esp_bytes: self.esp_bytes,
-                seed_bytes: self.seed.as_ref().map_or(0, |s| s.bytes),
+                seed_bytes: self.seed.as_ref().map_or(0, SeedSpec::partition_bytes),
                 esp_label: &self.esp_label,
                 compression: &self.root_compression,
             })?,
@@ -549,13 +558,42 @@ impl DiskImageComposer<'_, '_> {
         )))
     }
 
+    /// A baked seed needs a mounted writable root to run instance-setup
+    /// against; an image file is also a published artifact, where an account
+    /// is a shared credential.
+    fn check_seed(&self) -> Result<(), Error> {
+        let Some(seed) = self.seed.as_ref().filter(|s| s.layout == SeedLayout::Baked) else {
+            return Ok(());
+        };
+        if seed.bytes != 0 {
+            return Err(Error::Layout(format!(
+                "a baked seed is written into the installed root and has no partition, \
+                 but {} bytes were reserved for one",
+                seed.bytes
+            )));
+        }
+        if !self.installs_in_place() {
+            return Err(Error::Layout(format!(
+                "a baked seed needs a writable root installed in place on a device \
+                 ({:?} onto {}); an image file or a read-only root cannot be baked into, \
+                 so use a nocloud seed partition there",
+                self.root,
+                match &self.target {
+                    ImageTarget::File => "an image file".to_string(),
+                    ImageTarget::Device(d) => d.display().to_string(),
+                }
+            )));
+        }
+        Ok(())
+    }
+
     pub fn gpt_layout(&self) -> Result<GptLayout, Error> {
         self.check_reproducible_root()?;
         let total = match self.total_size()? {
             DiskSize::Bytes(n) => n,
             DiskSize::Smallest => return Err(Error::Unimplemented("DiskSize::Smallest")),
         };
-        let seed_bytes = self.seed.as_ref().map_or(0, |s| s.bytes);
+        let seed_bytes = self.seed.as_ref().map_or(0, SeedSpec::partition_bytes);
         GptLayout::new_with_seed(total, self.esp_bytes, seed_bytes)
     }
 

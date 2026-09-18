@@ -639,6 +639,48 @@ fn an_abandoned_install_leaves_nothing_mounted() {
     );
 }
 
+/// A baked seed cuts no partition and leaves what the target's own
+/// instance-setup wrote on the installed root, after the mounts are gone.
+#[test]
+fn a_baked_seed_is_written_into_the_installed_root_with_no_partition() {
+    let Some(()) = gate("baked seed install") else {
+        return;
+    };
+    let lo = Loop::new("baked", DISK_BYTES, true);
+    let root = lo.dir.join("root");
+    std::fs::create_dir_all(&root).expect("mountpoint");
+    let spec = DiskImageSpec {
+        esp_bytes: ESP_BYTES,
+        root: RootShape::WritableExt4,
+        target: ImageTarget::Device(lo.dev.clone()),
+        seed: Some(compose_disk::SeedSpec::baked("#cloud-config\nusers: []\n")),
+        ..DiskImageSpec::default()
+    };
+    let repo = RepoIndex::new();
+    let mut composer = compose_disk::open(spec, &root, &repo, &NoStore);
+    composer.prepare().expect("partition, format and mount");
+    let bin = root.join(compose_disk::INSTANCE_SETUP_BIN);
+    std::fs::create_dir_all(bin.parent().unwrap()).expect("usr/bin");
+    std::fs::write(
+        &bin,
+        "#!/bin/sh\nmkdir -p \"$3/etc/userdb\"\ncp \"$5\" \"$3/etc/userdb/baked\"\n",
+    )
+    .expect("fake instance-setup");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    composer.finalize().expect("finalize onto a device");
+    assert!(!is_mountpoint(&root), "nothing may stay mounted after the install");
+
+    let layout = GptLayout::new(DISK_BYTES, ESP_BYTES).expect("layout");
+    assert_eq!(layout.root_number(), 2);
+    assert!(
+        !Path::new(&format!("{}p3", lo.dev.display())).exists(),
+        "a baked seed cuts no partition"
+    );
+    let listing = debugfs_ls(&lo.dev, layout.root_offset(), "/etc/userdb");
+    assert!(listing.contains("baked"), "the bake landed on the root: {listing}");
+}
+
 /// Two installs must not be the same disk, and neither may be the medium.
 ///
 /// With the stick still attached, one shared set of GUIDs meant the firmware
