@@ -1,0 +1,553 @@
+//! Push a repo to a plain static-files server with rsync, in the order
+//! `docs/design/repo.md` "Mirroring" requires: freeze, content, verify, flip,
+//! delete.
+//!
+//! Everything runs on the source host. The destination needs `sshd` and
+//! `rsync` and nothing else; it is never asked to run repo-server, and it never
+//! connects back. The destination may also be a local path, which is what the
+//! tests use.
+//!
+//! Deletions are deferred through a ledger kept on the source host: a path the
+//! source no longer has is recorded the first time a push sees it missing and
+//! removed from the destination only once `retention` has passed since then.
+//! That gives a client that started reading the destination's previous chain
+//! just before the flip the same window the source gives its own readers.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use pkg_tuf::{Root, Signed, Snapshot, Timestamp};
+
+use crate::{is_lowercase_hex, sha256_hex, MetadataLock};
+
+#[derive(Debug, thiserror::Error)]
+pub enum MirrorError {
+    #[error("io at {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(
+        "{path} is missing: this repo has not rolled since it began writing \
+         consistent-snapshot names; publish to it once, then push"
+    )]
+    NotConsistent { path: PathBuf },
+    #[error("the chain timestamp.json pins does not hold together: {0}")]
+    Chain(String),
+    #[error("rsync ({step}) failed with {status}: {stderr}")]
+    Rsync {
+        step: &'static str,
+        status: String,
+        stderr: String,
+    },
+    #[error("the destination does not hold the frozen chain; not flipping. Differs: {}", .0.join(", "))]
+    Verify(Vec<String>),
+    #[error("{0}")]
+    Order(String),
+}
+
+fn io(path: &Path) -> impl FnOnce(std::io::Error) -> MirrorError + '_ {
+    move |source| MirrorError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// Held for the length of one push to one destination.
+pub struct PushLock(#[allow(dead_code)] MetadataLock);
+
+/// One source repo and where it goes.
+#[derive(Debug, Clone)]
+pub struct Mirror {
+    /// The repo root on this host.
+    pub src: PathBuf,
+    /// An rsync destination: `host:/srv/repo/Common` or a local path.
+    pub dst: String,
+    /// Remote shell for rsync (`-e`). `None` leaves rsync's default.
+    pub rsh: Option<String>,
+    /// Where the ledger, the lock and the staging copy live.
+    pub state_dir: PathBuf,
+    /// How long a path the source dropped stays on the destination.
+    pub retention: Duration,
+}
+
+/// The chain one `timestamp.json` pins, copied aside so the source can keep
+/// rolling and pruning while the push runs.
+#[derive(Debug, Clone)]
+pub struct FrozenChain {
+    pub timestamp_version: u64,
+    /// Write-once `metadata/` names: every root, the versioned roles, the
+    /// hash-named targets. Staged under `<staging>/write-once/`.
+    pub write_once: BTreeSet<String>,
+    /// `pkgs/` manifests the chain's current set names, and the `data/`
+    /// payloads they reference, relative to the repo root.
+    pub content: BTreeSet<String>,
+    staging: PathBuf,
+}
+
+/// What [`Mirror::delete`] did.
+#[derive(Debug, Clone, Default)]
+pub struct DeleteReport {
+    /// Paths removed from the destination on this push.
+    pub deleted: Vec<String>,
+    /// Paths the source has dropped that are still inside the window.
+    pub pending: usize,
+}
+
+impl Mirror {
+    /// Push the repo: freeze, content, verify, flip, delete. Nothing on the
+    /// destination changes meaning before the flip, and a verify failure
+    /// leaves it serving its previous timestamp.
+    pub fn run(&self) -> Result<(FrozenChain, DeleteReport), MirrorError> {
+        let _lock = self.lock()?;
+        let chain = self.freeze()?;
+        self.push_content(&chain, false)?;
+        self.verify(&chain)?;
+        self.flip(&chain)?;
+        let report = self.delete(&chain, SystemTime::now(), false)?;
+        Ok((chain, report))
+    }
+
+    /// Serialise pushes to one destination; two interleaved flips could
+    /// leave the older timestamp live.
+    pub fn lock(&self) -> Result<PushLock, MirrorError> {
+        std::fs::create_dir_all(&self.state_dir).map_err(io(&self.state_dir))?;
+        let path = self.state_dir.join(format!("{}.lock", self.key()));
+        MetadataLock::acquire(&path)
+            .map(PushLock)
+            .map_err(|e| MirrorError::Io {
+                path,
+                source: std::io::Error::other(e.to_string()),
+            })
+    }
+
+    /// Step 1: read `timestamp.json`, check the chain it pins, and copy that
+    /// chain aside. Reads the source only; safe to run any time.
+    pub fn freeze(&self) -> Result<FrozenChain, MirrorError> {
+        let meta = self.src.join("metadata");
+        let read = |name: &str| {
+            let p = meta.join(name);
+            match std::fs::read(&p) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && name != "timestamp.json" => {
+                    Err(MirrorError::NotConsistent { path: p })
+                }
+                other => other.map_err(io(&p)),
+            }
+        };
+        let chain_err = |e: pkg_tuf::Error| MirrorError::Chain(e.to_string());
+        let pinned = |what: &str, bytes: &[u8], want: Option<&String>| match want {
+            Some(w) if sha256_hex(bytes) == *w => Ok(()),
+            _ => Err(MirrorError::Chain(format!("{what} does not hash to what its parent pins"))),
+        };
+
+        let ts_bytes = read("timestamp.json")?;
+        let ts = Signed::<Timestamp>::parse(&ts_bytes).map_err(chain_err)?.signed;
+        let snap_meta = ts
+            .meta
+            .get("snapshot.json")
+            .ok_or_else(|| MirrorError::Chain("timestamp pins no snapshot".into()))?;
+        let snapshot_name = format!("{}.snapshot.json", snap_meta.version);
+        let snapshot_bytes = read(&snapshot_name)?;
+        let sha = |m: &pkg_tuf::MetaFile| m.hashes.as_ref().and_then(|h| h.get("sha256")).cloned();
+        pinned(&snapshot_name, &snapshot_bytes, sha(snap_meta).as_ref())?;
+        let snapshot = Signed::<Snapshot>::parse(&snapshot_bytes).map_err(chain_err)?.signed;
+        let targets_meta = snapshot
+            .meta
+            .get("targets.json")
+            .ok_or_else(|| MirrorError::Chain("snapshot pins no targets".into()))?;
+        let targets_name = format!("{}.targets.json", targets_meta.version);
+        let targets_bytes = read(&targets_name)?;
+        pinned(&targets_name, &targets_bytes, sha(targets_meta).as_ref())?;
+
+        let (roots, root) = self.root_chain(&meta)?;
+        let verified = pkg_tuf::verify_chain(&root, &ts_bytes, &snapshot_bytes, &targets_bytes)
+            .map_err(chain_err)?;
+
+        let staging = self.state_dir.join(format!("{}.staging", self.key()));
+        let _ = std::fs::remove_dir_all(&staging);
+        let write_once_dir = staging.join("write-once");
+        let flip_dir = staging.join("flip");
+        for d in [&write_once_dir, &flip_dir] {
+            std::fs::create_dir_all(d).map_err(io(d))?;
+        }
+        let stage = |dir: &Path, name: &str, bytes: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, bytes).map_err(io(&p))
+        };
+
+        let mut write_once = BTreeSet::new();
+        for (name, bytes) in &roots {
+            stage(&write_once_dir, name, bytes)?;
+            write_once.insert(name.clone());
+        }
+        stage(&write_once_dir, &snapshot_name, &snapshot_bytes)?;
+        stage(&write_once_dir, &targets_name, &targets_bytes)?;
+        write_once.insert(snapshot_name);
+        write_once.insert(targets_name);
+        // Legacy names carry the frozen bytes, not whatever the source's
+        // legacy files say by now.
+        stage(&flip_dir, "snapshot.json", &snapshot_bytes)?;
+        stage(&flip_dir, "targets.json", &targets_bytes)?;
+
+        let mut content = BTreeSet::new();
+        for (key, tf) in &verified.targets.targets {
+            let want = tf.hashes.get("sha256");
+            if let Some(base) = key.strip_prefix("metadata/") {
+                let name = format!("{}.{base}", want.map(String::as_str).unwrap_or(""));
+                let bytes = read(&name)?;
+                pinned(&name, &bytes, want)?;
+                stage(&write_once_dir, &name, &bytes)?;
+                stage(&flip_dir, base, &bytes)?;
+                write_once.insert(name);
+            } else if key.starts_with("pkgs/") {
+                let path = self.src.join(key);
+                let bytes = std::fs::read(&path).map_err(io(&path))?;
+                pinned(key, &bytes, want)?;
+                let m = pkg_format::parse(&bytes)
+                    .map_err(|e| MirrorError::Chain(format!("{key}: {e}")))?;
+                let s = &m.payload.sha256;
+                if !is_lowercase_hex(s, 64) {
+                    return Err(MirrorError::Chain(format!("{key}: bad payload sha {s:?}")));
+                }
+                content.insert(key.clone());
+                content.insert(format!("data/{}/{}/{s}", &s[..2], &s[2..4]));
+            }
+        }
+        stage(&flip_dir, "timestamp.json", &ts_bytes)?;
+
+        Ok(FrozenChain {
+            timestamp_version: ts.version,
+            write_once,
+            content,
+            staging,
+        })
+    }
+
+    /// Every `<N>.root.json` in order, and the root the rotation chain ends
+    /// at, each hop verified against the one before it.
+    fn root_chain(&self, meta: &Path) -> Result<(Vec<(String, Vec<u8>)>, Root), MirrorError> {
+        let mut roots = Vec::new();
+        let mut trusted: Option<Root> = None;
+        for n in 1u64.. {
+            let name = format!("{n}.root.json");
+            let p = meta.join(&name);
+            let bytes = match std::fs::read(&p) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(MirrorError::Io { path: p, source: e }),
+            };
+            let root = pkg_tuf::verify_root(&bytes, trusted.as_ref())
+                .map_err(|e| MirrorError::Chain(format!("{name}: {e}")))?;
+            trusted = Some(root);
+            roots.push((name, bytes));
+        }
+        let root = trusted.ok_or_else(|| MirrorError::Chain("no 1.root.json".into()))?;
+        Ok((roots, root))
+    }
+
+    /// Step 2: everything but `metadata/`, then the frozen write-once
+    /// metadata. No deletes, and nothing clients already follow is replaced.
+    /// Returns how many files were (or, dry, would be) sent.
+    pub fn push_content(&self, chain: &FrozenChain, dry_run: bool) -> Result<usize, MirrorError> {
+        let n = if dry_run { &["-n"][..] } else { &[] };
+        let tree = self.rsync(
+            "content",
+            &[
+                n,
+                &["-a", "--mkpath", "--itemize-changes"],
+                &["--exclude=/metadata/", "--exclude=/.repo.lock", "--exclude=*.tmp.[0-9]*"],
+            ]
+            .concat(),
+            &[&format!("{}/", self.src.display()), &self.dst_dir("")],
+        )?;
+        let meta = self.rsync(
+            "metadata",
+            &[n, &["-a", "--checksum", "--mkpath", "--itemize-changes"]].concat(),
+            &[&staged(&chain.staging, "write-once"), &self.dst_dir("metadata")],
+        )?;
+        Ok(file_lines(&tree).len() + file_lines(&meta).len())
+    }
+
+    /// Step 3: ask rsync what it would still send. Anything at all means the
+    /// destination cannot serve the frozen chain yet. Metadata is compared by
+    /// checksum; content by size and mtime, since rsync already checksums
+    /// every file it transfers and content-addressed paths never change.
+    pub fn verify(&self, chain: &FrozenChain) -> Result<(), MirrorError> {
+        let meta = self.rsync(
+            "verify metadata",
+            &["-n", "-a", "--checksum", "--itemize-changes"],
+            &[&staged(&chain.staging, "write-once"), &self.dst_dir("metadata")],
+        )?;
+        let list = chain.staging.join("content.list");
+        let body: String = chain.content.iter().map(|p| format!("{p}\n")).collect();
+        std::fs::write(&list, body).map_err(io(&list))?;
+        let content = self.rsync(
+            "verify content",
+            &[
+                "-n",
+                "-a",
+                "--omit-dir-times",
+                "--itemize-changes",
+                &format!("--files-from={}", list.display()),
+            ],
+            &[&format!("{}/", self.src.display()), &self.dst_dir("")],
+        )?;
+        let differs: Vec<String> = file_lines(&meta)
+            .into_iter()
+            .map(|p| format!("metadata/{p}"))
+            .chain(file_lines(&content))
+            .collect();
+        if differs.is_empty() {
+            Ok(())
+        } else {
+            Err(MirrorError::Verify(differs))
+        }
+    }
+
+    /// Step 4: the legacy names, then `timestamp.json` on its own. rsync
+    /// writes each to a temp file and renames it, so the timestamp swap is
+    /// the destination's single commit point.
+    pub fn flip(&self, chain: &FrozenChain) -> Result<(), MirrorError> {
+        self.rsync(
+            "flip legacy names",
+            &["-a", "--checksum", "--exclude=/timestamp.json"],
+            &[&staged(&chain.staging, "flip"), &self.dst_dir("metadata")],
+        )?;
+        let ts = chain.staging.join("flip/timestamp.json");
+        self.rsync(
+            "flip timestamp",
+            &["-a", "--checksum"],
+            &[&ts.display().to_string(), &format!("{}timestamp.json", self.dst_dir("metadata"))],
+        )?;
+        Ok(())
+    }
+
+    /// Step 5: remove destination paths the source dropped at least
+    /// `retention` before `now`. Never a path the frozen chain uses. A dry
+    /// run reports and records nothing.
+    pub fn delete(
+        &self,
+        chain: &FrozenChain,
+        now: SystemTime,
+        dry_run: bool,
+    ) -> Result<DeleteReport, MirrorError> {
+        let mut args: Vec<String> = [
+            "-n",
+            "-r",
+            "--delete",
+            "--existing",
+            "--ignore-existing",
+            "--itemize-changes",
+            "--exclude=/metadata/timestamp.json",
+            "--exclude=/.repo.lock",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        args.extend(chain.write_once.iter().map(|n| format!("--exclude=/metadata/{n}")));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let listing = self.rsync(
+            "list deletions",
+            &args,
+            &[&format!("{}/", self.src.display()), &self.dst_dir("")],
+        )?;
+        let gone: BTreeSet<String> = listing
+            .lines()
+            .filter_map(|l| l.strip_prefix("*deleting"))
+            .map(str::trim)
+            .filter(|p| !p.ends_with('/') && !chain.content.contains(*p))
+            .map(str::to_owned)
+            .collect();
+
+        let ledger_path = self.state_dir.join(format!("{}.pending", self.key()));
+        let seen = read_ledger(&ledger_path);
+        let epoch = |t: SystemTime| t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let now_s = epoch(now);
+        let mut ledger = BTreeMap::new();
+        let mut due = Vec::new();
+        for p in gone {
+            let first = seen.get(&p).copied().unwrap_or(now_s);
+            if now_s.saturating_sub(first) >= self.retention.as_secs() {
+                due.push(p);
+            } else {
+                ledger.insert(p, first);
+            }
+        }
+        if dry_run {
+            return Ok(DeleteReport {
+                deleted: due,
+                pending: ledger.len(),
+            });
+        }
+        if !due.is_empty() {
+            let list = chain.staging.join("delete.list");
+            let body: String = due.iter().map(|p| format!("{p}\n")).collect();
+            std::fs::write(&list, body).map_err(io(&list))?;
+            self.rsync(
+                "delete",
+                &[
+                    "-r",
+                    "--delete-missing-args",
+                    &format!("--files-from={}", list.display()),
+                ],
+                &[&format!("{}/", self.src.display()), &self.dst_dir("")],
+            )?;
+        }
+        write_ledger(&ledger_path, &ledger)?;
+        Ok(DeleteReport {
+            deleted: due,
+            pending: ledger.len(),
+        })
+    }
+
+    /// The destination directory `sub` under the repo, with the trailing
+    /// slash rsync needs to treat it as a directory.
+    fn dst_dir(&self, sub: &str) -> String {
+        let base = self.dst.trim_end_matches('/');
+        if sub.is_empty() {
+            format!("{base}/")
+        } else {
+            format!("{base}/{sub}/")
+        }
+    }
+
+    /// A file-name-safe name for this destination's state files.
+    fn key(&self) -> String {
+        self.dst
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+            .collect()
+    }
+
+    fn rsync(&self, step: &'static str, args: &[&str], paths: &[&str]) -> Result<String, MirrorError> {
+        let mut cmd = Command::new("rsync");
+        if let Some(rsh) = &self.rsh {
+            cmd.arg("-e").arg(rsh);
+        }
+        cmd.args(args).args(paths);
+        let out = cmd.output().map_err(|source| MirrorError::Io {
+            path: PathBuf::from("rsync"),
+            source,
+        })?;
+        if !out.status.success() {
+            return Err(MirrorError::Rsync {
+                step,
+                status: out.status.to_string(),
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            });
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+}
+
+/// Refuse an order in which a repo is pushed before a repo it consumes: its
+/// new pins could name what the consumed repo has not published yet.
+/// `repos` is (name, consumes) in push order; consumed names not in the list
+/// are someone else's concern.
+pub fn check_push_order(repos: &[(String, Vec<String>)]) -> Result<(), MirrorError> {
+    for (i, (name, consumes)) in repos.iter().enumerate() {
+        for c in consumes {
+            if repos[i + 1..].iter().any(|(later, _)| later == c) {
+                return Err(MirrorError::Order(format!(
+                    "{name} consumes {c}, so {c} has to be pushed first"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A repo's name and the repos it declares it consumes, from its pins file.
+/// Falls back to the directory name when the repo attests no name.
+pub fn repo_identity(root: &Path) -> (String, Vec<String>) {
+    let dir_name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let doc = ["metadata/pins.json", "metadata/provisional_pins.json"]
+        .iter()
+        .find_map(|f| std::fs::read(root.join(f)).ok())
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let Some(doc) = doc else {
+        return (dir_name, Vec::new());
+    };
+    let name = doc
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map_or(dir_name, str::to_owned);
+    let consumes = doc
+        .get("consumes")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    (name, consumes)
+}
+
+fn staged(staging: &Path, sub: &str) -> String {
+    format!("{}/", staging.join(sub).display())
+}
+
+/// Paths of the regular files an `--itemize-changes` run sent or would send.
+fn file_lines(itemized: &str) -> Vec<String> {
+    itemized
+        .lines()
+        .filter(|l| l.len() > 12 && l.as_bytes()[1] == b'f' && matches!(l.as_bytes()[0], b'<' | b'>' | b'c'))
+        .map(|l| l[12..].trim().to_string())
+        .collect()
+}
+
+fn read_ledger(path: &Path) -> BTreeMap<String, u64> {
+    let Ok(body) = std::fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    body.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(t, p)| t.parse().ok().map(|t| (p.to_string(), t)))
+        .collect()
+}
+
+fn write_ledger(path: &Path, ledger: &BTreeMap<String, u64>) -> Result<(), MirrorError> {
+    let body: String = ledger.iter().map(|(p, t)| format!("{t}\t{p}\n")).collect();
+    repo_layout::atomic_write(path, body.as_bytes()).map_err(io(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn itemized_file_lines_skip_dirs_and_deletions() {
+        let out = "cd+++++++++ pkgs/zlib/\n\
+                   >f+++++++++ pkgs/zlib/bin/1.3/1/x86_64/pkg-meta\n\
+                   <f.st...... metadata/4.targets.json\n\
+                   *deleting   data/aa/bb/old\n\
+                   .d..t...... data/\n";
+        assert_eq!(
+            file_lines(out),
+            vec!["pkgs/zlib/bin/1.3/1/x86_64/pkg-meta", "metadata/4.targets.json"]
+        );
+    }
+
+    #[test]
+    fn push_order_refuses_a_consumer_before_its_floor() {
+        let base = ("Base".to_string(), vec![]);
+        let common = ("Common".to_string(), vec!["Base".to_string()]);
+        assert!(check_push_order(&[base.clone(), common.clone()]).is_ok());
+        let err = check_push_order(&[common, base]).unwrap_err();
+        assert!(err.to_string().contains("Base has to be pushed first"), "{err}");
+    }
+
+    #[test]
+    fn ledger_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x.pending");
+        let mut m = BTreeMap::new();
+        m.insert("data/aa/bb/cc".to_string(), 42u64);
+        write_ledger(&p, &m).unwrap();
+        assert_eq!(read_ledger(&p), m);
+    }
+}

@@ -69,6 +69,7 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+pub mod mirror;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

@@ -4,6 +4,40 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-18"
 notes = """
+2026-09-18 (repo-mirror; step 4 of the consistent-snapshot plan,
+maintainer-approved; design in docs/design/repo.md "Mirroring"):
+
+New module mirror.rs and binary repo-mirror. Each push runs freeze, content,
+verify, flip, delete, all from the source host, with rsync (over ssh for a
+remote) as the only transport. The destination needs sshd and rsync >= 3.2.3
+(--mkpath), and no repo-server binary. Maintainer requirement: the real repo
+server has no HTTP access back to the build server.
+
+- freeze checks the chain against the source's root chain (every
+  <N>.root.json verified hop by hop) and stages it, plus legacy-name copies
+  of the frozen bytes, under <state-dir>/<dest>.staging.
+- verify is two rsync dry runs that must print nothing: staged metadata
+  compared by --checksum, and current pkg-meta plus payloads by size and
+  mtime.
+- deletes go through a ledger, <state-dir>/<dest>.pending: a path is
+  removed from the destination only after `retention` (default
+  METADATA_RETENTION) has passed since a push first saw the source without
+  it. This protects remote readers of the chain the flip just replaced.
+  Removal is rsync --delete-missing-args --files-from, so no remote shell
+  is needed.
+- repos are pushed in the order given; the order is refused if a repo comes
+  before one it consumes (the consumes edge from its pins file).
+
+Tests: 8 in tests/mirror.rs against a local destination dir, plus 3 unit
+tests. Four mutations each fail at least one: verify metadata without
+--checksum, no retention window, content verify skipped, and (by
+construction) tamper with mtime restored.
+
+Not done yet: the acceptance item's live integration test (push while a
+publisher rolls and a reader refreshes in a loop). Nor a first push to a
+real remote. Verify only checks archive (history) pkg-metas and their
+payloads as a side effect of the content step, not in the verify step.
+
 2026-09-18 (consistent snapshots, step 1 of docs/design/repo.md "Consistent
 snapshots"; maintainer-approved):
 

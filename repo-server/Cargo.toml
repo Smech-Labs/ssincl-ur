@@ -17,6 +17,10 @@ path = "src/bin/repo-backfill-custom.rs"
 name = "repo-backfill-archive"
 path = "src/bin/repo-backfill-archive.rs"
 
+[[bin]]
+name = "repo-mirror"
+path = "src/bin/repo-mirror.rs"
+
 [dependencies]
 thiserror = { workspace = true }
 sha2 = { workspace = true }

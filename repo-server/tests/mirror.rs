@@ -1,0 +1,353 @@
+//! repo-mirror against a local destination directory: rsync treats a path and
+//! a `host:path` alike, so this exercises the same five steps a push to the
+//! real repo server takes.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+const RETENTION: Duration = Duration::from_secs(3600);
+
+use pkg_format::{
+    Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
+    RegularFile, Signature,
+};
+use repo_server::mirror::{Mirror, MirrorError};
+use repo_server::{Nvr, PinSet, PublishItem, Repo};
+use sha2::{Digest, Sha256};
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn build_item(name: &str, version: &str, payload: &[u8]) -> PublishItem {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let sha = sha256_hex(payload);
+    let m = Manifest {
+        meta: Default::default(),
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: "bin".into(),
+            version: version.into(),
+            release: 1,
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: sha.clone(),
+            size: payload.len() as u64,
+        },
+        deps: Deps::default(),
+        multi_installable: MultiInstallable { enabled: false },
+        drops: Drops::default(),
+        license: License {
+            spdx: "MIT".into(),
+            files: Vec::new(),
+        },
+        files: vec![FileEntry::Regular(RegularFile {
+            path: format!("/usr/share/{name}/marker"),
+            mode: 0o644,
+            sha256: "11".repeat(32),
+            size: 0,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        })],
+        signature: Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    };
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let payload_path =
+        std::env::temp_dir().join(format!("ur-reposrv-cs-{}-{n}.pkg-data", std::process::id()));
+    std::fs::write(&payload_path, payload).unwrap();
+    PublishItem {
+        name: m.package.name.clone(),
+        subpkg: m.package.subpkg.clone(),
+        version: m.package.version.clone(),
+        release: m.package.release as u64,
+        arch: m.package.arch.clone(),
+        claimed_sha256: sha,
+        manifest_bytes: pkg_format::canonical_bytes(&m),
+        payload_path,
+    }
+}
+
+fn fresh_signer() -> pkg_tuf::Signer {
+    let (_, priv_key) = pkg_sign::generate();
+    pkg_tuf::Signer::new(priv_key).expect("tuf signer")
+}
+
+fn pins(entries: &[(&str, &str)]) -> PinSet {
+    PinSet {
+        current: entries
+            .iter()
+            .map(|(n, v)| {
+                (
+                    (*n).to_string(),
+                    Nvr {
+                        version: (*v).to_string(),
+                        release: 1,
+                    },
+                )
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn publish(repo: &Repo, signer: &pkg_tuf::Signer, name: &str, version: &str) {
+    let item = build_item(name, version, format!("{name}-{version}").as_bytes());
+    repo.publish_layer(&[item], Some(&pins(&[(name, version)])), Some(signer))
+        .unwrap();
+}
+
+fn read(path: &Path) -> Vec<u8> {
+    std::fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+/// Walk a chain from `timestamp_bytes` using only write-once names, verify it
+/// against the repo's root, and return every file name it pins.
+fn walk_chain(meta: &Path, timestamp_bytes: &[u8]) -> Vec<String> {
+    let json = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap();
+    let ts = json(timestamp_bytes);
+    let snap_v = ts["signed"]["meta"]["snapshot.json"]["version"]
+        .as_u64()
+        .unwrap();
+    let snap_name = format!("{snap_v}.snapshot.json");
+    let snapshot_bytes = read(&meta.join(&snap_name));
+    let targets_v = json(&snapshot_bytes)["signed"]["meta"]["targets.json"]["version"]
+        .as_u64()
+        .unwrap();
+    let targets_name = format!("{targets_v}.targets.json");
+    let targets_bytes = read(&meta.join(&targets_name));
+
+    let root = pkg_tuf::verify_root(&read(&meta.join("1.root.json")), None).unwrap();
+    let verified =
+        pkg_tuf::verify_chain(&root, timestamp_bytes, &snapshot_bytes, &targets_bytes).unwrap();
+
+    let mut names = vec![snap_name, targets_name];
+    for (key, tf) in &verified.targets.targets {
+        let Some(base) = key.strip_prefix("metadata/") else {
+            continue;
+        };
+        let sha = &tf.hashes["sha256"];
+        let name = format!("{sha}.{base}");
+        assert_eq!(&sha256_hex(&read(&meta.join(&name))), sha, "{name}");
+        names.push(name);
+    }
+    names
+}
+
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    src: PathBuf,
+    dst: PathBuf,
+    repo: Repo,
+    signer: pkg_tuf::Signer,
+    mirror: Mirror,
+}
+
+fn fixture() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    let dst = tmp.path().join("dst/Common");
+    std::fs::create_dir_all(&src).unwrap();
+    let repo = Repo::open(&src).unwrap();
+    let mirror = Mirror {
+        src: src.clone(),
+        dst: dst.display().to_string(),
+        rsh: None,
+        state_dir: tmp.path().join("state"),
+        retention: RETENTION,
+    };
+    Fixture {
+        _tmp: tmp,
+        src,
+        dst,
+        repo,
+        signer: fresh_signer(),
+        mirror,
+    }
+}
+
+impl Fixture {
+    fn dst_timestamp(&self) -> Vec<u8> {
+        read(&self.dst.join("metadata/timestamp.json"))
+    }
+
+    /// What a client of the destination sees: the chain its timestamp pins,
+    /// verified, and every current manifest and payload present.
+    fn dst_serves_its_chain(&self) -> Vec<String> {
+        let meta = self.dst.join("metadata");
+        let names = walk_chain(&meta, &self.dst_timestamp());
+        let targets = names.iter().find(|n| n.ends_with(".targets.json")).unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&read(&meta.join(targets))).unwrap();
+        for key in doc["signed"]["targets"].as_object().unwrap().keys() {
+            if key.starts_with("pkgs/") {
+                let m = pkg_format::parse(&read(&self.dst.join(key))).unwrap();
+                let s = &m.payload.sha256;
+                assert!(self.dst.join(format!("data/{}/{}/{s}", &s[..2], &s[2..4])).exists());
+            }
+        }
+        names
+    }
+}
+
+#[test]
+fn a_first_push_serves_a_verifying_chain() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    let (chain, _) = f.mirror.run().unwrap();
+
+    f.dst_serves_its_chain();
+    assert_eq!(f.dst_timestamp(), read(&f.src.join("metadata/timestamp.json")));
+    assert!(chain.timestamp_version > 0);
+    // Legacy names carry the pushed chain's bytes, for clients that predate it.
+    let meta = f.dst.join("metadata");
+    let names = walk_chain(&meta, &f.dst_timestamp());
+    let v = names.iter().find(|n| n.ends_with(".targets.json")).unwrap();
+    assert_eq!(read(&meta.join(v)), read(&meta.join("targets.json")));
+    assert!(!f.dst.join(".repo.lock").exists());
+}
+
+#[test]
+fn a_second_push_flips_and_keeps_the_previous_chain_readable() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    f.mirror.run().unwrap();
+    let before = f.dst_timestamp();
+    let old = f.dst_serves_its_chain();
+
+    publish(&f.repo, &f.signer, "zlib", "1.3.1");
+    f.mirror.run().unwrap();
+    assert_ne!(f.dst_timestamp(), before);
+    f.dst_serves_its_chain();
+    assert_eq!(walk_chain(&f.dst.join("metadata"), &before), old);
+}
+
+#[test]
+fn a_destination_missing_a_payload_is_not_flipped() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    f.mirror.run().unwrap();
+    let before = f.dst_timestamp();
+
+    publish(&f.repo, &f.signer, "xz", "5.6");
+    let chain = f.mirror.freeze().unwrap();
+    f.mirror.push_content(&chain, false).unwrap();
+    let blob = chain.content.iter().find(|p| p.starts_with("data/")).unwrap();
+    let lost = chain
+        .content
+        .iter()
+        .filter(|p| p.starts_with("data/"))
+        .find(|p| !walk_chain(&f.dst.join("metadata"), &before).contains(p))
+        .unwrap_or(blob);
+    std::fs::remove_file(f.dst.join(lost)).unwrap();
+
+    match f.mirror.verify(&chain) {
+        Err(MirrorError::Verify(d)) => assert!(d.contains(lost), "{d:?}"),
+        other => panic!("expected a verify refusal, got {other:?}"),
+    }
+    assert_eq!(f.dst_timestamp(), before, "verify failed, so no flip");
+
+    // The next push repairs the destination and goes through.
+    f.mirror.run().unwrap();
+    f.dst_serves_its_chain();
+}
+
+#[test]
+fn a_tampered_destination_metadata_file_is_caught_by_checksum() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    let chain = f.mirror.freeze().unwrap();
+    f.mirror.push_content(&chain, false).unwrap();
+    let name = chain.write_once.iter().find(|n| n.ends_with(".targets.json")).unwrap();
+    let path = f.dst.join("metadata").join(name);
+    let mtime = filetime::FileTime::from_last_modification_time(&std::fs::metadata(&path).unwrap());
+    let mut bytes = read(&path);
+    let last = bytes.len() - 2;
+    bytes[last] ^= 1;
+    std::fs::write(&path, bytes).unwrap();
+    // Same size and mtime, so rsync's quick check sees nothing; only the
+    // checksum pass can catch it.
+    filetime::set_file_mtime(&path, mtime).unwrap();
+    let err = f.mirror.verify(&chain).unwrap_err();
+    assert!(matches!(err, MirrorError::Verify(_)), "{err}");
+}
+
+#[test]
+fn deletions_wait_out_the_retention_window() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    publish(&f.repo, &f.signer, "zlib", "1.3.1");
+    f.mirror.run().unwrap();
+    let retracted = "pkgs/zlib/bin/1.3/1/x86_64/pkg-meta";
+    assert!(f.dst.join(retracted).exists());
+
+    f.repo
+        .retract_package_nvra(&f.signer, "zlib", "1.3", 1, "x86_64")
+        .unwrap();
+    let (chain, report) = f.mirror.run().unwrap();
+    assert!(f.dst.join(retracted).exists(), "deleted inside the window");
+    assert!(report.pending >= 1);
+
+    let later = SystemTime::now() + RETENTION + Duration::from_secs(1);
+    let report = f.mirror.delete(&chain, later, false).unwrap();
+    assert!(report.deleted.iter().any(|p| p == retracted), "{report:?}");
+    assert!(!f.dst.join(retracted).exists());
+    f.dst_serves_its_chain();
+}
+
+#[test]
+fn a_chain_the_source_pruned_stays_on_the_destination_for_the_window() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    f.mirror.run().unwrap();
+    let first = f.dst_timestamp();
+    let first_chain = walk_chain(&f.dst.join("metadata"), &first);
+
+    publish(&f.repo, &f.signer, "zlib", "1.3.1");
+    // As the source's own pruning would, an hour after the roll.
+    let current = walk_chain(&f.src.join("metadata"), &read(&f.src.join("metadata/timestamp.json")));
+    for name in first_chain.iter().filter(|n| !current.contains(n)) {
+        std::fs::remove_file(f.src.join("metadata").join(name)).unwrap();
+    }
+    let (chain, report) = f.mirror.run().unwrap();
+    assert_eq!(walk_chain(&f.dst.join("metadata"), &first), first_chain);
+    assert!(report.pending >= 1);
+
+    let later = SystemTime::now() + RETENTION + Duration::from_secs(1);
+    f.mirror.delete(&chain, later, false).unwrap();
+    for name in first_chain.iter().filter(|n| !current.contains(n)) {
+        assert!(!f.dst.join("metadata").join(name).exists(), "{name}");
+    }
+    f.dst_serves_its_chain();
+}
+
+#[test]
+fn a_repo_without_write_once_names_is_refused() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    let ts = read(&f.src.join("metadata/timestamp.json"));
+    for name in walk_chain(&f.src.join("metadata"), &ts) {
+        std::fs::remove_file(f.src.join("metadata").join(name)).unwrap();
+    }
+    let err = f.mirror.run().unwrap_err();
+    assert!(matches!(err, MirrorError::NotConsistent { .. }), "{err}");
+    assert!(!f.dst.join("metadata/timestamp.json").exists());
+}
+
+#[test]
+fn a_dry_run_writes_nothing() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    let chain = f.mirror.freeze().unwrap();
+    let sent = f.mirror.push_content(&chain, true).unwrap();
+    assert!(sent > 0);
+    f.mirror.delete(&chain, SystemTime::now(), true).unwrap();
+    assert!(!f.dst.exists());
+}
