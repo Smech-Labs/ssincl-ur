@@ -2,8 +2,34 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-09-16"
+last_updated = "2026-09-18"
 notes = """
+2026-09-18 (round-trip: two schema-added fields serialized their own
+absence): `Header::published` and `SourceEntry::spdx` were both
+`#[serde(default)]` with no `skip_serializing_if`. `pkg provenance verify`
+re-serializes a parsed record and requires byte equality with the stored blob,
+because the signature covers the re-serialization -- so for any record written
+before those fields existed, the parse invented a `published = 0` /
+`spdx = ""` line the blob never had, the bytes differed, and the record was
+refused closed and permanently unverifiable. Both now skip when zero/empty,
+which is what those values already mean here (absent, not a claim).
+
+Found the second one only by rechecking: guarding `published` cleared 22 of
+this host's 23 refused records, and `autoconf` still failed -- a schema-3
+record whose `[[source]]` predates `spdx`. The earlier note that `published`
+was the only field with this defect was wrong; that claim is corrected in its
+doc comment.
+
+Two regression tests, and they are the shape any future field addition should
+copy: serialize a record that HAS the field, strip that one line to make the
+pre-field blob, parse it, and assert `signed_bytes()` reproduces the stripped
+text exactly. A third asserts a real value is still written, so the guard
+cannot quietly drop data.
+
+Effect on this host's 280 installed packages: 23 records refused on round-trip
+-> 0. They now reach the input check and fail there only on `Buildroot-N.M`
+inputs, which is the separate, deliberately-deferred case.
+
 2026-09-16 (provenance schema 7: every probe policy is pinned): SCHEMA
 bumped 6 -> 7. Schema 6 recorded an empty `probe_policy_sha256` for a
 builtin-equal policy, on the grounds that the text was in version control at

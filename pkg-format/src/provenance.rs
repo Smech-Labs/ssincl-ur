@@ -77,7 +77,13 @@ pub struct OutputRef {
 pub struct SourceEntry {
     pub name: String,
     pub sha256: String,
-    #[serde(default)]
+    ///
+    /// Skip-serialized when empty, for the reason [`Header::published`]
+    /// documents: a schema-3 record written before this field existed has no
+    /// such line, and re-serializing one into it breaks the byte equality
+    /// `verify` requires. Empty already means "absent" here -- the GC
+    /// classifier reads empty and unparseable alike as the short window.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub spdx: String,
     /// Schema 4: pin-time upstream signature attestation for this source.
     /// Set only when designer verified this source's detached signature
@@ -130,7 +136,16 @@ pub struct Header {
     /// anchor the source-store GC uses to age a retracted build's sources out
     /// of the retention window. Zero on records that predate the field (GC
     /// falls back to the record blob's mtime).
-    #[serde(default)]
+    ///
+    /// Skip-serialized when zero, which is what makes a record written before
+    /// this field existed round-trip. `pkg provenance verify` re-serializes a
+    /// parsed record and requires byte equality with the stored blob, because
+    /// the signature covers the re-serialization; without the skip, every such
+    /// record gains a `published = 0` line it never had and fails that check,
+    /// closed, unverifiable. Zero is not a publish time anyway -- it means
+    /// "absent". `SourceEntry::spdx` had the identical defect and the
+    /// identical fix; any field added here needs the same guard.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub published: u64,
     pub env_fingerprint: String,
     pub winning_probe: String,
@@ -165,6 +180,13 @@ pub struct Header {
     /// a schema 1-6 record, and impossible on schema 7.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub probe_policy_sha256: String,
+}
+
+/// Serde guard for [`Header::published`]. A free function because
+/// `skip_serializing_if` names a path, and it takes `&u64` for the same
+/// reason.
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 
 /// The `[recipe]` section: what was built, pinned to its registry.
@@ -381,6 +403,84 @@ mod tests {
             license_ref: Vec::new(),
             signature: None,
         }
+    }
+
+    /// The regression this field's guard exists for, and the shape every
+    /// future schema addition has to pass.
+    ///
+    /// `pkg provenance verify` re-serializes a parsed record and demands byte
+    /// equality with the stored blob -- the signature covers the
+    /// re-serialization, so anything the parser drops would go unattested.
+    /// A field that is `serde(default)` but NOT skip-serialized breaks that
+    /// for every record written before it existed: the blob has no such line,
+    /// the re-serialization invents one, the bytes differ and the record is
+    /// refused, permanently. `published` shipped that way and made 23 of this
+    /// host's 278 records unverifiable.
+    #[test]
+    fn a_record_written_before_published_existed_still_round_trips() {
+        let with = record(vec![input("Base", "zstd", "bin", "floor")], vec![output("bin")]);
+        let text = String::from_utf8(with.signed_bytes()).unwrap();
+        assert!(text.contains("published = 1751200000"), "fixture must carry it: {text}");
+
+        // Exactly what a pre-field blob looks like: the same canonical bytes
+        // with that one line never written.
+        let legacy: String = text
+            .lines()
+            .filter(|l| !l.starts_with("published = "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+
+        let parsed = parse_record(&legacy).expect("a pre-field record parses");
+        assert_eq!(parsed.buildroot.published, 0, "absent reads as zero");
+        assert_eq!(
+            String::from_utf8(parsed.signed_bytes()).unwrap(),
+            legacy,
+            "re-serialization must reproduce the stored bytes, or verify refuses the record"
+        );
+    }
+
+    /// The same defect in a second field, found because one real schema-3
+    /// record still refused after `published` was guarded: a `[[source]]`
+    /// written before `spdx` existed carries only name and sha256, and
+    /// re-serializing it invented an `spdx = ""` line.
+    #[test]
+    fn a_source_written_before_spdx_existed_still_round_trips() {
+        let mut r = record(vec![input("Base", "zstd", "bin", "floor")], vec![output("bin")]);
+        r.sources = vec![SourceEntry {
+            name: "zstd".into(),
+            sha256: "f".repeat(64),
+            spdx: "BSD-3-Clause".into(),
+            verified_by: String::new(),
+            key_fpr: String::new(),
+            sig_created: None,
+        }];
+        let text = String::from_utf8(r.signed_bytes()).unwrap();
+        assert!(text.contains("spdx = \"BSD-3-Clause\""), "fixture must carry it: {text}");
+
+        let legacy: String = text
+            .lines()
+            .filter(|l| !l.starts_with("spdx = "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let parsed = parse_record(&legacy).expect("a pre-spdx record parses");
+        assert_eq!(parsed.sources[0].spdx, "", "absent reads as empty");
+        assert_eq!(
+            String::from_utf8(parsed.signed_bytes()).unwrap(),
+            legacy,
+            "re-serialization must reproduce the stored bytes"
+        );
+    }
+
+    /// The other half: a record that HAS a publish time still writes it, so
+    /// the guard cannot quietly drop real data.
+    #[test]
+    fn a_real_publish_time_is_still_serialized() {
+        let r = record(vec![input("Base", "zstd", "bin", "floor")], vec![output("bin")]);
+        let text = String::from_utf8(r.signed_bytes()).unwrap();
+        assert!(text.contains("published = 1751200000"), "{text}");
+        let back = parse_record(&text).unwrap();
+        assert_eq!(back.buildroot.published, 1751200000);
+        assert_eq!(String::from_utf8(back.signed_bytes()).unwrap(), text);
     }
 
     fn sig() -> Signature {
