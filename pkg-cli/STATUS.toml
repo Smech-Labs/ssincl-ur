@@ -4,6 +4,13 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 89
 last_updated = "2026-09-17"
 notes = """
+2026-09-17 ([disk] format = "iso"). Accepted with filesystem_root =
+"erofs", which stays refused for qcow2/raw; firmware = "hybrid" is accepted
+for an iso only. An iso refuses [seed] and seed_mib. The iso maps to
+compose-disk's RootShape::LiveIso + ImageFormat::Iso, its default cmdline
+is iso_cmdline(root_label) so the volume id and root=live:LABEL= agree
+without the author restating it, and the default output is <name>.iso.
+
 2026-09-17 ([seed] layout = "baked"). A descriptor may bake its seed into
 the installed root instead of carrying a cidata partition: layout = "baked"
 needs [disk].seed_mib = 0 (or absent) and no [seed].label, and nocloud alone

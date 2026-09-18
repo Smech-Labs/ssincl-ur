@@ -315,11 +315,14 @@ pub fn image_with_format(
     let label = match format {
         compose_disk::ImageFormat::Qcow2 => "qcow2",
         compose_disk::ImageFormat::Raw => "raw",
+        compose_disk::ImageFormat::Iso => "iso",
     };
     let p = verbose::phase(label);
     match format {
         compose_disk::ImageFormat::Qcow2 => compose_disk::to_qcow2(&out.artifact, &output),
-        compose_disk::ImageFormat::Raw => compose_disk::to_raw(&out.artifact, &output),
+        compose_disk::ImageFormat::Raw | compose_disk::ImageFormat::Iso => {
+            compose_disk::to_raw(&out.artifact, &output)
+        }
     }
     .map_err(|e| Error::Compose(e.to_string()))?;
     p.done_with(output.display().to_string());
@@ -525,6 +528,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
     }
 
     let ext = match doc.meta.kind {
+        Kind::Disk if doc.disk_or_default().format == "iso" => "iso",
         Kind::Disk => "qcow2",
         Kind::Oci => "oci",
         Kind::Slice => "erofs",
@@ -562,7 +566,9 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
         Kind::Disk => {
             let d = doc.disk_or_default();
             // Validated at parse time, so anything else cannot reach here.
+            let iso = d.format == "iso";
             let root = match d.filesystem_root.as_str() {
+                _ if iso => compose_disk::RootShape::LiveIso,
                 "xfs" => compose_disk::RootShape::WritableXfs,
                 "btrfs" => compose_disk::RootShape::WritableBtrfs,
                 _ => compose_disk::RootShape::WritableExt4,
@@ -590,6 +596,11 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 if let Some(id) = &g.machine_id {
                     gc.machine_id = id.clone();
                 }
+                // An ISO's default names its own volume id, which is the
+                // descriptor's root_label rather than a pinned constant.
+                if iso {
+                    gc.cmdline = compose_disk::iso_cmdline(&d.root_label);
+                }
                 // [disk].cmdline and [guest].cmdline mean the same thing;
                 // the guest table wins because that is where boot policy is.
                 if let Some(c) = g.cmdline.clone().or_else(|| d.cmdline.clone()) {
@@ -600,6 +611,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
             let seed = load_seed(&doc, path, &d)?;
             let format = match d.format.as_str() {
                 "raw" => compose_disk::ImageFormat::Raw,
+                "iso" => compose_disk::ImageFormat::Iso,
                 // Validated at parse time, so anything else cannot reach here.
                 _ => compose_disk::ImageFormat::Qcow2,
             };
@@ -611,6 +623,11 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 guest,
                 seed,
                 root,
+                // Validated at parse time: hybrid only reaches here for an ISO.
+                firmware: match d.firmware.as_str() {
+                    "hybrid" => compose_disk::Firmware::Hybrid,
+                    _ => compose_disk::Firmware::Uefi,
+                },
                 ..compose_disk::DiskImageSpec::default()
             };
             image_with_format(

@@ -88,8 +88,8 @@ pub struct DiskTable {
     pub bootloader: String,
     /// `ext4`, `xfs` or `btrfs` -- the writable-root shapes that boot today.
     /// `btrfs` puts `/` on the `@` subvolume and `/home` on `@home`. `erofs`
-    /// is the spec layout and still scaffold, refused by name rather than
-    /// silently downgraded.
+    /// is accepted for an `iso` only; for a disk image it is the spec layout
+    /// and still scaffold, refused by name rather than silently downgraded.
     pub filesystem_root: String,
     pub overlay_size_mib: u64,
     pub esp_label: String,
@@ -102,8 +102,9 @@ pub struct DiskTable {
     /// and leaves every other partition offset unchanged. Must be 0 for a
     /// baked seed.
     pub seed_mib: u64,
-    /// `qcow2` (a VM consumes it) or `raw` (a physical medium is written from
-    /// it byte for byte). Not cosmetic: either one written where the other
+    /// `qcow2` (a VM consumes it), `raw` (a physical medium is written from
+    /// it byte for byte) or `iso` (a hybrid live medium for providers that
+    /// take nothing else). Not cosmetic: any one written where another
     /// belongs produces a file that boots nothing.
     pub format: String,
 }
@@ -357,8 +358,18 @@ impl CompositionToml {
         crate::common::reject_version_pins(&self.packages.needed)?;
 
         if let Some(disk) = &self.disk {
+            let iso = disk.format == "iso";
             match disk.filesystem_root.as_str() {
+                "ext4" | "xfs" | "btrfs" if iso => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [disk].format = \"iso\" carries a read-only erofs root as a \
+                         file on the medium; [disk].filesystem_root = \"{}\" cannot be. Use \
+                         \"erofs\".",
+                        disk.filesystem_root
+                    )));
+                }
                 "ext4" | "xfs" | "btrfs" => {}
+                "erofs" if iso => {}
                 "erofs" => {
                     return Err(Error::InvalidArg(format!(
                         "{where_}: [disk].filesystem_root = \"erofs\" is the spec layout \
@@ -380,16 +391,32 @@ impl CompositionToml {
                     disk.bootloader
                 )));
             }
-            if disk.firmware != "uefi" {
+            match disk.firmware.as_str() {
+                "uefi" => {}
+                "hybrid" if iso => {}
+                "hybrid" => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [disk].firmware = \"hybrid\" boots BIOS through isolinux, \
+                         which only [disk].format = \"iso\" carries"
+                    )));
+                }
+                other => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [disk].firmware = \"{other}\"; only uefi, and hybrid for \
+                         an iso, are implemented"
+                    )));
+                }
+            }
+            if !matches!(disk.format.as_str(), "qcow2" | "raw" | "iso") {
                 return Err(Error::InvalidArg(format!(
-                    "{where_}: [disk].firmware = \"{}\"; only uefi is implemented",
-                    disk.firmware
+                    "{where_}: [disk].format = \"{}\"; expected qcow2, raw or iso",
+                    disk.format
                 )));
             }
-            if disk.format != "qcow2" && disk.format != "raw" {
+            if iso && (disk.seed_mib != 0 || self.seed.is_some()) {
                 return Err(Error::InvalidArg(format!(
-                    "{where_}: [disk].format = \"{}\"; expected qcow2 or raw",
-                    disk.format
+                    "{where_}: an iso has nowhere to carry a seed; drop [seed] and \
+                     [disk].seed_mib and attach the seed as a second ISO labelled cidata"
                 )));
             }
             // Caught here rather than at assembly, where the layout error names
@@ -643,11 +670,12 @@ needed = ["+sys", "openssh/server"]
     }
 
     #[test]
-    fn only_the_two_real_output_formats_are_accepted() {
+    fn only_the_real_output_formats_are_accepted() {
         with_disk("format = \"raw\"", "").expect("raw");
         with_disk("format = \"qcow2\"", "").expect("qcow2");
+        with_disk("format = \"iso\"\nfilesystem_root = \"erofs\"", "").expect("iso");
         let e = with_disk("format = \"vmdk\"", "").expect_err("vmdk");
-        assert!(format!("{e}").contains("expected qcow2 or raw"), "{e}");
+        assert!(format!("{e}").contains("expected qcow2, raw or iso"), "{e}");
     }
 
     #[test]
@@ -839,6 +867,48 @@ layer_strategy = "merged"
         for named in ["ext4", "xfs", "btrfs", "erofs"] {
             assert!(msg.contains(named), "{named} missing from: {msg}");
         }
+    }
+
+    #[test]
+    fn a_hybrid_erofs_iso_is_accepted() {
+        let d = with_disk(
+            "format = \"iso\"\nfilesystem_root = \"erofs\"\nfirmware = \"hybrid\"\n\
+             root_label = \"UR_LIVE\"",
+            "",
+        )
+        .expect("iso");
+        assert_eq!(d.disk_or_default().format, "iso");
+    }
+
+    #[test]
+    fn an_iso_needs_an_erofs_root() {
+        let err = with_disk("format = \"iso\"\nfilesystem_root = \"ext4\"", "").expect_err("ext4");
+        assert!(format!("{err}").contains("\"erofs\""), "{err}");
+    }
+
+    #[test]
+    fn erofs_is_still_refused_for_a_disk_image() {
+        for f in ["qcow2", "raw"] {
+            let err = with_disk(&format!("format = \"{f}\"\nfilesystem_root = \"erofs\""), "")
+                .expect_err(f);
+            assert!(format!("{err}").contains("scaffold"), "{f}: {err}");
+        }
+    }
+
+    #[test]
+    fn hybrid_firmware_is_for_an_iso_only() {
+        let err = with_disk("firmware = \"hybrid\"", "").expect_err("disk");
+        assert!(format!("{err}").contains("isolinux"), "{err}");
+    }
+
+    #[test]
+    fn an_iso_carries_no_seed() {
+        let base = "format = \"iso\"\nfilesystem_root = \"erofs\"";
+        let err = with_disk(&format!("{base}\nseed_mib = 64"), "[seed]\nlayout = \"nocloud\"")
+            .expect_err("seed");
+        assert!(format!("{err}").contains("cidata"), "{err}");
+        let err = with_disk(base, "[seed]\nlayout = \"baked\"").expect_err("baked");
+        assert!(format!("{err}").contains("cidata"), "{err}");
     }
 
     #[test]
