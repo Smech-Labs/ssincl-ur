@@ -217,6 +217,30 @@ something the current set does not carry.
 is parsed but not implemented, and a descriptor that lists exclusions is
 refused rather than composed without them.
 .PP
+.B [seed]
+names a directory of NoCloud documents
+.RB ( user\-data ,
+optionally
+.BR meta\-data )
+a disk provisions its account from.
+.B "layout = \(dqnocloud\(dq"
+(the default) writes them onto a FAT partition labelled
+.BR cidata ,
+and needs a nonzero
+.BR [disk].seed_mib .
+.B "layout = \(dqbaked\(dq"
+partitions nothing: after the closure is installed, the target's own
+.B instance\-setup \-\-offline
+writes the account into the installed root. It needs
+.BR \-\-target ,
+.B seed_mib
+0 or absent and no
+.BR label ,
+and fails the compose if the target has no
+.I /usr/bin/instance\-setup
+or the run exits nonzero. See
+.IR docs/design/bootable-images.md .
+.PP
 Without
 .BR \-\-output ,
 the artifact is written beside the descriptor as

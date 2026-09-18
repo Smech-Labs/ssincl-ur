@@ -95,23 +95,50 @@ package is installed.
 
 ## The seed
 
-`instance-setup` finds its seed as a block device, by filesystem label under
-`/dev/disk/by-label`, before the network is up. Everything below follows from
-that.
+At boot, `instance-setup` finds its seed as a block device, by filesystem
+label under `/dev/disk/by-label`, before the network is up. Everything below
+follows from that.
 
-### It cannot be baked into the root
+`[seed].layout` picks one of two ways to get the documents to it:
 
-instance-setup writes what it reads into `/run/credstore`, a tmpfs recreated
-empty on every boot. That is the opposite of `boot-manager --offline`, whose
-output lands on the ESP and persists. A seed staged into the root filesystem at
-compose time is therefore not a shortcut around attaching one.
+- **`nocloud`** writes them onto a FAT partition labelled `cidata`, sized by
+  `[disk].seed_mib`, which is then required to be nonzero. Generic cloud images
+  and the live stick use this.
+- **`baked`** partitions nothing. After the closure is installed onto the
+  mounted target root, compose-disk runs the *target's* instance-setup
+  offline against it -- `<root>/usr/bin/instance-setup --offline --root <root>
+  -u <seed>/user-data` -- and the account lands in the root's `/etc` for good.
+  `[disk].seed_mib` must be 0 and `[seed].label` absent, since there is no
+  volume for either to describe. The installer uses this.
 
-A corollary worth stating plainly: the administrator is a credential-backed
-user record, not an `/etc/passwd` entry, the credentials live in `/run`, and the
-unit carries no `ConditionFirstBoot`. The seed is re-read on every boot, so it
-has to stay attached for the account to keep existing.
+### Why nocloud re-reads its seed on every boot
 
-### A hypervisor attaches one; a USB stick has to carry one
+In its default mode instance-setup writes what it reads into `/run/credstore`,
+a tmpfs recreated empty on every boot, and the unit carries no
+`ConditionFirstBoot`. The administrator is a credential-backed user record whose
+credentials live in `/run`, so a `nocloud` seed partition has to stay attached
+for the account to keep existing. That suits a stick, whose seed is meant to be
+edited, and is wrong for an installed disk: an account that exists only while a
+small FAT partition survives is one `mkfs` away from a machine nobody can log
+into.
+
+### Baked is for a device install only
+
+`--offline` is the persistent counterpart, as `boot-manager --offline` is for
+the boot menu: what it writes lands in the root and the seed is read once, at
+install time. It runs against the root compose-disk has mounted writable on a
+device target, after the triggers and the guest facts and before anything is
+unmounted. An image file is refused before anything is written (a `--dry-run`,
+which writes nothing, is let through): it is a published artifact, an account
+baked into one is a shared credential (see "The generic image bakes nobody"
+below), and the unprivileged staging path, mapped to a single uid, cannot give
+anything to an account's uid. A read-only erofs
+root is refused as it is for every descriptor. A target root with no
+`usr/bin/instance-setup`, or an offline run that exits nonzero, fails the
+install with instance-setup's own error: an installed disk missing its account
+is the failure this layout exists to remove.
+
+### A hypervisor attaches one; a USB stick has to carry one (nocloud)
 
 Nothing attaches a config drive to a stick, so the seed travels inside the image
 as its own FAT partition labelled `cidata`. That also makes it editable without
@@ -232,8 +259,9 @@ shown that the bytes boot. The checks that have actually caught things:
 - the BLS entry's `options` line: `rootwait` present where required, the
   intended `console=` last, and its `root=PARTUUID` matching the root
   partition's actual unique GUID read out of the table, not the descriptor;
-- the seed partition's label, since the label is the entire mechanism
-  instance-setup uses;
+- for `nocloud`, the seed partition's label, since the label is the entire
+  mechanism instance-setup uses; for `baked`, that there is no seed partition
+  and the account's records are in the installed root;
 - `display-manager.service` resolving to the intended unit, and
   `boot-manager-modules.service` enabled;
 - the package database the image ships, read the way the shipped client reads it
