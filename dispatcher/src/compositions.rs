@@ -177,7 +177,7 @@ impl CompositionRef {
     ///
     /// [`Kind::artifact_extension`] answers for the kind alone, which is
     /// enough for every backend but `disk`: a disk composition chooses
-    /// between qcow2 and raw, and live-usb chooses raw because a physical
+    /// between qcow2, raw and iso, and live-usb chooses raw because a physical
     /// medium takes the image byte for byte. `pkg compose` honours
     /// `--output` literally, so naming it by kind would write raw bytes to
     /// a `.qcow2` path and publish them under that name -- readable by dd
@@ -189,6 +189,7 @@ impl CompositionRef {
     pub fn artifact_extension(&self) -> Option<&'static str> {
         match (self.kind, self.disk_format.as_deref()) {
             (Kind::Disk, Some("raw")) => Some("img"),
+            (Kind::Disk, Some("iso")) => Some("iso"),
             _ => self.kind.artifact_extension(),
         }
     }
@@ -535,6 +536,23 @@ type = "disk"
         let c = &scan(tmp.path()).compositions[0];
         assert_eq!(c.disk_format.as_deref(), Some("raw"));
         assert_eq!(c.artifact_extension(), Some("img"));
+    }
+
+    #[test]
+    fn an_iso_disk_is_named_iso() {
+        // An ISO-only provider's upload form checks the extension, and the
+        // bytes are an ISO9660 image, not a disk.
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "live-iso",
+            "composition.toml",
+            "[composition]\nname=\"live-iso\"\ntype=\"disk\"\n\n[disk]\nformat=\"iso\"\n",
+        );
+
+        let c = &scan(tmp.path()).compositions[0];
+        assert_eq!(c.disk_format.as_deref(), Some("iso"));
+        assert_eq!(c.artifact_extension(), Some("iso"));
     }
 
     #[test]
