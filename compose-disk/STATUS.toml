@@ -4,6 +4,18 @@ spec = "docs/components/compose-disk.md"
 progress_pct = 87
 last_updated = "2026-09-17"
 notes = """
+2026-09-18 (the live module FLAG is closed). boot-manager 0.0.9 puts the
+module overlay's upper/work on a tmpfs when /var/lib/boot-manager is itself
+on overlayfs, so boot-manager-modules.service now succeeds on a read-only
+root and /lib/modules/<kver> is served from linux-kernel-stable/data alone.
+Verified on the published generic-iso build 01M2SEYF1FGRPWYFP3J1DRR9BF
+(boot-manager 0.0.9-2, live-init/bin-static 0.1.3-4, no
+linux-kernel-stable/mod): all four boot paths reach login, the unit logs no
+failure, and =m modules (cfg80211, parport_pc) load. The overlay-on-overlay
+FLAG and the "must name linux-kernel-stable/mod" note below are superseded.
+stage_initramfs also now takes live-init/bin-static's static
+/usr/lib/live-init/init and refuses a dynamically linked init by name.
+
 2026-09-17 (a hybrid ISO for providers that take nothing else).
 RootShape::LiveIso + ImageFormat::Iso + Firmware::Hybrid. assemble_iso
 builds the erofs as /live/root.erofs in an ISO9660 tree, a FAT image
