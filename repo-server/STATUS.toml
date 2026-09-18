@@ -4,6 +4,11 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-18"
 notes = """
+2026-09-18 (rename): repo-mirror is now dispatch-repo-mirror, matching the
+other operator tools installed from this tree and avoiding a generic name in
+/usr/bin. It is in the Makefile BINS list, so make install ships it. Default
+state dir is <xdg-state>/dispatch-repo-mirror.
+
 2026-09-18 (repo-mirror; step 4 of the consistent-snapshot plan,
 maintainer-approved; design in docs/design/repo.md "Mirroring"):
 

@@ -288,7 +288,7 @@ shape.
 - [ ] Consistent-snapshot layout written on every roll; a reader
       holding any timestamp inside `min_age` resolves its whole chain
       across later rolls (property test).
-- [ ] `repo-mirror` binary implements the push procedure in
+- [ ] `dispatch-repo-mirror` binary implements the push procedure in
       `design/repo.md`, "Mirroring" (freeze, content, verify, flip,
       delete); integration test pushes while a publisher rolls and a
       reader refreshes in a loop, with zero chain failures.

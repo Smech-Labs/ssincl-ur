@@ -1,14 +1,14 @@
 //! Push repos to a plain static-files server over rsync, in the order
 //! docs/design/repo.md "Mirroring" requires. See `repo_server::mirror`.
 //!
-//!   repo-mirror [--dry-run] [--rsh CMD] [--state-dir DIR] [--retention SECS]
+//!   dispatch-repo-mirror [--dry-run] [--rsh CMD] [--state-dir DIR] [--retention SECS]
 //!               <dest-base> <repo-root>=<dest-rel> ...
 //!
 //! Repos are pushed in the order given, and a repo may not come before one it
 //! consumes. The destination needs sshd and rsync only.
 //!
 //! Example:
-//!   repo-mirror repo@repo.example.org:/srv/repo \
+//!   dispatch-repo-mirror repo@repo.example.org:/srv/repo \
 //!     /var/lib/dispatcher/repo/Sandcastle/Base=Sandcastle/Base \
 //!     /var/lib/dispatcher/repo/Sandcastle/Common=Sandcastle/Common
 //!
@@ -22,14 +22,14 @@ use std::time::{Duration, SystemTime};
 
 use repo_server::mirror::{check_push_order, repo_identity, Mirror};
 
-const USAGE: &str = "usage: repo-mirror [--dry-run] [--rsh CMD] [--state-dir DIR] \
+const USAGE: &str = "usage: dispatch-repo-mirror [--dry-run] [--rsh CMD] [--state-dir DIR] \
                      [--retention SECS] <dest-base> <repo-root>=<dest-rel> ...";
 
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("repo-mirror: {e}");
+            eprintln!("dispatch-repo-mirror: {e}");
             ExitCode::FAILURE
         }
     }
@@ -117,8 +117,8 @@ fn run() -> Result<(), String> {
 
 fn default_state_dir() -> Result<PathBuf, String> {
     if let Some(d) = std::env::var_os("XDG_STATE_HOME").filter(|d| !d.is_empty()) {
-        return Ok(PathBuf::from(d).join("repo-mirror"));
+        return Ok(PathBuf::from(d).join("dispatch-repo-mirror"));
     }
     let home = std::env::var_os("HOME").ok_or("neither XDG_STATE_HOME nor HOME is set")?;
-    Ok(PathBuf::from(home).join(".local/state/repo-mirror"))
+    Ok(PathBuf::from(home).join(".local/state/dispatch-repo-mirror"))
 }

@@ -18,8 +18,8 @@ name = "repo-backfill-archive"
 path = "src/bin/repo-backfill-archive.rs"
 
 [[bin]]
-name = "repo-mirror"
-path = "src/bin/repo-mirror.rs"
+name = "dispatch-repo-mirror"
+path = "src/bin/dispatch-repo-mirror.rs"
 
 [dependencies]
 thiserror = { workspace = true }
