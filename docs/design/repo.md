@@ -225,19 +225,19 @@ rsync is the transport; the ordering is the contract. The same procedure applies
 2. **Content.** Copy the tree except `metadata/`, `.repo.lock` and in-flight tmp files, then the staged write-once metadata, **without deletes**. Every file is write-once, so this never overwrites bytes that a live reader depends on.
 3. **Verify.** Ask rsync, in dry-run mode, what it would still send: the staged metadata compared by checksum, and the chain's current `pkg-meta` files and `data/` payloads by size and mtime (rsync already checksums every file it transfers, and those paths never change content). Any answer at all aborts before the flip, and the destination keeps serving its previous timestamp, whole. This reads the destination's real files, not a cache in front of it.
 4. **Flip.** Push the staged legacy names, then the frozen `timestamp.json` on its own. rsync writes each to a temp file and renames it, so the timestamp swap is the mirror's commit point.
-5. **Delete.** List the destination paths the source no longer has, never counting the frozen chain. A path is recorded in a ledger on the source host the first time a push sees it missing, and removed from the destination only once the retention window has passed since then. That gives a client that began reading the destination's previous chain just before the flip the same window the source gives its own readers, however long ago the source itself dropped those files.
+5. **Delete.** List the destination paths the source no longer has, never counting the frozen chain. A path is recorded in a ledger on the source host the first time a push sees it missing, and removed from the destination only once the retention window has passed since then. That gives a client that began reading the destination's previous chain just before the flip the same window the source gives its own readers, however long ago the source itself dropped those files. A path whose directory the source no longer has is removed through that directory, once nothing still pending lives in it; the same rule reaps the `.rsync-partial/` directories an interrupted push leaves behind, which is what lets a multi-GB payload resume rather than restart.
 
 With rsync as the transport:
 
 ```
-rsync -a --mkpath --exclude=/metadata/ --exclude=/.repo.lock SRC/ DST/          # 2
-rsync -a --checksum --mkpath STAGE/write-once/ DST/metadata/                    # 2
+rsync -a --mkpath --partial-dir=.rsync-partial --exclude=/metadata/ SRC/ DST/  # 2
+rsync -a --checksum --mkpath --partial-dir=.rsync-partial STAGE/write-once/ DST/metadata/  # 2
 rsync -n -a --checksum --itemize-changes STAGE/write-once/ DST/metadata/        # 3: must print nothing
 rsync -n -a --omit-dir-times --itemize-changes --files-from=CONTENT SRC/ DST/   # 3: must print nothing
 rsync -a --checksum --exclude=/timestamp.json STAGE/flip/ DST/metadata/         # 4
 rsync -a --checksum STAGE/flip/timestamp.json DST/metadata/timestamp.json       # 4
 rsync -n -r --delete --existing --ignore-existing --itemize-changes SRC/ DST/   # 5: what the source dropped
-rsync -r --delete-missing-args --files-from=DUE SRC/ DST/                        # 5: remove what aged out
+rsync -r --force --delete-missing-args --files-from=DUE SRC/ DST/                # 5: remove what aged out
 ```
 
 repo-server ships the procedure as `dispatch-repo-mirror` (installed with the rest of the dispatch tools), which pushes several repos in one run in the order given and refuses an order that puts a repo before one it consumes: the consumer's new pins could otherwise name builds its floor has not published yet. The procedure assumes a repo that writes the consistent-snapshot names; a legacy-only repo is refused until it has rolled once. On the producer it runs from `dispatch-repo-mirror.timer` against the explicit repo list in `/etc/dispatcher/repo-mirror.toml`, skipping any repo whose `timestamp.json` has not moved since its last push; a repo left off the list is pushed by hand with the same binary.
