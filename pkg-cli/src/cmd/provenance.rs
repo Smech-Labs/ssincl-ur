@@ -1754,23 +1754,40 @@ impl Drop for FetcherGuard {
 /// truncated blob left by an older client) is dropped and re-fetched, so a
 /// poisoned cache self-heals rather than failing every run.
 fn ensure_fetched(path: &Path) -> Result<(), Error> {
+    ensure_fetched_bytes(path).map(|_| ())
+}
+
+/// The body of [`ensure_fetched`], handing back the bytes when the integrity
+/// check had to read them anyway.
+///
+/// A content-addressed cache entry is re-hashed on every read, which means
+/// reading it; the caller then read it a second time. That doubles the I/O of
+/// every verify, and on a package whose pinned inputs run to gigabytes --
+/// anything floored on clang or llvm -- it is the difference between seconds
+/// and minutes. Returning the bytes costs an allocation the caller was about
+/// to make regardless.
+///
+/// `None` means "not read here, read it yourself": no fetcher, a path outside
+/// the cache tree, a name that is not a content address (a pkg-meta), or a
+/// blob that was just fetched.
+fn ensure_fetched_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     FETCHER.with(|slot| {
         let borrow = slot.borrow();
         let Some(f) = borrow.as_ref().filter(|f| path.starts_with(&f.tree_root)) else {
-            return Ok(());
+            return Ok(None);
         };
         if path.exists() {
             match sha_named(path) {
-                Some(expected) => {
-                    let intact = std::fs::read(path)
-                        .map(|b| sha256_hex(&b) == expected)
-                        .unwrap_or(false);
-                    if intact {
-                        return Ok(());
+                Some(expected) => match std::fs::read(path) {
+                    Ok(bytes) if sha256_hex(&bytes) == expected => return Ok(Some(bytes)),
+                    // Unreadable or no longer hashing to its own name: a
+                    // truncated blob from an older client. Drop it and refetch
+                    // rather than failing every run from here on.
+                    _ => {
+                        let _ = std::fs::remove_file(path);
                     }
-                    let _ = std::fs::remove_file(path);
-                }
-                None => return Ok(()),
+                },
+                None => return Ok(None),
             }
         }
         f.fetch(path).map_err(|e| match e {
@@ -1779,12 +1796,15 @@ fn ensure_fetched(path: &Path) -> Result<(), Error> {
                 source: std::io::Error::new(std::io::ErrorKind::NotFound, "not on repo server"),
             },
             FetchError::Other(m) => prov(m),
-        })
+        })?;
+        Ok(None)
     })
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, Error> {
-    ensure_fetched(path)?;
+    if let Some(bytes) = ensure_fetched_bytes(path)? {
+        return Ok(bytes);
+    }
     std::fs::read(path).map_err(|source| Error::Io {
         path: path.to_path_buf(),
         source,
@@ -1792,10 +1812,15 @@ fn read(path: &Path) -> Result<Vec<u8>, Error> {
 }
 
 fn read_to_string(path: &Path) -> Result<String, Error> {
-    ensure_fetched(path)?;
-    std::fs::read_to_string(path).map_err(|source| Error::Io {
+    // Through `read` so a re-hashed blob is not read a third time. The
+    // invalid-UTF-8 error keeps the shape `fs::read_to_string` gave it.
+    let bytes = read(path)?;
+    String::from_utf8(bytes).map_err(|_| Error::Io {
         path: path.to_path_buf(),
-        source,
+        source: std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        ),
     })
 }
 

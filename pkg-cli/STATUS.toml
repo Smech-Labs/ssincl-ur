@@ -4,6 +4,33 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 89
 last_updated = "2026-09-18"
 notes = """
+2026-09-18 (provenance: stop reading every cached blob twice):
+`ensure_fetched` re-hashes a content-addressed cache entry on every read,
+which means reading it, and `read` then read it again. Split into
+`ensure_fetched_bytes`, which hands back the bytes the integrity check
+already had; `read` returns them, and `read_to_string` now goes through
+`read` rather than adding a third read.
+
+Measured on this host, warm cache, `provenance verify bcc` (152 pinned
+inputs, clang/llvm-scale): 208877ms -> 151914ms, 27%.
+
+That is less than the "halves the I/O" this was filed as, and the gap is
+worth recording: the cost is read + hash + read, not read + read, so removing
+one read takes out about a third, not a half. The measurement corrects the
+estimate.
+
+The larger remaining win, not taken here: for a `data/` blob the cache name IS
+the payload sha the record pins, so `ensure_fetched`'s integrity check and
+verify's own `sha256_hex(&bytes) != input.payload_sha256` are the identical
+computation over the identical bytes. Verify hashes every input payload twice.
+Collapsing that is a bigger change and slightly reduces defence in depth,
+which is why it is noted rather than done.
+
+Regression checks: full pkg-cli suite 388 green; `verify bcc` still verifies;
+`provenance rebuild` of libtirpc 1.3.8-3 still REPRODUCED 7/7 full-manifest
+(that path exercises the changed `read_to_string` for the recipe bundle and
+the pinned probe policy).
+
 2026-09-18 (replayer schema bound): `load_verified_record` now refuses a
 record whose `[buildroot].schema` exceeds `pkg_format::provenance::SCHEMA`,
 naming both numbers. Required by docs/design/buildroot-attestation.md
