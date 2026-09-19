@@ -1106,7 +1106,8 @@ install-aux:
 	           "$(DESTDIR)$(FACTORYDIR)/etc/dispatcher" \
 	           "$(DESTDIR)$(DATADIR)/dispatcher" "$(DESTDIR)$(DOCDIR)"
 	for c in $(CONTRIB); do
-	    for f in "$$c"/systemd/system/*.service "$$c"/systemd/system/*.socket; do
+	    for f in "$$c"/systemd/system/*.service "$$c"/systemd/system/*.socket \
+	             "$$c"/systemd/system/*.timer; do
 	        [ -e "$$f" ] && install -m 0644 "$$f" "$(DESTDIR)$(UNITDIR)/"
 	    done
 	    for f in "$$c"/systemd/system-preset/*.preset; do
@@ -1142,6 +1143,7 @@ install-aux:
 install-manifest:
 	for c in $(CONTRIB); do
 	    for f in "$$c"/systemd/system/*.service "$$c"/systemd/system/*.socket \
+	             "$$c"/systemd/system/*.timer \
 	             "$$c"/systemd/system-preset/*.preset \
 	             "$$c"/sysusers.d/*.conf "$$c"/tmpfiles.d/*.conf \
 	             "$$c"/factory/*.toml "$$c"/*.toml "$$c"/*.json "$$c"/*.md; do
