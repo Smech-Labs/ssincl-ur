@@ -2,7 +2,7 @@
 //! docs/design/repo.md "Mirroring" requires. See `repo_server::mirror`.
 //!
 //!   dispatch-repo-mirror --config FILE [--force] [--dry-run]
-//!   dispatch-repo-mirror [--force] [--dry-run] [--rsh CMD] [--retention SECS]
+//!   dispatch-repo-mirror [--force] [--dry-run] [--rsh CMD] [--retention SECS] [--streams N]
 //!                        <dest-base> <repo-root>=<dest-rel> ...
 //!
 //! The first form is what the timer runs: the config names the remote and
@@ -24,7 +24,7 @@ use repo_server::mirror::{check_push_order, repo_identity, Mirror, MirrorConfig,
 
 const USAGE: &str = "usage: dispatch-repo-mirror --config FILE [--force] [--dry-run]\n       \
                      dispatch-repo-mirror [--force] [--dry-run] [--rsh CMD] [--retention SECS] \
-                     [--state-dir DIR] <dest-base> <repo-root>=<dest-rel> ...";
+                     [--streams N] [--state-dir DIR] <dest-base> <repo-root>=<dest-rel> ...";
 
 fn main() -> ExitCode {
     match run() {
@@ -43,6 +43,7 @@ fn run() -> Result<(), String> {
     let mut rsh: Option<String> = None;
     let mut state_dir: Option<PathBuf> = None;
     let mut retention: Option<Duration> = None;
+    let mut streams: Option<usize> = None;
     let mut positional = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -53,6 +54,14 @@ fn run() -> Result<(), String> {
             "--config" => config = Some(PathBuf::from(value("--config")?)),
             "--rsh" => rsh = Some(value("--rsh")?),
             "--state-dir" => state_dir = Some(PathBuf::from(value("--state-dir")?)),
+            "--streams" => {
+                let s = value("--streams")?;
+                let n: usize = s.parse().map_err(|_| format!("bad --streams {s:?}"))?;
+                if n == 0 {
+                    return Err("--streams must be at least 1".into());
+                }
+                streams = Some(n);
+            }
             "--retention" => {
                 let secs = value("--retention")?;
                 let secs: u64 = secs.parse().map_err(|_| format!("bad --retention {secs:?}"))?;
@@ -74,6 +83,7 @@ fn run() -> Result<(), String> {
             let c = MirrorConfig::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
             rsh = rsh.or(c.rsh);
             retention = retention.or(c.retention);
+            streams = streams.or(c.streams);
             (c.remote, c.repos)
         }
         (None, Some((base, specs))) if !specs.is_empty() => {
@@ -95,6 +105,7 @@ fn run() -> Result<(), String> {
         Some("ssh -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4".to_string())
     });
     let retention = retention.unwrap_or(repo_server::METADATA_RETENTION);
+    let streams = streams.unwrap_or(repo_server::mirror::DEFAULT_STREAMS);
     let state_dir = match state_dir {
         Some(d) => d,
         None => default_state_dir()?,
@@ -108,6 +119,7 @@ fn run() -> Result<(), String> {
             rsh: rsh.clone(),
             state_dir: state_dir.clone(),
             retention,
+            streams,
         })
         .collect();
     let identities: Vec<_> = mirrors.iter().map(|m| repo_identity(&m.src)).collect();

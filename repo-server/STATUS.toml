@@ -4,6 +4,18 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-18"
 notes = """
+2026-09-19 (parallel content): measured over the producer Starlink uplink, IPv6
+bytes only (the interface counter carries LAN traffic too): 1 stream about
+2.5 Mbit/s, 2 about 5.3, 3 about 6.1, 4 about 8. Each flow is capped well below
+the link. The content step now runs `streams` rsyncs at once (config `streams`,
+--streams, default DEFAULT_STREAMS = 4), each with a round-robin share of the
+first-level entries under every top-level tree, after a directories-only pass.
+That pass needs --no-recursive: -a --dirs still recurses, and would have sent
+the whole tree over one stream with every test still passing. It now fails
+the push if it sends any file. Checked that the streams overlap in time with a
+PATH wrapper around rsync (7 lists, all started within 1 ms). Tests: 13
+integration, 9 unit.
+
 2026-09-19 (modes): the remote had rwx------ data dirs, because -a copies the
 source modes and the source tree is private to dispatch. Every transfer and
 verify step now passes --chmod=D0755,F0644; with -a the next push also fixes

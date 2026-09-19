@@ -162,6 +162,7 @@ fn fixture() -> Fixture {
         rsh: None,
         state_dir: tmp.path().join("state"),
         retention: RETENTION,
+        streams: 4,
     };
     Fixture {
         _tmp: tmp,
@@ -483,4 +484,53 @@ fn the_destination_is_world_readable_whatever_the_source_modes() {
     set_mode(blob.parent().unwrap(), 0o700);
     flipped(f.mirror.run(true).unwrap());
     check(&f);
+}
+
+#[test]
+fn one_stream_and_many_streams_leave_the_same_destination() {
+    let one = fixture();
+    let many = fixture();
+    for (f, n) in [(&one, 1), (&many, 7)] {
+        for (name, v) in [("zlib", "1.3"), ("xz", "5.6"), ("bzip2", "1.0.8"), ("zstd", "1.5.7")] {
+            publish(&f.repo, &f.signer, name, v);
+        }
+        let m = Mirror {
+            streams: n,
+            ..f.mirror.clone()
+        };
+        flipped(m.run(false).unwrap());
+        f.dst_serves_its_chain();
+        let staging = std::fs::read_dir(&f.mirror.state_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "staging"))
+            .unwrap();
+        let lists = std::fs::read_dir(&staging)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("content-"))
+            .count();
+        assert_eq!(lists, n, "one file list per stream");
+    }
+    let listing = |f: &Fixture| {
+        let mut all = Vec::new();
+        walk(&f.dst, &mut all);
+        let mut rel: Vec<_> = all
+            .iter()
+            .filter(|p| !p.starts_with(f.dst.join("metadata")))
+            .map(|p| p.strip_prefix(&f.dst).unwrap().to_path_buf())
+            .collect();
+        rel.sort();
+        rel
+    };
+    // Payload paths are content addresses; pkg-meta paths are identities. Both
+    // match across the two runs even though the signing keys differ.
+    let one_paths = listing(&one);
+    assert_eq!(
+        one_paths.iter().filter(|p| p.starts_with("data")).count(),
+        listing(&many).iter().filter(|p| p.starts_with("data")).count()
+    );
+    assert_eq!(
+        one_paths.iter().filter(|p| p.starts_with("pkgs")).collect::<Vec<_>>(),
+        listing(&many).iter().filter(|p| p.starts_with("pkgs")).collect::<Vec<_>>()
+    );
 }

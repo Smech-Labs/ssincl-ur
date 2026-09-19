@@ -55,6 +55,14 @@ pub enum MirrorError {
 /// the delete step reaps it after `retention` like any other stray.
 const PARTIAL_DIR: &str = "--partial-dir=.rsync-partial";
 
+/// What the content step leaves to the metadata step or never sends.
+const EXCLUDES: &[&str] = &["--exclude=/metadata/", "--exclude=/.repo.lock", "--exclude=*.tmp.[0-9]*"];
+
+/// Parallel rsync streams for the content step, unless configured. A single
+/// TCP stream reached about 2.5 Mbit/s over the producer's Starlink uplink and
+/// four about 8, so the link caps each flow well below what it can carry.
+pub const DEFAULT_STREAMS: usize = 4;
+
 /// The destination serves every file to a web server running as someone else,
 /// so its modes are set, not copied: the source tree is private to the
 /// dispatcher. With `-a` this also corrects files already there.
@@ -83,6 +91,8 @@ pub struct Mirror {
     pub state_dir: PathBuf,
     /// How long a path the source dropped stays on the destination.
     pub retention: Duration,
+    /// Parallel rsync streams for the content step; see [`DEFAULT_STREAMS`].
+    pub streams: usize,
 }
 
 /// The chain one `timestamp.json` pins, copied aside so the source can keep
@@ -117,6 +127,7 @@ pub enum Pushed {
 /// remote = "repo@repo.example.org:"
 /// rsh = "ssh -o BatchMode=yes -i /var/lib/dispatcher/keys/repo-mirror"
 /// retention_secs = 3600
+/// streams = 4
 ///
 /// [[repo]]
 /// path = "/var/lib/dispatcher/repos/Sandcastle/Base"
@@ -127,6 +138,7 @@ pub struct MirrorConfig {
     pub remote: String,
     pub rsh: Option<String>,
     pub retention: Option<Duration>,
+    pub streams: Option<usize>,
     /// (repo root on this host, path under `remote`), in push order.
     pub repos: Vec<(PathBuf, String)>,
 }
@@ -135,7 +147,7 @@ impl MirrorConfig {
     pub fn parse(text: &str) -> Result<Self, String> {
         let doc: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
         for key in doc.keys() {
-            if !["remote", "rsh", "retention_secs", "repo"].contains(&key.as_str()) {
+            if !["remote", "rsh", "retention_secs", "streams", "repo"].contains(&key.as_str()) {
                 return Err(format!("unknown key {key:?}"));
             }
         }
@@ -152,6 +164,11 @@ impl MirrorConfig {
             None => None,
             Some(toml::Value::Integer(n)) if *n >= 0 => Some(Duration::from_secs(*n as u64)),
             Some(_) => return Err("retention_secs must be a non-negative integer".into()),
+        };
+        let streams = match doc.get("streams") {
+            None => None,
+            Some(toml::Value::Integer(n)) if *n >= 1 => Some(*n as usize),
+            Some(_) => return Err("streams must be a positive integer".into()),
         };
         let mut repos = Vec::new();
         let entries = match doc.get("repo") {
@@ -171,6 +188,7 @@ impl MirrorConfig {
             remote,
             rsh,
             retention,
+            streams,
             repos,
         })
     }
@@ -362,22 +380,61 @@ impl Mirror {
     /// Returns how many files were (or, dry, would be) sent.
     pub fn push_content(&self, chain: &FrozenChain, dry_run: bool) -> Result<usize, MirrorError> {
         let n = if dry_run { &["-n"][..] } else { &[] };
-        let tree = self.rsync(
-            "content",
-            &[
-                n,
-                &["-a", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD],
-                &["--exclude=/metadata/", "--exclude=/.repo.lock", "--exclude=*.tmp.[0-9]*"],
-            ]
-            .concat(),
-            &[&format!("{}/", self.src.display()), &self.dst_dir("")],
+        let src = format!("{}/", self.src.display());
+        let dst = self.dst_dir("");
+        // The repo directory and its top-level trees first, on their own, so
+        // the parallel streams below never race to create them.
+        // -a implies -r, which --dirs alone does not undo.
+        let top = self.rsync(
+            "content (top level)",
+            &[n, &["-a", "--no-recursive", "--dirs", "--mkpath", "--itemize-changes", CHMOD], EXCLUDES]
+                .concat(),
+            &[&src, &dst],
         )?;
+        if let Some(f) = file_lines(&top).first() {
+            return Err(MirrorError::Rsync {
+                step: "content (top level)",
+                status: "sent files".into(),
+                stderr: format!("the directories-only pass sent {f}; the streams would not be parallel"),
+            });
+        }
+        let buckets = partition(content_units(&self.src)?, self.streams.max(1));
+        let mut lists = Vec::new();
+        for (i, units) in buckets.iter().enumerate() {
+            let list = chain.staging.join(format!("content-{i}.list"));
+            let body: String = units.iter().map(|u| format!("{u}\n")).collect();
+            std::fs::write(&list, body).map_err(io(&list))?;
+            lists.push(format!("--files-from={}", list.display()));
+        }
+        let outputs: Vec<Result<String, MirrorError>> = std::thread::scope(|s| {
+            let handles: Vec<_> = lists
+                .iter()
+                .map(|from| {
+                    let (src, dst) = (&src, &dst);
+                    s.spawn(move || {
+                        let args = [
+                            n,
+                            &["-a", "-r", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD],
+                            EXCLUDES,
+                            &[from.as_str()],
+                        ]
+                        .concat();
+                        self.rsync("content", &args, &[src, dst])
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().expect("rsync thread")).collect()
+        });
+        let mut sent = 0;
+        for out in outputs {
+            sent += file_lines(&out?).len();
+        }
         let meta = self.rsync(
             "metadata",
             &[n, &["-a", "--checksum", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD]].concat(),
             &[&staged(&chain.staging, "write-once"), &self.dst_dir("metadata")],
         )?;
-        Ok(file_lines(&tree).len() + file_lines(&meta).len())
+        Ok(sent + file_lines(&meta).len())
     }
 
     /// Step 3: ask rsync what it would still send. Anything at all means the
@@ -603,6 +660,49 @@ fn deletion_args(
     (args, done)
 }
 
+/// The units the content step spreads over its streams: each first-level
+/// entry under every top-level tree (`data/<aa>`, `sources/<aa>`,
+/// `pkgs/<name>`, ...), and any top-level file. `metadata/` goes separately.
+fn content_units(src: &Path) -> Result<Vec<String>, MirrorError> {
+    let mut units = Vec::new();
+    let mut top: Vec<_> = std::fs::read_dir(src)
+        .map_err(io(src))?
+        .filter_map(Result::ok)
+        .collect();
+    top.sort_by_key(|e| e.file_name());
+    for entry in top {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "metadata" || name == ".repo.lock" {
+            continue;
+        }
+        let path = entry.path();
+        if !path.is_dir() {
+            units.push(name);
+            continue;
+        }
+        let mut children: Vec<_> = std::fs::read_dir(&path)
+            .map_err(io(&path))?
+            .filter_map(Result::ok)
+            .map(|e| format!("{name}/{}", e.file_name().to_string_lossy()))
+            .collect();
+        children.sort();
+        units.extend(children);
+    }
+    Ok(units)
+}
+
+/// Deal `units` round-robin into `n` lists, dropping empty ones. Sorted input
+/// spreads every store's shards evenly, which is what balances the bytes:
+/// `data/` dominates, and its 256 shards are all of similar size.
+fn partition(units: Vec<String>, n: usize) -> Vec<Vec<String>> {
+    let mut buckets = vec![Vec::new(); n];
+    for (i, u) in units.into_iter().enumerate() {
+        buckets[i % n].push(u);
+    }
+    buckets.retain(|b| !b.is_empty());
+    buckets
+}
+
 /// Refuse an order in which a repo is pushed before a repo it consumes: its
 /// new pins could name what the consumed repo has not published yet.
 /// `repos` is (name, consumes) in push order; consumed names not in the list
@@ -704,12 +804,14 @@ mod tests {
     #[test]
     fn config_parses_repos_in_order_and_rejects_unknown_keys() {
         let c = MirrorConfig::parse(
-            "remote = \"r@h:\"\nretention_secs = 60\n\n[[repo]]\npath = \"/a/Base\"\ndest = \"S/Base\"\n\n[[repo]]\npath = \"/a/Common\"\ndest = \"S/Common\"\n",
+            "remote = \"r@h:\"\nretention_secs = 60\nstreams = 3\n\n[[repo]]\npath = \"/a/Base\"\ndest = \"S/Base\"\n\n[[repo]]\npath = \"/a/Common\"\ndest = \"S/Common\"\n",
         )
         .unwrap();
         assert_eq!(c.remote, "r@h:");
         assert_eq!(c.rsh, None);
         assert_eq!(c.retention, Some(Duration::from_secs(60)));
+        assert_eq!(c.streams, Some(3));
+        assert!(MirrorConfig::parse("remote = \"x\"\nstreams = 0\n").is_err());
         assert_eq!(
             c.repos,
             vec![
@@ -753,6 +855,31 @@ mod tests {
         let keep: BTreeSet<String> = ["data/cc/dd/live".to_string()].into();
         let (args, _) = deletion_args(src.path(), due, &mut ledger, &keep);
         assert!(args.is_empty(), "never through a directory the live chain needs");
+    }
+
+    #[test]
+    fn content_units_split_each_tree_one_level_down_and_skip_metadata() {
+        let src = tempfile::tempdir().unwrap();
+        for d in ["data/aa/bb", "data/cc", "pkgs/zlib/bin", "pkgs/xz", "metadata", "sources/0f"] {
+            std::fs::create_dir_all(src.path().join(d)).unwrap();
+        }
+        std::fs::write(src.path().join(".repo.lock"), b"").unwrap();
+        std::fs::write(src.path().join("README"), b"").unwrap();
+        assert_eq!(
+            content_units(src.path()).unwrap(),
+            vec!["README", "data/aa", "data/cc", "pkgs/xz", "pkgs/zlib", "sources/0f"]
+        );
+    }
+
+    #[test]
+    fn partition_deals_round_robin_and_drops_empty_buckets() {
+        let units: Vec<String> = (0..10).map(|i| format!("data/{i:02x}")).collect();
+        let b = partition(units.clone(), 4);
+        assert_eq!(b.len(), 4);
+        assert_eq!(b[0], vec!["data/00", "data/04", "data/08"]);
+        assert_eq!(b.iter().map(Vec::len).sum::<usize>(), 10);
+        assert_eq!(partition(units[..2].to_vec(), 4).len(), 2);
+        assert!(partition(Vec::new(), 4).is_empty());
     }
 
     #[test]
