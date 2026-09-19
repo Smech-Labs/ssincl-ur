@@ -34,6 +34,11 @@ use crate::id::{AttemptId, BlockId, ClosureId, ProposalId, RuleId, SuggestionId,
 use crate::journal::Journal;
 use crate::layout::DataDirs;
 
+/// (rule slug, target name) pairs a patch-hint rule never fires on.
+/// filesystem ships the usrmerge compat symlinks (/bin -> usr/bin, ...)
+/// that non-usr-merge-install-path exists to catch everywhere else.
+const PATCH_HINT_EXEMPTIONS: &[(&str, &str)] = &[("non-usr-merge-install-path", "filesystem")];
+
 /// Result of a single scratch dispatch. Carries everything the
 /// runner needs to write the attempt's terminal state into the
 /// journal: classifier verdict, the dispatcher's run id (for the
@@ -2270,6 +2275,9 @@ impl Runner {
         let log_full: Option<String> = log_path.and_then(|p| std::fs::read_to_string(p).ok());
         for rule in firing {
             if rule.kind != RuleKind::Classification {
+                continue;
+            }
+            if PATCH_HINT_EXEMPTIONS.contains(&(rule.slug.as_str(), target.name.as_str())) {
                 continue;
             }
             let Ok(emit) = parse_emit_patch_hint(&rule.mutation) else {
@@ -9446,6 +9454,56 @@ host_only = []
         match runner.run_once().unwrap() {
             Step::Proposed { .. } => {}
             other => panic!("expected Proposed (rule shouldn't match /usr/lib64), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pass_path_usrmerge_hint_exempts_filesystem() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(
+            tmp.path(),
+            "stage1-core",
+            r#"
+[closure]
+name = "stage1-core"
+[[seeds]]
+name         = "filesystem"
+upstream     = "https://example.invalid/filesystem.tar.xz"
+recipe_path  = "/abs/path/to/filesystem-recipe"
+"#,
+        );
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let log_path = tmp.path().join("attempt.log");
+        std::fs::write(
+            &log_path,
+            "=== phase: install ===\nln -s usr/bin    /build/staging/make/bin\nln -s usr/lib    /build/staging/make/lib64\n",
+        )
+        .unwrap();
+        let job_with_log = format!(
+            r#"{{"id":"01KJB000000000000000000000","run_id":"01KAB000000000000000000000",
+                  "recipe":"filesystem","layer":0,"state":"succeeded","artifacts":[],
+                  "log_path":"{}"}}"#,
+            log_path.display(),
+        );
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&job_with_log),
+            ],
+        );
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        let _ = seed_curated_classification_rule(
+            &runner.journal,
+            "non-usr-merge-install-path",
+            r#"{"verdict":"pass","log_scope":"install","match_kind":"regex","pattern":"staging/[a-z]+/(?:lib(?:32|64|exec)?|s?bin)\\b"}"#,
+            r#"{"emit_patch_hint":{"summary":"non-/usr install","detail":"recipe needs FHS fix"}}"#,
+        );
+        match runner.run_once().unwrap() {
+            Step::Proposed { .. } => {}
+            other => panic!("expected Proposed (filesystem is exempt), got {other:?}"),
         }
     }
 }
