@@ -8,6 +8,7 @@
 pub mod client;
 pub mod error;
 pub mod ops;
+pub mod style;
 pub mod term;
 pub mod ui;
 

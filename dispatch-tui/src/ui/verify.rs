@@ -551,14 +551,7 @@ fn bar((done, total): (u64, u64), width: usize) -> String {
     if total == 0 {
         return String::new();
     }
-    let inner = width.saturating_sub(12).max(4);
-    let filled = ((done as f64 / total as f64) * inner as f64).round() as usize;
-    let filled = filled.min(inner);
-    format!(
-        "[{}{}] {done}/{total}",
-        "#".repeat(filled),
-        " ".repeat(inner - filled)
-    )
+    crate::style::bar(done as f64 / total as f64, &format!("{done}/{total}"), width)
 }
 
 fn human(bytes: u64) -> String {

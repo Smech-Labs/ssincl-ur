@@ -9,6 +9,7 @@ pub mod verify;
 
 use crate::client::MaintApi;
 use crate::error::Error;
+use crate::style;
 use crate::ops::key::{self, Need, RepoTrust};
 use crate::term::{self, Key};
 use std::io::Write;
@@ -473,44 +474,26 @@ impl<'a> App<'a> {
 
     /// Title line and the tab strip.
     ///
-    /// The tabs were dim words, then drawn folder tabs. They are chips now:
-    /// the active one filled in the same colour a selected row uses, the
-    /// rest in the neutral band colour, so the strip reads as a row of
-    /// things to press and the selected one matches "where you are"
-    /// everywhere else in the console.
+    /// The tabs were dim words, then drawn folder tabs. They are chips now,
+    /// so the strip reads as a row of things to press and the selected one
+    /// matches "where you are" everywhere else in the console.
     fn header(&self, w: usize) -> String {
-        let title = format!("{}dispatch-tui{}", term::BOLD, term::RESET);
-        let right = format!("{}{}{}", term::GREY, self.socket, term::RESET);
-        let gap = w
-            .saturating_sub(
-                term::MARGIN * 2 + term::visible_len(&title) + term::visible_len(&right),
-            )
-            .max(1);
-        let mut out = format!(
-            "{m}{title}{}{right}\r\n\r\n",
-            " ".repeat(gap),
-            m = " ".repeat(term::MARGIN)
-        );
-
-        let mut strip = String::new();
-        for (tab, name) in [
+        let tabs: Vec<(&str, bool)> = [
             (Tab::Maint, "1 maintenance"),
             (Tab::Services, "2 services"),
             (Tab::Signing, "3 signing"),
             (Tab::Verify, "4 verify"),
             (Tab::Compare, "5 compare"),
             (Tab::Bless, "6 bless"),
-        ] {
-            let style = if self.tab == tab {
-                format!("{}{}", term::BOLD, term::ON_SEL)
-            } else {
-                term::ON_BAR.to_string()
-            };
-            strip.push_str(&format!("{style} {name} {}", term::RESET));
-            strip.push(' ');
-        }
-        out.push_str(&format!("{}{strip}\r\n\r\n", " ".repeat(term::MARGIN)));
-        out
+        ]
+        .into_iter()
+        .map(|(tab, name)| (name, self.tab == tab))
+        .collect();
+        format!(
+            "{}\r\n\r\n{}\r\n\r\n",
+            style::title("dispatch-tui", &self.socket, w),
+            style::chips(&tabs, w)
+        )
     }
 }
 
@@ -523,128 +506,18 @@ pub(super) const W_REPO: usize = 22;
 pub(super) const W_REALIZES: usize = 11;
 pub(super) const W_FLOOR: usize = 18;
 
-/// The table palette, used identically by every column of every tab:
-///
-/// - grey    absent, or does not apply here ("-", "off")
-/// - green   healthy ("ready", "ok", "on")
-/// - yellow  wants a decision ("unkeyed", a live job count)
-/// - red     broken ("unloaded", "missing")
-/// - plain   data with no health meaning (names, floors)
-///
-/// One table cell: truncated, padded, then coloured -- in that order.
-/// `{:<22}` counts the characters of an SGR escape, so colouring before
-/// padding pads to the wrong column and the table shears.
-///
-/// A selected row takes REVERSE across the whole line, so its cells are
-/// drawn plain: a per-cell RESET would punch holes in the highlight.
-pub(super) fn cell(text: &str, w: usize, colour: &str, sel: bool) -> String {
-    let padded = format!("{:<w$}", trunc(text, w), w = w);
-    if sel || colour.is_empty() {
-        padded
-    } else {
-        format!("{colour}{padded}{}", term::RESET)
-    }
-}
+pub(super) use crate::style::{cell, flag_cell, head, opt_cell};
 
-/// A cell whose absence is meaningful. Both tables grey the `-`, so an
-/// unset field reads the same on either.
-pub(super) fn opt_cell(v: Option<&str>, w: usize, sel: bool) -> String {
-    match v {
-        Some(t) => cell(t, w, "", sel),
-        None => cell("-", w, term::GREY, sel),
-    }
-}
-
-/// A yes/no cell: the affirmative carries `colour`, the negative is grey
-/// like any other absent value.
-pub(super) fn flag_cell(
-    on: bool,
-    yes: &str,
-    no: &str,
-    w: usize,
-    colour: &str,
-    sel: bool,
-) -> String {
-    if on {
-        cell(yes, w, colour, sel)
-    } else {
-        cell(no, w, term::GREY, sel)
-    }
-}
-
-/// One table row. The selected one is a band of colour across the whole
-/// pane, in the same fill the active tab uses -- "where you are" looks the
-/// same everywhere.
 pub(super) fn row(line: &str, cols: usize, sel: bool) -> String {
-    if sel {
-        term::fill(line, cols, term::ON_SEL)
-    } else {
-        term::line(line, cols)
-    }
+    format!("{}\r\n", style::row(line, cols, sel))
 }
 
-/// A table's header line. Dim throughout, so the data reads above it.
-pub(super) fn head(cols: &[(&str, usize)]) -> String {
-    let mut s = String::from(term::DIM);
-    for (i, (name, w)) in cols.iter().enumerate() {
-        if i > 0 {
-            s.push(' ');
-        }
-        s.push_str(&format!("{:<w$}", trunc(name, *w), w = *w));
-    }
-    s.push_str(term::RESET);
-    s
-}
-
-/// A status line: wrapped to the terminal, indented to the margin, and
-/// coloured. Wrapped rather than truncated because a refusal names the
-/// remedy, and the half a truncation eats is the half that says what to do.
 pub(super) fn status_text(text: &str, colour: &str, cols: usize) -> String {
-    term::wrap(text, cols.saturating_sub(term::MARGIN * 2).max(8))
-        .into_iter()
-        .map(|l| format!("{}{colour}{l}{}", " ".repeat(term::MARGIN), term::RESET))
-        .collect::<Vec<_>>()
-        .join("\r\n")
+    style::status(text, colour, cols).join("\r\n")
 }
 
-/// The key line, as `KEY action` pairs. Reverse-video keycaps rather than
-/// bare letters: on a first launch the bindings are the only discoverable
-/// part of the interface, so they have to read as buttons.
 fn keybar(keys: &[(&str, &str)], cols: usize) -> String {
-    let room = cols.saturating_sub(term::MARGIN * 2).max(8);
-    let indent = " ".repeat(term::MARGIN);
-    let mut lines: Vec<String> = Vec::new();
-    let mut line = String::new();
-    let mut used = 0;
-    for (k, action) in keys {
-        // " k " as a cap, a space, then the action.
-        let width = k.chars().count() + action.chars().count() + 3;
-        if !line.is_empty() && used + 3 + width > room {
-            lines.push(std::mem::take(&mut line));
-            used = 0;
-        }
-        if !line.is_empty() {
-            line.push_str("   ");
-            used += 3;
-        }
-        line.push_str(&format!(
-            "{}{} {k} {}{} {action}{}",
-            term::BOLD,
-            term::ON_KEY,
-            term::RESET,
-            term::CYAN,
-            term::RESET
-        ));
-        used += width;
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
-        .into_iter()
-        .map(|l| format!("{indent}{l}"))
-        .collect::<Vec<_>>()
-        .join("\r\n")
+    style::keybar(keys, cols).join("\r\n")
 }
 
 fn badge(n: Need) -> (&'static str, &'static str) {
@@ -657,13 +530,6 @@ fn badge(n: Need) -> (&'static str, &'static str) {
         Need::Mirror => ("mirror", term::GREY),
         Need::Ungated => ("ungated", term::GREY),
     }
-}
-
-fn trunc(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        return s.to_string();
-    }
-    s.chars().take(n.saturating_sub(1)).collect::<String>() + "~"
 }
 
 #[cfg(test)]
