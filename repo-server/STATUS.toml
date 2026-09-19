@@ -4,6 +4,18 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-18"
 notes = """
+2026-09-18 (resumable pushes): the transfer steps use --partial-dir=.rsync-partial,
+so an interrupted multi-GB payload resumes. The default rsh and the example
+config add ServerAliveInterval=30/CountMax=4. The new test found a real bug in
+the delete step: rsync skips a --delete-missing-args path whose parent the
+source does not have (exit 24, nothing deleted). deletion_args now names the
+highest missing ancestor directory, deleted with --force, but only when no
+pending ledger entry and no live-chain path lives under it; until then the
+entry waits in the ledger. Leftover .rsync-partial dirs from an interrupted
+push are reaped the same way. Tests: 11 integration, 7 unit. The live
+config on ur-build.lan has its own rsh and needs the keepalive options added
+by hand.
+
 2026-09-18 (scheduled pushes): dispatch-repo-mirror.timer (every 5 min after
 the previous run ends) starts a oneshot service, which pushes the explicit repo
 list in /etc/dispatcher/repo-mirror.toml (MirrorConfig). Both units are

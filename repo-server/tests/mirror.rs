@@ -409,3 +409,27 @@ fn a_quiet_repo_still_gets_its_due_deletions() {
     }
     f.dst_serves_its_chain();
 }
+
+// An interrupted push leaves rsync's partial-dir behind. The source never has
+// one, so the ledger reaps it once the window passes; a clean push leaves none.
+#[test]
+fn a_stale_partial_dir_on_the_destination_is_reaped() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    let (chain, _) = flipped(f.mirror.run(false).unwrap());
+    let blob = chain.content.iter().find(|p| p.starts_with("data/")).unwrap();
+    let shard = f.dst.join(blob).parent().unwrap().to_path_buf();
+    assert!(!shard.join(".rsync-partial").exists(), "a clean push leaves no partial dir");
+
+    let stale = shard.join(".rsync-partial/half-sent");
+    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    std::fs::write(&stale, b"interrupted").unwrap();
+    let (chain, report) = flipped(f.mirror.run(true).unwrap());
+    assert!(stale.exists(), "reaped inside the window");
+    assert!(report.pending >= 1);
+
+    let later = SystemTime::now() + RETENTION + Duration::from_secs(1);
+    f.mirror.delete(&chain, later, false).unwrap();
+    assert!(!stale.exists());
+    f.dst_serves_its_chain();
+}

@@ -49,6 +49,12 @@ pub enum MirrorError {
     Order(String),
 }
 
+/// An interrupted transfer keeps what it sent here, next to the file, and the
+/// next push resumes it instead of resending a multi-GB payload. A push that
+/// never comes back leaves the directory behind; the source never has one, so
+/// the delete step reaps it after `retention` like any other stray.
+const PARTIAL_DIR: &str = "--partial-dir=.rsync-partial";
+
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> MirrorError + '_ {
     move |source| MirrorError::Io {
         path: path.to_path_buf(),
@@ -355,7 +361,7 @@ impl Mirror {
             "content",
             &[
                 n,
-                &["-a", "--mkpath", "--itemize-changes"],
+                &["-a", "--mkpath", "--itemize-changes", PARTIAL_DIR],
                 &["--exclude=/metadata/", "--exclude=/.repo.lock", "--exclude=*.tmp.[0-9]*"],
             ]
             .concat(),
@@ -363,7 +369,7 @@ impl Mirror {
         )?;
         let meta = self.rsync(
             "metadata",
-            &[n, &["-a", "--checksum", "--mkpath", "--itemize-changes"]].concat(),
+            &[n, &["-a", "--checksum", "--mkpath", "--itemize-changes", PARTIAL_DIR]].concat(),
             &[&staged(&chain.staging, "write-once"), &self.dst_dir("metadata")],
         )?;
         Ok(file_lines(&tree).len() + file_lines(&meta).len())
@@ -411,13 +417,13 @@ impl Mirror {
     pub fn flip(&self, chain: &FrozenChain) -> Result<(), MirrorError> {
         self.rsync(
             "flip legacy names",
-            &["-a", "--checksum", "--exclude=/timestamp.json"],
+            &["-a", "--checksum", PARTIAL_DIR, "--exclude=/timestamp.json"],
             &[&staged(&chain.staging, "flip"), &self.dst_dir("metadata")],
         )?;
         let ts = chain.staging.join("flip/timestamp.json");
         self.rsync(
             "flip timestamp",
-            &["-a", "--checksum"],
+            &["-a", "--checksum", PARTIAL_DIR],
             &[&ts.display().to_string(), &format!("{}timestamp.json", self.dst_dir("metadata"))],
         )?;
         Ok(())
@@ -469,25 +475,29 @@ impl Mirror {
         for p in gone {
             let first = seen.get(&p).copied().unwrap_or(now_s);
             if now_s.saturating_sub(first) >= self.retention.as_secs() {
-                due.push(p);
+                due.push((p, first));
             } else {
                 ledger.insert(p, first);
             }
         }
+        let (args, due) = deletion_args(&self.src, due, &mut ledger, &chain.content);
         if dry_run {
             return Ok(DeleteReport {
                 deleted: due,
                 pending: ledger.len(),
             });
         }
-        if !due.is_empty() {
+        if !args.is_empty() {
             let list = chain.staging.join("delete.list");
-            let body: String = due.iter().map(|p| format!("{p}\n")).collect();
+            let body: String = args.iter().map(|p| format!("{p}\n")).collect();
             std::fs::write(&list, body).map_err(io(&list))?;
+            // --force: a directory the source no longer has goes with its
+            // contents, which deletion_args has checked are all due.
             self.rsync(
                 "delete",
                 &[
                     "-r",
+                    "--force",
                     "--delete-missing-args",
                     &format!("--files-from={}", list.display()),
                 ],
@@ -539,6 +549,52 @@ impl Mirror {
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
+}
+
+/// The rsync arguments that remove `due` from the destination, and which due
+/// paths they cover.
+///
+/// rsync skips a path whose parent the source no longer has as vanished, so
+/// such a path is removed through its highest missing ancestor directory
+/// instead -- but only once nothing still pending, and nothing the live chain
+/// needs, lives under it. Until then
+/// it goes back into `ledger` with its original first-seen time.
+fn deletion_args(
+    src: &Path,
+    due: Vec<(String, u64)>,
+    ledger: &mut BTreeMap<String, u64>,
+    keep: &BTreeSet<String>,
+) -> (BTreeSet<String>, Vec<String>) {
+    let mut args = BTreeSet::new();
+    let mut done = Vec::new();
+    for (p, first) in due {
+        let mut top = None;
+        let mut cur = Path::new(&p).parent();
+        while let Some(d) = cur.filter(|d| !d.as_os_str().is_empty()) {
+            if src.join(d).exists() {
+                break;
+            }
+            top = Some(d.to_string_lossy().into_owned());
+            cur = d.parent();
+        }
+        match top {
+            None => {
+                args.insert(p.clone());
+                done.push(p);
+            }
+            Some(dir) => {
+                let prefix = format!("{dir}/");
+                let inside = |k: &String| k.starts_with(&prefix);
+                if ledger.keys().any(inside) || keep.iter().any(inside) {
+                    ledger.insert(p, first);
+                } else {
+                    args.insert(dir);
+                    done.push(p);
+                }
+            }
+        }
+    }
+    (args, done)
 }
 
 /// Refuse an order in which a repo is pushed before a repo it consumes: its
@@ -658,6 +714,39 @@ mod tests {
         assert!(MirrorConfig::parse("remote = \"x\"\nremotes = 1\n").is_err());
         assert!(MirrorConfig::parse("[[repo]]\npath = \"/a\"\ndest = \"b\"\n").is_err());
         assert!(MirrorConfig::parse("remote = \"x\"\n[[repo]]\npath = \"/a\"\n").is_err());
+    }
+
+    #[test]
+    fn deletion_args_names_the_highest_missing_directory() {
+        let src = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(src.path().join("data/aa/bb")).unwrap();
+        let due = vec![
+            ("data/aa/bb/gone".to_string(), 1),
+            ("data/aa/bb/.rsync-partial/x".to_string(), 1),
+            ("data/cc/dd/y".to_string(), 1),
+        ];
+        let mut ledger = BTreeMap::new();
+        let (args, done) = deletion_args(src.path(), due, &mut ledger, &BTreeSet::new());
+        let args: Vec<_> = args.into_iter().collect();
+        assert_eq!(args, vec!["data/aa/bb/.rsync-partial", "data/aa/bb/gone", "data/cc"]);
+        assert_eq!(done.len(), 3);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn a_missing_directory_waits_for_everything_inside_it() {
+        let src = tempfile::tempdir().unwrap();
+        let mut ledger = BTreeMap::new();
+        ledger.insert("data/cc/dd/young".to_string(), 99);
+        let due = vec![("data/cc/dd/old".to_string(), 1)];
+        let (args, done) = deletion_args(src.path(), due.clone(), &mut ledger, &BTreeSet::new());
+        assert!(args.is_empty() && done.is_empty());
+        assert_eq!(ledger.get("data/cc/dd/old"), Some(&1), "deferred with its first-seen time");
+
+        let mut ledger = BTreeMap::new();
+        let keep: BTreeSet<String> = ["data/cc/dd/live".to_string()].into();
+        let (args, _) = deletion_args(src.path(), due, &mut ledger, &keep);
+        assert!(args.is_empty(), "never through a directory the live chain needs");
     }
 
     #[test]

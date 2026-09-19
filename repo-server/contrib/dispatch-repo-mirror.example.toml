@@ -19,7 +19,7 @@
 # Then: systemctl enable --now dispatch-repo-mirror.timer
 
 remote = "repo@repo.example.org:"
-rsh = "ssh -o BatchMode=yes -i /var/lib/dispatcher/keys/repo-mirror -o UserKnownHostsFile=/var/lib/dispatcher/keys/repo-mirror.known_hosts"
+rsh = "ssh -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4 -i /var/lib/dispatcher/keys/repo-mirror -o UserKnownHostsFile=/var/lib/dispatcher/keys/repo-mirror.known_hosts"
 
 # How long a file the source dropped stays on the repo server, so a client
 # that began reading the chain a flip replaced can finish. Default 3600.

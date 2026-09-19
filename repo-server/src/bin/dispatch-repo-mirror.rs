@@ -89,7 +89,11 @@ fn run() -> Result<(), String> {
         (Some(_), Some(_)) => return Err(format!("--config takes no repo arguments\n{USAGE}")),
         _ => return Err(USAGE.to_string()),
     };
-    let rsh = rsh.or_else(|| Some("ssh -o BatchMode=yes".to_string()));
+    // Keepalives so a push that runs for days notices a dead link in two
+    // minutes rather than hanging on it.
+    let rsh = rsh.or_else(|| {
+        Some("ssh -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4".to_string())
+    });
     let retention = retention.unwrap_or(repo_server::METADATA_RETENTION);
     let state_dir = match state_dir {
         Some(d) => d,
