@@ -240,6 +240,8 @@ rsync -n -r --delete --existing --ignore-existing --itemize-changes SRC/ DST/   
 rsync -r --force --delete-missing-args --files-from=DUE SRC/ DST/                # 5: remove what aged out
 ```
 
+Every transfer and verify step also passes `--chmod=D0755,F0644`: the source tree is private to the dispatcher, while the destination is read by a web server running as another user, so modes are set rather than copied, and `-a` corrects any file already there with the wrong mode.
+
 repo-server ships the procedure as `dispatch-repo-mirror` (installed with the rest of the dispatch tools), which pushes several repos in one run in the order given and refuses an order that puts a repo before one it consumes: the consumer's new pins could otherwise name builds its floor has not published yet. The procedure assumes a repo that writes the consistent-snapshot names; a legacy-only repo is refused until it has rolled once. On the producer it runs from `dispatch-repo-mirror.timer` against the explicit repo list in `/etc/dispatcher/repo-mirror.toml`, skipping any repo whose `timestamp.json` has not moved since its last push; a repo left off the list is pushed by hand with the same binary.
 
 For air-gapped sites: produce a `.pkgtar` containing the closure of interest, copy it physically. See [`format.md`](format.md).
