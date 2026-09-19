@@ -4,6 +4,13 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-18"
 notes = """
+2026-09-19 (modes): the remote had rwx------ data dirs, because -a copies the
+source modes and the source tree is private to dispatch. Every transfer and
+verify step now passes --chmod=D0755,F0644; with -a the next push also fixes
+files already there. Not covered: a parent directory --mkpath creates above
+the repo (e.g. the stream dir) takes the remote umask. Test added (12
+integration).
+
 2026-09-18 (resumable pushes): the transfer steps use --partial-dir=.rsync-partial,
 so an interrupted multi-GB payload resumes. The default rsh and the example
 config add ServerAliveInterval=30/CountMax=4. The new test found a real bug in

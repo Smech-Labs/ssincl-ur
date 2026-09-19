@@ -55,6 +55,11 @@ pub enum MirrorError {
 /// the delete step reaps it after `retention` like any other stray.
 const PARTIAL_DIR: &str = "--partial-dir=.rsync-partial";
 
+/// The destination serves every file to a web server running as someone else,
+/// so its modes are set, not copied: the source tree is private to the
+/// dispatcher. With `-a` this also corrects files already there.
+const CHMOD: &str = "--chmod=D0755,F0644";
+
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> MirrorError + '_ {
     move |source| MirrorError::Io {
         path: path.to_path_buf(),
@@ -361,7 +366,7 @@ impl Mirror {
             "content",
             &[
                 n,
-                &["-a", "--mkpath", "--itemize-changes", PARTIAL_DIR],
+                &["-a", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD],
                 &["--exclude=/metadata/", "--exclude=/.repo.lock", "--exclude=*.tmp.[0-9]*"],
             ]
             .concat(),
@@ -369,7 +374,7 @@ impl Mirror {
         )?;
         let meta = self.rsync(
             "metadata",
-            &[n, &["-a", "--checksum", "--mkpath", "--itemize-changes", PARTIAL_DIR]].concat(),
+            &[n, &["-a", "--checksum", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD]].concat(),
             &[&staged(&chain.staging, "write-once"), &self.dst_dir("metadata")],
         )?;
         Ok(file_lines(&tree).len() + file_lines(&meta).len())
@@ -382,7 +387,7 @@ impl Mirror {
     pub fn verify(&self, chain: &FrozenChain) -> Result<(), MirrorError> {
         let meta = self.rsync(
             "verify metadata",
-            &["-n", "-a", "--checksum", "--itemize-changes"],
+            &["-n", "-a", "--checksum", "--itemize-changes", CHMOD],
             &[&staged(&chain.staging, "write-once"), &self.dst_dir("metadata")],
         )?;
         let list = chain.staging.join("content.list");
@@ -395,6 +400,7 @@ impl Mirror {
                 "-a",
                 "--omit-dir-times",
                 "--itemize-changes",
+                CHMOD,
                 &format!("--files-from={}", list.display()),
             ],
             &[&format!("{}/", self.src.display()), &self.dst_dir("")],
@@ -417,13 +423,13 @@ impl Mirror {
     pub fn flip(&self, chain: &FrozenChain) -> Result<(), MirrorError> {
         self.rsync(
             "flip legacy names",
-            &["-a", "--checksum", PARTIAL_DIR, "--exclude=/timestamp.json"],
+            &["-a", "--checksum", PARTIAL_DIR, CHMOD, "--exclude=/timestamp.json"],
             &[&staged(&chain.staging, "flip"), &self.dst_dir("metadata")],
         )?;
         let ts = chain.staging.join("flip/timestamp.json");
         self.rsync(
             "flip timestamp",
-            &["-a", "--checksum", PARTIAL_DIR],
+            &["-a", "--checksum", PARTIAL_DIR, CHMOD],
             &[&ts.display().to_string(), &format!("{}timestamp.json", self.dst_dir("metadata"))],
         )?;
         Ok(())

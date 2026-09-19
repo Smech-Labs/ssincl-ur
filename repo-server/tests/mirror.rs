@@ -433,3 +433,54 @@ fn a_stale_partial_dir_on_the_destination_is_reaped() {
     assert!(!stale.exists());
     f.dst_serves_its_chain();
 }
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        out.push(p.clone());
+        if p.is_dir() {
+            walk(&p, out);
+        }
+    }
+}
+
+fn mode(p: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+}
+
+fn set_mode(p: &Path, m: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+}
+
+// The source tree is private to the dispatcher; the destination is served by
+// a web server running as someone else, so modes are set, never copied.
+#[test]
+fn the_destination_is_world_readable_whatever_the_source_modes() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    let mut src = Vec::new();
+    walk(&f.src, &mut src);
+    for p in &src {
+        set_mode(p, if p.is_dir() { 0o700 } else { 0o600 });
+    }
+    flipped(f.mirror.run(false).unwrap());
+
+    let check = |f: &Fixture| {
+        let mut dst = vec![f.dst.clone()];
+        walk(&f.dst, &mut dst);
+        for p in &dst {
+            let want = if p.is_dir() { 0o755 } else { 0o644 };
+            assert_eq!(mode(p), want, "{}", p.display());
+        }
+    };
+    check(&f);
+
+    // Files already on the destination with the wrong mode are corrected.
+    let blob = f.dst.join(f.mirror.freeze().unwrap().content.iter().find(|p| p.starts_with("data/")).unwrap());
+    set_mode(&blob, 0o600);
+    set_mode(blob.parent().unwrap(), 0o700);
+    flipped(f.mirror.run(true).unwrap());
+    check(&f);
+}
