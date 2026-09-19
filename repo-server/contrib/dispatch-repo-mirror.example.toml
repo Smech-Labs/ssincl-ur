@@ -1,0 +1,34 @@
+# Example /etc/dispatcher/repo-mirror.toml for dispatch-repo-mirror.
+#
+# Every repo listed here is pushed, in this order, each time
+# dispatch-repo-mirror.timer fires and the repo has rolled since its last
+# push. A repo that consumes another must come after it. Repos not listed
+# can still be pushed by hand:
+#   dispatch-repo-mirror <remote> <repo-root>=<dest> ...
+#
+# The repo server needs sshd and rsync >= 3.2.3, nothing else. Setup, as the
+# dispatch user:
+#   ssh-keygen -t ed25519 -N '' -f /var/lib/dispatcher/keys/repo-mirror
+#   ssh-keyscan repo.example.org > /var/lib/dispatcher/keys/repo-mirror.known_hosts
+#     (compare the fingerprint against the server's own before trusting it)
+# and on the repo server, in the pushing account's authorized_keys:
+#   command="rrsync /srv/repo",restrict ssh-ed25519 AAAA... repo-mirror
+# With rrsync the destination paths are relative to /srv/repo, so `remote`
+# ends at the colon.
+#
+# Then: systemctl enable --now dispatch-repo-mirror.timer
+
+remote = "repo@repo.example.org:"
+rsh = "ssh -o BatchMode=yes -i /var/lib/dispatcher/keys/repo-mirror -o UserKnownHostsFile=/var/lib/dispatcher/keys/repo-mirror.known_hosts"
+
+# How long a file the source dropped stays on the repo server, so a client
+# that began reading the chain a flip replaced can finish. Default 3600.
+# retention_secs = 3600
+
+[[repo]]
+path = "/var/lib/dispatcher/repos/Sandcastle/Base"
+dest = "Sandcastle/Base"
+
+[[repo]]
+path = "/var/lib/dispatcher/repos/Sandcastle/Common"
+dest = "Sandcastle/Common"

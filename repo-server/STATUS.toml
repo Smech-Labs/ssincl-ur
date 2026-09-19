@@ -4,6 +4,18 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-18"
 notes = """
+2026-09-18 (scheduled pushes): dispatch-repo-mirror.timer (every 5 min after
+the previous run ends) starts a oneshot service, which pushes the explicit repo
+list in /etc/dispatcher/repo-mirror.toml (MirrorConfig). Both units are
+disabled in the preset, and the service has ConditionPathExists on the
+config. run(force) skips a repo whose timestamp.json sha matches
+<state>/<dest>.pushed, unless a ledger deletion is due; an idle tick costs one
+file read per repo. --force overrides the skip. Command-line repo arguments
+remain for pushing repos the config leaves out. Example config with setup
+steps: contrib/dispatch-repo-mirror.example.toml. Tests: 10 integration (2 new:
+skip-until-forced, and due deletions on a quiet repo), 5 unit (config parse
+new). Not yet run as the dispatch user or against a real remote.
+
 2026-09-18 (rename): repo-mirror is now dispatch-repo-mirror, matching the
 other operator tools installed from this tree and avoiding a generic name in
 /usr/bin. It is in the Makefile BINS list, so make install ships it. Default

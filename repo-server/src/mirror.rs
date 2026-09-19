@@ -88,6 +88,83 @@ pub struct FrozenChain {
     staging: PathBuf,
 }
 
+/// What [`Mirror::run`] did.
+#[derive(Debug)]
+pub enum Pushed {
+    /// The destination now serves `chain`.
+    Flipped {
+        chain: FrozenChain,
+        report: DeleteReport,
+    },
+    /// The source has not rolled since the last push and no deletion is due.
+    Unchanged,
+}
+
+/// The scheduled configuration: where repos go and which ones, in push order.
+///
+/// ```toml
+/// remote = "repo@repo.example.org:"
+/// rsh = "ssh -o BatchMode=yes -i /var/lib/dispatcher/keys/repo-mirror"
+/// retention_secs = 3600
+///
+/// [[repo]]
+/// path = "/var/lib/dispatcher/repos/Sandcastle/Base"
+/// dest = "Sandcastle/Base"
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct MirrorConfig {
+    pub remote: String,
+    pub rsh: Option<String>,
+    pub retention: Option<Duration>,
+    /// (repo root on this host, path under `remote`), in push order.
+    pub repos: Vec<(PathBuf, String)>,
+}
+
+impl MirrorConfig {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let doc: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
+        for key in doc.keys() {
+            if !["remote", "rsh", "retention_secs", "repo"].contains(&key.as_str()) {
+                return Err(format!("unknown key {key:?}"));
+            }
+        }
+        let string = |t: &toml::Table, k: &str| -> Result<Option<String>, String> {
+            match t.get(k) {
+                None => Ok(None),
+                Some(toml::Value::String(s)) => Ok(Some(s.clone())),
+                Some(_) => Err(format!("{k} must be a string")),
+            }
+        };
+        let remote = string(&doc, "remote")?.ok_or("remote is required")?;
+        let rsh = string(&doc, "rsh")?;
+        let retention = match doc.get("retention_secs") {
+            None => None,
+            Some(toml::Value::Integer(n)) if *n >= 0 => Some(Duration::from_secs(*n as u64)),
+            Some(_) => return Err("retention_secs must be a non-negative integer".into()),
+        };
+        let mut repos = Vec::new();
+        let entries = match doc.get("repo") {
+            None => &Vec::new(),
+            Some(toml::Value::Array(a)) => a,
+            Some(_) => return Err("repo must be an array of tables ([[repo]])".into()),
+        };
+        for (i, entry) in entries.iter().enumerate() {
+            let t = entry
+                .as_table()
+                .ok_or(format!("repo #{} is not a table", i + 1))?;
+            let path = string(t, "path")?.ok_or(format!("repo #{} has no path", i + 1))?;
+            let dest = string(t, "dest")?.ok_or(format!("repo #{} has no dest", i + 1))?;
+            repos.push((PathBuf::from(path), dest));
+        }
+        Ok(Self {
+            remote,
+            rsh,
+            retention,
+            repos,
+        })
+    }
+}
+
 /// What [`Mirror::delete`] did.
 #[derive(Debug, Clone, Default)]
 pub struct DeleteReport {
@@ -101,14 +178,35 @@ impl Mirror {
     /// Push the repo: freeze, content, verify, flip, delete. Nothing on the
     /// destination changes meaning before the flip, and a verify failure
     /// leaves it serving its previous timestamp.
-    pub fn run(&self) -> Result<(FrozenChain, DeleteReport), MirrorError> {
+    ///
+    /// Unless `force`, a repo whose `timestamp.json` is the one last pushed
+    /// and whose ledger has nothing due is skipped before anything walks the
+    /// tree -- a scheduled run against a quiet repo costs one file read.
+    pub fn run(&self, force: bool) -> Result<Pushed, MirrorError> {
         let _lock = self.lock()?;
+        let now = SystemTime::now();
+        let ts_path = self.src.join("metadata/timestamp.json");
+        let ts_sha = sha256_hex(&std::fs::read(&ts_path).map_err(io(&ts_path))?);
+        let pushed_path = self.state_dir.join(format!("{}.pushed", self.key()));
+        let last = std::fs::read_to_string(&pushed_path).unwrap_or_default();
+        if !force && last.trim() == ts_sha && !self.deletions_due(now) {
+            return Ok(Pushed::Unchanged);
+        }
         let chain = self.freeze()?;
         self.push_content(&chain, false)?;
         self.verify(&chain)?;
         self.flip(&chain)?;
-        let report = self.delete(&chain, SystemTime::now(), false)?;
-        Ok((chain, report))
+        let flipped = sha256_hex(&std::fs::read(chain.staging.join("flip/timestamp.json")).map_err(io(&chain.staging))?);
+        repo_layout::atomic_write(&pushed_path, flipped.as_bytes()).map_err(io(&pushed_path))?;
+        let report = self.delete(&chain, now, false)?;
+        Ok(Pushed::Flipped { chain, report })
+    }
+
+    fn deletions_due(&self, now: SystemTime) -> bool {
+        let now_s = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        read_ledger(&self.state_dir.join(format!("{}.pending", self.key())))
+            .values()
+            .any(|first| now_s.saturating_sub(*first) >= self.retention.as_secs())
     }
 
     /// Serialise pushes to one destination; two interleaved flips could
@@ -539,6 +637,27 @@ mod tests {
         assert!(check_push_order(&[base.clone(), common.clone()]).is_ok());
         let err = check_push_order(&[common, base]).unwrap_err();
         assert!(err.to_string().contains("Base has to be pushed first"), "{err}");
+    }
+
+    #[test]
+    fn config_parses_repos_in_order_and_rejects_unknown_keys() {
+        let c = MirrorConfig::parse(
+            "remote = \"r@h:\"\nretention_secs = 60\n\n[[repo]]\npath = \"/a/Base\"\ndest = \"S/Base\"\n\n[[repo]]\npath = \"/a/Common\"\ndest = \"S/Common\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.remote, "r@h:");
+        assert_eq!(c.rsh, None);
+        assert_eq!(c.retention, Some(Duration::from_secs(60)));
+        assert_eq!(
+            c.repos,
+            vec![
+                (PathBuf::from("/a/Base"), "S/Base".to_string()),
+                (PathBuf::from("/a/Common"), "S/Common".to_string()),
+            ]
+        );
+        assert!(MirrorConfig::parse("remote = \"x\"\nremotes = 1\n").is_err());
+        assert!(MirrorConfig::parse("[[repo]]\npath = \"/a\"\ndest = \"b\"\n").is_err());
+        assert!(MirrorConfig::parse("remote = \"x\"\n[[repo]]\npath = \"/a\"\n").is_err());
     }
 
     #[test]

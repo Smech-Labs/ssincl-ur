@@ -1,4 +1,4 @@
-//! repo-mirror against a local destination directory: rsync treats a path and
+//! dispatch-repo-mirror against a local destination directory: rsync treats a path and
 //! a `host:path` alike, so this exercises the same five steps a push to the
 //! real repo server takes.
 
@@ -11,7 +11,7 @@ use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
     RegularFile, Signature,
 };
-use repo_server::mirror::{Mirror, MirrorError};
+use repo_server::mirror::{DeleteReport, FrozenChain, Mirror, MirrorError, Pushed};
 use repo_server::{Nvr, PinSet, PublishItem, Repo};
 use sha2::{Digest, Sha256};
 
@@ -141,7 +141,6 @@ fn walk_chain(meta: &Path, timestamp_bytes: &[u8]) -> Vec<String> {
     names
 }
 
-
 struct Fixture {
     _tmp: tempfile::TempDir,
     src: PathBuf,
@@ -201,7 +200,7 @@ impl Fixture {
 fn a_first_push_serves_a_verifying_chain() {
     let f = fixture();
     publish(&f.repo, &f.signer, "zlib", "1.3");
-    let (chain, _) = f.mirror.run().unwrap();
+    let (chain, _) = flipped(f.mirror.run(false).unwrap());
 
     f.dst_serves_its_chain();
     assert_eq!(f.dst_timestamp(), read(&f.src.join("metadata/timestamp.json")));
@@ -218,12 +217,12 @@ fn a_first_push_serves_a_verifying_chain() {
 fn a_second_push_flips_and_keeps_the_previous_chain_readable() {
     let f = fixture();
     publish(&f.repo, &f.signer, "zlib", "1.3");
-    f.mirror.run().unwrap();
+    flipped(f.mirror.run(false).unwrap());
     let before = f.dst_timestamp();
     let old = f.dst_serves_its_chain();
 
     publish(&f.repo, &f.signer, "zlib", "1.3.1");
-    f.mirror.run().unwrap();
+    flipped(f.mirror.run(false).unwrap());
     assert_ne!(f.dst_timestamp(), before);
     f.dst_serves_its_chain();
     assert_eq!(walk_chain(&f.dst.join("metadata"), &before), old);
@@ -233,7 +232,7 @@ fn a_second_push_flips_and_keeps_the_previous_chain_readable() {
 fn a_destination_missing_a_payload_is_not_flipped() {
     let f = fixture();
     publish(&f.repo, &f.signer, "zlib", "1.3");
-    f.mirror.run().unwrap();
+    flipped(f.mirror.run(false).unwrap());
     let before = f.dst_timestamp();
 
     publish(&f.repo, &f.signer, "xz", "5.6");
@@ -255,7 +254,7 @@ fn a_destination_missing_a_payload_is_not_flipped() {
     assert_eq!(f.dst_timestamp(), before, "verify failed, so no flip");
 
     // The next push repairs the destination and goes through.
-    f.mirror.run().unwrap();
+    flipped(f.mirror.run(false).unwrap());
     f.dst_serves_its_chain();
 }
 
@@ -284,14 +283,14 @@ fn deletions_wait_out_the_retention_window() {
     let f = fixture();
     publish(&f.repo, &f.signer, "zlib", "1.3");
     publish(&f.repo, &f.signer, "zlib", "1.3.1");
-    f.mirror.run().unwrap();
+    flipped(f.mirror.run(false).unwrap());
     let retracted = "pkgs/zlib/bin/1.3/1/x86_64/pkg-meta";
     assert!(f.dst.join(retracted).exists());
 
     f.repo
         .retract_package_nvra(&f.signer, "zlib", "1.3", 1, "x86_64")
         .unwrap();
-    let (chain, report) = f.mirror.run().unwrap();
+    let (chain, report) = flipped(f.mirror.run(false).unwrap());
     assert!(f.dst.join(retracted).exists(), "deleted inside the window");
     assert!(report.pending >= 1);
 
@@ -306,7 +305,7 @@ fn deletions_wait_out_the_retention_window() {
 fn a_chain_the_source_pruned_stays_on_the_destination_for_the_window() {
     let f = fixture();
     publish(&f.repo, &f.signer, "zlib", "1.3");
-    f.mirror.run().unwrap();
+    flipped(f.mirror.run(false).unwrap());
     let first = f.dst_timestamp();
     let first_chain = walk_chain(&f.dst.join("metadata"), &first);
 
@@ -316,7 +315,7 @@ fn a_chain_the_source_pruned_stays_on_the_destination_for_the_window() {
     for name in first_chain.iter().filter(|n| !current.contains(n)) {
         std::fs::remove_file(f.src.join("metadata").join(name)).unwrap();
     }
-    let (chain, report) = f.mirror.run().unwrap();
+    let (chain, report) = flipped(f.mirror.run(false).unwrap());
     assert_eq!(walk_chain(&f.dst.join("metadata"), &first), first_chain);
     assert!(report.pending >= 1);
 
@@ -336,7 +335,7 @@ fn a_repo_without_write_once_names_is_refused() {
     for name in walk_chain(&f.src.join("metadata"), &ts) {
         std::fs::remove_file(f.src.join("metadata").join(name)).unwrap();
     }
-    let err = f.mirror.run().unwrap_err();
+    let err = f.mirror.run(false).unwrap_err();
     assert!(matches!(err, MirrorError::NotConsistent { .. }), "{err}");
     assert!(!f.dst.join("metadata/timestamp.json").exists());
 }
@@ -350,4 +349,63 @@ fn a_dry_run_writes_nothing() {
     assert!(sent > 0);
     f.mirror.delete(&chain, SystemTime::now(), true).unwrap();
     assert!(!f.dst.exists());
+}
+
+fn flipped(p: Pushed) -> (FrozenChain, DeleteReport) {
+    match p {
+        Pushed::Flipped { chain, report } => (chain, report),
+        Pushed::Unchanged => panic!("expected a flip, the push was skipped"),
+    }
+}
+
+#[test]
+fn an_unrolled_repo_is_skipped_until_forced() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    flipped(f.mirror.run(false).unwrap());
+
+    // Nothing rolled: the scheduled run does not touch the destination, so
+    // it cannot notice a payload that went missing there either.
+    let chain = f.mirror.freeze().unwrap();
+    let blob = chain.content.iter().find(|p| p.starts_with("data/")).unwrap();
+    std::fs::remove_file(f.dst.join(blob)).unwrap();
+    assert!(matches!(f.mirror.run(false).unwrap(), Pushed::Unchanged));
+    assert!(!f.dst.join(blob).exists());
+
+    // --force walks everything and repairs it.
+    flipped(f.mirror.run(true).unwrap());
+    assert!(f.dst.join(blob).exists());
+
+    publish(&f.repo, &f.signer, "zlib", "1.3.1");
+    flipped(f.mirror.run(false).unwrap());
+    f.dst_serves_its_chain();
+}
+
+#[test]
+fn a_quiet_repo_still_gets_its_due_deletions() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    flipped(f.mirror.run(false).unwrap());
+    let first = walk_chain(&f.dst.join("metadata"), &f.dst_timestamp());
+    publish(&f.repo, &f.signer, "zlib", "1.3.1");
+    let current = walk_chain(&f.src.join("metadata"), &read(&f.src.join("metadata/timestamp.json")));
+    let dropped: Vec<_> = first.iter().filter(|n| !current.contains(n)).collect();
+    for name in &dropped {
+        std::fs::remove_file(f.src.join("metadata").join(name)).unwrap();
+    }
+    let (_, report) = flipped(f.mirror.run(false).unwrap());
+    assert!(report.pending >= dropped.len());
+    assert!(matches!(f.mirror.run(false).unwrap(), Pushed::Unchanged));
+
+    // Same repo, nothing rolled, but the window has passed.
+    let later = Mirror {
+        retention: Duration::ZERO,
+        ..f.mirror.clone()
+    };
+    let (_, report) = flipped(later.run(false).unwrap());
+    assert!(report.deleted.len() >= dropped.len(), "{report:?}");
+    for name in &dropped {
+        assert!(!f.dst.join("metadata").join(name).exists(), "{name}");
+    }
+    f.dst_serves_its_chain();
 }
