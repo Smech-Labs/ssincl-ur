@@ -50,7 +50,7 @@ base = [
   "debugedit/bin",                         # debugsrc subpackage generation
   "glibc/gconv-extras",                    # charsets
   "binutils", "gmp", "mpfr", "mpc", "isl", "zlib", "zstd",
-  "bash", "ncurses", "readline",
+  "bash", "ncurses", "ncurses/terminfo", "readline",  # ncurses/lib requires terminfo
   "coreutils", "grep", "sed", "gawk", "findutils", "diffutils",
   "make", "m4", "patch", "which", "file", "gettext",
   "tar", "gzip", "xz", "bzip2",
