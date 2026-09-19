@@ -45,16 +45,20 @@ single obstacle to all of it, so it is gone.
                                  license-api, license-mcp,
                                  cve-api, cve-mcp, malware-api, malware-mcp,
                                  upstream-resolver-api, upstream-resolver-mcp,
-                                 cve-watcher, bump-watcher, upstream-watcher, repo-search
-/usr/lib/systemd/system/         one unit per daemon, plus dispatcher-init.service
+                                 cve-watcher, bump-watcher, upstream-watcher, repo-search,
+                                 dispatch-repo-mirror
+/usr/lib/systemd/system/         one unit per daemon, plus dispatcher-init.service and
+                                 dispatch-repo-mirror.{service,timer}
 /usr/lib/systemd/system-preset/  50-dispatcher.preset
 /usr/lib/sysusers.d/             dispatcher.conf
 /usr/lib/tmpfiles.d/             dispatcher.conf
 /usr/share/factory/etc/dispatcher/dispatch.toml
-/usr/share/dispatcher/           probes.toml, recipe-schema.json
+/usr/share/dispatcher/           probes.toml, recipe-schema.json,
+                                 dispatch-repo-mirror.example.toml
 
 /etc/dispatcher/
   dispatch.toml                  root:dispatch 0640   operator-owned, daemon reads only
+  repo-mirror.toml               root:dispatch 0640   operator-written; which repos go public
 
 /var/lib/dispatcher/             dispatch:dispatch 0750
   topology.toml                  0600   machine-written
@@ -183,6 +187,13 @@ The three watchers (`upstream-watcher`, `cve-watcher`, `bump-watcher`) are
 `disable`d in the preset. Each needs curated configuration before it does
 anything useful, and a `cve-watcher` refresh downloads hundreds of megabytes of
 OSV dumps. An operator turns them on deliberately.
+
+`dispatch-repo-mirror.timer` is `disable`d for the same reason, and more so: it
+publishes. It pushes the repos `/etc/dispatcher/repo-mirror.toml` lists to the
+public repo server over rsync (see [`repo.md`](repo.md), "Mirroring"), so which
+repos go public is an edit to that file, never a side effect of a repo existing.
+Its ssh key and the server's host key live in `/var/lib/dispatcher/keys/`, and
+its ledger under `state/dispatch-repo-mirror/`.
 
 ## First-run provisioning
 
