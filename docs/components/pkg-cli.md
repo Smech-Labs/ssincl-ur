@@ -25,7 +25,7 @@ pkg query <name>
 pkg verify <name>
 pkg info <name>
 
-pkg list [--all] [--collapse=sets|main|none] # the installed set; --all lists what the chain makes current
+pkg list [--all]                   # the installed set; --all lists what the chain makes current
 pkg list-sets [--all]              # installed sets (selection roots); --all adds the chain's
 pkg set list                       # older spelling of `pkg list-sets --all`
 pkg set show +<name>               # union members + contributing repo + resolved N-V-R
@@ -56,6 +56,10 @@ pkg provenance rebuild <name|pkg-meta>     # verifying replay of a published bui
 ```
 
 Output: human-readable by default; `--json` for structured output (machine consumption, CI integrations, pkg-cli embedded in scripts). Tracing goes to stderr under `-v`/`-vv`/`-vvv` (outcome / progress / per-item waterfall) so stdout stays parseable at any level; the contract and the per-command map are in `pkg-cli/VERBOSITY.md`.
+
+**`--collapse` is global, and one rule.** A package is split into subpackages by autobuilder-classify; an operator names packages. Every human listing therefore faces the same choice, so one flag makes it for all of them and one implementation carries it out (`common::collapse`, shared by the listing, the plan, the closure and search -- a row folded in one must mean what a row folded in another means). `main` (the default everywhere but `pkg list`) folds each package's runtime subpackages into one row carrying the classes in brackets and leaves non-runtime ones (dev, man, doc, lang, server, debug, debugsrc, source) on their own `name/subpkg` row; `none` is one row per subpackage. It reaches the transaction plan (`install`, `upgrade`, `remove`, `autoremove`, `bundle install`, `offline upgrade` -- all one plan printer), the closure `compose` prints, `search`'s name and capability hits, and `list`. Presentation only: JSON is always the flat per-subpkg list.
+
+Two consequences of "presentation only" that are easy to get wrong, and are therefore rules. **Counts stay denominated in subpackages** -- the plan's `fetch:` line and compose's `closure (N package(s))` header say what will be downloaded, not what is on screen, so they do not move with the flag; two `--collapse` levels must not disagree about how big the same transaction is. **A folded row may not claim a per-subpkg fact as its own**: each subpackage has its own payload, so an upgrade row shows the rebuild digest pair only when it stands for exactly one of them and otherwise says `(rebuild)`. Where a per-row detail is long and occasional -- those digests, the capabilities a search matched -- it renders past the subpackage bracket rather than in a padded column, so one row cannot push every other row's bracket out to its width.
 
 `pkg info` and `pkg search` render the manifest's `[meta]` table (description, homepage, summary). `[meta]` is identical across a source build's subpackages; class-specific wording ("development files for ...") is derived from the subpkg name at display time, never read from the manifest.
 
@@ -166,7 +170,8 @@ A `+name` spec is a **set**: a named, unversioned member list resolved against t
 - **`list` reads the listing through the roots by default.** A machine installed from `+sys` is mostly `+sys`, so the listing collapses every row an installed root accounts for into one `+set` row and leaves what the sets do not explain. The complement of `list-sets`, which asks how much of each set is installed rather than how much of the installed list each set explains. Coverage follows the same expansion `install` used, so a bare member covers the package's runtime subpkgs and a `name/subpkg` member covers that subpkg alone -- a `dev` or `man` row the set never asked for stays visible, which is the point. A root the chain no longer defines still gets a row carrying the reason.
 - **Coverage credits, it does not subtract.** A row two sets both name is credited to both and hidden once, so a `+set` row reports the same `installed/total` member fraction `list-sets` prints for that set -- the two commands cannot disagree. The fractions therefore do not sum to the rows the collapse removed; that is the price of each number being a fact about its own set rather than about claim order.
 - **Labelling reads are cache-first and survive an unreachable repo.** The repo column and the set overlay decorate a listing; they do not decide what to install. So `repo_owners`/`repo_sets` go through the per-user metadata cache (one `timestamp.json` GET per repo when nothing rolled, down from a full refresh each), degrade per repo rather than per chain, and fall back to previously-verified bytes with a warning when a repo cannot be reached. Only transport failures qualify -- a bad signature, hash mismatch or timestamp rollback is a trust failure and still surfaces. `pkg list` used to die on a network error while answering a question about `/var/lib/pkg`, which also made a configured-but-down repo worse off than one never configured.
-- **`--collapse` is an ordered knob, not a pair of booleans.** `sets` (default) > `main` > `none`, each subsuming the one below. It is a human-presentation flag: JSON is always the flat per-subpkg list and always carries `covered_by` plus the set summaries, because attribution never removes a row and so must not depend on how a human wanted the output shaped. `--all` defaults to `main` -- your selection roots explain your machine, not the chain's catalogue.
+- **`--collapse` is an ordered knob, not a pair of booleans.** `roots` (the default for the installed listing) > `sets` > `main` > `none`, each subsuming the one below. JSON is always the flat per-subpkg list and always carries `covered_by` plus the set summaries, because attribution never removes a row and so must not depend on how a human wanted the output shaped. `--all` defaults to `main` -- your selection roots explain your machine, not the chain's catalogue -- and refuses `roots` outright rather than degrading it, since there is no honest answer for it over a catalogue nothing was installed from.
+- **The two upper notches belong to `list` alone.** `sets` and `roots` explain an *installed* set from the selection roots that produced it, and no other listing is holding that question: a transaction plan, a compose closure and a search result are about packages. Asked of one of those, they are refused by name, for the same reason `--collapse=roots --all` is -- degrading them to `main` would report a collapse the operator did not get.
 
 ## Local builds: `pkg build`
 
@@ -220,6 +225,7 @@ A `.pkgtar` arrives as a file and installs onto *this system*, recorded in pkg-s
 - All operations have a `--dry-run` mode (operates on Plan, not Apply).
 - All operations exit non-zero on failure with a clear stderr message.
 - `--json` output is stable and documented.
+- Presentation flags reshape output and nothing else. `--collapse` and `-v`/`-vv`/`-vvv` change no behaviour, no exit code and no counted quantity, and neither touches `--json`.
 
 ## Test requirements
 
