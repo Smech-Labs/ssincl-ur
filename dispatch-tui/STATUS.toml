@@ -3,8 +3,27 @@ api_stable = false
 spec = "docs/components/dispatch-tui.md"
 progress_pct = 92
 last_invocation_works = true
-last_updated = "2026-09-14"
+last_updated = "2026-09-19"
 notes = """
+2026-09-19 (services tab: oneshots and timers; maintainer-asked, from the
+repo-mirror work, so this is a cross-lane edit by the repo-server side):
+
+dispatch-repo-mirror.service showed as "starting" for the entire length of a
+push -- systemd reports a Type=oneshot as activating until it exits, and a
+mirror push runs for hours. It now reads "working" (green) when Type=oneshot
+is activating; a Type=simple daemon still reads "starting".
+
+discover() also scans *.timer, so a timer with the Ur Project description
+gets its own row: "waiting" when armed, "disabled" when the unit file is not
+enabled, "inactive" when enabled but stopped. That is the question the
+service row cannot answer -- an idle oneshot looks identical whether a timer
+fires it every 5 minutes or nothing ever will. Unit gains service_type and
+file_state (Type, UnitFileState), and a timer keeps its .timer suffix in the
+name column so it never collides with its service.
+
+Tests: 2 added in tests/services_ops.rs. Checked live against
+dispatch-repo-mirror (service activating/oneshot, timer active/enabled).
+
 2026-09-14 (a repo retraction cannot match):
 
 The first live sweep, run with the installed pre-retraction binary, found

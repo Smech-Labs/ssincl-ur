@@ -294,11 +294,15 @@ impl Services {
 
 fn state_colour(s: State) -> &'static str {
     match s {
-        State::Running => term::GREEN,
+        State::Running | State::Working => term::GREEN,
         State::Failed => term::RED,
+        // An armed timer is the healthy resting state of everything it
+        // starts, so it reads like a running daemon.
+        State::Waiting => term::GREEN,
         // A oneshot that completed, and a unit that was never meant to be
-        // up, are both fine. Neither is news.
-        State::Exited | State::Inactive => term::GREY,
+        // up, are both fine. Neither is news. A disabled timer is a
+        // deliberate choice, not a fault.
+        State::Exited | State::Inactive | State::Disabled => term::GREY,
         State::Starting | State::Stopping | State::Unknown => "",
     }
 }

@@ -20,7 +20,7 @@ const MARKER: &str = "Ur Project";
 
 const PROPERTIES: &str = "Id,Description,LoadState,ActiveState,SubState,\
                           ActiveEnterTimestampMonotonic,MainPID,NRestarts,Result,\
-                          ConditionResult";
+                          ConditionResult,Type,UnitFileState";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unit {
@@ -38,6 +38,10 @@ pub struct Unit {
     /// Whether the last start attempt passed the unit's `Condition*=`
     /// checks. `false` means systemd skipped it rather than running it.
     pub condition_met: bool,
+    /// A service's `Type=`. Empty for a timer.
+    pub service_type: String,
+    /// `enabled`, `disabled`, `static`, ... as the unit file is installed.
+    pub file_state: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +49,14 @@ pub enum State {
     Running,
     /// Active but not running: a oneshot that completed. Normal.
     Exited,
+    /// A `Type=oneshot` job doing its work. systemd calls this activating
+    /// for however long the job takes, which for an hours-long one reads as
+    /// a daemon stuck on startup.
+    Working,
+    /// A timer armed and counting down. Its service is idle by design.
+    Waiting,
+    /// A timer that is installed but not enabled, so nothing will fire it.
+    Disabled,
     Failed,
     Inactive,
     Starting,
@@ -57,6 +69,9 @@ impl State {
         match self {
             State::Running => "running",
             State::Exited => "exited",
+            State::Working => "working",
+            State::Waiting => "waiting",
+            State::Disabled => "disabled",
             State::Failed => "failed",
             State::Inactive => "inactive",
             State::Starting => "starting",
@@ -67,7 +82,20 @@ impl State {
 }
 
 impl Unit {
+    /// A timer rather than a service.
+    pub fn is_timer(&self) -> bool {
+        self.id.ends_with(".timer")
+    }
+
     pub fn state(&self) -> State {
+        if self.is_timer() {
+            return match (self.active.as_str(), self.file_state.as_str()) {
+                ("active", _) => State::Waiting,
+                ("failed", _) => State::Failed,
+                (_, "disabled") => State::Disabled,
+                _ => State::Inactive,
+            };
+        }
         match (self.active.as_str(), self.sub.as_str()) {
             ("active", "running") => State::Running,
             // A `Type=oneshot` provisioning unit sits at active/exited for
@@ -75,6 +103,10 @@ impl Unit {
             ("active", _) => State::Exited,
             ("failed", _) => State::Failed,
             ("inactive", _) => State::Inactive,
+            // A oneshot is "activating" for its whole run, which can be
+            // hours for a mirror push. That is the job working, not a
+            // daemon failing to come up.
+            ("activating", _) if self.service_type == "oneshot" => State::Working,
             ("activating", _) => State::Starting,
             ("deactivating", _) => State::Stopping,
             _ => State::Unknown,
@@ -95,7 +127,8 @@ impl Unit {
         self.state() == State::Failed && !self.condition_met
     }
 
-    /// Short name, without the `.service`.
+    /// Short name, without the `.service`. A timer keeps its suffix, so a
+    /// timer and the service it starts do not show as the same row.
     pub fn short(&self) -> &str {
         self.id.strip_suffix(".service").unwrap_or(&self.id)
     }
@@ -237,6 +270,7 @@ pub fn units() -> Result<Vec<Unit>, Error> {
 fn discover() -> Result<Vec<String>, Error> {
     let out = systemctl(&[
         "*.service".to_string(),
+        "*.timer".to_string(),
         "--property=Id,Description".to_string(),
         "--no-pager".to_string(),
     ])?;
@@ -317,6 +351,8 @@ fn build(block: &[(&str, &str)]) -> Option<Unit> {
         restarts: get("NRestarts").parse().unwrap_or(0),
         active_since_us: get("ActiveEnterTimestampMonotonic").parse().unwrap_or(0),
         condition_met: get("ConditionResult") != "no",
+        service_type: get("Type").to_string(),
+        file_state: get("UnitFileState").to_string(),
     })
 }
 

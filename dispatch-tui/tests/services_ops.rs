@@ -212,3 +212,40 @@ fn a_unit_with_no_socket_in_either_home_is_not_listed_as_one() {
     let socks = services::sockets(&layout, &["upstream-watcher".to_string()]);
     assert!(socks.is_empty(), "{socks:?}");
 }
+
+// A Type=oneshot job is "activating" for as long as it runs, which for a
+// repo mirror push is hours. Reported as "starting" it reads like a daemon
+// that cannot come up, and an operator waits for something that is working.
+#[test]
+fn a_oneshot_doing_its_work_is_working_not_starting() {
+    let oneshot = services::parse_show(
+        "Id=x.service\nActiveState=activating\nSubState=start\nType=oneshot\n",
+    );
+    assert_eq!(oneshot[0].state().word(), "working");
+
+    let daemon =
+        services::parse_show("Id=y.service\nActiveState=activating\nSubState=start\nType=simple\n");
+    assert_eq!(daemon[0].state().word(), "starting");
+}
+
+// A timer says whether anything will fire its service at all, which is the
+// question its service cannot answer: an idle oneshot looks the same whether
+// it runs every 5 minutes or never again.
+#[test]
+fn a_timer_reads_as_armed_or_disabled() {
+    let cases = [
+        ("active", "enabled", "waiting"),
+        ("inactive", "disabled", "disabled"),
+        ("inactive", "enabled", "inactive"),
+        ("failed", "enabled", "failed"),
+    ];
+    for (active, file_state, want) in cases {
+        let u = services::parse_show(&format!(
+            "Id=t.timer\nActiveState={active}\nSubState=z\nUnitFileState={file_state}\n"
+        ));
+        assert!(u[0].is_timer());
+        assert_eq!(u[0].state().word(), want, "{active}/{file_state}");
+        // A timer keeps its suffix, so it never collides with its service.
+        assert_eq!(u[0].short(), "t.timer");
+    }
+}
