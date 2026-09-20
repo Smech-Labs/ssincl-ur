@@ -582,6 +582,100 @@ unused-probe = ["--should-not-reach-anyone"]
     assert_eq!(b[0].4, vec!["-DBUILD_TESTING=OFF".to_string()]);
 }
 
+/// Records the package identity each probe is handed. Separate from
+/// [`RecordingProbe`] so the identity assertions do not widen the tuple
+/// every other test of that probe matches on.
+struct IdentityProbe {
+    seen: Arc<Mutex<Vec<(String, String, String)>>>,
+}
+
+impl Probe for IdentityProbe {
+    fn name(&self) -> &str {
+        "cmake"
+    }
+    fn applies(&self, _src: &Path) -> bool {
+        true
+    }
+    fn owned_files(&self, _src: &Path) -> Vec<PathPattern> {
+        Vec::new()
+    }
+    fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
+        self.seen.lock().unwrap().push((
+            env.pkg_name.clone(),
+            env.pkg_version.clone(),
+            env.pkg_release.clone(),
+        ));
+        BuildPlan {
+            source_tree: source_tree.to_path_buf(),
+            phases: vec![
+                Phase::Configure(Command::new("/usr/bin/true")),
+                Phase::Install(marker_install(&env.staging, "cmake")),
+            ],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
+            net: NetMode::None,
+            sysroot: None,
+            work_dir: None,
+        }
+    }
+}
+
+#[test]
+fn run_routes_recipe_identity_into_buildenv() {
+    // The plumbing behind $pkg_name/$pkg_version/$pkg_release: the
+    // pipeline resolves the identity once and hands it to every probe.
+    // Written out rather than via write_recipe_at because that helper
+    // pins release = 1, which a hardcoded release would satisfy.
+    let tmp = tempdir().unwrap();
+    let tree_root = tmp.path().join("tree");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
+    let sha = plant_cache(&cache_root, &archive);
+    write(
+        &tree_root.join("recipe.toml"),
+        &format!(
+            r#"[recipe]
+name = "identity-demo"
+version = "4.5.6"
+release = 7
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://example.invalid/x.tar.gz"
+sha256 = "{sha}"
+"#
+        ),
+    );
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(IdentityProbe { seen: seen.clone() })];
+    let config = RunConfig {
+        work_root: tmp.path().join("work"),
+        cache_root,
+        scratch_base: None,
+        sysroot: None,
+        identity_hint: None,
+        closure_manifests: Vec::new(),
+        seccomp: autobuilder_core::SeccompDenyAction::Fatal,
+        strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
+        cve_journal_path: None,
+    };
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let _ = run(&tree, &probes, &config, None).expect("run should succeed");
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen[0],
+        (
+            "identity-demo".to_string(),
+            "4.5.6".to_string(),
+            "7".to_string()
+        )
+    );
+}
+
 #[test]
 fn run_best_probe_wins_runs_only_the_winner() {
     let tmp = tempdir().unwrap();
