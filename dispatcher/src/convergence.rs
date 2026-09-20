@@ -83,6 +83,22 @@ pub struct ConvergencePlan {
     /// surfaced here rather than left as a silent `blocked` stall. Each
     /// inner vec is one cycle, rotated to start at its smallest name.
     pub cycles: Vec<Vec<RecipeName>>,
+    /// Blocked recipes that could still be dispatched by letting them
+    /// link floor copies of the registry-mates they wait on, cheapest
+    /// first. Only consulted when the round is otherwise wedged (see
+    /// [`select_dispatch`]); building against the floor is what costs a
+    /// round, so it is the escape hatch, never the default.
+    pub floor_rescuable: Vec<FloorRescue>,
+}
+
+/// A blocked recipe and the registry-mate link deps it would have to
+/// take from the floor to build now. `borrowed` is the price: each one
+/// is a dep this round will rebuild, so the artifact links a stale copy
+/// and needs rebuilding once the real one lands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FloorRescue {
+    pub name: RecipeName,
+    pub borrowed: Vec<RecipeName>,
 }
 
 /// Partition `recipes` using `is_built`. A recipe is *buildable now*
@@ -138,7 +154,19 @@ where
     let by_name: BTreeMap<&RecipeName, &PlanInput<'_>> =
         recipes.iter().map(|r| (r.name, r)).collect();
 
-    let satisfied = |d: &RecipeName| built_set.contains(d) || is_available(d);
+    // A link dep this registry builds itself is satisfied only by a
+    // build from *this* round. The floor holds a copy of every recipe in
+    // a buildroot round, so consulting it for a registry-mate marks the
+    // whole set buildable at once, collapsing the build order to
+    // whatever the tie-break says -- and every recipe that then linked a
+    // floor copy needs rebuilding when the real dep lands, which is what
+    // spends rounds. `is_available` is for a dep that lives in a
+    // *consumed* registry and is never built here (clang -> llvm); that
+    // is the only case it answers for now. Host-only (tool) edges keep
+    // the loose rule: a tool is not linked into the artifact, and the
+    // seed/floor copy standing in is what breaks the bootstrap cycles.
+    let external = |d: &RecipeName| !by_name.contains_key(d);
+    let satisfied = |d: &RecipeName| built_set.contains(d) || (external(d) && is_available(d));
 
     let mut plan = ConvergencePlan::default();
     for r in recipes {
@@ -155,13 +183,83 @@ where
             plan.buildable.push(r.name.clone());
         } else {
             plan.blocked.push(r.name.clone());
+            // Rescuable when a floor copy exists for every link dep it
+            // still waits on, and only those hold it. A dep with no floor
+            // copy is not rescuable at any price.
+            let mut borrowed: Vec<RecipeName> =
+                r.build_deps.iter().filter(|d| !satisfied(d)).cloned().collect();
+            borrowed.sort();
+            borrowed.dedup();
+            if host_ok && !borrowed.is_empty() && borrowed.iter().all(&is_available) {
+                plan.floor_rescuable.push(FloorRescue { name: r.name.clone(), borrowed });
+            }
         }
     }
     plan.cycles = find_needed_cycles(&by_name, &satisfied);
-    plan.buildable.sort();
+
+    // Dispatch order: tallest stack of waiting dependents first, so the
+    // long pole starts early instead of whenever its letter comes up.
+    // Name breaks ties, so a pass stays deterministic.
+    let heights = dependent_heights(&by_name);
+    let height_of = |n: &RecipeName| heights.get(n).copied().unwrap_or(0);
+    plan.buildable.sort_by(|a, b| height_of(b).cmp(&height_of(a)).then_with(|| a.cmp(b)));
+    // Cheapest lie first: fewest floor-borrowed deps, then tallest, then name.
+    plan.floor_rescuable.sort_by(|a, b| {
+        a.borrowed
+            .len()
+            .cmp(&b.borrowed.len())
+            .then_with(|| height_of(&b.name).cmp(&height_of(&a.name)))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     plan.blocked.sort();
     plan.built.sort();
     plan
+}
+
+/// Longest chain of in-registry link-dep *dependents* behind each
+/// recipe: 0 for one nothing links, else 1 + the tallest consumer.
+/// Computed over the whole recipe set, not just the unbuilt ones, so a
+/// recipe's dispatch priority does not shift as the round fills in.
+/// Cycle-safe by truncating a back edge to 0, which makes the number a
+/// priority heuristic rather than an exact longest path inside a cycle
+/// -- it orders work, it never decides what is buildable.
+fn dependent_heights<'a>(
+    by_name: &BTreeMap<&'a RecipeName, &PlanInput<'a>>,
+) -> BTreeMap<&'a RecipeName, u32> {
+    let mut consumers: BTreeMap<&'a RecipeName, Vec<&'a RecipeName>> = BTreeMap::new();
+    for (&name, input) in by_name.iter() {
+        for dep in input.build_deps.iter() {
+            if let Some((&key, _)) = by_name.get_key_value(dep) {
+                consumers.entry(key).or_default().push(name);
+            }
+        }
+    }
+    fn height<'a>(
+        node: &'a RecipeName,
+        consumers: &BTreeMap<&'a RecipeName, Vec<&'a RecipeName>>,
+        memo: &mut BTreeMap<&'a RecipeName, u32>,
+        on_path: &mut BTreeSet<&'a RecipeName>,
+    ) -> u32 {
+        if let Some(&h) = memo.get(node) {
+            return h;
+        }
+        if !on_path.insert(node) {
+            return 0;
+        }
+        let h = consumers
+            .get(node)
+            .map(|cs| cs.iter().map(|c| 1 + height(c, consumers, memo, on_path)).max().unwrap_or(0))
+            .unwrap_or(0);
+        on_path.remove(node);
+        memo.insert(node, h);
+        h
+    }
+    let mut memo: BTreeMap<&'a RecipeName, u32> = BTreeMap::new();
+    let mut on_path: BTreeSet<&'a RecipeName> = BTreeSet::new();
+    for &node in by_name.keys() {
+        height(node, &consumers, &mut memo, &mut on_path);
+    }
+    memo
 }
 
 /// Deadlock cycles in the `needed` (link) subgraph among recipes that
@@ -1006,10 +1104,21 @@ where
 /// From a plan + the job guards, pick the recipes to dispatch this
 /// pass: buildable, not in flight, and not held by the failure backoff
 /// (see [`backoff_verdict`]), capped at `budget`. Preserves the plan's
-/// name-sorted order so dispatch is deterministic. `now` is the
-/// current unix second (the timed-retry clock); `current_nvr` and
-/// `current_fingerprint` return a recipe's present N-V-R and
-/// dependency-closure fingerprint.
+/// dispatch order (tallest dependent stack first, name breaking ties)
+/// so a pass is deterministic. `now` is the current unix second (the
+/// timed-retry clock); `current_nvr` and `current_fingerprint` return a
+/// recipe's present N-V-R and dependency-closure fingerprint.
+///
+/// When that set is empty the round is wedged -- a needed-dep cycle, or
+/// a low recipe whose failures are exhausted with its whole subtree
+/// behind it -- and convergence would otherwise stall forever. Only
+/// then does it fall back to [`ConvergencePlan::floor_rescuable`] and
+/// take **one** recipe, the one borrowing fewest deps from the floor.
+/// One, because a rescue builds against a copy this round will replace,
+/// so it buys liveness at the cost of a rebuild: take the cheapest and
+/// re-plan rather than lying wholesale. Held back while anything is in
+/// flight or merely awaiting a timed retry -- both mean waiting still
+/// makes progress, and waiting is always cheaper than a stale build.
 pub fn select_dispatch<N, P>(
     plan: &ConvergencePlan,
     guards: &JobGuards,
@@ -1023,7 +1132,8 @@ where
     N: Fn(&RecipeName) -> Option<(String, u64)>,
     P: Fn(&RecipeName) -> Option<String>,
 {
-    plan.buildable
+    let ready: Vec<RecipeName> = plan
+        .buildable
         .iter()
         .filter(|r| {
             matches!(
@@ -1033,7 +1143,29 @@ where
         })
         .take(budget)
         .cloned()
-        .collect()
+        .collect();
+    if !ready.is_empty() || budget == 0 || !guards.in_flight.is_empty() {
+        return ready;
+    }
+    let awaiting_retry = plan.buildable.iter().any(|r| {
+        matches!(
+            backoff_verdict(r, guards, now, cfg, &current_nvr, &current_fingerprint),
+            Verdict::Suppressed(SuppressReason::AwaitingRetry { .. })
+        )
+    });
+    if awaiting_retry {
+        return ready;
+    }
+    plan.floor_rescuable
+        .iter()
+        .find(|c| {
+            matches!(
+                backoff_verdict(&c.name, guards, now, cfg, &current_nvr, &current_fingerprint),
+                Verdict::Ready
+            )
+        })
+        .map(|c| vec![c.name.clone()])
+        .unwrap_or_default()
 }
 
 /// The buildable recipes the failure backoff is holding out of
@@ -1741,6 +1873,207 @@ mod tests {
         assert!(
             matches!(v, Verdict::Ready),
             "consecutive == cap must still get its retry, not be suppressed"
+        );
+    }
+
+    /// The buildroot-round case this ordering exists for. `python` links
+    /// `zlib`, both are recipes of this registry, and the floor (the
+    /// previous round) holds a copy of everything. The floor copy must
+    /// NOT satisfy the link edge: if it did, both would be buildable at
+    /// once, the name tie-break would put `python` first, and it would
+    /// link the stale zlib and need rebuilding next round.
+    #[test]
+    fn a_floor_copy_does_not_satisfy_a_registry_mate_link_dep() {
+        let g = Graph::new(&[("python", &["zlib"]), ("zlib", &[])]);
+        let p = plan_with_available(&g.inputs(), |_| false, |_| true);
+        assert_eq!(p.buildable, names(&["zlib"]), "zlib must build before its consumer");
+        assert_eq!(p.blocked, names(&["python"]));
+        // ... and python is rescuable, at the price of one borrowed dep.
+        assert_eq!(p.floor_rescuable.len(), 1);
+        assert_eq!(p.floor_rescuable[0].name, RecipeName::from("python"));
+        assert_eq!(p.floor_rescuable[0].borrowed, names(&["zlib"]));
+    }
+
+    /// The contrast: a host-only (tool) edge still takes the floor copy.
+    /// A tool is not linked into the artifact, so a stale one costs
+    /// nothing, and keeping this edge loose is what breaks bootstrap
+    /// cycles. Tightening it alongside the link edge would deadlock the
+    /// toolchain.
+    #[test]
+    fn a_host_only_dep_still_relaxes_to_the_floor() {
+        let a = RecipeName::from("a");
+        let b = RecipeName::from("b");
+        let host_a = names(&["a"]);
+        let empty: Vec<RecipeName> = Vec::new();
+        let inputs = vec![
+            PlanInput { name: &a, build_deps: &empty, host_deps: &empty },
+            PlanInput { name: &b, build_deps: &empty, host_deps: &host_a },
+        ];
+        let p = plan_with_available(&inputs, |_| false, |_| true);
+        assert_eq!(p.buildable, names(&["a", "b"]));
+        assert!(p.blocked.is_empty());
+    }
+
+    /// A dep with no floor copy is not rescuable at any price -- there is
+    /// nothing to fall back to.
+    #[test]
+    fn a_dep_with_no_floor_copy_is_not_rescuable() {
+        let g = Graph::new(&[("python", &["zlib"]), ("zlib", &[])]);
+        let p = plan_with_available(&g.inputs(), |_| false, |_| false);
+        assert_eq!(p.blocked, names(&["python"]));
+        assert!(p.floor_rescuable.is_empty());
+    }
+
+    /// Dispatch order is by how much work waits behind a recipe, not by
+    /// name. `zlib` is last alphabetically and gates a three-deep stack;
+    /// `aaa` is first alphabetically and gates nothing. zlib goes first.
+    #[test]
+    fn dispatch_order_puts_the_tallest_dependent_stack_first() {
+        let g = Graph::new(&[
+            ("aaa", &[]),
+            ("zlib", &[]),
+            ("python", &["zlib"]),
+            ("meson", &["python"]),
+        ]);
+        let p = plan_with_available(&g.inputs(), |_| false, |_| false);
+        assert_eq!(p.buildable, names(&["zlib", "aaa"]), "tall pole before the leaf");
+    }
+
+    /// Two recipes gating nothing sort by name -- the tie-break keeps a
+    /// pass deterministic.
+    #[test]
+    fn equal_height_recipes_fall_back_to_name_order() {
+        let g = Graph::new(&[("b", &[]), ("a", &[]), ("c", &[])]);
+        let p = plan_with_available(&g.inputs(), |_| false, |_| false);
+        assert_eq!(p.buildable, names(&["a", "b", "c"]));
+    }
+
+    /// Rescue ranks by how much each borrower lies: `one` takes a single
+    /// dep from the floor, `two` takes a pair, so `one` is offered first.
+    #[test]
+    fn rescue_is_ranked_by_how_much_it_borrows() {
+        // x and y are mutually cyclic with one/two so nothing is buildable.
+        let g = Graph::new(&[
+            ("x", &["two"]),
+            ("y", &["two"]),
+            ("one", &["x"]),
+            ("two", &["one", "y"]),
+        ]);
+        let p = plan_with_available(&g.inputs(), |_| false, |_| true);
+        assert!(p.buildable.is_empty(), "a pure link cycle has no buildable member");
+        let ranked: Vec<(&str, usize)> = p
+            .floor_rescuable
+            .iter()
+            .map(|c| (c.name.as_str(), c.borrowed.len()))
+            .collect();
+        assert_eq!(ranked.first().map(|(_, n)| *n), Some(1), "cheapest lie first");
+        assert!(ranked.windows(2).all(|w| w[0].1 <= w[1].1), "ranked ascending: {ranked:?}");
+    }
+
+    /// A wedged round dispatches exactly one rescue -- the cheapest --
+    /// rather than lying wholesale, then re-plans.
+    #[test]
+    fn a_wedged_round_dispatches_one_cheapest_rescue() {
+        let plan = ConvergencePlan {
+            buildable: Vec::new(),
+            floor_rescuable: vec![
+                FloorRescue { name: RecipeName::from("cheap"), borrowed: names(&["z"]) },
+                FloorRescue { name: RecipeName::from("dear"), borrowed: names(&["y", "z"]) },
+            ],
+            ..Default::default()
+        };
+        let guards = JobGuards { in_flight: BTreeSet::new(), failed: BTreeMap::new() };
+        let nvr = nvr_table(&[("cheap", "1.0", 1), ("dear", "1.0", 1)]);
+        let fp = fp_table(&[]);
+        let now = unix("2026-05-26T00:00:00Z");
+        assert_eq!(
+            select_dispatch(&plan, &guards, 9, now, &TEST_CFG, &nvr, &fp),
+            names(&["cheap"]),
+            "one rescue at a time, even with budget to spare"
+        );
+    }
+
+    /// Rescue is held while anything real is still running: an in-flight
+    /// build may land the very dep the blocked set is waiting on.
+    #[test]
+    fn rescue_is_held_while_a_build_is_in_flight() {
+        let plan = ConvergencePlan {
+            buildable: Vec::new(),
+            floor_rescuable: vec![FloorRescue {
+                name: RecipeName::from("cheap"),
+                borrowed: names(&["z"]),
+            }],
+            ..Default::default()
+        };
+        let guards = JobGuards {
+            in_flight: ["zlib"].iter().map(|s| s.to_string()).collect(),
+            failed: BTreeMap::new(),
+        };
+        let nvr = nvr_table(&[("cheap", "1.0", 1)]);
+        let fp = fp_table(&[]);
+        let now = unix("2026-05-26T00:00:00Z");
+        assert!(select_dispatch(&plan, &guards, 9, now, &TEST_CFG, &nvr, &fp).is_empty());
+    }
+
+    /// Rescue is held while a buildable recipe is merely awaiting its
+    /// timed retry -- waiting still makes progress, and waiting is
+    /// cheaper than a stale build. Once that failure is exhausted the
+    /// wait is pointless and the rescue goes out.
+    #[test]
+    fn rescue_waits_for_a_pending_retry_but_not_an_exhausted_one() {
+        let mut failed = BTreeMap::new();
+        failed.insert("zlib".to_string(), fg("1.0", 1, "fpz", 1, "2026-05-26T00:00:00Z"));
+        let plan = ConvergencePlan {
+            buildable: names(&["zlib"]),
+            floor_rescuable: vec![FloorRescue {
+                name: RecipeName::from("python"),
+                borrowed: names(&["zlib"]),
+            }],
+            ..Default::default()
+        };
+        let guards = JobGuards { in_flight: BTreeSet::new(), failed };
+        let nvr = nvr_table(&[("zlib", "1.0", 1), ("python", "1.0", 1)]);
+        let fp = fp_table(&[("zlib", "fpz")]);
+        let now = unix("2026-05-26T00:00:00Z") + 10;
+        assert!(
+            select_dispatch(&plan, &guards, 9, now, &TEST_CFG, &nvr, &fp).is_empty(),
+            "a retry is coming -- wait for it rather than build stale"
+        );
+
+        // Same shape, but zlib's failures are past the cap: no retry is
+        // coming, so the round would stall forever without the rescue.
+        let mut exhausted = BTreeMap::new();
+        exhausted.insert(
+            "zlib".to_string(),
+            fg("1.0", 1, "fpz", TEST_CFG.max_auto_retries + 1, "2026-05-26T00:00:00Z"),
+        );
+        let guards = JobGuards { in_flight: BTreeSet::new(), failed: exhausted };
+        assert_eq!(
+            select_dispatch(&plan, &guards, 9, now, &TEST_CFG, &nvr, &fp),
+            names(&["python"]),
+            "nothing left to wait for -- rescue keeps the round alive"
+        );
+    }
+
+    /// Rescue never preempts real work: with something genuinely ready,
+    /// the rescue set is not touched.
+    #[test]
+    fn rescue_never_preempts_a_ready_recipe() {
+        let plan = ConvergencePlan {
+            buildable: names(&["zlib"]),
+            floor_rescuable: vec![FloorRescue {
+                name: RecipeName::from("python"),
+                borrowed: names(&["zlib"]),
+            }],
+            ..Default::default()
+        };
+        let guards = JobGuards { in_flight: BTreeSet::new(), failed: BTreeMap::new() };
+        let nvr = nvr_table(&[("zlib", "1.0", 1), ("python", "1.0", 1)]);
+        let fp = fp_table(&[]);
+        let now = unix("2026-05-26T00:00:00Z");
+        assert_eq!(
+            select_dispatch(&plan, &guards, 9, now, &TEST_CFG, &nvr, &fp),
+            names(&["zlib"])
         );
     }
 }

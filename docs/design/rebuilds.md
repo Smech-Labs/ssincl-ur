@@ -136,6 +136,61 @@ The planner is pure: registry + stage-repo state in, a set of recipes
 to dispatch out. It never promotes (the human gate on what enters the
 registry is untouched) and never deletes.
 
+#### What a floor copy does and does not satisfy
+
+A registry that floors on another (a buildroot round on its
+predecessor, `base`/`common` on the blessed `N.5`) can see a copy of a
+dep in the floor chain. That copy satisfies a build-dep only when the
+dep is **not itself a recipe of the registry being converged**:
+
+- **Link (`needed`) dep that is a registry-mate** -- the floor copy does
+  *not* satisfy it. The dep is linked into the artifact and this round
+  is about to rebuild it, so accepting the floor copy produces an
+  artifact that must be rebuilt again once the real one lands.
+- **Link dep from a *consumed* registry** (`clang` -> `llvm`) -- the
+  floor copy satisfies it. It is never built here, so waiting is a
+  deadlock, not an ordering.
+- **Host-only (tool) dep** -- the floor or stage0 seed copy satisfies
+  it, registry-mate or not. A tool is not linked into the artifact, and
+  keeping this edge loose is what breaks the bootstrap cycles
+  (`libxcrypt` host-needs `perl`, `perl` links `libxcrypt`).
+
+The distinction is load-bearing for a buildroot round, where the floor
+holds a copy of *every* recipe. Consulting it for registry-mates marks
+the whole set buildable in pass one, which erases the build order: over
+the 92-recipe buildroot registry that left 73 of 137 link edges (53%)
+built against a stale floor copy, each one costing a further round to
+wash out. Honouring the rule gives a 7-wave order with no stale link
+edge at all.
+
+#### Dispatch order
+
+The buildable set is ordered by **how much work waits behind each
+recipe** -- the longest chain of link-dep dependents -- highest first,
+with name breaking ties so a pass stays deterministic. The long pole
+starts early instead of whenever its letter comes up. Ordering by name
+alone is what the tie-break is for, not a scheduling policy.
+
+Weighting that height by measured build duration (so a two-hour root
+outranks an equally-deep but cheap one) is a later refinement; the
+structural height needs no build history and is available on the first
+pass over a registry.
+
+#### When the round is wedged
+
+Honouring the link rule means a round can stall with nothing buildable:
+a `needed`-dep cycle, or a low recipe whose failures are exhausted with
+its whole subtree behind it. Only then does the planner fall back to
+the recipes it can rescue by letting them link floor copies of the
+registry-mates they wait on, ranked by how many deps each must borrow,
+and dispatch **one** -- the cheapest. One, because a rescue buys
+liveness at the price of a rebuild: take the smallest and re-plan
+rather than lying wholesale. The fallback is held while any build is in
+flight or any recipe is merely awaiting a timed retry, since both mean
+waiting still makes progress, and waiting is always cheaper than a
+stale build. A dep with no floor copy at all is not rescuable at any
+price.
+
 ### The driver
 
 Two callers share that planner:

@@ -4,6 +4,27 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-15"
 notes = """
+2026-09-20 (convergence dispatch order): the planner no longer lets a
+floor copy satisfy a link dep the registry builds itself. In a buildroot
+round the floor holds every recipe, so the old rule marked all 92
+buildable in pass one and the name tie-break became the whole build
+order -- 73 of 137 link edges (53%) built against stale floor copies,
+each costing another round. Link deps from a consumed registry
+(clang -> llvm) and host-only tool deps keep the loose rule; the
+bootstrap cycles depend on the host one. Buildable is now ordered by
+dependent height (longest chain of link-dep consumers) with name as the
+tie-break, so the long pole starts first. Replayed over the live
+buildroot registry: 7 waves, 0 stale link edges, wave 1 led by pkgconf /
+kernel-headers / ncurses / gmp / openssl / xz / zlib instead of acl /
+attr / audit / autoconf. New `ConvergencePlan::floor_rescuable` is the
+escape hatch for a wedged round (needed-dep cycle, or an exhausted
+failure with its subtree behind it): select_dispatch dispatches one
+cheapest borrower, and only when nothing is in flight and nothing is
+awaiting a timed retry. Not exercised by the buildroot graph, which is
+an acyclic DAG. Duration-weighted height deferred -- structural height
+needs no build history. Rules documented in docs/design/rebuilds.md
+"The planner"; 10 new tests, dispatcher suite 517 lib green.
+
 2026-09-15 (the packages install everything make install does): the producer
 recipes stage their crate's contrib/ payload in `[build] post_install`,
 mirroring the root Makefile's install-aux loop line for line with its
