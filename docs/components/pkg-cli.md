@@ -2,7 +2,7 @@
 
 **Layer:** CLI
 **Sizing:** S (~2 weeks MVP, +continuous)
-**Status:** Not started
+**Status:** Implementing -- `api_stable = false`, ~89% (see [`STATUS.toml`](../../pkg-cli/STATUS.toml))
 
 ## Purpose
 
