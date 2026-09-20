@@ -4,6 +4,23 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-18"
 notes = """
+2026-09-20 (queue, not a split): a live push of Sandcastle/Base at streams=16
+was down to 4 rsyncs with 38 GiB left -- the static round-robin split gave each
+stream a fixed share, and on an incremental push most shares had nothing to
+send, so the streams holding the remaining shards carried the tail alone.
+The content step now hands chunks out through a shared queue
+(drain_queue), so a stream that finishes takes the next chunk. Chunks rather
+than single units (CHUNKS_PER_STREAM = 8) to keep dynamism without an ssh
+handshake per shard: a repo has thousands of units and an incremental push
+would otherwise open thousands of connections to send nothing. Tests: 3 unit
+tests on the queue (every unit once, concurrency capped, stops at the first
+error), 1 on chunking; checked live-style with a PATH wrapper (16 rsync runs,
+peak 7 concurrent at streams=7).
+
+Not changed: repos are still pushed one after another, so Sandcastle/Common
+waits for Base. Two repos at once would split the same uplink and interleave
+two flips.
+
 2026-09-19 (parallel content): measured over the producer Starlink uplink, IPv6
 bytes only (the interface counter carries LAN traffic too): 1 stream about
 2.5 Mbit/s, 2 about 5.3, 3 about 6.1, 4 about 8. Each flow is capped well below

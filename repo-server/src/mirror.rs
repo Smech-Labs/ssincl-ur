@@ -398,37 +398,30 @@ impl Mirror {
                 stderr: format!("the directories-only pass sent {f}; the streams would not be parallel"),
             });
         }
-        let buckets = partition(content_units(&self.src)?, self.streams.max(1));
+        // A shared queue of chunks, not a split: most of a repo is usually
+        // already on the destination, so a static split leaves a few streams
+        // carrying everything left while the rest exit early. Chunks rather
+        // than single units so an incremental push does not pay an ssh
+        // handshake per shard.
+        let chunks = chunk_units(content_units(&self.src)?, self.streams);
         let mut lists = Vec::new();
-        for (i, units) in buckets.iter().enumerate() {
+        for (i, chunk) in chunks.iter().enumerate() {
             let list = chain.staging.join(format!("content-{i}.list"));
-            let body: String = units.iter().map(|u| format!("{u}\n")).collect();
+            let body: String = chunk.iter().map(|u| format!("{u}\n")).collect();
             std::fs::write(&list, body).map_err(io(&list))?;
-            lists.push(format!("--files-from={}", list.display()));
+            lists.push(list.display().to_string());
         }
-        let outputs: Vec<Result<String, MirrorError>> = std::thread::scope(|s| {
-            let handles: Vec<_> = lists
-                .iter()
-                .map(|from| {
-                    let (src, dst) = (&src, &dst);
-                    s.spawn(move || {
-                        let args = [
-                            n,
-                            &["-a", "-r", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD],
-                            EXCLUDES,
-                            &[from.as_str()],
-                        ]
-                        .concat();
-                        self.rsync("content", &args, &[src, dst])
-                    })
-                })
-                .collect();
-            handles.into_iter().map(|h| h.join().expect("rsync thread")).collect()
-        });
-        let mut sent = 0;
-        for out in outputs {
-            sent += file_lines(&out?).len();
-        }
+        let sent = drain_queue(lists, self.streams, |list| {
+            let from = format!("--files-from={list}");
+            let args = [
+                n,
+                &["-a", "-r", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD],
+                EXCLUDES,
+                &[from.as_str()],
+            ]
+            .concat();
+            Ok(file_lines(&self.rsync("content", &args, &[&src, &dst])?).len())
+        })?;
         let meta = self.rsync(
             "metadata",
             &[n, &["-a", "--checksum", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD]].concat(),
@@ -691,16 +684,69 @@ fn content_units(src: &Path) -> Result<Vec<String>, MirrorError> {
     Ok(units)
 }
 
-/// Deal `units` round-robin into `n` lists, dropping empty ones. Sorted input
-/// spreads every store's shards evenly, which is what balances the bytes:
-/// `data/` dominates, and its 256 shards are all of similar size.
-fn partition(units: Vec<String>, n: usize) -> Vec<Vec<String>> {
-    let mut buckets = vec![Vec::new(); n];
+/// Chunks per stream. Enough that a stream which finishes early has more to
+/// pick up -- the whole point of the queue -- without paying an ssh handshake
+/// per shard on an incremental push, where nearly every chunk sends nothing.
+const CHUNKS_PER_STREAM: usize = 8;
+
+/// Deal `units` round-robin into about `streams * CHUNKS_PER_STREAM` chunks,
+/// dropping empty ones. Round-robin over the sorted list spreads each store's
+/// shards across chunks, so no chunk is all of `data/`.
+fn chunk_units(units: Vec<String>, streams: usize) -> Vec<Vec<String>> {
+    let n = streams.max(1).saturating_mul(CHUNKS_PER_STREAM).min(units.len()).max(1);
+    let mut chunks = vec![Vec::new(); n];
     for (i, u) in units.into_iter().enumerate() {
-        buckets[i % n].push(u);
+        chunks[i % n].push(u);
     }
-    buckets.retain(|b| !b.is_empty());
-    buckets
+    chunks.retain(|c| !c.is_empty());
+    chunks
+}
+
+/// Run `send` over `units` on at most `streams` threads, each taking the next
+/// unit as it finishes one, and return what they sent in total.
+///
+/// Dynamic rather than a split up front: unit sizes differ by orders of
+/// magnitude, and on an incremental push most units have nothing to send at
+/// all, so any fixed assignment ends with one thread carrying the tail while
+/// the others sit idle. The first error stops the queue; the rest of the
+/// in-flight units finish and their result is dropped.
+fn drain_queue<F>(units: Vec<String>, streams: usize, send: F) -> Result<usize, MirrorError>
+where
+    F: Fn(&str) -> Result<usize, MirrorError> + Sync,
+{
+    let queue = std::sync::Mutex::new(units.into_iter());
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let outcomes: Vec<Result<usize, MirrorError>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..streams.max(1))
+            .map(|_| {
+                let (queue, failed, send) = (&queue, &failed, &send);
+                s.spawn(move || {
+                    let mut sent = 0;
+                    loop {
+                        if failed.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Ok(sent);
+                        }
+                        let Some(unit) = queue.lock().expect("queue").next() else {
+                            return Ok(sent);
+                        };
+                        match send(&unit) {
+                            Ok(n) => sent += n,
+                            Err(e) => {
+                                failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                                return Err(e);
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("stream thread")).collect()
+    });
+    let mut sent = 0;
+    for outcome in outcomes {
+        sent += outcome?;
+    }
+    Ok(sent)
 }
 
 /// Refuse an order in which a repo is pushed before a repo it consumes: its
@@ -872,14 +918,86 @@ mod tests {
     }
 
     #[test]
-    fn partition_deals_round_robin_and_drops_empty_buckets() {
-        let units: Vec<String> = (0..10).map(|i| format!("data/{i:02x}")).collect();
-        let b = partition(units.clone(), 4);
-        assert_eq!(b.len(), 4);
-        assert_eq!(b[0], vec!["data/00", "data/04", "data/08"]);
-        assert_eq!(b.iter().map(Vec::len).sum::<usize>(), 10);
-        assert_eq!(partition(units[..2].to_vec(), 4).len(), 2);
-        assert!(partition(Vec::new(), 4).is_empty());
+    fn chunks_stay_bounded_and_keep_every_unit() {
+        let units: Vec<String> = (0..1000).map(|i| format!("data/{i}")).collect();
+        let chunks = chunk_units(units.clone(), 16);
+        assert_eq!(chunks.len(), 16 * 8, "about eight chunks per stream");
+        let mut flat: Vec<String> = chunks.iter().flatten().cloned().collect();
+        flat.sort();
+        let mut want = units.clone();
+        want.sort();
+        assert_eq!(flat, want);
+        // Fewer units than chunks, and the degenerate cases.
+        assert_eq!(chunk_units(units[..3].to_vec(), 16).len(), 3);
+        assert!(chunk_units(Vec::new(), 16).is_empty());
+        assert_eq!(chunk_units(units.clone(), 0).len(), 8);
+    }
+
+    #[test]
+    fn the_queue_runs_every_unit_once_and_never_exceeds_its_streams() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Mutex;
+        let units: Vec<String> = (0..50).map(|i| format!("data/{i:02x}")).collect();
+        let seen = Mutex::new(Vec::new());
+        let live = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let sent = drain_queue(units.clone(), 4, |u| {
+            let now = live.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            seen.lock().unwrap().push(u.to_string());
+            live.fetch_sub(1, Ordering::SeqCst);
+            Ok(1)
+        })
+        .unwrap();
+        assert_eq!(sent, 50);
+        let mut seen = seen.into_inner().unwrap();
+        seen.sort();
+        assert_eq!(seen, units, "every unit exactly once");
+        assert!(peak.load(Ordering::SeqCst) <= 4, "ran {} at once", peak.load(Ordering::SeqCst));
+        assert!(peak.load(Ordering::SeqCst) > 1, "never ran in parallel at all");
+    }
+
+    // The tail is where a static split hurts: one unit with everything left
+    // in it, and the streams that finished early cannot help. A queue hands
+    // the remaining units to whichever stream is free.
+    #[test]
+    fn a_free_stream_takes_the_next_unit_rather_than_waiting_its_turn() {
+        use std::sync::Mutex;
+        let units: Vec<String> = (0..12).map(|i| format!("u{i}")).collect();
+        let per_thread: Mutex<Vec<(std::thread::ThreadId, usize)>> = Mutex::new(Vec::new());
+        drain_queue(units, 3, |u| {
+            // One unit is slow; the others are instant.
+            if u == "u0" {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            }
+            let id = std::thread::current().id();
+            let mut counts = per_thread.lock().unwrap();
+            match counts.iter_mut().find(|(t, _)| *t == id) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((id, 1)),
+            }
+            Ok(0)
+        })
+        .unwrap();
+        let counts = per_thread.into_inner().unwrap();
+        let slowest = counts.iter().map(|(_, n)| *n).min().unwrap_or(0);
+        let busiest = counts.iter().map(|(_, n)| *n).max().unwrap_or(0);
+        assert!(busiest > slowest, "work did not follow the free streams: {counts:?}");
+    }
+
+    #[test]
+    fn the_queue_stops_at_the_first_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let units: Vec<String> = (0..200).map(|i| format!("u{i}")).collect();
+        let ran = AtomicUsize::new(0);
+        let err = drain_queue(units, 2, |_| {
+            ran.fetch_add(1, Ordering::SeqCst);
+            Err(MirrorError::Chain("nope".into()))
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("nope"));
+        assert!(ran.load(Ordering::SeqCst) < 200, "kept going after a failure");
     }
 
     #[test]

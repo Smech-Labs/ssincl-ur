@@ -500,16 +500,6 @@ fn one_stream_and_many_streams_leave_the_same_destination() {
         };
         flipped(m.run(false).unwrap());
         f.dst_serves_its_chain();
-        let staging = std::fs::read_dir(&f.mirror.state_dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .find(|p| p.extension().is_some_and(|e| e == "staging"))
-            .unwrap();
-        let lists = std::fs::read_dir(&staging)
-            .unwrap()
-            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("content-"))
-            .count();
-        assert_eq!(lists, n, "one file list per stream");
     }
     let listing = |f: &Fixture| {
         let mut all = Vec::new();
