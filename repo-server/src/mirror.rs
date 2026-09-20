@@ -653,53 +653,112 @@ fn deletion_args(
     (args, done)
 }
 
-/// The units the content step spreads over its streams: each first-level
-/// entry under every top-level tree (`data/<aa>`, `sources/<aa>`,
-/// `pkgs/<name>`, ...), and any top-level file. `metadata/` goes separately.
-fn content_units(src: &Path) -> Result<Vec<String>, MirrorError> {
+/// A subtree bigger than this is split into its children rather than sent as
+/// one unit: one oversized unit is a stream that is still going when every
+/// other has finished. Below it, splitting only costs more rsync runs.
+const UNIT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A subtree with more files than this is split too, however few bytes it
+/// holds: `pkgs/` is tens of thousands of small manifests, and a stream
+/// sending them one after another is slow on round trips, not on bandwidth.
+const UNIT_MAX_FILES: u64 = 500;
+
+/// How deep the split may go before a subtree is sent whole. `data/<aa>/<bb>`
+/// is the bottom of a content-addressed store, and a single blob cannot be
+/// split anyway.
+const UNIT_MAX_DEPTH: usize = 3;
+
+/// The units the content step spreads over its streams, with the bytes each
+/// holds: top-level entries, split into children while a subtree is over
+/// [`UNIT_MAX_BYTES`]. `metadata/` goes separately.
+fn content_units(src: &Path) -> Result<Vec<(String, u64)>, MirrorError> {
     let mut units = Vec::new();
-    let mut top: Vec<_> = std::fs::read_dir(src)
-        .map_err(io(src))?
-        .filter_map(Result::ok)
-        .collect();
-    top.sort_by_key(|e| e.file_name());
-    for entry in top {
+    for entry in sorted_dir(src)? {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name == "metadata" || name == ".repo.lock" {
             continue;
         }
-        let path = entry.path();
-        if !path.is_dir() {
-            units.push(name);
-            continue;
-        }
-        let mut children: Vec<_> = std::fs::read_dir(&path)
-            .map_err(io(&path))?
-            .filter_map(Result::ok)
-            .map(|e| format!("{name}/{}", e.file_name().to_string_lossy()))
-            .collect();
-        children.sort();
-        units.extend(children);
+        split_unit(src, &name, 1, &mut units)?;
     }
     Ok(units)
+}
+
+/// Emit `rel` as one unit, or its children as units when it holds more than
+/// [`UNIT_MAX_BYTES`] and there is depth left to descend.
+fn split_unit(
+    src: &Path,
+    rel: &str,
+    depth: usize,
+    out: &mut Vec<(String, u64)>,
+) -> Result<(u64, u64), MirrorError> {
+    let path = src.join(rel);
+    let meta = std::fs::symlink_metadata(&path).map_err(io(&path))?;
+    if !meta.is_dir() {
+        out.push((rel.to_string(), meta.len()));
+        return Ok((meta.len(), 1));
+    }
+    let children: Vec<String> = sorted_dir(&path)?
+        .iter()
+        .map(|e| format!("{rel}/{}", e.file_name().to_string_lossy()))
+        .collect();
+    // Measure first, then decide: the children's units are only kept if this
+    // subtree turns out to be too big to send as one.
+    let mut child_units = Vec::new();
+    let (mut bytes, mut files) = (0, 0);
+    for child in &children {
+        let (b, f) = split_unit(src, child, depth + 1, &mut child_units)?;
+        bytes += b;
+        files += f;
+    }
+    if depth >= UNIT_MAX_DEPTH || (bytes <= UNIT_MAX_BYTES && files <= UNIT_MAX_FILES) {
+        out.push((rel.to_string(), bytes));
+    } else {
+        out.extend(child_units);
+    }
+    Ok((bytes, files))
+}
+
+fn sorted_dir(path: &Path) -> Result<Vec<std::fs::DirEntry>, MirrorError> {
+    let mut entries: Vec<_> = std::fs::read_dir(path)
+        .map_err(io(path))?
+        .filter_map(Result::ok)
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    Ok(entries)
 }
 
 /// Chunks per stream. Enough that a stream which finishes early has more to
 /// pick up -- the whole point of the queue -- without paying an ssh handshake
 /// per shard on an incremental push, where nearly every chunk sends nothing.
-const CHUNKS_PER_STREAM: usize = 8;
+const CHUNKS_PER_STREAM: usize = 16;
 
-/// Deal `units` round-robin into about `streams * CHUNKS_PER_STREAM` chunks,
-/// dropping empty ones. Round-robin over the sorted list spreads each store's
-/// shards across chunks, so no chunk is all of `data/`.
-fn chunk_units(units: Vec<String>, streams: usize) -> Vec<Vec<String>> {
-    let n = streams.max(1).saturating_mul(CHUNKS_PER_STREAM).min(units.len()).max(1);
-    let mut chunks = vec![Vec::new(); n];
-    for (i, u) in units.into_iter().enumerate() {
-        chunks[i % n].push(u);
+/// Pack `units` into about `streams * CHUNKS_PER_STREAM` chunks of similar
+/// size: largest first into whichever chunk holds least so far.
+///
+/// By size, not by count, because unit sizes differ by orders of magnitude --
+/// a repo's `data/` shards dwarf its `pkgs/` names. A chunk that happens to
+/// collect the big ones is the stream everyone else waits for.
+fn chunk_units(mut units: Vec<(String, u64)>, streams: usize) -> Vec<Vec<String>> {
+    let n = streams
+        .max(1)
+        .saturating_mul(CHUNKS_PER_STREAM)
+        .min(units.len())
+        .max(1);
+    units.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut chunks: Vec<(u64, Vec<String>)> = vec![(0, Vec::new()); n];
+    for (unit, bytes) in units {
+        let lightest = chunks
+            .iter_mut()
+            .min_by_key(|(held, _)| *held)
+            .expect("at least one chunk");
+        lightest.0 += bytes;
+        lightest.1.push(unit);
     }
-    chunks.retain(|c| !c.is_empty());
     chunks
+        .into_iter()
+        .map(|(_, units)| units)
+        .filter(|c| !c.is_empty())
+        .collect()
 }
 
 /// Run `send` over `units` on at most `streams` threads, each taking the next
@@ -903,34 +962,77 @@ mod tests {
         assert!(args.is_empty(), "never through a directory the live chain needs");
     }
 
-    #[test]
-    fn content_units_split_each_tree_one_level_down_and_skip_metadata() {
-        let src = tempfile::tempdir().unwrap();
-        for d in ["data/aa/bb", "data/cc", "pkgs/zlib/bin", "pkgs/xz", "metadata", "sources/0f"] {
-            std::fs::create_dir_all(src.path().join(d)).unwrap();
-        }
-        std::fs::write(src.path().join(".repo.lock"), b"").unwrap();
-        std::fs::write(src.path().join("README"), b"").unwrap();
-        assert_eq!(
-            content_units(src.path()).unwrap(),
-            vec!["README", "data/aa", "data/cc", "pkgs/xz", "pkgs/zlib", "sources/0f"]
-        );
+    fn write(path: &Path, bytes: usize) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![0u8; bytes]).unwrap();
     }
 
     #[test]
-    fn chunks_stay_bounded_and_keep_every_unit() {
-        let units: Vec<String> = (0..1000).map(|i| format!("data/{i}")).collect();
-        let chunks = chunk_units(units.clone(), 16);
-        assert_eq!(chunks.len(), 16 * 8, "about eight chunks per stream");
+    fn content_units_are_top_level_entries_and_skip_metadata() {
+        let src = tempfile::tempdir().unwrap();
+        for f in ["data/aa/bb/blob", "data/cc/blob", "pkgs/zlib/bin/pkg-meta", "metadata/x", "sources/0f/y"] {
+            write(&src.path().join(f), 8);
+        }
+        write(&src.path().join(".repo.lock"), 0);
+        write(&src.path().join("README"), 3);
+        let units: Vec<String> = content_units(src.path()).unwrap().into_iter().map(|(u, _)| u).collect();
+        // Small trees stay whole; metadata and the lock are never units.
+        assert_eq!(units, vec!["README", "data", "pkgs", "sources"]);
+    }
+
+    // One unit holding the bulk is a stream still running when the others
+    // have finished, so an oversized subtree is split into its children.
+    #[test]
+    fn a_subtree_over_the_limit_is_split_into_its_children() {
+        let src = tempfile::tempdir().unwrap();
+        let big = (UNIT_MAX_BYTES / 2) as usize + 1;
+        write(&src.path().join("data/aa/00/blob"), big);
+        write(&src.path().join("data/aa/01/blob"), big);
+        write(&src.path().join("data/bb/blob"), 16);
+        let units = content_units(src.path()).unwrap();
+        let names: Vec<&str> = units.iter().map(|(u, _)| u.as_str()).collect();
+        assert_eq!(names, vec!["data/aa/00", "data/aa/01", "data/bb"]);
+        assert_eq!(units[0].1 as usize, big, "unit carries its byte count");
+
+        // Many small files split too: the cost there is round trips, not bytes.
+    #[test]
+    fn a_subtree_with_too_many_files_is_split_however_small() {
+        let src = tempfile::tempdir().unwrap();
+        for i in 0..(UNIT_MAX_FILES + 10) {
+            write(&src.path().join(format!("pkgs/p{i:05}/pkg-meta")), 1);
+        }
+        let units = content_units(src.path()).unwrap();
+        assert!(units.len() > 2000, "pkgs stayed whole: {}", units.len());
+        assert!(units.iter().all(|(u, _)| u.starts_with("pkgs/p")));
+    }
+
+        // Depth is bounded: a single blob cannot be split further.
+        let deep = src.path().join("data/aa/00");
+        write(&deep.join("second"), big);
+        let units = content_units(src.path()).unwrap();
+        assert!(units.iter().any(|(u, b)| u == "data/aa/00" && *b as usize == big * 2));
+    }
+
+    #[test]
+    fn chunks_are_packed_by_size_and_keep_every_unit() {
+        let mut units: Vec<(String, u64)> = (0..100).map(|i| (format!("small/{i}"), 1)).collect();
+        units.push(("data/big".to_string(), 10_000));
+        units.push(("data/mid".to_string(), 5_000));
+        let chunks = chunk_units(units.clone(), 2);
+        assert_eq!(chunks.len(), 2 * CHUNKS_PER_STREAM);
         let mut flat: Vec<String> = chunks.iter().flatten().cloned().collect();
         flat.sort();
-        let mut want = units.clone();
+        let mut want: Vec<String> = units.iter().map(|(u, _)| u.clone()).collect();
         want.sort();
-        assert_eq!(flat, want);
-        // Fewer units than chunks, and the degenerate cases.
+        assert_eq!(flat, want, "every unit exactly once");
+        // The two heavy units are never in the same chunk.
+        assert!(
+            !chunks.iter().any(|c| c.contains(&"data/big".to_string())
+                && c.contains(&"data/mid".to_string())),
+            "{chunks:?}"
+        );
         assert_eq!(chunk_units(units[..3].to_vec(), 16).len(), 3);
         assert!(chunk_units(Vec::new(), 16).is_empty());
-        assert_eq!(chunk_units(units.clone(), 0).len(), 8);
     }
 
     #[test]

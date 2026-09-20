@@ -4,6 +4,23 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-18"
 notes = """
+2026-09-20 (size-aware units): with the queue in place a live Base push still
+collapsed to one rsync -- chunk 13 held the remaining 38 GiB. Chunks were
+packed by unit COUNT, and a unit was a whole first-level entry, so one
+data/<aa> shard (about 700 MB on Base) could not be shared out at all.
+
+content_units now returns (unit, bytes) and splits a subtree while it holds
+more than UNIT_MAX_BYTES (64 MiB) or UNIT_MAX_FILES (500), to UNIT_MAX_DEPTH
+(3, the bottom of a content-addressed store). The file-count trigger is for
+pkgs/: tens of thousands of small manifests cost round trips, not bandwidth.
+chunk_units packs largest-first into the lightest chunk (greedy LPT), and
+CHUNKS_PER_STREAM is 16, so Base comes out around 65k units in 256 chunks at
+streams=16 -- a tail chunk of a few hundred MB rather than 38 GiB.
+
+Cost: one stat per file per push (about 60k on Base, sub-second warm), and a
+handshake per chunk on a repo that rolled. An unchanged repo still short-
+circuits on the timestamp before any rsync runs.
+
 2026-09-20 (queue, not a split): a live push of Sandcastle/Base at streams=16
 was down to 4 rsyncs with 38 GiB left -- the static round-robin split gave each
 stream a fixed share, and on an incremental push most shares had nothing to
