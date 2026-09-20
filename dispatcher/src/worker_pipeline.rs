@@ -1944,7 +1944,7 @@ fn assemble_sysroot_if_needed(
         let mut closure_chain: Vec<&Path> = overlay_repos.clone();
         closure_chain.push(stage0.root.as_path());
         let extra_specs =
-            runtime_closure_specs(&closure_manifests, &seed_installed, &closure_chain, pins)?;
+            runtime_closure_specs(&closure_manifests, &seed_installed, &closure_chain, pins, pins_soft)?;
         if !extra_specs.is_empty() {
             fetch_on_demand(stage_repos, upstream_cache, &closure_chain, &extra_specs)?;
             let (summary_rt, pending_rt) = pkg_sysroot::assemble_deferred_dir_chmod(
@@ -2009,7 +2009,7 @@ fn assemble_sysroot_if_needed(
         let mut sys_chain: Vec<&Path> = overlay_repos.clone();
         sys_chain.push(stage0.root.as_path());
         let sys_specs =
-            sysbuild_pkgconfig_specs(&closure_manifests, &pkgconfig_reqs, &sys_chain, pins)?;
+            sysbuild_pkgconfig_specs(&closure_manifests, &pkgconfig_reqs, &sys_chain, pins, pins_soft)?;
         if !sys_specs.is_empty() {
             fetch_on_demand(stage_repos, upstream_cache, &sys_chain, &sys_specs)?;
             let (summary_sys, pending_sys) = pkg_sysroot::assemble_deferred_dir_chmod(
@@ -2369,6 +2369,7 @@ fn runtime_closure_specs(
     seeds: &[pkg_sysroot::InstalledPackage],
     chain: &[&Path],
     pins: &BTreeMap<String, (String, u32)>,
+    pins_soft: bool,
 ) -> Result<Vec<String>, Error> {
     use pkg_resolve::{Goal, PackageId, PackageSpec, Resolver, StateView};
 
@@ -2378,7 +2379,7 @@ fn runtime_closure_specs(
 
     let state = StateView::from_manifests(staged.iter().cloned());
 
-    let index = build_pinned_candidate_index(chain, pins)?;
+    let index = build_pinned_candidate_index(chain, pins, pins_soft)?;
 
     let goals: Vec<Goal> = seeds
         .iter()
@@ -2422,15 +2423,18 @@ fn runtime_closure_specs(
 fn build_pinned_candidate_index(
     chain: &[&Path],
     pins: &BTreeMap<String, (String, u32)>,
+    pins_soft: bool,
 ) -> Result<pkg_resolve::RepoIndex, Error> {
     let mut index = pkg_resolve::RepoIndex::new();
     let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
     for (name, pin) in pins {
+        let mut backed = false;
         for repo in chain {
             let subs = subpackages_of(repo, name, Some(pin))?;
             if subs.is_empty() {
                 continue;
             }
+            backed = true;
             for sub in &subs {
                 if !seen.insert((name.clone(), sub.clone())) {
                     continue;
@@ -2440,6 +2444,48 @@ fn build_pinned_candidate_index(
                 }
             }
             break; // first chain repo carrying this name at the pin wins
+        }
+        // Chain-level SOFT miss: the pinned N-V-R exists in no repo of the
+        // chain, so fall back to max-over-available -- the rule
+        // docs/design/closure-resolution.md "Hard vs soft pins" states for a
+        // canonical registry build. Without it a canonical round's bumped pin
+        // removes the name from the index outright (not "an older build is
+        // available" but no candidate at all), and a consumer fails with "no
+        // installed or candidate package provides soname:X" while the floor
+        // carries a perfectly good provider. That is what wedged Buildroot-6.1:
+        // the release bump that starts a wave moved every pin ahead of the
+        // floor, gcc pinned 16.2.0-4 against a floor holding 16.2.0-2, and
+        // every recipe needing libgcc_s.so.1 blocked. The direct build-dep
+        // passes already resolve soft here (needed_pass_pins, "so a
+        // bumped-but-unbuilt elfutils N-V-R does not wedge the member"); this
+        // pass has to agree with them.
+        //
+        // Chain-level, never per-repo: `backed` is only false once every repo
+        // has been tried, so a present named build can never be shadowed by a
+        // higher one in a later repo. Hard pins (scratch/closure builds) keep
+        // the strict miss -- designer pre-blocks such dependents on purpose --
+        // and a name with no pin at all keeps the stricter never-guess rule
+        // below, which exists because that arm also sees multi-version-
+        // retaining repos.
+        if !backed && pins_soft {
+            for repo in chain {
+                let Some(nvr) = max_available_nvr(repo, name)? else {
+                    continue;
+                };
+                let subs = subpackages_of(repo, name, Some(&nvr))?;
+                if subs.is_empty() {
+                    continue;
+                }
+                for sub in &subs {
+                    if !seen.insert((name.clone(), sub.clone())) {
+                        continue;
+                    }
+                    for m in load_pinned_manifests(repo, name, sub, &nvr) {
+                        index.insert(m);
+                    }
+                }
+                break; // first chain repo carrying this name wins
+            }
         }
     }
 
@@ -2584,6 +2630,7 @@ fn sysbuild_pkgconfig_specs(
     pkgconfig_reqs: &[String],
     chain: &[&Path],
     pins: &BTreeMap<String, (String, u32)>,
+    pins_soft: bool,
 ) -> Result<Vec<String>, Error> {
     use pkg_resolve::{Goal, PackageId, PackageSpec, Resolver, StateView};
 
@@ -2592,7 +2639,7 @@ fn sysbuild_pkgconfig_specs(
     }
 
     let state = StateView::from_manifests(staged.iter().cloned());
-    let mut index = build_pinned_candidate_index(chain, pins)?;
+    let mut index = build_pinned_candidate_index(chain, pins, pins_soft)?;
 
     let synth = synthetic_pkgconfig_goal(pkgconfig_reqs);
     let synth_name = synth.package.name.clone();
@@ -3199,6 +3246,30 @@ fn load_closure_pins(closure_store: Option<&Path>) -> BTreeMap<String, (String, 
 /// name's own N-V-R once, then feed it to [`subpackages_of`] and
 /// [`load_pinned_manifests`] the same way a pinned name's exact
 /// (version, release) is used.
+/// The newest (version, release) of `name` in `stage_repo`, or `None` when the
+/// name is absent. Max-over-available, ordered by [`build_cmp`] exactly as
+/// [`subpackages_of`]'s unpinned arm does, so the build chosen here is the one
+/// assembly would resolve. This backs the SOFT-pin chain-level fallback in
+/// [`build_pinned_candidate_index`]; it deliberately differs from
+/// [`sole_unpinned_nvr`], which never guesses between two builds -- a soft pin
+/// names a build that is *expected* to exist and is simply not built yet, so
+/// falling back to the newest available is the documented behaviour
+/// (docs/design/closure-resolution.md "Hard vs soft pins").
+fn max_available_nvr(stage_repo: &Path, name: &str) -> Result<Option<(String, u32)>, Error> {
+    let base = stage_repo.join("pkgs").join(name);
+    if !base.is_dir() {
+        return Ok(None);
+    }
+    let mut leaves: Vec<(String, PathBuf)> = Vec::new();
+    collect_subpkg_leaves(&base, &base, &mut leaves)?;
+    let mut builds: Vec<(String, String)> = Vec::new();
+    for (_, leaf_dir) in &leaves {
+        builds.extend(leaf_builds(leaf_dir)?);
+    }
+    let newest = builds.iter().max_by(|a, b| build_cmp(a, b)).cloned();
+    Ok(newest.and_then(|(v, r)| r.parse::<u32>().ok().map(|r| (v, r))))
+}
+
 fn sole_unpinned_nvr(stage_repo: &Path, name: &str) -> Result<Option<(String, u32)>, Error> {
     let base = stage_repo.join("pkgs").join(name);
     if !base.is_dir() {
@@ -5622,7 +5693,7 @@ mod tests {
         let staged: Vec<pkg_format::Manifest> = vec![];
         let chain: Vec<&Path> = vec![repo];
         let reqs = vec!["pkgconfig:glib-2.0".to_string()];
-        let specs = sysbuild_pkgconfig_specs(&staged, &reqs, &chain, &pins).unwrap();
+        let specs = sysbuild_pkgconfig_specs(&staged, &reqs, &chain, &pins, false).unwrap();
         assert_eq!(specs, vec!["glib2/dev".to_string(), "pcre2/dev".to_string()]);
     }
 
@@ -5673,7 +5744,7 @@ mod tests {
         let staged = vec![elfutils.clone()];
         let chain: Vec<&Path> = vec![repo];
         let reqs = vec!["pkgconfig:glib-2.0".to_string()];
-        let specs = sysbuild_pkgconfig_specs(&staged, &reqs, &chain, &pins).unwrap();
+        let specs = sysbuild_pkgconfig_specs(&staged, &reqs, &chain, &pins, false).unwrap();
         assert_eq!(specs, vec!["glib2/dev".to_string()]);
     }
 
@@ -5697,14 +5768,14 @@ mod tests {
         let staged = vec![glib2.clone()];
         let chain: Vec<&Path> = vec![repo];
         let reqs = vec!["pkgconfig:glib-2.0".to_string()];
-        let specs = sysbuild_pkgconfig_specs(&staged, &reqs, &chain, &pins).unwrap();
+        let specs = sysbuild_pkgconfig_specs(&staged, &reqs, &chain, &pins, false).unwrap();
         assert!(specs.is_empty(), "already-staged provider must not restage: {specs:?}");
     }
 
     #[test]
     fn sysbuild_empty_reqs_is_a_noop() {
         let specs =
-            sysbuild_pkgconfig_specs(&[], &[], &[], &BTreeMap::new()).unwrap();
+            sysbuild_pkgconfig_specs(&[], &[], &[], &BTreeMap::new(), false).unwrap();
         assert!(specs.is_empty());
     }
 
@@ -5820,7 +5891,7 @@ mod tests {
         let seeds = vec![installed("dejagnu", "bin", "1.6.3", 2)];
         let chain: Vec<&Path> = vec![repo];
 
-        let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins).unwrap();
+        let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins, false).unwrap();
         assert_eq!(specs, vec!["expect/bin".to_string(), "tcl/lib".to_string()]);
     }
 
@@ -5869,7 +5940,7 @@ mod tests {
         let seeds = vec![installed("dejagnu", "bin", "1.6.3", 2)];
         let chain: Vec<&Path> = vec![repo];
 
-        let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins).unwrap();
+        let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins, false).unwrap();
         assert_eq!(specs, vec!["expect/bin".to_string()]);
     }
 
@@ -5915,7 +5986,7 @@ mod tests {
         let seeds = vec![installed("cairo", "lib", "1.18.4", 3)];
         let chain: Vec<&Path> = vec![repo];
 
-        let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins).unwrap();
+        let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins, false).unwrap();
         assert_eq!(specs, vec!["libX11/lib".to_string()]);
     }
 
@@ -5960,7 +6031,7 @@ mod tests {
         let seeds = vec![installed("cairo", "lib", "1.18.4", 3)];
         let chain: Vec<&Path> = vec![repo];
 
-        let err = runtime_closure_specs(&staged, &seeds, &chain, &pins).unwrap_err();
+        let err = runtime_closure_specs(&staged, &seeds, &chain, &pins, false).unwrap_err();
         assert!(
             matches!(&err, Error::Publish { message } if message.contains("runtime-requires closure")),
             "got {err:?}"
@@ -5970,7 +6041,7 @@ mod tests {
     #[test]
     fn runtime_closure_empty_seed_is_noop() {
         let pins = BTreeMap::new();
-        let specs = runtime_closure_specs(&[], &[], &[], &pins).unwrap();
+        let specs = runtime_closure_specs(&[], &[], &[], &pins, false).unwrap();
         assert!(specs.is_empty());
     }
 
@@ -5997,7 +6068,7 @@ mod tests {
         let seeds = vec![installed("dejagnu", "bin", "1.6.3", 2)];
         let chain: Vec<&Path> = vec![repo];
 
-        let err = runtime_closure_specs(&staged, &seeds, &chain, &pins).unwrap_err();
+        let err = runtime_closure_specs(&staged, &seeds, &chain, &pins, false).unwrap_err();
         assert!(
             matches!(&err, Error::Publish { message } if message.contains("runtime-requires closure")),
             "got {err:?}"
@@ -6067,5 +6138,160 @@ mod tests {
         });
         assert_eq!(sha, policy.fingerprint());
         assert!(!sha.is_empty());
+    }
+
+    /// Build the gcc wedge: a consumer needing `libgcc_s.so.1`, and a floor
+    /// gcc that provides it at a release BELOW the pin. Returns
+    /// (repo tempdir, staged, seeds, pins).
+    #[allow(clippy::type_complexity)]
+    fn bumped_pin_fixture(
+        floor_release: u32,
+        pin_release: u32,
+        extra_gcc: Option<u32>,
+    ) -> (
+        tempfile::TempDir,
+        Vec<pkg_format::Manifest>,
+        Vec<pkg_sysroot::InstalledPackage>,
+        BTreeMap<String, (String, u32)>,
+    ) {
+        use pkg_format::Capability;
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let gettext = manifest_with_deps(
+            "gettext",
+            "lib",
+            "0.26",
+            3,
+            &[(Capability::soname("libgcc_s.so.1"), "")],
+            &[],
+        );
+        let gcc = manifest_with_deps(
+            "gcc",
+            "lib",
+            "16.2.0",
+            floor_release,
+            &[],
+            &[Capability::soname("libgcc_s.so.1")],
+        );
+        seed_manifest(repo, &gettext);
+        seed_manifest(repo, &gcc);
+        if let Some(r) = extra_gcc {
+            let other = manifest_with_deps(
+                "gcc",
+                "lib",
+                "16.2.0",
+                r,
+                &[],
+                &[Capability::soname("libgcc_s.so.1")],
+            );
+            seed_manifest(repo, &other);
+        }
+        let pins: BTreeMap<String, (String, u32)> = [
+            ("gettext".to_string(), ("0.26".to_string(), 3)),
+            ("gcc".to_string(), ("16.2.0".to_string(), pin_release)),
+        ]
+        .into_iter()
+        .collect();
+        let staged = vec![gettext.clone()];
+        let seeds = vec![installed("gettext", "lib", "0.26", 3)];
+        (tmp, staged, seeds, pins)
+    }
+
+    /// The buildroot-wave wedge. A canonical round pins every build-dep at its
+    /// recipe N-V-R, and the release bump that starts the wave moves those pins
+    /// ahead of what the floor has built. Under HARD pins the bumped name drops
+    /// out of the candidate index entirely -- not "an older build is available"
+    /// but no candidate at all -- so a consumer fails even though the floor
+    /// carries a provider. This is what stalled Buildroot-6.1: gcc pinned
+    /// 16.2.0-4, floor had 16.2.0-2, and every recipe needing libgcc_s.so.1
+    /// blocked.
+    #[test]
+    fn a_bumped_but_unbuilt_pin_wedges_under_hard_pins() {
+        let (tmp, staged, seeds, pins) = bumped_pin_fixture(2, 4, None);
+        let chain: Vec<&Path> = vec![tmp.path()];
+        let err = runtime_closure_specs(&staged, &seeds, &chain, &pins, false).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("libgcc_s.so.1"), "hard pin must still fail loudly: {msg}");
+    }
+
+    /// Same inputs, SOFT pins (a canonical/bootstrap build): the unbacked pin
+    /// falls through to the unpinned arm and resolves against the floor build,
+    /// so the round keeps moving and gcc rebuilds at its own pace.
+    #[test]
+    fn a_bumped_but_unbuilt_pin_falls_back_under_soft_pins() {
+        let (tmp, staged, seeds, pins) = bumped_pin_fixture(2, 4, None);
+        let chain: Vec<&Path> = vec![tmp.path()];
+        let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins, true).unwrap();
+        assert_eq!(specs, vec!["gcc/lib".to_string()]);
+    }
+
+    /// A soft miss falls back to max-over-available, not to a never-guess
+    /// rule: docs/design/closure-resolution.md "Hard vs soft pins" specifies
+    /// max, because a soft pin names a build that is expected to exist and is
+    /// merely not built yet. With -2 and -3 on disk and the pin at -4, the
+    /// fallback takes -3.
+    #[test]
+    fn soft_fallback_takes_max_over_available() {
+        let (tmp, staged, seeds, pins) = bumped_pin_fixture(2, 4, Some(3));
+        let chain: Vec<&Path> = vec![tmp.path()];
+        let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins, true).unwrap();
+        assert_eq!(specs, vec!["gcc/lib".to_string()]);
+        // ...and it is the newest build that got indexed, not the older one.
+        let index = build_pinned_candidate_index(&chain, &pins, true).unwrap();
+        let picked: Vec<u32> = index
+            .candidates(&pkg_resolve::PackageId::new("gcc".to_string(), "lib".to_string()))
+            .iter()
+            .map(|m| m.package.release)
+            .collect();
+        assert_eq!(picked, vec![3], "max-over-available, not the lower build");
+    }
+
+    /// A backed pin still wins under soft pins even when a HIGHER build is
+    /// sitting next to it: "a named build that *is* present is still selected
+    /// over any higher one" (docs/design/closure-resolution.md). The fallback
+    /// covers only the unbacked case and must never shadow a present pin.
+    #[test]
+    fn soft_pins_never_let_a_higher_build_shadow_a_backed_pin() {
+        // On disk: gcc -4 (the pin, backed) and gcc -5 (higher). Pin must win.
+        let (tmp, staged, seeds, pins) = bumped_pin_fixture(4, 4, Some(5));
+        let chain: Vec<&Path> = vec![tmp.path()];
+        let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins, true).unwrap();
+        assert_eq!(specs, vec!["gcc/lib".to_string()]);
+        let index = build_pinned_candidate_index(&chain, &pins, true).unwrap();
+        let picked: Vec<u32> = index
+            .candidates(&pkg_resolve::PackageId::new("gcc".to_string(), "lib".to_string()))
+            .iter()
+            .map(|m| m.package.release)
+            .collect();
+        assert_eq!(picked, vec![4], "backed pin must not be shadowed by the higher build");
+    }
+
+    /// The pkgconfig SysBuild pass shares the same index builder and must get
+    /// the same treatment -- it wedged on the identical cause.
+    #[test]
+    fn sysbuild_pkgconfig_also_honors_a_soft_pin_fallback() {
+        use pkg_format::Capability;
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let zlib_dev = manifest_with_deps(
+            "zlib",
+            "dev",
+            "1.3.2",
+            14,
+            &[],
+            &[Capability::pkgconfig("zlib")],
+        );
+        seed_manifest(repo, &zlib_dev);
+        // Pin zlib one release ahead of what is built -- the wave bump.
+        let pins: BTreeMap<String, (String, u32)> =
+            [("zlib".to_string(), ("1.3.2".to_string(), 15))].into_iter().collect();
+        let chain: Vec<&Path> = vec![repo];
+        let reqs = vec!["pkgconfig:zlib".to_string()];
+
+        let err = sysbuild_pkgconfig_specs(&[], &reqs, &chain, &pins, false).unwrap_err();
+        assert!(format!("{err}").contains("zlib"), "hard pin still strict");
+
+        let specs = sysbuild_pkgconfig_specs(&[], &reqs, &chain, &pins, true).unwrap();
+        assert!(specs.contains(&"zlib/dev".to_string()), "soft pin resolves: {specs:?}");
     }
 }

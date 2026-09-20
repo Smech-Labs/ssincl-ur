@@ -4,6 +4,34 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-15"
 notes = """
+2026-09-20 (soft pins reach the closure passes): the runtime-requires
+closure and the pkgconfig SysBuild pass built their candidate index with hard
+pins regardless of the build's pin mode, so a pinned N-V-R matched by no repo
+in the chain dropped the name from the index entirely -- not "an older build is
+available" but no candidate at all. docs/design/closure-resolution.md "Hard vs
+soft pins" has always specified that a canonical registry build falls back to
+max-over-available on a chain-level miss; only the direct build-dep passes
+implemented it. This is the code catching up to the doc, so no doc change.
+
+That gap wedges a buildroot wave by design: a wave starts with a deliberate
+full release bump across the registry (rebuilds.md "A floor change"), which
+moves every pin ahead of what the floor has built at once. Buildroot-6.1 stalled
+with gcc pinned 16.2.0-4 against a floor holding 16.2.0-2, so libgcc_s.so.1,
+libstdc++.so.6 and libgomp.so.1 had no provider and every recipe needing them
+failed before compiling (gcc itself in 12s, expect in 4s). At the time of the
+fix that was the entire remaining gap: 3 unsatisfied requirements across 1414
+subpackages, all three from gcc.
+
+`build_pinned_candidate_index` now takes `pins_soft` and, on a chain-level miss
+under soft pins, resolves via the new `max_available_nvr` (build_cmp max,
+mirroring subpackages_of's unpinned arm). Genuinely-unpinned names keep
+`sole_unpinned_nvr`'s stricter never-guess rule -- that arm also sees
+multi-version-retaining repos, which is why it differs, and it is untouched.
+Hard pins (scratch/closure builds) keep the strict miss; designer pre-blocks
+such dependents deliberately. 5 tests: the wedge under hard pins, the fallback
+under soft, max-over-available with two candidates, a backed pin never shadowed
+by a higher build, and the same for the SysBuild pass. dispatcher 522 lib green.
+
 2026-09-20 (convergence dispatch order): the planner no longer lets a
 floor copy satisfy a link dep the registry builds itself. In a buildroot
 round the floor holds every recipe, so the old rule marked all 92
