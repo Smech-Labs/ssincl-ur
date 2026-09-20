@@ -27,6 +27,29 @@ pub struct Cli {
     pub yes: bool,
 
     #[arg(
+        long,
+        global = true,
+        value_enum,
+        value_name = "LEVEL",
+        help = "How far a human listing collapses the subpackages \
+                autobuilder-classify split a package into. `main` collapses \
+                each package's runtime subpackages (bin, lib, data, boot, mod, \
+                ...) into one row carrying the classes in brackets -- \
+                `name V-R [/bin, /lib]` -- and leaves non-runtime ones (dev, \
+                man, doc, lang, server, debug, debugsrc, source) on their own \
+                `name/subpkg` row; `none` is one row per subpackage. `sets` \
+                and `roots` collapse further, onto what the operator selected, \
+                and only `pkg list` can answer them: `roots` (its default) \
+                shows one row per selection root covering every row that \
+                root's members and their dependency closure account for, and \
+                `sets` covers only what a set literally names. Everything else \
+                -- the transaction plan, a compose closure, search results -- \
+                defaults to `main`. Presentation only: JSON is always the flat \
+                per-subpackage list."
+    )]
+    pub collapse: Option<Collapse>,
+
+    #[arg(
         short = 'v',
         long,
         global = true,
@@ -795,26 +818,6 @@ pub struct ListArgs {
                 the installed set."
     )]
     pub all: bool,
-
-    #[arg(
-        long,
-        value_enum,
-        value_name = "LEVEL",
-        help = "How far to collapse the listing. `roots` (the default) shows \
-                what you chose -- one row per selection root, covering every \
-                row that root's members and their dependency closure account \
-                for; `sets` covers only what a set literally names, leaving \
-                the libraries it pulled in on their own rows; `main` collapses \
-                each package's runtime subpackages (bin, lib, data, boot, mod, \
-                ...) into one row `name V-R repo [/bin, /lib]` and leaves \
-                non-runtime ones (dev, man, doc, lang, server, debug, \
-                debugsrc, source) on their own `name/subpkg` row; `none` is one \
-                row per subpackage. Defaults to `main` under --all, and `roots` \
-                is refused there: your selection roots explain your machine, \
-                not the chain's catalogue. Presentation only -- JSON is always \
-                the flat list."
-    )]
-    pub collapse: Option<Collapse>,
 }
 
 #[derive(Args, Debug)]

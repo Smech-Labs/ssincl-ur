@@ -45,6 +45,7 @@ fn soak_ctx(roots: &[std::path::PathBuf]) -> Ctx {
         include_subpkgs: Vec::new(),
         confirm: Default::default(),
         assume_yes: true,
+        collapse: None,
         json: false,
     }
 }
@@ -122,6 +123,7 @@ fn the_flat_dev_layout_is_read_by_extension() {
         include_subpkgs: Vec::new(),
         confirm: Default::default(),
         assume_yes: true,
+        collapse: None,
         json: false,
     };
 

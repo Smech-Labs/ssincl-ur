@@ -175,6 +175,7 @@ mod tests {
             include_subpkgs: Vec::new(),
             confirm: crate::common::confirm::Level::default(),
             assume_yes: false,
+            collapse: None,
             json: false,
         }
     }

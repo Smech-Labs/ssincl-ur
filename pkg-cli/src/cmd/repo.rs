@@ -975,6 +975,7 @@ mod tests {
             include_subpkgs: Vec::new(),
             confirm: Default::default(),
             assume_yes: false,
+            collapse: None,
             json: false,
         }
     }

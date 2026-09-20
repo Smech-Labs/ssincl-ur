@@ -195,6 +195,7 @@ fn ctx_with(
         include_subpkgs: Vec::new(),
         confirm: Default::default(),
         assume_yes: true,
+        collapse: None,
         json: false,
     }
 }
@@ -300,6 +301,7 @@ fn install_across_two_signed_http_repos_lands_second_repo_package() {
         include_subpkgs: Vec::new(),
         confirm: Default::default(),
         assume_yes: true,
+        collapse: None,
         json: false,
     };
 
@@ -337,6 +339,7 @@ fn repo_index_for_rejects_mismatched_repo_url_and_tuf_root_counts() {
         include_subpkgs: Vec::new(),
         confirm: Default::default(),
         assume_yes: true,
+        collapse: None,
         json: false,
     };
     let err = match repo_index_for(&ctx, pkg_cli::common::repo::Facet::Full) {

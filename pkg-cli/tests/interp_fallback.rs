@@ -69,6 +69,7 @@ fn ctx_for(repo: &Path, state: &Path) -> Ctx {
         include_subpkgs: Vec::new(),
         confirm: Default::default(),
         assume_yes: true,
+        collapse: None,
         json: false,
     }
 }

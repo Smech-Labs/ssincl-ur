@@ -193,6 +193,7 @@ impl Fixture {
             include_subpkgs: Vec::new(),
             confirm: Default::default(),
             assume_yes: true,
+            collapse: None,
             json: false,
         }
     }

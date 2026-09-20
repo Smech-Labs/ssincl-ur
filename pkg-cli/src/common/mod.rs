@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod chain;
+pub mod collapse;
 pub mod composition_toml;
 pub mod config;
 pub mod confirm;
@@ -1958,6 +1959,7 @@ mod tests {
             include_subpkgs: Vec::new(),
             confirm: crate::common::confirm::Level::default(),
             assume_yes: false,
+            collapse: None,
             json: false,
         }
     }

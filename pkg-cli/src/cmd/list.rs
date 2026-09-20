@@ -6,7 +6,7 @@ use crate::cli::{Collapse, ListArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::chain::RepoChain;
 use crate::common::{
-    build_chain, depgraph::DepGraph, repo_owners, repo_sets,
+    build_chain, collapse, depgraph::DepGraph, repo_owners, repo_sets,
     subpkg::{is_runtime, member_present, split_subpkg},
     verbose,
 };
@@ -31,7 +31,7 @@ pub fn run(ctx: &Ctx, args: ListArgs) -> Result<(), Error> {
     // your machine; they have no business filtering the chain's catalogue, and
     // asking them to would make `--all` depend on a state read it does not
     // otherwise need.
-    let level = args.collapse.unwrap_or(if args.all { Collapse::Main } else { Collapse::Roots });
+    let level = ctx.collapse.unwrap_or(if args.all { Collapse::Main } else { Collapse::Roots });
     if args.all && level == Collapse::Roots {
         // Refused rather than silently degraded to `sets`: what a root reaches
         // is a fact about this machine's installed graph, and there is no
@@ -223,58 +223,34 @@ fn flat(rows: &[&Row]) -> Vec<Line> {
         .collect()
 }
 
+/// Runtime subpkgs collapse into one bracketed row per coexisting N-V-R (a
+/// partially-upgraded name can hold two); everything else stays a row. The
+/// grouping is [`collapse::rows`], shared with the plan, closure and search
+/// listings -- a row hidden here and a row hidden there must mean the same
+/// thing.
 fn collapse_main(rows: &[&Row]) -> Vec<Line> {
-    let mut by_name: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
-    for r in rows {
-        by_name.entry(&r.name).or_default().push(r);
-    }
-    let mut lines = Vec::new();
-    for (name, group) in by_name {
-        // Runtime subpkgs collapse into one bracketed row per coexisting N-V-R
-        // (a partially-upgraded name can hold two); everything else stays a row.
-        let mut runtime: BTreeMap<(String, u32), (Vec<String>, String)> = BTreeMap::new();
-        for r in group {
-            if is_runtime(&r.subpkg) {
-                let e = runtime
-                    .entry((r.version.clone(), r.release))
-                    .or_insert_with(|| (Vec::new(), repo_str(r)));
-                e.0.push(r.subpkg.clone());
-            } else {
-                lines.push(Line {
-                    name: name.to_string(),
-                    kind: 1,
-                    subpkg: r.subpkg.clone(),
-                    version: r.version.clone(),
-                    release: r.release,
-                    token: format!("{}/{}", name, r.subpkg),
-                    vr: vr(r),
-                    repo: repo_str(r),
-                    bracket: None,
-                    note: None,
-                });
-            }
+    collapse::rows(
+        rows.iter().copied(),
+        |r| (r.name.as_str(), r.subpkg.as_str()),
+        |r| (r.version.clone(), r.release),
+    )
+    .into_iter()
+    .map(|g| {
+        let r = *g.first();
+        Line {
+            name: r.name.clone(),
+            kind: u8::from(g.bracket.is_none()),
+            subpkg: g.subpkg.clone().unwrap_or_default(),
+            version: r.version.clone(),
+            release: r.release,
+            token: g.token(),
+            vr: vr(r),
+            repo: repo_str(r),
+            bracket: g.bracket,
+            note: None,
         }
-        for ((version, release), (mut subs, repo)) in runtime {
-            subs.sort();
-            let bracket = format!(
-                "[{}]",
-                subs.iter().map(|s| format!("/{s}")).collect::<Vec<_>>().join(", ")
-            );
-            lines.push(Line {
-                name: name.to_string(),
-                kind: 0,
-                subpkg: String::new(),
-                vr: format!("{version}-{release}"),
-                version,
-                release,
-                token: name.to_string(),
-                repo,
-                bracket: Some(bracket),
-                note: None,
-            });
-        }
-    }
-    lines
+    })
+    .collect()
 }
 
 fn sort_lines(lines: &mut [Line]) {

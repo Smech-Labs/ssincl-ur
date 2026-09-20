@@ -120,6 +120,10 @@ pub struct Ctx {
     pub confirm: crate::common::confirm::Level,
     /// `--yes`: skip the confirmation prompt for this invocation.
     pub assume_yes: bool,
+    /// `--collapse`: how far a human listing folds a package's subpackages.
+    /// `None` leaves each command on its own default -- `roots` for `pkg
+    /// list`, `main` for every other listing.
+    pub collapse: Option<crate::cli::Collapse>,
     pub json: bool,
 }
 
@@ -154,6 +158,7 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
         include_subpkgs: config.install.include_subpkgs,
         confirm: config.confirm,
         assume_yes: cli.yes,
+        collapse: cli.collapse,
         json: cli.json,
     };
     // Most commands answer "did it work?", which is the two-value question

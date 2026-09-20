@@ -161,6 +161,7 @@ fn ctx_with(repo_dir: PathBuf, state_root: PathBuf, url: String, root: PathBuf) 
         include_subpkgs: Vec::new(),
         confirm: Default::default(),
         assume_yes: true,
+        collapse: None,
         json: false,
     }
 }
