@@ -42,6 +42,9 @@ const RESERVED_RUNTIME_VARS: &[&str] = &[
     "arch",
     "staging",
     "source_date_epoch",
+    "pkg_name",
+    "pkg_version",
+    "pkg_release",
     "jobs",
 ];
 
@@ -581,6 +584,9 @@ impl ProbePolicy {
         vars.insert("arch".into(), env.arch.clone());
         vars.insert("staging".into(), env.staging.display().to_string());
         vars.insert("source_date_epoch".into(), env.source_date_epoch.to_string());
+        vars.insert("pkg_name".into(), env.pkg_name.clone());
+        vars.insert("pkg_version".into(), env.pkg_version.clone());
+        vars.insert("pkg_release".into(), env.pkg_release.clone());
         // Serial-aware count for tools that take an explicit `-j N`
         // (e.g. cmake `-j $jobs`). $jobs_flag drops entirely instead.
         vars.insert(
@@ -1463,6 +1469,9 @@ args = ["check"]
             extra_env: vec![],
             env_ops: vec![],
             source_date_epoch: 0,
+            pkg_name: "demo".into(),
+            pkg_version: "1.0".into(),
+            pkg_release: "1".into(),
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),
             sysroot: None,
@@ -1490,6 +1499,9 @@ args = ["check"]
             extra_env: vec![],
             env_ops: vec![],
             source_date_epoch: 0,
+            pkg_name: "demo".into(),
+            pkg_version: "1.0".into(),
+            pkg_release: "1".into(),
             arch: "x86_64".into(),
             staging: std::path::PathBuf::from("/staging"),
             sysroot: None,
@@ -1643,6 +1655,9 @@ command = "/usr/bin/make"
             extra_env: vec![],
             env_ops: vec![],
             source_date_epoch: 0,
+            pkg_name: "demo".into(),
+            pkg_version: "1.0".into(),
+            pkg_release: "1".into(),
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),
             sysroot: None,
@@ -1749,6 +1764,40 @@ command = "/usr/bin/make"
     #[test]
     fn a_probe_without_inject_rustflags_exports_no_rustflags() {
         assert_eq!(lookup(&make_env(&base_env()), "RUSTFLAGS"), None);
+    }
+
+    #[test]
+    fn package_identity_is_exported_to_every_build() {
+        // [env.always], so it does not depend on the probe opting in.
+        let out = make_env(&base_env());
+        assert_eq!(lookup(&out, "DISTRO_PKG_NAME").as_deref(), Some("demo"));
+        assert_eq!(lookup(&out, "DISTRO_PKG_VERSION").as_deref(), Some("1.0"));
+        assert_eq!(lookup(&out, "DISTRO_PKG_RELEASE").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn package_identity_tracks_a_release_bump() {
+        // The whole point: a release-only bump must be visible to the
+        // build, so a package can bake it into an artifact its consumers
+        // key on. SOURCE_DATE_EPOCH moves too, but it is a hash -- a
+        // build cannot read the release back out of it.
+        let mut env = base_env();
+        env.pkg_release = "2".into();
+        assert_eq!(
+            lookup(&make_env(&env), "DISTRO_PKG_RELEASE").as_deref(),
+            Some("2")
+        );
+    }
+
+    #[test]
+    fn package_identity_reaches_a_probe_that_injects_nothing() {
+        // compose_env has two arms; the no-injection arm is the one a
+        // policy-only probe takes, and env_always rides both.
+        let env = base_env();
+        let out = ProbePolicy::builtin()
+            .build_plan_for("go", &std::path::PathBuf::from("/src"), &env)
+            .env;
+        assert_eq!(lookup(&out, "DISTRO_PKG_NAME").as_deref(), Some("demo"));
     }
 
     #[test]
@@ -1954,6 +2003,9 @@ command = "/usr/bin/make"
             extra_env: vec![],
             env_ops: vec![],
             source_date_epoch: 0,
+            pkg_name: "demo".into(),
+            pkg_version: "1.0".into(),
+            pkg_release: "1".into(),
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),
             sysroot: None,
@@ -2078,6 +2130,9 @@ args = []
             extra_env: vec![],
             env_ops: vec![],
             source_date_epoch: 0,
+            pkg_name: "demo".into(),
+            pkg_version: "1.0".into(),
+            pkg_release: "1".into(),
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),
             sysroot: None,
@@ -2134,6 +2189,9 @@ args = []
             ],
             env_ops: vec![],
             source_date_epoch: 0,
+            pkg_name: "demo".into(),
+            pkg_version: "1.0".into(),
+            pkg_release: "1".into(),
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),
             sysroot: None,
@@ -2187,6 +2245,9 @@ args = []
             extra_env: vec![],
             env_ops: vec![],
             source_date_epoch: 0,
+            pkg_name: "demo".into(),
+            pkg_version: "1.0".into(),
+            pkg_release: "1".into(),
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),
             sysroot: None,
@@ -2323,6 +2384,9 @@ args = []
             extra_env: vec![],
             env_ops: vec![],
             source_date_epoch: 0,
+            pkg_name: "demo".into(),
+            pkg_version: "1.0".into(),
+            pkg_release: "1".into(),
             arch: "aarch64".into(),
             staging: PathBuf::from("/staging"),
             sysroot: None,
@@ -2393,6 +2457,9 @@ args = []
             extra_env: vec![],
             env_ops: vec![],
             source_date_epoch: 0,
+            pkg_name: "demo".into(),
+            pkg_version: "1.0".into(),
+            pkg_release: "1".into(),
             arch: "x86_64".into(),
             staging: PathBuf::from("/staging"),
             sysroot: None,

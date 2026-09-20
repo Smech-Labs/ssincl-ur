@@ -1138,7 +1138,12 @@ fn build_patches(raws: Vec<RawPatch>, recipe_root: &Path) -> Result<PatchSeriesR
 // pipeline injects (pkg-build requires it in plan.env, so it is not
 // reserved there).
 fn is_reserved_env_key(key: &str) -> bool {
-    pkg_build::is_reserved_env_key(key) || key == "SOURCE_DATE_EPOCH"
+    pkg_build::is_reserved_env_key(key)
+        || key == "SOURCE_DATE_EPOCH"
+        // Package identity, exported by [env.always] from the resolved
+        // N-V-R. A recipe that could set these could make its own build
+        // claim an identity it is not published under.
+        || matches!(key, "DISTRO_PKG_NAME" | "DISTRO_PKG_VERSION" | "DISTRO_PKG_RELEASE")
 }
 
 fn validate_env_key(key: &str) -> Result<(), Error> {
@@ -1865,6 +1870,9 @@ value = "-O2"
         for reserved in [
             "LC_ALL", "LANG", "TZ", "PATH", "HOME", "DESTDIR", "RANLIB",
             "SOURCE_DATE_EPOCH",
+            // Package identity: a recipe that could set these could make
+            // its own build claim an identity it is not published under.
+            "DISTRO_PKG_NAME", "DISTRO_PKG_VERSION", "DISTRO_PKG_RELEASE",
         ] {
             let (_td, root) = minimal_recipe_dir();
             write(

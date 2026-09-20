@@ -190,12 +190,18 @@ fn plan_layers_extra_env_after_source_date_epoch() {
     let mut e = env();
     e.extra_env = vec![("CC".to_string(), "gcc".to_string())];
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
-    assert_eq!(p.env[0].0, "SOURCE_DATE_EPOCH");
+    // Position, not index: [env.always] gains keys over time (it now
+    // carries the package identity beside the epoch), and the property
+    // under test is the layering order, not a fixed slot.
+    let at = |key: &str| p.env.iter().position(|(k, _)| k == key);
+    let epoch = at("SOURCE_DATE_EPOCH").expect("SOURCE_DATE_EPOCH is always emitted");
+    let cc = at("CC").expect("extra_env must reach plan_env");
     assert!(
-        p.env.iter().any(|(k, v)| k == "CC" && v == "gcc"),
-        "extra_env must reach plan_env; got {:?}",
+        cc > epoch,
+        "extra_env must layer after [env.always]; got {:?}",
         p.env
     );
+    assert!(p.env.iter().any(|(k, v)| k == "CC" && v == "gcc"));
 }
 
 #[test]

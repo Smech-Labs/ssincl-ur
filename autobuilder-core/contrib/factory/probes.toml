@@ -51,6 +51,19 @@ jobs = 4
 # Always emitted, every probe, regardless of inject_repro.
 [env.always]
 SOURCE_DATE_EPOCH = "$source_date_epoch"
+# The resolved N-V-R, verbatim. SOURCE_DATE_EPOCH above is a hash of
+# exactly these three, so it moves with a release bump but cannot be
+# read back; a package that must bake its own release into an artifact
+# its consumers key on (the kernel's CONFIG_LOCALVERSION -> uname -r)
+# reads it here. Reserved in recipe [env].
+#
+# DISTRO_ rather than UR_/URLINUX_ (a closing deprecation window, and a
+# vendor name has no business in the environment of every build we ship)
+# or BUILD_ (already crowded: BUILD_SHARED_LIBS, BUILD_TESTING and
+# friends are ordinary knobs in the packages we build).
+DISTRO_PKG_NAME = "$pkg_name"
+DISTRO_PKG_VERSION = "$pkg_version"
+DISTRO_PKG_RELEASE = "$pkg_release"
 
 # Reproducibility compiler-flag injection. Applied only to probes with
 # inject_repro = true. cflags_prepend is always prepended; cflags_default

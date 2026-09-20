@@ -45,6 +45,20 @@ pub struct BuildEnv {
     /// must propagate this verbatim into their `BuildPlan::env`.
     pub source_date_epoch: u64,
 
+    /// The resolved `[recipe]` identity this build is for, rendered as
+    /// `$pkg_name` / `$pkg_version` / `$pkg_release` and exported by
+    /// `[env.always]`. `source_date_epoch` above is a hash of exactly
+    /// these three, so a build that needs the release *itself* -- not
+    /// merely something that moves with it -- reads it here.
+    ///
+    /// Flat strings rather than `pipeline::PackageIdentity`: that type
+    /// also carries an `arch`, and `BuildEnv::arch` below is the
+    /// authoritative one. `pkg_release` is a string because it is only
+    /// ever substituted into a template.
+    pub pkg_name: String,
+    pub pkg_version: String,
+    pub pkg_release: String,
+
     /// Target architecture (e.g. `"x86_64"`). Authoritative; probes
     /// must not infer from the host.
     pub arch: String,

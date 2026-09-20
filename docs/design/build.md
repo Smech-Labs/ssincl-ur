@@ -96,6 +96,29 @@ The value is injected as the reproducibility-reserved `SOURCE_DATE_EPOCH`
 env var (recipes cannot set it via `[env]`; `probe_policy` exports it and
 probes propagate it verbatim into `BuildPlan::env`).
 
+### Package identity
+
+The same NVR that derives the epoch is also exported verbatim, as
+`DISTRO_PKG_NAME` / `DISTRO_PKG_VERSION` / `DISTRO_PKG_RELEASE`, to every build.
+
+The epoch is a *hash* of the identity: it changes when the identity
+changes, which is what a timestamp needs, but a build cannot read the
+identity back out of it. A package that has to bake its own release
+into an artifact -- the kernel, whose `CONFIG_LOCALVERSION` becomes
+`uname -r`, and whose consumers key on that string -- needs the
+release itself.
+
+Every property claimed for the epoch above holds here unchanged, and
+more simply: the values *are* the package identity, so there is
+nothing to recompute, nothing stored, and nothing to curate on top of
+`release`. Uniform across source kinds for the same reason -- an NVR
+exists for a source-less package as much as for a tarball.
+
+Reserved in `[env]` like `SOURCE_DATE_EPOCH`: a recipe that could
+override them could make a build claim an identity that is not the one
+it is published under. Wiring and the policy-version consequence are
+in [`probe-config.md`](probe-config.md).
+
 Debian's reproducible-builds project is a decade of evidence on what fails. Inherit their patches and methodology.
 
 ## Lua-5.4 escape hatch

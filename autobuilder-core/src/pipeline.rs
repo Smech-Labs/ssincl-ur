@@ -379,6 +379,7 @@ pub fn run_with_progress(
         &config.work_root,
         config.sysroot.as_deref(),
         source_date_epoch,
+        &identity,
         rust_toolchain_version(&config.closure_manifests),
     );
     append_post_install_phases(&mut plans, &tree.overrides.build.post_install);
@@ -3231,6 +3232,7 @@ fn collect_build_plans(
     work_root: &PathBuf,
     sysroot: Option<&Path>,
     source_date_epoch: u64,
+    pkg: &PackageIdentity,
     rustc_version: String,
 ) -> Vec<ProbePlan> {
     // pkg-sandbox surfaces `work_root` (host) at `/build` inside
@@ -3266,6 +3268,9 @@ fn collect_build_plans(
                 extra_env: tree.overrides.extra_env.clone(),
                 env_ops: tree.overrides.env_ops.clone(),
                 source_date_epoch,
+                pkg_name: pkg.name.clone(),
+                pkg_version: pkg.version.clone(),
+                pkg_release: pkg.release.to_string(),
                 arch: "x86_64".to_string(),
                 staging: staging_root_in_sandbox.join(p.name()),
                 sysroot: sysroot.map(Path::to_path_buf),

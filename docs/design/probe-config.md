@@ -131,6 +131,9 @@ jobs = 4
 # Always emitted, every probe.
 [env.always]
 SOURCE_DATE_EPOCH = "$source_date_epoch"
+DISTRO_PKG_NAME    = "$pkg_name"
+DISTRO_PKG_VERSION = "$pkg_version"
+DISTRO_PKG_RELEASE = "$pkg_release"
 
 # Reproducibility CFLAGS/CXXFLAGS/LDFLAGS for probes with inject_repro =
 # true. cflags_prepend is always prepended; cflags_default is the tail
@@ -487,8 +490,50 @@ error (they are pipeline-owned).
 | `$src` | the unpacked source tree root |
 | `$build_dir` | `$src/build` (out-of-tree probes) |
 | `$source_date_epoch` | the run's pinned SOURCE_DATE_EPOCH |
+| `$pkg_name` | the resolved package name |
+| `$pkg_version` | the resolved package version |
+| `$pkg_release` | the resolved package release, as a decimal string |
 | `$jobs` | `[tuning].jobs`, or `1` when the recipe is serial |
 | `$jobs_flag` | derived from `$jobs` + serial (splat above) |
+
+The `$pkg_*` trio is the recipe's own `[recipe]` identity, resolved
+once per run by the pipeline and handed to every probe. Exported as
+`DISTRO_PKG_NAME` / `DISTRO_PKG_VERSION` / `DISTRO_PKG_RELEASE` through
+`[env.always]` above, and reserved in `[env]` so a recipe cannot make
+a build lie about which package it is.
+
+`DISTRO_` rather than `UR_`/`URLINUX_`: that spelling is a closing
+deprecation window, and a vendor name -- a possible future trademark --
+does not belong in the environment of every build the distribution
+ships. Nor `BUILD_`, which is already crowded with ordinary build knobs
+(`BUILD_SHARED_LIBS`, `BUILD_TESTING`) in the packages we build, and
+these land in every one of them.
+
+Identity in the build env is what lets a package bake its own release
+into an artifact whose consumers key on it -- the kernel bakes it into
+`CONFIG_LOCALVERSION`, so a release-only bump moves `uname -r` and
+boot-manager (which imports `/usr/lib/kernels/<kver>.erofs`
+copy-if-absent) actually picks the new kernel up. Before it, the only
+identity-derived value reaching a build was `$source_date_epoch`, a
+hash: it changes per release but cannot be read back.
+
+This is reproducibility-safe by the same argument
+[`build.md`](build.md) makes for the epoch: the values are the package
+identity verbatim, so any reproducer holding the N-V-R has them
+exactly, with nothing to store or recover. What it does change is the
+policy text, and therefore `probe_policy_sha256` in the provenance
+record -- which is precisely the field's job. An artifact built before
+the change names the old policy and reproduces against it; one built
+after names the new one. Byte equality across that boundary is not
+promised for any package whose build records its environment, and does
+not need to be.
+
+**Deploy the binary before the policy.** An added `$name` is a
+load-time error on a pipeline that does not know it (unknown variables
+are rejected when the policy loads, not per build), so a new
+`probes.toml` against an old `autobuilder-core` turns the farm red.
+The reverse -- new binary, old policy -- is inert: the variable simply
+goes unreferenced.
 
 `$prefix`, `$sysconfdir`, `$localstatedir` come from `[vars]`;
 everything else above is runtime. This keeps the policy file free of
