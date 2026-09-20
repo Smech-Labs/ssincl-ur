@@ -90,14 +90,27 @@ asks for a file name at any depth, and
 .B '/usr/lib64/*'
 asks for a directory's contents. Quote globs so the shell does not eat them.
 .SH OUTPUT
-Name and capability hits, one per line:
+Name and capability hits, collapsed to one row per package with the runtime
+subpackage classes in brackets:
 .PP
 .EX
-alsa\-lib/bin  1.2.16.1
-alsa\-lib/lib  1.2.16.1
+alsa\-lib      1.2.16.1  [/bin, /lib]
+alsa\-lib/dev  1.2.16.1
 .EE
 .PP
-A capability hit appends what matched. File hits are a separate table:
+A capability hit appends what matched, past the bracket. What matched is also
+part of what may share a row, so two subpackages that matched for different
+reasons never fold together:
+.PP
+.EX
+openssl  3.5.7  [/lib]  (provides soname:libssl.so.3)
+.EE
+.PP
+.BI \-\-collapse= none
+gives one row per subpackage instead; see
+.BR pkg (1).
+File hits are a separate table, never collapsed -- a path lives in exactly one
+subpackage:
 .PP
 .EX
 source     package    version  path

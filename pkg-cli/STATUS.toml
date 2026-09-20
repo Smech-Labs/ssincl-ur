@@ -2,8 +2,63 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 89
-last_updated = "2026-09-18"
+last_updated = "2026-09-20"
 notes = """
+2026-09-20 (--collapse is global; every listing folds the same way):
+
+`pkg list` has collapsed a package's runtime subpackages into one bracketed
+row since 6f260d1a, and everything else still printed the raw per-subpkg
+list. A bare `pkg upgrade` converges every installed subpackage, so its plan
+was a few hundred rows of `name/bin`, `name/data`, `name/lib` for the same
+handful of packages -- the exact noise the listing had stopped printing.
+
+`--collapse` moves off `ListArgs` and onto the top-level `Cli` as a global
+flag, carried on `Ctx`. It now folds the transaction plan (install, upgrade,
+remove, autoremove, bundle install, offline upgrade -- all one `print_plan`),
+the compose closure, and `pkg search`'s name and capability hits. Default
+`main` for all of those; `pkg list` keeps `roots` (installed) / `main`
+(--all), so no listing changed.
+
+The grouping is one implementation, `common::collapse`, which `list.rs`
+now calls too -- a row folded in a plan and a row folded in a listing have
+to mean the same thing, and "almost the same" grouping in two files is how
+they stop.
+
+`sets` and `roots` are refused outside `pkg list`, by name, rather than
+degraded to `main`: they explain an installed set from its selection roots,
+and nothing else holds that question. Same shape as the existing
+`--collapse=roots --all` refusal.
+
+Two rendering rules worth recording:
+
+- The `fetch:` and `compose closure (N package(s))` counts stay denominated
+  in subpackages. They are what will be downloaded, not what is on screen,
+  and a count that moved with a presentation flag would make two
+  `--collapse` levels disagree about how big the same transaction is.
+- An upgrade row's rebuild digests (the same-N-V-R repo move) appear only
+  when the row stands for exactly one subpackage. Each subpackage has its own
+  payload, so a folded row can only say `(rebuild)`; `--collapse=none` is how
+  to get every pair. The digests, and search's matched capabilities, ride
+  past the bracket rather than in the padded detail column -- one long
+  parenthetical must not push every other row's bracket out to its width.
+
+Search folds on (version, matched capabilities), so two subpackages that
+matched for different reasons never share a row; a plain name match has no
+capabilities and folds to `openssl [/bin, /data, /lib]`.
+
+Tests: 7 unit tests for `common::collapse`, 5 for the plan line builders, 3
+for search, 2 integration tests on `pkg upgrade` (the collapsed default and
+the `sets`/`roots` refusal). Existing integration tests that assert on which
+subpackage a plan names now pass `--collapse=none`, which is the question
+they were actually asking. Full pkg-cli suite green; the 40 trycmd help
+snapshots regenerated for the new global flag.
+
+Man pages: pkg(1) GLOBAL OPTIONS gains `--collapse`; pkg-install(1),
+pkg-upgrade(1), pkg-search(1), pkg-compose(1), pkg-list(1) and pkg-subpkgs(7)
+updated. pkg-subpkgs(7)'s "which subpackages would a bare install pick"
+example now passes `--collapse=none` -- the collapsed default answers a
+different question.
+
 2026-09-18 (provenance: stop reading every cached blob twice):
 `ensure_fetched` re-hashes a content-addressed cache entry on every read,
 which means reading it, and `read` then read it again. Split into

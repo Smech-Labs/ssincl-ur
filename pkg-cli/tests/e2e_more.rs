@@ -40,7 +40,7 @@ fn remove_dry_run_emits_plan() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("- libfoo/bin 1.0.0"), "stdout: {}", stdout);
+    assert!(stdout.contains("- libfoo  1.0.0-1  [/bin]"), "stdout: {}", stdout);
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn compose_slice_dry_run_resolves_closure() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("libfoo/bin"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("+ libfoo  1.0.0-1  [/bin]"));
 }
 
 #[test]
@@ -319,5 +319,6 @@ fn parse_spec_with_version_and_subpkg() {
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("libfoo/dev 1.0.0"));
+    // A dev subpackage is not runtime content, so it keeps its own row.
+    assert!(String::from_utf8_lossy(&out.stdout).contains("libfoo/dev  1.0.0-1"));
 }

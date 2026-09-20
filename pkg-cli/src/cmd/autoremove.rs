@@ -99,7 +99,7 @@ pub fn sweep_with(ctx: &Ctx, roots: &Roots, dry_run: bool, force: bool) -> Resul
         .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(super::install::plan_detail(&plan));
     super::install::log_plan_items(&plan);
-    super::install::print_plan(&plan, ctx.json);
+    super::install::print_plan(&plan, ctx.json, crate::common::collapse::package_level(ctx.collapse)?);
     if !plan.gc_checks.is_empty() && !force {
         return Err(Error::Install(format!(
             "orphan removal blocked by {} gc check(s); re-run with --force to override:{}",

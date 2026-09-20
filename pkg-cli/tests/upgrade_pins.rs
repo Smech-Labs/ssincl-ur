@@ -85,14 +85,24 @@ impl Repo {
     }
 
     fn upgrade(&self, extra: &[&str]) -> Output {
+        self.upgrade_collapsed(&["--collapse=none"], extra)
+    }
+
+    /// The same dry run with an explicit collapse level. Every test here but
+    /// one asks which subpackage the plan names, so `upgrade` above pins the
+    /// flat list; the collapsed default gets its own test.
+    fn upgrade_collapsed(&self, collapse: &[&str], extra: &[&str]) -> Output {
         let mut args = vec![
             "--repo".to_string(),
             self.root.to_str().unwrap().to_string(),
             "--state-root".to_string(),
             self.state_root.to_str().unwrap().to_string(),
+        ];
+        args.extend(collapse.iter().map(|s| s.to_string()));
+        args.extend([
             "upgrade".to_string(),
             "--dry-run".to_string(),
-        ];
+        ]);
         args.extend(extra.iter().map(|s| s.to_string()));
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         run(&refs)
@@ -537,4 +547,69 @@ fn upgrade_when_requirer_is_at_pin_but_dep_missing() {
     // tool is at-pin so it is skipped; is the missing dep noticed?
     eprintln!("PLAN:\n{out}");
     assert!(out.contains("+ foo/lib"), "missing dep of an at-pin package: {out}");
+}
+
+/// The default. A bare upgrade converges every installed subpackage, so the
+/// flat plan repeats each package name once per class it was split into --
+/// the noise `pkg list` has collapsed since it learned to. One row per
+/// package, the classes in brackets.
+#[test]
+fn the_plan_collapses_runtime_subpkgs_by_default() {
+    let repo = Repo::new();
+    for subpkg in ["bin", "data", "lib"] {
+        for release in [1, 2] {
+            let mut m = at_release("tool", "1.0", release);
+            m.package.subpkg = subpkg.into();
+            m.payload.sha256 =
+                support::placeholder_digest(&format!("tool-{subpkg}"), &format!("1.0-{release}"));
+            repo.publish(&m);
+            if release == 1 {
+                repo.install(&m);
+            }
+        }
+    }
+    // A dev subpkg is not runtime content, so it never folds into the name.
+    for release in [1, 2] {
+        let mut m = at_release("tool", "1.0", release);
+        m.package.subpkg = "dev".into();
+        m.payload.sha256 =
+            support::placeholder_digest("tool-dev", &format!("1.0-{release}"));
+        repo.publish(&m);
+        if release == 1 {
+            repo.install(&m);
+        }
+    }
+    repo.provisional(&[("tool", "1.0", 2)]);
+
+    let stdout = ok(&repo.upgrade_collapsed(&[], &[]));
+    assert!(
+        stdout.contains("~ tool      1.0-1 -> 1.0-2  [/bin, /data, /lib]"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("~ tool/dev  1.0-1 -> 1.0-2"), "{stdout}");
+    // And the flat list is still one line per subpackage.
+    let flat = ok(&repo.upgrade(&[]));
+    for subpkg in ["bin", "data", "lib", "dev"] {
+        assert!(flat.contains(&format!("~ tool/{subpkg} 1.0-1 -> 1.0-2")), "{flat}");
+    }
+}
+
+/// `sets` and `roots` explain an installed set from its selection roots.
+/// A plan is not that listing, and answering as if it were would report a
+/// collapse the operator did not get -- so it is refused by name.
+#[test]
+fn a_plan_refuses_the_installed_set_collapse_levels() {
+    let repo = Repo::new();
+    let m = at_release("tool", "1.0", 1);
+    repo.publish(&m);
+    repo.install(&m);
+    repo.provisional(&[("tool", "1.0", 1)]);
+
+    for level in ["sets", "roots"] {
+        let out = repo.upgrade_collapsed(&[&format!("--collapse={level}")], &[]);
+        assert!(!out.status.success(), "--collapse={level} must be refused");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(&format!("--collapse={level}")), "{err}");
+        assert!(err.contains("pkg list"), "{err}");
+    }
 }

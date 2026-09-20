@@ -141,7 +141,7 @@ fn compose_image_dry_run_prints_the_closure() {
     ok(&out);
     let s = out_str(&out);
     assert!(s.contains("compose closure"), "stdout: {s}");
-    assert!(s.contains("+ libfoo/bin 1.0.0-1\n"), "stdout: {s}");
+    assert!(s.contains("+ libfoo  1.0.0-1  [/bin]\n"), "stdout: {s}");
 }
 
 // compose.rs root: the success line is gated on `!ctx.json`. A full
@@ -294,7 +294,7 @@ fn bundle_create_then_install_prints_both_success_lines() {
     ]);
     ok(&install);
     assert!(
-        out_str(&install).contains("hello/bin"),
+        out_str(&install).contains("hello  1.0.0-1  [/bin]"),
         "bundle install must plan the bundle's runtime content: {}",
         out_str(&install)
     );

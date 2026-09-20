@@ -19,6 +19,9 @@ ripple through here.
 - Unknown additional keys may appear in future versions; consumers must
   ignore them rather than reject the response.
 - Numeric sizes are byte counts as JSON numbers (u64-range).
+- `--collapse` is a human-presentation flag everywhere it applies -- the
+  listing, the transaction plan, the compose closure, search hits -- and
+  never changes a JSON shape. JSON is always the flat per-subpkg list.
 
 ## Error envelope
 

@@ -6,7 +6,7 @@ use pkg_state::State;
 
 use crate::cli::UpgradeArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::{build_chain, payload_store_for, subpkg::expand_installed};
+use crate::common::{build_chain, collapse, payload_store_for, subpkg::expand_installed};
 
 /// Upgrade converges the installed set onto the artifact the chain's pin
 /// names. A pin is a named pointer, so convergence is an identity check
@@ -228,7 +228,7 @@ pub(crate) fn apply_goals(
             plan.gc_checks.len(),
         ),
     );
-    super::install::print_plan(&plan, ctx.json);
+    super::install::print_plan(&plan, ctx.json, collapse::package_level(ctx.collapse)?);
     if dry_run {
         return Ok(());
     }

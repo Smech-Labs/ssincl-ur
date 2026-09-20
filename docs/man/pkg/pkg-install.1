@@ -65,19 +65,30 @@ silenced.
 All global options apply; see
 .BR pkg (1).
 .SH OUTPUT
-The plan is printed first:
+The plan is printed first, collapsed to one row per package the way
+.BR pkg-list (1)
+collapses a listing -- the runtime subpackages in brackets, everything else on
+its own row:
 .PP
 .EX
 Plan:
   install:
-    + vim/bin 9.1.1-2
-    + vim/data 9.1.1-2
+    + vim      9.1.1-2  [/bin, /data]
+    + vim/man  9.1.1-2
   upgrade:
-    ~ libc/lib 2.41-3 \-> 2.41-4
+    ~ libc  2.41-3 \-> 2.41-4  [/lib]
   remove:
-    \- oldthing/bin 1.0-1
-  fetch: 3 package(s), 7.7 MiB to download
+    \- oldthing  1.0-1  [/bin]
+  fetch: 4 package(s), 7.7 MiB to download
 .EE
+.PP
+.BI \-\-collapse= none
+gives one row per subpackage instead
+.RB ( pkg (1)).
+The
+.B fetch
+count is subpackages either way: it is what will be downloaded, not what is
+being shown.
 .PP
 Sizes are magnitudes; pass
 .B \-vv
@@ -102,8 +113,15 @@ An upgrade line between two identical version-releases is a move between
 repositories or a rebuild, and shows the payload digests that actually differ:
 .PP
 .EX
-    ~ expect/bin 5.45.4-6 \-> 5.45.4-6 (rebuild a1b2c3d4e5f6 \-> 0f9e8d7c6b5a)
+    ~ expect  5.45.4-6 \-> 5.45.4-6  [/bin]  (rebuild a1b2c3d4e5f6 \-> 0f9e8d7c6b5a)
 .EE
+.PP
+Each subpackage has its own payload, so the digests appear only when the row
+stands for exactly one of them. A row covering several says
+.B (rebuild)
+and no more;
+.BI \-\-collapse= none
+is how to see every pair.
 .PP
 Then, after applying:
 .PP

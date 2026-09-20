@@ -166,8 +166,9 @@ fn search_finds_manifest_in_canonical_layout_via_binary() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("libfoo/bin"), "stdout: {}", stdout);
-    assert!(stdout.contains("2.1.0"), "stdout: {}", stdout);
+    // Collapsed by default: one row for the package, with the runtime
+    // subpackage classes in brackets.
+    assert!(stdout.contains("libfoo  2.1.0  [/bin]"), "stdout: {}", stdout);
 }
 
 fn write_valid_tuf_dir(dir: &std::path::Path) {
@@ -838,6 +839,9 @@ fn install_plan(bundle: &std::path::Path, state_root: &std::path::Path, extra: &
     let mut args: Vec<&str> = vec![
         "--state-root",
         state_root.to_str().unwrap(),
+        // These tests ask which subpackages the plan names, so they want the
+        // flat list rather than the collapsed default.
+        "--collapse=none",
         "bundle",
         "install",
         bundle.to_str().unwrap(),

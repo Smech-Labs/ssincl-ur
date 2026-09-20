@@ -51,8 +51,12 @@ applied. See
 List every package the chain makes current, not just the installed set.
 .TP
 .BI \-\-collapse= LEVEL
-How far the human listing collapses. The levels are ordered, each subsuming
-the one below it:
+How far the human listing collapses. A global option --
+.BR pkg (1)
+-- so the same flag folds a transaction plan, a compose closure and a search
+result; the two levels below are the ones only this command can answer, and
+they are refused elsewhere. The levels are ordered, each subsuming the one
+below it:
 .RS
 .TP
 .B roots

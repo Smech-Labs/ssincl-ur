@@ -1,11 +1,11 @@
 use pkg_install::PayloadStore;
 use pkg_resolve::Goal;
 
-use crate::cli::InstallArgs;
+use crate::cli::{Collapse, InstallArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::{
-    current_repo, payload_store_for, refuse_ambiguous, repo_index_for_history, repo_labels,
-    sets::expand_set_specs, subpkg::expand_goals, verbose,
+    collapse, current_repo, payload_store_for, refuse_ambiguous, repo_index_for_history,
+    repo_labels, sets::expand_set_specs, subpkg::expand_goals, verbose,
 };
 
 pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
@@ -57,7 +57,7 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
         .map_err(|e| Error::Install(e.to_string()))?;
     p.done_with(plan_detail(&plan));
     log_plan_items(&plan);
-    print_plan(&plan, ctx.json);
+    print_plan(&plan, ctx.json, collapse::package_level(ctx.collapse)?);
     if args.dry_run {
         return Ok(());
     }
@@ -139,9 +139,9 @@ pub(crate) fn plan_detail(plan: &pkg_install::Plan) -> String {
 }
 
 /// The `-vvv` waterfall for a plan: every closure member and every blob the
-/// apply will pull. The human plan print collapses nothing, but it goes to
-/// stdout -- this is the same detail on the trace stream, where a `--json`
-/// run can still see it.
+/// apply will pull. The human plan print collapses subpackages and goes to
+/// stdout -- this is the uncollapsed detail on the trace stream, where a
+/// `--json` run can still see it.
 pub(crate) fn log_plan_items(plan: &pkg_install::Plan) {
     if !verbose::enabled(3) {
         return;
@@ -172,7 +172,16 @@ pub(crate) fn log_plan_items(plan: &pkg_install::Plan) {
     }
 }
 
-pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool) {
+/// The human plan, collapsed as `level` says. Every command that applies a
+/// transaction prints through here, so `pkg install`, `pkg upgrade`, `pkg
+/// remove`, `pkg autoremove` and `pkg offline upgrade` all report the same
+/// closure the same way.
+///
+/// A bare `pkg upgrade` converges every installed subpackage, so the flat
+/// list is a few hundred rows of `name/bin`, `name/data`, `name/lib` for the
+/// same handful of packages -- the same noise `pkg list` collapses, and the
+/// reason `main` is the default here too.
+pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool, level: Collapse) {
     if json {
         let v = serde_json::json!({
             "ok": true,
@@ -194,41 +203,17 @@ pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool) {
         return;
     }
     println!("Plan:");
-    if !plan.closure.install.is_empty() {
-        println!("  install:");
-        for s in &plan.closure.install {
-            println!("    + {}/{} {}", s.id.name, s.id.subpkg, s.nvr());
+    for (header, sigil, lines) in [
+        ("install", '+', selected_lines(&plan.closure.install, level)),
+        ("remove", '-', selected_lines(&plan.closure.remove, level)),
+        ("upgrade", '~', upgrade_lines(&plan.closure.upgrade, level)),
+    ] {
+        if lines.is_empty() {
+            continue;
         }
-    }
-    if !plan.closure.remove.is_empty() {
-        println!("  remove:");
-        for s in &plan.closure.remove {
-            println!("    - {}/{} {}", s.id.name, s.id.subpkg, s.nvr());
-        }
-    }
-    if !plan.closure.upgrade.is_empty() {
-        println!("  upgrade:");
-        for (old, new) in &plan.closure.upgrade {
-            // A move between repos in the chain carries the same N-V-R on both
-            // sides, so the label alone reads as a no-op. Show the digests that
-            // actually differ.
-            let detail = if old.nvr() == new.nvr() {
-                format!(
-                    " (rebuild {} -> {})",
-                    short_digest(&old.digest),
-                    short_digest(&new.digest)
-                )
-            } else {
-                String::new()
-            };
-            println!(
-                "    ~ {}/{} {} -> {}{}",
-                old.id.name,
-                old.id.subpkg,
-                old.nvr(),
-                new.nvr(),
-                detail
-            );
+        println!("  {header}:");
+        for l in lines {
+            println!("    {sigil} {l}");
         }
     }
     if !plan.fetches.is_empty() {
@@ -241,6 +226,78 @@ pub(crate) fn print_plan(plan: &pkg_install::Plan, json: bool) {
     if let Some(report) = relaxed_report(plan) {
         println!("{report}");
     }
+}
+
+/// Install and remove rows: one package, one N-V-R.
+pub(crate) fn selected_lines(sels: &[pkg_resolve::Selected], level: Collapse) -> Vec<String> {
+    if level == Collapse::None {
+        return sels
+            .iter()
+            .map(|s| format!("{}/{} {}", s.id.name, s.id.subpkg, s.nvr()))
+            .collect();
+    }
+    let rows =
+        collapse::rows(sels, |s| (s.id.name.as_str(), s.id.subpkg.as_str()), |s| s.nvr());
+    collapse::table(&rows, |r| r.first().nvr(), |_| String::new())
+}
+
+/// Upgrade rows: an N-V-R on each side, and the payload digests when the two
+/// sides carry the same one.
+///
+/// A collapsed row stands for several subpackages, and each has its own
+/// payload -- so the digest pair only appears when the row is about exactly
+/// one of them. Otherwise it would name one subpackage's bytes and imply
+/// they were every subpackage's. `--collapse=none` is how you get all of them.
+fn upgrade_lines(
+    ups: &[(pkg_resolve::Selected, pkg_resolve::Selected)],
+    level: Collapse,
+) -> Vec<String> {
+    let rebuild = |old: &pkg_resolve::Selected, new: &pkg_resolve::Selected| {
+        format!("(rebuild {} -> {})", short_digest(&old.digest), short_digest(&new.digest))
+    };
+    if level == Collapse::None {
+        return ups
+            .iter()
+            .map(|(old, new)| {
+                // A move between repos in the chain carries the same N-V-R on
+                // both sides, so the label alone reads as a no-op. Show the
+                // digests that actually differ.
+                let detail = if old.nvr() == new.nvr() {
+                    format!(" {}", rebuild(old, new))
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{}/{} {} -> {}{}",
+                    old.id.name,
+                    old.id.subpkg,
+                    old.nvr(),
+                    new.nvr(),
+                    detail
+                )
+            })
+            .collect();
+    }
+    let rows = collapse::rows(
+        ups,
+        |(old, _)| (old.id.name.as_str(), old.id.subpkg.as_str()),
+        |(old, new)| (old.nvr(), new.nvr()),
+    );
+    collapse::table(
+        &rows,
+        |r| {
+            let (old, new) = r.first();
+            format!("{} -> {}", old.nvr(), new.nvr())
+        },
+        |r| {
+            let (old, new) = r.first();
+            match (old.nvr() == new.nvr(), r.items.len()) {
+                (false, _) => String::new(),
+                (true, 1) => rebuild(old, new),
+                (true, _) => "(rebuild)".to_string(),
+            }
+        },
+    )
 }
 
 /// The dependency edges `--force` dropped to make this plan resolvable,
@@ -469,6 +526,81 @@ mod tests {
         assert!(out.contains("interp:nickle"), "{out}");
         assert!(out.contains("curl/bin"), "{out}");
         assert!(out.contains("incomplete"), "{out}");
+    }
+
+    fn sel(name: &str, subpkg: &str, release: u32, digest: &str) -> pkg_resolve::Selected {
+        pkg_resolve::Selected::new(
+            pkg_resolve::PackageId::new(name, subpkg),
+            "1.0",
+            release,
+            digest.repeat(32),
+        )
+    }
+
+    #[test]
+    fn install_rows_collapse_runtime_subpkgs_and_keep_the_rest() {
+        let sels = [
+            sel("openssl", "bin", 1, "aa"),
+            sel("openssl", "lib", 1, "bb"),
+            sel("openssl", "dev", 1, "cc"),
+        ];
+        assert_eq!(
+            selected_lines(&sels, Collapse::Main),
+            ["openssl      1.0-1  [/bin, /lib]", "openssl/dev  1.0-1"]
+        );
+        // The flat list is one row per subpackage, in closure order.
+        assert_eq!(
+            selected_lines(&sels, Collapse::None),
+            ["openssl/bin 1.0-1", "openssl/lib 1.0-1", "openssl/dev 1.0-1"]
+        );
+    }
+
+    #[test]
+    fn a_half_upgraded_name_keeps_one_row_per_nvr() {
+        // Both rows are runtime content, but they are not at the same build,
+        // so folding them would claim one N-V-R for all of it.
+        let sels = [sel("tool", "bin", 1, "aa"), sel("tool", "lib", 2, "bb")];
+        assert_eq!(
+            selected_lines(&sels, Collapse::Main),
+            ["tool  1.0-1  [/bin]", "tool  1.0-2  [/lib]"]
+        );
+    }
+
+    #[test]
+    fn a_collapsed_rebuild_drops_the_digests_a_single_row_keeps() {
+        // Same N-V-R on both sides is a move between repos, and the digests
+        // are the only thing that differ -- but each subpackage has its own,
+        // so a row standing for several can only say that it is a rebuild.
+        let pair = |subpkg, old, new| (sel("tool", subpkg, 1, old), sel("tool", subpkg, 1, new));
+        let one = [pair("bin", "aa", "bb")];
+        assert_eq!(
+            upgrade_lines(&one, Collapse::Main),
+            [format!(
+                "tool  1.0-1 -> 1.0-1  [/bin]  (rebuild {} -> {})",
+                "aa".repeat(6),
+                "bb".repeat(6)
+            )]
+        );
+        let two = [pair("bin", "aa", "bb"), pair("lib", "cc", "dd")];
+        assert_eq!(
+            upgrade_lines(&two, Collapse::Main),
+            ["tool  1.0-1 -> 1.0-1  [/bin, /lib]  (rebuild)"]
+        );
+        // --collapse=none is how you get all of them back.
+        assert_eq!(upgrade_lines(&two, Collapse::None).len(), 2);
+        assert!(upgrade_lines(&two, Collapse::None)[1].contains(&"cc".repeat(6)));
+    }
+
+    #[test]
+    fn an_upgrade_that_moves_the_nvr_needs_no_digests() {
+        let ups = [(sel("tool", "bin", 1, "aa"), sel("tool", "bin", 2, "bb"))];
+        assert_eq!(upgrade_lines(&ups, Collapse::Main), ["tool  1.0-1 -> 1.0-2  [/bin]"]);
+    }
+
+    #[test]
+    fn nothing_to_show_is_no_rows_at_all() {
+        assert!(selected_lines(&[], Collapse::Main).is_empty());
+        assert!(upgrade_lines(&[], Collapse::Main).is_empty());
     }
 
     #[test]

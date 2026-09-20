@@ -6,7 +6,7 @@ use pkg_sign::PublicKey;
 use crate::cli::{ComposeImageArgs, ComposeOciArgs, ComposeRootArgs, ComposeSliceArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::{
-    payload_store_for, repo_index_for, sets::expand_set_specs,
+    collapse, payload_store_for, repo_index_for, sets::expand_set_specs,
     subpkg::expand_goals, verbose,
 };
 
@@ -55,7 +55,7 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
     let repo_idx = repo_index_for(ctx, crate::common::repo::Facet::Full)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
-    print_closure(&closure, ctx.json, &args.output);
+    print_closure(&closure, ctx, &args.output)?;
     if args.dry_run {
         return Ok(());
     }
@@ -102,7 +102,7 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
     let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
-    print_closure(&closure, ctx.json, &args.output);
+    print_closure(&closure, ctx, &args.output)?;
     if args.dry_run {
         return Ok(());
     }
@@ -145,7 +145,7 @@ pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -
     let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
     let trusted = parse_keys(&args.trust_key)?;
     let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
-    print_closure(&closure, ctx.json, &args.output);
+    print_closure(&closure, ctx, &args.output)?;
     if args.dry_run {
         return Ok(());
     }
@@ -217,7 +217,7 @@ pub fn image_with_format(
         .clone()
         .or_else(|| args.output.clone())
         .unwrap_or_default();
-    print_closure(&closure, ctx.json, &named);
+    print_closure(&closure, ctx, &named)?;
     if args.dry_run {
         // Before the device is even looked at. A dry run is the installer's
         // network pre-flight and its size floor, and it runs while the
@@ -428,8 +428,8 @@ fn load_seed(
     }))
 }
 
-fn print_closure(c: &pkg_resolve::Closure, json: bool, output: &Path) {
-    if json {
+fn print_closure(c: &pkg_resolve::Closure, ctx: &Ctx, output: &Path) -> Result<(), Error> {
+    if ctx.json {
         let v = serde_json::json!({
             "ok": true,
             "kind": "compose-plan",
@@ -449,12 +449,17 @@ fn print_closure(c: &pkg_resolve::Closure, json: bool, output: &Path) {
             })).collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
-        return;
+        return Ok(());
     }
+    // Counted in subpackages, which is what the closure is and what the
+    // apply will fetch -- the collapse below is presentation, and a count
+    // that moved with it would make two --collapse levels disagree about how
+    // big the same image is.
     println!("compose closure ({} package(s)) -> {}", c.install.len(), output.display());
-    for s in &c.install {
-        println!("  + {}/{} {}", s.id.name, s.id.subpkg, s.nvr());
+    for line in super::install::selected_lines(&c.install, collapse::package_level(ctx.collapse)?) {
+        println!("  + {line}");
     }
+    Ok(())
 }
 
 /// Compose from a `composition.toml` rather than from argv.

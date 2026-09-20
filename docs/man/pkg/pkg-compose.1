@@ -264,12 +264,18 @@ you want explicitly.
 .PP
 .EX
 compose closure (94 package(s)) \-> /srv/roots/console
-  + bash/bin 5.3\-4
-  + coreutils/bin 9.8\-2
+  + bash       5.3\-4  [/bin, /data]
+  + coreutils  9.8\-2  [/bin]
   ...
 composed target root: /srv/roots/console
   pkg\-state: /srv/roots/console/var/lib/pkg
 .EE
+.PP
+The header counts subpackages -- what the closure is and what will be fetched
+-- while the rows below it are collapsed to one per package. Pass
+.BI \-\-collapse= none
+for one row per subpackage; see
+.BR pkg (1).
 .SH JSON
 .PP
 .EX

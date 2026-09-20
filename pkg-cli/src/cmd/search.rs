@@ -1,6 +1,6 @@
-use crate::cli::SearchArgs;
+use crate::cli::{Collapse, SearchArgs};
 use crate::cmd::{Ctx, Error};
-use crate::common::{repo_index_for, repo_owners, verbose};
+use crate::common::{collapse, repo_index_for, repo_owners, verbose};
 
 /// One matched capability: which relation it came from and its `ns:name` form.
 struct CapHit {
@@ -255,17 +255,45 @@ pub fn run(ctx: &Ctx, args: SearchArgs) -> Result<(), Error> {
         return Ok(());
     }
     print_file_hits(&file_hits);
-    for (n, s, ver, caps) in hits {
-        let tail = if caps.is_empty() {
-            String::new()
-        } else {
-            let joined =
-                caps.iter().map(|c| format!("{} {}", c.rel, c.cap)).collect::<Vec<_>>().join(", ");
-            format!("  ({joined})")
-        };
-        println!("{n}/{s}  {ver}{tail}");
+    for line in name_hit_lines(&hits, collapse::package_level(ctx.collapse)?) {
+        println!("{line}");
     }
     Ok(())
+}
+
+/// Name and capability hits, collapsed as `level` says.
+///
+/// The matched capabilities are part of the collapse key, not a tail bolted
+/// on after it: `soname:libssl.so.3` is provided by `openssl/lib` and by
+/// nothing else, so a row folding several subpackages together is only ever
+/// one that matched for the same reason. A plain name match -- the noisy case,
+/// where searching `openssl` returned seven rows for one package -- has no
+/// capabilities at all and folds to `openssl [/bin, /data, /lib]`.
+fn name_hit_lines(hits: &[(String, String, String, Vec<CapHit>)], level: Collapse) -> Vec<String> {
+    let tail = |caps: &[CapHit]| {
+        if caps.is_empty() {
+            return String::new();
+        }
+        let joined =
+            caps.iter().map(|c| format!("{} {}", c.rel, c.cap)).collect::<Vec<_>>().join(", ");
+        format!("({joined})")
+    };
+    if level == Collapse::None {
+        return hits
+            .iter()
+            .map(|(n, s, ver, caps)| {
+                let t = tail(caps);
+                let sep = if t.is_empty() { "" } else { "  " };
+                format!("{n}/{s}  {ver}{sep}{t}")
+            })
+            .collect();
+    }
+    let rows = collapse::rows(
+        hits,
+        |(n, s, _, _)| (n.as_str(), s.as_str()),
+        |(_, _, ver, caps)| (ver.clone(), tail(caps)),
+    );
+    collapse::table(&rows, |r| r.key.0.clone(), |r| r.key.1.clone())
 }
 
 /// File hits get their own header'd table: the source column is what makes a
@@ -335,6 +363,73 @@ mod tests {
         assert!(path_matches("*.so.6", "/usr/lib64/libc.so.6"));
         assert!(!path_matches("*.so.6", "/usr/lib64/libc.so.6.1"));
         assert!(!path_matches("gz?p", "/usr/share/doc/gzip/README"));
+    }
+
+    fn hit(
+        name: &str,
+        subpkg: &str,
+        caps: &[(&'static str, &str)],
+    ) -> (String, String, String, Vec<CapHit>) {
+        (
+            name.to_string(),
+            subpkg.to_string(),
+            "1.0".to_string(),
+            caps.iter().map(|(rel, cap)| CapHit { rel, cap: cap.to_string() }).collect(),
+        )
+    }
+
+    #[test]
+    fn a_plain_name_match_collapses_to_one_row_per_package() {
+        // The noisy case: `pkg search openssl` matched seven subpackages of
+        // one package and printed seven rows.
+        let hits = [
+            hit("openssl", "bin", &[]),
+            hit("openssl", "data", &[]),
+            hit("openssl", "lib", &[]),
+            hit("openssl", "dev", &[]),
+            hit("openssl", "man", &[]),
+        ];
+        assert_eq!(
+            name_hit_lines(&hits, Collapse::Main),
+            [
+                "openssl      1.0  [/bin, /data, /lib]",
+                "openssl/dev  1.0",
+                "openssl/man  1.0",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_capability_match_is_part_of_what_a_row_may_fold() {
+        // Only openssl/lib provides the soname, so the collapsed row stands
+        // for exactly the subpackage that matched -- and still says which.
+        let hits = [hit("openssl", "lib", &[("provides", "soname:libssl.so.3")])];
+        assert_eq!(
+            name_hit_lines(&hits, Collapse::Main),
+            ["openssl  1.0  [/lib]  (provides soname:libssl.so.3)"]
+        );
+        // Two subpackages matching for different reasons never share a row;
+        // the matched capability is part of the key, so it also orders them.
+        let split = [
+            hit("openssl", "bin", &[("requires", "soname:libssl.so.3")]),
+            hit("openssl", "lib", &[("provides", "soname:libssl.so.3")]),
+        ];
+        assert_eq!(
+            name_hit_lines(&split, Collapse::Main),
+            [
+                "openssl  1.0  [/lib]  (provides soname:libssl.so.3)",
+                "openssl  1.0  [/bin]  (requires soname:libssl.so.3)",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_flat_list_is_one_row_per_subpkg() {
+        let hits = [hit("openssl", "lib", &[("provides", "soname:libssl.so.3")])];
+        assert_eq!(
+            name_hit_lines(&hits, Collapse::None),
+            ["openssl/lib  1.0  (provides soname:libssl.so.3)"]
+        );
     }
 
     #[test]

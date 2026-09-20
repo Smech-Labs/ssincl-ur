@@ -461,8 +461,7 @@ fn search_finds_manifest_in_signed_http_repo_via_binary() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("libsearchme/bin"), "stdout: {}", stdout);
-    assert!(stdout.contains("1.0.0"));
+    assert!(stdout.contains("libsearchme  1.0.0  [/bin]"), "stdout: {}", stdout);
 }
 
 #[test]

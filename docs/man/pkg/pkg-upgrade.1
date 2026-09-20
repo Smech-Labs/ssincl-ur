@@ -156,11 +156,21 @@ Rebuild-in-place and repository moves are shown with their digests:
 .EX
 Plan:
   upgrade:
-    ~ openssl/lib 3.5.4-2 \-> 3.5.5-1
-    ~ expect/bin 5.45.4-6 \-> 5.45.4-6 (rebuild a1b2c3d4e5f6 \-> 0f9e8d7c6b5a)
+    ~ openssl  3.5.4-2 \-> 3.5.5-1    [/bin, /data, /lib]
+    ~ expect   5.45.4-6 \-> 5.45.4-6  [/bin]  (rebuild a1b2c3d4e5f6 \-> 0f9e8d7c6b5a)
   remove:
-    \- util\-linux/lib 2.42.2-7
+    \- util\-linux  2.42.2-7  [/lib]
 .EE
+.PP
+A bare upgrade converges every installed subpackage, so the uncollapsed plan
+repeats each name once per class it was split into. That is what
+.BI \-\-collapse= none
+prints; the default folds it the way
+.BR pkg-list (1)
+folds a listing. See
+.BR pkg (1)
+and
+.BR pkg-subpkgs (7).
 .PP
 Watch for the
 .B "needs restart"

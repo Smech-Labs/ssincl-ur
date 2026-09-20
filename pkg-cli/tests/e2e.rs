@@ -17,8 +17,8 @@ fn search_finds_repo_match() {
     let out = run(&["--repo", tmp.path().to_str().unwrap(), "search", "foo"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("libfoo/bin"), "stdout: {}", stdout);
-    assert!(stdout.contains("1.0.0"));
+    // Collapsed by default, as every human listing is.
+    assert!(stdout.contains("libfoo  1.0.0  [/bin]"), "stdout: {}", stdout);
 }
 
 #[test]
@@ -39,7 +39,7 @@ fn search_provides_matches_capability_and_annotates() {
     // --provides matches it and names the relation + capability.
     let out = run(&["--repo", repo, "search", "libfoo.so", "--provides"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("libfoo/bin"), "stdout: {stdout}");
+    assert!(stdout.contains("libfoo  1.0.0  [/bin]"), "stdout: {stdout}");
     assert!(stdout.contains("provides soname:libfoo.so.1"), "stdout: {stdout}");
 }
 
@@ -199,7 +199,7 @@ fn install_dry_run_emits_plan() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("Plan:"));
-    assert!(stdout.contains("+ libfoo/bin 1.0.0"));
+    assert!(stdout.contains("+ libfoo  1.0.0-1  [/bin]"));
 }
 
 /// sha256 of the empty byte string -- the fixture file is written empty so the
@@ -377,7 +377,7 @@ fn add_alias_runs_install() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("Plan:"));
-    assert!(stdout.contains("+ libfoo/bin 1.0.0"));
+    assert!(stdout.contains("+ libfoo  1.0.0-1  [/bin]"));
 }
 
 // `delete` and `uninstall` are hidden aliases for `remove`: each must reach the
@@ -409,6 +409,6 @@ fn delete_and_uninstall_aliases_run_remove() {
         );
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(stdout.contains("remove:"), "alias {alias}: {stdout}");
-        assert!(stdout.contains("- libfoo/bin 1.0.0"), "alias {alias}: {stdout}");
+        assert!(stdout.contains("- libfoo  1.0.0-1  [/bin]"), "alias {alias}: {stdout}");
     }
 }

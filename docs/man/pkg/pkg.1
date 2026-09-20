@@ -80,6 +80,56 @@ does
 bypass the trust-on-first-use prompt in
 .BR pkg-repo (1).
 .TP
+.BI \-\-collapse= LEVEL
+How far a human listing folds the subpackages a package was split into.
+.RB ( bin ", " lib ", " data ", " boot ", " mod
+and the rest are content classes assigned by the classifier, not things an
+operator names --
+.BR pkg-subpkgs (7).)
+.RS
+.TP
+.B main
+Each package's runtime subpackages collapse into one row carrying the classes
+in brackets,
+.RB \(dq "name V-R [/bin, /lib]" \(dq;
+non-runtime ones
+.RB ( dev ", " man ", " doc ", " lang ", " server ", " debug ", " debugsrc ", " source )
+stay on their own
+.I name/subpkg
+row. The default everywhere but
+.BR pkg-list (1).
+.TP
+.B none
+One row per subpackage.
+.TP
+.BR sets ", " roots
+Collapse further, onto what the operator selected rather than onto the package
+name.
+.BR pkg-list (1)
+alone can answer these -- the question is about an installed set and the
+selection roots that produced it -- and
+.B roots
+is its default. Asked of anything else, they are refused by name rather than
+quietly treated as
+.BR main .
+.RE
+.IP
+It applies to the transaction plan
+.RB ( pkg-install (1),
+.BR pkg-upgrade (1),
+.BR pkg-remove (1),
+.BR pkg-autoremove (1),
+.BR pkg-offline (1)),
+the closure
+.BR pkg-compose (1)
+prints, the name and capability hits of
+.BR pkg-search (1),
+and the listing of
+.BR pkg-list (1).
+Presentation only: it changes no behaviour, and
+.B \-\-json
+is always the flat per-subpackage list.
+.TP
 .BR \-v ", " \-vv ", " \-vvv
 Trace what
 .B pkg

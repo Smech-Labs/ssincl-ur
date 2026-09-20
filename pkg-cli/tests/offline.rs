@@ -181,6 +181,10 @@ impl Env {
         let mut args = vec![
             "--state-root",
             state_root.to_str().unwrap(),
+            // These tests are about which subpackage the plan upgrades,
+            // removes or leaves alone, so they read the flat list rather than
+            // the collapsed default.
+            "--collapse=none",
             "offline",
             "upgrade",
             bundle.to_str().unwrap(),

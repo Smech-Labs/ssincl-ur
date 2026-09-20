@@ -163,18 +163,27 @@ and nothing an operator types.
 .SS Seeing what a name actually carries
 .PP
 .EX
+pkg list \-\-all \-\-collapse=none | grep '^gzip'
+.EE
+.PP
+The default is collapsed instead: one row per package, with the runtime
+classes in brackets and every non-runtime subpackage still on its own row.
+.PP
+.EX
 pkg list \-\-all | grep '^gzip'
 .EE
 .PP
-Or collapsed to one row per package, with the runtime classes in brackets:
-.PP
-.EX
-pkg list \-\-all \-\-collapse=main | grep '^gzip'
-.EE
+.B \-\-collapse
+is global
+.RB ( pkg (1)),
+so the same two levels fold a transaction plan, a compose closure and a search
+result.
 .SS Seeing which subpackages a bare install would pick
+The plan collapses runtime subpackages by default, which is exactly what this
+question is about -- so ask for the flat list:
 .PP
 .EX
-pkg install gzip \-\-dry\-run
+pkg install gzip \-\-dry\-run \-\-collapse=none
 pkg \-vvv install gzip \-\-dry\-run 2>&1 | grep '^.*goal:'
 .EE
 .SS Installing development content
