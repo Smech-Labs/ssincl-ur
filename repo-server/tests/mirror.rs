@@ -524,3 +524,21 @@ fn one_stream_and_many_streams_leave_the_same_destination() {
         listing(&many).iter().filter(|p| p.starts_with("pkgs")).collect::<Vec<_>>()
     );
 }
+
+// The plan drives the work, so a destination that is already current costs
+// the plan pass and nothing else. This is every timer tick on a repo that
+// rolled only its metadata.
+#[test]
+fn a_current_destination_sends_no_content_at_all() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    flipped(f.mirror.run(false).unwrap());
+
+    let chain = f.mirror.freeze().unwrap();
+    assert_eq!(f.mirror.push_content(&chain, false).unwrap(), 0, "resent content");
+    // And a mode broken on the destination is still work the plan finds.
+    let blob = chain.content.iter().find(|p| p.starts_with("data/")).unwrap();
+    set_mode(&f.dst.join(blob), 0o600);
+    assert_eq!(f.mirror.push_content(&chain, false).unwrap(), 1);
+    assert_eq!(mode(&f.dst.join(blob)), 0o644);
+}

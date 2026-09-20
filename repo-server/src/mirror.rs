@@ -398,24 +398,37 @@ impl Mirror {
                 stderr: format!("the directories-only pass sent {f}; the streams would not be parallel"),
             });
         }
-        // A shared queue of chunks, not a split: most of a repo is usually
-        // already on the destination, so a static split leaves a few streams
-        // carrying everything left while the rest exit early. Chunks rather
-        // than single units so an incremental push does not pay an ssh
-        // handshake per shard.
-        let chunks = chunk_units(content_units(&self.src)?, self.streams);
+        // Ask what is actually missing before dividing the work. Sizing the
+        // source instead cannot balance an incremental push: most of the tree
+        // is already there, and the part that is not decides everything.
+        let plan = self.rsync(
+            "content (plan)",
+            &[&["-n", "-a", "-r", "--itemize-changes", CHMOD], EXCLUDES].concat(),
+            &[&src, &dst],
+        )?;
+        let missing = sized(&self.src, file_lines(&plan));
+        if dry_run {
+            let meta = self.rsync(
+                "metadata",
+                &[n, &["-a", "--checksum", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD]]
+                    .concat(),
+                &[&staged(&chain.staging, "write-once"), &self.dst_dir("metadata")],
+            )?;
+            return Ok(missing.len() + file_lines(&meta).len());
+        }
+        // Chunks of similar weight over a shared queue: a stream that
+        // finishes takes the next one, so none idles while work is left.
         let mut lists = Vec::new();
-        for (i, chunk) in chunks.iter().enumerate() {
+        for (i, chunk) in chunk_files(missing, self.streams).iter().enumerate() {
             let list = chain.staging.join(format!("content-{i}.list"));
-            let body: String = chunk.iter().map(|u| format!("{u}\n")).collect();
+            let body: String = chunk.iter().map(|f| format!("{f}\n")).collect();
             std::fs::write(&list, body).map_err(io(&list))?;
             lists.push(list.display().to_string());
         }
         let sent = drain_queue(lists, self.streams, |list| {
             let from = format!("--files-from={list}");
             let args = [
-                n,
-                &["-a", "-r", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD],
+                &["-a", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD],
                 EXCLUDES,
                 &[from.as_str()],
             ]
@@ -653,78 +666,17 @@ fn deletion_args(
     (args, done)
 }
 
-/// A subtree bigger than this is split into its children rather than sent as
-/// one unit: one oversized unit is a stream that is still going when every
-/// other has finished. Below it, splitting only costs more rsync runs.
-const UNIT_MAX_BYTES: u64 = 64 * 1024 * 1024;
-
-/// A subtree with more files than this is split too, however few bytes it
-/// holds: `pkgs/` is tens of thousands of small manifests, and a stream
-/// sending them one after another is slow on round trips, not on bandwidth.
-const UNIT_MAX_FILES: u64 = 500;
-
-/// How deep the split may go before a subtree is sent whole. `data/<aa>/<bb>`
-/// is the bottom of a content-addressed store, and a single blob cannot be
-/// split anyway.
-const UNIT_MAX_DEPTH: usize = 3;
-
-/// The units the content step spreads over its streams, with the bytes each
-/// holds: top-level entries, split into children while a subtree is over
-/// [`UNIT_MAX_BYTES`]. `metadata/` goes separately.
-fn content_units(src: &Path) -> Result<Vec<(String, u64)>, MirrorError> {
-    let mut units = Vec::new();
-    for entry in sorted_dir(src)? {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name == "metadata" || name == ".repo.lock" {
-            continue;
-        }
-        split_unit(src, &name, 1, &mut units)?;
-    }
-    Ok(units)
-}
-
-/// Emit `rel` as one unit, or its children as units when it holds more than
-/// [`UNIT_MAX_BYTES`] and there is depth left to descend.
-fn split_unit(
-    src: &Path,
-    rel: &str,
-    depth: usize,
-    out: &mut Vec<(String, u64)>,
-) -> Result<(u64, u64), MirrorError> {
-    let path = src.join(rel);
-    let meta = std::fs::symlink_metadata(&path).map_err(io(&path))?;
-    if !meta.is_dir() {
-        out.push((rel.to_string(), meta.len()));
-        return Ok((meta.len(), 1));
-    }
-    let children: Vec<String> = sorted_dir(&path)?
-        .iter()
-        .map(|e| format!("{rel}/{}", e.file_name().to_string_lossy()))
-        .collect();
-    // Measure first, then decide: the children's units are only kept if this
-    // subtree turns out to be too big to send as one.
-    let mut child_units = Vec::new();
-    let (mut bytes, mut files) = (0, 0);
-    for child in &children {
-        let (b, f) = split_unit(src, child, depth + 1, &mut child_units)?;
-        bytes += b;
-        files += f;
-    }
-    if depth >= UNIT_MAX_DEPTH || (bytes <= UNIT_MAX_BYTES && files <= UNIT_MAX_FILES) {
-        out.push((rel.to_string(), bytes));
-    } else {
-        out.extend(child_units);
-    }
-    Ok((bytes, files))
-}
-
-fn sorted_dir(path: &Path) -> Result<Vec<std::fs::DirEntry>, MirrorError> {
-    let mut entries: Vec<_> = std::fs::read_dir(path)
-        .map_err(io(path))?
-        .filter_map(Result::ok)
-        .collect();
-    entries.sort_by_key(|e| e.file_name());
-    Ok(entries)
+/// Pair each path rsync says it would send with its size on this host, so the
+/// chunker can balance by bytes. A path that has vanished since the plan ran
+/// counts as zero and is still listed: rsync skips it without failing.
+fn sized(src: &Path, paths: Vec<String>) -> Vec<(String, u64)> {
+    paths
+        .into_iter()
+        .map(|p| {
+            let bytes = std::fs::symlink_metadata(src.join(&p)).map_or(0, |m| m.len());
+            (p, bytes)
+        })
+        .collect()
 }
 
 /// Chunks per stream. Enough that a stream which finishes early has more to
@@ -732,31 +684,32 @@ fn sorted_dir(path: &Path) -> Result<Vec<std::fs::DirEntry>, MirrorError> {
 /// per shard on an incremental push, where nearly every chunk sends nothing.
 const CHUNKS_PER_STREAM: usize = 16;
 
-/// Pack `units` into about `streams * CHUNKS_PER_STREAM` chunks of similar
-/// size: largest first into whichever chunk holds least so far.
+/// Pack the files to send into about `streams * CHUNKS_PER_STREAM` chunks of
+/// similar weight: largest first into whichever chunk holds least so far.
 ///
-/// By size, not by count, because unit sizes differ by orders of magnitude --
-/// a repo's `data/` shards dwarf its `pkgs/` names. A chunk that happens to
-/// collect the big ones is the stream everyone else waits for.
-fn chunk_units(mut units: Vec<(String, u64)>, streams: usize) -> Vec<Vec<String>> {
+/// By bytes, because file sizes differ by orders of magnitude -- a debug
+/// payload against a `pkg-meta` -- and a chunk that collects the big ones is
+/// the stream everyone else waits for. Every chunk holds real work, so the
+/// streams stay busy to the end.
+fn chunk_files(mut files: Vec<(String, u64)>, streams: usize) -> Vec<Vec<String>> {
     let n = streams
         .max(1)
         .saturating_mul(CHUNKS_PER_STREAM)
-        .min(units.len())
+        .min(files.len())
         .max(1);
-    units.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let mut chunks: Vec<(u64, Vec<String>)> = vec![(0, Vec::new()); n];
-    for (unit, bytes) in units {
+    for (file, bytes) in files {
         let lightest = chunks
             .iter_mut()
             .min_by_key(|(held, _)| *held)
             .expect("at least one chunk");
         lightest.0 += bytes;
-        lightest.1.push(unit);
+        lightest.1.push(file);
     }
     chunks
         .into_iter()
-        .map(|(_, units)| units)
+        .map(|(_, files)| files)
         .filter(|c| !c.is_empty())
         .collect()
 }
@@ -856,11 +809,22 @@ fn staged(staging: &Path, sub: &str) -> String {
     format!("{}/", staging.join(sub).display())
 }
 
-/// Paths of the regular files an `--itemize-changes` run sent or would send.
+/// Paths of the regular files an `--itemize-changes` run sent or would send,
+/// including the ones where only an attribute differs -- a file already on
+/// the destination with the wrong mode is work the plan must not miss.
+///
+/// The format is `YXcstpoguax path`: Y the update kind, X the file type, the
+/// rest one letter per attribute that differs.
 fn file_lines(itemized: &str) -> Vec<String> {
     itemized
         .lines()
-        .filter(|l| l.len() > 12 && l.as_bytes()[1] == b'f' && matches!(l.as_bytes()[0], b'<' | b'>' | b'c'))
+        .filter(|l| l.len() > 12)
+        .filter(|l| {
+            let b = l.as_bytes();
+            b[1] == b'f'
+                && (matches!(b[0], b'<' | b'>' | b'c' | b'h')
+                    || b[2..11].iter().any(|c| *c != b'.'))
+        })
         .map(|l| l[12..].trim().to_string())
         .collect()
 }
@@ -889,11 +853,18 @@ mod tests {
         let out = "cd+++++++++ pkgs/zlib/\n\
                    >f+++++++++ pkgs/zlib/bin/1.3/1/x86_64/pkg-meta\n\
                    <f.st...... metadata/4.targets.json\n\
+                   .f....p.... data/aa/bb/wrongmode\n\
+                   .f......... data/aa/bb/identical\n\
                    *deleting   data/aa/bb/old\n\
                    .d..t...... data/\n";
         assert_eq!(
             file_lines(out),
-            vec!["pkgs/zlib/bin/1.3/1/x86_64/pkg-meta", "metadata/4.targets.json"]
+            vec![
+                "pkgs/zlib/bin/1.3/1/x86_64/pkg-meta",
+                "metadata/4.targets.json",
+                // A mode to repair is work, and the plan must carry it.
+                "data/aa/bb/wrongmode",
+            ]
         );
     }
 
@@ -968,71 +939,36 @@ mod tests {
     }
 
     #[test]
-    fn content_units_are_top_level_entries_and_skip_metadata() {
-        let src = tempfile::tempdir().unwrap();
-        for f in ["data/aa/bb/blob", "data/cc/blob", "pkgs/zlib/bin/pkg-meta", "metadata/x", "sources/0f/y"] {
-            write(&src.path().join(f), 8);
-        }
-        write(&src.path().join(".repo.lock"), 0);
-        write(&src.path().join("README"), 3);
-        let units: Vec<String> = content_units(src.path()).unwrap().into_iter().map(|(u, _)| u).collect();
-        // Small trees stay whole; metadata and the lock are never units.
-        assert_eq!(units, vec!["README", "data", "pkgs", "sources"]);
-    }
-
-    // One unit holding the bulk is a stream still running when the others
-    // have finished, so an oversized subtree is split into its children.
-    #[test]
-    fn a_subtree_over_the_limit_is_split_into_its_children() {
-        let src = tempfile::tempdir().unwrap();
-        let big = (UNIT_MAX_BYTES / 2) as usize + 1;
-        write(&src.path().join("data/aa/00/blob"), big);
-        write(&src.path().join("data/aa/01/blob"), big);
-        write(&src.path().join("data/bb/blob"), 16);
-        let units = content_units(src.path()).unwrap();
-        let names: Vec<&str> = units.iter().map(|(u, _)| u.as_str()).collect();
-        assert_eq!(names, vec!["data/aa/00", "data/aa/01", "data/bb"]);
-        assert_eq!(units[0].1 as usize, big, "unit carries its byte count");
-
-        // Many small files split too: the cost there is round trips, not bytes.
-    #[test]
-    fn a_subtree_with_too_many_files_is_split_however_small() {
-        let src = tempfile::tempdir().unwrap();
-        for i in 0..(UNIT_MAX_FILES + 10) {
-            write(&src.path().join(format!("pkgs/p{i:05}/pkg-meta")), 1);
-        }
-        let units = content_units(src.path()).unwrap();
-        assert!(units.len() > 2000, "pkgs stayed whole: {}", units.len());
-        assert!(units.iter().all(|(u, _)| u.starts_with("pkgs/p")));
-    }
-
-        // Depth is bounded: a single blob cannot be split further.
-        let deep = src.path().join("data/aa/00");
-        write(&deep.join("second"), big);
-        let units = content_units(src.path()).unwrap();
-        assert!(units.iter().any(|(u, b)| u == "data/aa/00" && *b as usize == big * 2));
-    }
-
-    #[test]
-    fn chunks_are_packed_by_size_and_keep_every_unit() {
-        let mut units: Vec<(String, u64)> = (0..100).map(|i| (format!("small/{i}"), 1)).collect();
-        units.push(("data/big".to_string(), 10_000));
-        units.push(("data/mid".to_string(), 5_000));
-        let chunks = chunk_units(units.clone(), 2);
+    fn chunks_are_packed_by_size_and_keep_every_file() {
+        let mut files: Vec<(String, u64)> = (0..100).map(|i| (format!("pkgs/m{i}"), 1)).collect();
+        files.push(("data/aa/bb/big".to_string(), 10_000));
+        files.push(("data/cc/dd/mid".to_string(), 5_000));
+        let chunks = chunk_files(files.clone(), 2);
         assert_eq!(chunks.len(), 2 * CHUNKS_PER_STREAM);
         let mut flat: Vec<String> = chunks.iter().flatten().cloned().collect();
         flat.sort();
-        let mut want: Vec<String> = units.iter().map(|(u, _)| u.clone()).collect();
+        let mut want: Vec<String> = files.iter().map(|(f, _)| f.clone()).collect();
         want.sort();
-        assert_eq!(flat, want, "every unit exactly once");
-        // The two heavy units are never in the same chunk.
+        assert_eq!(flat, want, "every file exactly once");
         assert!(
-            !chunks.iter().any(|c| c.contains(&"data/big".to_string())
-                && c.contains(&"data/mid".to_string())),
-            "{chunks:?}"
+            !chunks.iter().any(|c| c.contains(&"data/aa/bb/big".to_string())
+                && c.contains(&"data/cc/dd/mid".to_string())),
+            "the two heavy files landed together: {chunks:?}"
         );
-        assert_eq!(chunk_units(units[..3].to_vec(), 16).len(), 3);
-        assert!(chunk_units(Vec::new(), 16).is_empty());
+        assert_eq!(chunk_files(files[..3].to_vec(), 16).len(), 3);
+        assert!(chunk_files(Vec::new(), 16).is_empty());
+    }
+
+    #[test]
+    fn sized_reads_the_local_size_and_tolerates_a_vanished_file() {
+        let src = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(src.path().join("data/aa")).unwrap();
+        std::fs::write(src.path().join("data/aa/blob"), vec![0u8; 321]).unwrap();
+        let out = sized(
+            src.path(),
+            vec!["data/aa/blob".to_string(), "data/aa/gone".to_string()],
+        );
+        assert_eq!(out, vec![("data/aa/blob".into(), 321), ("data/aa/gone".into(), 0)]);
     }
 
     #[test]

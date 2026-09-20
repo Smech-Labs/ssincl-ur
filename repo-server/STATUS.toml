@@ -4,6 +4,23 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-18"
 notes = """
+2026-09-20 (plan, then divide): even with size-split units and size-packed
+chunks, a live restart ran 6 streams at 5.9 Mbit/s -- the chunks were balanced
+by TOTAL bytes, but nearly all of that was already on the destination, and the
+files still missing sat in 6 chunks. Balance has to follow the missing bytes,
+which the source alone cannot know.
+
+push_content now runs one dry-run rsync over the tree (single stream, the
+plan), takes the files it reports, stats each locally for size, and packs
+THOSE into streams*CHUNKS_PER_STREAM chunks, largest-first into the lightest
+chunk. Every chunk then holds real work. file_lines also accepts an
+attribute-only itemize line, so a mode to repair is planned rather than
+missed; content_units/split_unit/chunk_units are gone.
+
+Tests: 14 integration (new: a current destination sends nothing, and a
+broken mode is still found), 12 unit. Checked with the rsync PATH wrapper:
+16 runs, peak 7 concurrent at streams=7.
+
 2026-09-20 (size-aware units): with the queue in place a live Base push still
 collapsed to one rsync -- chunk 13 held the remaining 38 GiB. Chunks were
 packed by unit COUNT, and a unit was a whole first-level entry, so one
