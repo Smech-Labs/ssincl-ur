@@ -163,6 +163,7 @@ fn fixture() -> Fixture {
         state_dir: tmp.path().join("state"),
         retention: RETENTION,
         streams: 4,
+        log: false,
     };
     Fixture {
         _tmp: tmp,
@@ -541,4 +542,18 @@ fn a_current_destination_sends_no_content_at_all() {
     set_mode(&f.dst.join(blob), 0o600);
     assert_eq!(f.mirror.push_content(&chain, false).unwrap(), 1);
     assert_eq!(mode(&f.dst.join(blob)), 0o644);
+}
+
+// Not an assertion on the words, only that a push narrates itself: the log is
+// what an operator reads while one runs for hours.
+#[test]
+fn a_push_reports_each_step() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    let loud = Mirror {
+        log: true,
+        ..f.mirror.clone()
+    };
+    flipped(loud.run(false).unwrap());
+    assert!(matches!(loud.run(false).unwrap(), Pushed::Unchanged));
 }

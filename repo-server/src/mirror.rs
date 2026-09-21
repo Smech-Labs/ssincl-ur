@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pkg_tuf::{Root, Signed, Snapshot, Timestamp};
 
@@ -95,6 +95,11 @@ pub struct Mirror {
     pub retention: Duration,
     /// Parallel rsync streams for the content step; see [`DEFAULT_STREAMS`].
     pub streams: usize,
+    /// Report each step, each chunk and each retry on stdout. A push runs for
+    /// hours and its trouble is in the shape of the work -- how much is
+    /// missing, how it divided, which stream is still going -- so the journal
+    /// says all of it rather than leaving an operator to `pgrep`.
+    pub log: bool,
 }
 
 /// The chain one `timestamp.json` pins, copied aside so the source can keep
@@ -214,6 +219,8 @@ impl Mirror {
     /// and whose ledger has nothing due is skipped before anything walks the
     /// tree -- a scheduled run against a quiet repo costs one file read.
     pub fn run(&self, force: bool) -> Result<Pushed, MirrorError> {
+        let began = Instant::now();
+        self.say(began, format_args!("push to {} ({} streams)", self.dst, self.streams));
         let _lock = self.lock()?;
         let now = SystemTime::now();
         let ts_path = self.src.join("metadata/timestamp.json");
@@ -221,16 +228,73 @@ impl Mirror {
         let pushed_path = self.state_dir.join(format!("{}.pushed", self.key()));
         let last = std::fs::read_to_string(&pushed_path).unwrap_or_default();
         if !force && last.trim() == ts_sha && !self.deletions_due(now) {
+            self.say(began, format_args!("unchanged since the last push, nothing to do"));
             return Ok(Pushed::Unchanged);
         }
+
+        let step = Instant::now();
         let chain = self.freeze()?;
-        self.push_content(&chain, false)?;
+        self.say(
+            began,
+            format_args!(
+                "froze timestamp v{} in {}: {} metadata files, {} current paths",
+                chain.timestamp_version,
+                human(step.elapsed()),
+                chain.write_once.len(),
+                chain.content.len()
+            ),
+        );
+
+        self.push_content_at(&chain, false, began)?;
+
+        let step = Instant::now();
         self.verify(&chain)?;
+        self.say(began, format_args!("verified the destination in {}", human(step.elapsed())));
+
+        let step = Instant::now();
         self.flip(&chain)?;
+        self.say(
+            began,
+            format_args!(
+                "flipped: now serving timestamp v{} ({})",
+                chain.timestamp_version,
+                human(step.elapsed())
+            ),
+        );
+
         let flipped = sha256_hex(&std::fs::read(chain.staging.join("flip/timestamp.json")).map_err(io(&chain.staging))?);
         repo_layout::atomic_write(&pushed_path, flipped.as_bytes()).map_err(io(&pushed_path))?;
+
+        let step = Instant::now();
         let report = self.delete(&chain, now, false)?;
+        self.say(
+            began,
+            format_args!(
+                "deleted {} path(s), {} waiting out the window ({})",
+                report.deleted.len(),
+                report.pending,
+                human(step.elapsed())
+            ),
+        );
+        self.say(began, format_args!("done in {}", human(began.elapsed())));
         Ok(Pushed::Flipped { chain, report })
+    }
+
+    /// One progress line, tagged with the repo and the time since the push
+    /// began. Silent when `log` is off.
+    fn say(&self, since: Instant, msg: std::fmt::Arguments) {
+        if self.log {
+            println!("[{:>8}] {}: {msg}", human(since.elapsed()), self.name());
+        }
+    }
+
+    /// The repo's name as the destination holds it, for the log tag.
+    fn name(&self) -> String {
+        self.dst
+            .rsplit(['/', ':'])
+            .find(|s| !s.is_empty())
+            .unwrap_or(&self.dst)
+            .to_string()
     }
 
     fn deletions_due(&self, now: SystemTime) -> bool {
@@ -390,6 +454,15 @@ impl Mirror {
     /// metadata. No deletes, and nothing clients already follow is replaced.
     /// Returns how many files were (or, dry, would be) sent.
     pub fn push_content(&self, chain: &FrozenChain, dry_run: bool) -> Result<usize, MirrorError> {
+        self.push_content_at(chain, dry_run, Instant::now())
+    }
+
+    fn push_content_at(
+        &self,
+        chain: &FrozenChain,
+        dry_run: bool,
+        began: Instant,
+    ) -> Result<usize, MirrorError> {
         let n = if dry_run { &["-n"][..] } else { &[] };
         let src = format!("{}/", self.src.display());
         let dst = self.dst_dir("");
@@ -413,12 +486,23 @@ impl Mirror {
         // Ask what is actually missing before dividing the work. Sizing the
         // source instead cannot balance an incremental push: most of the tree
         // is already there, and the part that is not decides everything.
+        let step = Instant::now();
         let plan = self.rsync(
             "content (plan)",
             &[&["-n", "-a", "-r", "--itemize-changes", CHMOD], EXCLUDES].concat(),
             &[&src, &dst],
         )?;
         let missing = sized(&self.src, file_lines(&plan));
+        let total: u64 = missing.iter().map(|(_, b)| *b).sum();
+        self.say(
+            began,
+            format_args!(
+                "plan: {} file(s) to send, {} ({})",
+                missing.len(),
+                human_bytes(total),
+                human(step.elapsed())
+            ),
+        );
         if dry_run {
             let meta = self.rsync(
                 "metadata",
@@ -430,14 +514,32 @@ impl Mirror {
         }
         // Chunks of similar weight over a shared queue: a stream that
         // finishes takes the next one, so none idles while work is left.
+        let weight: BTreeMap<&str, u64> =
+            missing.iter().map(|(f, b)| (f.as_str(), *b)).collect();
+        let chunks = chunk_files(missing.clone(), self.streams);
         let mut lists = Vec::new();
-        for (i, chunk) in chunk_files(missing, self.streams).iter().enumerate() {
+        for (i, chunk) in chunks.iter().enumerate() {
             let list = chain.staging.join(format!("content-{i}.list"));
             let body: String = chunk.iter().map(|f| format!("{f}\n")).collect();
             std::fs::write(&list, body).map_err(io(&list))?;
-            lists.push(list.display().to_string());
+            let bytes: u64 = chunk.iter().filter_map(|f| weight.get(f.as_str())).sum();
+            lists.push((list.display().to_string(), chunk.len(), bytes));
         }
-        let sent = drain_queue(lists, self.streams, STREAM_STAGGER, |list| {
+        let count = lists.len();
+        self.say(
+            began,
+            format_args!(
+                "{count} chunk(s) over {} stream(s), about {} each",
+                self.streams,
+                human_bytes(total / count.max(1) as u64)
+            ),
+        );
+        let done = std::sync::atomic::AtomicUsize::new(0);
+        let live = std::sync::atomic::AtomicUsize::new(0);
+        let sent = drain_queue(lists, self.streams, STREAM_STAGGER, |(list, files, bytes)| {
+            use std::sync::atomic::Ordering::Relaxed;
+            let running = live.fetch_add(1, Relaxed) + 1;
+            let at = Instant::now();
             let from = format!("--files-from={list}");
             let args = [
                 &["-a", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD],
@@ -445,14 +547,41 @@ impl Mirror {
                 &[from.as_str()],
             ]
             .concat();
-            Ok(file_lines(&self.rsync("content", &args, &[&src, &dst])?).len())
+            let out = self.rsync("content", &args, &[&src, &dst]);
+            live.fetch_sub(1, Relaxed);
+            let out = out?;
+            let n = file_lines(&out).len();
+            let name = list.rsplit('/').next().unwrap_or(&list);
+            self.say(
+                began,
+                format_args!(
+                    "{name}: {n}/{files} file(s), {} in {} ({}) [{}/{count} chunks, {running} stream(s) busy]",
+                    human_bytes(bytes),
+                    human(at.elapsed()),
+                    human_rate(bytes, at.elapsed()),
+                    done.fetch_add(1, Relaxed) + 1,
+                ),
+            );
+            Ok(n)
         })?;
+        self.say(
+            began,
+            format_args!(
+                "content: {sent} file(s), {} in {} ({})",
+                human_bytes(total),
+                human(step.elapsed()),
+                human_rate(total, step.elapsed())
+            ),
+        );
+        let at = Instant::now();
         let meta = self.rsync(
             "metadata",
             &[n, &["-a", "--checksum", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD]].concat(),
             &[&staged(&chain.staging, "write-once"), &self.dst_dir("metadata")],
         )?;
-        Ok(sent + file_lines(&meta).len())
+        let meta = file_lines(&meta).len();
+        self.say(began, format_args!("metadata: {meta} file(s) in {}", human(at.elapsed())));
+        Ok(sent + meta)
     }
 
     /// Step 3: ask rsync what it would still send. Anything at all means the
@@ -616,7 +745,20 @@ impl Mirror {
     /// write-once transfer, a rename, a delete of what is already gone -- so
     /// a second attempt either finishes the work or reports the same problem.
     fn rsync(&self, step: &'static str, args: &[&str], paths: &[&str]) -> Result<String, MirrorError> {
-        retrying(RSYNC_ATTEMPTS, RSYNC_BACKOFF, || self.rsync_once(step, args, paths))
+        let mut attempt = 0;
+        retrying(RSYNC_ATTEMPTS, RSYNC_BACKOFF, || {
+            attempt += 1;
+            let out = self.rsync_once(step, args, paths);
+            if let Err(e) = &out {
+                if attempt < RSYNC_ATTEMPTS {
+                    self.say(
+                        Instant::now(),
+                        format_args!("attempt {attempt}/{RSYNC_ATTEMPTS} of {step}: {e}"),
+                    );
+                }
+            }
+            out
+        })
     }
 
     fn rsync_once(
@@ -818,14 +960,15 @@ fn chunk_files(mut files: Vec<(String, u64)>, streams: usize) -> Vec<Vec<String>
 /// all, so any fixed assignment ends with one thread carrying the tail while
 /// the others sit idle. The first error stops the queue; the rest of the
 /// in-flight units finish and their result is dropped.
-fn drain_queue<F>(
-    units: Vec<String>,
+fn drain_queue<T, F>(
+    units: Vec<T>,
     streams: usize,
     stagger: Duration,
     send: F,
 ) -> Result<usize, MirrorError>
 where
-    F: Fn(&str) -> Result<usize, MirrorError> + Sync,
+    T: Send,
+    F: Fn(T) -> Result<usize, MirrorError> + Sync,
 {
     let queue = std::sync::Mutex::new(units.into_iter());
     let failed = std::sync::atomic::AtomicBool::new(false);
@@ -846,7 +989,7 @@ where
                         let Some(unit) = queue.lock().expect("queue").next() else {
                             return Ok(sent);
                         };
-                        match send(&unit) {
+                        match send(unit) {
                             Ok(n) => sent += n,
                             Err(e) => {
                                 failed.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -908,6 +1051,47 @@ pub fn repo_identity(root: &Path) -> (String, Vec<String>) {
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
         .unwrap_or_default();
     (name, consumes)
+}
+
+/// `1h02m`, `3m12s`, `4.2s`: two units, largest first, for a log line.
+fn human(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..=9 => format!("{:.1}s", d.as_secs_f64()),
+        10..=59 => format!("{s}s"),
+        60..=3599 => format!("{}m{:02}s", s / 60, s % 60),
+        _ => format!("{}h{:02}m", s / 3600, (s % 3600) / 60),
+    }
+}
+
+/// `2.7 Mbit/s` for what a transfer managed.
+fn human_rate(bytes: u64, over: Duration) -> String {
+    let secs = over.as_secs_f64();
+    if secs <= 0.0 {
+        return "-".to_string();
+    }
+    format!("{:.1} Mbit/s", bytes as f64 * 8.0 / secs / 1e6)
+}
+
+/// `4.0 GiB`, `812 MiB`, `19 KiB`.
+fn human_bytes(b: u64) -> String {
+    const UNITS: [(u64, &str); 4] = [
+        (1 << 30, "GiB"),
+        (1 << 20, "MiB"),
+        (1 << 10, "KiB"),
+        (1, "B"),
+    ];
+    for (scale, name) in UNITS {
+        if b >= scale {
+            let v = b as f64 / scale as f64;
+            return if v < 10.0 && scale > 1 {
+                format!("{v:.1} {name}")
+            } else {
+                format!("{} {name}", v.round() as u64)
+            };
+        }
+    }
+    "0 B".to_string()
 }
 
 fn staged(staging: &Path, sub: &str) -> String {

@@ -4,6 +4,16 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-18"
 notes = """
+2026-09-20 (it says what it is doing): every diagnosis of this push so far came
+from pgrep against the live host, because the tool logged one line per repo at
+the end. Mirror gains `log` (on unless --quiet) and reports, with the time
+since the push began: the freeze (timestamp version, staged files), the plan
+(files and bytes missing), the chunk count and average weight, every chunk as
+it finishes (files, bytes, duration, rate, chunks done, streams busy), the
+content and metadata totals, verify, flip, delete and the final duration. Each
+rsync retry says which attempt and why. human()/human_bytes()/human_rate()
+format them.
+
 2026-09-20 (chunk churn): with the big payloads done, Base was left with many
 small files and the run burned through all 256 chunks in about a minute --
 roughly one new ssh connection per stream every two seconds, which is what the

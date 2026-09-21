@@ -15,6 +15,10 @@
 //! --dry-run freezes each repo and reports what the content step would send
 //! and what the delete step would remove, without writing anything remote or
 //! touching the ledger.
+//!
+//! Each step, each chunk and each retry is reported as it happens, which is
+//! what the journal shows for a push that runs for hours. --quiet leaves only
+//! the per-repo summary.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -24,7 +28,7 @@ use repo_server::mirror::{check_push_order, repo_identity, Mirror, MirrorConfig,
 
 const USAGE: &str = "usage: dispatch-repo-mirror --config FILE [--force] [--dry-run]\n       \
                      dispatch-repo-mirror [--force] [--dry-run] [--rsh CMD] [--retention SECS] \
-                     [--streams N] [--state-dir DIR] <dest-base> <repo-root>=<dest-rel> ...";
+                     [--streams N] [--state-dir DIR] [--quiet] <dest-base> <repo-root>=<dest-rel> ...";
 
 fn main() -> ExitCode {
     match run() {
@@ -44,12 +48,14 @@ fn run() -> Result<(), String> {
     let mut state_dir: Option<PathBuf> = None;
     let mut retention: Option<Duration> = None;
     let mut streams: Option<usize> = None;
+    let mut quiet = false;
     let mut positional = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut value = |flag: &str| args.next().ok_or(format!("{flag} needs a value\n{USAGE}"));
         match a.as_str() {
             "--dry-run" => dry_run = true,
+            "--quiet" => quiet = true,
             "--force" => force = true,
             "--config" => config = Some(PathBuf::from(value("--config")?)),
             "--rsh" => rsh = Some(value("--rsh")?),
@@ -120,6 +126,7 @@ fn run() -> Result<(), String> {
             state_dir: state_dir.clone(),
             retention,
             streams,
+            log: !quiet,
         })
         .collect();
     let identities: Vec<_> = mirrors.iter().map(|m| repo_identity(&m.src)).collect();
