@@ -1,0 +1,182 @@
+[recipe]
+name = "vim"
+version = "9.2.0804"
+release = 12
+description = "Vi-compatible modal text editor for the terminal."
+homepage = "https://www.vim.org/"
+license_hint = "Vim"
+summary = """
+Vim is a modal text editor derived from vi.
+
+Separate insert and normal modes let single keystrokes act as editing
+operators, and those operators compose with motions and text objects into
+a compact editing grammar. It provides syntax highlighting for a wide
+range of languages, multi-level undo, split windows and tabs, and a
+scripting language, together with an extensive plugin ecosystem.
+"""
+
+[[source]]
+name = "vim"
+url = "https://github.com/vim/vim/archive/refs/tags/v9.2.0804.tar.gz"
+sha256 = "d10040a537b3cd85b671a35b69236c071418fcf04fd0e4cb93d1b4eb11f10541"
+unpack_to = "."
+
+# Vim cannot build out-of-tree; its top-level configure is a stub that does
+# `cd src && exec ./configure`, which the autotools probe's $build_dir
+# defeats. Drives an in-tree build from the make probe instead.
+[[patch]]
+file = "0001-add-custom-makefile.patch"
+strip = 1
+stage = "pre-probe"
+
+# Vim sources defaults.vim whenever it finds no vimrc, and its bare
+# `syntax on` aborts with E484 when syntax/ is not installed -- which is
+# exactly the supported bin+data shape. Makes the one command tolerant;
+# inert when enhanced is present.
+[[patch]]
+file = "0002-tolerate-a-runtime-without-syntax-files.patch"
+strip = 1
+
+[build_deps]
+needed = [
+    "acl",
+    "gettext",
+    "ncurses",
+]
+host_only = []
+
+# `minimal` is nothing but the /usr/bin/vi symlink, so autodep sees no
+# ELF and no shebang and would emit an empty require set -- the edge to
+# the binary it points at has to be declared. Scoped to this one
+# subpackage: extra_requires would pin it onto lang/* and debug too.
+#
+# enhanced extends the data runtime rather than standing alone: defaults.vim
+# lives in data, and vim sources it whenever it finds no vimrc, so an
+# enhanced-without-data install aborts with E1187 on every startup. bin -> data
+# happens to cover every realistic install, but the edge is stated so the
+# relationship does not depend on that coincidence.
+[deps.subpackage_requires]
+enhanced = ["data"]
+minimal = ["bin"]
+
+[build]
+makefile = "Makefile.custom"
+# Vim installs ex/view/rvim/vimdiff itself but never vi, and no package
+# in Base/Common/Seed provides /usr/bin/vi -- so a console system has no
+# POSIX-mandated vi at all. Made here rather than in Makefile.custom so
+# the patch stays a pure in-tree-build fix. Relative target, matching
+# vim's own sibling symlinks.
+post_install = [
+    'ln -sf vim "$DESTDIR/usr/bin/vi"',
+]
+
+# Split the vi alias off the editor it points at, so installing vim does
+# not silently claim /usr/bin/vi. That keeps the path free for a real
+# alternative provider (busybox, nvi) instead of hard-conflicting with
+# one. Ahead of the default /usr/bin/** -> bin rule; first match wins.
+[[classify.prepend]]
+pattern = "/usr/bin/vi"
+target = "minimal"
+
+# runtime/tools/ ships sample scripts whose shebangs the interp autodep
+# reads verbatim, so `enhanced` was hard-requiring four interpreters for
+# example code. Dropping the exec bit keeps the files readable as the
+# samples they are while taking them out of the dependency graph -- the
+# same cleanup Fedora does (vim.spec "Dependency cleanups", chmod 644 on
+# tools/*.pl). These paths are exact-match, so a vim bump that moves
+# vim92 -> vim93 fails the build loudly until they are re-pointed.
+[[permissions]]
+path = "/usr/share/vim/vim92/tools/demoserver.py"
+mode = "0644"
+
+# The five rules below carve /usr/share/vim/<ver>/ and are order-sensitive:
+# first match wins, and the last one is a catch-all. Stated as "what stays
+# in data" plus "everything else is enhanced" rather than as a list of
+# enhanced directories, so a vim bump that adds a runtime directory cannot
+# strand it in data -- which is how release 8 broke.
+#
+# What has to stay in data is fixed by vim's own startup: it sources
+# $VIMRUNTIME/defaults.vim when it finds no vimrc, and reports E1187 if
+# that file is missing, so defaults.vim cannot move. Everything defaults.vim
+# reaches -- syntax/, and via `filetype plugin indent on` the filetype.vim
+# and scripts.vim dispatchers into autoload/dist/ -- goes to enhanced
+# together, because splitting a referrer from its referent is what produced
+# the E484/E919/E1053 startup errors in release 8 and E117 on the first file
+# opened. Verified: bin+data alone starts clean and opens files clean.
+[[classify.prepend]]
+pattern = "/usr/share/vim/*/lang/<L>/LC_MESSAGES/**"
+target = "lang"
+locale = true
+
+[[permissions]]
+path = "/usr/share/vim/vim92/tools/efm_filter.pl"
+mode = "0644"
+
+# Vim keeps its translations inside its own runtime rather than under
+# /usr/share/locale, so the default locale rule never sees them. 44 locale
+# dirs, 9.7M. LC_MESSAGES is required in the pattern above because <L>
+# matches any path component, filenames included: without it the 149 loose
+# lang/menu_<locale>.<encoding>.vim files and README.txt each became their
+# own subpackage (199 total instead of 49). Those loose files carry the
+# locale in the filename, not a path component, so they land in data here.
+[[classify.prepend]]
+pattern = "/usr/share/vim/*/lang/**"
+target = "data"
+
+[[permissions]]
+path = "/usr/share/vim/vim92/tools/efm_perl.pl"
+mode = "0644"
+
+# vim2html.pl converts the :help text to HTML. It is the only perl script
+# under doc/, and because the doc rule below sweeps the whole directory into
+# `data` it handed vim/data a runtime interp:/usr/bin/perl requirement -- so
+# an image that asked for vim/minimal still got a 55 MB perl runtime (22 MB
+# compressed), via the implicit bin -> data edge. naming.md prescribes the
+# split; this rule must stay AHEAD of the doc catch-all below, since first
+# match wins.
+[[classify.prepend]]
+pattern = "/usr/share/vim/*/doc/vim2html.pl"
+target = "perl"
+
+# :help text. 11M, and nothing sources it at startup.
+[[classify.prepend]]
+pattern = "/usr/share/vim/*/doc/**"
+target = "data"
+
+[[permissions]]
+path = "/usr/share/vim/vim92/tools/mve.awk"
+mode = "0644"
+
+[[classify.prepend]]
+pattern = "/usr/share/vim/*/defaults.vim"
+target = "data"
+
+[[permissions]]
+path = "/usr/share/vim/vim92/tools/pltags.pl"
+mode = "0644"
+
+[[classify.prepend]]
+pattern = "/usr/share/vim/*/**"
+target = "enhanced"
+
+[[permissions]]
+path = "/usr/share/vim/vim92/tools/shtags.pl"
+mode = "0644"
+
+# The make probe sets inject_repro = false, so unlike the autotools probe it
+# injects no toolchain flags at all. Restated here so vim is not the one
+# package built without the fleet hardening and ISA baseline. Delete this
+# block if the autotools probe ever learns an in-tree mode.
+[env]
+CFLAGS = "-fmacro-prefix-map=/build=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection -fcf-protection=full"
+LDFLAGS = "-Wl,--build-id=sha1 -Wl,-z,relro -Wl,-z,now"
+
+# vim132 flips a VT-100 into 132-column mode before starting vim. It is
+# the only csh script vim ships, we ship no csh, and the terminal it
+# targets has not been sold in forty years -- so it is dropped outright
+# rather than demoted like the samples above. Clear Linux does the same
+# (vim.spec: rm -f .../tools/vim132).
+[package]
+exclude = [
+    "/usr/share/vim/vim*/tools/vim132",
+]

@@ -1,0 +1,38 @@
+diff --git a/Makefile.custom b/Makefile.custom
+new file mode 100644
+index 0000000..7ea0fdb
+--- /dev/null
++++ b/Makefile.custom
+@@ -0,0 +1,32 @@
++# Custom makefile (-f Makefile.custom via [build] makefile). Vim ships no
++# out-of-tree build: its top-level ./configure is a six-line stub that does
++# `cd "${SRCDIR:-src}" && exec ./configure`, so the autotools probe's
++# `mkdir $build_dir && cd $build_dir` makes that relative cd fail. Arch,
++# Fedora, Debian and Clear Linux all configure and build vim in-tree; this
++# drives the same shape from the make probe, which runs in $src.
++#
++# The inner `cd src` is what upstream's own top-level Makefile does; we do
++# not reuse that Makefile because it falls back to src/config.mk.dist when
++# configure has not run, which would silently build a default-prefix,
++# tiny-feature vim.
++CONFIGURE_ARGS = \
++	--prefix=/usr \
++	--localstatedir=/var/lib/vim \
++	--with-features=huge \
++	--with-compiledby=urlinux \
++	--enable-multibyte \
++	--enable-cscope \
++	--enable-acl \
++	--disable-gui \
++	--disable-canberra \
++	--disable-gpm \
++	--without-x
++
++.PHONY: all install
++
++all:
++	cd src && ./configure $(CONFIGURE_ARGS)
++	cd src && $(MAKE)
++
++install:
++	cd src && $(MAKE) install DESTDIR=$(DESTDIR)

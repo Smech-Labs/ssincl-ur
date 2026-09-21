@@ -1,0 +1,831 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index cf1dcfe..68011ef 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -982,6 +982,13 @@ unset(CMAKE_REQUIRED_DEFINITIONS)
+ unset(CMAKE_REQUIRED_INCLUDES)
+ unset(CMAKE_REQUIRED_LIBRARIES)
+ 
++pkg_check_at_least_version(HAVE_LIBICAL_GLIB_4X libical-glib 3.99)
++if(HAVE_LIBICAL_GLIB_4X)
++	set(LIBICAL_GLIB_API_VERSION "4.0")
++else(HAVE_LIBICAL_GLIB_4X)
++	set(LIBICAL_GLIB_API_VERSION "3.0")
++endif(HAVE_LIBICAL_GLIB_4X)
++
+ # ******************************
+ # Vala binding
+ # ******************************
+diff --git a/src/calendar/backends/gtasks/e-cal-backend-gtasks.c b/src/calendar/backends/gtasks/e-cal-backend-gtasks.c
+index ff3e255..7497824 100644
+--- a/src/calendar/backends/gtasks/e-cal-backend-gtasks.c
++++ b/src/calendar/backends/gtasks/e-cal-backend-gtasks.c
+@@ -86,8 +86,13 @@ ecb_gtasks_store_data_version (ECalCache *cal_cache)
+ static void
+ ecb_gtasks_update_ical_time_property (ICalComponent *icomp,
+ 				      ICalPropertyKind kind,
++				#if ICAL_CHECK_VERSION(3, 99, 99)
++				      ICalProperty * (* prop_new_func) (const ICalTime *v),
++				      void (* prop_set_func) (ICalProperty *prop, const ICalTime *v),
++				#else
+ 				      ICalProperty * (* prop_new_func) (ICalTime *v),
+ 				      void (* prop_set_func) (ICalProperty *prop, ICalTime *v),
++				#endif
+ 				      ICalTime *tt)
+ {
+ 	ICalProperty *prop;
+diff --git a/src/calendar/libecal/CMakeLists.txt b/src/calendar/libecal/CMakeLists.txt
+index 964c0de..c5eb626 100644
+--- a/src/calendar/libecal/CMakeLists.txt
++++ b/src/calendar/libecal/CMakeLists.txt
+@@ -119,7 +119,7 @@ install(FILES ${HEADERS}
+ 
+ set(gir_sources ${SOURCES} ${HEADERS})
+ set(gir_identifies_prefixes ECal E)
+-set(gir_includes GObject-2.0 Gio-2.0 ICalGLib-3.0)
++set(gir_includes GObject-2.0 Gio-2.0 ICalGLib-${LIBICAL_GLIB_API_VERSION})
+ set(gir_cflags
+ 	-DLIBECAL_COMPILATION
+ 	-DEDS_DISABLE_DEPRECATED=1
+diff --git a/src/calendar/libecal/e-cal-component-alarm-repeat.c b/src/calendar/libecal/e-cal-component-alarm-repeat.c
+index 787b8df..2024ebe 100644
+--- a/src/calendar/libecal/e-cal-component-alarm-repeat.c
++++ b/src/calendar/libecal/e-cal-component-alarm-repeat.c
+@@ -35,6 +35,11 @@ struct _ECalComponentAlarmRepeat {
+ 	ICalDuration *interval;
+ };
+ 
++#if !ICAL_CHECK_VERSION(3, 99, 99)
++#define i_cal_duration_new_from_seconds i_cal_duration_new_from_int
++#define i_cal_duration_as_utc_seconds i_cal_duration_as_int
++#endif
++
+ /**
+  * e_cal_component_alarm_repeat_new:
+  * @repetitions: number of extra repetitions, zero for none
+@@ -55,7 +60,7 @@ e_cal_component_alarm_repeat_new (gint repetitions,
+ 	g_return_val_if_fail (I_CAL_IS_DURATION ((ICalDuration *) interval), NULL);
+ 
+ 	return e_cal_component_alarm_repeat_new_seconds (repetitions,
+-		i_cal_duration_as_int ((ICalDuration *) interval));
++		i_cal_duration_as_utc_seconds ((ICalDuration *) interval));
+ }
+ 
+ /**
+@@ -79,7 +84,7 @@ e_cal_component_alarm_repeat_new_seconds (gint repetitions,
+ 
+ 	repeat = g_slice_new0 (ECalComponentAlarmRepeat);
+ 	repeat->repetitions = repetitions;
+-	repeat->interval = i_cal_duration_new_from_int (interval_seconds);
++	repeat->interval = i_cal_duration_new_from_seconds (interval_seconds);
+ 
+ 	return repeat;
+ }
+@@ -100,7 +105,7 @@ e_cal_component_alarm_repeat_copy (const ECalComponentAlarmRepeat *repeat)
+ 	g_return_val_if_fail (repeat != NULL, NULL);
+ 
+ 	return e_cal_component_alarm_repeat_new_seconds (repeat->repetitions,
+-		i_cal_duration_as_int (repeat->interval));
++		i_cal_duration_as_utc_seconds (repeat->interval));
+ }
+ 
+ /**
+@@ -198,7 +203,7 @@ e_cal_component_alarm_repeat_set_interval (ECalComponentAlarmRepeat *repeat,
+ 
+ 	if (repeat->interval != interval) {
+ 		e_cal_component_alarm_repeat_set_interval_seconds (repeat,
+-			i_cal_duration_as_int ((ICalDuration *) interval));
++			i_cal_duration_as_utc_seconds ((ICalDuration *) interval));
+ 	}
+ }
+ 
+@@ -217,7 +222,7 @@ e_cal_component_alarm_repeat_get_interval_seconds (const ECalComponentAlarmRepea
+ {
+ 	g_return_val_if_fail (repeat != NULL, 0);
+ 
+-	return i_cal_duration_as_int (repeat->interval);
++	return i_cal_duration_as_utc_seconds (repeat->interval);
+ }
+ 
+ /**
+@@ -235,8 +240,8 @@ e_cal_component_alarm_repeat_set_interval_seconds (ECalComponentAlarmRepeat *rep
+ {
+ 	g_return_if_fail (repeat != NULL);
+ 
+-	if (i_cal_duration_as_int (repeat->interval) != interval_seconds) {
++	if (i_cal_duration_as_utc_seconds (repeat->interval) != interval_seconds) {
+ 		g_clear_object (&repeat->interval);
+-		repeat->interval = i_cal_duration_new_from_int (interval_seconds);
++		repeat->interval = i_cal_duration_new_from_seconds (interval_seconds);
+ 	}
+ }
+diff --git a/src/calendar/libecal/e-cal-component-alarm-trigger.c b/src/calendar/libecal/e-cal-component-alarm-trigger.c
+index be456f3..e4f78b0 100644
+--- a/src/calendar/libecal/e-cal-component-alarm-trigger.c
++++ b/src/calendar/libecal/e-cal-component-alarm-trigger.c
+@@ -42,6 +42,12 @@ struct _ECalComponentAlarmTrigger {
+ 	ECalComponentParameterBag *parameter_bag;
+ };
+ 
++#if !ICAL_CHECK_VERSION(3, 99, 99)
++#define i_cal_duration_new_from_seconds i_cal_duration_new_from_int
++#define i_cal_duration_as_utc_seconds i_cal_duration_as_int
++#define i_cal_trigger_new_from_seconds i_cal_trigger_new_from_int
++#endif
++
+ /**
+  * e_cal_component_alarm_trigger_new_relative:
+  * @kind: an #ECalComponentAlarmTriggerKind, any but the %E_CAL_COMPONENT_ALARM_TRIGGER_ABSOLUTE
+@@ -341,7 +347,7 @@ e_cal_component_alarm_trigger_fill_property (const ECalComponentAlarmTrigger *tr
+ 	g_return_if_fail (i_cal_property_isa (property) == I_CAL_TRIGGER_PROPERTY);
+ 
+ 	related = I_CAL_RELATED_START;
+-	trg = i_cal_trigger_new_from_int (0);
++	trg = i_cal_trigger_new_from_seconds (0);
+ 
+ 	switch (trigger->kind) {
+ 	case E_CAL_COMPONENT_ALARM_TRIGGER_RELATIVE_START:
+@@ -420,8 +426,8 @@ e_cal_component_alarm_trigger_set_relative (ECalComponentAlarmTrigger *trigger,
+ 	g_clear_object (&trigger->abs_time);
+ 
+ 	trigger->kind = kind;
+-	trigger->rel_duration = i_cal_duration_new_from_int (
+-		i_cal_duration_as_int ((ICalDuration *) duration));
++	trigger->rel_duration = i_cal_duration_new_from_seconds (
++		i_cal_duration_as_utc_seconds ((ICalDuration *) duration));
+ }
+ 
+ /**
+@@ -537,10 +543,10 @@ e_cal_component_alarm_trigger_set_duration (ECalComponentAlarmTrigger *trigger,
+ 		return;
+ 
+ 	if (trigger->rel_duration != duration &&
+-	    i_cal_duration_as_int (trigger->rel_duration) != i_cal_duration_as_int ((ICalDuration *) duration)) {
++	    i_cal_duration_as_utc_seconds (trigger->rel_duration) != i_cal_duration_as_utc_seconds ((ICalDuration *) duration)) {
+ 		g_clear_object (&trigger->rel_duration);
+-		trigger->rel_duration = i_cal_duration_new_from_int (
+-			i_cal_duration_as_int ((ICalDuration *) duration));
++		trigger->rel_duration = i_cal_duration_new_from_seconds (
++			i_cal_duration_as_utc_seconds ((ICalDuration *) duration));
+ 	}
+ }
+ 
+diff --git a/src/calendar/libecal/e-cal-component-attendee.c b/src/calendar/libecal/e-cal-component-attendee.c
+index 8ef73e8..7d0c96c 100644
+--- a/src/calendar/libecal/e-cal-component-attendee.c
++++ b/src/calendar/libecal/e-cal-component-attendee.c
+@@ -242,6 +242,66 @@ e_cal_component_attendee_filter_params_cb (ICalParameter *param,
+ 	       kind != I_CAL_LANGUAGE_PARAMETER;
+ }
+ 
++#if ICAL_CHECK_VERSION(3, 99, 99)
++static void
++e_cal_component_attendee_set_from_str_array_param (ECalComponentAttendee *attendee,
++						   ICalParameter *param,
++						   void (* ecal_set_func) (ECalComponentAttendee *attendee, const gchar *str),
++						   gsize (* ical_get_size_func) (const ICalParameter *param),
++						   const gchar *( *ical_get_index_func) (const ICalParameter *param, gsize index))
++{
++	GString *str;
++	gsize n_items, ii;
++
++	if (!param) {
++		ecal_set_func (attendee, NULL);
++		return;
++	}
++
++	str = g_string_new ("");
++
++	n_items = ical_get_size_func (param);
++	for (ii = 0; ii < n_items; ii++) {
++		const gchar *nth = ical_get_index_func (param, ii);
++
++		if (nth && *nth) {
++			if (str->len)
++				g_string_append_c (str, ',');
++			g_string_append (str, nth);
++		}
++	}
++
++	ecal_set_func (attendee, str->str);
++
++	g_string_free (str, TRUE);
++}
++
++static void
++e_cal_component_attendee_fill_str_array_param (ICalParameter *param,
++					       const gchar *value,
++					       gsize (* get_size_func) (const ICalParameter *self),
++					       const gchar * (* get_nth_func) (const ICalParameter *self, gsize position),
++					       void (* add_func) (ICalParameter *self, const gchar *value),
++					       void (* remove_func) (ICalParameter *self, const gchar *value))
++{
++	gchar **vals;
++	guint ii;
++
++	while (get_size_func (param) > 0) {
++		remove_func (param, get_nth_func (param, 0));
++	}
++
++	vals = g_strsplit (value ? value : "", ",", -1);
++
++	for (ii = 0; vals && vals[ii]; ii++) {
++		add_func (param, vals[ii]);
++	}
++
++	g_strfreev (vals);
++}
++
++#endif
++
+ /**
+  * e_cal_component_attendee_set_from_property:
+  * @attendee: an #ECalComponentAttendee
+@@ -266,7 +326,14 @@ e_cal_component_attendee_set_from_property (ECalComponentAttendee *attendee,
+ 	e_cal_component_attendee_set_value (attendee, i_cal_property_get_attendee (prop));
+ 
+ 	param = i_cal_property_get_first_parameter (prop, I_CAL_MEMBER_PARAMETER);
++	#if ICAL_CHECK_VERSION(3, 99, 99)
++	e_cal_component_attendee_set_from_str_array_param (attendee, param,
++		e_cal_component_attendee_set_member,
++		i_cal_parameter_get_member_size,
++		i_cal_parameter_get_member_nth);
++	#else
+ 	e_cal_component_attendee_set_member (attendee, param ? i_cal_parameter_get_member (param) : NULL);
++	#endif
+ 	g_clear_object (&param);
+ 
+ 	param = i_cal_property_get_first_parameter (prop, I_CAL_CUTYPE_PARAMETER);
+@@ -286,11 +353,25 @@ e_cal_component_attendee_set_from_property (ECalComponentAttendee *attendee,
+ 	g_clear_object (&param);
+ 
+ 	param = i_cal_property_get_first_parameter (prop, I_CAL_DELEGATEDFROM_PARAMETER);
++	#if ICAL_CHECK_VERSION(3, 99, 99)
++	e_cal_component_attendee_set_from_str_array_param (attendee, param,
++		e_cal_component_attendee_set_delegatedfrom,
++		i_cal_parameter_get_delegatedfrom_size,
++		i_cal_parameter_get_delegatedfrom_nth);
++	#else
+ 	e_cal_component_attendee_set_delegatedfrom (attendee, param ? i_cal_parameter_get_delegatedfrom (param) : NULL);
++	#endif
+ 	g_clear_object (&param);
+ 
+ 	param = i_cal_property_get_first_parameter (prop, I_CAL_DELEGATEDTO_PARAMETER);
++	#if ICAL_CHECK_VERSION(3, 99, 99)
++	e_cal_component_attendee_set_from_str_array_param (attendee, param,
++		e_cal_component_attendee_set_delegatedto,
++		i_cal_parameter_get_delegatedto_size,
++		i_cal_parameter_get_delegatedto_nth);
++	#else
+ 	e_cal_component_attendee_set_delegatedto (attendee, param ? i_cal_parameter_get_delegatedto (param) : NULL);
++	#endif
+ 	g_clear_object (&param);
+ 
+ 	param = i_cal_property_get_first_parameter (prop, I_CAL_SENTBY_PARAMETER);
+@@ -371,8 +452,29 @@ e_cal_component_attendee_fill_property (const ECalComponentAttendee *attendee,
+ 			i_cal_property_remove_parameter_by_kind (property, _param); \
+ 			g_clear_object (&param); \
+ 		}
++	#if ICAL_CHECK_VERSION(3, 99, 99)
++	#define fill_str_array_param(_param, _val, _filled) \
++		param = i_cal_property_get_first_parameter (property, _param); \
++		if (_filled) { \
++			if (!param) { \
++				param = i_cal_parameter_new (_param); \
++				i_cal_property_add_parameter (property, param); \
++			} \
++			e_cal_component_attendee_fill_str_array_param (param, attendee-> _val, \
++				i_cal_parameter_get_ ## _val ## _size, \
++				i_cal_parameter_get_ ## _val ## _nth, \
++				i_cal_parameter_add_ ## _val, \
++				i_cal_parameter_remove_ ## _val); \
++			g_clear_object (&param); \
++		} else if (param) { \
++			i_cal_property_remove_parameter_by_kind (property, _param); \
++			g_clear_object (&param); \
++		}
++	#else
++	#define fill_str_array_param(_param, _val, _filled) fill_param(_param, _val, _filled)
++	#endif
+ 
+-	fill_param (I_CAL_MEMBER_PARAMETER, member, attendee->member && *attendee->member);
++	fill_str_array_param (I_CAL_MEMBER_PARAMETER, member, attendee->member && *attendee->member);
+ 	fill_param (I_CAL_CUTYPE_PARAMETER, cutype, attendee->cutype != I_CAL_CUTYPE_NONE);
+ 	fill_param (I_CAL_ROLE_PARAMETER, role, attendee->role != I_CAL_ROLE_NONE);
+ 	fill_param (I_CAL_PARTSTAT_PARAMETER, partstat, attendee->partstat != I_CAL_PARTSTAT_NONE);
+@@ -387,8 +489,8 @@ e_cal_component_attendee_fill_property (const ECalComponentAttendee *attendee,
+ 		i_cal_property_take_parameter (property, param);
+ 	}
+ 
+-	fill_param (I_CAL_DELEGATEDFROM_PARAMETER, delegatedfrom, attendee->delegatedfrom && *attendee->delegatedfrom);
+-	fill_param (I_CAL_DELEGATEDTO_PARAMETER, delegatedto, attendee->delegatedto && *attendee->delegatedto);
++	fill_str_array_param (I_CAL_DELEGATEDFROM_PARAMETER, delegatedfrom, attendee->delegatedfrom && *attendee->delegatedfrom);
++	fill_str_array_param (I_CAL_DELEGATEDTO_PARAMETER, delegatedto, attendee->delegatedto && *attendee->delegatedto);
+ 	fill_param (I_CAL_SENTBY_PARAMETER, sentby, attendee->sentby && *attendee->sentby);
+ 	fill_param (I_CAL_CN_PARAMETER, cn, attendee->cn && *attendee->cn);
+ 	fill_param (I_CAL_LANGUAGE_PARAMETER, language, attendee->language && *attendee->language);
+diff --git a/src/calendar/libecal/e-cal-component-period.c b/src/calendar/libecal/e-cal-component-period.c
+index 22f130b..2e50b9b 100644
+--- a/src/calendar/libecal/e-cal-component-period.c
++++ b/src/calendar/libecal/e-cal-component-period.c
+@@ -40,6 +40,11 @@ struct _ECalComponentPeriod {
+ 	ICalDuration *duration;
+ };
+ 
++#if !ICAL_CHECK_VERSION(3, 99, 99)
++#define i_cal_duration_as_utc_seconds i_cal_duration_as_int
++#define i_cal_duration_new_from_seconds i_cal_duration_new_from_int
++#endif
++
+ /**
+  * e_cal_component_period_new_datetime:
+  * @start: (not nullable): an #ICalTime, the start of the period
+@@ -364,6 +369,6 @@ e_cal_component_period_set_duration (ECalComponentPeriod *period,
+ 
+ 	if (period->duration != duration) {
+ 		g_clear_object (&period->duration);
+-		period->duration = i_cal_duration_new_from_int (i_cal_duration_as_int ((ICalDuration *) duration));
++		period->duration = i_cal_duration_new_from_seconds (i_cal_duration_as_utc_seconds ((ICalDuration *) duration));
+ 	}
+ }
+diff --git a/src/calendar/libecal/e-cal-component.c b/src/calendar/libecal/e-cal-component.c
+index 7b02fa6..c826cbe 100644
+--- a/src/calendar/libecal/e-cal-component.c
++++ b/src/calendar/libecal/e-cal-component.c
+@@ -179,10 +179,30 @@ remove_all_properties_of_kind (ICalComponent *icalcomp,
+ 	g_slist_free_full (to_remove, g_object_unref);
+ }
+ 
++#if ICAL_CHECK_VERSION(3, 99, 99)
++typedef const gchar *(* StrGetPropFuncType) (const ICalProperty *prop);
++typedef ICalTime * (* TimeGetPropFuncType) (const ICalProperty *prop);
++typedef ICalProperty *(* TimeNewPropFuncType) (const ICalTime *tt);
++typedef void (* TimeSetPropFuncType) (ICalProperty *prop, const ICalTime *tt);
++typedef ICalDatetimeperiod * (* PeriodGetPropFuncType) (const ICalProperty *prop);
++typedef ICalProperty *(* PeriodNewPropFuncType) (const ICalDatetimeperiod *period);
++typedef ICalRecurrence * (* RecurrenceGetPropFuncType) (const ICalProperty *prop);
++typedef ICalProperty * (* RecurrenceNewPropFuncType) (const ICalRecurrence *recur);
++#else
++typedef const gchar *(* StrGetPropFuncType) (ICalProperty *prop);
++typedef ICalTime * (* TimeGetPropFuncType) (ICalProperty *prop);
++typedef ICalProperty *(* TimeNewPropFuncType) (ICalTime *tt);
++typedef void (* TimeSetPropFuncType) (ICalProperty *prop, ICalTime *tt);
++typedef ICalDatetimeperiod * (* PeriodGetPropFuncType) (ICalProperty *prop);
++typedef ICalProperty *(* PeriodNewPropFuncType) (ICalDatetimeperiod *period);
++typedef ICalRecurrence * (* RecurrenceGetPropFuncType) (ICalProperty *prop);
++typedef ICalProperty * (* RecurrenceNewPropFuncType) (ICalRecurrence *recur);
++#endif
++
+ /* returns NULL when value is NULL or empty string */
+ static ECalComponentText *
+ get_text_from_prop (ICalProperty *prop,
+-		    const gchar *(* get_prop_func) (ICalProperty *prop))
++		    StrGetPropFuncType get_prop_func)
+ {
+ 	const gchar *value;
+ 
+@@ -1161,7 +1181,11 @@ void
+ e_cal_component_set_classification (ECalComponent *comp,
+                                     ECalComponentClassification classif)
+ {
++#if ICAL_CHECK_VERSION(3, 99, 99)
++	ICalPropertyClassenum prop_class;
++#else
+ 	ICalProperty_Class prop_class;
++#endif
+ 	ICalProperty *prop;
+ 
+ 	g_return_if_fail (E_IS_CAL_COMPONENT (comp));
+@@ -1211,7 +1235,7 @@ e_cal_component_set_classification (ECalComponent *comp,
+ static GSList *
+ get_text_list (ICalComponent *icalcomp,
+ 	       ICalPropertyKind prop_kind,
+-               const gchar *(* get_prop_func) (ICalProperty *prop))
++               StrGetPropFuncType get_prop_func)
+ {
+ 	GSList *link, *props, *tl = NULL;
+ 
+@@ -1391,7 +1415,7 @@ e_cal_component_set_contacts (ECalComponent *comp,
+ static ICalTime *
+ get_icaltimetype (ICalComponent *icalcomp,
+ 		  ICalPropertyKind prop_kind,
+-                  ICalTime * (* get_prop_func) (ICalProperty *prop))
++                  TimeGetPropFuncType get_prop_func)
+ {
+ 	ICalProperty *prop;
+ 	ICalTime *tt;
+@@ -1411,9 +1435,8 @@ get_icaltimetype (ICalComponent *icalcomp,
+ static void
+ set_icaltimetype (ICalComponent *icalcomp,
+                   ICalPropertyKind prop_kind,
+-                  ICalProperty *(* prop_new_func) (ICalTime *tt),
+-                  void (* prop_set_func) (ICalProperty *prop,
+-                                          ICalTime *tt),
++                  TimeNewPropFuncType prop_new_func,
++                  TimeSetPropFuncType prop_set_func,
+                   const ICalTime *tt)
+ {
+ 	ICalProperty *prop;
+@@ -1620,7 +1643,7 @@ e_cal_component_dup_description_for_locale (ECalComponent *comp,
+ static ECalComponentDateTime *
+ get_datetime (ICalComponent *icalcomp,
+ 	      ICalPropertyKind prop_kind,
+-              ICalTime * (* get_prop_func) (ICalProperty *prop),
++              TimeGetPropFuncType get_prop_func,
+ 	      ICalProperty **out_prop)
+ {
+ 	ICalProperty *prop;
+@@ -1664,9 +1687,8 @@ get_datetime (ICalComponent *icalcomp,
+ static void
+ set_datetime (ICalComponent *icalcomp,
+ 	      ICalPropertyKind prop_kind,
+-	      ICalProperty *(* prop_new_func) (ICalTime *tt),
+-              void (* prop_set_func) (ICalProperty *prop,
+-				      ICalTime *tt),
++	      TimeNewPropFuncType prop_new_func,
++	      TimeSetPropFuncType prop_set_func,
+ 	      const ECalComponentDateTime *dt,
+ 	      ICalProperty **out_prop)
+ {
+@@ -2050,7 +2072,7 @@ e_cal_component_set_due (ECalComponent *comp,
+ static GSList * /* ECalComponentPeriod * */
+ get_period_list (ICalComponent *icalcomp,
+ 		 ICalPropertyKind prop_kind,
+-		 ICalDatetimeperiod * (* get_prop_func) (ICalProperty *prop))
++		 PeriodGetPropFuncType get_prop_func)
+ {
+ 	GSList *props, *link, *periods = NULL;
+ 
+@@ -2145,7 +2167,7 @@ get_period_list (ICalComponent *icalcomp,
+ static void
+ set_period_list (ICalComponent *icalcomp,
+ 		 ICalPropertyKind prop_kind,
+-		 ICalProperty *(* new_prop_func) (ICalDatetimeperiod *period),
++		 PeriodNewPropFuncType new_prop_func,
+ 		 const GSList *periods_list)
+ {
+ 	GSList *link;
+@@ -2344,7 +2366,7 @@ e_cal_component_has_exdates (ECalComponent *comp)
+ static GSList *
+ get_recur_list (ICalComponent *icalcomp,
+ 		ICalPropertyKind prop_kind,
+-                ICalRecurrence * (* get_prop_func) (ICalProperty *prop))
++                RecurrenceGetPropFuncType get_prop_func)
+ {
+ 	GSList *props, *link, *recurs = NULL;
+ 
+@@ -2355,8 +2377,14 @@ get_recur_list (ICalComponent *icalcomp,
+ 		ICalRecurrence *rt;
+ 
+ 		rt = get_prop_func (prop);
+-		if (rt)
++		if (rt) {
++			#if ICAL_CHECK_VERSION(3, 99, 99)
++			recurs = g_slist_prepend (recurs, i_cal_recurrence_clone (rt));
++			g_object_unref (rt);
++			#else
+ 			recurs = g_slist_prepend (recurs, rt);
++			#endif
++		}
+ 	}
+ 
+ 	g_slist_free_full (props, g_object_unref);
+@@ -2371,7 +2399,7 @@ get_recur_list (ICalComponent *icalcomp,
+ static void
+ set_recur_list (ICalComponent *icalcomp,
+ 		ICalPropertyKind prop_kind,
+-		ICalProperty * (* new_prop_func) (ICalRecurrence *recur),
++		RecurrenceNewPropFuncType new_prop_func,
+ 		const GSList *rl) /* ICalRecurrence * */
+ {
+ 	GSList *link;
+diff --git a/src/calendar/libecal/e-cal-util.c b/src/calendar/libecal/e-cal-util.c
+index c111d4d..521c935 100644
+--- a/src/calendar/libecal/e-cal-util.c
++++ b/src/calendar/libecal/e-cal-util.c
+@@ -36,6 +36,11 @@
+ #define _TIME_MIN	((time_t) 0)		/* Min valid time_t	*/
+ #define _TIME_MAX	((time_t) INT_MAX)
+ 
++#if !ICAL_CHECK_VERSION(3, 99, 99)
++#define i_cal_duration_as_utc_seconds i_cal_duration_as_int
++#define i_cal_duration_new_from_seconds i_cal_duration_new_from_int
++#endif
++
+ /**
+  * e_cal_util_new_top_level:
+  *
+@@ -354,7 +359,7 @@ compute_alarm_range (ECalComponent *comp,
+ 		case E_CAL_COMPONENT_ALARM_TRIGGER_RELATIVE_START:
+ 		case E_CAL_COMPONENT_ALARM_TRIGGER_RELATIVE_END:
+ 			dur = e_cal_component_alarm_trigger_get_duration (trigger);
+-			dur_time = i_cal_duration_as_int (dur);
++			dur_time = i_cal_duration_as_utc_seconds (dur);
+ 
+ 			if (repeat && e_cal_component_alarm_repeat_get_repetitions (repeat) != 0) {
+ 				gint rdur;
+@@ -463,7 +468,7 @@ e_cal_util_add_alarm_before_start (ECalComponent *comp,
+ 		if (!duration || !i_cal_duration_is_neg (duration))
+ 			continue;
+ 
+-		if (i_cal_duration_as_int (duration) == (-1) * before_start_seconds)
++		if (i_cal_duration_as_utc_seconds (duration) == (-1) * before_start_seconds)
+ 			break;
+ 	}
+ 
+@@ -479,7 +484,7 @@ e_cal_util_add_alarm_before_start (ECalComponent *comp,
+ 	e_cal_component_alarm_take_description (alarm, summary);
+ 	e_cal_component_alarm_set_action (alarm, E_CAL_COMPONENT_ALARM_DISPLAY);
+ 
+-	duration = i_cal_duration_new_from_int (before_start_seconds);
++	duration = i_cal_duration_new_from_seconds (before_start_seconds);
+ 	i_cal_duration_set_is_neg (duration, TRUE);
+ 
+ 	trigger = e_cal_component_alarm_trigger_new_relative (E_CAL_COMPONENT_ALARM_TRIGGER_RELATIVE_START, duration);
+@@ -569,7 +574,7 @@ add_alarm_occurrences_cb (ICalComponent *icalcomp,
+ 		}
+ 
+ 		dur = e_cal_component_alarm_trigger_get_duration (trigger);
+-		dur_time = i_cal_duration_as_int (dur);
++		dur_time = i_cal_duration_as_utc_seconds (dur);
+ 
+ 		if (e_cal_component_alarm_trigger_get_kind (trigger) == E_CAL_COMPONENT_ALARM_TRIGGER_RELATIVE_START)
+ 			occur_time = start;
+@@ -1664,6 +1669,10 @@ e_cal_util_normalize_rrule_until_value (ICalComponent *icalcomp,
+ 	}
+ }
+ 
++#if !ICAL_CHECK_VERSION(3, 99, 99)
++#define i_cal_duration_extend i_cal_time_add
++#endif
++
+ static void
+ e_cal_util_remove_instances_impl (ICalComponent *icalcomp,
+ 				  const ICalTime *rid,
+@@ -1754,6 +1763,17 @@ e_cal_util_remove_instances_impl (ICalComponent *icalcomp,
+ 			g_object_unref (rule);
+ 			g_object_unref (iter);
+ 			continue;
++		#if ICAL_CHECK_VERSION(3, 99, 99)
++		} else {
++			ICalRecurrence *clone;
++
++			/* the internal data points to the @prop, causing
++			   any changes to it propagated there as well, thus
++			   create a copy, to set/change only the exrule */
++			clone = i_cal_recurrence_clone (rule);
++			g_object_unref (rule);
++			rule = clone;
++		#endif
+ 		}
+ 
+ 		if (mod & E_CAL_OBJ_MOD_THIS_AND_FUTURE) {
+@@ -1797,7 +1817,7 @@ e_cal_util_remove_instances_impl (ICalComponent *icalcomp,
+ 						ICalDuration *dur;
+ 
+ 						dur = i_cal_component_get_duration (icalcomp);
+-						ttuntil = i_cal_time_add ((ICalTime *) rid, dur);
++						ttuntil = i_cal_duration_extend ((ICalTime *) rid, dur);
+ 						g_clear_object (&dur);
+ 					} else {
+ 						ttuntil = i_cal_time_clone (rid);
+@@ -1840,9 +1860,9 @@ e_cal_util_remove_instances_impl (ICalComponent *icalcomp,
+ 					 */
+ 					if (keep_rid && i_cal_time_compare (recur, (ICalTime *) rid) == 0) {
+ 						i_cal_duration_set_is_neg (dur, !i_cal_duration_is_neg (dur));
+-						ttuntil = i_cal_time_add ((ICalTime *) rid, dur);
++						ttuntil = i_cal_duration_extend ((ICalTime *) rid, dur);
+ 					} else {
+-						ttuntil = i_cal_time_add ((ICalTime *) rid, dur);
++						ttuntil = i_cal_duration_extend ((ICalTime *) rid, dur);
+ 					}
+ 
+ 					e_cal_util_normalize_rrule_until_value (icalcomp, ttuntil, tz_cb, tz_cb_data);
+@@ -2424,7 +2444,7 @@ e_cal_util_get_component_occur_times (ECalComponent *comp,
+ 
+ 				if (e_cal_component_period_get_kind (period) != E_CAL_COMPONENT_PERIOD_DATETIME) {
+ 					ICalTime *tt;
+-					tt = i_cal_time_add (e_cal_component_period_get_start (period), e_cal_component_period_get_duration (period));
++					tt = i_cal_duration_extend (e_cal_component_period_get_start (period), e_cal_component_period_get_duration (period));
+ 					rdate_end = i_cal_time_as_timet (tt);
+ 					g_object_unref (tt);
+ 				} else if (e_cal_component_period_get_end (period)) {
+diff --git a/src/calendar/libedata-cal/CMakeLists.txt b/src/calendar/libedata-cal/CMakeLists.txt
+index c5fab9b..803fca2 100644
+--- a/src/calendar/libedata-cal/CMakeLists.txt
++++ b/src/calendar/libedata-cal/CMakeLists.txt
+@@ -93,7 +93,7 @@ install(FILES ${HEADERS}
+ 
+ set(gir_sources ${SOURCES} ${HEADERS})
+ set(gir_identifies_prefixes E)
+-set(gir_includes GObject-2.0 Gio-2.0 ICalGLib-3.0)
++set(gir_includes GObject-2.0 Gio-2.0 ICalGLib-${LIBICAL_GLIB_API_VERSION})
+ set(gir_cflags
+ 	-DLIBEDATA_CAL_COMPILATION
+ 	-DEDS_DISABLE_DEPRECATED=1
+diff --git a/src/services/evolution-alarm-notify/e-alarm-notify.c b/src/services/evolution-alarm-notify/e-alarm-notify.c
+index fa7a8a8..de63643 100644
+--- a/src/services/evolution-alarm-notify/e-alarm-notify.c
++++ b/src/services/evolution-alarm-notify/e-alarm-notify.c
+@@ -614,7 +614,11 @@ e_alarm_notify_process (EAlarmNotify *an,
+ 		if (duration && !i_cal_duration_is_neg (duration)) {
+ 			gint offset;
+ 
++			#if ICAL_CHECK_VERSION(3, 99, 99)
++			offset = i_cal_duration_as_utc_seconds (duration);
++			#else
+ 			offset = i_cal_duration_as_int (duration);
++			#endif
+ 
+ 			event_relative += offset;
+ 		}
+diff --git a/tests/libecal/test-cal-component.c b/tests/libecal/test-cal-component.c
+index 33debe9..8955116 100644
+--- a/tests/libecal/test-cal-component.c
++++ b/tests/libecal/test-cal-component.c
+@@ -20,6 +20,11 @@
+ #include <glib.h>
+ #include <libecal/libecal.h>
+ 
++#if !ICAL_CHECK_VERSION(3, 99, 99)
++#define i_cal_duration_as_utc_seconds i_cal_duration_as_int
++#define i_cal_duration_new_from_seconds i_cal_duration_new_from_int
++#endif
++
+ static void
+ verify_ical_attach_equal (ICalAttach *expected,
+ 			  ICalAttach *received)
+@@ -78,7 +83,7 @@ verify_ical_durationtype_equal (ICalDuration *expected,
+ 
+ 	g_assert_nonnull (received);
+ 
+-	g_assert_cmpint (i_cal_duration_as_int (expected), ==, i_cal_duration_as_int (received));
++	g_assert_cmpint (i_cal_duration_as_utc_seconds (expected), ==, i_cal_duration_as_utc_seconds (received));
+ }
+ 
+ static void
+@@ -366,11 +371,11 @@ verify_struct_alarm_repeat_equal (const ECalComponentAlarmRepeat *expected,
+ 					e_cal_component_alarm_repeat_get_interval (received));
+ 	g_assert_cmpint (e_cal_component_alarm_repeat_get_interval_seconds (expected), ==, e_cal_component_alarm_repeat_get_interval_seconds (received));
+ 	g_assert_cmpint (e_cal_component_alarm_repeat_get_interval_seconds (expected), ==,
+-			 i_cal_duration_as_int (e_cal_component_alarm_repeat_get_interval (expected)));
++			 i_cal_duration_as_utc_seconds (e_cal_component_alarm_repeat_get_interval (expected)));
+ 	g_assert_cmpint (e_cal_component_alarm_repeat_get_interval_seconds (received), ==,
+-			 i_cal_duration_as_int (e_cal_component_alarm_repeat_get_interval (received)));
++			 i_cal_duration_as_utc_seconds (e_cal_component_alarm_repeat_get_interval (received)));
+ 	g_assert_cmpint (e_cal_component_alarm_repeat_get_interval_seconds (expected), ==,
+-			 i_cal_duration_as_int (e_cal_component_alarm_repeat_get_interval (received)));
++			 i_cal_duration_as_utc_seconds (e_cal_component_alarm_repeat_get_interval (received)));
+ }
+ 
+ static void
+@@ -963,7 +968,7 @@ test_component_struct_alarm_repeat (void)
+ 		ICalDuration *dur;
+ 
+ 		if ((ii % 4) == 0) {
+-			dur = i_cal_duration_new_from_int (values[ii].interval);
++			dur = i_cal_duration_new_from_seconds (values[ii].interval);
+ 			expected = e_cal_component_alarm_repeat_new (values[ii].repetitions, dur);
+ 			g_object_unref (dur);
+ 		} else if ((ii % 4) == 1) {
+@@ -973,7 +978,7 @@ test_component_struct_alarm_repeat (void)
+ 			e_cal_component_alarm_repeat_set_repetitions (expected, values[ii].repetitions);
+ 			e_cal_component_alarm_repeat_set_interval_seconds (expected, values[ii].interval);
+ 		} else {
+-			dur = i_cal_duration_new_from_int (values[ii].interval);
++			dur = i_cal_duration_new_from_seconds (values[ii].interval);
+ 
+ 			expected = e_cal_component_alarm_repeat_new_seconds (1000, 2000);
+ 			e_cal_component_alarm_repeat_set_repetitions (expected, values[ii].repetitions);
+@@ -984,7 +989,7 @@ test_component_struct_alarm_repeat (void)
+ 
+ 		g_assert_nonnull (expected);
+ 
+-		dur = i_cal_duration_new_from_int (values[ii].interval);
++		dur = i_cal_duration_new_from_seconds (values[ii].interval);
+ 		g_assert_nonnull (dur);
+ 		g_assert_cmpint (e_cal_component_alarm_repeat_get_repetitions (expected), ==, values[ii].repetitions);
+ 		g_assert_cmpint (e_cal_component_alarm_repeat_get_interval_seconds (expected), ==, values[ii].interval);
+@@ -1026,7 +1031,7 @@ test_component_struct_alarm_trigger (void)
+ 			if (set_kind == 0) {
+ 				/* nothing, create it as it should be */
+ 			} else if (set_kind == 1) {
+-				dur = i_cal_duration_new_from_int (33);
++				dur = i_cal_duration_new_from_seconds (33);
+ 				expected = e_cal_component_alarm_trigger_new_relative (E_CAL_COMPONENT_ALARM_TRIGGER_RELATIVE_END, dur);
+ 				g_object_unref (dur);
+ 
+@@ -1048,7 +1053,7 @@ test_component_struct_alarm_trigger (void)
+ 						e_cal_component_alarm_trigger_set_absolute_time (expected, tt);
+ 						g_object_unref (tt);
+ 					} else {
+-						dur = i_cal_duration_new_from_int (values[ii].duration);
++						dur = i_cal_duration_new_from_seconds (values[ii].duration);
+ 						e_cal_component_alarm_trigger_set_kind (expected, values[ii].kind);
+ 						e_cal_component_alarm_trigger_set_duration (expected, dur);
+ 						g_object_unref (dur);
+@@ -1058,7 +1063,7 @@ test_component_struct_alarm_trigger (void)
+ 					e_cal_component_alarm_trigger_set_absolute (expected, tt);
+ 					g_object_unref (tt);
+ 				} else {
+-					dur = i_cal_duration_new_from_int (values[ii].duration);
++					dur = i_cal_duration_new_from_seconds (values[ii].duration);
+ 					e_cal_component_alarm_trigger_set_relative (expected, values[ii].kind, dur);
+ 					g_object_unref (dur);
+ 				}
+@@ -1071,7 +1076,7 @@ test_component_struct_alarm_trigger (void)
+ 					verify_ical_timetype_equal (tt, e_cal_component_alarm_trigger_get_absolute_time (expected));
+ 					g_object_unref (tt);
+ 				} else {
+-					dur = i_cal_duration_new_from_int (values[ii].duration);
++					dur = i_cal_duration_new_from_seconds (values[ii].duration);
+ 					expected = e_cal_component_alarm_trigger_new_relative (values[ii].kind, dur);
+ 					g_assert_nonnull (expected);
+ 					g_object_unref (dur);
+@@ -1090,7 +1095,7 @@ test_component_struct_alarm_trigger (void)
+ 				verify_ical_timetype_equal (tt, e_cal_component_alarm_trigger_get_absolute_time (expected));
+ 				g_object_unref (tt);
+ 			} else {
+-				dur = i_cal_duration_new_from_int (values[ii].duration);
++				dur = i_cal_duration_new_from_seconds (values[ii].duration);
+ 				g_assert_nonnull (dur);
+ 				verify_ical_durationtype_equal (dur, e_cal_component_alarm_trigger_get_duration (expected));
+ 				g_object_unref (dur);
+@@ -1107,7 +1112,7 @@ test_component_struct_alarm_trigger (void)
+ 			verify_struct_alarm_trigger_equal (expected, received);
+ 			e_cal_component_alarm_trigger_free (received);
+ 
+-			dur = i_cal_duration_new_from_int (33);
++			dur = i_cal_duration_new_from_seconds (33);
+ 			received = e_cal_component_alarm_trigger_new_relative (E_CAL_COMPONENT_ALARM_TRIGGER_RELATIVE_END, dur);
+ 			g_object_unref (dur);
+ 			e_cal_component_alarm_trigger_set_from_property (received, prop);
+@@ -1729,7 +1734,7 @@ test_component_struct_period (void)
+ 					g_assert_nonnull (end);
+ 				}
+ 			} else {
+-				duration = i_cal_duration_new_from_int (values[ii].duration);
++				duration = i_cal_duration_new_from_seconds (values[ii].duration);
+ 				g_assert_nonnull (duration);
+ 			}
+ 
+@@ -1750,7 +1755,7 @@ test_component_struct_period (void)
+ 				ICalDuration *ttduration;
+ 
+ 				ttstart = i_cal_time_new_from_string ("19981019");
+-				ttduration = i_cal_duration_new_from_int (123456);
++				ttduration = i_cal_duration_new_from_seconds (123456);
+ 				g_assert_nonnull (ttstart);
+ 				g_assert_nonnull (ttduration);
+ 
+@@ -3509,7 +3514,7 @@ test_component_rdates (void)
+ 				}
+ 				period = e_cal_component_period_new_datetime (start, end);
+ 			} else {
+-				duration = i_cal_duration_new_from_int (values[ii].duration);
++				duration = i_cal_duration_new_from_seconds (values[ii].duration);
+ 				g_assert_nonnull (duration);
+ 				period = e_cal_component_period_new_duration (start, duration);
+ 			}
+@@ -4237,7 +4242,7 @@ test_component_alarms (void)
+ 			ECalComponentAlarmTriggerKind kind;
+ 			ICalDuration *duration;
+ 
+-			duration = i_cal_duration_new_from_int (values[ii].trigger * 60);
++			duration = i_cal_duration_new_from_seconds (values[ii].trigger * 60);
+ 			if (values[ii].trigger < 0)
+ 				kind = E_CAL_COMPONENT_ALARM_TRIGGER_RELATIVE_START;
+ 			else
+diff --git a/tests/libecal/test-cal-recur.c b/tests/libecal/test-cal-recur.c
+index 6ebe99f..ab65816 100644
+--- a/tests/libecal/test-cal-recur.c
++++ b/tests/libecal/test-cal-recur.c
+@@ -19,6 +19,10 @@
+ 
+ #include "e-test-server-utils.h"
+ 
++#if !ICAL_CHECK_VERSION(3, 99, 99)
++#define i_cal_duration_as_utc_seconds i_cal_duration_as_int
++#endif
++
+ static ETestServerClosure test_closure = { E_TEST_SERVER_CALENDAR, NULL, E_CAL_CLIENT_SOURCE_TYPE_EVENTS, FALSE, NULL, FALSE };
+ 
+ static ICalComponent *
+@@ -647,7 +651,7 @@ duration_got_instance_cb (ICalComponent *icomp,
+ 
+ 	dur = i_cal_component_get_duration (icomp);
+ 	g_assert_nonnull (dur);
+-	g_assert_cmpint (i_cal_duration_as_int (dur), ==, dd->expected_duration);
++	g_assert_cmpint (i_cal_duration_as_utc_seconds (dur), ==, dd->expected_duration);
+ 	g_assert_cmpint (i_cal_time_as_timet (instance_end) - i_cal_time_as_timet (instance_start), ==, dd->expected_duration);
+ 
+ 	g_object_unref (dur);
+@@ -689,7 +693,7 @@ test_recur_duration (ETestServerFixture *fixture,
+ 	dur = i_cal_component_get_duration (comp);
+ 	g_assert_nonnull (dur);
+ 
+-	dd.expected_duration = i_cal_duration_as_int (dur);
++	dd.expected_duration = i_cal_duration_as_utc_seconds (dur);
+ 	g_object_unref (dur);
+ 
+ 	g_assert_cmpint (dd.expected_duration, ==, 30 * 60);

@@ -1,0 +1,32 @@
+Subject: [PATCH] defaults.vim: do not fail when syntax/ is not installed
+
+The vim runtime is split across subpackages: `data` carries defaults.vim,
+`enhanced` carries syntax/, autoload/, pack/ and the filetype dispatchers.
+An install of vim/bin + vim/data alone is supported and deliberately has no
+syntax highlighting, but vim sources defaults.vim unconditionally when it
+finds no vimrc, and a bare `syntax on` there aborts with
+
+    E484: Can't open file /usr/share/vim/vim92/syntax/syntax.vim
+
+on every startup. `silent!` makes the command tolerate a runtime that does
+not ship syntax/ while remaining exactly equivalent when it does -- verified
+against a full runtime: g:syntax_on is still set.
+
+Not sent upstream: this is a consequence of our subpackage split, not a vim
+bug. Fedora, Debian, Arch and Clear Linux all ship the runtime whole and so
+never hit it.
+
+Forwarded: not-needed
+diff --git a/runtime/defaults.vim b/runtime/defaults.vim
+index 9306af3..9c10a22 100644
+--- a/runtime/defaults.vim
++++ b/runtime/defaults.vim
+@@ -133,7 +133,7 @@ endif
+ " GUI (which always has colors).
+ if &t_Co > 2 || has("gui_running")
+   " Revert with ":syntax off".
+-  syntax on
++  silent! syntax on
+ 
+   " I like highlighting strings inside C comments.
+   " Revert with ":unlet g:c_comment_strings".
