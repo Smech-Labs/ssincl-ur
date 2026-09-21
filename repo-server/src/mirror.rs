@@ -745,8 +745,11 @@ fn sized(src: &Path, paths: Vec<String>) -> Vec<(String, u64)> {
 }
 
 /// What one chunk should weigh. Each is an ssh connection and an rsync run,
-/// so chunks much smaller than this spend the push reconnecting.
-const TARGET_CHUNK_BYTES: u64 = 256 * 1024 * 1024;
+/// so chunks much smaller than this spend the push reconnecting -- and much
+/// larger, the last chunk is one stream working alone for a long time: a
+/// stream moves about 2.5 Mbit/s over the producer's uplink, so this is
+/// three or four minutes of tail.
+const TARGET_CHUNK_BYTES: u64 = 64 * 1024 * 1024;
 
 /// However small the files are, a chunk holds at least this many, so the
 /// small-file tail of a push does not become thousands of connections.
