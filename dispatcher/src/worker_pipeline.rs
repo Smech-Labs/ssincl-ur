@@ -1714,7 +1714,7 @@ fn assemble_sysroot_if_needed(
     // needed_pass_pins -- so a bumped-but-unbuilt elfutils N-V-R does not wedge
     // the member.
     let dev_pins = needed_pass_pins(pins, recipe.name.as_str(), &genuine_deps, strip);
-    let dev_install = build_dep_install_specs(&cross_deps, &enum_repos, &dev_pins)?;
+    let dev_install = build_dep_install_specs(&cross_deps, &enum_repos, &dev_pins, pins_soft)?;
     if enforce_hard_pins {
         let unbacked = hard_pin_unbacked(&cross_deps, &enum_repos, &dev_pins)?;
         if !unbacked.is_empty() {
@@ -1809,7 +1809,7 @@ fn assemble_sysroot_if_needed(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let host_install =
-            install_specs_filtered(&host_only_names, &host_chain, host_subpkg, &host_pins)?;
+            install_specs_filtered(&host_only_names, &host_chain, host_subpkg, &host_pins, pins_soft)?;
         if enforce_hard_pins {
             let unbacked = hard_pin_unbacked(&host_only_names, &host_chain, &host_pins)?;
             if !unbacked.is_empty() {
@@ -1884,7 +1884,8 @@ fn assemble_sysroot_if_needed(
         // through to the newest built tool instead of failing PinUnbacked. Same
         // treatment the needed pass gives the injected strip toolchain.
         let tool_pins = injected_tool_pins(pins, recipe.name.as_str(), probe_tools);
-        let tool_install = install_specs_filtered(probe_tools, &tool_chain, host_subpkg, &tool_pins)?;
+        let tool_install =
+            install_specs_filtered(probe_tools, &tool_chain, host_subpkg, &tool_pins, pins_soft)?;
         if enforce_hard_pins {
             let unbacked = hard_pin_unbacked(probe_tools, &tool_chain, &tool_pins)?;
             if !unbacked.is_empty() {
@@ -2903,7 +2904,7 @@ fn enumerate_stage_repo_pkgs(chain: &[&Path]) -> Result<Vec<String>, Error> {
         }
     }
     let no_pins = BTreeMap::new();
-    let mut out = install_specs_filtered(&names, chain, is_build_relevant_subpkg, &no_pins)?;
+    let mut out = install_specs_filtered(&names, chain, is_build_relevant_subpkg, &no_pins, false)?;
     out.sort();
     out.dedup();
     Ok(out)
@@ -2939,7 +2940,7 @@ fn resolve_floor_install(chain: &[&Path], floor_base: &[String]) -> Result<Vec<S
     let mut out: Vec<String> = Vec::new();
     for name in &bare {
         let specs =
-            install_specs_filtered(std::slice::from_ref(name), chain, host_subpkg, &no_pins)?;
+            install_specs_filtered(std::slice::from_ref(name), chain, host_subpkg, &no_pins, false)?;
         if specs.is_empty() {
             eprintln!(
                 "worker: floor base '{name}' resolves to no build-relevant subpackages in floor chain {}; skipping",
@@ -3060,28 +3061,67 @@ fn install_specs_filtered(
     repos: &[&Path],
     keep: impl Fn(&str) -> bool,
     pins: &BTreeMap<String, (String, u32)>,
+    pins_soft: bool,
 ) -> Result<Vec<String>, Error> {
     let mut out: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for name in names {
+        let mut backed = false;
         for repo in repos {
             let subpkgs = subpackages_of(repo, name, pins.get(name))?;
             if subpkgs.is_empty() {
                 continue;
             }
-            for subpkg in subpkgs {
-                if !keep(&subpkg) {
-                    continue;
-                }
-                let spec = format!("{name}/{subpkg}");
-                if seen.insert(spec.clone()) {
-                    out.push(spec);
-                }
-            }
+            backed = true;
+            keep_specs(name, &subpkgs, &keep, &mut seen, &mut out);
             break; // owner found; lower repos are shadowed for this name
+        }
+        // SOFT pins: a dep pinned ahead of any built artifact resolves empty in
+        // every repo, and the caller's `if !install.is_empty()` guard then drops
+        // it from the sysroot SILENTLY -- see `hard_pin_unbacked`, which exists
+        // only to make that loud under hard pins. A buildroot round runs soft
+        // (every pin is release-bumped at wave start), so the drop was silent
+        // there, and a dropped dep does not always fail the build: python found
+        // no zlib.h/bzlib.h/lzma.h, turned those modules off and exited 0,
+        // shipping a floor python that could not run meson. Assembly already
+        // resolves soft (`AssembleRequest::soft_pins`), so only enumeration was
+        // hard -- the spec never reached it. Fall back chain-level, exactly as
+        // `build_pinned_candidate_index` does: max-over-available in the first
+        // chain repo carrying the name, and only when NO repo has the pin.
+        if backed || !pins_soft || !pins.contains_key(name) {
+            continue;
+        }
+        for repo in repos {
+            let Some(nvr) = max_available_nvr(repo, name)? else {
+                continue;
+            };
+            let subpkgs = subpackages_of(repo, name, Some(&nvr))?;
+            if subpkgs.is_empty() {
+                continue;
+            }
+            keep_specs(name, &subpkgs, &keep, &mut seen, &mut out);
+            break;
         }
     }
     Ok(out)
+}
+
+fn keep_specs(
+    name: &str,
+    subpkgs: &[String],
+    keep: &impl Fn(&str) -> bool,
+    seen: &mut std::collections::HashSet<String>,
+    out: &mut Vec<String>,
+) {
+    for subpkg in subpkgs {
+        if !keep(subpkg) {
+            continue;
+        }
+        let spec = format!("{name}/{subpkg}");
+        if seen.insert(spec.clone()) {
+            out.push(spec);
+        }
+    }
 }
 
 /// Cross-recipe BUILD dependencies: the recipe compiles against these, so
@@ -3093,8 +3133,9 @@ fn build_dep_install_specs(
     cross_deps: &[String],
     repos: &[&Path],
     pins: &BTreeMap<String, (String, u32)>,
+    pins_soft: bool,
 ) -> Result<Vec<String>, Error> {
-    install_specs_filtered(cross_deps, repos, is_build_relevant_subpkg, pins)
+    install_specs_filtered(cross_deps, repos, is_build_relevant_subpkg, pins, pins_soft)
 }
 
 /// `name=v-r` for every hard-pinned dep whose pinned (version, release) is
@@ -4210,7 +4251,7 @@ mod tests {
 
         let cross_deps = vec!["gtk4".to_string(), "glib".to_string()];
         let overlay: Vec<&Path> = vec![store.as_path(), dev.as_path()];
-        let specs = build_dep_install_specs(&cross_deps, &overlay, &BTreeMap::new()).unwrap();
+        let specs = build_dep_install_specs(&cross_deps, &overlay, &BTreeMap::new(), false).unwrap();
 
         // gtk4/lib appears once (store wins ordering), gtk4/dev from
         // the store, glib/lib from dev. No duplicate gtk4/lib.
@@ -4231,7 +4272,7 @@ mod tests {
         std::fs::create_dir_all(store.join("pkgs")).unwrap();
         let cross_deps = vec!["absent".to_string()];
         let overlay: Vec<&Path> = vec![store.as_path()];
-        assert!(build_dep_install_specs(&cross_deps, &overlay, &BTreeMap::new())
+        assert!(build_dep_install_specs(&cross_deps, &overlay, &BTreeMap::new(), false)
             .unwrap()
             .is_empty());
     }
@@ -4262,12 +4303,124 @@ mod tests {
         let chain: Vec<&Path> = vec![dev.as_path(), common.as_path()];
         let mut pins = BTreeMap::new();
         pins.insert("libusb".to_string(), ("1.0.30".to_string(), 1));
-        let specs = build_dep_install_specs(&cross_deps, &chain, &pins).unwrap();
+        let specs = build_dep_install_specs(&cross_deps, &chain, &pins, false).unwrap();
 
         assert_eq!(
             specs,
             vec!["libusb/dev".to_string(), "libusb/lib".to_string()],
             "a subpkg only the shadowed repo publishes must not be enumerated"
+        );
+    }
+
+    /// A wave bumps every pin at its start, so a needed dep that has not
+    /// rebuilt yet is pinned ahead of every built artifact. Under hard pins
+    /// it enumerates empty and the caller drops it silently; python then
+    /// found no bzlib.h, turned `_bz2` off and still exited 0. Soft pins must
+    /// fall back so `dev` reaches the sysroot.
+    fn bumped_dep_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let stage = tmp.path().join("Buildroot-6.2");
+        let floor = tmp.path().join("Buildroot-6.1");
+        let seed = |root: &Path, subpkg: &str, rel: u64| {
+            let meta = repo_layout::pkgs_path(root, "bzip2", subpkg, "1.0.8", rel, "x86_64");
+            std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+            std::fs::write(&meta, b"x").unwrap();
+        };
+        std::fs::create_dir_all(stage.join("pkgs")).unwrap();
+        for sub in ["bin", "dev", "lib"] {
+            seed(&floor, sub, 14);
+        }
+        (tmp, stage, floor)
+    }
+
+    #[test]
+    fn a_bumped_but_unbuilt_dep_is_dropped_under_hard_pins() {
+        let (_tmp, stage, floor) = bumped_dep_fixture();
+        let chain: Vec<&Path> = vec![stage.as_path(), floor.as_path()];
+        let mut pins = BTreeMap::new();
+        pins.insert("bzip2".to_string(), ("1.0.8".to_string(), 15));
+
+        let specs =
+            build_dep_install_specs(&["bzip2".to_string()], &chain, &pins, false).unwrap();
+
+        assert!(
+            specs.is_empty(),
+            "hard pins keep the silent drop; hard_pin_unbacked is what makes it loud"
+        );
+    }
+
+    #[test]
+    fn a_bumped_but_unbuilt_dep_falls_back_to_the_floor_dev_under_soft_pins() {
+        let (_tmp, stage, floor) = bumped_dep_fixture();
+        let chain: Vec<&Path> = vec![stage.as_path(), floor.as_path()];
+        let mut pins = BTreeMap::new();
+        pins.insert("bzip2".to_string(), ("1.0.8".to_string(), 15));
+
+        let specs = build_dep_install_specs(&["bzip2".to_string()], &chain, &pins, true).unwrap();
+
+        assert_eq!(
+            specs,
+            vec![
+                "bzip2/bin".to_string(),
+                "bzip2/dev".to_string(),
+                "bzip2/lib".to_string(),
+            ],
+            "the headers must reach the sysroot, or the consumer silently loses a module"
+        );
+    }
+
+    #[test]
+    fn a_soft_fallback_never_shadows_a_dep_the_stage_did_rebuild() {
+        let (_tmp, stage, floor) = bumped_dep_fixture();
+        let meta = repo_layout::pkgs_path(&stage, "bzip2", "dev", "1.0.8", 15, "x86_64");
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, b"x").unwrap();
+        let chain: Vec<&Path> = vec![stage.as_path(), floor.as_path()];
+        let mut pins = BTreeMap::new();
+        pins.insert("bzip2".to_string(), ("1.0.8".to_string(), 15));
+
+        let specs = build_dep_install_specs(&["bzip2".to_string()], &chain, &pins, true).unwrap();
+
+        assert_eq!(
+            specs,
+            vec!["bzip2/dev".to_string()],
+            "a backed pin wins outright; the floor's older build must not leak in"
+        );
+    }
+
+    #[test]
+    fn a_soft_fallback_leaves_a_genuinely_unpinned_dep_alone() {
+        let (_tmp, stage, floor) = bumped_dep_fixture();
+        let chain: Vec<&Path> = vec![stage.as_path(), floor.as_path()];
+
+        let hard =
+            build_dep_install_specs(&["bzip2".to_string()], &chain, &BTreeMap::new(), false)
+                .unwrap();
+        let soft =
+            build_dep_install_specs(&["bzip2".to_string()], &chain, &BTreeMap::new(), true)
+                .unwrap();
+
+        assert_eq!(hard, soft, "with no pin to miss, soft changes nothing");
+        assert!(soft.contains(&"bzip2/dev".to_string()));
+    }
+
+    #[test]
+    fn a_soft_host_only_fallback_still_refuses_dev() {
+        // host_subpkg is run-only by design: the fallback must widen WHICH
+        // build is chosen, never which subpackages the kind admits.
+        let (_tmp, stage, floor) = bumped_dep_fixture();
+        let chain: Vec<&Path> = vec![stage.as_path(), floor.as_path()];
+        let mut pins = BTreeMap::new();
+        pins.insert("bzip2".to_string(), ("1.0.8".to_string(), 15));
+
+        let specs =
+            install_specs_filtered(&["bzip2".to_string()], &chain, host_subpkg, &pins, true)
+                .unwrap();
+
+        assert_eq!(
+            specs,
+            vec!["bzip2/bin".to_string(), "bzip2/lib".to_string()],
+            "needed-host falls back to the same build but keeps excluding dev"
         );
     }
 
@@ -4292,7 +4445,7 @@ mod tests {
 
         let cross_deps = vec!["xz".to_string()];
         let chain: Vec<&Path> = vec![dev.as_path(), buildroot.as_path()];
-        let specs = build_dep_install_specs(&cross_deps, &chain, &BTreeMap::new()).unwrap();
+        let specs = build_dep_install_specs(&cross_deps, &chain, &BTreeMap::new(), false).unwrap();
 
         assert_eq!(
             specs,
@@ -4505,7 +4658,7 @@ mod tests {
 
         let cross_deps = vec!["xz".to_string()];
         let chain: Vec<&Path> = vec![overlay.as_path(), buildroot.as_path()];
-        let specs = build_dep_install_specs(&cross_deps, &chain, &BTreeMap::new()).unwrap();
+        let specs = build_dep_install_specs(&cross_deps, &chain, &BTreeMap::new(), false).unwrap();
 
         assert!(specs.contains(&"xz/dev".to_string()), "got {specs:?}");
         assert!(specs.contains(&"xz/lib".to_string()), "got {specs:?}");
@@ -4534,7 +4687,7 @@ mod tests {
 
         let names = vec!["rust".to_string()];
         let chain: Vec<&Path> = vec![overlay.as_path(), buildroot.as_path()];
-        let specs = install_specs_filtered(&names, &chain, host_subpkg, &BTreeMap::new()).unwrap();
+        let specs = install_specs_filtered(&names, &chain, host_subpkg, &BTreeMap::new(), false).unwrap();
 
         assert_eq!(specs, vec!["rust/bin".to_string(), "rust/lib".to_string()]);
     }
@@ -4566,14 +4719,14 @@ mod tests {
         // matches nothing on disk.
         let mut pins = BTreeMap::new();
         pins.insert("rust".to_string(), ("1.96.1".to_string(), 2));
-        let pinned = install_specs_filtered(&names, &chain, host_subpkg, &pins).unwrap();
+        let pinned = install_specs_filtered(&names, &chain, host_subpkg, &pins, false).unwrap();
         assert!(pinned.is_empty(), "self-pin should resolve to nothing: {pinned:?}");
 
         // Stripping the self-pin (what the worker does) falls through to the
         // seed's run bits.
         let stripped: BTreeMap<String, (String, u32)> =
             pins.iter().filter(|(k, _)| k.as_str() != "rust").map(|(k, v)| (k.clone(), v.clone())).collect();
-        let resolved = install_specs_filtered(&names, &chain, host_subpkg, &stripped).unwrap();
+        let resolved = install_specs_filtered(&names, &chain, host_subpkg, &stripped, false).unwrap();
         assert_eq!(resolved, vec!["rust/bin".to_string(), "rust/lib".to_string()]);
     }
 
