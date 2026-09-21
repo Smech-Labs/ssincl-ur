@@ -135,6 +135,25 @@ pub enum RunMode {
     Prebake,
 }
 
+/// What a staged tree's trigger inputs are dated.
+///
+/// 1 rather than 0: a zero mtime reads as "unset" to enough tools to be worth
+/// avoiding, and nothing here needs a FAT-representable date -- these paths
+/// live on the root filesystem, not on an ESP.
+const STAGED_EPOCH_SECS: u64 = 1;
+
+/// Set every entry under `dir`, and `dir` itself, to `secs`.
+fn pin_mtimes(dir: &Path, secs: u64) -> std::io::Result<()> {
+    let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+    let times = std::fs::FileTimes::new().set_accessed(when).set_modified(when);
+    if dir.is_dir() {
+        for e in std::fs::read_dir(dir)? {
+            pin_mtimes(&e?.path(), secs)?;
+        }
+    }
+    std::fs::File::open(dir).and_then(|f| f.set_times(times))
+}
+
 #[derive(Debug, Clone)]
 pub struct Runner {
     pub mode: RunMode,
@@ -258,6 +277,28 @@ impl Runner {
         changed: &[PathBuf],
     ) -> Vec<TriggerResult> {
         let mut out: Vec<TriggerResult> = Vec::with_capacity(affected.len());
+        // Against a staged tree this is a reproducible build step, and some
+        // tools record the mtime of what they read: fc-cache stores the
+        // scanned font directory's mtime in the cache so it can tell when the
+        // cache is stale. The tree is written fresh by every compose, so that
+        // mtime is `now` and two composes of one closure differ -- measured on
+        // live-usb 2026-09-21, where five fontconfig caches differed by
+        // exactly the four bytes holding it. Pinning the inputs first makes
+        // the output a function of the content.
+        //
+        // Not done against `/`: there the mtimes are the live system's and
+        // are not ours to rewrite.
+        if self.root != Path::new("/") {
+            for rule in affected {
+                for r in &rule.sandbox.read_paths {
+                    let under = self.root.join(r.trim_start_matches('/'));
+                    // Best effort by design: a rule may declare a read path
+                    // this tree does not carry, which is not a fault -- the
+                    // rule itself is about to be skipped or to find nothing.
+                    let _ = pin_mtimes(&under, STAGED_EPOCH_SECS);
+                }
+            }
+        }
         for rule in affected {
             let start = Instant::now();
             // Every rule handed in gets exactly one outcome unless it fans

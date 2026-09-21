@@ -731,6 +731,7 @@ pub fn format_esp(image: &Path, layout: &GptLayout, label: &str) -> Result<(), E
     check_esp_clusters(layout)?;
     let mut args = fat_force(image);
     args.extend([
+            "--invariant".into(),
             "-F".into(),
             "32".into(),
             "-s".into(),
@@ -743,7 +744,7 @@ pub fn format_esp(image: &Path, layout: &GptLayout, label: &str) -> Result<(), E
             image.display().to_string(),
             (layout.esp_len() / 1024).to_string(),
     ]);
-    run("mkfs.fat", &args)
+    run_pinned("mkfs.fat", &args)
 }
 
 /// Format the seed partition in place as FAT16, labelled `label`.
@@ -763,6 +764,7 @@ pub fn format_seed(image: &Path, layout: &GptLayout, label: &str) -> Result<(), 
     }
     let mut args = fat_force(image);
     args.extend([
+            "--invariant".into(),
             "-F".into(),
             "16".into(),
             "-n".into(),
@@ -773,7 +775,7 @@ pub fn format_seed(image: &Path, layout: &GptLayout, label: &str) -> Result<(), 
             image.display().to_string(),
             (layout.seed_len() / 1024).to_string(),
     ]);
-    run("mkfs.fat", &args)
+    run_pinned("mkfs.fat", &args)
 }
 
 /// Copy a host file onto the seed partition at `dest` (an absolute FAT path).
@@ -869,6 +871,65 @@ pub(crate) fn fat_put(spec: &str, src: &Path, dest: &str) -> Result<(), Error> {
     run_cmd(cmd, "mcopy", &args)
 }
 
+/// Create `dirs` on the ESP with a pinned timestamp.
+///
+/// [`esp_mkdir`] shells out to `mmd`, which stamps the entry with the wall
+/// clock and has no flag that does not, so an ESP built with it differs
+/// between two composes of one closure. The ISO path already works around
+/// that by copying an *empty directory of the same name* in with `mcopy -m`;
+/// this is that trick for the disk. `work` holds the empty directory and must
+/// not be inside the tree being imaged.
+pub(crate) fn esp_mkdir_pinned(
+    image: &Path,
+    layout: &GptLayout,
+    work: &Path,
+    dirs: &[&str],
+) -> Result<(), Error> {
+    let spec = esp_spec(image, layout);
+    std::fs::create_dir_all(work).map_err(|e| Error::io(work, e))?;
+    for d in dirs {
+        let d = d.trim_start_matches('/');
+        let (parent, name) = d.rsplit_once('/').unwrap_or(("", d));
+        let one = work.join(name);
+        let _ = std::fs::remove_dir_all(&one);
+        std::fs::create_dir(&one).map_err(|e| Error::io(&one, e))?;
+        crate::mtime::pin_mtimes(&one, crate::mtime::FAT_EPOCH_SECS)?;
+        fat_put(&spec, &one, &format!("{parent}/"))?;
+        std::fs::remove_dir(&one).map_err(|e| Error::io(&one, e))?;
+    }
+    Ok(())
+}
+
+/// Copy `src` onto the ESP at `dest`, pinning its mtime first.
+///
+/// [`esp_copy`] runs `mcopy` without `-m`, which dates the entry `now`. This
+/// pins the source and copies with `-m`, so the entry is a function of the
+/// content rather than of when the compose ran.
+pub(crate) fn esp_put_pinned(
+    image: &Path,
+    layout: &GptLayout,
+    src: &Path,
+    dest: &str,
+) -> Result<(), Error> {
+    crate::mtime::pin_mtimes(src, crate::mtime::FAT_EPOCH_SECS)?;
+    fat_put(&esp_spec(image, layout), src, dest)
+}
+
+/// Copy `src` onto the seed partition at `dest`, pinning its mtime first.
+///
+/// Same reasoning as [`esp_put_pinned`]. The seed documents are written fresh
+/// into a scratch directory by every compose, so their mtime is always `now`
+/// unless it is pinned.
+pub(crate) fn seed_put_pinned(
+    image: &Path,
+    layout: &GptLayout,
+    src: &Path,
+    dest: &str,
+) -> Result<(), Error> {
+    crate::mtime::pin_mtimes(src, crate::mtime::FAT_EPOCH_SECS)?;
+    fat_put(&seed_spec(image, layout), src, dest)
+}
+
 /// List the ESP, for verification after a build.
 pub fn esp_list(image: &Path, layout: &GptLayout) -> Result<String, Error> {
     mdir(&esp_spec(image, layout))
@@ -949,6 +1010,10 @@ pub fn build_root_ext4(
     const BLOCK_SIZE: u64 = 4096;
     let blocks = layout.root_len() / BLOCK_SIZE;
     let out = Command::new("mke2fs")
+        // The root ext4 carries the same clock in its superblock as the
+        // persistence volume does; `-d` also stamps every directory it
+        // creates. mke2fs reads SOURCE_DATE_EPOCH for both.
+        .env("SOURCE_DATE_EPOCH", ROOT_SOURCE_DATE_EPOCH)
         .arg("-q")
         .arg("-F")
         .arg("-t")
@@ -1481,6 +1546,10 @@ pub fn format_persist(image: &Path, layout: &GptLayout, label: &str) -> Result<(
     const BLOCK_SIZE: u64 = 4096;
     let blocks = layout.persist_len() / BLOCK_SIZE;
     let out = Command::new("mke2fs")
+        // Without this the superblock carries `now` in s_mkfs_time and
+        // s_mtime, so two composes of one closure differ by 8 bytes in a
+        // partition that is otherwise empty.
+        .env("SOURCE_DATE_EPOCH", ROOT_SOURCE_DATE_EPOCH)
         .arg("-q")
         .arg("-F")
         .arg("-t")
@@ -1573,6 +1642,19 @@ pub(crate) fn run(tool: &str, args: &[String]) -> Result<(), Error> {
 /// [`run`] for an mtools command, which needs no controlling terminal.
 fn run_mtools(tool: &str, args: &[String]) -> Result<(), Error> {
     run_cmd(mtools(tool), tool, args)
+}
+
+/// [`run`] with `SOURCE_DATE_EPOCH` pinned.
+///
+/// `mkfs.fat` dates the volume label's own directory entry from the clock.
+/// That entry is not a file anyone lists, so it survives every check that
+/// compares trees: two composes of one closure agreed on all 35,286 files and
+/// differed in the four bytes holding its write time. `--invariant` is the
+/// other half -- it is what makes mkfs.fat read the variable at all.
+fn run_pinned(tool: &str, args: &[String]) -> Result<(), Error> {
+    let mut cmd = Command::new(tool);
+    cmd.env("SOURCE_DATE_EPOCH", ROOT_SOURCE_DATE_EPOCH);
+    run_cmd(cmd, tool, args)
 }
 
 fn run_cmd(mut cmd: Command, tool: &str, args: &[String]) -> Result<(), Error> {

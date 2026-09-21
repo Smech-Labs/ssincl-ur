@@ -27,10 +27,7 @@ const ISOHYBRID_MBR: &str = "isohdpfx.bin";
 /// GPT partition.
 const ESP_TYPE_GUID: &str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B";
 
-/// What the FAT image's entries are dated. FAT dates start in 1980, so the
-/// ISO's epoch of 1 cannot be written there: 1980-01-02, clear of the floor in
-/// every time zone.
-const FAT_EPOCH_SECS: u64 = 315_619_200;
+use crate::mtime::{pin_mtimes, FAT_EPOCH_SECS};
 
 /// Which firmware the medium boots under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -383,25 +380,6 @@ pub(crate) fn xorriso_args(
     a.push(out.display().to_string());
     a.push(tree.display().to_string());
     a
-}
-
-/// Set every entry under `dir`, and `dir` itself, to `secs`.
-///
-/// xorriso takes the volume dates and UUIDs from `SOURCE_DATE_EPOCH` but each
-/// file's date from the file, and this tree is written fresh by every build.
-/// Measured: two builds a second apart differed in 32 bytes, and none once the
-/// tree was pinned.
-fn pin_mtimes(dir: &Path, secs: u64) -> Result<(), Error> {
-    let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
-    let times = std::fs::FileTimes::new().set_accessed(when).set_modified(when);
-    if dir.is_dir() {
-        for e in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
-            pin_mtimes(&e.map_err(|e| Error::io(dir, e))?.path(), secs)?;
-        }
-    }
-    std::fs::File::open(dir)
-        .and_then(|f| f.set_times(times))
-        .map_err(|e| Error::io(dir, e))
 }
 
 /// Run a tool with `SOURCE_DATE_EPOCH` pinned: xorriso derives the volume

@@ -128,7 +128,10 @@ pub fn write_seed(
     for (name, body) in spec.documents() {
         let staged = work.join(name);
         std::fs::write(&staged, body).map_err(|e| Error::io(&staged, e))?;
-        gpt::seed_copy(raw, layout, &staged, name)?;
+        // Pinned rather than copied as-written: these are created fresh by
+        // every compose, so their mtime is always `now`, and mcopy would
+        // stamp the FAT entry with it.
+        gpt::seed_put_pinned(raw, layout, &staged, name)?;
     }
     Ok(())
 }

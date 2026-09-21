@@ -36,12 +36,17 @@ pub(crate) const SD_BOOT_DEST: &str = "/EFI/BOOT/BOOTX64.EFI";
 ///
 /// Returns how many files were copied. Clearing is not tidiness: see the
 /// module note on shadowing.
-pub fn copy_boot_to_esp(raw: &Path, layout: &GptLayout, staging: &Path) -> Result<usize, Error> {
+pub fn copy_boot_to_esp(
+    raw: &Path,
+    layout: &GptLayout,
+    staging: &Path,
+    work: &Path,
+) -> Result<usize, Error> {
     let boot = staging.join("boot");
     if !boot.is_dir() {
         return Ok(0);
     }
-    let n = copy_tree_to_esp(raw, layout, &boot)?;
+    let n = copy_tree_to_esp(raw, layout, &boot, work)?;
 
     std::fs::remove_dir_all(&boot).map_err(|source| Error::Io {
         path: boot.clone(),
@@ -61,26 +66,39 @@ pub fn copy_boot_to_esp(raw: &Path, layout: &GptLayout, staging: &Path) -> Resul
 /// clear `/boot` and copy it in one step: the ESP does not exist yet when the
 /// boot tree has to leave the staging directory, since the image is sized to
 /// an erofs that must be built without a kernel in it.
-pub fn copy_tree_to_esp(raw: &Path, layout: &GptLayout, tree: &Path) -> Result<usize, Error> {
+/// `work` is scratch for the pinned-directory trick and must not be inside
+/// the tree being imaged: a stray directory left in `staging` would be baked
+/// into the root filesystem.
+pub fn copy_tree_to_esp(
+    raw: &Path,
+    layout: &GptLayout,
+    tree: &Path,
+    work: &Path,
+) -> Result<usize, Error> {
     if !tree.is_dir() {
         return Ok(0);
     }
+    // Pinned before the walk, so every entry mcopy reads has the same date.
+    // Without this the ESP carries the wall clock and two composes of one
+    // closure differ -- measured on live-usb, 2026-09-21.
+    crate::mtime::pin_mtimes(tree, crate::mtime::FAT_EPOCH_SECS)?;
+
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     walk_boot(tree, tree, &mut dirs, &mut files)?;
 
-    // Parents before children: mtools' mmd does not create intermediates.
+    // Parents before children: mtools does not create intermediates.
     dirs.sort();
-    // /EFI and /loader already exist from the initial ESP seeding. esp_mkdir
-    // treats that as success, so a failure here is a real one -- discarding it
-    // was how a wedged mmd stayed invisible.
+    // /EFI and /loader already exist from the initial ESP seeding, which is
+    // success rather than a clash, so a failure here is a real one --
+    // discarding it was how a wedged mmd stayed invisible.
     for d in &dirs {
-        gpt::esp_mkdir(raw, layout, &[d.as_str()])?;
+        gpt::esp_mkdir_pinned(raw, layout, work, &[d.as_str()])?;
     }
 
     files.sort();
     for (src, dest) in &files {
-        gpt::esp_copy(raw, layout, src, dest)?;
+        gpt::esp_put_pinned(raw, layout, src, dest)?;
     }
     Ok(files.len())
 }
@@ -147,9 +165,9 @@ pub fn assemble_raw(img: &WritableImage) -> Result<(), Error> {
     gpt::create_raw(img.raw, img.layout)?;
     gpt::partition(img.raw, img.layout)?;
     gpt::format_esp(img.raw, img.layout, img.esp_label)?;
-    gpt::esp_mkdir(img.raw, img.layout, &ESP_DIRS)?;
+    gpt::esp_mkdir_pinned(img.raw, img.layout, img.work, &ESP_DIRS)?;
     install_bootloader(img.raw, img.layout, img.staging, img.bootloader)?;
-    copy_boot_to_esp(img.raw, img.layout, img.staging)?;
+    copy_boot_to_esp(img.raw, img.layout, img.staging, img.work)?;
     build_root(img)
 }
 
@@ -325,9 +343,9 @@ pub fn assemble_live_raw(img: &LiveImage) -> Result<GptLayout, Error> {
     gpt::create_raw(img.raw, &layout)?;
     gpt::partition(img.raw, &layout)?;
     gpt::format_esp(img.raw, &layout, img.esp_label)?;
-    gpt::esp_mkdir(img.raw, &layout, &ESP_DIRS)?;
+    gpt::esp_mkdir_pinned(img.raw, &layout, img.work, &ESP_DIRS)?;
     install_bootloader(img.raw, &layout, img.staging, img.bootloader)?;
-    copy_tree_to_esp(img.raw, &layout, &stash)?;
+    copy_tree_to_esp(img.raw, &layout, &stash, img.work)?;
     gpt::place_root_image(img.raw, &layout, &erofs)?;
     gpt::format_persist(img.raw, &layout, PERSIST_LABEL)?;
 
@@ -406,7 +424,7 @@ pub fn install_bootloader(
     if !src.exists() {
         return Ok(false);
     }
-    gpt::esp_copy(raw, layout, &src, SD_BOOT_DEST)?;
+    gpt::esp_put_pinned(raw, layout, &src, SD_BOOT_DEST)?;
     Ok(true)
 }
 
@@ -506,7 +524,7 @@ mod tests {
         let layout = GptLayout::new(64 * 1024 * 1024, 16 * 1024 * 1024).expect("layout");
         let raw = s.0.join("disk.raw");
         assert_eq!(
-            copy_boot_to_esp(&raw, &layout, &s.0).expect("copy"),
+            copy_boot_to_esp(&raw, &layout, &s.0, &s.0.join("work")).expect("copy"),
             0,
             "no /boot means nothing to mirror"
         );
