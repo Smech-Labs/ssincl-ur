@@ -576,6 +576,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 _ if iso => compose_disk::RootShape::LiveIso,
                 "xfs" => compose_disk::RootShape::WritableXfs,
                 "btrfs" => compose_disk::RootShape::WritableBtrfs,
+                "erofs" => compose_disk::RootShape::ReadOnlyErofs,
                 _ => compose_disk::RootShape::WritableExt4,
             };
             // [guest] absent means compose the packages and nothing else. For
@@ -621,7 +622,14 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 _ => compose_disk::ImageFormat::Qcow2,
             };
             let spec = compose_disk::DiskImageSpec {
-                size: compose_disk::DiskSize::Bytes(d.size_mib * 1024 * 1024),
+                // Zero means "as small as the closure allows", which only the
+                // read-only shape can answer: its root is built before the
+                // partitions are cut. Validated at parse time, so a writable
+                // root cannot reach here with 0.
+                size: match d.size_mib {
+                    0 => compose_disk::DiskSize::Smallest,
+                    mib => compose_disk::DiskSize::Bytes(mib * 1024 * 1024),
+                },
                 esp_bytes: d.esp_mib * 1024 * 1024,
                 esp_label: d.esp_label.clone(),
                 root_label: d.root_label.clone(),

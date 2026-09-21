@@ -82,14 +82,20 @@ pub struct Packages {
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct DiskTable {
+    /// Total image size. `0` sizes the image to what it holds, which only the
+    /// `erofs` root can honour: a compressed root is whatever size the closure
+    /// makes it, so the partition is cut to the filesystem instead of the
+    /// filesystem being built to fill the partition. The writable shapes need
+    /// a number, since an ext4 has no size of its own to be asked for.
     pub size_mib: u64,
     pub esp_mib: u64,
     pub firmware: String,
     pub bootloader: String,
-    /// `ext4`, `xfs` or `btrfs` -- the writable-root shapes that boot today.
-    /// `btrfs` puts `/` on the `@` subvolume and `/home` on `@home`. `erofs`
-    /// is accepted for an `iso` only; for a disk image it is the spec layout
-    /// and still scaffold, refused by name rather than silently downgraded.
+    /// `ext4`, `xfs` or `btrfs` -- the writable-root shapes. `btrfs` puts `/`
+    /// on the `@` subvolume and `/home` on `@home`. `erofs` is the read-only
+    /// live shape: a compressed root under an overlay whose upper is the
+    /// persistence partition, established by live-init in the initramfs, with
+    /// `size_mib = 0` to size the image to the closure.
     pub filesystem_root: String,
     pub overlay_size_mib: u64,
     pub esp_label: String,
@@ -369,15 +375,7 @@ impl CompositionToml {
                     )));
                 }
                 "ext4" | "xfs" | "btrfs" => {}
-                "erofs" if iso => {}
-                "erofs" => {
-                    return Err(Error::InvalidArg(format!(
-                        "{where_}: [disk].filesystem_root = \"erofs\" is the spec layout \
-                         (signed read-only /usr + writable /etc,/var) and is still scaffold \
-                         in compose-disk. Use \"ext4\" for the writable-root shape that boots \
-                         today."
-                    )));
-                }
+                "erofs" => {}
                 other => {
                     return Err(Error::InvalidArg(format!(
                         "{where_}: [disk].filesystem_root = \"{other}\"; \
@@ -417,6 +415,17 @@ impl CompositionToml {
                 return Err(Error::InvalidArg(format!(
                     "{where_}: an iso has nowhere to carry a seed; drop [seed] and \
                      [disk].seed_mib and attach the seed as a second ISO labelled cidata"
+                )));
+            }
+            // An ISO is sized to its tree and reads neither setting, so this
+            // pair is only about a disk image.
+            if !iso && disk.size_mib == 0 && disk.filesystem_root != "erofs" {
+                return Err(Error::InvalidArg(format!(
+                    "{where_}: [disk].size_mib = 0 sizes the image to what it holds, which \
+                     needs a root filesystem that has a size of its own. \
+                     [disk].filesystem_root = \"{}\" is built to fill the partition it is \
+                     given, so it has to be told how big that is.",
+                    disk.filesystem_root
                 )));
             }
             // Caught here rather than at assembly, where the layout error names
@@ -830,18 +839,6 @@ layer_strategy = "merged"
         assert!(format!("{err}").contains("bash=5.3"), "{err}");
     }
 
-    #[test]
-    fn erofs_is_refused_by_name_rather_than_silently_downgraded() {
-        let err = parse(
-            "[composition]\nname = \"x\"\ntype = \"disk\"\n[packages]\nneeded = [\"bash\"]\n\
-             [disk]\nfilesystem_root = \"erofs\"\n",
-        )
-        .expect_err("refuse");
-        let msg = format!("{err}");
-        assert!(msg.contains("erofs"), "{msg}");
-        assert!(msg.contains("scaffold"), "{msg}");
-    }
-
     fn with_root_fs(fs: &str) -> String {
         format!(
             "[composition]\nname = \"x\"\ntype = \"disk\"\n[packages]\nneeded = [\"bash\"]\n\
@@ -886,13 +883,42 @@ layer_strategy = "merged"
         assert!(format!("{err}").contains("\"erofs\""), "{err}");
     }
 
+    /// The live shape, on a medium that has partitions to put it in.
     #[test]
-    fn erofs_is_still_refused_for_a_disk_image() {
+    fn erofs_is_accepted_for_a_disk_image() {
         for f in ["qcow2", "raw"] {
-            let err = with_disk(&format!("format = \"{f}\"\nfilesystem_root = \"erofs\""), "")
-                .expect_err(f);
-            assert!(format!("{err}").contains("scaffold"), "{f}: {err}");
+            let d = with_disk(
+                &format!("format = \"{f}\"\nfilesystem_root = \"erofs\"\nsize_mib = 0"),
+                "",
+            )
+            .unwrap_or_else(|e| panic!("{f}: {e}"));
+            assert_eq!(d.disk_or_default().filesystem_root, "erofs");
+            assert_eq!(d.disk_or_default().size_mib, 0);
         }
+    }
+
+    /// An ext4 is built to fill the partition it is given, so it cannot be
+    /// asked to be as small as its contents.
+    #[test]
+    fn a_writable_root_cannot_be_sized_to_its_contents() {
+        for fs in ["ext4", "xfs", "btrfs"] {
+            let err = with_disk(&format!("filesystem_root = \"{fs}\"\nsize_mib = 0"), "")
+                .expect_err(fs);
+            let msg = format!("{err}");
+            assert!(msg.contains("size_mib"), "{fs}: {msg}");
+            assert!(msg.contains(fs), "{fs}: {msg}");
+        }
+    }
+
+    /// An ISO is sized to its tree, so size_mib is not consulted either way.
+    #[test]
+    fn an_iso_ignores_size_mib() {
+        with_disk(
+            "format = \"iso\"\nfilesystem_root = \"erofs\"\nsize_mib = 0\n\
+             root_label = \"UR_LIVE\"",
+            "",
+        )
+        .expect("iso");
     }
 
     #[test]
