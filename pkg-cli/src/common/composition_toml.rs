@@ -417,6 +417,24 @@ impl CompositionToml {
                      [disk].seed_mib and attach the seed as a second ISO labelled cidata"
                 )));
             }
+            // The ESP floor is a property of FAT32 rather than of demand, and
+            // compose-disk enforces it when it cuts the layout -- by which
+            // time a closure has been installed and several minutes spent.
+            // Same reasoning as the seed floor below: name the line the author
+            // wrote, while they are still looking at it.
+            if !iso {
+                let min = compose_disk::min_esp_bytes() / (1024 * 1024);
+                if disk.esp_mib < min {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [disk].esp_mib = {} is under the {min} MiB a FAT32 needs. \
+                         The FAT type is derived from the cluster count, not declared, so a \
+                         smaller volume is a FAT16 whatever its BPB says -- Linux mounts it \
+                         and firmware refuses it, which surfaces as a machine that will not \
+                         boot rather than as a bad filesystem.",
+                        disk.esp_mib
+                    )));
+                }
+            }
             // An ISO is sized to its tree and reads neither setting, so this
             // pair is only about a disk image.
             if !iso && disk.size_mib == 0 && disk.filesystem_root != "erofs" {
@@ -902,12 +920,36 @@ layer_strategy = "merged"
     #[test]
     fn a_writable_root_cannot_be_sized_to_its_contents() {
         for fs in ["ext4", "xfs", "btrfs"] {
-            let err = with_disk(&format!("filesystem_root = \"{fs}\"\nsize_mib = 0"), "")
-                .expect_err(fs);
+            let err =
+                with_disk(&format!("filesystem_root = \"{fs}\"\nsize_mib = 0"), "").expect_err(fs);
             let msg = format!("{err}");
             assert!(msg.contains("size_mib"), "{fs}: {msg}");
             assert!(msg.contains(fs), "{fs}: {msg}");
         }
+    }
+
+    /// The floor is FAT32's, not a guess: under it the volume is a FAT16 with
+    /// a FAT32 BPB, which Linux mounts and firmware refuses.
+    #[test]
+    fn an_esp_under_the_fat32_floor_is_refused_by_the_line_the_author_wrote() {
+        let min = compose_disk::min_esp_bytes() / (1024 * 1024);
+        let err = with_disk(&format!("esp_mib = {}", min - 1), "").expect_err("refuse");
+        let msg = format!("{err}");
+        assert!(msg.contains("esp_mib"), "{msg}");
+        assert!(msg.contains(&min.to_string()), "{msg}");
+        with_disk(&format!("esp_mib = {min}"), "").expect("the floor itself is fine");
+    }
+
+    /// An ISO's FAT lives inside the El Torito image and is sized to what it
+    /// holds, so esp_mib is not consulted and must not be judged.
+    #[test]
+    fn an_iso_ignores_esp_mib() {
+        with_disk(
+            "format = \"iso\"\nfilesystem_root = \"erofs\"\nesp_mib = 8\n\
+             root_label = \"UR_LIVE\"",
+            "",
+        )
+        .expect("iso");
     }
 
     /// An ISO is sized to its tree, so size_mib is not consulted either way.

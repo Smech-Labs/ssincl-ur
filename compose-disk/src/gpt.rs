@@ -658,6 +658,23 @@ fn fat_force(image: &Path) -> Vec<String> {
     }
 }
 
+/// Smallest ESP that is a FAT32 rather than a FAT16 wearing its BPB.
+///
+/// Derived rather than stated, because the answer moves with
+/// [`ESP_SECTORS_PER_CLUSTER`] and a constant would silently stop agreeing
+/// with it. Exported so a descriptor can be refused for this at parse time,
+/// where the author is still looking at the line they wrote, rather than
+/// after a closure has been installed and the layout is being cut.
+pub fn min_esp_bytes() -> u64 {
+    const MIB: u64 = 1024 * 1024;
+    // Monotonic in the size, so the first MiB that clears the floor is the
+    // floor. Whole MiB because every other size in a layout is.
+    (1..)
+        .map(|mib| mib * MIB)
+        .find(|&n| esp_cluster_estimate(n) >= FAT32_MIN_CLUSTERS)
+        .expect("a FAT32 fits in some number of MiB")
+}
+
 fn check_esp_clusters(layout: &GptLayout) -> Result<(), Error> {
     let clusters = esp_cluster_estimate(layout.esp_len());
     if clusters < FAT32_MIN_CLUSTERS {
