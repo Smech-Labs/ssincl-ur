@@ -290,20 +290,37 @@ mod tests {
         assert_eq!(wanted(&roots, &chain, &["vim/bin"], &[]), (strings(&["htop/bin 3.4-1"]), strings(&[])));
     }
 
+    /// `lib` rather than `perl` as the gained subpkg: an interpreter class is
+    /// not runtime content, so a bare root declines it and it would test the
+    /// opposite of what this is about. See subpkg.rs NON_RUNTIME.
     #[test]
     fn wanted_missing_adds_runtime_content_a_bare_root_gained_plus_the_config() {
         let chain = chain_of(
-            &["bin", "perl", "dev", "man"].map(|s| manifest("openssl", s, "3.5")),
+            &["bin", "lib", "dev", "man"].map(|s| manifest("openssl", s, "3.5")),
             &[("openssl", "3.5")],
             &[],
         );
         let mut roots = Roots::default();
         roots.add_package("openssl");
-        assert_eq!(wanted(&roots, &chain, &["openssl/bin"], &[]).0, strings(&["openssl/perl 3.5-1"]));
+        assert_eq!(wanted(&roots, &chain, &["openssl/bin"], &[]).0, strings(&["openssl/lib 3.5-1"]));
         assert_eq!(
             wanted(&roots, &chain, &["openssl/bin"], &["man"]).0,
-            strings(&["openssl/man 3.5-1", "openssl/perl 3.5-1"])
+            strings(&["openssl/lib 3.5-1", "openssl/man 3.5-1"])
         );
+    }
+
+    /// The same root, with the interpreter split openssl actually ships: a
+    /// bare `openssl` root does not quietly acquire perl.
+    #[test]
+    fn a_bare_root_does_not_gain_an_interpreter_subpkg() {
+        let chain = chain_of(
+            &["bin", "perl"].map(|s| manifest("openssl", s, "3.5")),
+            &[("openssl", "3.5")],
+            &[],
+        );
+        let mut roots = Roots::default();
+        roots.add_package("openssl");
+        assert_eq!(wanted(&roots, &chain, &["openssl/bin"], &[]).0, strings(&[]));
     }
 
     // A subpkg the pinned build shed is still in the index; it must not come

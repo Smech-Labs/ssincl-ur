@@ -26,9 +26,26 @@ use pkg_resolve::{PackageId, RepoIndex};
 use crate::error::Error;
 
 /// Subpackages a bare name never takes: build-time, debug and documentation
-/// artifacts, plus `server`, which must be opted into explicitly.
+/// artifacts, `server`, and the interpreter classes from naming.md, all of
+/// which must be opted into explicitly.
+///
+/// Kept in step with `pkg-cli`'s copy, which is the one a descriptor-driven
+/// compose actually consults; `pkg-cli` asserts the two agree.
 pub const NON_RUNTIME: &[&str] = &[
-    "debug", "debugsrc", "source", "man", "doc", "info", "lang", "dev", "staticdev", "server",
+    "debug",
+    "debugsrc",
+    "source",
+    "man",
+    "doc",
+    "info",
+    "lang",
+    "dev",
+    "staticdev",
+    "server",
+    "python",
+    "perl",
+    "bash",
+    "lua",
 ];
 
 /// Whether a subpackage is one a bare name takes.

@@ -29,6 +29,21 @@ use crate::cmd::Error;
 /// bought nothing: the bare name took the `server` subpkg straight back. Ask
 /// for `<name>/server` by name, or add `server` to `[install] include_subpkgs`
 /// to opt a machine back in wholesale.
+///
+/// The four interpreter classes are here for the same reason, and
+/// `naming.md` ("Interpreter-requiring scripts in an otherwise-compiled
+/// package") already states the contract they were split to get: "whoever
+/// wants the script installs `<name>/python` and accepts python3 with it".
+/// That only holds if a bare name declines them -- otherwise the split is
+/// the `server` story over again, and it was: gnome-shell, mutter and
+/// power-profiles-daemon each split one script out, and a bare name took it
+/// straight back, so a GNOME image carried all of CPython (98 MB compressed,
+/// measured on live-usb 2026-09-21) for three helper scripts totalling 74 KB.
+///
+/// `bash` buys nothing while bash provides `/usr/bin/sh`, and no package
+/// currently ships a `bash` subpkg. It is listed because the table in
+/// naming.md lists it, and a minimal composition that satisfies `sh` from a
+/// lighter shell is the case it exists for.
 const NON_RUNTIME: &[&str] = &[
     "debug",
     "debugsrc",
@@ -40,6 +55,10 @@ const NON_RUNTIME: &[&str] = &[
     "dev",
     "staticdev",
     "server",
+    "python",
+    "perl",
+    "bash",
+    "lua",
 ];
 
 /// A subpkg may carry a variant suffix (`lang/af`, `lang/de`), so the class
@@ -265,20 +284,58 @@ mod tests {
         }
     }
 
+    /// naming.md's table, and the whole point of splitting a stray script out:
+    /// the interp edge follows the script, and a bare name declines it. Taking
+    /// it back is what made gnome-shell's split buy nothing.
+    #[test]
+    fn a_bare_name_declines_an_interpreter_subpkg() {
+        for s in ["python", "perl", "bash", "lua"] {
+            assert!(!is_runtime(s), "{s} should not be runtime");
+        }
+        // A variant suffix is still judged by its class.
+        assert!(!is_runtime("python/tests"));
+        // Naming it is how you ask for it.
+        assert_eq!(subpkgs(&split_only("mutter", "python")), ["python"]);
+    }
+
+    /// Two crates carry this list and only one of them is consulted by a
+    /// descriptor-driven compose, so drift would be silent and would show up
+    /// as an image whose size depends on which code path selected it.
+    #[test]
+    fn the_two_non_runtime_lists_agree() {
+        let mut ours = NON_RUNTIME.to_vec();
+        let mut theirs = compose_disk::NON_RUNTIME.to_vec();
+        ours.sort_unstable();
+        theirs.sort_unstable();
+        assert_eq!(ours, theirs, "pkg-cli and compose-disk NON_RUNTIME differ");
+    }
+
+    fn split_only(name: &str, sub: &str) -> Vec<PackageId> {
+        vec![PackageId::new(name, sub)]
+    }
+
     // Installing samba for smbclient must not also land smbd: a daemon is
     // asked for by name, or via `[install] include_subpkgs`.
     #[test]
     fn bare_name_never_takes_the_server_daemon() {
+        // `python` is in the fixture because samba really ships one, and it
+        // is declined for its own reason -- see the interpreter test above.
         let i = idx("samba", &["bin", "data", "lib", "python", "server"]);
-        assert_eq!(
-            subpkgs(&expand_repo(&i, "samba", &[], &[]).unwrap()),
-            ["bin", "data", "lib", "python"]
-        );
+        assert_eq!(subpkgs(&expand_repo(&i, "samba", &[], &[]).unwrap()), ["bin", "data", "lib"]);
         // Named explicitly, it installs.
         assert_eq!(subpkgs(&expand_repo(&i, "samba/server", &[], &[]).unwrap()), ["server"]);
-        // include_subpkgs opts a machine back in wholesale.
+        // include_subpkgs opts a machine back in wholesale -- and only for
+        // the class named, so `python` stays declined.
         assert_eq!(
             subpkgs(&expand_repo(&i, "samba", &[], &["server".to_string()]).unwrap()),
+            ["bin", "data", "lib", "server"]
+        );
+        // Both classes, for a machine that wants the daemon and the bindings.
+        assert_eq!(
+            subpkgs(
+                &expand_repo(&i, "samba", &[], &["server".to_string(), "python".to_string()])
+                    .unwrap()
+            ),
             ["bin", "data", "lib", "python", "server"]
         );
     }

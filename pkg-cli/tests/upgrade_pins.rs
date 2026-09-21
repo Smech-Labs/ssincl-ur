@@ -173,11 +173,12 @@ fn bare_upgrade_installs_a_member_added_to_a_set_root() {
 
 /// A bare package root takes a runtime subpkg its package gained, and what
 /// `[install] include_subpkgs` selects once the config selects it, but never
-/// `dev` that nothing asked for.
+/// `dev` that nothing asked for, and never the `perl` openssl really ships --
+/// an interpreter class is opted into by name (see subpkg.rs NON_RUNTIME).
 #[test]
 fn bare_upgrade_adds_what_a_package_root_gained_and_the_config_selects() {
     let repo = Repo::new();
-    for s in ["bin", "perl", "dev", "man"] {
+    for s in ["bin", "lib", "perl", "dev", "man"] {
         repo.publish(&openssl(s));
     }
     repo.install(&openssl("bin"));
@@ -185,9 +186,10 @@ fn bare_upgrade_adds_what_a_package_root_gained_and_the_config_selects() {
     record_roots(&repo.state_root, &["openssl"], &[]);
 
     let stdout = ok(&repo.upgrade(&["--config", support::empty_config().to_str().unwrap()]));
-    assert!(stdout.contains("+ openssl/perl 3.5.7-4"), "gained runtime subpkg: {stdout}");
+    assert!(stdout.contains("+ openssl/lib 3.5.7-4"), "gained runtime subpkg: {stdout}");
     assert!(!stdout.contains("openssl/man"), "man is not selected yet: {stdout}");
     assert!(!stdout.contains("openssl/dev"), "dev is never implied: {stdout}");
+    assert!(!stdout.contains("openssl/perl"), "an interpreter class is never implied: {stdout}");
 
     let config = repo.root.parent().unwrap().join("man.toml");
     std::fs::write(&config, "[install]\ninclude_subpkgs = [\"man\"]\n").unwrap();
