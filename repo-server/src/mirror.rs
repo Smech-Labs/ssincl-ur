@@ -744,6 +744,14 @@ fn sized(src: &Path, paths: Vec<String>) -> Vec<(String, u64)> {
         .collect()
 }
 
+/// What one chunk should weigh. Each is an ssh connection and an rsync run,
+/// so chunks much smaller than this spend the push reconnecting.
+const TARGET_CHUNK_BYTES: u64 = 256 * 1024 * 1024;
+
+/// However small the files are, a chunk holds at least this many, so the
+/// small-file tail of a push does not become thousands of connections.
+const MIN_FILES_PER_CHUNK: usize = 250;
+
 /// Gap between one stream's first connection and the next's.
 const STREAM_STAGGER: Duration = Duration::from_millis(300);
 
@@ -752,19 +760,35 @@ const STREAM_STAGGER: Duration = Duration::from_millis(300);
 /// per shard on an incremental push, where nearly every chunk sends nothing.
 const CHUNKS_PER_STREAM: usize = 16;
 
-/// Pack the files to send into about `streams * CHUNKS_PER_STREAM` chunks of
-/// similar weight: largest first into whichever chunk holds least so far.
+/// Pack the files to send into chunks of similar weight: largest first into
+/// whichever chunk holds least so far.
 ///
 /// By bytes, because file sizes differ by orders of magnitude -- a debug
 /// payload against a `pkg-meta` -- and a chunk that collects the big ones is
-/// the stream everyone else waits for. Every chunk holds real work, so the
-/// streams stay busy to the end.
+/// the stream everyone else waits for.
+///
+/// How many chunks follows the work, not the stream count: one per
+/// [`TARGET_CHUNK_BYTES`], never fewer than `streams` (or the pool cannot
+/// fill), never more than `streams * CHUNKS_PER_STREAM`, and never so many
+/// that a chunk holds less than [`MIN_FILES_PER_CHUNK`]. A chunk is one ssh
+/// connection, and the tail of a push is thousands of small files: cut those
+/// into 256 chunks and every stream reconnects every couple of seconds,
+/// which is what a remote sshd refuses.
 fn chunk_files(mut files: Vec<(String, u64)>, streams: usize) -> Vec<Vec<String>> {
-    let n = streams
-        .max(1)
-        .saturating_mul(CHUNKS_PER_STREAM)
-        .min(files.len())
-        .max(1);
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let streams = streams.max(1);
+    let bytes: u64 = files.iter().map(|(_, b)| *b).sum();
+    // A chunk is worth carrying when it holds TARGET_CHUNK_BYTES or
+    // MIN_FILES_PER_CHUNK files, whichever it reaches first: huge payloads
+    // give one chunk each, a tail of tiny files gives chunks of 250.
+    let by_bytes = bytes.div_ceil(TARGET_CHUNK_BYTES).max(1) as usize;
+    let by_files = files.len().div_ceil(MIN_FILES_PER_CHUNK).max(1);
+    let n = by_bytes
+        .max(by_files)
+        .clamp(streams, streams.saturating_mul(CHUNKS_PER_STREAM))
+        .min(files.len());
     files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let mut chunks: Vec<(u64, Vec<String>)> = vec![(0, Vec::new()); n];
     for (file, bytes) in files {
@@ -1064,11 +1088,11 @@ mod tests {
 
     #[test]
     fn chunks_are_packed_by_size_and_keep_every_file() {
-        let mut files: Vec<(String, u64)> = (0..100).map(|i| (format!("pkgs/m{i}"), 1)).collect();
-        files.push(("data/aa/bb/big".to_string(), 10_000));
-        files.push(("data/cc/dd/mid".to_string(), 5_000));
+        let big = TARGET_CHUNK_BYTES;
+        let mut files: Vec<(String, u64)> = (0..600).map(|i| (format!("pkgs/m{i}"), 1)).collect();
+        files.push(("data/aa/bb/big".to_string(), big));
+        files.push(("data/cc/dd/mid".to_string(), big));
         let chunks = chunk_files(files.clone(), 2);
-        assert_eq!(chunks.len(), 2 * CHUNKS_PER_STREAM);
         let mut flat: Vec<String> = chunks.iter().flatten().cloned().collect();
         flat.sort();
         let mut want: Vec<String> = files.iter().map(|(f, _)| f.clone()).collect();
@@ -1079,8 +1103,31 @@ mod tests {
                 && c.contains(&"data/cc/dd/mid".to_string())),
             "the two heavy files landed together: {chunks:?}"
         );
-        assert_eq!(chunk_files(files[..3].to_vec(), 16).len(), 3);
-        assert!(chunk_files(Vec::new(), 16).is_empty());
+    }
+
+    // Each chunk is an ssh connection, so the count follows the work: enough
+    // to fill the pool and to keep chunks near TARGET_CHUNK_BYTES, never so
+    // many that the small-file tail becomes thousands of reconnections.
+    #[test]
+    fn the_chunk_count_follows_the_work_not_just_the_streams() {
+        let n = |files: Vec<(String, u64)>, streams| chunk_files(files, streams).len();
+        let many_small: Vec<(String, u64)> =
+            (0..20_000).map(|i| (format!("pkgs/m{i}"), 512)).collect();
+        assert_eq!(n(many_small.clone(), 16), 80, "20k tiny files in chunks of 250");
+
+        let heavy: Vec<(String, u64)> = (0..400)
+            .map(|i| (format!("data/{i}"), TARGET_CHUNK_BYTES))
+            .collect();
+        assert_eq!(n(heavy, 16), 16 * CHUNKS_PER_STREAM, "capped per stream");
+
+        let middling: Vec<(String, u64)> = (0..4_000)
+            .map(|i| (format!("data/{i}"), TARGET_CHUNK_BYTES / 40))
+            .collect();
+        assert_eq!(n(middling, 16), 100, "chunks of about TARGET_CHUNK_BYTES");
+
+        // Fewer files than streams, and nothing at all.
+        assert_eq!(n(many_small[..3].to_vec(), 16), 3);
+        assert_eq!(n(Vec::new(), 16), 0);
     }
 
     #[test]

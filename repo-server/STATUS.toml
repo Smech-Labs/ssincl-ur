@@ -4,6 +4,19 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-18"
 notes = """
+2026-09-20 (chunk churn): with the big payloads done, Base was left with many
+small files and the run burned through all 256 chunks in about a minute --
+roughly one new ssh connection per stream every two seconds, which is what the
+remote sshd was refusing. Chunk COUNT was streams * CHUNKS_PER_STREAM
+regardless of how much work there was.
+
+chunk_files now sizes the count to the work: a chunk is worth carrying when it
+holds TARGET_CHUNK_BYTES (256 MiB) or MIN_FILES_PER_CHUNK (250) files,
+whichever it reaches first, so the count is max(by_bytes, by_files) clamped to
+[streams, streams * CHUNKS_PER_STREAM] and to the file count. 20k tiny files
+give 80 chunks rather than 256; 400 huge payloads still give one chunk each up
+to the cap.
+
 2026-09-20 (a refused connection killed a push): 28 minutes into a Base run,
 one content rsync got "kex_exchange_identification: Connection reset by peer"
 (exit 255) and the whole push failed. That is the remote sshd at MaxStartups
