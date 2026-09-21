@@ -4,6 +4,38 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-15"
 notes = """
+2026-09-20 (soft pins reach the install-set enumeration): the last arm of
+the same wave-start bump. `install_specs_filtered` resolved every dep against
+its pin with no fallback, so a dep pinned ahead of any built artifact
+enumerated empty in every repo and the caller's `if !install.is_empty()` guard
+dropped it from the sysroot SILENTLY. `hard_pin_unbacked` exists only to make
+that loud and runs solely when pins are hard, so a buildroot round -- soft by
+definition -- never saw it. Assembly already resolved soft
+(`AssembleRequest::soft_pins`); only enumeration was hard, so the spec never
+reached it.
+
+A dropped build dep does not reliably fail the build. python 3.14.7-5 in
+Buildroot-6.1 lost bzip2, xz, zlib and libffi this way, found no zlib.h /
+bzlib.h / lzma.h, reported "9 missing, 0 failed on import" and exited 0. That
+python became the Buildroot-6.2 floor, where meson imports gzip at module load,
+so every meson recipe in the round died on ModuleNotFoundError: No module named
+'zlib' (pkgconf, bzip2, p11-kit). bzip2 is itself meson-built AND a needed dep
+of python, so the round could not rebuild its way out -- a poisoned floor
+python closes a python -> bzip2 -> meson -> python cycle that a sound floor
+python breaks. Buildroot-5.5's python 3.14.7-1 is sound, which is what makes a
+restart from that floor clean.
+
+Fixed chain-level, matching `build_pinned_candidate_index` and
+closure-resolution.md "Hard vs soft pins": max-over-available in the first
+chain repo carrying the name, only when no repo has the pinned build. The
+subpackage-kind filter is untouched -- needed-host still excludes dev.
+
+Two things this does NOT fix, both outside this lane: the buildroot registry's
+python recipe is stale at release 5 (base is at 7, carrying zstd in
+[build_deps].needed and the PYTHONSTRICTEXTENSIONBUILD guard that turns a
+missing module into a hard build failure); and the convergence height metric
+scores gcc/glibc/binutils at 0 because no recipe declares them.
+
 2026-09-20 (soft pins reach the closure passes): the runtime-requires
 closure and the pkgconfig SysBuild pass built their candidate index with hard
 pins regardless of the build's pin mode, so a pinned N-V-R matched by no repo
