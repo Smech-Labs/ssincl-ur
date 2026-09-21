@@ -4,6 +4,15 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-18"
 notes = """
+2026-09-21 (heartbeat): Common finished 1023 of 1024 chunks in 6h05m and then
+looked hung for hours -- chunk 0 held one 21 GiB payload, and a chunk says
+nothing until it finishes. push_content now keeps a map of what each stream is
+on and logs every HEARTBEAT (5 min): how many chunks are in flight, the one
+running longest with its files, bytes and age, and chunks done. The plan line
+also names the largest single file when it is over TARGET_CHUNK_BYTES, because
+that file is the floor on the whole push: one file, one connection, about
+1 GB/h at the per-flow rate this uplink gives.
+
 2026-09-20 (chunk ceiling): Common first push logged "256 chunk(s) over 16
 stream(s), about 342 MiB each" -- CHUNKS_PER_STREAM = 16 was binding, not the
 64 MiB target, so the tail would be one stream alone for about eighteen

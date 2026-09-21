@@ -494,13 +494,21 @@ impl Mirror {
         )?;
         let missing = sized(&self.src, file_lines(&plan));
         let total: u64 = missing.iter().map(|(_, b)| *b).sum();
+        let largest = missing.iter().max_by_key(|(_, b)| *b);
         self.say(
             began,
             format_args!(
-                "plan: {} file(s) to send, {} ({})",
+                "plan: {} file(s) to send, {} ({}){}",
                 missing.len(),
                 human_bytes(total),
-                human(step.elapsed())
+                human(step.elapsed()),
+                // The biggest single file is the floor on how long the push
+                // can take: no number of streams divides one file.
+                match largest {
+                    Some((f, b)) if *b > TARGET_CHUNK_BYTES =>
+                        format!("; largest {f} at {}", human_bytes(*b)),
+                    _ => String::new(),
+                }
             ),
         );
         if dry_run {
@@ -536,33 +544,63 @@ impl Mirror {
         );
         let done = std::sync::atomic::AtomicUsize::new(0);
         let live = std::sync::atomic::AtomicUsize::new(0);
-        let sent = drain_queue(lists, self.streams, STREAM_STAGGER, |(list, files, bytes)| {
-            use std::sync::atomic::Ordering::Relaxed;
-            let running = live.fetch_add(1, Relaxed) + 1;
-            let at = Instant::now();
-            let from = format!("--files-from={list}");
-            let args = [
-                &["-a", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD],
-                EXCLUDES,
-                &[from.as_str()],
-            ]
-            .concat();
-            let out = self.rsync("content", &args, &[&src, &dst]);
-            live.fetch_sub(1, Relaxed);
-            let out = out?;
-            let n = file_lines(&out).len();
-            let name = list.rsplit('/').next().unwrap_or(&list);
-            self.say(
-                began,
-                format_args!(
-                    "{name}: {n}/{files} file(s), {} in {} ({}) [{}/{count} chunks, {running} stream(s) busy]",
-                    human_bytes(bytes),
-                    human(at.elapsed()),
-                    human_rate(bytes, at.elapsed()),
-                    done.fetch_add(1, Relaxed) + 1,
-                ),
-            );
-            Ok(n)
+        // What each stream is on, so the heartbeat can say why a push that
+        // looks stalled is not: one chunk holding one very large payload is
+        // hours of work and says nothing until it finishes.
+        let inflight: std::sync::Mutex<BTreeMap<String, (Instant, usize, u64)>> =
+            std::sync::Mutex::new(BTreeMap::new());
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let sent = std::thread::scope(|s| {
+            s.spawn(|| {
+                use std::sync::atomic::Ordering::Relaxed;
+                let mut last = Instant::now();
+                while !stop.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(250));
+                    if last.elapsed() < HEARTBEAT {
+                        continue;
+                    }
+                    last = Instant::now();
+                    let held = inflight.lock().expect("inflight").clone();
+                    if let Some(line) = inflight_summary(&held, done.load(Relaxed), count) {
+                        self.say(began, format_args!("{line}"));
+                    }
+                }
+            });
+            let sent = drain_queue(lists, self.streams, STREAM_STAGGER, |(list, files, bytes)| {
+                use std::sync::atomic::Ordering::Relaxed;
+                let running = live.fetch_add(1, Relaxed) + 1;
+                let at = Instant::now();
+                let name = list.rsplit('/').next().unwrap_or(&list).to_string();
+                inflight
+                    .lock()
+                    .expect("inflight")
+                    .insert(name.clone(), (at, files, bytes));
+                let from = format!("--files-from={list}");
+                let args = [
+                    &["-a", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD],
+                    EXCLUDES,
+                    &[from.as_str()],
+                ]
+                .concat();
+                let out = self.rsync("content", &args, &[&src, &dst]);
+                live.fetch_sub(1, Relaxed);
+                inflight.lock().expect("inflight").remove(&name);
+                let out = out?;
+                let n = file_lines(&out).len();
+                self.say(
+                    began,
+                    format_args!(
+                        "{name}: {n}/{files} file(s), {} in {} ({}) [{}/{count} chunks, {running} stream(s) busy]",
+                        human_bytes(bytes),
+                        human(at.elapsed()),
+                        human_rate(bytes, at.elapsed()),
+                        done.fetch_add(1, Relaxed) + 1,
+                    ),
+                );
+                Ok(n)
+            });
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            sent
         })?;
         self.say(
             began,
@@ -897,6 +935,11 @@ const TARGET_CHUNK_BYTES: u64 = 64 * 1024 * 1024;
 /// small-file tail of a push does not become thousands of connections.
 const MIN_FILES_PER_CHUNK: usize = 250;
 
+/// How often a push says what its streams are still working on. A chunk
+/// reports only when it finishes, and one holding a multi-GB payload can run
+/// for hours; without this it is indistinguishable from a hang.
+const HEARTBEAT: Duration = Duration::from_secs(300);
+
 /// Gap between one stream's first connection and the next's.
 const STREAM_STAGGER: Duration = Duration::from_millis(300);
 
@@ -1054,6 +1097,22 @@ pub fn repo_identity(root: &Path) -> (String, Vec<String>) {
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
         .unwrap_or_default();
     (name, consumes)
+}
+
+/// The heartbeat line: how many chunks are still going, and the one that has
+/// been going longest. `None` when nothing is in flight.
+fn inflight_summary(
+    held: &BTreeMap<String, (Instant, usize, u64)>,
+    done: usize,
+    total: usize,
+) -> Option<String> {
+    let (name, (since, files, bytes)) = held.iter().max_by_key(|(_, (at, _, _))| at.elapsed())?;
+    Some(format!(
+        "still sending {} chunk(s); longest {name} ({files} file(s), {}) for {} [{done}/{total} chunks done]",
+        held.len(),
+        human_bytes(*bytes),
+        human(since.elapsed()),
+    ))
 }
 
 /// `1h02m`, `3m12s`, `4.2s`: two units, largest first, for a log line.
@@ -1274,6 +1333,23 @@ mod tests {
         });
         assert_eq!(calls.get(), 1);
         assert!(!transient(Some(1)) && !transient(None) && transient(Some(255)));
+    }
+
+    // The line that tells an operator a twelve-hour chunk is a large file
+    // rather than a hang.
+    #[test]
+    fn the_heartbeat_names_the_longest_running_chunk() {
+        let mut held = BTreeMap::new();
+        assert_eq!(inflight_summary(&held, 0, 10), None, "nothing in flight, nothing to say");
+
+        let old = Instant::now() - Duration::from_secs(45_600);
+        held.insert("content-0.list".to_string(), (old, 1, 9 << 30));
+        held.insert("content-9.list".to_string(), (Instant::now(), 272, 21 << 20));
+        let line = inflight_summary(&held, 1023, 1024).unwrap();
+        assert!(line.contains("still sending 2 chunk(s)"), "{line}");
+        assert!(line.contains("longest content-0.list (1 file(s), 9.0 GiB)"), "{line}");
+        assert!(line.contains("for 12h40m"), "{line}");
+        assert!(line.contains("[1023/1024 chunks done]"), "{line}");
     }
 
     #[test]
