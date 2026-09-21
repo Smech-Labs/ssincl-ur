@@ -900,10 +900,13 @@ const MIN_FILES_PER_CHUNK: usize = 250;
 /// Gap between one stream's first connection and the next's.
 const STREAM_STAGGER: Duration = Duration::from_millis(300);
 
-/// Chunks per stream. Enough that a stream which finishes early has more to
-/// pick up -- the whole point of the queue -- without paying an ssh handshake
-/// per shard on an incremental push, where nearly every chunk sends nothing.
-const CHUNKS_PER_STREAM: usize = 16;
+/// Ceiling on chunks per stream. [`TARGET_CHUNK_BYTES`] and
+/// [`MIN_FILES_PER_CHUNK`] are what keep chunks from being too small; this
+/// only bounds the count for a very large push. It was 16, which on an 86 GiB
+/// first push of Common meant 342 MiB chunks -- eighteen minutes of one
+/// stream working alone at the end -- when the 64 MiB target asked for far
+/// more. At 64 a stream still opens a connection only every few minutes.
+const CHUNKS_PER_STREAM: usize = 64;
 
 /// Pack the files to send into chunks of similar weight: largest first into
 /// whichever chunk holds least so far.
@@ -1302,10 +1305,18 @@ mod tests {
             (0..20_000).map(|i| (format!("pkgs/m{i}"), 512)).collect();
         assert_eq!(n(many_small.clone(), 16), 80, "20k tiny files in chunks of 250");
 
+        // One chunk per file while each file is a chunk's worth on its own.
         let heavy: Vec<(String, u64)> = (0..400)
             .map(|i| (format!("data/{i}"), TARGET_CHUNK_BYTES))
             .collect();
-        assert_eq!(n(heavy, 16), 16 * CHUNKS_PER_STREAM, "capped per stream");
+        assert_eq!(n(heavy, 16), 400, "a chunk each");
+
+        // Until the ceiling: a very large push does not become unbounded
+        // reconnection.
+        let huge: Vec<(String, u64)> = (0..5_000)
+            .map(|i| (format!("data/{i}"), TARGET_CHUNK_BYTES))
+            .collect();
+        assert_eq!(n(huge, 16), 16 * CHUNKS_PER_STREAM, "capped per stream");
 
         let middling: Vec<(String, u64)> = (0..4_000)
             .map(|i| (format!("data/{i}"), TARGET_CHUNK_BYTES / 40))

@@ -4,6 +4,15 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-18"
 notes = """
+2026-09-20 (chunk ceiling): Common first push logged "256 chunk(s) over 16
+stream(s), about 342 MiB each" -- CHUNKS_PER_STREAM = 16 was binding, not the
+64 MiB target, so the tail would be one stream alone for about eighteen
+minutes. The ceiling is only a bound for very large pushes; chunk size is
+held by TARGET_CHUNK_BYTES and MIN_FILES_PER_CHUNK. Raised to 64: on 86 GiB
+that gives ~86 MiB chunks (about four minutes each at one stream rate), a
+connection per stream every few minutes, and a tail of minutes rather than
+tens of minutes.
+
 2026-09-20 (it says what it is doing): every diagnosis of this push so far came
 from pgrep against the live host, because the tool logged one line per repo at
 the end. Mirror gains `log` (on unless --quiet) and reports, with the time
