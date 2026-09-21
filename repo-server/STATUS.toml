@@ -4,6 +4,28 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-18"
 notes = """
+2026-09-20 (a refused connection killed a push): 28 minutes into a Base run,
+one content rsync got "kex_exchange_identification: Connection reset by peer"
+(exit 255) and the whole push failed. That is the remote sshd at MaxStartups
+(default 10 unauthenticated connections) dropping one at random: 16 streams
+plus a fresh connection per chunk is a lot of handshakes.
+
+rsync() now retries through `retrying` (4 attempts, 10s * attempt) when the
+exit code is about the link -- 255, 10, 11, 23, 24, 30, 35 -- and not
+otherwise; every step is idempotent, so a retry either finishes or reports
+the same thing. MirrorError::Rsync carries the exit code for that test.
+drain_queue staggers each stream first call by STREAM_STAGGER (300ms) * its
+index, so sixteen handshakes do not land together; the stagger is a
+parameter, zero in the queue unit tests.
+
+Also fixed here: staged metadata copies now keep the mtime of the file they
+came from. Fresh mtimes made rsync rewrite the destination metadata
+attributes on every push, which the new "a current destination sends nothing"
+test caught once file_lines started counting attribute-only lines.
+
+Operator side: raise MaxStartups on the repo server (e.g. 32:30:128) if
+streams goes much above the default 4.
+
 2026-09-20 (plan, then divide): even with size-split units and size-packed
 chunks, a live restart ran 6 streams at 5.9 Mbit/s -- the chunks were balanced
 by TOTAL bytes, but nearly all of that was already on the destination, and the

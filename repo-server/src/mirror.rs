@@ -41,6 +41,8 @@ pub enum MirrorError {
     Rsync {
         step: &'static str,
         status: String,
+        /// The process exit code, when it exited rather than being signalled.
+        code: Option<i32>,
         stderr: String,
     },
     #[error("the destination does not hold the frozen chain; not flipping. Differs: {}", .0.join(", "))]
@@ -300,24 +302,33 @@ impl Mirror {
         for d in [&write_once_dir, &flip_dir] {
             std::fs::create_dir_all(d).map_err(io(d))?;
         }
-        let stage = |dir: &Path, name: &str, bytes: &[u8]| {
+        // Staged copies keep the mtime of the file they came from: rsync's
+        // quick check is size plus mtime, and a fresh one would have the
+        // destination's metadata rewritten on every push for no reason.
+        let stage = |dir: &Path, name: &str, bytes: &[u8], from: &str| {
             let p = dir.join(name);
-            std::fs::write(&p, bytes).map_err(io(&p))
+            std::fs::write(&p, bytes).map_err(io(&p))?;
+            if let Ok(when) = std::fs::metadata(meta.join(from)).and_then(|m| m.modified()) {
+                if let Ok(f) = std::fs::File::options().write(true).open(&p) {
+                    let _ = f.set_modified(when);
+                }
+            }
+            Ok::<(), MirrorError>(())
         };
 
         let mut write_once = BTreeSet::new();
         for (name, bytes) in &roots {
-            stage(&write_once_dir, name, bytes)?;
+            stage(&write_once_dir, name, bytes, name)?;
             write_once.insert(name.clone());
         }
-        stage(&write_once_dir, &snapshot_name, &snapshot_bytes)?;
-        stage(&write_once_dir, &targets_name, &targets_bytes)?;
-        write_once.insert(snapshot_name);
-        write_once.insert(targets_name);
+        stage(&write_once_dir, &snapshot_name, &snapshot_bytes, &snapshot_name)?;
+        stage(&write_once_dir, &targets_name, &targets_bytes, &targets_name)?;
         // Legacy names carry the frozen bytes, not whatever the source's
         // legacy files say by now.
-        stage(&flip_dir, "snapshot.json", &snapshot_bytes)?;
-        stage(&flip_dir, "targets.json", &targets_bytes)?;
+        stage(&flip_dir, "snapshot.json", &snapshot_bytes, &snapshot_name)?;
+        stage(&flip_dir, "targets.json", &targets_bytes, &targets_name)?;
+        write_once.insert(snapshot_name);
+        write_once.insert(targets_name);
 
         let mut content = BTreeSet::new();
         for (key, tf) in &verified.targets.targets {
@@ -326,8 +337,8 @@ impl Mirror {
                 let name = format!("{}.{base}", want.map(String::as_str).unwrap_or(""));
                 let bytes = read(&name)?;
                 pinned(&name, &bytes, want)?;
-                stage(&write_once_dir, &name, &bytes)?;
-                stage(&flip_dir, base, &bytes)?;
+                stage(&write_once_dir, &name, &bytes, &name)?;
+                stage(&flip_dir, base, &bytes, &name)?;
                 write_once.insert(name);
             } else if key.starts_with("pkgs/") {
                 let path = self.src.join(key);
@@ -343,7 +354,7 @@ impl Mirror {
                 content.insert(format!("data/{}/{}/{s}", &s[..2], &s[2..4]));
             }
         }
-        stage(&flip_dir, "timestamp.json", &ts_bytes)?;
+        stage(&flip_dir, "timestamp.json", &ts_bytes, "timestamp.json")?;
 
         Ok(FrozenChain {
             timestamp_version: ts.version,
@@ -395,6 +406,7 @@ impl Mirror {
             return Err(MirrorError::Rsync {
                 step: "content (top level)",
                 status: "sent files".into(),
+                code: None,
                 stderr: format!("the directories-only pass sent {f}; the streams would not be parallel"),
             });
         }
@@ -425,7 +437,7 @@ impl Mirror {
             std::fs::write(&list, body).map_err(io(&list))?;
             lists.push(list.display().to_string());
         }
-        let sent = drain_queue(lists, self.streams, |list| {
+        let sent = drain_queue(lists, self.streams, STREAM_STAGGER, |list| {
             let from = format!("--files-from={list}");
             let args = [
                 &["-a", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD],
@@ -599,7 +611,20 @@ impl Mirror {
             .collect()
     }
 
+    /// One rsync, retried while it fails in a way that is about the link
+    /// rather than the files. Every step here is idempotent -- a dry run, a
+    /// write-once transfer, a rename, a delete of what is already gone -- so
+    /// a second attempt either finishes the work or reports the same problem.
     fn rsync(&self, step: &'static str, args: &[&str], paths: &[&str]) -> Result<String, MirrorError> {
+        retrying(RSYNC_ATTEMPTS, RSYNC_BACKOFF, || self.rsync_once(step, args, paths))
+    }
+
+    fn rsync_once(
+        &self,
+        step: &'static str,
+        args: &[&str],
+        paths: &[&str],
+    ) -> Result<String, MirrorError> {
         let mut cmd = Command::new("rsync");
         if let Some(rsh) = &self.rsh {
             cmd.arg("-e").arg(rsh);
@@ -613,11 +638,51 @@ impl Mirror {
             return Err(MirrorError::Rsync {
                 step,
                 status: out.status.to_string(),
+                code: out.status.code(),
                 stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
             });
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
+}
+
+/// How many times one rsync is attempted before the push gives up.
+const RSYNC_ATTEMPTS: u32 = 4;
+
+/// Wait before retrying, multiplied by the attempt number. Long enough for a
+/// remote sshd that is refusing new connections to drain its backlog.
+const RSYNC_BACKOFF: Duration = Duration::from_secs(10);
+
+/// Run `f`, retrying while it fails transiently, with a wait that grows by
+/// `backoff` each time.
+fn retrying<T>(
+    attempts: u32,
+    backoff: Duration,
+    mut f: impl FnMut() -> Result<T, MirrorError>,
+) -> Result<T, MirrorError> {
+    let mut attempt = 1;
+    loop {
+        match f() {
+            Err(MirrorError::Rsync { code, .. }) if transient(code) && attempt < attempts => {
+                std::thread::sleep(backoff * attempt);
+                attempt += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Whether an rsync exit code is about the link rather than the files.
+///
+/// 255 is the one seen in practice: a remote sshd at its `MaxStartups` limit
+/// resets a connection during the handshake, and a push that has been running
+/// for half an hour dies on one refused connection out of hundreds.
+fn transient(code: Option<i32>) -> bool {
+    matches!(
+        code,
+        // ssh failed; socket io; timeouts; partial transfer.
+        Some(255) | Some(10) | Some(11) | Some(30) | Some(35) | Some(23) | Some(24)
+    )
 }
 
 /// The rsync arguments that remove `due` from the destination, and which due
@@ -679,6 +744,9 @@ fn sized(src: &Path, paths: Vec<String>) -> Vec<(String, u64)> {
         .collect()
 }
 
+/// Gap between one stream's first connection and the next's.
+const STREAM_STAGGER: Duration = Duration::from_millis(300);
+
 /// Chunks per stream. Enough that a stream which finishes early has more to
 /// pick up -- the whole point of the queue -- without paying an ssh handshake
 /// per shard on an incremental push, where nearly every chunk sends nothing.
@@ -715,14 +783,20 @@ fn chunk_files(mut files: Vec<(String, u64)>, streams: usize) -> Vec<Vec<String>
 }
 
 /// Run `send` over `units` on at most `streams` threads, each taking the next
-/// unit as it finishes one, and return what they sent in total.
+/// unit as it finishes one, and return what they sent in total. Each stream
+/// waits `stagger` longer than the one before it to make its first call.
 ///
 /// Dynamic rather than a split up front: unit sizes differ by orders of
 /// magnitude, and on an incremental push most units have nothing to send at
 /// all, so any fixed assignment ends with one thread carrying the tail while
 /// the others sit idle. The first error stops the queue; the rest of the
 /// in-flight units finish and their result is dropped.
-fn drain_queue<F>(units: Vec<String>, streams: usize, send: F) -> Result<usize, MirrorError>
+fn drain_queue<F>(
+    units: Vec<String>,
+    streams: usize,
+    stagger: Duration,
+    send: F,
+) -> Result<usize, MirrorError>
 where
     F: Fn(&str) -> Result<usize, MirrorError> + Sync,
 {
@@ -730,9 +804,13 @@ where
     let failed = std::sync::atomic::AtomicBool::new(false);
     let outcomes: Vec<Result<usize, MirrorError>> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..streams.max(1))
-            .map(|_| {
+            .map(|i| {
                 let (queue, failed, send) = (&queue, &failed, &send);
                 s.spawn(move || {
+                    // Stagger the first connection of each stream: sixteen
+                    // handshakes at once is what trips a remote sshd's
+                    // MaxStartups, and it drops one at random.
+                    std::thread::sleep(stagger * i as u32);
                     let mut sent = 0;
                     loop {
                         if failed.load(std::sync::atomic::Ordering::Relaxed) {
@@ -938,6 +1016,52 @@ mod tests {
         std::fs::write(path, vec![0u8; bytes]).unwrap();
     }
 
+    fn rsync_err(code: i32) -> MirrorError {
+        MirrorError::Rsync {
+            step: "content",
+            status: format!("exit status: {code}"),
+            code: Some(code),
+            stderr: "kex_exchange_identification: Connection reset by peer".into(),
+        }
+    }
+
+    // A push runs for hours over hundreds of connections; one refused by a
+    // remote sshd at its MaxStartups limit must not end it.
+    #[test]
+    fn a_refused_connection_is_retried_and_a_real_failure_is_not() {
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let out = retrying(4, Duration::ZERO, || {
+            calls.set(calls.get() + 1);
+            if calls.get() < 3 {
+                Err(rsync_err(255))
+            } else {
+                Ok("done")
+            }
+        })
+        .unwrap();
+        assert_eq!((out, calls.get()), ("done", 3));
+
+        // Out of attempts, the last error is the one reported.
+        let calls = Cell::new(0);
+        let err = retrying(4, Duration::ZERO, || {
+            calls.set(calls.get() + 1);
+            Err::<(), _>(rsync_err(255))
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("Connection reset"));
+        assert_eq!(calls.get(), 4);
+
+        // A refusal about the files, not the link: no point trying again.
+        let calls = Cell::new(0);
+        let _ = retrying(4, Duration::ZERO, || {
+            calls.set(calls.get() + 1);
+            Err::<(), _>(rsync_err(1))
+        });
+        assert_eq!(calls.get(), 1);
+        assert!(!transient(Some(1)) && !transient(None) && transient(Some(255)));
+    }
+
     #[test]
     fn chunks_are_packed_by_size_and_keep_every_file() {
         let mut files: Vec<(String, u64)> = (0..100).map(|i| (format!("pkgs/m{i}"), 1)).collect();
@@ -979,7 +1103,7 @@ mod tests {
         let seen = Mutex::new(Vec::new());
         let live = AtomicUsize::new(0);
         let peak = AtomicUsize::new(0);
-        let sent = drain_queue(units.clone(), 4, |u| {
+        let sent = drain_queue(units.clone(), 4, Duration::ZERO, |u| {
             let now = live.fetch_add(1, Ordering::SeqCst) + 1;
             peak.fetch_max(now, Ordering::SeqCst);
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -1004,7 +1128,7 @@ mod tests {
         use std::sync::Mutex;
         let units: Vec<String> = (0..12).map(|i| format!("u{i}")).collect();
         let per_thread: Mutex<Vec<(std::thread::ThreadId, usize)>> = Mutex::new(Vec::new());
-        drain_queue(units, 3, |u| {
+        drain_queue(units, 3, Duration::ZERO, |u| {
             // One unit is slow; the others are instant.
             if u == "u0" {
                 std::thread::sleep(std::time::Duration::from_millis(60));
@@ -1029,7 +1153,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let units: Vec<String> = (0..200).map(|i| format!("u{i}")).collect();
         let ran = AtomicUsize::new(0);
-        let err = drain_queue(units, 2, |_| {
+        let err = drain_queue(units, 2, Duration::ZERO, |_| {
             ran.fetch_add(1, Ordering::SeqCst);
             Err(MirrorError::Chain("nope".into()))
         })
