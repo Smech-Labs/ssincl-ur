@@ -1381,7 +1381,19 @@ fn remote_index_one(
             .map_err(|e| Error::Resolve(format!("fetch archive.json: {e}")))?;
         return index_cached(&client, Enumeration::History(&archive), label, url, facet);
     }
-    index_cached(&client, Enumeration::Current(&view), label, url, facet)
+    // The bounded current set as one hash-pinned target, when the repo
+    // publishes it. A repo whose producer predates the split pins none and
+    // answers None, which is the fallback rather than a failure.
+    let current = client
+        .fetch_current(&view)
+        .map_err(|e| Error::Resolve(format!("fetch current.json: {e}")))?;
+    index_cached(
+        &client,
+        Enumeration::Current(&view, current.as_ref()),
+        label,
+        url,
+        facet,
+    )
 }
 
 /// Where one manifest's verified bytes are, once [`ensure_cached`] has run.
@@ -1407,21 +1419,33 @@ enum TargetBytes {
 /// the reuse tokens, the target cache, the parallel parse, the on-disk index
 /// cache -- is one path rather than two that drift.
 enum Enumeration<'a> {
-    Current(&'a pkg_fetch_blob::TufView),
+    /// The bounded current set. The `current.json` map when the repo pins one,
+    /// else `None` and the `pkgs/` entries in `targets.json` answer instead --
+    /// see [`pkg_fetch_blob::CURRENT_TARGET_KEY`]. The view is carried either
+    /// way, because it is what the fallback reads and what pins the map.
+    Current(
+        &'a pkg_fetch_blob::TufView,
+        Option<&'a pkg_fetch_blob::TargetMapView>,
+    ),
     History(&'a pkg_fetch_blob::ArchiveView),
 }
 
 impl Enumeration<'_> {
     fn pkg_meta_keys(&self) -> Vec<&String> {
         match self {
-            Self::Current(v) => v.pkg_meta_keys().collect(),
+            // current.json is authoritative for what is current once the repo
+            // publishes it, so it decides the set rather than merging with
+            // targets.json -- which after the transition carries none of these
+            // keys at all.
+            Self::Current(_, Some(c)) => c.pkg_meta_keys().collect(),
+            Self::Current(v, None) => v.pkg_meta_keys().collect(),
             Self::History(a) => a.pkg_meta_keys().collect(),
         }
     }
 
     fn target(&self, key: &str) -> Option<&pkg_tuf::TargetFile> {
         match self {
-            Self::Current(v) => v.target(key),
+            Self::Current(v, c) => c.and_then(|c| c.target(key)).or_else(|| v.target(key)),
             Self::History(a) => a.target(key),
         }
     }
@@ -1432,7 +1456,13 @@ impl Enumeration<'_> {
         key: &str,
     ) -> Result<Vec<u8>, pkg_fetch_blob::Error> {
         match self {
-            Self::Current(v) => client.fetch_target_bytes(v, key),
+            // Verified against the map's own entry, the way an archived body
+            // is. Identical bytes to the targets.json copy through the
+            // transition, and the only copy after it.
+            Self::Current(_, Some(c)) => {
+                client.fetch_mapped_bytes(c, pkg_fetch_blob::CURRENT_TARGET_KEY, key)
+            }
+            Self::Current(v, None) => client.fetch_target_bytes(v, key),
             Self::History(a) => client.fetch_archived_bytes(a, key),
         }
     }
@@ -1441,7 +1471,11 @@ impl Enumeration<'_> {
     /// index it shares a repo with and each would keep rebuilding the other.
     fn lineage(&self) -> (&'static str, &'static str) {
         match self {
-            Self::Current(_) => ("tuf-targets", "tuf-targets-exact"),
+            // One lineage whichever file answered: the set is the same set,
+            // and the exact key already covers every (key, sha256) pair in it,
+            // so a repo that starts publishing current.json reuses its index
+            // rather than rebuilding it.
+            Self::Current(..) => ("tuf-targets", "tuf-targets-exact"),
             Self::History(_) => ("tuf-archive", "tuf-archive-exact"),
         }
     }
@@ -1514,7 +1548,7 @@ fn index_cached(
     // One target instead of one per manifest, when the repo publishes it.
     // Only for the current set: the index describes what targets.json names,
     // so it can never answer for the superseded builds history is asking about.
-    if let Enumeration::Current(view) = enumeration {
+    if let Enumeration::Current(view, _) = enumeration {
         if let Some(idx) = published_resolve_index(client, view, label, facet, &lookup, &tokens)? {
             return Ok(idx);
         }

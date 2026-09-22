@@ -302,6 +302,29 @@ impl Fixture {
         }
     }
 
+    /// Rebuild `metadata/current.json` from the `pkgs/` entries in `targets`
+    /// and re-pin it, mirroring repo-server's `sync_current_index`.
+    fn sync_current(&self, targets: &mut pkg_tuf::Targets) {
+        let key = pkg_fetch_blob::CURRENT_TARGET_KEY;
+        if !targets.targets.contains_key(key) {
+            return;
+        }
+        let mut map = serde_json::Map::new();
+        for (k, tf) in targets.targets.iter().filter(|(k, _)| k.starts_with("pkgs/")) {
+            map.insert(k.clone(), serde_json::to_value(tf).unwrap());
+        }
+        let mut doc = serde_json::Map::new();
+        doc.insert("schema".to_string(), serde_json::Value::from(1u32));
+        doc.insert("targets".to_string(), serde_json::Value::Object(map));
+        let bytes = serde_json::to_vec(&serde_json::Value::Object(doc)).unwrap();
+        self.write_target(key, &bytes);
+        let entry = targets.targets.get_mut(key).expect("pinned");
+        entry.length = bytes.len() as u64;
+        entry
+            .hashes
+            .insert("sha256".to_string(), hex::encode(Sha256::digest(&bytes)));
+    }
+
     /// Apply `edit` to `targets.json` and re-sign the whole chain above it.
     fn reseal(&self, edit: impl FnOnce(&mut pkg_tuf::Targets)) {
         let meta = self.repo_root.join("metadata");
@@ -310,6 +333,12 @@ impl Fixture {
         let mut targets: pkg_tuf::Targets = serde_json::from_value(doc["signed"].clone()).unwrap();
         edit(&mut targets);
         targets.version += 1;
+        // What repo-server's sync_current_index does on every roll: current.json
+        // is DERIVED from the pkgs/ entries in targets.json, so the two cannot
+        // disagree. A fixture that re-signs targets.json without redoing this
+        // publishes a pair no producer can emit, and the client rightly refuses
+        // the bytes as a hash mismatch.
+        self.sync_current(&mut targets);
 
         let signed = self.signer.sign_role(targets).unwrap();
         let targets_bytes = signed.to_json_bytes().unwrap();
@@ -976,5 +1005,42 @@ fn history_and_current_get_their_own_cache_slot() {
     assert!(
         pkg_meta_gets(&hits).is_empty(),
         "the current index was rebuilt after a history build: {hits:?}"
+    );
+}
+
+/// The current set reaches the index through `current.json` when the repo pins
+/// one, and through the `pkgs/` entries in `targets.json` when it does not.
+/// Both must produce the same index: during the transition the producer writes
+/// the entries to both files, and a repo whose producer predates the split has
+/// only the second.
+#[test]
+fn the_index_is_the_same_whether_current_json_is_pinned_or_not() {
+    let _g = env_lock();
+    let f = big_fixture();
+    // Otherwise the published one-target index answers first and the
+    // enumeration never decides anything.
+    f.unpin_index();
+
+    let cache_home = f.tmp.path().join("cache-with-current");
+    let _ = std::fs::remove_dir_all(&cache_home);
+    set_cache_home(&cache_home);
+    let with = repo_index_for(&f.ctx(), Facet::Resolve).expect("index via current.json");
+    assert_eq!(names_of(&with), f.names);
+
+    // Take current.json out of the signed role. sync_current leaves it alone
+    // once unpinned, so this is a repo that never published one.
+    f.reseal(|targets| {
+        targets.targets.remove(pkg_fetch_blob::CURRENT_TARGET_KEY);
+    });
+    f.next_command();
+
+    let cache_home = f.tmp.path().join("cache-without-current");
+    let _ = std::fs::remove_dir_all(&cache_home);
+    set_cache_home(&cache_home);
+    let without = repo_index_for(&f.ctx(), Facet::Resolve).expect("index via targets.json");
+    assert_eq!(
+        names_of(&without),
+        names_of(&with),
+        "the fallback must reach the same current set"
     );
 }
