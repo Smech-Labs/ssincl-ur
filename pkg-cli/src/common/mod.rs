@@ -552,23 +552,53 @@ fn build_chain_inner(
     }
 
     if !ctx.configured.is_empty() {
-        let mut built: Vec<(chain::ChainRepo, Vec<String>)> = Vec::new();
-        for cfg in &ctx.configured {
-            built.push(match (&cfg.url, &cfg.path) {
+        // One repo's chain says nothing about another's: separate trust roots,
+        // separate timestamp/snapshot/targets, separate indexes. Walking them
+        // in sequence meant a chain cost the SUM of its repos' round trips --
+        // 13.8s for Common plus 8.4s for Base on a cold ur-thinkpad, when the
+        // two could have overlapped.
+        //
+        // Ordering is unaffected: results come back in `configured` order, and
+        // the attested re-order below runs afterwards on the assembled set
+        // exactly as before. What does change is `-vv`, where two repos'
+        // phase lines now interleave -- which is the truth about what is
+        // happening rather than a reporting bug.
+        let one = |cfg: &repos::RepoConfig| -> Result<(chain::ChainRepo, Vec<String>), Error> {
+            match (&cfg.url, &cfg.path) {
                 (Some(url), _) => {
                     let root = cfg.tuf_root.as_ref().ok_or_else(|| {
                         Error::InvalidArg(format!("repo {} has url but no tuf_root", cfg.name))
                     })?;
-                    remote_chain_repo(cfg.name.clone(), url, root, facet)?
+                    remote_chain_repo(cfg.name.clone(), url, root, facet)
                 }
-                (None, Some(path)) => local_chain_repo(cfg.name.clone(), path, provisional, facet)?,
-                (None, None) => {
-                    return Err(Error::InvalidArg(format!(
-                        "repo {} has neither url nor path",
-                        cfg.name
-                    )));
-                }
-            });
+                (None, Some(path)) => local_chain_repo(cfg.name.clone(), path, provisional, facet),
+                (None, None) => Err(Error::InvalidArg(format!(
+                    "repo {} has neither url nor path",
+                    cfg.name
+                ))),
+            }
+        };
+        let results: Vec<Result<(chain::ChainRepo, Vec<String>), Error>> =
+            if ctx.configured.len() < 2 {
+                ctx.configured.iter().map(&one).collect()
+            } else {
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = ctx
+                        .configured
+                        .iter()
+                        .map(|cfg| scope.spawn(|| one(cfg)))
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().expect("chain worker panicked"))
+                        .collect()
+                })
+            };
+        // First error wins, in configured order, so the message does not
+        // depend on which thread finished first.
+        let mut built: Vec<(chain::ChainRepo, Vec<String>)> = Vec::with_capacity(results.len());
+        for r in results {
+            built.push(r?);
         }
 
         // Re-order using each repo's OWN attested edge where it publishes one.
