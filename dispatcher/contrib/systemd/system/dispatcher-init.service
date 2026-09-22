@@ -2,9 +2,12 @@
 Description=Ur Project dispatcher first-run provisioning
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 # Signing seeds and the auth verify key are per-machine secrets: they
-# cannot ship in a package, so they are generated here on first start.
+# cannot ship in a package, so they are generated here on first start,
+# with the topology, trust pins and designer token alongside.
 # install.md routes exactly this case to "systemd / service first-run".
-ConditionPathExists=!/var/lib/dispatcher/keys/stage.seed
+# auth.seed is minted first and on every node, so it marks a completed
+# first run; `dispatch init` stays safe to re-run by hand.
+ConditionPathExists=!/var/lib/dispatcher/keys/auth.seed
 Before=dispatcher.service
 
 [Service]

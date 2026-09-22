@@ -43,6 +43,7 @@ mod error;
 mod event_bus;
 mod executor;
 mod federation_gc;
+mod first_run;
 mod floor_cache;
 mod floor_fetch;
 mod gc;
@@ -74,6 +75,9 @@ pub use auth_paseto::PasetoTokenVerifier;
 pub use attestation::{AttestationInput, emit as emit_attestation};
 pub use base_sync::{RepoSyncFailure, RepoSyncReport, SyncReport, cache_root_for, sync_all};
 pub use federation_gc::{CacheSweepReport, sweep_cache};
+pub use first_run::{
+    DEV_REPO, PkgRepo, default_topology, pkg_root_for, read_pkg_repos, registry_dir, trust_dir,
+};
 pub use closed_check::{ClosedReport, check_native_closed, check_round_closed, report_round_closed};
 pub use compose_converge::{
     Assessment, ClosureResolver, DispatchedCompose, FailureRun, PkgResolver,
@@ -89,6 +93,7 @@ pub use round::{DispatcherRoundEnv, RoundEnv, RoundOutcome, StageProgress, run_r
 pub use config::{
     ComposeConfig, Config, GcConfig, IMAGE_SIGNING_KEY, RegistryConfig, SharedTopology,
     StageRepoConfig, StageRepoKind, Topology, WorkerMode, image_signing_seed, load_config,
+    signing_key_path,
 };
 pub use pin_reconcile::{
     CheckReport, NameDrift, ReconcileStats, RepoDrift, check_all, reconcile_all,

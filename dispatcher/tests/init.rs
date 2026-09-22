@@ -32,7 +32,7 @@ fn init_mints_keys_and_seeds_a_topology() {
 
     let keys = tmp.path().join("var/lib/dispatcher/keys");
     assert_eq!(mode(&keys), 0o700, "the keys dir must not be group-readable");
-    for secret in ["stage.seed", "auth.seed"] {
+    for secret in ["auth.seed", "images.seed"] {
         let p = keys.join(secret);
         assert!(p.is_file(), "{secret} not minted");
         assert_eq!(mode(&p), 0o600, "{secret} must be owner-only");
@@ -52,7 +52,7 @@ fn a_re_run_never_rotates_a_live_key() {
     // second start that re-minted would orphan every artifact signed so far.
     let tmp = tempfile::tempdir().unwrap();
     assert!(init(tmp.path()).status.success());
-    let seed = tmp.path().join("var/lib/dispatcher/keys/stage.seed");
+    let seed = tmp.path().join("var/lib/dispatcher/keys/auth.seed");
     let before = std::fs::read_to_string(&seed).unwrap();
 
     assert!(init(tmp.path()).status.success());
@@ -62,9 +62,10 @@ fn a_re_run_never_rotates_a_live_key() {
 #[test]
 fn init_writes_no_secret_into_any_toml() {
     let tmp = tempfile::tempdir().unwrap();
+    sandcastle_host(tmp.path());
     assert!(init(tmp.path()).status.success());
     let seed = std::fs::read_to_string(
-        tmp.path().join("var/lib/dispatcher/keys/stage.seed"),
+        tmp.path().join("var/lib/dispatcher/keys/Dev.seed"),
     )
     .unwrap();
 
@@ -81,6 +82,122 @@ fn init_does_not_touch_etc() {
     let tmp = tempfile::tempdir().unwrap();
     assert!(init(tmp.path()).status.success());
     assert!(!tmp.path().join("etc").exists(), "init must not create /etc");
+}
+
+/// A host installed from a two-repo stream: the `pkg` client's drop-ins and
+/// the roots they pin, as an image lays them down.
+fn sandcastle_host(root: &Path) {
+    let pkg = root.join("etc/pkg");
+    std::fs::create_dir_all(pkg.join("repos.d")).unwrap();
+    std::fs::write(
+        pkg.join("repos.d/sandcastle-base.toml"),
+        "name = \"Sandcastle-Base\"\nurl = \"https://download.example/repo/Sandcastle/Base\"\n\
+         tuf_root = \"/etc/pkg/sandcastle-base.root.json\"\npriority = 10\nenabled = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("repos.d/sandcastle-common.toml"),
+        "name = \"Sandcastle-Common\"\nurl = \"https://download.example/repo/Sandcastle/Common\"\n\
+         tuf_root = \"/etc/pkg/sandcastle-common.root.json\"\npriority = 20\nenabled = true\n\
+         consumes = [\"Sandcastle-Base\"]\n",
+    )
+    .unwrap();
+    std::fs::write(pkg.join("sandcastle-base.root.json"), "{\"base\":1}").unwrap();
+    std::fs::write(pkg.join("sandcastle-common.root.json"), "{\"common\":1}").unwrap();
+}
+
+fn topology(root: &Path) -> dispatcher::Topology {
+    let text = std::fs::read_to_string(root.join("var/lib/dispatcher/topology.toml")).unwrap();
+    toml::from_str(&text).unwrap()
+}
+
+#[test]
+fn init_federates_the_hosts_own_repos_on_demand() {
+    let tmp = tempfile::tempdir().unwrap();
+    sandcastle_host(tmp.path());
+    let out = init(tmp.path());
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let t = topology(tmp.path());
+    t.validate().unwrap();
+    let names: Vec<&str> = t.stage_repos.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Dev", "Sandcastle-Base", "Sandcastle-Common"]);
+    let dev = &t.stage_repos[0];
+    assert!(dev.primary);
+    assert_eq!(dev.buildroot_repo.as_deref(), Some("Sandcastle-Common"));
+    let common = &t.stage_repos[2];
+    assert_eq!(common.url.as_deref(), Some("https://download.example/repo/Sandcastle/Common/"));
+    assert!(common.scratch_floor);
+    let text = std::fs::read_to_string(tmp.path().join("var/lib/dispatcher/topology.toml")).unwrap();
+    assert_eq!(text.matches("payloads = \"on-demand\"").count(), 2, "{text}");
+
+    let state = tmp.path().join("var/lib/dispatcher");
+    assert_eq!(
+        std::fs::read_to_string(state.join("trust/Sandcastle-Common.root.json")).unwrap(),
+        "{\"common\":1}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(state.join("trust/Sandcastle-Base.root.json")).unwrap(),
+        "{\"base\":1}"
+    );
+    assert!(state.join("repos/Dev/metadata").is_dir() && state.join("repos/Dev/pkgs").is_dir());
+    assert!(state.join("recipes/dev/recipes").is_dir());
+    for secret in ["Dev.seed", "designer.token"] {
+        assert_eq!(mode(&state.join("keys").join(secret)), 0o600, "{secret}");
+    }
+}
+
+#[test]
+fn a_topology_with_content_is_never_rewritten() {
+    let tmp = tempfile::tempdir().unwrap();
+    sandcastle_host(tmp.path());
+    assert!(init(tmp.path()).status.success());
+    let path = tmp.path().join("var/lib/dispatcher/topology.toml");
+    let edited = format!("# operator was here\n{}", std::fs::read_to_string(&path).unwrap());
+    std::fs::write(&path, &edited).unwrap();
+    let token = tmp.path().join("var/lib/dispatcher/keys/designer.token");
+    let before = std::fs::read_to_string(&token).unwrap();
+
+    assert!(init(tmp.path()).status.success());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+    assert_eq!(std::fs::read_to_string(&token).unwrap(), before);
+}
+
+#[test]
+fn an_empty_topology_from_an_earlier_init_is_filled_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(init(tmp.path()).status.success());
+    assert!(topology(tmp.path()).stage_repos.is_empty());
+
+    sandcastle_host(tmp.path());
+    assert!(init(tmp.path()).status.success());
+    assert_eq!(topology(tmp.path()).stage_repos.len(), 3);
+}
+
+#[test]
+fn a_repo_with_no_pinned_root_is_named_not_trusted() {
+    let tmp = tempfile::tempdir().unwrap();
+    sandcastle_host(tmp.path());
+    std::fs::remove_file(tmp.path().join("etc/pkg/sandcastle-base.root.json")).unwrap();
+    let out = init(tmp.path());
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Sandcastle-Base has no pinned root"), "{stdout}");
+    assert!(!tmp.path().join("var/lib/dispatcher/trust/Sandcastle-Base.root.json").exists());
+}
+
+#[test]
+fn the_seeded_node_passes_the_daemons_own_config_load() {
+    let tmp = tempfile::tempdir().unwrap();
+    sandcastle_host(tmp.path());
+    let etc = tmp.path().join("etc/dispatcher");
+    std::fs::create_dir_all(&etc).unwrap();
+    let factory = concat!(env!("CARGO_MANIFEST_DIR"), "/contrib/factory/dispatch.toml");
+    std::fs::copy(factory, etc.join("dispatch.toml")).unwrap();
+
+    let out = init(tmp.path());
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("config ok"));
 }
 
 fn subids(root: &Path) -> std::process::Output {

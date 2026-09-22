@@ -71,14 +71,15 @@ fn layout_of(args: &[String]) -> deploy_env::Layout {
 
 /// `dispatch init` -- first-run provisioning, run by dispatcher-init.service.
 ///
-/// Signing seeds and the auth verification key are per-machine secrets, so
-/// they cannot ship in a package; `install.md` routes exactly this case to
-/// "systemd / service first-run". This mints them into the gated keys dir
-/// and seeds an empty topology.
+/// Everything a packaged node needs before `dispatch serve` can build: the
+/// per-machine secrets (which cannot ship in a package; `install.md` routes
+/// exactly this case to "systemd / service first-run"), a topology that
+/// federates the host's own repos, their pinned roots, and designer's token.
+/// There is no `make init` on a packaged node, so nothing else does this.
 ///
 /// Idempotent by construction: every step skips what already exists, so a
-/// re-run never rotates a live key. Rotation is a deliberate `rm` plus a
-/// re-run, which is also how revocation works.
+/// re-run never rotates a live key or rewrites a live topology. Rotation is a
+/// deliberate `rm` plus a re-run, which is also how revocation works.
 fn init(args: &[String]) -> Result<(), Error> {
     let layout = layout_of(args);
     let keys = layout.keys();
@@ -86,10 +87,6 @@ fn init(args: &[String]) -> Result<(), Error> {
     create_dir(&keys, 0o700)?;
     create_dir(&layout.state(), 0o750)?;
 
-    // The repo signing seed. `overlay_trust_keys` resolves it by filename,
-    // so the name here is the stage repo's name.
-    let stage = keys.join("stage.seed");
-    mint_seed(&stage, None)?;
     // The PASETO verification key every *-api binary reads. Its public half
     // is the only part that leaves this directory.
     //
@@ -116,20 +113,99 @@ fn init(args: &[String]) -> Result<(), Error> {
     mint_seed(&images, None)?;
     write_derived_pubkey(&images, &keys.join("images.pub.hex"))?;
 
-    let topology = layout.topology();
-    if !topology.exists() {
-        write_private(&topology, b"# Machine-written. Edited through the layout API, not by hand.\n", 0o600)?;
-        println!("dispatch init: wrote {}", topology.display());
-    }
-
-    seed_trust_roots(&layout)?;
+    let pkg_repos = dispatcher::read_pkg_repos(&pkg_repos_dir(&layout))?;
+    seed_topology(&layout, &pkg_repos)?;
+    seed_trust_roots(&layout, &pkg_repos)?;
+    mint_designer_token(&layout)?;
+    check_seeded_config(&layout)?;
 
     println!("dispatch init: ok ({})", keys.display());
     Ok(())
 }
 
-/// Install each federated repo's pinned trust root from the base system's
-/// `/etc/pkg/`, where the `pkg` client already keeps it.
+fn pkg_repos_dir(layout: &deploy_env::Layout) -> PathBuf {
+    match layout.prefix() {
+        None => PathBuf::from("/etc/pkg/repos.d"),
+        Some(root) => root.join("etc/pkg/repos.d"),
+    }
+}
+
+const TOPOLOGY_HEADER: &str = "# Machine-written. Edited through the layout API, not by hand.\n";
+
+/// Write the default topology unless one with content is already there.
+///
+/// An existing topology is the operator's (or the layout API's), so it is
+/// never touched. An empty one is what an earlier `dispatch init` left, and a
+/// node with no repos cannot build anything, so that is filled in.
+fn seed_topology(
+    layout: &deploy_env::Layout,
+    pkg_repos: &[dispatcher::PkgRepo],
+) -> Result<(), Error> {
+    let path = layout.topology();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        let parsed = toml::from_str::<Topology>(&text).map_err(|e| Error::ConfigInvalid {
+            message: format!("{}: {e}", path.display()),
+        })?;
+        if !parsed.registries.is_empty() || !parsed.stage_repos.is_empty() {
+            println!("dispatch init: {} exists -- left untouched", path.display());
+            return Ok(());
+        }
+    }
+    let Some(topology) = dispatcher::default_topology(layout, pkg_repos) else {
+        println!(
+            "dispatch init: no enabled repo in {} has a url and a tuf_root -- nothing to \
+             federate, so the topology is empty; add repos through the layout API",
+            pkg_repos_dir(layout).display()
+        );
+        if !path.exists() {
+            write_private(&path, TOPOLOGY_HEADER.as_bytes(), 0o600)?;
+        }
+        return Ok(());
+    };
+    topology.validate()?;
+
+    // Minted before the topology names the repo, so an interrupted run can
+    // never leave a Dev that the next run's "exists" check skips unkeyed.
+    mint_seed(&dispatcher::signing_key_path(&layout.keys(), dispatcher::DEV_REPO), None)?;
+
+    for repo in &topology.stage_repos {
+        if repo.url.is_none() {
+            // A skeleton, so a never-published repo reads as empty rather
+            // than as a directory that is not a repo.
+            create_dir(&repo.root.join("metadata"), 0o755)?;
+            create_dir(&repo.root.join("pkgs"), 0o755)?;
+        } else if let Some(parent) = repo.root.parent() {
+            create_dir(parent, 0o755)?;
+        }
+    }
+    create_dir(&dispatcher::registry_dir(layout).join("recipes"), 0o750)?;
+
+    let body = toml::to_string_pretty(&topology).map_err(|e| Error::ConfigInvalid {
+        message: format!("serialize topology: {e}"),
+    })?;
+    let tmp = path.with_extension("toml.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    write_private(&tmp, format!("{TOPOLOGY_HEADER}\n{body}").as_bytes(), 0o600)?;
+    std::fs::rename(&tmp, &path).map_err(|e| Error::ConfigInvalid {
+        message: format!("rename onto {}: {e}", path.display()),
+    })?;
+    let federated: Vec<&str> = topology
+        .stage_repos
+        .iter()
+        .filter(|s| s.url.is_some())
+        .map(|s| s.name.as_str())
+        .collect();
+    let floor = topology.stage_repos[0].buildroot_repo.as_deref().unwrap_or_default();
+    println!(
+        "dispatch init: wrote {} -- {} floors on {floor}; federated on demand: {}",
+        path.display(),
+        dispatcher::DEV_REPO,
+        federated.join(", "),
+    );
+    Ok(())
+}
+
+/// Pin each federated repo's trust root from the `pkg` client's copy.
 ///
 /// The alternative is fetching the root from the peer, which pins a root
 /// over the very channel the pin exists to authenticate -- trust-on-first-use
@@ -138,11 +214,14 @@ fn init(args: &[String]) -> Result<(), Error> {
 ///
 /// Only fills gaps: an existing pin is never overwritten, because replacing a
 /// trust anchor is exactly the move an attacker wants and an operator who
-/// pinned something else meant it. A repo with no matching file is skipped and
-/// named -- `base-sync` will fail loudly on it later rather than sync unverified.
-fn seed_trust_roots(layout: &deploy_env::Layout) -> Result<(), Error> {
-    let topology = layout.topology();
-    let Ok(text) = std::fs::read_to_string(&topology) else {
+/// pinned something else meant it. A repo with no matching drop-in is skipped
+/// and named -- `base-sync` will fail loudly on it later rather than sync
+/// unverified.
+fn seed_trust_roots(
+    layout: &deploy_env::Layout,
+    pkg_repos: &[dispatcher::PkgRepo],
+) -> Result<(), Error> {
+    let Ok(text) = std::fs::read_to_string(layout.topology()) else {
         return Ok(());
     };
     let Ok(parsed) = toml::from_str::<Topology>(&text) else {
@@ -153,27 +232,61 @@ fn seed_trust_roots(layout: &deploy_env::Layout) -> Result<(), Error> {
         if dest.as_os_str().is_empty() || dest.exists() {
             continue;
         }
-        let src = layout.pkg_trust_root(&repo.name);
-        if !src.is_file() {
+        let Some(src) = dispatcher::pkg_root_for(layout, pkg_repos, repo).filter(|p| p.is_file())
+        else {
             println!(
-                "dispatch init: {} has no trust root at {} -- install the peer's                  root there before base-sync",
+                "dispatch init: {} has no pinned root in {} -- install the peer's root at {} \
+                 before base-sync",
                 repo.name,
-                src.display(),
+                pkg_repos_dir(layout).display(),
+                dest.display(),
             );
             continue;
-        }
+        };
         if let Some(parent) = dest.parent() {
             create_dir(parent, 0o755)?;
         }
         std::fs::copy(&src, dest).map_err(|e| Error::ConfigInvalid {
             message: format!("copy {} -> {}: {e}", src.display(), dest.display()),
         })?;
-        println!(
-            "dispatch init: pinned {} trust root from {}",
-            repo.name,
-            src.display(),
-        );
+        println!("dispatch init: pinned {} trust root from {}", repo.name, src.display());
     }
+    Ok(())
+}
+
+/// The operator token designer, designer-mcp and upstream-watcher present to
+/// the dispatcher. Operator, not admin: it submits builds and approves
+/// nothing. Ten years, because nothing refreshes it and a lapse stops the
+/// whole designer loop.
+fn mint_designer_token(layout: &deploy_env::Layout) -> Result<(), Error> {
+    let path = layout.key_file("designer.token");
+    if path.exists() {
+        println!("dispatch init: {} exists -- left untouched", path.display());
+        return Ok(());
+    }
+    let seed = dispatch_token::keyfile::resolve_signing_seed(&layout.keys())
+        .map_err(|message| Error::ConfigInvalid { message })?;
+    let token =
+        dispatch_token::mint_identified(&seed, Role::Operator, "designer", None, None, 315_360_000)
+            .map_err(|e| Error::ConfigInvalid {
+                message: format!("mint designer.token: {e}"),
+            })?;
+    write_private(&path, format!("{token}\n").as_bytes(), 0o600)?;
+    println!("dispatch init: minted {}", path.display());
+    Ok(())
+}
+
+/// Load the config the daemon will, so a bad first run fails this unit
+/// rather than every start of dispatcher.service after it. Skipped when
+/// tmpfiles has not placed dispatch.toml -- init does not author /etc.
+fn check_seeded_config(layout: &deploy_env::Layout) -> Result<(), Error> {
+    let file = layout.config_file("dispatch.toml");
+    if !file.is_file() {
+        println!("dispatch init: {} absent -- config check skipped", file.display());
+        return Ok(());
+    }
+    load_config(layout)?;
+    println!("dispatch init: config ok");
     Ok(())
 }
 

@@ -2,8 +2,33 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-09-15"
+last_updated = "2026-09-22"
 notes = """
+2026-09-22 (dispatch init provisions a packaged node): there is no `make
+init` on a node installed from packages, so `dispatch init` now does what a
+node needs from it. It reads the host's own /etc/pkg/repos.d and seeds a
+topology when none with content exists: `Dev` native and primary, realizing
+`dev`, flooring on the top of the client's consume chain; every enabled repo
+with a url and a tuf_root federated `payloads = "on-demand"`, its root
+copied from the drop-in's tuf_root (matched by name, then url -- the old
+`/etc/pkg/<name lowercase>.root.json` guess missed `sandcastle-*`); the top
+repo is the scratch floor. It mints `Dev.seed` (was `stage.seed`, which
+nothing read -- it only guarded the unit, now guarded on auth.seed) and
+`designer.token`, lays down the Dev skeleton and recipes/dev/recipes, and
+finishes with the daemon's own load_config when dispatch.toml is present.
+An empty topology left by an earlier init is filled in; one with content is
+never touched. The serde default for `payloads` stays Mirror on purpose --
+flipping it would turn every live topology that omits the key on-demand.
+
+Not done here, other lanes: producer recipes ship no contrib/ payload
+(units, sysusers, tmpfiles, factory) in 0.0.40 -- the post_install that
+deployment-layout.md describes was never written; designer-run needs its
+own `designer init`; upstream-watcher's preset enables it while
+deployment-layout.md says the watchers ship disabled. repos.d parsing is a
+second copy of pkg-cli's (tolerant here, deny_unknown_fields there); a
+shared crate would be the right home. First on-demand base-sync is
+latency-bound at ~4 manifests/s (11m20s against the public repo) -- open.
+
 2026-09-20 (soft pins reach the install-set enumeration): the last arm of
 the same wave-start bump. `install_specs_filtered` resolved every dep against
 its pin with no fallback, so a dep pinned ahead of any built artifact
