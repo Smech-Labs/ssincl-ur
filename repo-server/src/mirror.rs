@@ -394,7 +394,10 @@ impl Mirror {
         write_once.insert(snapshot_name);
         write_once.insert(targets_name);
 
+        // The metadata targets first, because one of them IS the current set:
+        // staging them also puts current.json's bytes within reach below.
         let mut content = BTreeSet::new();
+        let mut current_json: Option<Vec<u8>> = None;
         for (key, tf) in &verified.targets.targets {
             let want = tf.hashes.get("sha256");
             if let Some(base) = key.strip_prefix("metadata/") {
@@ -404,19 +407,31 @@ impl Mirror {
                 stage(&write_once_dir, &name, &bytes, &name)?;
                 stage(&flip_dir, base, &bytes, &name)?;
                 write_once.insert(name);
-            } else if key.starts_with("pkgs/") {
-                let path = self.src.join(key);
-                let bytes = std::fs::read(&path).map_err(io(&path))?;
-                pinned(key, &bytes, want)?;
-                let m = pkg_format::parse(&bytes)
-                    .map_err(|e| MirrorError::Chain(format!("{key}: {e}")))?;
-                let s = &m.payload.sha256;
-                if !is_lowercase_hex(s, 64) {
-                    return Err(MirrorError::Chain(format!("{key}: bad payload sha {s:?}")));
+                if key == pkg_tuf::CURRENT_TARGET_KEY {
+                    current_json = Some(bytes);
                 }
-                content.insert(key.clone());
-                content.insert(format!("data/{}/{}/{s}", &s[..2], &s[2..4]));
             }
+        }
+
+        // Which pkg-meta to carry. A repo that has not rolled since the split
+        // still answers from targets.json; one that has answers from
+        // current.json, and then targets.json names none at all -- so reading
+        // the set from the wrong file mirrors a repo with no packages in it.
+        let current = pkg_tuf::current_set(&verified.targets, current_json.as_deref())
+            .map_err(|e| MirrorError::Chain(format!("current.json: {e}")))?;
+        for (key, tf) in &current {
+            let want = tf.hashes.get("sha256");
+            let path = self.src.join(key);
+            let bytes = std::fs::read(&path).map_err(io(&path))?;
+            pinned(key, &bytes, want)?;
+            let m = pkg_format::parse(&bytes)
+                .map_err(|e| MirrorError::Chain(format!("{key}: {e}")))?;
+            let s = &m.payload.sha256;
+            if !is_lowercase_hex(s, 64) {
+                return Err(MirrorError::Chain(format!("{key}: bad payload sha {s:?}")));
+            }
+            content.insert(key.clone());
+            content.insert(format!("data/{}/{}/{s}", &s[..2], &s[2..4]));
         }
         stage(&flip_dir, "timestamp.json", &ts_bytes, "timestamp.json")?;
 

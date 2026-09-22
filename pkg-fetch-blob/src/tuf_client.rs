@@ -133,7 +133,7 @@ pub const ARCHIVE_TARGET_KEY: &str = "metadata/archive.json";
 /// pin it; [`TufClient::fetch_current`] answers `None` and the caller falls
 /// back to the `pkgs/` entries in `targets.json`. Both are pinned by the same
 /// signed role, so the fallback gives up the saving and never integrity.
-pub const CURRENT_TARGET_KEY: &str = "metadata/current.json";
+pub use pkg_tuf::CURRENT_TARGET_KEY;
 
 /// Parse a target map's bytes. `file` names which map, for errors.
 ///
@@ -143,19 +143,12 @@ pub const CURRENT_TARGET_KEY: &str = "metadata/current.json";
 /// against Common and changes only when the repo rolls, so re-fetching it per
 /// command is the cost this exists to avoid.
 pub fn parse_target_map(bytes: &[u8], file: &'static str) -> Result<TargetMapView, Error> {
-    let malformed = |message: String| Error::TargetMapMalformed { file, message };
-    let doc: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|e| malformed(e.to_string()))?;
-    let obj = doc
-        .get("targets")
-        .and_then(|t| t.as_object())
-        .ok_or_else(|| malformed("no targets object".to_string()))?;
-    let mut targets = BTreeMap::new();
-    for (k, v) in obj {
-        let tf: TargetFile =
-            serde_json::from_value(v.clone()).map_err(|e| malformed(format!("target {k}: {e}")))?;
-        targets.insert(k.clone(), tf);
-    }
+    // One parser, in the crate that owns the types: archive.json and
+    // current.json are one shape, and so is every reader's idea of it.
+    let targets = pkg_tuf::parse_target_map(bytes).map_err(|e| Error::TargetMapMalformed {
+        file,
+        message: e.to_string(),
+    })?;
     Ok(TargetMapView { targets })
 }
 

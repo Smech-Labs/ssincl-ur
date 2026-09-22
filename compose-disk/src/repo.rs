@@ -134,8 +134,19 @@ pub fn load_pinned(dir: &Path) -> Result<RepoIndex, Error> {
         detail: e.to_string(),
     })?;
 
+    // Which pkg-meta this pointer calls current. Post-split targets.json
+    // carries none of them and current.json holds the set instead, so reading
+    // the wrong file composes an empty image rather than failing.
+    let current_json = std::fs::read(dir.join(pkg_tuf::CURRENT_TARGET_KEY)).ok();
+    let current = pkg_tuf::current_set(&env.signed, current_json.as_deref()).map_err(|e| {
+        Error::RepoParse {
+            path: dir.join(pkg_tuf::CURRENT_TARGET_KEY),
+            detail: e.to_string(),
+        }
+    })?;
+
     let mut idx = RepoIndex::new();
-    for key in env.signed.targets.keys() {
+    for key in current.keys() {
         if !is_pkg_meta_target(key) {
             continue;
         }

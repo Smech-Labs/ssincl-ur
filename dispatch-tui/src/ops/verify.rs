@@ -624,11 +624,10 @@ fn collect_manifests(
     // The signed targets are the current pins, and every one carries a hash
     // pin, so this half is verified against the metadata rather than against
     // itself.
-    let mut keys: BTreeMap<String, Option<&pkg_tuf::TargetFile>> = targets
-        .targets
-        .keys()
-        .filter(|k| k.starts_with("pkgs/"))
-        .map(|k| (k.clone(), targets.targets.get(k)))
+    let current = current_targets(root_dir, targets);
+    let mut keys: BTreeMap<String, Option<&pkg_tuf::TargetFile>> = current
+        .iter()
+        .map(|(k, tf)| (k.clone(), Some(tf)))
         .collect();
 
     // Every non-pkgs target too: resolve-index, archive.json, sets. They are
@@ -752,6 +751,30 @@ fn check_signature(
             detail: format!("signature does not verify: {e}"),
         });
     }
+}
+
+/// The current pkg-meta set, from `current.json` when the repo pins one and
+/// its bytes match that pin, else the `pkgs/` entries in `targets.json`.
+///
+/// Verifying the wrong file here is silent: post-split `targets.json` carries
+/// no `pkgs/` keys, so a verify that kept reading it would report a clean run
+/// having checked no manifest at all. An unverified `current.json` is not a
+/// list to act on either -- the mismatch is already a finding, and falling
+/// back is what a pre-split repo legitimately answers with.
+fn current_targets(
+    root_dir: &Path,
+    targets: &pkg_tuf::Targets,
+) -> BTreeMap<String, pkg_tuf::TargetFile> {
+    let bytes = targets
+        .targets
+        .get(pkg_tuf::CURRENT_TARGET_KEY)
+        .and_then(|tf| {
+            let bytes = std::fs::read(root_dir.join(pkg_tuf::CURRENT_TARGET_KEY)).ok()?;
+            (bytes.len() as u64 == tf.length
+                && tf.hashes.get("sha256") == Some(&sha256_hex(&bytes)))
+            .then_some(bytes)
+        });
+    pkg_tuf::current_set(targets, bytes.as_deref()).unwrap_or_default()
 }
 
 const ARCHIVE_KEY: &str = "metadata/archive.json";

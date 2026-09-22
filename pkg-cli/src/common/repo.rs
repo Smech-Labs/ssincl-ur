@@ -339,11 +339,19 @@ fn load_pointer(repo_dir: &Path, targets_path: &Path, facet: Facet) -> Result<Re
         path: targets_path.to_path_buf(),
         source: Box::new(e),
     })?;
-    let wanted: Vec<PathBuf> = env
-        .signed
-        .targets
+    // current.json holds the set once the repo has rolled under the split;
+    // before that targets.json still carries the keys. Reading only
+    // targets.json indexes an empty repo rather than reporting anything.
+    let current_json = std::fs::read(repo_dir.join(pkg_tuf::CURRENT_TARGET_KEY)).ok();
+    let current = pkg_tuf::current_set(&env.signed, current_json.as_deref()).map_err(|e| {
+        Error::Manifest {
+            path: repo_dir.join(pkg_tuf::CURRENT_TARGET_KEY),
+            source: Box::new(e),
+        }
+    })?;
+    let wanted: Vec<PathBuf> = current
         .keys()
-        .filter(|k| k.starts_with("pkgs/") && k.ends_with("/pkg-meta"))
+        .filter(|k| pkg_tuf::is_pkg_meta_key(k))
         .map(|k| repo_dir.join(k))
         .collect();
     let (tokens, manifests) = read_or_reuse(&wanted, facet, reusable, "targets")?;
