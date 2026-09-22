@@ -886,3 +886,104 @@ fn retract_rejects_traversal_in_arguments() {
         "got {err:?}"
     );
 }
+
+/// `current.json` carries the bounded current set as one hash-pinned target,
+/// the same demotion `archive.json` made for history. See docs/design/repo.md.
+#[test]
+fn current_json_holds_the_current_set_and_is_pinned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    repo.publish_layer(
+        &[build_item("acl", "2.3.2", b"old")],
+        Some(&pins(&[("acl", "2.3.2", 1)])),
+        Some(&signer),
+    )
+    .unwrap();
+    repo.publish_layer(
+        &[build_item("acl", "2.4.0", b"new")],
+        Some(&pins(&[("acl", "2.4.0", 1)])),
+        Some(&signer),
+    )
+    .unwrap();
+
+    let targets: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(tmp.path().join("metadata/targets.json")).unwrap(),
+    )
+    .unwrap();
+    let tmap = targets["signed"]["targets"].as_object().unwrap();
+    let pinned = tmap
+        .get(repo_server::CURRENT_FILE)
+        .expect("targets.json pins current.json");
+
+    let bytes = std::fs::read(tmp.path().join(repo_server::CURRENT_FILE)).unwrap();
+    assert_eq!(
+        pinned["hashes"]["sha256"].as_str().unwrap(),
+        sha256_hex(&bytes),
+        "the pinned hash must be the bytes on disk, or no client can verify it"
+    );
+    assert_eq!(pinned["length"].as_u64().unwrap(), bytes.len() as u64);
+
+    let current: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let ckeys = current["targets"].as_object().unwrap();
+    assert!(ckeys.keys().any(|k| k.contains("acl/bin/2.4.0/1/")));
+    assert!(
+        !ckeys.keys().any(|k| k.contains("2.3.2")),
+        "current.json is the CURRENT set, not history: {:?}",
+        ckeys.keys().collect::<Vec<_>>()
+    );
+    // It carries pkg-meta only; the metadata pointers stay in targets.json or
+    // a client would have to fetch current.json to find current.json.
+    assert!(
+        ckeys.keys().all(|k| k.starts_with("pkgs/")),
+        "current.json must carry only pkgs/ keys: {:?}",
+        ckeys.keys().collect::<Vec<_>>()
+    );
+
+    // Transition: the same entries stay in targets.json so a client that has
+    // not learned about current.json keeps resolving pkg-meta keys there.
+    assert!(
+        tmap.keys().any(|k| k.contains("acl/bin/2.4.0/1/")),
+        "the duplicate entries come out only once no client needs them"
+    );
+    let dup = tmap.get("pkgs/acl/bin/2.4.0/1/x86_64/pkg-meta").unwrap();
+    assert_eq!(
+        dup["hashes"]["sha256"],
+        ckeys["pkgs/acl/bin/2.4.0/1/x86_64/pkg-meta"]["hashes"]["sha256"],
+        "the two copies must pin identical bytes"
+    );
+}
+
+/// A retract drops the entry from the current set, so it has to leave
+/// `current.json` too -- otherwise the file keeps pinning a withdrawn build.
+#[test]
+fn retract_removes_the_entry_from_current_json() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+
+    repo.publish_layer(
+        &[build_item("acl", "2.4.0", b"bytes")],
+        Some(&pins(&[("acl", "2.4.0", 1)])),
+        Some(&signer),
+    )
+    .unwrap();
+    let before: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(tmp.path().join(repo_server::CURRENT_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert!(before["targets"].as_object().unwrap().keys().any(|k| k.contains("2.4.0")));
+
+    repo.retract_package_nvra(&signer, "acl", "2.4.0", 1, "x86_64")
+        .unwrap();
+
+    let after: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(tmp.path().join(repo_server::CURRENT_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        !after["targets"].as_object().unwrap().keys().any(|k| k.contains("2.4.0")),
+        "a retracted build must not stay pinned in current.json"
+    );
+}

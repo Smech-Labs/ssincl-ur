@@ -2,8 +2,42 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/repo-server.md"
 progress_pct = 79
-last_updated = "2026-09-18"
+last_updated = "2026-09-21"
 notes = """
+2026-09-21 (current.json, producer slice): targets.json is 4,254,156 bytes
+against Sandcastle/Common and the update hot path reads 4 of its 20,143
+entries -- the other 20,139 are pkgs/**/pkg-meta hashes a pin resolution never
+looks at. Measured: `pkg check-update` 31s cold against the CDN, 321s on a slow
+link, 2.4s warm, and it is paid on EVERY roll because the client metadata cache
+short-circuits only on an unmoved snapshot hash. So the cost lands exactly when
+the answer is "yes, there are updates".
+
+Fix is the demotion archive.json already made, applied to the current set:
+CURRENT_FILE = metadata/current.json, a single hash-pinned target carrying the
+pkgs/ entries. Design landed first in docs/design/repo.md ("`current.json`").
+sync_current_index derives it FROM the pkgs/ keys in targets.json rather than
+from a caller-supplied set, so publish/retract/backfill cannot drift from it,
+and it runs at all three signing sites. target_map_bytes is archive_bytes
+generalized -- one shape, because archive.json and current.json ARE one shape.
+The consistent-snapshot loop already covers any metadata/ key, so the
+hash-named copy, retention and CDN rule came for free.
+
+UNLIKE the archive split this is NOT a flag day: the pkgs/ entries stay in
+targets.json as well, so a deployed client keeps resolving pkg-meta keys there
+and this slice deploys alone. The saving is only banked when those duplicates
+come out, which is gated on the consumer slices below and is filed under
+"What's still open" in repo.md.
+
+Consumer slices still owed: (2) pkg-fetch-blob -- resolve a pkg-meta target
+key through current.json with a targets.json fallback, next to the existing
+fetch_archive helper; (3) pkg-cli -- prefer it when building an index at
+Facet::Full. Neither is started.
+
+Tests: +2 publish_and_retract (current.json holds the current set and its
+pinned hash matches disk; a retract leaves it), consistent_snapshot extended to
+require the write-once name. 33 + 6 green, whole crate green, consumers
+unaffected.
+
 2026-09-21 (heartbeat): Common finished 1023 of 1024 chunks in 6h05m and then
 looked hung for hours -- chunk 0 held one 21 GiB payload, and a chunk says
 nothing until it finishes. push_content now keeps a map of what each stream is

@@ -103,6 +103,20 @@ pub const PROVISIONAL_PINS_FILE: &str = "metadata/provisional_pins.json";
 /// docs/design/repo.md "`targets.json` (current) vs `archive.json` (history)".
 pub const ARCHIVE_FILE: &str = "metadata/archive.json";
 
+/// The bounded CURRENT set, as a single hash-pinned target.
+///
+/// Same demotion `archive.json` performed for history, applied to the current
+/// set: `targets.json` sits on the update hot path, and a client resolving a
+/// pin reads four of its entries while carrying 20,139 `pkg-meta` hashes it
+/// never looks at (4.25 MiB against Common, 2026-09-21). Those hashes live
+/// here instead. See docs/design/repo.md, "`current.json`".
+///
+/// Transitional: the entries are written to BOTH this file and `targets.json`
+/// until no deployed client resolves a `pkg-meta` key against `targets.json`.
+/// Until they come out of `targets.json` the hot path still carries them, so
+/// publishing this file enables the saving rather than banking it.
+pub const CURRENT_FILE: &str = "metadata/current.json";
+
 /// Root-relative path (and TUF target key) of the registry-authored package
 /// sets pointer: `set name -> members`, hash-pinned inside `targets.json`
 /// like the pins pointers, but a near-verbatim copy of the registry's set
@@ -958,6 +972,7 @@ impl Repo {
 
         targets.version = next_version(&targets_path)?;
         targets.expires = far_future_expires();
+        sync_current_index(root, &mut targets)?;
         let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
         let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
         repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
@@ -1246,6 +1261,7 @@ impl Repo {
 
         targets.version = next_version(&targets_path)?;
         targets.expires = far_future_expires();
+        sync_current_index(root, &mut targets)?;
         let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
         let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
         repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
@@ -1751,11 +1767,20 @@ fn load_archive(root: &Path) -> Result<BTreeMap<String, TargetFile>, Error> {
 /// `{"schema":1,"targets":{<pkgs-key>:<TargetFile>, ..}}`. Deterministic
 /// (BTreeMap key order) so the hash is stable for a given history.
 fn archive_bytes(archive: &BTreeMap<String, TargetFile>) -> Result<Vec<u8>, Error> {
+    target_map_bytes(archive, ARCHIVE_FILE)
+}
+
+/// Serialize a `key -> TargetFile` map as a hash-pinned target document.
+///
+/// One shape for `archive.json` and `current.json` because they ARE one
+/// shape: a target map demoted out of `targets.json` behind a single hash.
+/// `load_archive` reads it back for either.
+fn target_map_bytes(map: &BTreeMap<String, TargetFile>, file: &str) -> Result<Vec<u8>, Error> {
     let mut targets = serde_json::Map::new();
-    for (k, tf) in archive {
+    for (k, tf) in map {
         let v = serde_json::to_value(tf).map_err(|e| Error::TufFormat {
-            path: PathBuf::from(ARCHIVE_FILE),
-            message: format!("serialize archive target {k}: {e}"),
+            path: PathBuf::from(file),
+            message: format!("serialize target {k}: {e}"),
         })?;
         targets.insert(k.clone(), v);
     }
@@ -1763,9 +1788,41 @@ fn archive_bytes(archive: &BTreeMap<String, TargetFile>) -> Result<Vec<u8>, Erro
     doc.insert("schema".to_string(), serde_json::Value::from(1u32));
     doc.insert("targets".to_string(), serde_json::Value::Object(targets));
     serde_json::to_vec(&serde_json::Value::Object(doc)).map_err(|e| Error::TufFormat {
-        path: PathBuf::from(ARCHIVE_FILE),
-        message: format!("serialize archive.json: {e}"),
+        path: PathBuf::from(file),
+        message: format!("serialize {file}: {e}"),
     })
+}
+
+/// Write [`CURRENT_FILE`] from the `pkgs/` entries `targets` carries, and
+/// hash-pin it as a target in the same role.
+///
+/// Derived from `targets` rather than from a caller-supplied set so the two
+/// cannot disagree: every path that adds, retracts or rewrites a current
+/// entry gets the file updated by construction, whatever it did to get there.
+fn sync_current_index(root: &Path, targets: &mut Targets) -> Result<(), Error> {
+    let current: BTreeMap<String, TargetFile> = targets
+        .targets
+        .iter()
+        .filter(|(k, _)| k.starts_with("pkgs/"))
+        .map(|(k, tf)| (k.clone(), tf.clone()))
+        .collect();
+    let bytes = target_map_bytes(&current, CURRENT_FILE)?;
+    let path = root.join(CURRENT_FILE);
+    repo_layout::atomic_write(&path, &bytes).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let mut hashes = BTreeMap::new();
+    hashes.insert("sha256".to_string(), sha256_hex(&bytes));
+    targets.targets.insert(
+        CURRENT_FILE.to_string(),
+        TargetFile {
+            length: bytes.len() as u64,
+            hashes,
+            custom: None,
+        },
+    );
+    Ok(())
 }
 
 /// Read the current pins from `provisional_pins.json` on disk as
@@ -2178,6 +2235,7 @@ fn roll_tuf_metadata(
         );
     }
 
+    sync_current_index(root, &mut targets)?;
     let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
     let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
     repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {

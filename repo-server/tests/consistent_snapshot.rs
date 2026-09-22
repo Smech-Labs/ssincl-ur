@@ -166,7 +166,7 @@ fn every_file_the_timestamp_pins_has_a_write_once_name() {
     publish(&repo, &signer, "zlib", "1.3");
 
     let names = walk_chain(&meta, &read(&meta.join("timestamp.json")));
-    for base in ["archive.json", "provisional_pins.json", "resolve-index"] {
+    for base in ["archive.json", "current.json", "provisional_pins.json", "resolve-index"] {
         assert!(
             names.iter().any(|n| n.ends_with(&format!(".{base}"))),
             "{base} missing from {names:?}"
