@@ -105,7 +105,51 @@ update  (hot):  timestamp -> snapshot -> targets(current)           # bounded, c
 search  (cold): ... + fetch archive.json, verify vs its pinned hash # unbounded, on demand
 ```
 
+Bounded is not the same as small, and the current set outgrew the hot path on its own; see "`current.json`" below.
+
 `archive.json` needs no separate signature or TUF role: its hash sits in the re-signed `targets.json` on every roll, so it inherits integrity (hash) and freshness / rollback-resistance (targets version bump + timestamp/snapshot) from the small signed role. This works within the four-role TUF model (`root`/`targets`/`snapshot`/`timestamp`); no delegated-targets support is required in `pkg-tuf`.
+
+### `current.json` -- the current set is one demotion short
+
+Splitting history out of `targets.json` bounded it; it did not make it small. Measured against `Sandcastle/Common`, 2026-09-21:
+
+| file | bytes | what the update path reads |
+|---|---|---|
+| `timestamp.json` | 477 | all of it |
+| `snapshot.json` | 479 | all of it |
+| `targets.json` | 4,254,156 | 4 entries of 20,143 |
+| `provisional_pins.json` | 69,952 | all of it |
+
+20,139 of those 20,143 entries are `pkgs/**/pkg-meta` hashes, and the update path never reads one: it resolves current from the pin file, and a client that goes on to install reads manifests through `metadata/resolve-index` (one 3.1 MiB target, all 20,139 manifests) rather than per key. So `pkg check-update` transfers 4.3 MB to read 70 KB.
+
+It pays that on **every roll**, and only on a roll -- the client's metadata cache short-circuits on an unmoved snapshot hash. The cost therefore lands exactly when the answer is "yes, there are updates", which is the wrong way round for the one command a timer runs. Measured cold at 31s against the CDN and 321s on a slow link, against 2.4s warm.
+
+The fix is the demotion this section already performed once. **The per-manifest hash map moves out of `targets.json` into `metadata/current.json`, a single hash-pinned target entry** -- structurally what `archive.json` did for history:
+
+```
+metadata/targets.json    ~2 KB    six entries: current.json, archive.json, pins.json,
+                                  provisional_pins.json, sets.json, resolve-index
+metadata/current.json    ~4.2 MB  every current N-V-R's pkg-meta hash
+```
+
+The hot path becomes bounded by the *number of metadata targets*, which is six, rather than by the size of the distribution:
+
+```
+update  (hot):   timestamp -> snapshot -> targets -> pins   # ~73 KB, was ~4.3 MB
+install (warm):  ... + resolve-index                        # one target, every manifest
+install (exact): ... + current.json                         # only to verify a pkg-meta by key
+search  (cold):  ... + archive.json                         # unbounded, on demand
+```
+
+**This stays inside the four-role TUF model.** `current.json` inherits integrity from its hash in the re-signed `targets.json`, and freshness plus rollback-resistance from the targets version bump and timestamp/snapshot -- the identical argument the archive split already makes. No delegated-targets support is required in `pkg-tuf`, and the hashed-bin escape hatch under "What's still open" stays unspent.
+
+**It is not a trade against the install path.** A `Facet::Full` command needs the per-manifest hashes and fetches them either way: 4.25 MB inside `targets.json` today, 2 KB plus 4.2 MB of `current.json` after. Net neutral there, 60x on the path that reads four entries.
+
+**Transition.** Same shape as the legacy-name transition under "Consistent snapshots", and for the same reason -- a deployed client resolves a `pkg-meta` key against `targets.json` and finds nothing once the keys move.
+
+- The writer publishes `current.json` *and* keeps the per-manifest entries in `targets.json`. New clients read `current.json`; old ones keep working and keep today's cost.
+- A client resolves a `pkg-meta` key in `current.json` first and falls back to `targets.json`. Both are hash-pinned by the same signed role, so the fallback gives up the saving and never integrity.
+- The entries come out of `targets.json` only once no deployed client needs them, which is what makes the saving real. Tracked under "What's still open".
 
 ### `pins.json` and `provisional_pins.json`
 
@@ -187,7 +231,7 @@ The fix is the TUF consistent-snapshot rule, which every root this project write
 - `<N>.root.json` -- unchanged; roots were already versioned.
 - `<V>.snapshot.json` -- `V` is the version `timestamp.json` records under its `snapshot.json` meta entry.
 - `<V>.targets.json` -- `V` is the version `snapshot.json` records under its `targets.json` meta entry.
-- **A target whose key can name different bytes over time** is stored at `<dir>/<sha256>.<basename>`, where `<sha256>` is the hash its `targets.json` entry carries. Today that is every `metadata/` target: `pins.json`, `provisional_pins.json`, `archive.json`, `sets.json`, `resolve-index`. The target **key** is unchanged (`metadata/archive.json`); only the path it is fetched from changes. Code that matches on target keys sees no difference.
+- **A target whose key can name different bytes over time** is stored at `<dir>/<sha256>.<basename>`, where `<sha256>` is the hash its `targets.json` entry carries. Today that is every `metadata/` target: `pins.json`, `provisional_pins.json`, `archive.json`, `current.json`, `sets.json`, `resolve-index`. The target **key** is unchanged (`metadata/archive.json`); only the path it is fetched from changes. Code that matches on target keys sees no difference.
 - **A target that is already write-once is fetched at its key.** `pkgs/**/pkg-meta` is path-immutable, and `data/` is content-addressed, so neither needs a prefix or a second copy.
 
 **Writing a roll.** Every new write-once file (payloads, manifests, hash-named targets, `<V>.targets.json`, `<V>.snapshot.json`, any new `<N>.root.json`) goes down via tmp + fsync + rename first; `timestamp.json` goes last. Writing a versioned or hash-named path that already exists with different bytes is an error, on the same terms as path immutability. Versions strictly increase per roll, so this can only fire on a bug.
@@ -315,7 +359,7 @@ Clients are dumb -- they fetch static files over HTTPS and verify locally. Two p
 1. Fetch `metadata/timestamp.json`, verify against the local trust root; follow `<V>.snapshot.json` -> `<V>.targets.json` (see "Consistent snapshots").
 2. Resolve "current" from the pin files, preferring `pins.json` (release-signed) over `provisional_pins.json` (stage-signed); if neither is present, derive current from `targets.json`. Each pin file is fetched at its hash-named path and hash-checked against its entry in the verified `targets.json` before use.
 3. Following a pin is symmetric: move to the current `N-V-R` whether it is higher or lower than what is installed. A pin resolving below the installed version is a normal move, not refused.
-4. Fetch the resolved `pkg-meta`; verify its hash from `targets.json` (current set) + the signature inside the manifest.
+4. Fetch the resolved `pkg-meta`; verify its hash from `current.json` (falling back to `targets.json` during the transition) + the signature inside the manifest.
 5. For each `payload.sha256` referenced, fetch `data/<sha[:2]>/<sha[2:4]>/<sha>` via `pkg-fetch-blob`; the streaming verifier ensures the body hashes to the URL's sha before pkg-payload extracts.
 
 **History-spanning (cold path):** cross-version search, audit, provenance, or install/rollback to a specific *non-current* `N-V-R` additionally fetch `archive.json`, verify it against its pinned hash in `targets.json`, and resolve the wanted key there before step 4.
@@ -325,6 +369,7 @@ No "list packages" endpoint, no "search" endpoint on the server. Catalog metadat
 ## What's still open
 
 - **`archive.json` regeneration cost.** The current set stays bounded, but `archive.json` is rewritten as history grows (an O(all-history) producer-side write, off the client hot path). Mitigations, cheapest first: regenerate lazily / on a cadence rather than every publish; make it append-structured. If either `archive.json` regeneration or the current-`targets.json` re-sign becomes too costly, the scaling escape hatch is TUF **hashed-bin delegation** in `pkg-tuf` (shard history by name-hash so each publish touches one small bin). Gated on measurement; `pkg-tuf` has no delegation support today.
+- **Retiring the per-manifest entries in `targets.json`.** The writer stops duplicating `pkgs/**/pkg-meta` into `targets.json` once every deployed client resolves those keys in `current.json`. Until then the hot path still carries the 4.25 MB it is meant to shed, so this is the step that banks the change rather than merely enabling it.
 - **Provisional-to-final handoff.** When a release signer first publishes `pins.json` for a repo that already carries `provisional_pins.json`, both may coexist; clients prefer `pins.json`. Whether the provisional file is then retired or kept as a stage-tier record is a producer-policy decision; see [`stage-repo.md`](stage-repo.md).
 - **Per-pkg `versions.json` index.** Largely subsumed by `pins.json` + `archive.json`; see the "Future" section above. Concrete acceptance criteria TBD only if reintroduced.
 - **Retiring the legacy metadata names.** The writer stops writing unprefixed `snapshot.json` / `targets.json` / `metadata/` targets, and the client drops its 404 fallback, once every deployed client reads the consistent-snapshot names. The official repo server should never serve a client old enough to need them; the local repos are the only reason the transition exists.
