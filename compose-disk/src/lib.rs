@@ -161,6 +161,9 @@ pub struct DiskImageSpec {
     pub root_compression: String,
     /// Where the image is written. See [`ImageTarget`].
     pub target: ImageTarget,
+    /// The selection roots the image records as its operator's intent: the
+    /// descriptor's `[packages].needed`. Empty records none.
+    pub roots: compose_core::Roots,
 }
 
 impl Default for DiskImageSpec {
@@ -178,6 +181,7 @@ impl Default for DiskImageSpec {
             root: RootShape::WritableExt4,
             root_compression: DEFAULT_ROOT_COMPRESSION.to_string(),
             target: ImageTarget::File,
+            roots: compose_core::Roots::default(),
         }
     }
 }
@@ -247,6 +251,7 @@ pub struct DiskImageComposer<'r, 's> {
     pub root: RootShape,
     pub root_compression: String,
     pub target: ImageTarget,
+    pub roots: compose_core::Roots,
     staging_dir: PathBuf,
     /// Where `finalize` writes the raw image: a sibling of `staging_dir`, so
     /// it is never nested inside the tree being imaged. Same rule as
@@ -293,6 +298,7 @@ pub fn open<'r, 's>(
         root: spec.root,
         root_compression: spec.root_compression,
         target: spec.target,
+        roots: spec.roots,
         output,
         staging_dir: staging_dir.to_path_buf(),
         repo,
@@ -682,7 +688,8 @@ impl Composer for DiskImageComposer<'_, '_> {
         compose_core::extract_closure(closure, self.repo, self.store, &self.staging_dir)?;
         // Files alone are not packages. Without this the guest's own `pkg` sees
         // an empty system and has no baseline to upgrade from.
-        compose_core::record_installed(&self.staging_dir, closure, self.repo)
+        compose_core::record_installed(&self.staging_dir, closure, self.repo)?;
+        compose_core::record_roots(&self.staging_dir, &self.roots)
     }
 
     fn apply_drops(&mut self, _closure: &Closure) -> Result<(), compose_core::Error> {

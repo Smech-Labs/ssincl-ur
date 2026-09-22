@@ -95,6 +95,26 @@ fn the_staged_half_of_the_pipeline_runs() {
     assert!(c.finalize().is_err());
 }
 
+/// The descriptor's `[packages].needed` is what an installed system's `pkg`
+/// reads as intent. Without it `pkg autoremove` refuses to act and `pkg list`
+/// cannot tell an ask from a dependency.
+#[test]
+fn the_spec_roots_are_recorded_in_the_staged_tree() {
+    use compose_core::{Closure, Composer, Roots};
+
+    let t = tempfile::tempdir().unwrap();
+    let repo = RepoIndex::new();
+    let mut roots = Roots::default();
+    roots.add_set("sys");
+    roots.add_package("openssh/server");
+    let mut c = open(DiskImageSpec { roots, ..spec() }, t.path(), &repo, &NoStore);
+    c.write_files(&Closure::default()).unwrap();
+    let text =
+        std::fs::read_to_string(t.path().join(compose_core::STATE_DIR).join("roots.toml")).unwrap();
+    assert!(text.contains("\"sys\""), "{text}");
+    assert!(text.contains("\"openssh/server\""), "{text}");
+}
+
 // An Online request against a tree that has never booted has nothing to do;
 // the live-system run is pkg-install's path, not a composition's.
 #[test]
