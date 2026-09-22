@@ -126,6 +126,74 @@ pub fn prune_targets_if_due(dir: &Path) -> Option<(usize, u64)> {
     Some(sweep_expired(dir, now, TARGET_TTL))
 }
 
+/// Drop metadata-cache entries untouched for longer than [`TARGET_TTL`], at
+/// most once per [`TARGET_PRUNE_EVERY`]. Returns `(entries, bytes)` when a
+/// sweep actually ran.
+///
+/// The metadata cache needs its own sweep because nothing else can collect
+/// it. A target entry is content-addressed and shared by every repo that
+/// pins those bytes; a metadata entry is keyed on `(base_url, target_key)`,
+/// so every base URL a command ever names gets its own `snapshot.json` and
+/// `targets.json` and keeps them forever. That is bounded by how many repos
+/// an operator configures -- and unbounded for anything that mints a URL per
+/// run. A cache holding 7,439 base URLs for 8 real repos is what this is for.
+///
+/// Entries are re-fetchable in one GET, so expiring a live one costs the
+/// same single request the target sweep's does.
+pub fn prune_metadata_if_due(dir: &Path) -> Option<(usize, u64)> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let stamp = dir.join(".last-prune");
+    let now = std::time::SystemTime::now();
+    if let Ok(m) = stamp.metadata().and_then(|m| m.modified()) {
+        if now.duration_since(m).unwrap_or_default() < TARGET_PRUNE_EVERY {
+            return None;
+        }
+    }
+    if std::fs::write(&stamp, b"").is_err() {
+        return None;
+    }
+    Some(sweep_flat_expired(dir, now, TARGET_TTL))
+}
+
+/// The metadata sweep's walk: one flat directory, and the `.json` sidecar is
+/// what decides. Removing the sidecar first means a torn sweep leaves an
+/// orphaned `.bin` that the next one collects, never a sidecar promising
+/// bytes that are gone -- the same ordering argument `MetadataCache::store`
+/// makes in the other direction.
+fn sweep_flat_expired(
+    dir: &Path,
+    now: std::time::SystemTime,
+    ttl: std::time::Duration,
+) -> (usize, u64) {
+    let (mut n, mut freed) = (0usize, 0u64);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (n, freed);
+    };
+    for e in entries.flatten() {
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let Ok(meta) = e.metadata() else { continue };
+        let Ok(m) = meta.modified() else { continue };
+        if now.duration_since(m).unwrap_or_default() <= ttl {
+            continue;
+        }
+        let bin = path.with_extension("bin");
+        let bin_len = bin.metadata().map(|m| m.len()).unwrap_or(0);
+        if std::fs::remove_file(&path).is_ok() {
+            n += 1;
+            freed += meta.len();
+            if std::fs::remove_file(&bin).is_ok() {
+                freed += bin_len;
+            }
+        }
+    }
+    (n, freed)
+}
+
 /// The walk itself, with the clock and TTL passed in so it is testable
 /// without waiting a month.
 fn sweep_expired(dir: &Path, now: std::time::SystemTime, ttl: std::time::Duration) -> (usize, u64) {
@@ -343,6 +411,68 @@ mod tests {
             )
             .unwrap();
         assert_eq!(prune_targets_if_due(dir), Some((1, 14)));
+    }
+
+    fn meta_entry_at(dir: &Path, slug: &str, age: std::time::Duration) {
+        std::fs::create_dir_all(dir).unwrap();
+        let json = dir.join(format!("{slug}.json"));
+        let bin = dir.join(format!("{slug}.bin"));
+        std::fs::write(&json, b"{}").unwrap();
+        std::fs::write(&bin, b"0123456789").unwrap();
+        let when = std::time::SystemTime::now() - age;
+        for p in [&json, &bin] {
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(when))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn the_metadata_sweep_drops_both_files_of_an_expired_entry() {
+        // 7,439 base URLs accumulated for 8 real repos, because every base URL
+        // a command ever names keeps its own snapshot.json and targets.json
+        // and nothing collected them.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        meta_entry_at(dir, "dead", TARGET_TTL * 2);
+        meta_entry_at(dir, "live", TARGET_TTL / 2);
+        let (n, freed) = prune_metadata_if_due(dir).expect("a sweep was due");
+        assert_eq!(n, 1);
+        assert_eq!(freed, 12, "both the sidecar and its payload are counted");
+        assert!(!dir.join("dead.json").exists());
+        assert!(!dir.join("dead.bin").exists(), "the payload goes with its sidecar");
+        assert!(dir.join("live.json").exists());
+        assert!(dir.join("live.bin").exists());
+    }
+
+    #[test]
+    fn an_orphaned_payload_does_not_stop_the_metadata_sweep() {
+        // A torn sweep removes the sidecar and leaves the .bin; the next one
+        // must still count the entry rather than fail on the missing file.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        meta_entry_at(dir, "torn", TARGET_TTL * 2);
+        std::fs::remove_file(dir.join("torn.bin")).unwrap();
+        assert_eq!(prune_metadata_if_due(dir), Some((1, 2)));
+    }
+
+    #[test]
+    fn the_metadata_sweep_runs_at_most_once_a_day() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        meta_entry_at(dir, "one", TARGET_TTL * 2);
+        assert_eq!(prune_metadata_if_due(dir), Some((1, 12)));
+        meta_entry_at(dir, "two", TARGET_TTL * 2);
+        assert_eq!(prune_metadata_if_due(dir), None, "the stamp file holds off a second sweep");
+    }
+
+    #[test]
+    fn a_missing_metadata_cache_is_nothing_to_collect() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(prune_metadata_if_due(&tmp.path().join("never-created")), None);
     }
 
     #[test]

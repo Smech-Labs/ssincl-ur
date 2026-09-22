@@ -88,6 +88,7 @@ impl MetadataCache {
     /// `None` as "not cached" and go to the network; nothing here is fatal.
     pub fn load(&self, base_url: &str, target_key: &str) -> Option<CachedTarget> {
         let (meta_path, bin_path) = self.paths(base_url, target_key);
+        let meta_path_kept = meta_path.clone();
         let meta: serde_json::Value =
             serde_json::from_slice(&std::fs::read(meta_path).ok()?).ok()?;
         if meta.get("schema")?.as_u64()? != CACHE_SCHEMA {
@@ -113,6 +114,15 @@ impl MetadataCache {
         // trust the pairing.
         if hex::encode(Sha256::digest(&entry.bytes)) != entry.target_sha256 {
             return None;
+        }
+        // A hit is what keeps an entry alive against the sweep, which expires
+        // on mtime. Unconditional, unlike the target cache's halfway rule: a
+        // command loads a couple of entries per repo, not 19,000 manifests,
+        // so there is no write storm to avoid. Best-effort -- a read-only
+        // cache is still a usable one.
+        let now = std::time::SystemTime::now();
+        if let Ok(f) = std::fs::File::options().write(true).open(&meta_path_kept) {
+            let _ = f.set_times(std::fs::FileTimes::new().set_modified(now));
         }
         Some(entry)
     }
@@ -165,6 +175,29 @@ mod tests {
             target_sha256: hex::encode(Sha256::digest(bytes)),
             bytes: bytes.to_vec(),
         }
+    }
+
+    #[test]
+    fn a_hit_refreshes_the_entry_against_the_sweep() {
+        // The metadata sweep expires on mtime, so a repo that is cache-hit
+        // every day must not age out from under an operator who never stopped
+        // using it.
+        let dir = tempfile::tempdir().unwrap();
+        let c = MetadataCache::new(dir.path());
+        let e = entry(b"hello");
+        c.store(&e).unwrap();
+        let slug = MetadataCache::slug(&e.base_url, &e.target_key);
+        let meta_path = dir.path().join(format!("{slug}.json"));
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&meta_path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        assert!(c.load(&e.base_url, &e.target_key).is_some());
+        let after = meta_path.metadata().unwrap().modified().unwrap();
+        assert!(after > old, "a hit must move the sidecar's mtime forward");
     }
 
     #[test]

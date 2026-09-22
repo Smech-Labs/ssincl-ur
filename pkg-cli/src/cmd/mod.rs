@@ -173,6 +173,20 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
     // After the command, including a failed one: a set that was verified was
     // verified, and the reason the command failed is usually not the repo.
     crate::common::record_trusted_versions();
+    // Here rather than beside the target sweep: that one runs only when a
+    // command builds an index, and the metadata cache is written by commands
+    // that never build one.
+    if let Some((n, bytes)) = crate::common::cache::prune_metadata_if_due(
+        &crate::common::cache::metadata_dir(),
+    ) {
+        crate::common::verbose::log(
+            1,
+            format!(
+                "metadata cache: pruned {n} expired entry(s), {}",
+                crate::common::units::bytes(bytes)
+            ),
+        );
+    }
     // Whatever happened, the terminal goes back to the operator with no
     // half-drawn line on it.
     crate::common::progress::clear();
