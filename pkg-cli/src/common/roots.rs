@@ -39,6 +39,22 @@ pub fn add_roots(ctx: &Ctx, set_roots: &[String], package_roots: &[String]) -> R
         .map_err(|e| Error::State(e.to_string()))
 }
 
+/// The roots a list of install specs records, spelled the way `pkg install`
+/// records them: `+name` as the bare set name, anything else as the package
+/// name or coordinate with any `=version` dropped. A composition's
+/// `[packages].needed` goes through this so an installed image carries the
+/// same intent an install on the running system would have left.
+pub fn roots_of(specs: &[String]) -> Roots {
+    let mut roots = Roots::default();
+    for s in specs {
+        match pkg_set::set_ref_name(s) {
+            Some(set) => roots.add_set(set),
+            None => roots.add_package(s.split('=').next().unwrap_or(s)),
+        };
+    }
+    roots
+}
+
 /// Drop the given set names and package names from the selection roots. Returns
 /// which of each were actually present (so the caller can report a no-op) --
 /// read under the store lock, so it never claims a root a concurrent process
@@ -190,6 +206,17 @@ pub fn emptied_package_roots(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn roots_of_spells_specs_the_way_install_records_them() {
+        let specs: Vec<String> = ["+sys", "openssh/server", "pkg=1.2-3"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        let r = super::roots_of(&specs);
+        assert_eq!(r.sets().collect::<Vec<_>>(), vec!["sys"]);
+        assert_eq!(r.packages().collect::<Vec<_>>(), vec!["openssh/server", "pkg"]);
+    }
+
     use super::*;
     use crate::common::chain::{ChainRepo, Pins};
     use pkg_resolve::RepoIndex;

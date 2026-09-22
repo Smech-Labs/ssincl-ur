@@ -688,6 +688,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                     "hybrid" => compose_disk::Firmware::Hybrid,
                     _ => compose_disk::Firmware::Uefi,
                 },
+                roots: crate::common::roots::roots_of(&closure),
                 ..compose_disk::DiskImageSpec::default()
             };
             image_with_format(
