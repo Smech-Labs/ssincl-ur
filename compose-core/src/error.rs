@@ -58,7 +58,7 @@ pub enum Error {
     PayloadExtract(#[source] pkg_payload::Error),
 
     /// Writing the composed tree's package database failed during
-    /// [`crate::record_installed`].
+    /// [`crate::record_installed`] or [`crate::record_roots`].
     #[error("package state at {path}: {detail}")]
     State {
         path: std::path::PathBuf,

@@ -903,6 +903,7 @@ dependencies = [
  "pkg-resolve",
  "pkg-sign",
  "pkg-state",
+ "tempfile",
  "thiserror 2.0.18",
  "triggers-core",
  "triggers-runner",

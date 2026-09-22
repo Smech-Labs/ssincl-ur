@@ -24,7 +24,7 @@ use std::path::Path;
 
 use pkg_format::Manifest;
 
-use crate::{Closure, Error, RepoIndex, Selected};
+use crate::{Closure, Error, RepoIndex, Roots, Selected};
 
 /// Where the guest's own `pkg` looks for its package database.
 ///
@@ -41,12 +41,9 @@ pub const STATE_DIR: &str = "var/lib/pkg";
 /// produced. Anything else and the guest's first `upgrade` would be diffing
 /// against a database written by a second, subtly different writer.
 ///
-/// What is NOT recorded: selection roots. Those are the operator's explicit
-/// asks (`[packages].needed`), and a [`Closure`] has already flattened them
-/// away -- by the time it reaches a composer, "asked for" and "pulled in" are
-/// the same thing. The consequence is bounded and safe: `pkg autoremove`
-/// refuses to act on an empty roots file rather than treating everything as an
-/// orphan. Threading roots through needs a descriptor-level change.
+/// Selection roots are not recorded here: a [`Closure`] has already flattened
+/// "asked for" and "pulled in" into one list. The caller that still has the
+/// descriptor's `[packages].needed` records them with [`record_roots`].
 pub fn record_installed(staging: &Path, closure: &Closure, repo: &RepoIndex) -> Result<(), Error> {
     let root = staging.join(STATE_DIR);
     std::fs::create_dir_all(&root).map_err(|e| Error::State {
@@ -65,6 +62,38 @@ pub fn record_installed(staging: &Path, closure: &Closure, repo: &RepoIndex) -> 
         txn.add(manifest.clone()).map_err(state_err)?;
     }
     txn.commit().map_err(state_err)
+}
+
+/// Record `roots` as the selection roots of the tree at `staging`.
+///
+/// Without them the guest cannot tell what its operator asked for from what
+/// was pulled in: `pkg list` has no intent to collapse onto and `pkg
+/// autoremove` refuses to act. Merged rather than replaced, so a second call
+/// against the same tree only adds.
+pub fn record_roots(staging: &Path, roots: &Roots) -> Result<(), Error> {
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let root = staging.join(STATE_DIR);
+    std::fs::create_dir_all(&root).map_err(|e| Error::State {
+        path: root.clone(),
+        detail: e.to_string(),
+    })?;
+    let state_err = |e: pkg_state::Error| Error::State {
+        path: root.clone(),
+        detail: e.to_string(),
+    };
+    let mut state = pkg_state::open(&root).map_err(state_err)?;
+    state
+        .update_roots(|r| {
+            for s in roots.sets() {
+                r.add_set(s);
+            }
+            for p in roots.packages() {
+                r.add_package(p);
+            }
+        })
+        .map_err(state_err)
 }
 
 /// The install set plus the new side of each upgrade -- exactly what
@@ -123,6 +152,32 @@ mod tests {
             .collect();
         assert!(!names.contains(&"gone-1".to_string()), "{names:?}");
         assert!(!names.contains(&"b-1".to_string()), "{names:?}");
+    }
+
+    /// Read back through pkg-state, the same reader the guest's `pkg` uses, so
+    /// a path or format drift fails here rather than on an installed disk.
+    #[test]
+    fn roots_land_where_the_guest_reads_them_and_merge() {
+        let d = tempfile::tempdir().unwrap();
+        let mut first = Roots::default();
+        first.add_set("sys");
+        first.add_package("openssh/server");
+        record_roots(d.path(), &first).unwrap();
+        let mut second = Roots::default();
+        second.add_package("pkg");
+        record_roots(d.path(), &second).unwrap();
+
+        let state = pkg_state::open(&d.path().join(STATE_DIR)).unwrap();
+        let r = state.roots();
+        assert_eq!(r.sets().collect::<Vec<_>>(), vec!["sys"]);
+        assert_eq!(r.packages().collect::<Vec<_>>(), vec!["openssh/server", "pkg"]);
+    }
+
+    #[test]
+    fn empty_roots_write_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        record_roots(d.path(), &Roots::default()).unwrap();
+        assert!(!d.path().join(STATE_DIR).exists());
     }
 
     fn sel(name: &str, version: &str) -> Selected {

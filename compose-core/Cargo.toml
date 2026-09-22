@@ -19,3 +19,6 @@ pkg-state = { path = "../pkg-state" }
 triggers-core = { path = "../triggers-core" }
 triggers-runner = { path = "../triggers-runner" }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
