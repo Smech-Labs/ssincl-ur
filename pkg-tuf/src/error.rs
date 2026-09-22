@@ -8,6 +8,12 @@ pub enum Error {
     #[error("json parse error: {0}")]
     Json(#[from] serde_json::Error),
 
+    /// A demoted target map (`current.json`, `archive.json`) that cannot be
+    /// read as one. Distinct from [`Error::Json`]: the bytes may be valid JSON
+    /// and still not describe a target map.
+    #[error("target map malformed: {0}")]
+    TargetMapMalformed(String),
+
     #[error("unexpected role type: expected {expected}, got {got}")]
     WrongRoleType { expected: &'static str, got: String },
 

@@ -29,6 +29,7 @@
 
 pub mod canonical_json;
 mod chain;
+mod current;
 mod de;
 mod envelope;
 mod error;
@@ -42,6 +43,7 @@ mod snapshot;
 mod target;
 
 pub use chain::{Verified, verify_chain};
+pub use current::{CURRENT_TARGET_KEY, current_set, is_pkg_meta_key, parse_target_map};
 pub use envelope::{Sig, Signed};
 pub use error::Error;
 pub use expiry::{check_not_expired, parse_expires};
