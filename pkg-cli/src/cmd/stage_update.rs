@@ -119,13 +119,7 @@ pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
             .cloned()
             .collect::<Vec<_>>(),
     );
-    let mut fetched = 0usize;
-    let mut fetched_bytes = 0u64;
-    for (sha, _) in &missing {
-        let n = stage_one(&*store, &dir, sha)?;
-        fetched += 1;
-        fetched_bytes += n;
-    }
+    let (fetched, fetched_bytes) = stage_all(&*store, &dir, &missing)?;
     report_plan(ctx, fetched, wanted.len(), fetched_bytes, false);
     Ok(())
 }
@@ -265,8 +259,74 @@ fn file_sha256(path: &std::path::Path) -> Option<String> {
 /// even that, at the cost of a syscall dependency here). It is inert: it does
 /// not sit at any blob's path, so nothing will ever read it or mistake it for
 /// a staged payload.
+/// How many blobs are pulled at once.
+///
+/// One at a time leaves the link idle between requests and, worse, lets a
+/// single large payload block every small one behind it: a measured upgrade
+/// spent 104 of its 175 download seconds on one blob while 17 others waited.
+/// The uplink also gives more in aggregate than any one flow -- the mirror
+/// pushes over 16 streams for exactly that reason (repo-server STATUS).
+///
+/// Four rather than sixteen because this is a client, not a bulk push: it is
+/// enough to keep the pipe busy and to stop one big blob serializing the rest,
+/// without a single `pkg upgrade` opening a burst of connections at a repo
+/// that is serving everyone else too.
+const FETCH_STREAMS: usize = 4;
+
+/// Stage every missing blob, [`FETCH_STREAMS`] at a time.
+///
+/// Work-stealing off one counter rather than a fixed split: payload sizes
+/// differ by orders of magnitude, so a static chunking leaves whichever worker
+/// drew the kernel running alone at the end -- the exact serialization this
+/// exists to remove.
+///
+/// The first error wins and the rest are dropped. Each blob is verified and
+/// atomically written by [`stage_one`], so a failed run leaves the ones that
+/// finished staged and nothing half-written.
+fn stage_all(
+    store: &(dyn PayloadStore + Sync),
+    dir: &std::path::Path,
+    missing: &[(String, u64)],
+) -> Result<(usize, u64), Error> {
+    let n = missing.len();
+    if n <= 1 {
+        let mut bytes = 0u64;
+        for (sha, _) in missing {
+            bytes += stage_one(store, dir, sha)?;
+        }
+        return Ok((n, bytes));
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = FETCH_STREAMS.min(n);
+    let results: Vec<Result<u64, Error>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine: Vec<Result<u64, Error>> = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= n {
+                            return mine;
+                        }
+                        mine.push(stage_one(store, dir, &missing[i].0));
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("stage worker panicked"))
+            .collect()
+    });
+    let mut bytes = 0u64;
+    for r in results {
+        bytes += r?;
+    }
+    Ok((n, bytes))
+}
+
 fn stage_one(
-    store: &dyn PayloadStore,
+    store: &(dyn PayloadStore + Sync),
     dir: &std::path::Path,
     sha256: &str,
 ) -> Result<u64, Error> {

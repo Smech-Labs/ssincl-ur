@@ -76,7 +76,7 @@ impl FilesystemStore {
 /// a corrupt staged file fails the transaction rather than installing.
 pub struct StagedStore {
     pub staged: FilesystemStore,
-    pub fallback: Box<dyn PayloadStore>,
+    pub fallback: Box<dyn PayloadStore + Sync>,
 }
 
 impl PayloadStore for StagedStore {

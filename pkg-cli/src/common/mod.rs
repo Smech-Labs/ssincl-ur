@@ -43,7 +43,7 @@ use crate::cmd::{Ctx, Error};
 /// pkg-install consumes both as `&dyn PayloadStore`; the caller
 /// boxes the chosen variant so the engine doesn't care which
 /// transport landed the bytes.
-pub fn payload_store_for(ctx: &Ctx) -> Result<Box<dyn PayloadStore>, Error> {
+pub fn payload_store_for(ctx: &Ctx) -> Result<Box<dyn PayloadStore + Sync>, Error> {
     let inner = payload_store_uncached(ctx)?;
     // Blobs staged by `pkg stage-update` short-circuit the fetch. The
     // directory only exists if something deliberately populated it, so this
@@ -60,7 +60,7 @@ pub fn payload_store_for(ctx: &Ctx) -> Result<Box<dyn PayloadStore>, Error> {
 
 /// The store without the staged-blob layer: what actually reaches the repo.
 /// `stage-update` populates the cache and so must not read from it.
-pub fn payload_store_uncached(ctx: &Ctx) -> Result<Box<dyn PayloadStore>, Error> {
+pub fn payload_store_uncached(ctx: &Ctx) -> Result<Box<dyn PayloadStore + Sync>, Error> {
     let urls = blob_urls(ctx);
     if urls.is_empty() {
         // Every configured local repo, in chain order, not just the first: a
