@@ -66,6 +66,9 @@ impl pkg_install::ManifestSource for FullManifests<'_> {
                 // key with another artifact is not this one, so keep looking
                 // rather than handing back the first hit.
                 Ok(Some(m)) if m.payload.sha256 == selected.digest => {
+                    if let RepoSrc::Remote { url, .. } = src {
+                        super::store::note_origin(&selected.digest, url);
+                    }
                     return Some(Cow::Owned(m));
                 }
                 Ok(_) => {}

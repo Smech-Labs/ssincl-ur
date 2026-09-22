@@ -80,9 +80,9 @@ pub fn payload_store_uncached(ctx: &Ctx) -> Result<Box<dyn PayloadStore + Sync>,
     }
     let mut stores = Vec::with_capacity(urls.len());
     for url in urls {
-        stores.push(
-            pkg_fetch_blob::HttpStore::new(url).map_err(|e| Error::InvalidArg(e.to_string()))?,
-        );
+        let store = pkg_fetch_blob::HttpStore::new(url.clone())
+            .map_err(|e| Error::InvalidArg(e.to_string()))?;
+        stores.push((url, store));
     }
     let remote = store::MultiHttpStore { stores };
     // `--repo-url` overrides the configured set, so this only ever sees the

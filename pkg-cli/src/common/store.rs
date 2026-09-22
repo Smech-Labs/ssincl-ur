@@ -19,8 +19,10 @@
 //! Until then the failure mode is bounded and visible: staged bytes for a
 //! plan that was never applied sit there until pruned.
 
+use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use pkg_install::PayloadStore;
 
@@ -189,14 +191,51 @@ impl PayloadStore for BundleStore {
     }
 }
 
+/// Payload digest -> the URL of the repo whose manifest named it.
+///
+/// A blob lives in the repo that published its manifest, and every apply reads
+/// that manifest (`FullManifests::full`) before it fetches the blob. Without
+/// this, a chain probed in order paid one 404 from Base -- half a second of
+/// TLS round trip -- for every blob that lives in Common.
+static ORIGINS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// Record that `url`'s manifest names payload `sha256`.
+pub fn note_origin(sha256: &str, url: &str) {
+    if let Ok(mut m) = ORIGINS.lock() {
+        m.insert(sha256.to_string(), url.trim_end_matches('/').to_string());
+    }
+}
+
+fn origin(sha256: &str) -> Option<String> {
+    ORIGINS.lock().ok()?.get(sha256).cloned()
+}
+
+/// One HTTP store per remote repo, each beside the URL it was built from.
 pub struct MultiHttpStore {
-    pub stores: Vec<pkg_fetch_blob::HttpStore>,
+    pub stores: Vec<(String, pkg_fetch_blob::HttpStore)>,
+}
+
+impl MultiHttpStore {
+    /// The origin repo first, then the rest in chain order. The origin is a
+    /// hint, not a filter: a blob it does not serve still falls through.
+    fn probe_order(&self, origin: Option<&str>) -> Vec<usize> {
+        let first = origin.and_then(|o| {
+            self.stores
+                .iter()
+                .position(|(url, _)| url.trim_end_matches('/') == o)
+        });
+        first
+            .into_iter()
+            .chain((0..self.stores.len()).filter(|i| Some(*i) != first))
+            .collect()
+    }
 }
 
 impl PayloadStore for MultiHttpStore {
     fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
         let mut last_err = None;
-        for (i, store) in self.stores.iter().enumerate() {
+        for i in self.probe_order(origin(sha256).as_deref()) {
+            let store = &self.stores[i].1;
             match store.open(sha256) {
                 Ok(r) => {
                     blob(sha256, &format!("repo-url #{i}"));
@@ -350,12 +389,91 @@ mod tests {
     // backoff schedule here re-proving what these tests already arranged.
     fn unreachable_remote() -> MultiHttpStore {
         MultiHttpStore {
-            stores: vec![
+            stores: vec![(
+                "http://127.0.0.1:9/".to_string(),
                 pkg_fetch_blob::HttpStore::new("http://127.0.0.1:9/".to_string())
                     .unwrap()
                     .with_retries(0),
-            ],
+            )],
         }
+    }
+
+    fn two_repos() -> MultiHttpStore {
+        let store = |url: &str| {
+            (
+                url.to_string(),
+                pkg_fetch_blob::HttpStore::new(url.to_string()).unwrap(),
+            )
+        };
+        MultiHttpStore {
+            stores: vec![store("http://repo.invalid/Base"), store("http://repo.invalid/Common/")],
+        }
+    }
+
+    #[test]
+    fn a_blob_is_asked_of_its_origin_repo_first() {
+        let s = two_repos();
+        assert_eq!(s.probe_order(Some("http://repo.invalid/Common")), vec![1, 0]);
+    }
+
+    #[test]
+    fn an_unknown_origin_keeps_chain_order() {
+        let s = two_repos();
+        assert_eq!(s.probe_order(None), vec![0, 1]);
+        assert_eq!(s.probe_order(Some("http://elsewhere.invalid")), vec![0, 1]);
+    }
+
+    /// A one-status HTTP server on loopback, counting the requests it answers.
+    fn serve(status: &'static str, body: &'static [u8]) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { return };
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                    if line == "\r\n" {
+                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let head = format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = conn.write_all(head.as_bytes());
+                        let _ = conn.write_all(body);
+                    }
+                    line.clear();
+                }
+            }
+        });
+        (url, hits)
+    }
+
+    /// The failure this pins: every Common blob cost a 404 from Base first,
+    /// because the chain was probed in order and nothing said where it lived.
+    #[test]
+    fn a_blob_with_a_noted_origin_never_asks_the_other_repo() {
+        let (base, base_hits) = serve("404 Not Found", b"");
+        let (common, common_hits) = serve("200 OK", b"payload");
+        let store = |url: &str| (url.to_string(), pkg_fetch_blob::HttpStore::new(url.to_string()).unwrap().with_retries(0));
+        let s = MultiHttpStore { stores: vec![store(&base), store(&common)] };
+        let sha = "cd".repeat(32);
+        note_origin(&sha, &common);
+        // Opened, not read: the body is not the digest's bytes, so reading it
+        // would fail verification, and the request counts are the point.
+        assert!(s.open(&sha).is_ok());
+        assert_eq!(base_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(common_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_noted_origin_is_read_back_without_its_trailing_slash() {
+        let sha = "ab".repeat(32);
+        note_origin(&sha, "http://repo.invalid/Common/");
+        assert_eq!(origin(&sha).as_deref(), Some("http://repo.invalid/Common"));
     }
 
     #[test]
