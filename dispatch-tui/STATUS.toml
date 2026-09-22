@@ -3,8 +3,26 @@ api_stable = false
 spec = "docs/components/dispatch-tui.md"
 progress_pct = 92
 last_invocation_works = true
-last_updated = "2026-09-19"
+last_updated = "2026-09-22"
 notes = """
+2026-09-22 (tokens tab; maintainer-asked during the first packaged deploy,
+build-ur): tab 7 mints a long-lived API token from keys/auth.seed -- the
+credential pasted into dispatch-web's token bar, or handed to a test host --
+without remembering `dispatch token-mint`'s flags. Role (picked by first
+letter or cycled with space), sub, name, email, days (default 100, as the
+CLI). Same refusals as the CLI: empty sub, a tester sub that is not a host
+name; admin/curator without name+email mints with the same "cannot approve a
+promotion" warning. The form owns the keyboard, so on this tab digits and
+`q` are input; only Tab and Esc (clear result, then quit) keep their
+console-wide meaning. The token is printed unpadded on its own line so a
+terminal selection copies exactly it. Any edit withdraws a displayed token.
+
+Two small duplicates, both because the owner exposes no API: the role list
+(autobuilder-api's Role has no ALL or FromStr; the dispatcher CLI keeps its
+own match too) and the tester host-name rule (dispatcher's
+is_image_test_host_name). A `Role::ALL` + `FromStr` in autobuilder-api would
+retire both copies here and in `dispatch token-mint`.
+
 2026-09-19 (services tab: oneshots and timers; maintainer-asked, from the
 repo-mirror work, so this is a cross-lane edit by the repo-server side):
 

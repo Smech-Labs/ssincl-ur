@@ -5,6 +5,7 @@ pub mod bless;
 pub mod compare;
 pub mod maint;
 pub mod services;
+pub mod tokens;
 pub mod verify;
 
 use crate::client::MaintApi;
@@ -22,6 +23,7 @@ enum Tab {
     Verify,
     Compare,
     Bless,
+    Tokens,
 }
 
 pub struct App<'a> {
@@ -32,6 +34,7 @@ pub struct App<'a> {
     bless: bless::Bless,
     maint: maint::Maint,
     services: services::Services,
+    tokens: tokens::Tokens,
     layout: deploy_env::Layout,
     socket: String,
     rows: Vec<RepoTrust>,
@@ -73,6 +76,7 @@ impl<'a> App<'a> {
             bless: bless::Bless::new(layout.clone()),
             maint: maint::Maint::new(),
             services: services::Services::new(),
+            tokens: tokens::Tokens::new(),
             layout,
             socket,
             rows: Vec::new(),
@@ -134,6 +138,14 @@ impl<'a> App<'a> {
                 term::read_key()?
             };
             let Some(k) = k else { continue };
+            // The tokens tab is a form: digits and letters are its input, so
+            // it sees every key but Tab before the console-wide bindings do.
+            if self.tab == Tab::Tokens && k != Key::Char('\t') {
+                if self.tokens.key(k, &self.layout.keys()) == tokens::Outcome::Quit {
+                    return Ok(());
+                }
+                continue;
+            }
             match k {
                 Key::Char('\t') => {
                     self.tab = match self.tab {
@@ -142,7 +154,8 @@ impl<'a> App<'a> {
                         Tab::Signing => Tab::Verify,
                         Tab::Verify => Tab::Compare,
                         Tab::Compare => Tab::Bless,
-                        Tab::Bless => Tab::Maint,
+                        Tab::Bless => Tab::Tokens,
+                        Tab::Tokens => Tab::Maint,
                     };
                     self.enter_tab();
                     continue;
@@ -173,6 +186,10 @@ impl<'a> App<'a> {
                 Key::Char('6') => {
                     self.tab = Tab::Bless;
                     self.enter_tab();
+                    continue;
+                }
+                Key::Char('7') => {
+                    self.tab = Tab::Tokens;
                     continue;
                 }
                 _ => {}
@@ -353,6 +370,11 @@ impl<'a> App<'a> {
             s.push_str(&format!("\r\n{}\r\n", self.bless.keys(w)));
             return s;
         }
+        if self.tab == Tab::Tokens {
+            self.tokens.frame(cols, rows, &mut s);
+            s.push_str(&format!("\r\n{}\r\n", self.tokens.keys(w)));
+            return s;
+        }
         if self.tab == Tab::Services {
             self.services.frame(cols, rows, &mut s);
             s.push_str(&format!("\r\n{}\r\n", self.services.keys(w)));
@@ -485,6 +507,7 @@ impl<'a> App<'a> {
             (Tab::Verify, "4 verify"),
             (Tab::Compare, "5 compare"),
             (Tab::Bless, "6 bless"),
+            (Tab::Tokens, "7 tokens"),
         ]
         .into_iter()
         .map(|(tab, name)| (name, self.tab == tab))
