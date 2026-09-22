@@ -2,8 +2,33 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 89
-last_updated = "2026-09-20"
+last_updated = "2026-09-21"
 notes = """
+2026-09-21 (current.json, consumer slice 3 of docs/design/repo.md
+"`current.json`"; maintainer-approved): the Current enumeration carries the
+current.json map beside the view and prefers it -- it decides the key set,
+supplies each sha256, and verifies each body against its own entry, as the
+history path already does through archive.json. None is the fallback to the
+pkgs/ entries in targets.json, which is every live repo today since none has
+rolled under the new producer. Verified against the live Sandcastle chain:
+21,774 ids, unchanged. Both files share one cache lineage, so the changeover
+reuses the stored index rather than reparsing 20,139 manifests.
+
+Also 2026-09-21 (where the time goes): ordered_repo_srcs_cached had no
+verbose::phase and src_consumes discarded the PinSource, so `check-update -vvv`
+reported 321s with no line accounting for it. It now reports consumes <repo>
+with [Cache]/[Network]; a Network there means the repo rolled and the full TUF
+chain was re-walked. Measured cold 31s against the CDN, 27.5s of it in that one
+phase, 2.4s warm. That measurement is what the current.json split is for.
+
+Also: prune_metadata_if_due collects ~/.cache/pkg/metadata, which had grown to
+14,892 entries / 29,704 files / 136 MB -- 7,431 of its base URLs were
+ephemeral test servers. Runs in the command teardown (the target sweep only
+fires when a command builds an index); MetadataCache::load touches on a hit so
+a live entry cannot age out. Note the test suite writes into the operator's
+real cache because the integration tests do not set XDG_CACHE_HOME; not fixed
+here.
+
 2026-09-20 (--collapse is global; every listing folds the same way):
 
 `pkg list` has collapsed a package's runtime subpackages into one bracketed

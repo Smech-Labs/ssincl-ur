@@ -28,10 +28,16 @@ and this slice deploys alone. The saving is only banked when those duplicates
 come out, which is gated on the consumer slices below and is filed under
 "What's still open" in repo.md.
 
-Consumer slices still owed: (2) pkg-fetch-blob -- resolve a pkg-meta target
-key through current.json with a targets.json fallback, next to the existing
-fetch_archive helper; (3) pkg-cli -- prefer it when building an index at
-Facet::Full. Neither is started.
+Consumer slices LANDED the same day: (2) pkg-fetch-blob 43e93aca
+(fetch_current + TargetMapView, None when the repo pins none); (3) pkg-cli
+23fed979 (the Current enumeration prefers the map, falls back to the pkgs/
+entries in targets.json). So producer and consumers are all in, and because
+this is not a flag day they can deploy in any order.
+
+What is NOT done, and is the step that banks the saving: dropping the
+duplicated pkgs/ entries from targets.json. Until then targets.json is still
+4.25 MB and check-update still pays it on every roll. Gated on every deployed
+client carrying 23fed979; filed under "What's still open" in repo.md.
 
 Tests: +2 publish_and_retract (current.json holds the current set and its
 pinned hash matches disk; a retract leaves it), consistent_snapshot extended to

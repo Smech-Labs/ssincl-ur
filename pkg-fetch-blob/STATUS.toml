@@ -2,8 +2,27 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
-last_updated = "2026-09-18"
+last_updated = "2026-09-21"
 notes = """
+2026-09-21 (current.json, consumer slice 2 of docs/design/repo.md
+"`current.json`"; maintainer-approved): fetch_current parses the bounded
+current set exactly as fetch_archive parses history, because the two files are
+one shape. The view type is now TargetMapView (ArchiveView kept as an alias for
+the history call sites), fetch_archive/fetch_current are two entry points onto
+one fetch_target_map, and fetch_mapped_bytes/open_mapped_target are the neutral
+names the archive pair delegates to. No archive behaviour changed.
+
+fetch_current answers None when the repo pins no current.json -- the ordinary
+answer for a producer that predates the split, since the same entries are still
+in targets.json through the transition. ArchiveMalformed/ArchiveTargetMissing
+became TargetMapMalformed/MappedTargetMissing and now carry the file, so a
+failure says which map lacked the key.
+
+Tests +1: current.json describes what targets.json calls current (the
+superseded build stays history), a body resolved through it verifies against
+its own entry, both copies pin identical bytes, a view without the entry
+answers None. 40 green.
+
 2026-09-18 (consistent snapshots, client side; step 2 of docs/design/repo.md
 "Consistent snapshots"; maintainer-approved):
 
