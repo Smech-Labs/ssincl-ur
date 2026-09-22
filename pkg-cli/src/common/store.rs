@@ -33,6 +33,28 @@ fn blob(sha256: &str, from: &str) {
     verbose::log(3, format!("blob {} <- {from}", &sha256[..sha256.len().min(12)]));
 }
 
+/// A staged cache in front of a borrowed store, for the length of one apply.
+///
+/// [`StagedStore`] owns its fallback, which suits a store built once for a
+/// command. An apply that prefetches has a `&dyn PayloadStore` it did not
+/// build and wants the cache consulted only for this transaction, so this
+/// borrows instead. Same rule: staged bytes win, anything missing falls
+/// through, and a staged entry that does not verify is the fallback's problem
+/// exactly as it would have been without the cache.
+pub struct PrefetchedStore<'a> {
+    pub staged: FilesystemStore,
+    pub fallback: &'a (dyn PayloadStore + Sync),
+}
+
+impl PayloadStore for PrefetchedStore<'_> {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        match self.staged.open(sha256) {
+            Ok(r) => Ok(r),
+            Err(_) => self.fallback.open(sha256),
+        }
+    }
+}
+
 /// PayloadStore reading from a local directory in either of the
 /// layouts pkg-cli supports.
 ///

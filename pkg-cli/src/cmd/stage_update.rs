@@ -168,7 +168,7 @@ fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Erro
     })
 }
 
-fn staged_path(dir: &std::path::Path, sha256: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn staged_path(dir: &std::path::Path, sha256: &str) -> Option<std::path::PathBuf> {
     repo_layout::data_path(dir, sha256).ok()
 }
 
@@ -271,7 +271,7 @@ fn file_sha256(path: &std::path::Path) -> Option<String> {
 /// enough to keep the pipe busy and to stop one big blob serializing the rest,
 /// without a single `pkg upgrade` opening a burst of connections at a repo
 /// that is serving everyone else too.
-const FETCH_STREAMS: usize = 4;
+pub(crate) const FETCH_STREAMS: usize = 4;
 
 /// Stage every missing blob, [`FETCH_STREAMS`] at a time.
 ///
@@ -283,7 +283,7 @@ const FETCH_STREAMS: usize = 4;
 /// The first error wins and the rest are dropped. Each blob is verified and
 /// atomically written by [`stage_one`], so a failed run leaves the ones that
 /// finished staged and nothing half-written.
-fn stage_all(
+pub(crate) fn stage_all(
     store: &(dyn PayloadStore + Sync),
     dir: &std::path::Path,
     missing: &[(String, u64)],
@@ -325,7 +325,7 @@ fn stage_all(
     Ok((n, bytes))
 }
 
-fn stage_one(
+pub(crate) fn stage_one(
     store: &(dyn PayloadStore + Sync),
     dir: &std::path::Path,
     sha256: &str,

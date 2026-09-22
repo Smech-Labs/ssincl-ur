@@ -223,12 +223,15 @@ pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
         ctx,
         &index,
         &index,
-        &store as &dyn pkg_install::PayloadStore,
+        &store as &(dyn pkg_install::PayloadStore + Sync),
         goals,
         0,
         args.dry_run,
         args.force,
         args.keep_staged,
+        // A bundle is already local. Prefetching would copy its bytes into the
+        // staged cache only for reclaim to drop them again.
+        false,
     )
 }
 

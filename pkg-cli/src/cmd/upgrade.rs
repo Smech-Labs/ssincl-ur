@@ -122,7 +122,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     report_held_roots(&held_roots, ctx.json);
 
     let repo_idx = chain.shadowed_index();
-    let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
+    let store: Box<dyn PayloadStore + Sync> = payload_store_for(ctx)?;
     let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
     apply_goals(
         ctx,
@@ -134,7 +134,62 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         args.dry_run,
         args.force,
         args.keep_staged,
+        // Online: the payloads cross a network, so pulling them concurrently
+        // before extraction is the whole point.
+        true,
     )
+}
+
+/// Stage every payload the plan will extract, [`FETCH_STREAMS`] at a time,
+/// and hand back a store that reads them off disk.
+///
+/// `Ok(None)` when there is nothing worth doing -- a plan with one fetch or
+/// none gains nothing from concurrency and should not pay the disk round
+/// trip. A staging failure is NOT fatal: the bytes are still reachable
+/// through the original store, so apply proceeds and fetches them the old
+/// way rather than failing a transaction over an optimization.
+fn prefetch_payloads<'a>(
+    ctx: &Ctx,
+    store: &'a (dyn PayloadStore + Sync),
+    plan: &pkg_install::Plan,
+) -> Result<Option<crate::common::store::PrefetchedStore<'a>>, Error> {
+    use crate::common::{cache, units, verbose};
+    if plan.fetches.len() < 2 {
+        return Ok(None);
+    }
+    let dir = cache::blobs_dir(&ctx.state_root);
+    let missing: Vec<(String, u64)> = plan
+        .fetches
+        .iter()
+        .filter(|f| {
+            super::stage_update::staged_path(&dir, &f.data_sha256)
+                .is_none_or(|p| !p.is_file())
+        })
+        .map(|f| (f.data_sha256.clone(), f.data_size))
+        .collect();
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    let p = verbose::phase(format!(
+        "prefetch {} payload(s), {} stream(s)",
+        missing.len(),
+        super::stage_update::FETCH_STREAMS
+    ));
+    match super::stage_update::stage_all(store, &dir, &missing) {
+        Ok((n, bytes)) => {
+            p.done_with(format!("{n} package(s), {}", units::bytes(bytes)));
+        }
+        Err(e) => {
+            // Whatever finished is still staged and will be used; the rest is
+            // fetched by apply. Worth a line -- a silent fallback to the slow
+            // path is exactly the kind of regression nobody notices.
+            p.done_with(format!("incomplete: {e}; apply will fetch the rest"));
+        }
+    }
+    Ok(Some(crate::common::store::PrefetchedStore {
+        staged: crate::common::store::FilesystemStore { dir },
+        fallback: store,
+    }))
 }
 
 /// Drop staged blobs whose bytes are now installed.
@@ -195,12 +250,13 @@ pub(crate) fn apply_goals(
     ctx: &Ctx,
     repo_idx: &pkg_resolve::RepoIndex,
     manifests: &dyn pkg_install::ManifestSource,
-    store: &dyn PayloadStore,
+    store: &(dyn PayloadStore + Sync),
     goals: Vec<Goal>,
     held: usize,
     dry_run: bool,
     force: bool,
     keep_staged: bool,
+    prefetch: bool,
 ) -> Result<(), Error> {
     let mut engine = pkg_install::open_with_manifests(&ctx.state_root, repo_idx, store, manifests)
         .map_err(|e| Error::Install(e.to_string()))?;
@@ -235,6 +291,25 @@ pub(crate) fn apply_goals(
     use crate::common::confirm;
     confirm::gate(ctx, confirm::Op::Upgrade, force, confirm::plan_has_changes(&plan))?;
     crate::common::progress::expect_fetches(&plan.fetches);
+    // Pull the payloads concurrently before extraction, rather than letting
+    // apply pull each one as it reaches it. Serialized behind extraction, a
+    // measured upgrade spent 175s of 207s downloading and 104s of that on a
+    // single blob while 17 others waited; the link gives more in aggregate
+    // than one flow does (repo-server's mirror pushes over 16 for the same
+    // reason). The bytes are the ones the plan already committed to fetching,
+    // so this costs no extra transfer -- only the disk to hold them until
+    // `reclaim_staged` below drops the ones that end up installed.
+    let staged = prefetch
+        .then(|| prefetch_payloads(ctx, store, &plan))
+        .transpose()?
+        .flatten();
+    let store: &(dyn PayloadStore + Sync) = match &staged {
+        Some(s) => s,
+        None => store,
+    };
+    let mut engine =
+        pkg_install::open_with_manifests(&ctx.state_root, repo_idx, store, manifests)
+            .map_err(|e| Error::Install(e.to_string()))?;
     let result = engine
         .apply_with(plan, pkg_install::ApplyOptions { force, ..Default::default() })
         .map_err(|e| Error::Install(e.to_string()))?;

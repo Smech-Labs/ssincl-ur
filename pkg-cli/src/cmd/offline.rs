@@ -517,12 +517,14 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
         ctx,
         &repo_idx,
         &repo_idx,
-        &store as &dyn PayloadStore,
+        &store as &(dyn PayloadStore + Sync),
         goals,
         0,
         args.dry_run,
         args.force,
         args.keep_staged,
+        // Offline by definition: the bytes are on disk already.
+        false,
     )
 }
 
