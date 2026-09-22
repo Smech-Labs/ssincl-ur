@@ -10,8 +10,41 @@ use triggers_core::default_ruleset;
 #[test]
 fn ruleset_has_expected_count() {
     let r = default_ruleset();
-    // 19 rules per docs/design/triggers.md.
-    assert_eq!(r.len(), 19);
+    // 20 rules per docs/design/triggers.md.
+    assert_eq!(r.len(), 20);
+}
+
+/// A systemd upgrade replaces PID 1's binary, and since systemd 254 the
+/// manager execs a version-locked `systemd-executor` to build every service
+/// sandbox. Without a re-exec the old manager execs the new executor and
+/// every sandboxed unit dies with a bare 127. `daemon-reload` does not cover
+/// it -- rereading unit files does not replace the running manager -- so this
+/// pins that the rule exists, watches the BINARY rather than the unit
+/// directory, and re-execs rather than reloads.
+#[test]
+fn a_systemd_upgrade_re_execs_pid_one() {
+    let r = default_ruleset();
+    let reexec = r
+        .iter()
+        .find(|x| x.name == "systemctl-daemon-reexec")
+        .expect("systemctl-daemon-reexec rule");
+    assert_eq!(reexec.command.program, "/usr/bin/systemctl");
+    assert_eq!(reexec.command.args, vec!["daemon-reexec".to_string()]);
+    assert!(
+        reexec.watch.iter().any(|p| p.as_str() == "/usr/lib/systemd/systemd"),
+        "must watch PID 1's binary, not its units: {:?}",
+        reexec.watch
+    );
+    // The unit-file rule stays keyed on the unit directory; the two are
+    // different triggers on different paths and neither subsumes the other.
+    let reload = r
+        .iter()
+        .find(|x| x.name == "systemctl-daemon-reload")
+        .expect("systemctl-daemon-reload rule");
+    assert!(
+        reload.watch.iter().all(|p| p.as_str() != "/usr/lib/systemd/systemd"),
+        "daemon-reload must not claim the binary"
+    );
 }
 
 // The two that realize what a package declared, rather than regenerating a

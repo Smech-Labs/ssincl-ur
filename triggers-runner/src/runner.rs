@@ -125,6 +125,7 @@ const SYSROOT_BINDS: &[&str] = &["usr", "etc", "var", "run"];
 /// NOT here: prebaking accounts into the image's `/etc/passwd` is the point.
 const ONLINE_ONLY: &[&str] = &[
     "systemctl-daemon-reload",
+    "systemctl-daemon-reexec",
     "systemd-tmpfiles",
     "boot-manager-update",
 ];

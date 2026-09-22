@@ -207,6 +207,33 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
             &["/usr/lib/systemd"],
             &[],
         ),
+        // PID 1's own binary, not its unit files. Since systemd 254 the
+        // manager does not build a service sandbox itself -- it execs
+        // systemd-executor, which is version-locked to the running manager.
+        // An upgrade replaces the executor on disk while PID 1 keeps running
+        // the old, deleted image, and from then on every unit with any
+        // sandboxing directive fails to start.
+        //
+        // It fails in the least diagnosable way there is: exit 127, no
+        // stderr, under a millisecond of CPU -- which reads as a missing
+        // binary while the binary is present, executable and runs fine by
+        // hand. Seen 2026-09-22 on ur-build across ten units including the
+        // build orchestrator, one of them restarted into it 245 times.
+        //
+        // daemon-reload does not cover this: rereading unit files does not
+        // replace the running manager. A systemd upgrade fires both rules,
+        // which is harmless -- a re-exec rereads the units anyway.
+        //
+        // Same sandbox shape as daemon-reload: a bus call to PID 1, which is
+        // also why it is online-only (triggers-runner ONLINE_ONLY).
+        rule(
+            "systemctl-daemon-reexec",
+            &["/usr/lib/systemd/systemd"],
+            "/usr/bin/systemctl",
+            &["daemon-reexec"],
+            &["/usr/lib/systemd"],
+            &[],
+        ),
         // Realizes the vendor preset policy (e.g. enable systemd-timesyncd)
         // that daemon-reload does not. enable-only never disables an
         // operator's deliberate enable. Parameterized: one fire naming the
