@@ -822,7 +822,12 @@ fn ordered_repo_srcs_cached(
             ctx.configured.iter().map(|c| c.name.as_str()).collect();
         let mut cfgs = ctx.configured.clone();
         for cfg in &mut cfgs {
-            let attested = src_consumes(&src_of_cfg(cfg)?, cache);
+            let p = verbose::phase(format!("consumes {}", cfg.name));
+            let (attested, source) = src_consumes(&src_of_cfg(cfg)?, cache);
+            match source {
+                Some(s) => p.done_with(format!("{} edge(s) [{s:?}]", attested.len())),
+                None => p.done_with(format!("{} edge(s)", attested.len())),
+            }
             if let Some(kept) = attested_among_configured(&attested, &configured_names) {
                 cfg.consumes = kept;
             }
@@ -859,17 +864,33 @@ fn src_of_cfg(cfg: &repos::RepoConfig) -> Result<RepoSrc, Error> {
     }
 }
 
-/// The attested consume edge from a repo's pin file, or empty.
-fn src_consumes(src: &RepoSrc, cache: Option<&pkg_fetch_blob::MetadataCache>) -> Vec<String> {
+/// The attested consume edge from a repo's pin file, and where that file came
+/// from.
+///
+/// The source rides along because this is the first network work any command
+/// does, and it runs before the pin chain is even built. `Network` here means
+/// the repo rolled and the whole TUF chain was re-walked -- snapshot plus a
+/// targets.json that is 4 MiB against Common -- which is the difference
+/// between a command that costs one 475-byte GET and one that costs minutes.
+/// Discarding it left `-vvv` reporting a long silence with no line to hang it
+/// on.
+fn src_consumes(
+    src: &RepoSrc,
+    cache: Option<&pkg_fetch_blob::MetadataCache>,
+) -> (Vec<String>, Option<pins::PinSource>) {
     match src {
-        RepoSrc::Local(dir) => std::fs::read(dir.join("metadata").join("provisional_pins.json"))
-            .map(|b| chain::parse_consumes(&b))
-            .unwrap_or_default(),
-        RepoSrc::Remote { url, root } => remote_pins_cached(url, root, cache)
-            .ok()
-            .flatten()
-            .map(|(b, _)| chain::parse_consumes(&b))
-            .unwrap_or_default(),
+        RepoSrc::Local(dir) => (
+            std::fs::read(dir.join("metadata").join("provisional_pins.json"))
+                .map(|b| chain::parse_consumes(&b))
+                .unwrap_or_default(),
+            None,
+        ),
+        RepoSrc::Remote { url, root } => {
+            match remote_pins_cached(url, root, cache).ok().flatten() {
+                Some((bytes, source)) => (chain::parse_consumes(&bytes), Some(source)),
+                None => (Vec::new(), None),
+            }
+        }
     }
 }
 
@@ -1962,6 +1983,31 @@ mod tests {
             collapse: None,
             json: false,
         }
+    }
+
+    #[test]
+    fn local_consumes_reports_its_edges_and_no_network_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let meta = tmp.path().join("metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(
+            meta.join("provisional_pins.json"),
+            br#"{"consumes":["Base"]}"#,
+        )
+        .unwrap();
+        let (edges, source) = src_consumes(&RepoSrc::Local(tmp.path().to_path_buf()), None);
+        assert_eq!(edges, vec!["Base".to_string()]);
+        // A local read is not network work, so it must not be reported as a
+        // cache hit either: only a Remote answers that question.
+        assert_eq!(source, None);
+    }
+
+    #[test]
+    fn a_repo_with_no_pin_file_consumes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (edges, source) = src_consumes(&RepoSrc::Local(tmp.path().to_path_buf()), None);
+        assert!(edges.is_empty());
+        assert_eq!(source, None);
     }
 
     #[test]
