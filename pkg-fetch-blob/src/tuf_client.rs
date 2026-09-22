@@ -230,6 +230,18 @@ pub struct TufClient {
     read_timeout_secs: u64,
     retries: u32,
     retry_backoff: Duration,
+    /// The HTTP agent every request on this client goes through.
+    ///
+    /// A `ureq::Agent` IS the connection pool, so building one per GET means a
+    /// fresh DNS lookup, TCP handshake and TLS handshake for every metadata
+    /// file -- about twenty of them in one upgrade, none reused. That is
+    /// invisible on a fast link and dominates everything on a slow one: a
+    /// 4 KB pin file cost 30s on a real client, the same as a 350 KB refresh,
+    /// because the cost was per REQUEST and not per byte.
+    ///
+    /// Built on first use rather than at construction so the `with_*` builder
+    /// methods still take effect.
+    agent: OnceLock<ureq::Agent>,
     /// Where `snapshot.json` and `targets.json` are kept between runs, when
     /// the caller wants them kept. See [`TufClient::with_metadata_cache`].
     role_cache: Option<MetadataCache>,
@@ -328,6 +340,7 @@ impl TufClient {
             read_timeout_secs: DEFAULT_READ_TIMEOUT_SECS,
             retries: DEFAULT_RETRIES,
             retry_backoff: DEFAULT_RETRY_BACKOFF,
+            agent: OnceLock::new(),
             role_cache: None,
             trusted_versions: None,
             rotated_root: OnceLock::new(),
@@ -900,7 +913,7 @@ impl TufClient {
             .clone();
         let legacy = format!("{}/{}", self.base_url, encode_target_key_for_url(key));
         let get = |url: &str| {
-            http_get_streaming(url, self.read_timeout_secs, self.retries, self.retry_backoff)
+            http_get_streaming(self.agent(), url, self.retries, self.retry_backoff)
         };
         // A `metadata/` target is rewritten in place under its key, so under
         // consistent snapshots it is read from its hash-named copy, which a
@@ -1066,14 +1079,16 @@ impl TufClient {
         Ok(buf)
     }
 
+    /// The pooled agent for this client. See [`TufClient::agent`].
+    fn agent(&self) -> &ureq::Agent {
+        self.agent
+            .get_or_init(|| crate::build_agent(self.read_timeout_secs))
+    }
+
     fn fetch_metadata(&self, name: &str) -> Result<Vec<u8>, Error> {
         let url = format!("{}/metadata/{}", self.base_url, name);
-        let mut reader = http_get_streaming(
-            &url,
-            self.read_timeout_secs,
-            self.retries,
-            self.retry_backoff,
-        )?;
+        let mut reader =
+            http_get_streaming(self.agent(), &url, self.retries, self.retry_backoff)?;
         let mut buf = Vec::new();
         let mut total: u64 = 0;
         let mut tmp = [0u8; 64 * 1024];
@@ -1170,12 +1185,8 @@ pub fn fetch_trust_root(base_url: &str) -> Result<Vec<u8>, Error> {
     validate_base_url(base_url)?;
     let base = base_url.trim_end_matches('/');
     let url = format!("{base}/metadata/1.root.json");
-    let mut reader = http_get_streaming(
-        &url,
-        DEFAULT_READ_TIMEOUT_SECS,
-        DEFAULT_RETRIES,
-        DEFAULT_RETRY_BACKOFF,
-    )?;
+    let agent = crate::build_agent(DEFAULT_READ_TIMEOUT_SECS);
+    let mut reader = http_get_streaming(&agent, &url, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF)?;
     let mut buf = Vec::new();
     let mut tmp = [0u8; 64 * 1024];
     loop {
@@ -1201,15 +1212,14 @@ pub fn fetch_trust_root(base_url: &str) -> Result<Vec<u8>, Error> {
 /// [`Error::NotFound`] with sha = "" (no sha-addressable identity
 /// for a metadata fetch); other non-200 maps to [`Error::Http`].
 fn http_get_streaming(
+    agent: &ureq::Agent,
     url: &str,
-    read_timeout_secs: u64,
     retries: u32,
     retry_backoff: Duration,
 ) -> Result<Box<dyn Read + Send>, Error> {
     // NB: no timeout_read -- it throttles ureq body reads to ~KB/s. The
     // shared agent uses a connect timeout + an overall deadline instead.
-    let agent = crate::build_agent(read_timeout_secs);
-    let resp = match get_with_retry(&agent, url, retries, retry_backoff) {
+    let resp = match get_with_retry(agent, url, retries, retry_backoff) {
         Ok(r) => r,
         Err(ureq::Error::Status(404, _)) => {
             return Err(Error::NotFound {

@@ -196,6 +196,11 @@ pub struct HttpStore {
     read_timeout_secs: u64,
     retries: u32,
     retry_backoff: Duration,
+    /// Shared across every blob this store fetches, for the reason given on
+    /// [`TufClient`]'s agent: the agent owns the connection pool, so one per
+    /// GET means a handshake per GET and no keep-alive at all. A closure is
+    /// many small payloads more often than a few big ones.
+    agent: std::sync::OnceLock<ureq::Agent>,
 }
 
 impl HttpStore {
@@ -211,6 +216,7 @@ impl HttpStore {
             read_timeout_secs: DEFAULT_READ_TIMEOUT_SECS,
             retries: DEFAULT_RETRIES,
             retry_backoff: DEFAULT_RETRY_BACKOFF,
+            agent: std::sync::OnceLock::new(),
         })
     }
 
@@ -264,7 +270,9 @@ impl HttpStore {
     /// Shared fetch + verify: GET `url` with retry, map status errors, and wrap
     /// the body in a [`VerifyingReader`] that checks it hashes to `sha256`.
     fn open_url(&self, url: String, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
-        let agent = build_agent(self.read_timeout_secs);
+        let agent = self
+            .agent
+            .get_or_init(|| build_agent(self.read_timeout_secs));
         let resp = match get_with_retry(&agent, &url, self.retries, self.retry_backoff) {
             Ok(r) => r,
             Err(ureq::Error::Status(404, _)) => {
