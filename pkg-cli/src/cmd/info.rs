@@ -52,7 +52,15 @@ fn resolve_manifest(ctx: &Ctx, target: &str) -> Result<Manifest, Error> {
     if as_path.is_file() {
         return repo::read_manifest(as_path);
     }
-    let cr = current_repo(ctx, repo::Facet::Full)?;
+    // Heads, not the whole chain at Full. `info` renders ONE manifest, and
+    // Facet::Full declines the published one-target resolve index -- so
+    // asking for it here walked every pkg-meta in the chain, one GET each, to
+    // print a handful of fields about a single package.
+    //
+    // Only `files.len()` below actually needs a whole manifest; everything
+    // else is in the head. So select from heads and fetch that one manifest
+    // whole, which is what `compose` does with its closure.
+    let cr = current_repo(ctx, repo::Facet::Resolve)?;
     // info renders one manifest, so a bare name has to land on exactly one
     // runtime subpkg. When several qualify, name them rather than pick one.
     let ids = crate::common::subpkg::expand_repo(&cr.index, target, &crate::common::repo_labels(ctx), &[])
@@ -92,5 +100,30 @@ fn resolve_manifest(ctx: &Ctx, target: &str) -> Result<Manifest, Error> {
             )
         })
         .expect("non-empty checked above");
-    Ok(pick.clone())
+    whole_manifest(ctx, &cr.index, pick)
+}
+
+/// The head's whole manifest, through the same cached path `install` uses.
+///
+/// A resolve-facet head carries only the file entries resolution reads, so
+/// the `files:` count would be an undercount rather than an answer. Refuses
+/// rather than printing a wrong number if no configured repo can produce it.
+fn whole_manifest(
+    ctx: &Ctx,
+    heads: &pkg_resolve::RepoIndex,
+    head: &Manifest,
+) -> Result<Manifest, Error> {
+    use pkg_install::ManifestSource;
+    let src = crate::common::full_manifests::FullManifests::new(ctx, heads)?;
+    let selected = pkg_resolve::Selected::from_manifest(head);
+    match src.full(&selected) {
+        Some(m) => Ok(m.into_owned()),
+        None => Err(Error::InvalidArg(format!(
+            "no whole manifest for {}/{} {}-{} in any configured repo",
+            head.package.name,
+            head.package.subpkg,
+            head.package.version,
+            head.package.release
+        ))),
+    }
 }
