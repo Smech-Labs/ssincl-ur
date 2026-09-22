@@ -51,14 +51,58 @@ fn resolve_closure(
     Ok(closure)
 }
 
+/// Whole manifests for the closure, and nothing else.
+///
+/// Materializing needs file lists -- they are what gets laid down -- but only
+/// for what is being composed. A compose used to ask for the whole chain at
+/// `Facet::Full`, which is 21,775 manifests and declines the published
+/// one-target resolve index, so it fell back to a GET per manifest: about
+/// 1.8/sec against the public repo, three hours for Common, on an installer
+/// that had not started installing yet.
+///
+/// So resolve against cheap heads (one 3.1 MiB target for the whole chain),
+/// then fetch whole manifests for the closure alone -- the same shape
+/// `install` has always used via [`FullManifests`], and through the same
+/// content-addressed target cache.
+///
+/// Safe because the composer only ever looks a closure member up:
+/// `compose_core`'s two index reads are both `candidates(&sel.id)` for a
+/// `Selected` that came out of this closure.
+fn closure_index(
+    ctx: &Ctx,
+    heads: &pkg_resolve::RepoIndex,
+    closure: &pkg_resolve::Closure,
+) -> Result<pkg_resolve::RepoIndex, Error> {
+    use pkg_install::ManifestSource;
+    let p = verbose::phase("whole manifests for the closure");
+    let src = crate::common::full_manifests::FullManifests::new(ctx, heads)?;
+    let mut idx = pkg_resolve::RepoIndex::new();
+    let mut n = 0usize;
+    for sel in &closure.install {
+        let m = src.full(sel).ok_or_else(|| {
+            Error::Resolve(format!(
+                "no whole manifest for {}/{} {} in any configured repo",
+                sel.id.name,
+                sel.id.subpkg,
+                sel.nvr()
+            ))
+        })?;
+        idx.insert(m.into_owned());
+        n += 1;
+    }
+    p.done_with(format!("{n} manifest(s)"));
+    Ok(idx)
+}
+
 pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
-    let repo_idx = repo_index_for(ctx, crate::common::repo::Facet::Full)?;
+    let heads = repo_index_for(ctx, crate::common::repo::Facet::Resolve)?;
     let trusted = parse_keys(&args.trust_key)?;
-    let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
+    let closure = resolve_closure(ctx, &heads, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx, &args.output)?;
     if args.dry_run {
         return Ok(());
     }
+    let repo_idx = closure_index(ctx, &heads, &closure)?;
     // Default the pkg-state DB inside the target root so the produced tree is
     // self-contained (chroot/tar/boot all carry their own package database).
     //
@@ -99,13 +143,14 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
 }
 
 pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
-    let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
+    let heads = crate::common::current_index(ctx, crate::common::repo::Facet::Resolve)?;
     let trusted = parse_keys(&args.trust_key)?;
-    let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
+    let closure = resolve_closure(ctx, &heads, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx, &args.output)?;
     if args.dry_run {
         return Ok(());
     }
+    let repo_idx = closure_index(ctx, &heads, &closure)?;
     // Through the shared seam, not a bare FilesystemStore: that is what spans
     // every repo in a chain (a closure resolved across Base+Common has
     // payloads in both) and what consults the staged-blob cache.
@@ -142,13 +187,14 @@ pub fn oci(ctx: &Ctx, args: ComposeOciArgs) -> Result<(), Error> {
 /// `[oci]` table reaches compose-oci instead of every knob being a built-in
 /// default. Same split as [`image_with`] for the disk backend.
 pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -> Result<(), Error> {
-    let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
+    let heads = crate::common::current_index(ctx, crate::common::repo::Facet::Resolve)?;
     let trusted = parse_keys(&args.trust_key)?;
-    let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
+    let closure = resolve_closure(ctx, &heads, &args.closure, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx, &args.output)?;
     if args.dry_run {
         return Ok(());
     }
+    let repo_idx = closure_index(ctx, &heads, &closure)?;
     let layout = match args.layout.as_str() {
         "merged" => compose_oci::OciLayout::Merged,
         "per-slice" | "perslice" => compose_oci::OciLayout::PerSlice,
@@ -207,9 +253,9 @@ pub fn image_with_format(
     mut spec: compose_disk::DiskImageSpec,
     format: compose_disk::ImageFormat,
 ) -> Result<(), Error> {
-    let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
+    let heads = crate::common::current_index(ctx, crate::common::repo::Facet::Resolve)?;
     let trusted = parse_keys(&args.trust_key)?;
-    let closure = resolve_closure(ctx, &repo_idx, &args.closure, &crate::common::repo_labels(ctx))?;
+    let closure = resolve_closure(ctx, &heads, &args.closure, &crate::common::repo_labels(ctx))?;
     // What the plan says it produces: the device when there is one, since a
     // device target publishes no file at all.
     let named = args
@@ -224,6 +270,7 @@ pub fn image_with_format(
         // operator is still choosing a disk.
         return Ok(());
     }
+    let repo_idx = closure_index(ctx, &heads, &closure)?;
 
     // The device check lives in compose-disk, next to the write; this only
     // reports what it decided. Overrides are named unconditionally -- not at
