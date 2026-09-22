@@ -3,8 +3,10 @@ Description=Ur Project bump-watcher (level-triggered ABI-drift reconciler; seeds
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 Requires=dispatcher-init.service
 After=dispatcher-init.service
-# Opt-in: needs a curated bump-watcher.toml or a live topology.
-# `systemctl enable --now bump-watcher`.
+# Enabled by default. It reads its layers from dispatch.toml -- every
+# release-mode registry becomes one, floor-only registries are skipped --
+# so a node whose topology names nothing to reconcile runs it to no effect
+# rather than needing a curated bump-watcher.toml first.
 
 [Service]
 Type=simple
