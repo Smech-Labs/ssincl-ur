@@ -41,11 +41,11 @@ pub enum Error {
     #[error("tuf target {key} missing from targets.json")]
     TargetMissing { key: String },
 
-    #[error("tuf target {key} missing from archive.json")]
-    ArchiveTargetMissing { key: String },
+    #[error("tuf target {key} missing from {file}")]
+    MappedTargetMissing { key: String, file: &'static str },
 
-    #[error("archive.json malformed: {0}")]
-    ArchiveMalformed(String),
+    #[error("{file} malformed: {message}")]
+    TargetMapMalformed { file: &'static str, message: String },
 
     #[error("tuf target {key} has no sha256 hash entry")]
     TargetNoSha256 { key: String },

@@ -124,17 +124,35 @@ pub const DEFAULT_METADATA_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// `docs/design/repo.md`): a hash-pinned target inside `targets.json`.
 pub const ARCHIVE_TARGET_KEY: &str = "metadata/archive.json";
 
-/// The parsed `archive.json` history index: the full `pkgs/.../pkg-meta`
-/// target map ever published, verified against its hash-pinned entry in the
-/// signed `targets.json`. Look up a non-current N-V-R here, then fetch it with
-/// [`TufClient::fetch_archived_bytes`] / [`TufClient::open_archived_target`],
-/// which verify the body against the archive entry's own hash.
+/// TUF target key of the bounded CURRENT set (see `docs/design/repo.md`,
+/// "`current.json`"): the same demotion as the archive, applied to the set on
+/// the update hot path so `targets.json` stops carrying 20,139 `pkg-meta`
+/// hashes a pin resolution never reads.
+///
+/// A repo that has not rolled under a producer which writes it simply does not
+/// pin it; [`TufClient::fetch_current`] answers `None` and the caller falls
+/// back to the `pkgs/` entries in `targets.json`. Both are pinned by the same
+/// signed role, so the fallback gives up the saving and never integrity.
+pub const CURRENT_TARGET_KEY: &str = "metadata/current.json";
+
+/// A `pkgs/.../pkg-meta` target map demoted out of `targets.json` behind a
+/// single hash-pinned entry, verified against that entry before it is parsed.
+///
+/// One type because `archive.json` and `current.json` are one shape and differ
+/// only in which set they carry -- all history, or the bounded current set.
+/// Look a key up here, then fetch it with [`TufClient::fetch_mapped_bytes`] /
+/// [`TufClient::open_mapped_target`], which verify the body against this map's
+/// own entry rather than against `targets.json`.
 #[derive(Debug, Clone)]
-pub struct ArchiveView {
+pub struct TargetMapView {
     pub targets: BTreeMap<String, TargetFile>,
 }
 
-impl ArchiveView {
+/// The history half of [`TargetMapView`], named for how it reads at the call
+/// sites that resolve a non-current N-V-R.
+pub type ArchiveView = TargetMapView;
+
+impl TargetMapView {
     pub fn target(&self, key: &str) -> Option<&TargetFile> {
         self.targets.get(key)
     }
@@ -910,20 +928,42 @@ impl TufClient {
     /// freshness ride the chain; a client uses this to resolve non-current
     /// (history-spanning) N-V-Rs -- rollback, provenance, install-specific-old.
     pub fn fetch_archive(&self, view: &TufView) -> Result<ArchiveView, Error> {
-        let bytes = self.fetch_target_bytes(view, ARCHIVE_TARGET_KEY)?;
+        self.fetch_target_map(view, ARCHIVE_TARGET_KEY)
+    }
+
+    /// Fetch + verify `current.json` and parse its embedded target map, or
+    /// `None` when this repo does not pin one.
+    ///
+    /// `None` is the ordinary answer for a repo whose producer predates the
+    /// current/`current.json` split, not an error: the same entries are still
+    /// in `targets.json` during the transition, so the caller resolves them
+    /// there instead. See [`CURRENT_TARGET_KEY`].
+    pub fn fetch_current(&self, view: &TufView) -> Result<Option<TargetMapView>, Error> {
+        if view.target(CURRENT_TARGET_KEY).is_none() {
+            return Ok(None);
+        }
+        self.fetch_target_map(view, CURRENT_TARGET_KEY).map(Some)
+    }
+
+    /// Fetch a hash-pinned target map and parse it. The bytes are verified
+    /// against the entry in the signed `targets.json` by
+    /// [`Self::fetch_target_bytes`] before anything here looks at them.
+    fn fetch_target_map(&self, view: &TufView, key: &'static str) -> Result<TargetMapView, Error> {
+        let bytes = self.fetch_target_bytes(view, key)?;
+        let malformed = |message: String| Error::TargetMapMalformed { file: key, message };
         let doc: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|e| Error::ArchiveMalformed(e.to_string()))?;
+            serde_json::from_slice(&bytes).map_err(|e| malformed(e.to_string()))?;
         let obj = doc
             .get("targets")
             .and_then(|t| t.as_object())
-            .ok_or_else(|| Error::ArchiveMalformed("no targets object".to_string()))?;
+            .ok_or_else(|| malformed("no targets object".to_string()))?;
         let mut targets = BTreeMap::new();
         for (k, v) in obj {
             let tf: TargetFile = serde_json::from_value(v.clone())
-                .map_err(|e| Error::ArchiveMalformed(format!("target {k}: {e}")))?;
+                .map_err(|e| malformed(format!("target {k}: {e}")))?;
             targets.insert(k.clone(), tf);
         }
-        Ok(ArchiveView { targets })
+        Ok(TargetMapView { targets })
     }
 
     /// Open a historical target resolved from [`ArchiveView`], streaming +
@@ -933,22 +973,43 @@ impl TufClient {
         archive: &ArchiveView,
         key: &str,
     ) -> Result<Box<dyn Read + Send>, Error> {
-        let target = archive
-            .target(key)
-            .ok_or_else(|| Error::ArchiveTargetMissing {
-                key: key.to_string(),
-            })?;
+        self.open_mapped_target(archive, ARCHIVE_TARGET_KEY, key)
+    }
+
+    /// Open a target resolved from a [`TargetMapView`], streaming and verified
+    /// against that map's entry. `file` names the map only so a failure says
+    /// which one was missing the key.
+    pub fn open_mapped_target(
+        &self,
+        map: &TargetMapView,
+        file: &'static str,
+        key: &str,
+    ) -> Result<Box<dyn Read + Send>, Error> {
+        let target = map.target(key).ok_or(Error::MappedTargetMissing {
+            key: key.to_string(),
+            file,
+        })?;
         self.open_target_verified(key, target)
     }
 
     /// [`Self::open_archived_target`] + `read_to_end`, enforcing the archive
     /// entry's declared `length`.
     pub fn fetch_archived_bytes(&self, archive: &ArchiveView, key: &str) -> Result<Vec<u8>, Error> {
-        let target = archive
-            .target(key)
-            .ok_or_else(|| Error::ArchiveTargetMissing {
-                key: key.to_string(),
-            })?;
+        self.fetch_mapped_bytes(archive, ARCHIVE_TARGET_KEY, key)
+    }
+
+    /// [`Self::open_mapped_target`] + `read_to_end`, enforcing the map entry's
+    /// declared `length`.
+    pub fn fetch_mapped_bytes(
+        &self,
+        map: &TargetMapView,
+        file: &'static str,
+        key: &str,
+    ) -> Result<Vec<u8>, Error> {
+        let target = map.target(key).ok_or(Error::MappedTargetMissing {
+            key: key.to_string(),
+            file,
+        })?;
         let expected_len = target.length;
         let mut reader = self.open_target_verified(key, target)?;
         let mut buf = Vec::with_capacity(expected_len as usize);

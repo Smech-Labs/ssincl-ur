@@ -803,8 +803,62 @@ fn archived_non_current_target_is_fetchable_via_archive_json() {
     // A key absent from the archive surfaces distinctly.
     assert!(matches!(
         client.fetch_archived_bytes(&archive, "pkgs/nope/bin/9/9/x86_64/pkg-meta"),
-        Err(pkg_fetch_blob::Error::ArchiveTargetMissing { .. })
+        Err(pkg_fetch_blob::Error::MappedTargetMissing { .. })
     ));
+}
+
+#[test]
+fn current_json_carries_the_current_set_and_is_absent_on_an_older_repo() {
+    // Two published, only libbar pinned: current.json must describe exactly
+    // what targets.json calls current, not the whole history.
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    let root = tmp.path();
+    let (foo_item, _) = build_item("libfoo", b"foo-payload");
+    let (bar_item, bar_manifest) = build_item("libbar", b"bar-payload");
+    let repo = Repo::open(root).unwrap();
+    repo.publish_layer(&[foo_item, bar_item], None, Some(&signer)).unwrap();
+    let mut current = std::collections::BTreeMap::new();
+    current.insert(
+        "libbar".to_string(),
+        repo_server::Nvr { version: "1.0.0".into(), release: 1 },
+    );
+    repo.publish_layer(&[], Some(&repo_server::PinSet { current, ..Default::default() }), Some(&signer))
+        .unwrap();
+
+    let root_bytes = std::fs::read(root.join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(root.to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view = client.refresh().unwrap();
+
+    let bar_key = "pkgs/libbar/bin/1.0.0/1/x86_64/pkg-meta";
+    let foo_key = "pkgs/libfoo/bin/1.0.0/1/x86_64/pkg-meta";
+    let cur = client.fetch_current(&view).unwrap().expect("this repo pins current.json");
+    assert!(cur.target(bar_key).is_some(), "the pinned build is current");
+    assert!(cur.target(foo_key).is_none(), "the superseded build is history, not current");
+
+    // A body resolved through current.json verifies against that map's entry.
+    let bytes = client
+        .fetch_mapped_bytes(&cur, pkg_fetch_blob::CURRENT_TARGET_KEY, bar_key)
+        .unwrap();
+    assert_eq!(bytes, bar_manifest);
+
+    // During the transition targets.json still pins the same bytes, which is
+    // what lets an older client keep resolving the key there.
+    assert_eq!(
+        cur.target(bar_key).unwrap().hashes.get("sha256"),
+        view.target(bar_key).unwrap().hashes.get("sha256"),
+    );
+
+    // A repo whose producer predates the split pins no current.json. That is
+    // the ordinary answer, not an error: the caller falls back to targets.json.
+    let mut older = view.clone();
+    older
+        .verified
+        .targets
+        .targets
+        .remove(pkg_fetch_blob::CURRENT_TARGET_KEY);
+    assert!(client.fetch_current(&older).unwrap().is_none());
 }
 
 // ---------------------------------------------------------------------------
