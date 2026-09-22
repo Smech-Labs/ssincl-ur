@@ -136,6 +136,7 @@ The hot path becomes bounded by the *number of metadata targets*, which is six, 
 
 ```
 update  (hot):   timestamp -> snapshot -> targets -> pins   # ~73 KB, was ~4.3 MB
+                                                            # targets.json: ~843 B
 install (warm):  ... + resolve-index                        # one target, every manifest
 install (exact): ... + current.json                         # only to verify a pkg-meta by key
 search  (cold):  ... + archive.json                         # unbounded, on demand
@@ -145,11 +146,31 @@ search  (cold):  ... + archive.json                         # unbounded, on dema
 
 **It is not a trade against the install path.** A `Facet::Full` command needs the per-manifest hashes and fetches them either way: 4.25 MB inside `targets.json` today, 2 KB plus 4.2 MB of `current.json` after. Net neutral there, 60x on the path that reads four entries.
 
-**Transition.** Same shape as the legacy-name transition under "Consistent snapshots", and for the same reason -- a deployed client resolves a `pkg-meta` key against `targets.json` and finds nothing once the keys move.
+**`current.json` is the only statement of the current set.** `targets.json`
+names no `pkg-meta` at all: whoever asks what is current asks `current.json`,
+and a repo carrying both was a transition, not the shape. One consequence is
+worth stating plainly, because it is what makes every reader's rule the same
+rule: a reader that resolves a `pkg-meta` key against `targets.json` finds
+nothing, and finding nothing is indistinguishable from a repo with no packages
+in it. There is no arrangement of the two files in which that reader is
+correct, which is why the fallback below is scoped to repos that genuinely
+predate the split rather than offered as a general tier.
 
-- The writer publishes `current.json` *and* keeps the per-manifest entries in `targets.json`. New clients read `current.json`; old ones keep working and keep today's cost.
-- A client resolves a `pkg-meta` key in `current.json` first and falls back to `targets.json`. Both are hash-pinned by the same signed role, so the fallback gives up the saving and never integrity.
-- The entries come out of `targets.json` only once no deployed client needs them, which is what makes the saving real. Tracked under "What's still open".
+**The fallback, and what it is for.** A reader takes `current.json` when the
+repo pins one, and the `pkgs/` entries in `targets.json` when it does not.
+The second case is a repo whose producer predates the split and has not rolled
+since -- nothing else. Both are hash-pinned by the same signed role, so the
+fallback gives up the saving and never integrity. It is not a merge: once
+`current.json` is there it is the whole answer, so a key only `targets.json`
+carries is not current, and an empty `current.json` means the repo publishes
+nothing rather than "look in the other file".
+
+**Transition (completed).** The writer published to both files for one
+release, so a client deployed before the split kept resolving keys in
+`targets.json` while the new one propagated. That is over: the writer now
+publishes only `current.json`, and a client older than the split reads such a
+repo as empty. Recovery, if one is ever needed, is a roll that restores the
+duplicates -- the repo is the lever, not each machine.
 
 ### `pins.json` and `provisional_pins.json`
 
@@ -369,7 +390,6 @@ No "list packages" endpoint, no "search" endpoint on the server. Catalog metadat
 ## What's still open
 
 - **`archive.json` regeneration cost.** The current set stays bounded, but `archive.json` is rewritten as history grows (an O(all-history) producer-side write, off the client hot path). Mitigations, cheapest first: regenerate lazily / on a cadence rather than every publish; make it append-structured. If either `archive.json` regeneration or the current-`targets.json` re-sign becomes too costly, the scaling escape hatch is TUF **hashed-bin delegation** in `pkg-tuf` (shard history by name-hash so each publish touches one small bin). Gated on measurement; `pkg-tuf` has no delegation support today.
-- **Retiring the per-manifest entries in `targets.json`.** The writer stops duplicating `pkgs/**/pkg-meta` into `targets.json` once every deployed client resolves those keys in `current.json`. Until then the hot path still carries the 4.25 MB it is meant to shed, so this is the step that banks the change rather than merely enabling it.
 - **Provisional-to-final handoff.** When a release signer first publishes `pins.json` for a repo that already carries `provisional_pins.json`, both may coexist; clients prefer `pins.json`. Whether the provisional file is then retired or kept as a stage-tier record is a producer-policy decision; see [`stage-repo.md`](stage-repo.md).
 - **Per-pkg `versions.json` index.** Largely subsumed by `pins.json` + `archive.json`; see the "Future" section above. Concrete acceptance criteria TBD only if reintroduced.
 - **Retiring the legacy metadata names.** The writer stops writing unprefixed `snapshot.json` / `targets.json` / `metadata/` targets, and the client drops its 404 fallback, once every deployed client reads the consistent-snapshot names. The official repo server should never serve a client old enough to need them; the local repos are the only reason the transition exists.
