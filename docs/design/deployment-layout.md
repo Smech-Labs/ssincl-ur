@@ -49,7 +49,7 @@ single obstacle to all of it, so it is gone.
                                  dispatch-repo-mirror
 /usr/lib/systemd/system/         one unit per daemon, plus dispatcher-init.service and
                                  dispatch-repo-mirror.{service,timer}
-/usr/lib/systemd/system-preset/  50-dispatcher.preset
+/usr/lib/systemd/system-preset/  one 50-<name>.preset per crate that ships a unit
 /usr/lib/sysusers.d/             dispatcher.conf
 /usr/lib/tmpfiles.d/             dispatcher.conf
 /usr/share/factory/etc/dispatcher/dispatch.toml
@@ -184,9 +184,15 @@ The trigger ruleset in `triggers-core` already watches every one of these paths.
 This package needs no new trigger.
 
 The three watchers (`upstream-watcher`, `cve-watcher`, `bump-watcher`) are
-`disable`d in the preset. Each needs curated configuration before it does
-anything useful, and a `cve-watcher` refresh downloads hundreds of megabytes of
-OSV dumps. An operator turns them on deliberately.
+`enable`d in the preset, because each now decides its own scope from the
+topology rather than from whether the unit is running. `cve-watcher` reads
+`watch_cve` per stage repo and exits at startup when no repo asks for it, so
+the hundreds of megabytes of OSV dumps are fetched only once a repo opts in;
+`bump-watcher` derives its layers from `dispatch.toml`, where release-mode
+registries become layers and floor-only ones are skipped; `upstream-watcher`
+keys off a `watch_upstream`-enabled registry. A node whose topology names
+nothing for them to do runs them to no effect, which is why a default-off
+preset now only means the node does not do what it was installed to do.
 
 `dispatch-repo-mirror.timer` is `disable`d for the same reason, and more so: it
 publishes. It pushes the repos `/etc/dispatcher/repo-mirror.toml` lists to the

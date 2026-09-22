@@ -1,9 +1,10 @@
 # systemd units -- the producer stack's package payload
 
 Each crate ships its own payload in a `contrib/` directory. `make
-install-aux` globs them, and the `dispatch` recipe calls that same target
-from `post_install`, so what you read here is what an Ur Project machine
-gets. The layout contract is
+install-aux` globs them for a checkout install; each crate's recipe stages
+that same crate's payload from its own `[build] post_install`, so a package
+carries its own units and no one else's, and what you read here is what an Ur
+Project machine gets either way. The layout contract is
 [`deployment-layout.md`](deployment-layout.md); `make install-manifest`
 prints the payload without staging it.
 
@@ -78,13 +79,15 @@ per-route error, not a crash). An enforced barrier needs `Type=notify` +
 
 The preset fragments decide, not the package: installing a unit and
 turning it on are different acts (`enable-via-preset`). Each crate's
-fragment states its own policy, so the three watchers `disable`
-themselves and say why at the drop -- each needs curated configuration
-first, and a `cve-watcher` refresh pulls hundreds of megabytes of OSV
-dumps. Turn one on deliberately:
+fragment states its own policy. Every unit here, the three watchers
+included, is `enable`d: a watcher decides its own scope from the topology
+(`watch_cve` per stage repo, a `watch_upstream`-enabled registry,
+`dispatch.toml`'s release-mode registries) and does nothing on a node that
+names nothing for it, so running it costs nothing and not running it loses
+work. Turn one off the same way, deliberately:
 
 ```
-systemctl enable --now cve-watcher
+systemctl disable --now cve-watcher
 ```
 
 ## Hardening

@@ -148,13 +148,16 @@ BINS := dispatch dispatch-cli dispatch-tui dispatch-web designer \
         malware-api malware-mcp upstream-resolver-api upstream-resolver-mcp \
         cve-watcher bump-watcher upstream-watcher repo-search dispatch-repo-mirror
 
-# The units the preset enables. The three watchers are installed but
-# deliberately excluded: each is opt-in (a curated config, and for
-# cve-watcher a refresh that pulls hundreds of MB of OSV dumps), which
-# 50-dispatcher.preset states as `disable`. Start one with
-# `systemctl enable --now <name>`.
+# The units the preset enables -- every unit the stack ships, watchers
+# included. A watcher decides its own scope from the topology rather than
+# from whether it is running (cve-watcher gates on `watch_cve` per stage
+# repo and exits when no repo asks; bump-watcher takes its layers from
+# dispatch.toml's release-mode registries), so enabling one on a node that
+# names nothing for it costs nothing. Turn one off deliberately with
+# `systemctl disable --now <name>`.
 UNIT_NAMES  := dispatcher designer-run dispatch-web designer-api license-api \
-               malware-api cve-api upstream-resolver-api upstream-watcher
+               malware-api cve-api upstream-resolver-api upstream-watcher \
+               cve-watcher bump-watcher
 
 # Designer dispatcher token: long-lived (10y) operator-role token,
 # verified by the daemon against the auth pubkey baked into
