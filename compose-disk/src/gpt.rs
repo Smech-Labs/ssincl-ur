@@ -1102,7 +1102,7 @@ pub fn build_erofs_image(staging: &Path, out: &Path, compression: &str) -> Resul
     }
     let res = Command::new("mkfs.erofs")
         .arg(format!("-z{compression}"))
-        .arg("-T1")
+        .arg(format!("-T{}", crate::mtime::ROOT_EPOCH_SECS))
         .arg("-U")
         .arg("00000000-0000-0000-0000-000000000000")
         .arg("--all-root")
@@ -1129,6 +1129,11 @@ pub fn build_erofs_image(staging: &Path, out: &Path, compression: &str) -> Resul
 ///
 /// `mkfs.btrfs` does not read it -- the string is not in the binary -- so the
 /// btrfs shape has no equivalent. See [`build_btrfs_image`].
+///
+/// The value is [`crate::mtime::ROOT_EPOCH_SECS`], spelled as a string
+/// because this is handed to a child process as an environment variable.
+/// `root_epoch_agrees_with_the_env_string` holds the two together; the
+/// constant that carries the reasoning is the one in `mtime`.
 pub const ROOT_SOURCE_DATE_EPOCH: &str = "1";
 
 /// XFS refuses to make a filesystem under this, and says so in a usage dump
@@ -1682,6 +1687,23 @@ pub(crate) fn spawn_err(tool: &str, e: std::io::Error) -> Error {
 
 #[cfg(test)]
 mod tests {
+    /// The root epoch is spelled three ways -- a number for `pin_mtimes`, a
+    /// string for the child's `SOURCE_DATE_EPOCH`, and an `mkfs.erofs -T`
+    /// argument. The argument is now built from the number, and this holds the
+    /// string to it.
+    ///
+    /// Worth a test because the failure is silent: a filesystem stamped at one
+    /// epoch and a tree pinned at another still composes, still boots, and is
+    /// simply not reproducible -- and the reproducibility gate compares two
+    /// builds against each other, so both would carry the same skew and agree.
+    #[test]
+    fn root_epoch_agrees_with_the_env_string() {
+        assert_eq!(
+            super::ROOT_SOURCE_DATE_EPOCH,
+            crate::mtime::ROOT_EPOCH_SECS.to_string(),
+        );
+    }
+
     use super::*;
 
     const GIB: u64 = 1024 * 1024 * 1024;

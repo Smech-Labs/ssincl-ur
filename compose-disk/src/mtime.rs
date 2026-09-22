@@ -82,6 +82,12 @@ mod tests {
 
     /// FAT cannot represent a date before 1980, so the root epoch is not a
     /// legal value for the volumes mcopy writes into.
+    ///
+    /// This guards the constant the rest of the crate now derives from --
+    /// `mkfs.erofs -T`, the `SOURCE_DATE_EPOCH` handed to child processes and
+    /// the ISO tree's own pin all trace back to `ROOT_EPOCH_SECS`. It used to
+    /// guard a constant nothing used, so moving the real epoch above the FAT
+    /// floor would have left it passing.
     #[test]
     fn the_fat_epoch_clears_the_1980_floor() {
         assert!(FAT_EPOCH_SECS > 315_532_800, "1980-01-01 UTC is the floor");

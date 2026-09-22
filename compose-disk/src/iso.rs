@@ -93,7 +93,10 @@ pub fn assemble_iso(img: &IsoImage) -> Result<(), Error> {
     if img.out.exists() {
         std::fs::remove_file(img.out).map_err(|e| Error::io(img.out, e))?;
     }
-    pin_mtimes(&tree, ROOT_SOURCE_DATE_EPOCH.parse().unwrap_or(0))?;
+    // The number, not a parse of the string: `unwrap_or(0)` would silently
+    // pin the tree to a zero mtime, which is the one value ROOT_EPOCH_SECS
+    // exists to avoid.
+    pin_mtimes(&tree, crate::mtime::ROOT_EPOCH_SECS)?;
     let args = xorriso_args(img.out, &tree, &efi, img.label, mbr.as_deref());
     run_pinned("xorriso", &args)?;
 
