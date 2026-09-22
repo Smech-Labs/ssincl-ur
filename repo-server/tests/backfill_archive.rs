@@ -94,11 +94,24 @@ impl Fx {
             .signed
     }
 
+    /// The pkg-meta entries `targets.json` itself carries. Zero after the
+    /// migration: the set moved to current.json.
     fn pkgs(&self) -> BTreeMap<String, serde_json::Value> {
         self.targets()
             .targets
             .into_iter()
             .filter(|(k, _)| k.starts_with("pkgs/"))
+            .map(|(k, tf)| (k, serde_json::to_value(tf).unwrap()))
+            .collect()
+    }
+
+    /// The current set as every reader resolves it: current.json when the repo
+    /// publishes one, else the pkgs/ entries in targets.json.
+    fn current(&self) -> BTreeMap<String, serde_json::Value> {
+        let bytes = std::fs::read(self.repo.root().join(repo_server::CURRENT_FILE)).ok();
+        pkg_tuf::current_set(&self.targets(), bytes.as_deref())
+            .unwrap()
+            .into_iter()
             .map(|(k, tf)| (k, serde_json::to_value(tf).unwrap()))
             .collect()
     }
@@ -155,6 +168,11 @@ fn pre_split() -> Fx {
     }
     targets.targets.remove(ARCHIVE_FILE);
     std::fs::remove_file(root.join(ARCHIVE_FILE)).unwrap();
+    // current.json goes too, or this is not a pre-split repo -- publishing
+    // wrote one, and a repo that has it answers from it rather than from the
+    // targets.json entries this fixture exists to put back.
+    targets.targets.remove(repo_server::CURRENT_FILE);
+    std::fs::remove_file(root.join(repo_server::CURRENT_FILE)).unwrap();
     reseal(&meta, &signer, targets);
 
     Fx {
@@ -229,18 +247,29 @@ fn a_dry_run_counts_and_writes_nothing() {
     assert!(!f.repo.root().join(ARCHIVE_FILE).exists());
 }
 
-/// The point of the migration: every reader of targets.json sees the same
+/// The point of the migration: every reader of the current set sees the same
 /// pkg-meta entries after it as before, and the archive is exactly those.
+///
+/// Where they are read from changed -- they move out of targets.json into
+/// current.json, which is where every reader now looks -- so this asserts over
+/// the resolved set rather than over one file. That targets.json itself is
+/// left carrying none of them is the whole saving, and is asserted separately.
 #[test]
-fn commit_writes_the_archive_and_leaves_every_current_entry_alone() {
+fn commit_writes_the_archive_and_moves_the_current_set_to_current_json() {
     let f = pre_split();
-    let before = f.pkgs();
+    let before = f.current();
+    assert_eq!(f.pkgs(), before, "a pre-split repo answers from targets.json");
 
     let out = f.repo.backfill_archive(&f.signer, false).unwrap();
     assert_eq!(out.archived, 2);
     assert!(out.rolled);
 
-    assert_eq!(f.pkgs(), before, "targets.json pkg-meta entries changed");
+    assert_eq!(f.current(), before, "the current set a reader resolves changed");
+    assert!(
+        f.pkgs().is_empty(),
+        "targets.json must stop carrying the set: {:?}",
+        f.pkgs()
+    );
     let archive_bytes = f.meta("archive.json");
     let archive: serde_json::Value = serde_json::from_slice(&archive_bytes).unwrap();
     let archived: BTreeMap<String, serde_json::Value> = archive["targets"]
@@ -328,10 +357,13 @@ fn retract_matches_nothing_before_the_backfill_and_works_after_it() {
         .retract_package_nvra(&f.signer, "zstd", "1.5.6", 1, "x86_64")
         .unwrap();
     assert_eq!(out.removed_target_keys, vec![OLD.to_string()]);
+    // The retraction has to leave the set a reader resolves, which the
+    // migration moved into current.json; targets.json carries none of it.
     assert_eq!(
-        f.pkgs().keys().cloned().collect::<Vec<_>>(),
+        f.current().keys().cloned().collect::<Vec<_>>(),
         vec![NEW.to_string()]
     );
+    assert!(f.pkgs().is_empty(), "targets.json still carries the set");
     let archive: serde_json::Value = serde_json::from_slice(&f.meta("archive.json")).unwrap();
     assert!(archive["targets"].get(OLD).is_none());
     f.verify_chain();

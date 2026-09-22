@@ -269,8 +269,22 @@ impl Fixture {
 
     /// Rewrite one published target's bytes and re-pin them, so the client
     /// accepts the fetch and then has to deal with the content.
+    ///
+    /// A pkg-meta is pinned by current.json, not targets.json, so its entry is
+    /// edited there and targets.json re-pins current.json in turn.
     fn republish_target(&self, key: &str, bytes: &[u8]) {
         self.write_target(key, bytes);
+        if key.starts_with("pkgs/") {
+            self.edit_current(|map| {
+                let entry = map.get_mut(key).expect("pinned");
+                entry.length = bytes.len() as u64;
+                entry
+                    .hashes
+                    .insert("sha256".to_string(), hex::encode(Sha256::digest(bytes)));
+            });
+            self.reseal(|_| {});
+            return;
+        }
         self.reseal(|targets| {
             let entry = targets.targets.get_mut(key).expect("pinned");
             entry.length = bytes.len() as u64;
@@ -278,6 +292,23 @@ impl Fixture {
                 .hashes
                 .insert("sha256".to_string(), hex::encode(Sha256::digest(bytes)));
         });
+    }
+
+    /// Apply `edit` to current.json's target map and write it back. The
+    /// following `reseal` re-pins it.
+    fn edit_current(&self, edit: impl FnOnce(&mut std::collections::BTreeMap<String, pkg_tuf::TargetFile>)) {
+        let path = self.repo_root.join(pkg_fetch_blob::CURRENT_TARGET_KEY);
+        let mut map = pkg_tuf::parse_target_map(&std::fs::read(&path).unwrap()).unwrap();
+        edit(&mut map);
+        let mut targets = serde_json::Map::new();
+        for (k, tf) in &map {
+            targets.insert(k.clone(), serde_json::to_value(tf).unwrap());
+        }
+        let mut doc = serde_json::Map::new();
+        doc.insert("schema".to_string(), serde_json::Value::from(1u32));
+        doc.insert("targets".to_string(), serde_json::Value::Object(targets));
+        let bytes = serde_json::to_vec(&serde_json::Value::Object(doc)).unwrap();
+        self.write_target(pkg_fetch_blob::CURRENT_TARGET_KEY, &bytes);
     }
 
     /// Write a target's bytes under its key and, for a `metadata/` target, under
@@ -302,22 +333,18 @@ impl Fixture {
         }
     }
 
-    /// Rebuild `metadata/current.json` from the `pkgs/` entries in `targets`
-    /// and re-pin it, mirroring repo-server's `sync_current_index`.
+    /// Re-pin `metadata/current.json` at whatever is on disk.
+    ///
+    /// It does NOT rebuild the set from `targets.json`: current.json owns the
+    /// current set now and targets.json carries no pkg-meta to derive one
+    /// from, so deriving would publish an empty repo. Use [`Self::edit_current`]
+    /// to change the set itself.
     fn sync_current(&self, targets: &mut pkg_tuf::Targets) {
         let key = pkg_fetch_blob::CURRENT_TARGET_KEY;
         if !targets.targets.contains_key(key) {
             return;
         }
-        let mut map = serde_json::Map::new();
-        for (k, tf) in targets.targets.iter().filter(|(k, _)| k.starts_with("pkgs/")) {
-            map.insert(k.clone(), serde_json::to_value(tf).unwrap());
-        }
-        let mut doc = serde_json::Map::new();
-        doc.insert("schema".to_string(), serde_json::Value::from(1u32));
-        doc.insert("targets".to_string(), serde_json::Value::Object(map));
-        let bytes = serde_json::to_vec(&serde_json::Value::Object(doc)).unwrap();
-        self.write_target(key, &bytes);
+        let bytes = std::fs::read(self.repo_root.join(key)).unwrap();
         let entry = targets.targets.get_mut(key).expect("pinned");
         entry.length = bytes.len() as u64;
         entry
@@ -1030,9 +1057,17 @@ fn the_index_is_the_same_whether_current_json_is_pinned_or_not() {
     let with = repo_index_for(&f.ctx(), Facet::Resolve).expect("index via current.json");
     assert_eq!(names_of(&with), f.names);
 
-    // Take current.json out of the signed role. sync_current leaves it alone
-    // once unpinned, so this is a repo that never published one.
+    // Turn it into a pre-split repo: the entries go back into targets.json and
+    // current.json goes away. That shape is the only one the fallback exists
+    // for -- a repo the new producer rolled has no duplicate to fall back to.
+    let map = pkg_tuf::parse_target_map(
+        &std::fs::read(f.repo_root.join(pkg_fetch_blob::CURRENT_TARGET_KEY)).unwrap(),
+    )
+    .unwrap();
     f.reseal(|targets| {
+        for (k, tf) in map {
+            targets.targets.insert(k, tf);
+        }
         targets.targets.remove(pkg_fetch_blob::CURRENT_TARGET_KEY);
     });
     f.next_command();

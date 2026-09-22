@@ -95,6 +95,18 @@ fn write_temp_payload(payload: &[u8]) -> std::path::PathBuf {
     p
 }
 
+/// The current set, as a client resolves it. `targets.json` names no pkg-meta
+/// once the repo has rolled under the split, so a test reaching for one has to
+/// go through current.json exactly as production does.
+fn current_of(client: &TufClient, view: &pkg_fetch_blob::TufView) -> pkg_fetch_blob::TargetMapView {
+    client
+        .fetch_current(view)
+        .expect("fetch current.json")
+        .expect("this repo pins current.json")
+}
+
+const CUR: &str = pkg_fetch_blob::CURRENT_TARGET_KEY;
+
 fn fresh_signer() -> pkg_tuf::Signer {
     let (_, priv_key) = pkg_sign::generate();
     pkg_tuf::Signer::new(priv_key).expect("tuf signer")
@@ -549,11 +561,12 @@ fn refresh_returns_verified_chain_and_lists_published_target() {
     let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
     let view = client.refresh().expect("refresh");
 
-    let keys: Vec<&String> = view.pkg_meta_keys().collect();
+    let cur = current_of(&client, &view);
+    let keys: Vec<&String> = cur.pkg_meta_keys().collect();
     assert_eq!(keys.len(), 1);
     assert!(keys[0].contains("libfoo"), "{}", keys[0]);
 
-    let target = view.target(keys[0]).unwrap();
+    let target = cur.target(keys[0]).unwrap();
     assert_eq!(target.length, manifest_bytes.len() as u64);
     assert_eq!(target.hashes.get("sha256").unwrap(), &sha256_hex(&manifest_bytes));
 }
@@ -568,8 +581,9 @@ fn fetch_target_bytes_returns_canonical_manifest() {
 
     let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
     let view = client.refresh().unwrap();
-    let key = view.pkg_meta_keys().next().unwrap().clone();
-    let bytes = client.fetch_target_bytes(&view, &key).unwrap();
+    let cur = current_of(&client, &view);
+    let key = cur.pkg_meta_keys().next().unwrap().clone();
+    let bytes = client.fetch_mapped_bytes(&cur, CUR, &key).unwrap();
     assert_eq!(bytes, manifest_bytes);
 }
 
@@ -583,18 +597,19 @@ fn tampered_target_body_surfaces_as_sha_mismatch() {
 
     let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
     let view = client.refresh().unwrap();
-    let key = view.pkg_meta_keys().next().unwrap().clone();
+    let cur = current_of(&client, &view);
+    let key = cur.pkg_meta_keys().next().unwrap().clone();
 
     // Override the target's URL with bytes that don't hash to the
-    // value in targets.json. Must have the SAME length as the real
-    // manifest so the length-equality check in fetch_target_bytes
-    // passes and we hit the sha-mismatch on EOF.
-    let target = view.target(&key).unwrap();
+    // value the metadata pins. Must have the SAME length as the real
+    // manifest so the length-equality check passes and we hit the
+    // sha-mismatch on EOF.
+    let target = cur.target(&key).unwrap();
     let tampered = vec![0u8; target.length as usize];
     let url_path = format!("/{}", key);
     server.override_route(&url_path, tampered);
 
-    let err = match client.fetch_target_bytes(&view, &key) {
+    let err = match client.fetch_mapped_bytes(&cur, CUR, &key) {
         Ok(_) => panic!("expected sha mismatch"),
         Err(e) => e,
     };
@@ -654,9 +669,10 @@ fn open_target_streams_bytes_with_per_byte_hashing() {
 
     let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
     let view = client.refresh().unwrap();
-    let key = view.pkg_meta_keys().next().unwrap().clone();
+    let cur = current_of(&client, &view);
+    let key = cur.pkg_meta_keys().next().unwrap().clone();
 
-    let mut reader = client.open_target(&view, &key).unwrap();
+    let mut reader = client.open_mapped_target(&cur, CUR, &key).unwrap();
     let mut buf = Vec::new();
     reader.read_to_end(&mut buf).expect("read");
     assert_eq!(buf, manifest_bytes);
@@ -693,14 +709,16 @@ fn open_target_accepts_a_body_exactly_at_the_size_cap() {
 
     let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
     let view = client.refresh().unwrap();
-    let key = view.pkg_meta_keys().next().unwrap().clone();
-    let len = view.target(&key).unwrap().length;
+    let cur = current_of(&client, &view);
+    let key = cur.pkg_meta_keys().next().unwrap().clone();
+    let len = cur.target(&key).unwrap().length;
 
     let capped =
         TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap().with_target_max_bytes(len);
     let view = capped.refresh().unwrap();
+    let cur = current_of(&capped, &view);
     let mut reader = capped
-        .open_target(&view, &key)
+        .open_mapped_target(&cur, CUR, &key)
         .expect("a body exactly at the cap must be accepted");
     let mut buf = Vec::new();
     reader.read_to_end(&mut buf).expect("read");
@@ -729,7 +747,7 @@ fn refresh_accepts_metadata_exactly_at_the_size_cap() {
         .unwrap()
         .with_metadata_max_bytes(largest);
     let view = client.refresh().expect("metadata exactly at the cap must verify");
-    assert_eq!(view.pkg_meta_keys().count(), 1);
+    assert_eq!(current_of(&client, &view).pkg_meta_keys().count(), 1);
 }
 
 #[test]
@@ -745,19 +763,20 @@ fn two_publishes_visible_to_a_fresh_client() {
 
     let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
     let view1 = client.refresh().unwrap();
-    assert_eq!(view1.pkg_meta_keys().count(), 1);
+    assert_eq!(current_of(&client, &view1).pkg_meta_keys().count(), 1);
 
     // Second publish into the same repo.
     publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
     assert_eq!(
-        client.refresh().unwrap().pkg_meta_keys().count(),
+        current_of(&client, &client.refresh().unwrap()).pkg_meta_keys().count(),
         1,
         "the client that already refreshed keeps its snapshot"
     );
 
     let next = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
     let view2 = next.refresh().unwrap();
-    let keys: Vec<&String> = view2.pkg_meta_keys().collect();
+    let cur2 = current_of(&client, &view2);
+    let keys: Vec<&String> = cur2.pkg_meta_keys().collect();
     assert_eq!(keys.len(), 2);
     assert!(keys.iter().any(|k| k.contains("libfoo")));
     assert!(keys.iter().any(|k| k.contains("libbar")));
@@ -843,12 +862,10 @@ fn current_json_carries_the_current_set_and_is_absent_on_an_older_repo() {
         .unwrap();
     assert_eq!(bytes, bar_manifest);
 
-    // During the transition targets.json still pins the same bytes, which is
-    // what lets an older client keep resolving the key there.
-    assert_eq!(
-        cur.target(bar_key).unwrap().hashes.get("sha256"),
-        view.target(bar_key).unwrap().hashes.get("sha256"),
-    );
+    // targets.json names no pkg-meta at all any more -- current.json is the
+    // only statement of the current set, which is what shrinks it.
+    assert!(view.target(bar_key).is_none());
+    assert_eq!(view.pkg_meta_keys().count(), 0);
 
     // A repo whose producer predates the split pins no current.json. That is
     // the ordinary answer, not an error: the caller falls back to targets.json.
@@ -1358,7 +1375,11 @@ fn a_roll_between_timestamp_and_snapshot_is_retried_once() {
         .unwrap()
         .with_metadata_cache(pkg_fetch_blob::MetadataCache::new(cache_dir.path()));
     let view = client.refresh().expect("the retry reads a consistent chain");
-    assert!(view.target("pkgs/libbar/bin/1.0.0/1/x86_64/pkg-meta").is_some());
+    assert!(
+        current_of(&client, &view)
+            .target("pkgs/libbar/bin/1.0.0/1/x86_64/pkg-meta")
+            .is_some()
+    );
     let timestamps = server
         .take_hits()
         .iter()

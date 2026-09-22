@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 const ARCHIVE: &str = "metadata/archive.json";
 const TARGETS: &str = "metadata/targets.json";
+const CURRENT: &str = "metadata/current.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Nvra {
@@ -98,7 +99,16 @@ impl Build {
 /// state on disk.
 pub fn lookup(root: &Path, name: &str) -> Result<Vec<Build>, Error> {
     let archive = pkg_meta_keys(&root.join(ARCHIVE), &["targets"])?;
-    let current = pkg_meta_keys(&root.join(TARGETS), &["signed", "targets"])?;
+    // current.json holds the set once the repo has rolled under the split; one
+    // that has not still carries the keys in targets.json. Judged by the file
+    // rather than by an empty result, so a repo whose current set is genuinely
+    // empty does not read as "look in targets.json instead".
+    let current_path = root.join(CURRENT);
+    let current = if current_path.exists() {
+        pkg_meta_keys(&current_path, &["targets"])?
+    } else {
+        pkg_meta_keys(&root.join(TARGETS), &["signed", "targets"])?
+    };
     let mut builds: BTreeMap<Nvra, Vec<Subpkg>> = BTreeMap::new();
     for key in archive.union(&current) {
         let Some(nvra) = Nvra::from_key(key) else {

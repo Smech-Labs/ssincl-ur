@@ -687,11 +687,14 @@ impl Repo {
         let bytes = std::fs::read(root.join(RESOLVE_INDEX_FILE)).ok()?;
         let doc: serde_json::Value =
             serde_json::from_slice(&std::fs::read(root.join("metadata/targets.json")).ok()?).ok()?;
-        let current: Vec<String> = doc["signed"]["targets"]
-            .as_object()?
-            .keys()
-            .filter(|k| k.starts_with("pkgs/") && k.ends_with("/pkg-meta"))
-            .cloned()
+        let signed: Targets = serde_json::from_value(doc.get("signed")?.clone()).ok()?;
+        // Through the same rule a client reads by: current.json holds the set,
+        // and comparing the index against targets.json instead would find it
+        // disagreeing with an empty set on every published repo.
+        let current: Vec<String> = load_current(root, &signed)
+            .ok()?
+            .into_keys()
+            .filter(|k| pkg_tuf::is_pkg_meta_key(k))
             .collect();
 
         let mut out = ResolveIndexCheck { current: current.len(), ..Default::default() };
@@ -917,9 +920,12 @@ impl Repo {
         let mut targets =
             read_signed_or_init::<Targets>(&targets_path, |v| Targets::new(v, far_future_expires()))?;
         // The pkg-meta lives in the history index (archive.json); it is ALSO in
-        // targets.json only if it is the current pinned N-V-R. Match over the
+        // the current set if it is the current pinned N-V-R. Match over the
         // archive (the authoritative full set) and remove from both.
         let mut archive = load_archive(root)?;
+        // The current set is current.json's now, so removing it from
+        // targets.json no longer removes it from anywhere a client looks.
+        let mut current = load_current(root, &targets)?;
 
         let prefix = format!("pkgs/{name}/");
         let suffix = format!("/{version}/{release}/{arch}/pkg-meta");
@@ -940,7 +946,8 @@ impl Repo {
         let mut removed_files: Vec<PathBuf> = Vec::with_capacity(matching.len());
         for key in &matching {
             archive.remove(key);
-            targets.targets.remove(key); // present only if it was current
+            current.remove(key); // present only if it was current
+            targets.targets.remove(key); // only on a repo mid-transition
             let path = root.join(key);
             if path.exists() {
                 std::fs::remove_file(&path).map_err(|source| Error::Io {
@@ -972,7 +979,7 @@ impl Repo {
 
         targets.version = next_version(&targets_path)?;
         targets.expires = far_future_expires();
-        sync_current_index(root, &mut targets)?;
+        sync_current_index(root, &mut targets, &current)?;
         let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
         let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
         repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
@@ -1259,9 +1266,17 @@ impl Repo {
             },
         );
 
+        // A pre-split repo has no pins, so the only statement of its current
+        // set is the keys it already carries. They move to current.json rather
+        // than staying in targets.json, so a reader finds the same keys where
+        // every reader now looks for them.
+        for key in archive.keys() {
+            targets.targets.remove(key);
+        }
+
         targets.version = next_version(&targets_path)?;
         targets.expires = far_future_expires();
-        sync_current_index(root, &mut targets)?;
+        sync_current_index(root, &mut targets, &archive)?;
         let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
         let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
         repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
@@ -1793,20 +1808,33 @@ fn target_map_bytes(map: &BTreeMap<String, TargetFile>, file: &str) -> Result<Ve
     })
 }
 
-/// Write [`CURRENT_FILE`] from the `pkgs/` entries `targets` carries, and
-/// hash-pin it as a target in the same role.
+/// The current pkg-meta set this repo publishes.
 ///
-/// Derived from `targets` rather than from a caller-supplied set so the two
-/// cannot disagree: every path that adds, retracts or rewrites a current
-/// entry gets the file updated by construction, whatever it did to get there.
-fn sync_current_index(root: &Path, targets: &mut Targets) -> Result<(), Error> {
-    let current: BTreeMap<String, TargetFile> = targets
-        .targets
-        .iter()
-        .filter(|(k, _)| k.starts_with("pkgs/"))
-        .map(|(k, tf)| (k.clone(), tf.clone()))
-        .collect();
-    let bytes = target_map_bytes(&current, CURRENT_FILE)?;
+/// `current.json` when it is there, else the `pkgs/` entries in `targets.json`
+/// -- what a repo that has not yet rolled under the split still carries. The
+/// same rule every client reads by, so producer and consumer cannot disagree
+/// about what "current" means.
+fn load_current(root: &Path, targets: &Targets) -> Result<BTreeMap<String, TargetFile>, Error> {
+    let bytes = std::fs::read(root.join(CURRENT_FILE)).ok();
+    pkg_tuf::current_set(targets, bytes.as_deref()).map_err(|e| Error::TufFormat {
+        path: root.join(CURRENT_FILE),
+        message: e.to_string(),
+    })
+}
+
+/// Write `current` to [`CURRENT_FILE`] and hash-pin it as a target.
+///
+/// `current` is the whole answer now: `targets.json` carries no `pkgs/` keys,
+/// so there is nothing left to derive one from and every caller that changes
+/// the set hands the changed set in. Each does -- the roll rebuilds it from
+/// the pins, a retraction removes from it, the pre-split backfill seeds it --
+/// and [`load_current`] reads it back.
+fn sync_current_index(
+    root: &Path,
+    targets: &mut Targets,
+    current: &BTreeMap<String, TargetFile>,
+) -> Result<(), Error> {
+    let bytes = target_map_bytes(current, CURRENT_FILE)?;
     let path = root.join(CURRENT_FILE);
     repo_layout::atomic_write(&path, &bytes).map_err(|source| Error::Io {
         path: path.clone(),
@@ -2112,11 +2140,14 @@ fn roll_tuf_metadata(
     // What the current set looked like going in. The resolution index below
     // reuses an entry only when its target's hash is unchanged, and after the
     // fold these keys are gone from `targets`.
-    let previous_current: BTreeMap<String, String> = targets
-        .targets
-        .iter()
-        .filter(|(k, _)| k.starts_with("pkgs/"))
-        .filter_map(|(k, tf)| tf.hashes.get("sha256").map(|h| (k.clone(), h.clone())))
+    // From the PREVIOUS roll's current.json, read before anything below
+    // rewrites it. Reading targets.json instead finds nothing now that the set
+    // lives elsewhere, and the index would then carry nothing over: every
+    // manifest would be re-read on every roll, and one whose pkg-meta is gone
+    // from disk would silently drop out of the index.
+    let previous_current: BTreeMap<String, String> = load_current(root, &targets)?
+        .into_iter()
+        .filter_map(|(k, tf)| tf.hashes.get("sha256").map(|h| (k, h.clone())))
         .collect();
     let existing_pkgs: Vec<String> = targets
         .targets
@@ -2172,12 +2203,12 @@ fn roll_tuf_metadata(
         );
     }
 
-    // Rebuild the bounded current pkg-meta set from the pins (targets.json now
-    // has no pkgs/ keys -- they moved to the archive above).
+    // Rebuild the bounded current pkg-meta set from the pins. It goes to
+    // current.json alone: the fold above already moved every pkgs/ key out of
+    // targets.json into the archive and nothing puts them back, so the first
+    // roll under this code is what drops the transitional duplicates and takes
+    // targets.json from 4.25 MiB to its handful of metadata entries.
     let current = current_targets_from_pins(&archive, &pin_map);
-    for (k, tf) in &current {
-        targets.targets.insert(k.clone(), tf.clone());
-    }
 
     // Derive the resolution index from that same current set and hash-pin it.
     let index_bytes = build_resolve_index(root, &current, &previous_current)?;
@@ -2235,7 +2266,7 @@ fn roll_tuf_metadata(
         );
     }
 
-    sync_current_index(root, &mut targets)?;
+    sync_current_index(root, &mut targets, &current)?;
     let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
     let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
     repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {

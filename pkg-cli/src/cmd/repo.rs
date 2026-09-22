@@ -573,7 +573,13 @@ fn live_check(url: &str, root_bytes: &[u8]) -> Result<LiveCheck, Error> {
              repo's own metadata chain: {e}"
         ))
     })?;
-    let packages = view.pkg_meta_keys().count();
+    // The current set is current.json's once the repo has rolled under the
+    // split, and targets.json then names no pkg-meta at all -- so counting the
+    // view's own keys reports a healthy repo as carrying zero packages.
+    let packages = match client.fetch_current(&view) {
+        Ok(Some(current)) => current.pkg_meta_keys().count(),
+        _ => view.pkg_meta_keys().count(),
+    };
     let pins = client.fetch_target_bytes(&view, "metadata/provisional_pins.json").ok();
     let sets = client.fetch_target_bytes(&view, "metadata/sets.json").is_ok();
     let attested = pins.as_deref().map(chain::parse_consumes).unwrap_or_default();

@@ -548,9 +548,13 @@ fn demo_worker_produces_verifiable_tuf_tree_when_signer_configured() {
     assert_eq!(pkg_tuf::verify_role(&root, &signed_snapshot).unwrap(), 1);
     assert_eq!(pkg_tuf::verify_role(&root, &signed_timestamp).unwrap(), 1);
 
-    // Targets contains the synthetic m4 pkg-meta entry.
+    // The current set contains the synthetic m4 pkg-meta entry. It lives in
+    // current.json, which targets.json hash-pins; targets.json itself carries
+    // no pkg-meta.
     let key = "pkgs/m4/bin/1.4.21/1/x86_64/pkg-meta";
-    assert!(signed_targets.signed.targets.contains_key(key));
+    let current_json = fs::read(stage_repo_root.join(pkg_tuf::CURRENT_TARGET_KEY)).ok();
+    let current = pkg_tuf::current_set(&signed_targets.signed, current_json.as_deref()).unwrap();
+    assert!(current.contains_key(key));
 }
 
 #[test]

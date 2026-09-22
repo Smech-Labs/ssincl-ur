@@ -1252,14 +1252,15 @@ fn publish_provisional_pins_holds_a_mid_bump_name_across_an_unrelated_publish() 
     assert_eq!(doc["pins"]["localsearch"]["version"].as_str(), Some("3.10.0"));
 
     // And the current set still carries samba, which is what a composition
-    // resolving `soname:libsmbclient.so.0` draws its candidates from.
+    // resolving `soname:libsmbclient.so.0` draws its candidates from. The set
+    // lives in current.json; targets.json pins that file and carries no
+    // pkg-meta of its own.
     let bytes = fs::read(root.join("metadata/targets.json")).unwrap();
     let signed: pkg_tuf::Signed<pkg_tuf::Targets> = pkg_tuf::Signed::parse(&bytes).unwrap();
+    let current_json = fs::read(root.join(pkg_tuf::CURRENT_TARGET_KEY)).ok();
+    let current = pkg_tuf::current_set(&signed.signed, current_json.as_deref()).unwrap();
     assert!(
-        signed
-            .signed
-            .targets
-            .contains_key("pkgs/samba/lib/4.24.6/1/x86_64/pkg-meta"),
+        current.contains_key("pkgs/samba/lib/4.24.6/1/x86_64/pkg-meta"),
         "samba dropped out of the current set during its own bump window"
     );
 }

@@ -1025,17 +1025,42 @@ fn remote_pins_bytes(url: &str, root_path: &std::path::Path) -> Result<Option<Ve
 ///
 /// It is a single hash-pinned target, but a large one -- 7.9 MiB for Common --
 /// and the paths that need it ask repeatedly: an explicit-version install
+/// The current set for one repo, memoized per process.
+///
+/// `FullManifests` asks for a target per selected package, about three times
+/// each, and current.json is 4.2 MiB against Common -- so resolving it per
+/// call would re-fetch megabytes per package. Same keying and lifetime as
+/// [`tuf_archive`], for the same reason.
+pub(crate) fn tuf_current(
+    url: &str,
+    root_path: &std::path::Path,
+) -> Result<Option<std::sync::Arc<pkg_fetch_blob::TargetMapView>>, Error> {
+    let key = (url.to_string(), root_path.to_path_buf());
+    let mut map = CURRENTS
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|e| Error::Resolve(format!("tuf current registry poisoned: {e}")))?;
+    if let Some(c) = map.get(&key) {
+        return Ok(c.clone());
+    }
+    let client = tuf_client(url, root_path)?;
+    let view = client
+        .refresh()
+        .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
+    let current = client
+        .fetch_current(&view)
+        .map_err(|e| Error::Resolve(format!("fetch current.json: {e}")))?
+        .map(std::sync::Arc::new);
+    map.insert(key, current.clone());
+    Ok(current)
+}
+
 /// resolves against it and then goes back for each selected manifest. Same
 /// keying and same lifetime rationale as [`tuf_client`].
 fn tuf_archive(
     url: &str,
     root_path: &std::path::Path,
 ) -> Result<std::sync::Arc<pkg_fetch_blob::ArchiveView>, Error> {
-    type Archives = std::collections::BTreeMap<
-        (String, std::path::PathBuf),
-        std::sync::Arc<pkg_fetch_blob::ArchiveView>,
-    >;
-    static ARCHIVES: std::sync::OnceLock<std::sync::Mutex<Archives>> = std::sync::OnceLock::new();
     let key = (url.to_string(), root_path.to_path_buf());
     let mut map = ARCHIVES
         .get_or_init(Default::default)
@@ -1070,6 +1095,19 @@ pub fn forget_tuf_clients() {
             map.clear();
         }
     }
+    // The derived views are memoized against the same snapshot, so leaving
+    // them would hand the next command a current set the chain no longer
+    // names.
+    if let Some(m) = CURRENTS.get() {
+        if let Ok(mut map) = m.lock() {
+            map.clear();
+        }
+    }
+    if let Some(m) = ARCHIVES.get() {
+        if let Ok(mut map) = m.lock() {
+            map.clear();
+        }
+    }
 }
 
 type Clients = std::collections::BTreeMap<
@@ -1077,6 +1115,18 @@ type Clients = std::collections::BTreeMap<
     std::sync::Arc<pkg_fetch_blob::TufClient>,
 >;
 static CLIENTS: std::sync::OnceLock<std::sync::Mutex<Clients>> = std::sync::OnceLock::new();
+
+type Currents = std::collections::BTreeMap<
+    (String, std::path::PathBuf),
+    Option<std::sync::Arc<pkg_fetch_blob::TargetMapView>>,
+>;
+static CURRENTS: std::sync::OnceLock<std::sync::Mutex<Currents>> = std::sync::OnceLock::new();
+
+type Archives = std::collections::BTreeMap<
+    (String, std::path::PathBuf),
+    std::sync::Arc<pkg_fetch_blob::ArchiveView>,
+>;
+static ARCHIVES: std::sync::OnceLock<std::sync::Mutex<Archives>> = std::sync::OnceLock::new();
 
 fn tuf_client(
     url: &str,
@@ -1392,12 +1442,8 @@ fn remote_index_one(
     // reason.
     let current = match view.target(pkg_fetch_blob::CURRENT_TARGET_KEY) {
         Some(target) => {
-            let bytes = target_bytes_cached(
-                &client,
-                &view,
-                pkg_fetch_blob::CURRENT_TARGET_KEY,
-                target,
-            )?;
+            let bytes =
+                target_bytes_cached(&client, pkg_fetch_blob::CURRENT_TARGET_KEY, target)?;
             Some(
                 pkg_fetch_blob::parse_target_map(&bytes, pkg_fetch_blob::CURRENT_TARGET_KEY)
                     .map_err(|e| Error::Resolve(format!("current.json: {e}")))?,
@@ -1708,7 +1754,7 @@ fn published_resolve_index(
         return Ok(None);
     };
     let t = std::time::Instant::now();
-    let bytes = match target_bytes_cached(client, view, repo_server_resolve_index_key(), target) {
+    let bytes = match target_bytes_cached(client, repo_server_resolve_index_key(), target) {
         Ok(b) => b,
         // A repo that advertises an index but cannot serve it is a repo
         // problem, not a reason to fail a command the manifests can answer.
@@ -1769,7 +1815,6 @@ fn repo_server_resolve_index_key() -> &'static str {
 /// by it, and a mismatching entry is discarded rather than trusted.
 fn target_bytes_cached(
     client: &pkg_fetch_blob::TufClient,
-    view: &pkg_fetch_blob::TufView,
     key: &str,
     target: &pkg_tuf::TargetFile,
 ) -> Result<Vec<u8>, Error> {
@@ -1787,8 +1832,11 @@ fn target_bytes_cached(
             }
         }
     }
+    // By the entry, not by the key: the caller may have resolved it out of
+    // current.json, and targets.json no longer names pkg-meta to re-resolve
+    // it through.
     let bytes = client
-        .fetch_target_bytes(view, key)
+        .fetch_target_entry(key, target)
         .map_err(|e| Error::Resolve(format!("fetch {key}: {e}")))?;
     if let Some(sha) = target.hashes.get("sha256") {
         if let Ok(path) = repo_layout::data_path(&cache::targets_dir(), sha) {

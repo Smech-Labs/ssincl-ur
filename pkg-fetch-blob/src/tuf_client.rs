@@ -1014,6 +1014,16 @@ impl TufClient {
             key: key.to_string(),
             file,
         })?;
+        self.fetch_target_entry(key, target)
+    }
+
+    /// Verified bytes for a target entry the caller has already resolved.
+    ///
+    /// Separate from [`Self::fetch_target_bytes`], which resolves the key
+    /// through the view: once the current set lives in `current.json`,
+    /// `targets.json` names no pkg-meta, so re-resolving a key the caller
+    /// found elsewhere fails as missing.
+    pub fn fetch_target_entry(&self, key: &str, target: &TargetFile) -> Result<Vec<u8>, Error> {
         let expected_len = target.length;
         let mut reader = self.open_target_verified(key, target)?;
         let mut buf = Vec::with_capacity(expected_len as usize);

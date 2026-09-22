@@ -416,9 +416,9 @@ fn named_only(idx: &RepoIndex, goals: &[Goal]) -> Result<pkg_resolve::Closure, E
     })
 }
 
-/// With no --closure the roots are everything the bundled repo ships now: each
-/// pkg-meta its signed targets.json lists. That file carries only the current
-/// set -- history is archive.json -- so a superseded build is never a root.
+/// With no --closure the roots are everything the bundled repo ships now: the
+/// current set its signed metadata names. That set is current.json -- history
+/// is archive.json -- so a superseded build is never a root.
 fn repo_roots(tuf_dir: &Path) -> Result<Vec<Root>, Error> {
     let path = tuf_dir.join("targets.json");
     let targets = std::fs::read(&path).map_err(|source| Error::Io {
@@ -427,9 +427,12 @@ fn repo_roots(tuf_dir: &Path) -> Result<Vec<Root>, Error> {
     })?;
     let signed = pkg_tuf::Signed::<pkg_tuf::Targets>::parse(&targets)
         .map_err(|e| Error::Bundle(format!("{}: {e}", path.display())))?;
-    let roots: Vec<Root> = signed
-        .signed
-        .targets
+    // targets.json pins current.json and carries no pkg-meta of its own once
+    // the repo has rolled under the split; before that it still carries them.
+    let current_json = std::fs::read(tuf_dir.join("current.json")).ok();
+    let current = pkg_tuf::current_set(&signed.signed, current_json.as_deref())
+        .map_err(|e| Error::Bundle(format!("{}: {e}", path.display())))?;
+    let roots: Vec<Root> = current
         .iter()
         .filter_map(|(k, tf)| {
             Some(Root {

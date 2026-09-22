@@ -119,7 +119,16 @@ fn remote_bytes(url: &str, root: &Path, key: &str) -> Result<Option<Vec<u8>>, Er
     let view = client
         .refresh()
         .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
-    let Some(target) = view.target(key) else {
+    // The current set is current.json's once the repo has rolled under the
+    // split, and targets.json then names no pkg-meta at all -- so asking the
+    // view alone sends every CURRENT manifest down the archive path, which is
+    // uncached and re-fetches on every call.
+    let current = super::tuf_current(url, root)?;
+    let target = current
+        .as_ref()
+        .and_then(|c| c.target(key))
+        .or_else(|| view.target(key));
+    let Some(target) = target else {
         // Not in the current set. An explicit-version or rollback install
         // resolves against archive.json, so a superseded manifest is there
         // and nowhere else.
@@ -129,7 +138,7 @@ fn remote_bytes(url: &str, root: &Path, key: &str) -> Result<Option<Vec<u8>>, Er
     // stores the bytes: an install of the same closure twice fetched every
     // manifest twice while this had its own copy of the read and none of the
     // write.
-    super::target_bytes_cached(&client, &view, key, target).map(Some)
+    super::target_bytes_cached(&client, key, target).map(Some)
 }
 
 /// A superseded manifest, through the signed `archive.json` enumeration. Only

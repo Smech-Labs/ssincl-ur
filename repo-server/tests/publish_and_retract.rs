@@ -142,13 +142,15 @@ fn publish_denormalizes_payload_sizes_into_target_custom() {
     // file has size 0, so uncompressed_size sums to 0.
     let payload = b"zlib-payload-bytes";
     let item = build_item("zlib", "1.3", payload);
-    // Pin it so it is the current target that targets.json carries the custom on.
+    // Pin it so it is the current target that carries the custom.
     repo.publish_layer(&[item], Some(&pins(&[("zlib", "1.3", 1)])), Some(&signer))
         .unwrap();
 
-    let bytes = std::fs::read(tmp.path().join("metadata/targets.json")).unwrap();
+    // The current set lives in current.json now; targets.json pins that file
+    // and carries no pkg-meta of its own.
+    let bytes = std::fs::read(tmp.path().join(repo_server::CURRENT_FILE)).unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    let custom = &v["signed"]["targets"]["pkgs/zlib/bin/1.3/1/x86_64/pkg-meta"]["custom"];
+    let custom = &v["targets"]["pkgs/zlib/bin/1.3/1/x86_64/pkg-meta"]["custom"];
     assert_eq!(
         custom[repo_layout::TARGET_CUSTOM_PAYLOAD_SIZE].as_u64(),
         Some(payload.len() as u64)
@@ -853,11 +855,21 @@ fn targets_carries_only_current_pin_history_goes_to_archive() {
         .keys()
         .cloned()
         .collect();
-    // Current set = only the pinned 2.4.0, plus the archive + pins pointers.
-    assert!(tkeys.iter().any(|k| k.contains("acl/bin/2.4.0/1/")));
+    // targets.json is pointers only: no pkg-meta of any version.
     assert!(
-        !tkeys.iter().any(|k| k.contains("2.3.2")),
-        "superseded version must not be in the current set: {tkeys:?}"
+        !tkeys.iter().any(|k| k.starts_with("pkgs/")),
+        "targets.json must carry no pkg-meta: {tkeys:?}"
+    );
+    // Current set = only the pinned 2.4.0.
+    let current: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(tmp.path().join(repo_server::CURRENT_FILE)).unwrap(),
+    )
+    .unwrap();
+    let ckeys: Vec<String> = current["targets"].as_object().unwrap().keys().cloned().collect();
+    assert!(ckeys.iter().any(|k| k.contains("acl/bin/2.4.0/1/")));
+    assert!(
+        !ckeys.iter().any(|k| k.contains("2.3.2")),
+        "superseded version must not be in the current set: {ckeys:?}"
     );
     assert!(tkeys.iter().any(|k| k == "metadata/archive.json"));
     assert!(tkeys.iter().any(|k| k == PROVISIONAL_PINS_FILE));
@@ -941,17 +953,13 @@ fn current_json_holds_the_current_set_and_is_pinned() {
         ckeys.keys().collect::<Vec<_>>()
     );
 
-    // Transition: the same entries stay in targets.json so a client that has
-    // not learned about current.json keeps resolving pkg-meta keys there.
+    // The transition is over: targets.json carries the pointer and nothing
+    // else, which is the whole saving -- 4.25 MiB of pkg-meta hashes against
+    // Common become one 4.2 MiB target the update path never fetches.
     assert!(
-        tmap.keys().any(|k| k.contains("acl/bin/2.4.0/1/")),
-        "the duplicate entries come out only once no client needs them"
-    );
-    let dup = tmap.get("pkgs/acl/bin/2.4.0/1/x86_64/pkg-meta").unwrap();
-    assert_eq!(
-        dup["hashes"]["sha256"],
-        ckeys["pkgs/acl/bin/2.4.0/1/x86_64/pkg-meta"]["hashes"]["sha256"],
-        "the two copies must pin identical bytes"
+        !tmap.keys().any(|k| k.starts_with("pkgs/")),
+        "targets.json must carry no pkg-meta: {:?}",
+        tmap.keys().collect::<Vec<_>>()
     );
 }
 
