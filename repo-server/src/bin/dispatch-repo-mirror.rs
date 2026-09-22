@@ -107,8 +107,23 @@ fn run() -> Result<(), String> {
     };
     // Keepalives so a push that runs for days notices a dead link in two
     // minutes rather than hanging on it.
+    //
+    // ConnectTimeout because a push is many ssh invocations -- per phase, per
+    // chunk, per stream -- and each one walks getaddrinfo in order. A host
+    // whose AAAA is published but whose port 22 black-holes over v6 (measured
+    // on download.ur.foo-projects.org, 2026-09-22: v6:22 no response, v4:22
+    // instant) costs the kernel's full SYN retry budget, about two minutes,
+    // on EVERY one of them before ssh falls back to v4. Ten seconds is long
+    // enough for any link worth pushing over and turns that into a blip.
+    //
+    // Not `-4`: the right answer for a broken v6 is to stop publishing the
+    // AAAA or fix the firewall, and a client that hardcodes v4 hides both.
+    // An operator whose v6 is permanently dead can still add it to `rsh`.
     let rsh = rsh.or_else(|| {
-        Some("ssh -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4".to_string())
+        Some(
+            "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30              -o ServerAliveCountMax=4"
+                .to_string(),
+        )
     });
     let retention = retention.unwrap_or(repo_server::METADATA_RETENTION);
     let streams = streams.unwrap_or(repo_server::mirror::DEFAULT_STREAMS);
