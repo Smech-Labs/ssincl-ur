@@ -555,10 +555,13 @@ fn a_tampered_cached_index_is_refused_and_dropped() {
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
     assert_eq!(names_of(&idx), f.names);
     let entries = cached_targets(&cache_home);
+    // The resolve index and current.json, and nothing else. Both are single
+    // hash-pinned targets that change only when the repo rolls, so both are
+    // cached; no per-manifest target is, because the index answered.
     assert_eq!(
         entries.len(),
-        1,
-        "only the index should have been cached: {entries:?}"
+        2,
+        "only the index and current.json should have been cached: {entries:?}"
     );
 
     // Well-formed and decodable, but not the bytes the pin names. A parse

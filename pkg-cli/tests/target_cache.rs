@@ -215,6 +215,25 @@ fn pkg_meta_gets(hits: &[String]) -> Vec<&String> {
     hits.iter().filter(|h| h.ends_with("/pkg-meta")).collect()
 }
 
+/// The cached entries that are manifests.
+///
+/// The target cache also holds `current.json`, a single hash-pinned target
+/// fetched once per roll. It is a correctly cached target, not a manifest, so
+/// a test counting manifests or picking one to tamper with has to exclude it
+/// -- otherwise the count drifts with unrelated changes and `entries[0]` is
+/// whichever sha sorted first.
+fn cached_manifests(cache_home: &Path) -> Vec<PathBuf> {
+    cached_entries(cache_home)
+        .into_iter()
+        .filter(|p| {
+            std::fs::read(p)
+                .ok()
+                .and_then(|b| pkg_format::parse(&b).ok())
+                .is_some()
+        })
+        .collect()
+}
+
 fn cached_entries(cache_home: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![cache_home.join("pkg/targets/data")];
@@ -251,7 +270,7 @@ fn the_second_index_build_fetches_no_manifests() {
         "cold run fetches every manifest: {cold:?}"
     );
     assert_eq!(
-        cached_entries(&cache_home).len(),
+        cached_manifests(&cache_home).len(),
         3,
         "each verified manifest is cached"
     );
@@ -325,7 +344,7 @@ fn a_tampered_cache_entry_is_refused_and_dropped() {
     // Rewrite one entry with a manifest that is well-formed but not the one
     // targets.json pins -- the interesting attack, since a parse error would
     // be caught anyway.
-    let entries = cached_entries(&cache_home);
+    let entries = cached_manifests(&cache_home);
     assert_eq!(entries.len(), 3);
     let forged = manifest_with_one_file("alpha", "9.9.9", "/usr/bin/pwned", b"pwned");
     std::fs::write(&entries[0], pkg_format::canonical_bytes(&forged)).unwrap();

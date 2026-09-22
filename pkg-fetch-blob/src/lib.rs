@@ -51,7 +51,7 @@ pub mod tuf_client;
 pub use meta_cache::{CACHE_SCHEMA, CachedTarget, MetadataCache};
 pub use tuf_client::{
     ARCHIVE_TARGET_KEY, ArchiveView, CURRENT_TARGET_KEY, CachedFetch, TargetMapView, TargetSource,
-    TrustedVersions, TufClient,
+    TrustedVersions, TufClient, parse_target_map,
     TufView, fetch_trust_root, snapshot_sha256,
 };
 
