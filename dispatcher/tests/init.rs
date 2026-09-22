@@ -142,6 +142,11 @@ fn init_federates_the_hosts_own_repos_on_demand() {
     );
     assert!(state.join("repos/Dev/metadata").is_dir() && state.join("repos/Dev/pkgs").is_dir());
     assert!(state.join("recipes/dev/recipes").is_dir());
+    let registry = std::fs::read_to_string(state.join("recipes/dev/registry.toml")).unwrap();
+    assert!(registry.starts_with("[registry]\nname = \"dev\""), "{registry}");
+    let loaded = autobuilder_deps::load(&state.join("recipes/dev")).unwrap();
+    assert!(loaded.recipes.is_empty());
+    autobuilder_deps::load_sets(&loaded).unwrap();
     for secret in ["Dev.seed", "designer.token"] {
         assert_eq!(mode(&state.join("keys").join(secret)), 0o600, "{secret}");
     }
@@ -172,6 +177,21 @@ fn an_empty_topology_from_an_earlier_init_is_filled_in() {
     sandcastle_host(tmp.path());
     assert!(init(tmp.path()).status.success());
     assert_eq!(topology(tmp.path()).stage_repos.len(), 3);
+}
+
+#[test]
+fn a_node_seeded_without_a_registry_manifest_gets_one_and_keeps_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    sandcastle_host(tmp.path());
+    assert!(init(tmp.path()).status.success());
+    let manifest = tmp.path().join("var/lib/dispatcher/recipes/dev/registry.toml");
+    std::fs::remove_file(&manifest).unwrap();
+    assert!(init(tmp.path()).status.success());
+    assert!(manifest.is_file(), "a re-run must heal a node seeded before this step");
+
+    std::fs::write(&manifest, "[registry]\nname = \"mine\"\n").unwrap();
+    assert!(init(tmp.path()).status.success());
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "[registry]\nname = \"mine\"\n");
 }
 
 #[test]

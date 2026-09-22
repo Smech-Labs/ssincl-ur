@@ -116,6 +116,7 @@ fn init(args: &[String]) -> Result<(), Error> {
     let pkg_repos = dispatcher::read_pkg_repos(&pkg_repos_dir(&layout))?;
     seed_topology(&layout, &pkg_repos)?;
     seed_trust_roots(&layout, &pkg_repos)?;
+    seed_registry_manifest(&layout)?;
     mint_designer_token(&layout)?;
     check_seeded_config(&layout)?;
 
@@ -251,6 +252,29 @@ fn seed_trust_roots(
         })?;
         println!("dispatch init: pinned {} trust root from {}", repo.name, src.display());
     }
+    Ok(())
+}
+
+/// An empty `registry.toml` for the `dev` registry init laid down. Every
+/// reconcile and converge pass loads it, and a missing one errors on each
+/// tick -- a registry with no recipes yet is a valid state, not an absent
+/// one. Written whenever the checkout exists without one, so a node seeded
+/// before this step heals on the next run; an existing file is the
+/// registry's own and is never touched.
+fn seed_registry_manifest(layout: &deploy_env::Layout) -> Result<(), Error> {
+    let dir = dispatcher::registry_dir(layout);
+    let path = dir.join("registry.toml");
+    if !dir.is_dir() || path.exists() {
+        return Ok(());
+    }
+    let body = "[registry]\nname = \"dev\"\ndescription = \"This node's own recipes\"\n";
+    let tmp = dir.join("registry.toml.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    write_private(&tmp, body.as_bytes(), 0o644)?;
+    std::fs::rename(&tmp, &path).map_err(|e| Error::ConfigInvalid {
+        message: format!("rename onto {}: {e}", path.display()),
+    })?;
+    println!("dispatch init: wrote {}", path.display());
     Ok(())
 }
 
