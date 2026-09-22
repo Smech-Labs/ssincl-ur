@@ -250,7 +250,25 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
     let mut seen_blobs: BTreeSet<String> = BTreeSet::new();
     let mut written_keys: BTreeSet<String> = BTreeSet::new();
 
-    let keys: Vec<String> = view.pkg_meta_keys().cloned().collect();
+    // A producer past the current.json split lists its manifests there, not
+    // in targets.json, which then carries only the index files. Reading
+    // targets.json alone saw an empty upstream and recorded it as synced.
+    let current = client.fetch_current(&view).map_err(|e| Error::BaseSync {
+        message: format!("{}: fetch/verify {}: {e}", s.name, pkg_fetch_blob::CURRENT_TARGET_KEY),
+    })?;
+    let keys: Vec<String> = match &current {
+        Some(map) => map.pkg_meta_keys().cloned().collect(),
+        None => view.pkg_meta_keys().cloned().collect(),
+    };
+    if keys.is_empty() {
+        return Err(Error::BaseSync {
+            message: format!(
+                "{}: {url} lists no pkg-meta in targets.json or current.json -- refusing to \
+                 record an empty floor as synced",
+                s.name
+            ),
+        });
+    }
     for key in &keys {
         // A build base only needs build-relevant subpackages. Skip the
         // debuginfo/doc/translation classes entirely -- neither the
@@ -260,10 +278,12 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
             skipped += 1;
             continue;
         }
-        // Fetch + verify the pkg-meta against the signed targets.json.
-        let bytes = client
-            .fetch_target_bytes(&view, key)
-            .map_err(|e| Error::BaseSync {
+        // Fetch + verify the pkg-meta against whichever signed map listed it.
+        let bytes = match &current {
+            Some(map) => client.fetch_mapped_bytes(map, pkg_fetch_blob::CURRENT_TARGET_KEY, key),
+            None => client.fetch_target_bytes(&view, key),
+        }
+        .map_err(|e| Error::BaseSync {
                 message: format!("{}: fetch/verify {key}: {e}", s.name),
             })?;
         // The TUF key IS the repo-relative path; write it into the view.
@@ -704,4 +724,147 @@ mod tests {
             Err(Error::BaseSync { .. })
         ));
     }
+
+    /// Serves the files under `root` by request path, 404 for anything else.
+    fn serve_dir(root: std::path::PathBuf) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut buf = [0u8; 8192];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").trim_start_matches('/');
+                match std::fs::read(root.join(path)) {
+                    Ok(body) => {
+                        let _ = write!(
+                            s,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = s.write_all(&body);
+                    }
+                    Err(_) => {
+                        let _ = write!(
+                            s,
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                    }
+                }
+            }
+        });
+        url
+    }
+
+    /// A signed upstream as our own publisher lays one down: `m4/bin`
+    /// published, and pinned into the current set only when `pinned`.
+    fn published_upstream(dir: &std::path::Path, pinned: bool) -> std::path::PathBuf {
+        use crate::publisher::StageRepoPublisher;
+        use pkg_format::*;
+        let root = dir.join("upstream");
+        let payload = dir.join("payload");
+        std::fs::write(&payload, b"payload bytes").unwrap();
+        let sha = hex::encode(sha2::Sha256::digest(b"payload bytes"));
+        let m = Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: "m4".into(),
+                subpkg: "bin".into(),
+                version: "1.0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef { algorithm: "tar.zst".into(), sha256: sha.clone(), size: 13 },
+            deps: Default::default(),
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Default::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: vec![],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        };
+        let signer =
+            pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_bytes([7; 32])).expect("signer");
+        let p = crate::FilesystemPublisher::new([("Up".to_string(), root.clone())])
+            .with_tuf_signer("Up", signer);
+        let repo = crate::StageRepoName::from("Up");
+        p.publish_layer(
+            &repo,
+            &[crate::PublishItem {
+                manifest_bytes: pkg_format::write(&m),
+                payload_path: payload,
+                artifact: crate::ArtifactRef {
+                    name: "m4".into(),
+                    subpkg: "bin".into(),
+                    version: "1.0".into(),
+                    release: 1,
+                    arch: "x86_64".into(),
+                    sha256: sha,
+                },
+            }],
+            &crate::RunId::from("R1"),
+        )
+        .unwrap();
+        let pins: std::collections::BTreeMap<String, (String, u32)> = if pinned {
+            [("m4".to_string(), ("1.0".to_string(), 1))].into()
+        } else {
+            Default::default()
+        };
+        p.publish_provisional_pins(&repo, &pins, &pins).unwrap();
+        root
+    }
+
+    fn federate(tmp: &std::path::Path, upstream: &std::path::Path) -> Config {
+        let state = tmp.join("state");
+        let trust = state.join("trust/Up.root.json");
+        std::fs::create_dir_all(trust.parent().unwrap()).unwrap();
+        std::fs::copy(upstream.join("metadata/1.root.json"), &trust).unwrap();
+        test_config(
+            &state,
+            vec![StageRepoConfig {
+                name: "Up".into(),
+                root: state.join("view/Up"),
+                url: Some(serve_dir(upstream.to_path_buf())),
+                payloads: PayloadSync::OnDemand,
+                trust_root_path: trust,
+                ..Default::default()
+            }],
+        )
+    }
+
+    /// Regression: a producer past the current.json split lists its
+    /// manifests there and none in targets.json. base-sync read targets.json
+    /// alone, synced zero manifests from the public Sandcastle repos, and
+    /// recorded that as a completed sync.
+    #[test]
+    fn manifests_listed_only_in_current_json_are_synced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upstream = published_upstream(tmp.path(), true);
+        let targets = std::fs::read_to_string(upstream.join("metadata/targets.json")).unwrap();
+        assert!(!targets.contains("/pkg-meta"), "fixture must be past the split");
+
+        let cfg = federate(tmp.path(), &upstream);
+        let report = sync_all(&cfg, false).unwrap();
+        assert!(report.failures.is_empty(), "{:?}", report.failures.first().map(|f| &f.message));
+        assert_eq!(report.repos[0].manifests, 1);
+        assert_eq!(report.repos[0].blobs_deferred, 1);
+        assert!(cfg.stage_repos[0].root.join("pkgs/m4/bin/1.0/1/x86_64/pkg-meta").is_file());
+    }
+
+    #[test]
+    fn an_upstream_with_no_current_manifest_is_not_recorded_as_synced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upstream = published_upstream(tmp.path(), false);
+        let cfg = federate(tmp.path(), &upstream);
+        let report = sync_all(&cfg, false).unwrap();
+        assert_eq!(report.failures.len(), 1);
+        assert!(report.failures[0].message.contains("lists no pkg-meta"), "{}", report.failures[0].message);
+        assert!(!cfg.stage_repos[0].root.join(FEDERATION_META).exists());
+    }
+
 }
