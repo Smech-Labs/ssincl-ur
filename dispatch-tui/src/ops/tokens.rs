@@ -10,7 +10,7 @@ use std::path::Path;
 /// Every role, in the order the console cycles them, with the one-line
 /// answer to "what is this for". Admin first: it is the dashboard default,
 /// and the weakest role that both submits builds and approves proposals.
-pub const ROLES: [(Role, &str, &str); 6] = [
+pub const ROLES: [(Role, &str, &str); 7] = [
     (
         Role::Admin,
         "admin",
@@ -25,6 +25,11 @@ pub const ROLES: [(Role, &str, &str); 6] = [
         Role::Curator,
         "curator",
         "approvals only: proposals, suggestions, blocks",
+    ),
+    (
+        Role::Submitter,
+        "submitter",
+        "authoring only: writes and builds its own closures",
     ),
     (Role::Viewer, "viewer", "read-only"),
     (Role::Signer, "signer", "signing-farm callbacks"),
@@ -205,11 +210,11 @@ mod tests {
         let dir = keys();
         let e = mint(dir.path(), &req(0, "  ")).unwrap_err().to_string();
         assert!(e.contains("sub is empty"), "{e}");
-        let e = mint(dir.path(), &req(5, "Build_Host"))
+        let e = mint(dir.path(), &req(6, "Build_Host"))
             .unwrap_err()
             .to_string();
         assert!(e.contains("not a host name"), "{e}");
-        assert!(mint(dir.path(), &req(5, "build-ur.lan")).is_ok());
+        assert!(mint(dir.path(), &req(6, "build-ur.lan")).is_ok());
         for days in ["0", "x", "3651", ""] {
             let mut r = req(0, "a");
             r.days = days.into();

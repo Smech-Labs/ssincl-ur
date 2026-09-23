@@ -91,11 +91,20 @@ impl Tokens {
         Outcome::Stay
     }
 
-    /// Space cycles; a role's first letter jumps to it (all six differ).
+    /// Space cycles; a role's first letter jumps to it, and pressing it
+    /// again moves on to the next role sharing that letter (submitter,
+    /// signer).
     fn pick_role(&mut self, c: char) {
         if c == ' ' {
             self.req.role = (self.req.role + 1) % ROLES.len();
-        } else if let Some(i) = ROLES.iter().position(|(_, n, _)| n.starts_with(c)) {
+            return;
+        }
+        let n = ROLES.len();
+        let cur = self.req.role % n;
+        if let Some(i) = (1..=n)
+            .map(|k| (cur + k) % n)
+            .find(|&i| ROLES[i].1.starts_with(c))
+        {
             self.req.role = i;
         }
     }
@@ -245,6 +254,12 @@ mod tests {
         assert_eq!(ROLES[t.req.role].1, "admin");
         t.key(Key::Char('z'), dir.path());
         assert_eq!(ROLES[t.req.role].1, "admin");
+        t.key(Key::Char('s'), dir.path());
+        assert_eq!(ROLES[t.req.role].1, "submitter");
+        t.key(Key::Char('s'), dir.path());
+        assert_eq!(ROLES[t.req.role].1, "signer");
+        t.key(Key::Char('s'), dir.path());
+        assert_eq!(ROLES[t.req.role].1, "submitter");
     }
 
     #[test]
