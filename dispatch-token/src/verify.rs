@@ -17,12 +17,13 @@
 //! stage-repo glob) check on top of a verified claim set. The
 //! hierarchy (see [`role_satisfies`]):
 //!
-//! - `admin`    -> admin | curator | operator | viewer
-//! - `operator` -> operator | viewer
-//! - `curator`  -> curator | viewer   (designer-domain approvals)
-//! - `viewer`   -> viewer
-//! - `signer`   -> signer  (orthogonal; not implied by admin)
-//! - `tester`   -> tester  (orthogonal; one test host's credential)
+//! - `admin`     -> admin | curator | submitter | operator | viewer
+//! - `operator`  -> operator | viewer
+//! - `curator`   -> curator | submitter | viewer   (designer-domain approvals)
+//! - `submitter` -> submitter | viewer   (designer authoring, no decisions)
+//! - `viewer`    -> viewer
+//! - `signer`    -> signer  (orthogonal; not implied by admin)
+//! - `tester`    -> tester  (orthogonal; one test host's credential)
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -135,9 +136,14 @@ impl PasetoVerifier {
 pub fn role_satisfies(have: Role, want: Role) -> bool {
     use Role::*;
     match (have, want) {
-        (Admin, Admin) | (Admin, Curator) | (Admin, Operator) | (Admin, Viewer) => true,
+        (Admin, Admin)
+        | (Admin, Curator)
+        | (Admin, Submitter)
+        | (Admin, Operator)
+        | (Admin, Viewer) => true,
         (Operator, Operator) | (Operator, Viewer) => true,
-        (Curator, Curator) | (Curator, Viewer) => true,
+        (Curator, Curator) | (Curator, Submitter) | (Curator, Viewer) => true,
+        (Submitter, Submitter) | (Submitter, Viewer) => true,
         (Viewer, Viewer) => true,
         (Signer, Signer) => true,
         (Tester, Tester) => true,
@@ -354,7 +360,7 @@ mod tests {
 
     #[test]
     fn role_hierarchy_admin_satisfies_all_but_signer() {
-        for want in [Role::Admin, Role::Curator, Role::Operator, Role::Viewer] {
+        for want in [Role::Admin, Role::Curator, Role::Submitter, Role::Operator, Role::Viewer] {
             assert!(role_satisfies(Role::Admin, want), "admin !>= {want:?}");
         }
         assert!(!role_satisfies(Role::Admin, Role::Signer));
@@ -364,10 +370,22 @@ mod tests {
     #[test]
     fn role_hierarchy_curator_satisfies_curator_and_viewer_only() {
         assert!(role_satisfies(Role::Curator, Role::Curator));
+        assert!(role_satisfies(Role::Curator, Role::Submitter));
         assert!(role_satisfies(Role::Curator, Role::Viewer));
         assert!(!role_satisfies(Role::Curator, Role::Operator));
         assert!(!role_satisfies(Role::Curator, Role::Admin));
         assert!(!role_satisfies(Role::Curator, Role::Signer));
+    }
+
+    #[test]
+    fn role_hierarchy_submitter_satisfies_submitter_and_viewer_only() {
+        assert!(role_satisfies(Role::Submitter, Role::Submitter));
+        assert!(role_satisfies(Role::Submitter, Role::Viewer));
+        for want in [Role::Curator, Role::Admin, Role::Operator, Role::Signer, Role::Tester] {
+            assert!(!role_satisfies(Role::Submitter, want), "submitter !>= {want:?}");
+        }
+        assert!(!role_satisfies(Role::Operator, Role::Submitter));
+        assert!(!role_satisfies(Role::Viewer, Role::Submitter));
     }
 
     #[test]
