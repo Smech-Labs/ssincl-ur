@@ -2,8 +2,19 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-09-22"
+last_updated = "2026-09-23"
 notes = """
+2026-09-23 (submitter role, approved by the maintainer): designer-api
+routes that author or build drop from curator to the new `submitter`
+role behind an ownership gate -- a submitter writes only into closures
+whose created_by (migration 0026) is its sub, or that its request
+creates. It may withdraw its own proposals and abandon its own closures
+(not force); approve/reject, suggestions, flush, stage mode, reverts,
+target abandon and block abandon stay curator. Existing closures are
+NULL-owned and curator-only. Needs designer-api and `dispatch
+token-mint` deployed before a submitter token is minted. Spec:
+docs/design/rbac.md "Closure ownership".
+
 2026-09-22 (rust_plan follow-ups, all deployed and verified on
 netavark-1.17.2-common): b55fbb06 walks binaries as abi-up leaves (a Rust
 binary records rustlib requires; the gate refused the flush on loupe, pkg,
