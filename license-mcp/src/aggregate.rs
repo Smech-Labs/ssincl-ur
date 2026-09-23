@@ -249,6 +249,12 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
     let mut low_confidence_included = 0usize;
     let mut excluded_sample: Vec<String> = Vec::new();
     let mut collected: BTreeSet<String> = BTreeSet::new();
+    // For the declared-license rule: what the manifests declare, which
+    // expressions came from a license document's own text, and which
+    // were stated by anything else.
+    let mut declared: BTreeSet<String> = BTreeSet::new();
+    let mut license_text: BTreeSet<String> = BTreeSet::new();
+    let mut stated: BTreeSet<String> = BTreeSet::new();
 
     for pf in &report.per_file {
         let label = pf.label.as_str();
@@ -270,11 +276,23 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
             | DetectionSource::AskalonoBuiltin
             | DetectionSource::AskalonoCustom
             | DetectionSource::AskalonoContained => {
+                let bucket = match pf.source {
+                    DetectionSource::Manifest => &mut declared,
+                    DetectionSource::AskalonoBuiltin | DetectionSource::AskalonoContained
+                        if is_license_document(label) =>
+                    {
+                        &mut license_text
+                    }
+                    _ => &mut stated,
+                };
                 for s in &pf.spdx {
                     // Distinct values number a handful; files number
                     // six figures. Look before cloning.
                     if !collected.contains(s.as_str()) {
                         collected.insert(s.clone());
+                    }
+                    if !bucket.contains(s.as_str()) {
+                        bucket.insert(s.clone());
                     }
                 }
             }
@@ -291,6 +309,7 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
         }
     }
 
+    absorb_declared_alternatives(&mut collected, &declared, &license_text, &stated);
     let computed = join_distinct(&collected);
 
     // An override that does not parse falls through to the computed
@@ -335,6 +354,54 @@ fn label_included(
         return false;
     }
     true
+}
+
+/// A crate declaring `MIT OR Apache-2.0` ships LICENSE-MIT and
+/// LICENSE-APACHE: the texts of the two alternatives, not two licenses
+/// that both apply. Drop a collected expression when it came only from
+/// a license document and every license it names is one the manifest
+/// declaration already offers. A source file stating a license on its
+/// own (a tag, a notice) is never absorbed -- it may narrow the choice.
+fn absorb_declared_alternatives(
+    collected: &mut BTreeSet<String>,
+    declared: &BTreeSet<String>,
+    license_text: &BTreeSet<String>,
+    stated: &BTreeSet<String>,
+) {
+    if declared.is_empty() {
+        return;
+    }
+    let offered: BTreeSet<String> = declared.iter().flat_map(|d| license_names(d)).collect();
+    collected.retain(|c| {
+        declared.contains(c)
+            || stated.contains(c)
+            || !license_text.contains(c)
+            || !license_names(c).iter().all(|n| offered.contains(n))
+    });
+}
+
+/// The license ids an expression names, or the whole string when it
+/// does not parse (so it can never be absorbed).
+fn license_names(expr: &str) -> Vec<String> {
+    match spdx::Expression::parse_mode(expr, spdx::ParseMode::LAX) {
+        Ok(e) => e
+            .requirements()
+            .map(|r| match r.req.license.id() {
+                Some(id) => id.name.to_string(),
+                None => r.req.license.to_string(),
+            })
+            .collect(),
+        Err(_) => vec![expr.to_string()],
+    }
+}
+
+/// LICENSE, LICENSE-MIT, COPYING.LIB, NOTICE, ...: a file that is a
+/// license's text rather than a statement about some other file.
+fn is_license_document(label: &str) -> bool {
+    let base = label.rsplit('/').next().unwrap_or(label).to_ascii_lowercase();
+    ["license", "licence", "copying", "copyright", "notice", "unlicense"]
+        .iter()
+        .any(|p| base.starts_with(p))
 }
 
 /// AND-join the distinct collected SPDX strings via the shared
@@ -402,6 +469,30 @@ mod tests {
         );
         let one = report(vec![pf("a.c", DetectionSource::SpdxTag, &["MIT OR Apache-2.0"])]);
         assert_eq!(aggregate(&one, &empty_policy()).spdx, "MIT OR Apache-2.0");
+    }
+
+    #[test]
+    fn a_crate_declaration_absorbs_the_texts_of_its_alternatives() {
+        let r = report(vec![
+            pf("glam-0.29/Cargo.toml", DetectionSource::Manifest, &["MIT OR Apache-2.0"]),
+            pf("glam-0.29/LICENSE-MIT", DetectionSource::AskalonoBuiltin, &["MIT"]),
+            pf("glam-0.29/LICENSE-APACHE", DetectionSource::AskalonoBuiltin, &["Apache-2.0"]),
+        ]);
+        assert_eq!(aggregate(&r, &empty_policy()).spdx, "MIT OR Apache-2.0");
+    }
+
+    #[test]
+    fn a_declaration_never_absorbs_what_it_does_not_offer_or_a_file_statement() {
+        let r = report(vec![
+            pf("x/Cargo.toml", DetectionSource::Manifest, &["MIT OR Apache-2.0"]),
+            pf("x/LICENSE-MIT", DetectionSource::AskalonoBuiltin, &["MIT"]),
+            pf("x/COPYING", DetectionSource::AskalonoBuiltin, &["GPL-2.0-only"]),
+            pf("x/src/lib.rs", DetectionSource::SpdxTag, &["Apache-2.0"]),
+        ]);
+        assert_eq!(
+            aggregate(&r, &empty_policy()).spdx,
+            "(MIT OR Apache-2.0) AND Apache-2.0 AND GPL-2.0-only"
+        );
     }
 
     fn pf(label: &str, source: DetectionSource, spdx: &[&str]) -> PerFile {
