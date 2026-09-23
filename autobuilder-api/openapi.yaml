@@ -595,7 +595,7 @@ components:
 
     Role:
       type: string
-      enum: [viewer, operator, curator, admin, signer, tester]
+      enum: [viewer, operator, submitter, curator, admin, signer, tester]
 
     LogStream:
       type: string

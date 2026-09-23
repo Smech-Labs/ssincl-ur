@@ -170,6 +170,7 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         Shape::Enum(variants(&[
             Role::Viewer,
             Role::Operator,
+            Role::Submitter,
             Role::Curator,
             Role::Admin,
             Role::Signer,

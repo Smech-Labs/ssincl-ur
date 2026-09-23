@@ -12,6 +12,10 @@ pub const TOKEN_AUDIENCE: &str = "autobuilder-pipeline";
 /// higher-blast-radius rule lifecycle stays with `Admin`. See
 /// `docs/design/rbac.md` and `docs/design/autobuilder-pipeline.md#auth-model`.
 ///
+/// `Submitter` sits below `Curator` in the designer domain: it writes
+/// candidates and drives builds in closures it created, and decides
+/// nothing.
+///
 /// `Tester` is one test host's credential: it publishes image test results
 /// and nothing else, and its `sub` is the host. See
 /// `docs/design/image-testing.md`.
@@ -20,6 +24,7 @@ pub const TOKEN_AUDIENCE: &str = "autobuilder-pipeline";
 pub enum Role {
     Viewer,
     Operator,
+    Submitter,
     Curator,
     Admin,
     Signer,
