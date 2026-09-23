@@ -4,6 +4,16 @@ spec = "docs/components/designer.md"
 progress_pct = 99
 last_updated = "2026-09-22"
 notes = """
+2026-09-22 (rust_plan follow-ups, all deployed and verified on
+netavark-1.17.2-common): b55fbb06 walks binaries as abi-up leaves (a Rust
+binary records rustlib requires; the gate refused the flush on loupe, pkg,
+dispatch, dispatch-web, live-install, cbindgen); 4490133d retries a deduped
+member blocked on a build failure; 781ec74a builds a re-plan on the
+closure's same-version candidate (`carried` in the response) instead of a
+fresh release-1 render that dropped the operator's patch/[env]/post_install.
+Re-applying the 89-member plan carried all 89: zero new candidates or
+attempts, 65 accepts untouched.
+
 2026-09-22 (rust_plan: feature-up and abi-up): a crate the registry carries at
 the lock's exact version used to classify `unchanged` even when its canonical
 build lacked features the lock needs, so it was not filed and its consumers
