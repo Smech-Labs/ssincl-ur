@@ -107,6 +107,63 @@ Report only the packages that are
 or ship no text, each with the reason, followed by a count of how many of the
 listed rows that is. Exits zero: it is a report, not a check.
 .TP
+.B \-\-summary
+Count packages per license id instead of listing them, commonest first, with
+totals underneath.
+.IP
+A count is followed by
+.RI ( N " optional)"
+when
+.I N
+of those packages name the id only on a branch of an
+.BR OR :
+a license they are offered, not one they are bound by. Without that split a
+dual-licensed corpus reads as far more encumbered than it is, which is the
+misreading this report exists to prevent.
+.TP
+.BI \-\-match= GLOB
+Report only packages whose expression names a matching license id or
+.B WITH
+exception. Case-insensitive -- SPDX ids are, and their canonical spelling is
+not something to have to reproduce --
+.RB with " * " and " ? " globbing ( GPL\-* ).
+Each row then says which term matched, and whether the package is actually
+bound by it.
+.IP
+A filter rather than a report, applied before every other one, so it narrows
+the listing, the summary and the policy check alike.
+.TP
+.B \-\-mismatch
+Report packages shipping a license file whose detected id the declared
+expression does not name, with the file each came from.
+.IP
+A review aid, not a defect list. A vendored source file under a compatible
+license the package-level expression does not mention is ordinary. The grant
+suffix is not a mismatch either: declaring
+.B GPL\-2.0\-or\-later
+while shipping the text of
+.B GPL\-2.0\-only
+is how a GPL package is normally packaged, and comparing those verbatim
+reported two thirds of a real installed set as disagreeing with itself.
+.TP
+.B \-\-check
+Check the reported set against
+.B [license]
+in
+.BR pkg.toml (5)
+and exit 1 if anything violates it, naming the refused term on each row.
+.IP
+This is the report for what is
+.I already
+installed, which the install-time gate never saw: a policy written on Tuesday
+has nothing to say about what arrived on Monday until something asks. It never
+prompts and never changes anything.
+.IP
+With no
+.B [license]
+table configured it says so and exits 0. That is not a clean bill of health,
+and it does not claim to be one.
+.TP
 .B \-\-all
 Report the repository chain instead of the installed set. With a
 .IR name ,
@@ -156,6 +213,24 @@ would repeat itself. Two blocks under one name therefore mean something real
 \-\- a half\-upgraded package, or subpackages that genuinely differ.
 .B \-\-collapse=none
 asks for a block per subpackage anyway.
+.SS A summary
+.PP
+.EX
+GPL\-2.0\-or\-later   118  (11 optional)
+GPL\-3.0\-or\-later    97  (2 optional)
+LGPL\-2.1\-or\-later   91  (2 optional)
+X11                  32
+\-\-
+500 packages, 45 distinct ids, 13 unidentified, 76 without text
+.EE
+.SS A policy check
+.PP
+.EX
+nmap     LicenseRef\-NPSL\-0.95  [/bin, /data]  (unidentified, and unknown = "deny")
+p7zip    LGPL\-2.1\-or\-later AND LicenseRef\-unRAR  [/bin]  (denied: LicenseRef\-unRAR)
+\-\-
+2 of 500 packages violate [license]
+.EE
 .SH EXAMPLES
 .SS What is this machine licensed under
 .PP
@@ -166,6 +241,26 @@ pkg license
 .PP
 .EX
 pkg license \-\-unknown
+.EE
+.SS What is this machine mostly licensed under
+.PP
+.EX
+pkg license \-\-summary
+.EE
+.SS Is there any AGPL here, and am I bound by it
+.PP
+.EX
+pkg license \-\-match 'AGPL\-*'
+.EE
+.SS Does anything installed violate the configured policy
+.PP
+.EX
+pkg license \-\-check
+.EE
+.SS Where a shipped license file says something the package does not
+.PP
+.EX
+pkg license \-\-mismatch
 .EE
 .SS What one package says, and what it says in full
 .PP
@@ -210,9 +305,20 @@ The question was answered \-\- including an answer of "six packages cannot be
 identified".
 .TP
 .B 1
+.B \-\-check
+found a violation;
 .B \-\-text
-with no license text to print; an unusable argument; a name in neither the
+had no license text to print; an unusable argument; a name in neither the
 installed set nor the chain, which reports both failures.
+.IP
+A
+.B \-\-check
+violation is a successful report, not a failed command: under
+.B \-\-json
+the document still carries
+.BR "ok: true" ,
+and the verdict rides on this exit code alone. Same split as
+.BR pkg-check-update (1).
 .SH FILES
 .TP
 .I /usr/share/pkg\-licenses/<pkg>/
@@ -222,24 +328,36 @@ records.
 .TP
 .I /var/lib/pkg/installed/
 The manifests every answer is read from.
+.TP
+.I /etc/pkg.toml
+The
+.B [license]
+policy
+.B \-\-check
+evaluates. See
+.BR pkg.toml (5).
 .SH NOTES
-Not yet implemented, and deliberately absent rather than approximated: a
-summary that counts packages per license id, a filter matching one id, and a
-check against a configured policy. All three need an expression
-.I parse
-\-\- the difference between
+Every judgement about an expression goes through the parse in
+.BR pkg\-format ,
+never a test over the raw string. The difference between
 .B "Apache\-2.0 OR MIT"
 and
 .B "GPL\-2.0\-only AND MIT"
-is the whole question, and a denial over the raw string would get it wrong in
-both directions. The parsed SPDX expression belongs in
-.BR pkg\-format ,
-which publishes only a syntax check today.
+is the whole question: denying Apache\-2.0 leaves the first installable under
+MIT and makes no difference to the second, and a denial over the id list gets
+both wrong in opposite directions.
+.PP
+Not here yet: prompting before accepting a license, the cache of what has
+already been accepted, and the gate that applies
+.B [license]
+at install time rather than after the fact. Those need a terminal and a
+decision record; this command reports, and reporting needs neither.
 .SH SEE ALSO
 .BR pkg (1),
 .BR pkg-info (1),
 .BR pkg-list (1),
 .BR pkg-query (1),
+.BR pkg.toml (5),
 .BR pkg-state (5),
 .BR pkg-subpkgs (7)
 .PP

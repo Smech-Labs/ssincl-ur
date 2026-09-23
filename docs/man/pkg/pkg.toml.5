@@ -92,6 +92,70 @@ This is the machine-wide counterpart to typing
 by hand. See
 .BR pkg-subpkgs (7)
 for what a bare name drops and why.
+.SH THE [license] TABLE
+Which licenses this machine accepts.
+.BR pkg-license (1)
+.B \-\-check
+evaluates the installed set against it.
+.PP
+An absent table permits everything, which is what this machine did before the
+table existed.
+.TP
+.BI deny " = " [ ... ]
+License terms this machine refuses. Default: empty.
+.TP
+.BI allow " = " [ ... ]
+License terms this machine accepts. Default: empty, which permits anything not
+denied. A
+.I non-empty
+allow list switches to allowlist mode: a term must be named to be accepted.
+.B deny
+always wins over
+.BR allow .
+.TP
+.BI unknown " = " \(dqallow\(dq " | " \(dqdeny\(dq
+What to do about a package whose license cannot be identified -- an expression
+using the SPDX
+.B LicenseRef\-
+escape hatch, or one that does not parse. Default:
+.BR allow .
+.IP
+Shipping no license
+.I text
+is deliberately not an axis here. That is a packaging gap on the producer side
+-- 76 of 500 rows on a live install today -- not a statement about what an
+operator is willing to accept, and a policy nobody could switch on is not a
+policy.
+.BR pkg-license (1)
+.B \-\-unknown
+reports it.
+.SS What a term is
+Both lists hold SPDX license ids and
+.B WITH
+exceptions, matched case-insensitively, with
+.RB * " and " ?
+globbing:
+.B LicenseRef\-*
+covers every use of the escape hatch. Case-insensitively because SPDX ids are,
+and reproducing their canonical spelling is not a thing to require of a
+configuration file.
+.SS How a decision is made
+Over the parsed expression, never over its list of ids.
+.B "Apache\-2.0 OR MIT"
+with
+.B Apache\-2.0
+denied is still available under MIT;
+.B "GPL\-2.0\-only AND MIT"
+with
+.B MIT
+denied is not available at all. A package is accepted when some choice through
+its expression avoids everything the policy refuses.
+.SS What is not here yet
+Prompting before accepting a license, the record of what has already been
+accepted, and applying the policy at install time rather than after the fact.
+Today the table is read by
+.B "pkg license \-\-check"
+alone, which reports and changes nothing.
 .SH EXAMPLES
 .SS A workstation that wants manual pages and headers
 .PP
@@ -172,6 +236,7 @@ Fails with a parse error naming the file and the unknown key.
 .SH SEE ALSO
 .BR pkg (1),
 .BR pkg-install (1),
+.BR pkg-license (1),
 .BR pkg-remove (1),
 .BR pkg-repos.d (5),
 .BR pkg-state (5),

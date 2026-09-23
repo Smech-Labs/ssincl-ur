@@ -48,7 +48,7 @@ assume.
 
 | Page | Covers |
 |---|---|
-| [`pkg.toml.5`](pkg.toml.5) | `/etc/pkg.toml` -- `confirm`, `[install] include_subpkgs` |
+| [`pkg.toml.5`](pkg.toml.5) | `/etc/pkg.toml` -- `confirm`, `[install] include_subpkgs`, `[license]` |
 | [`pkg-repos.d.5`](pkg-repos.d.5) | `/etc/pkg/repos.d/*.toml` and `/etc/pkg/*.root.json` |
 | [`pkg-state.5`](pkg-state.5) | `/var/lib/pkg/` -- installed set, staging, index, roots, lock |
 
