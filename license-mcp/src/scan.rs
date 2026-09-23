@@ -51,6 +51,14 @@ pub enum DetectionSource {
     /// header notice names family, version, and later-clause in
     /// fixed phrasing -- parsed, not fuzzy-matched.
     GnuNotice,
+    /// A verbatim steward-published short-form notice (MPL Exhibit
+    /// A, the Apache appendix, the LLVM header, ...), matched as
+    /// exact normalized text -- see notice.rs.
+    StandardNotice,
+    /// The license a package manifest declares (Cargo.toml,
+    /// package.json, pyproject.toml): an SPDX expression by that
+    /// ecosystem's own spec, trusted like an SPDX tag.
+    Manifest,
     AskalonoBuiltin,
     AskalonoCustom,
     /// Containment scan: the file is a concatenation (custom
@@ -74,6 +82,8 @@ impl DetectionSource {
             DetectionSource::SpdxTag => "spdx_tag",
             DetectionSource::SpdxTagConflict => "spdx_tag_conflict",
             DetectionSource::GnuNotice => "gnu_notice",
+            DetectionSource::StandardNotice => "standard_notice",
+            DetectionSource::Manifest => "manifest",
             DetectionSource::AskalonoBuiltin => "askalono_builtin",
             DetectionSource::AskalonoCustom => "askalono_custom",
             DetectionSource::AskalonoContained => "askalono_contained",
@@ -163,6 +173,10 @@ pub struct ScanStats {
     pub spdx_tag_conflict: usize,
     #[serde(default)]
     pub gnu_notice: usize,
+    #[serde(default)]
+    pub standard_notice: usize,
+    #[serde(default)]
+    pub manifest: usize,
     pub askalono_builtin: usize,
     pub askalono_custom: usize,
     #[serde(default)]
@@ -185,6 +199,8 @@ impl ScanStats {
         self.spdx_tag
             + self.spdx_tag_conflict
             + self.gnu_notice
+            + self.standard_notice
+            + self.manifest
             + self.askalono_builtin
             + self.askalono_custom
             + self.askalono_contained
@@ -269,6 +285,8 @@ pub fn merge_reports(into: &mut ScanReport, chunk: ScanReport) {
     into.stats.spdx_tag += chunk.stats.spdx_tag;
     into.stats.spdx_tag_conflict += chunk.stats.spdx_tag_conflict;
     into.stats.gnu_notice += chunk.stats.gnu_notice;
+    into.stats.standard_notice += chunk.stats.standard_notice;
+    into.stats.manifest += chunk.stats.manifest;
     into.stats.askalono_builtin += chunk.stats.askalono_builtin;
     into.stats.askalono_custom += chunk.stats.askalono_custom;
     into.stats.askalono_contained += chunk.stats.askalono_contained;
@@ -361,6 +379,8 @@ pub fn scan_submissions(
             DetectionSource::SpdxTag => stats.spdx_tag += 1,
             DetectionSource::SpdxTagConflict => stats.spdx_tag_conflict += 1,
             DetectionSource::GnuNotice => stats.gnu_notice += 1,
+            DetectionSource::StandardNotice => stats.standard_notice += 1,
+            DetectionSource::Manifest => stats.manifest += 1,
             DetectionSource::AskalonoBuiltin => stats.askalono_builtin += 1,
             DetectionSource::AskalonoCustom => stats.askalono_custom += 1,
             DetectionSource::AskalonoContained => stats.askalono_contained += 1,
@@ -481,25 +501,29 @@ fn scan_one_inner(
         SpdxTagOutcome::None => {}
     }
 
-    // Tier 1.5: the GNU notice grammar. "under the terms of the
-    // GNU Lesser General Public License ... either version 3 ...
-    // any later version" is a parse, not a similarity problem --
-    // fuzzy-matching a 6-line notice against a 600-line body lands
-    // in the low-confidence band and burns review time on text a
-    // grammar reads exactly. Abstains on exception riders and
-    // ambiguity (see gnu_notice.rs).
-    if let Some(spdx) = crate::gnu_notice::detect_gnu_notice(sub.bytes) {
-        return (
-            PerFile {
-                label: sub.label.to_string(),
-                source: DetectionSource::GnuNotice,
-                spdx: vec![spdx],
-                score: None,
-                low_confidence: None,
-                template_name: None,
-            },
-            None,
-        );
+    // Tier 1 (manifests): a declared `license = "..."` in Cargo.toml,
+    // package.json or pyproject.toml is an SPDX expression by spec.
+    if let Some(spdx) = crate::manifest::detect_manifest_license(sub.label, sub.bytes) {
+        return (exact_verdict(sub, DetectionSource::Manifest, spdx), None);
+    }
+
+    // Tier 1.5: short-form notices. "under the terms of the GNU
+    // Lesser General Public License ... either version 3 ... any
+    // later version", or MPL-2.0's Exhibit A, is a parse, not a
+    // similarity problem -- fuzzy-matching a 3-line header in a
+    // source file against a 600-line body lands in the
+    // low-confidence band and burns review time on text read
+    // exactly here. Abstains on exception riders and ambiguity (see
+    // notice.rs and gnu_notice.rs).
+    let notice = crate::notice::notice_applies(sub.label)
+        .then(|| crate::notice::detect_notice(sub.bytes))
+        .flatten();
+    if let Some((kind, spdx)) = notice {
+        let source = match kind {
+            crate::notice::NoticeKind::Standard => DetectionSource::StandardNotice,
+            crate::notice::NoticeKind::Gnu => DetectionSource::GnuNotice,
+        };
+        return (exact_verdict(sub, source, spdx), None);
     }
 
     // Tokenize once; tiers 2, 3, and the containment scan all reuse
@@ -611,6 +635,19 @@ fn scan_one_inner(
 
     // Tier 4: residue.
     residue(sub)
+}
+
+/// The per-file row for a tier that reads its answer exactly: no
+/// score, no template.
+fn exact_verdict(sub: &Submission<'_>, source: DetectionSource, spdx: String) -> PerFile {
+    PerFile {
+        label: sub.label.to_string(),
+        source,
+        spdx: vec![spdx],
+        score: None,
+        low_confidence: None,
+        template_name: None,
+    }
 }
 
 /// Build the tier-4 residue outcome: a NoMatch verdict plus an
@@ -1479,6 +1516,8 @@ Free Software Foundation, either version 3 of the License, or (at your option) a
                 spdx_tag: 2,
                 spdx_tag_conflict: 3,
                 gnu_notice: 4,
+                standard_notice: 11,
+                manifest: 12,
                 askalono_builtin: 5,
                 askalono_custom: 6,
                 askalono_contained: 7,
@@ -1495,6 +1534,8 @@ Free Software Foundation, either version 3 of the License, or (at your option) a
                 spdx_tag: 200,
                 spdx_tag_conflict: 300,
                 gnu_notice: 400,
+                standard_notice: 1100,
+                manifest: 1200,
                 askalono_builtin: 500,
                 askalono_custom: 600,
                 askalono_contained: 700,
@@ -1510,6 +1551,8 @@ Free Software Foundation, either version 3 of the License, or (at your option) a
         assert_eq!(into.stats.spdx_tag, 202);
         assert_eq!(into.stats.spdx_tag_conflict, 303);
         assert_eq!(into.stats.gnu_notice, 404);
+        assert_eq!(into.stats.standard_notice, 1111);
+        assert_eq!(into.stats.manifest, 1212);
         assert_eq!(into.stats.askalono_builtin, 505);
         assert_eq!(into.stats.askalono_custom, 606);
         assert_eq!(into.stats.askalono_contained, 707);
