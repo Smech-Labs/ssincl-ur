@@ -346,6 +346,13 @@ fn label_included(
 /// operators, imprecise names) falls back to the same bare join
 /// so no signal is dropped.
 fn join_distinct(s: &BTreeSet<String>) -> String {
+    // An OR inside an AND chain binds wrong without parentheses:
+    // `A AND MIT OR Apache-2.0` reads as `(A AND MIT) OR Apache-2.0`.
+    let s: BTreeSet<String> = if s.len() > 1 {
+        s.iter().map(|x| parenthesize_or(x)).collect()
+    } else {
+        s.clone()
+    };
     match s
         .iter()
         .map(|x| SpdxExpression::parse(x))
@@ -361,10 +368,41 @@ fn join_distinct(s: &BTreeSet<String>) -> String {
     }
 }
 
+/// `x` wrapped in parentheses when it has a top-level OR.
+fn parenthesize_or(x: &str) -> String {
+    let mut depth = 0i32;
+    let mut top_or = false;
+    for w in x.split_whitespace() {
+        let opens = w.matches('(').count() as i32;
+        depth += opens;
+        if depth == 0 && w.eq_ignore_ascii_case("or") {
+            top_or = true;
+        }
+        depth -= w.matches(')').count() as i32;
+    }
+    if top_or { format!("({x})") } else { x.to_string() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scan::{LowConfidenceHit, PerFile, ScanStats};
+
+    #[test]
+    fn or_terms_are_parenthesized_inside_the_and_chain() {
+        let r = report(vec![
+            pf("a.c", DetectionSource::SpdxTag, &["MIT or Apache-2.0"]),
+            pf("b.c", DetectionSource::SpdxTag, &["Zlib"]),
+            pf("c.c", DetectionSource::SpdxTag, &["(MIT OR CC0-1.0)"]),
+            pf("d.c", DetectionSource::SpdxTag, &["GPL-2.0-only WITH Linux-syscall-note"]),
+        ]);
+        assert_eq!(
+            aggregate(&r, &empty_policy()).spdx,
+            "(MIT OR CC0-1.0) AND (MIT or Apache-2.0) AND GPL-2.0-only WITH Linux-syscall-note AND Zlib"
+        );
+        let one = report(vec![pf("a.c", DetectionSource::SpdxTag, &["MIT OR Apache-2.0"])]);
+        assert_eq!(aggregate(&one, &empty_policy()).spdx, "MIT OR Apache-2.0");
+    }
 
     fn pf(label: &str, source: DetectionSource, spdx: &[&str]) -> PerFile {
         PerFile {
@@ -736,13 +774,14 @@ mod tests {
         // SPDX tags are LAX-validated upstream, so a value the
         // strict aggregate_spdx parse rejects (lowercase
         // operator) can reach the aggregator. It must survive
-        // via the bare-join fallback, not get dropped.
+        // via the bare-join fallback, not get dropped -- and its OR
+        // stays bound inside parentheses.
         let r = report(vec![
             pf("a.c", DetectionSource::SpdxTag, &["MIT or Apache-2.0"]),
             pf("b.c", DetectionSource::SpdxTag, &["Zlib"]),
         ]);
         let a = aggregate(&r, &empty_policy());
-        assert_eq!(a.spdx, "MIT or Apache-2.0 AND Zlib");
+        assert_eq!(a.spdx, "(MIT or Apache-2.0) AND Zlib");
         assert_eq!(a.included_count, 2);
     }
 
