@@ -67,6 +67,8 @@ fn main() -> std::process::ExitCode {
         // allowlisted in Minimal: must survive under Build (coreutils sort
         // issues it at startup; a gap here SIGSYS-kills every `... | sort`)
         "sched_getscheduler" => libc::SYS_sched_getscheduler,
+        // allowlisted in Minimal: Go's runtime issues it raw at init
+        "setrlimit" => libc::SYS_setrlimit,
         // benign + neither allowlisted nor denylisted: exercises the gap/TRAP tier
         "getcpu" => libc::SYS_getcpu,
         "semget" => libc::SYS_semget,

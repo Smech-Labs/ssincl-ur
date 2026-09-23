@@ -231,6 +231,7 @@ fn name_to_nr(name: &str) -> Option<libc::c_long> {
         "prlimit64" => libc::SYS_prlimit64,
         "name_to_handle_at" => libc::SYS_name_to_handle_at,
         "getrlimit" => libc::SYS_getrlimit,
+        "setrlimit" => libc::SYS_setrlimit,
         "getrusage" => libc::SYS_getrusage,
         "times" => libc::SYS_times,
         "getrandom" => libc::SYS_getrandom,
@@ -558,7 +559,11 @@ const MINIMAL: &[&str] = &[
     "rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "rt_sigsuspend", "restart_syscall",
     "sigaltstack",
     "set_tid_address", "set_robust_list", "rseq",
-    "prctl", "prlimit64", "getrlimit",
+    // setrlimit is the self-only subset of prlimit64. glibc routes its
+    // wrapper through prlimit64, but Go's runtime issues the raw syscall at
+    // init (raising RLIMIT_NOFILE, go >= 1.19) and dies with SIGSYS under
+    // Fatal without it -- the golang bootstrap chain's go1.20 stage.
+    "prctl", "prlimit64", "getrlimit", "setrlimit",
     "getpid", "getppid", "gettid",
     "getuid", "geteuid", "getgid", "getegid",
     "getresuid", "getresgid",
@@ -970,6 +975,19 @@ mod tests {
         assert!(
             !deny_set(&BTreeSet::new()).contains(&setsid),
             "setsid must never be on the dangerous deny set",
+        );
+    }
+
+    #[test]
+    fn minimal_profile_allows_setrlimit_for_the_go_runtime() {
+        // Go >= 1.19 raises RLIMIT_NOFILE with a raw setrlimit(2) at init,
+        // not glibc's prlimit64 route; without it every Go binary dies with
+        // SIGSYS under Fatal before main (golang bootstrap regression).
+        let setrlimit = name_to_nr("setrlimit").expect("setrlimit must resolve to a syscall nr");
+        assert!(MINIMAL.contains(&"setrlimit"), "setrlimit must be in the Minimal allowlist");
+        assert!(
+            !deny_set(&BTreeSet::new()).contains(&setrlimit),
+            "setrlimit must never be on the dangerous deny set",
         );
     }
 

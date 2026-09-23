@@ -249,6 +249,38 @@ fn build_profile_allows_getrusage_so_gcc_can_run() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn minimal_profile_allows_raw_setrlimit_for_go_binaries() {
+    // Go >= 1.19 raises RLIMIT_NOFILE with a raw setrlimit(2) at init; under
+    // Fatal the golang bootstrap died with SIGSYS in go1.20's go_bootstrap.
+    // The probe passes a NULL rlimit, so the kernel answers EFAULT and no
+    // limit changes -- the point is that the syscall reaches the kernel.
+    skip_unless_userns!();
+    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe_dir = std::path::Path::new(probe)
+        .parent()
+        .expect("probe path has no parent");
+    let mut spec = launchable(SyscallProfile::Minimal);
+    spec.fs_allow.push(FsRule::new(probe_dir, FsAccess::RX));
+
+    let o = spawn_command(spec, Command::new(probe).arg("setrlimit")).unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+
+    assert!(
+        stdout.contains("probe_returned"),
+        "Minimal must let setrlimit through; stdout={stdout:?} stderr={stderr:?} status={:?}",
+        o.status,
+    );
+    assert_ne!(
+        o.status.signal,
+        Some(libc::SIGSYS),
+        "setrlimit must not be killed by seccomp under Fatal; status={:?}",
+        o.status,
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn build_profile_allows_splice_so_grep_pipe_to_devnull_survives() {
     // GNU grep uses splice(2) when stdin is a pipe and stdout is /dev/null.
     // autom4te's startup probe `m4 --help | grep reload-state >/dev/null`
