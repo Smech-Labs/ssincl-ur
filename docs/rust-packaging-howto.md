@@ -263,8 +263,10 @@ To drop the whole thing, `closure_abandon`.
 | `new-line` | yes | another semver line of this crate is already published; this adds a **coexisting** package | **read these** -- confirm two lines are genuinely needed |
 | `version-up` | yes | registry has this line at an older version | no |
 | `release-up` | yes | same version, re-filed at `release + 1` | no |
+| `feature-up` | yes | same version, but the canonical build lacks features this lock needs; re-cut at `release + 1` with the union | **read these** -- each one rehashes a shared crate |
+| `abi-up` | yes | a registry crate library that links a `feature-up`, directly or transitively; its canonical recipe re-filed verbatim at `release + 1` | check the count -- this is the wave a feature-up costs |
 | `downgrade` | yes | older than the registry, filed anyway -- only the root and workspace members | **read these** -- is this the release you meant? |
-| `unchanged` | no | registry already at exactly this version | no |
+| `unchanged` | no | registry already at exactly this version, with every feature the lock needs | no |
 | `superseded` | no | registry carries this line at a **newer** version | no; the lock is a lower bound |
 
 `unchanged` entries are counted but not listed (a settled re-plan is ~200
@@ -280,6 +282,9 @@ Sanity checks before applying:
   should be none.
 - Any `new-line` you cannot explain? Each one is a second copy of a crate
   living in the registry forever.
+- How many `abi-up`? Each is a rebuild of someone else's crate. A tool that
+  pulls in dozens may be better off with a feature patched off in its
+  `Cargo.toml` than rebuilding the gtk stack.
 
 ## Never do this
 
@@ -310,9 +315,11 @@ Check these are still true before relying on them:
   unlike `bump-watcher` which was gated to soname-only. Bounded (each
   recipe seeded at most once per closure) but the same edge-triggered
   vector.
-- **The feature axis of crate identity is unresolved.** Two roots needing
-  the same version of a crate with incompatible feature sets still collide
-  on one recipe.
+- **The feature axis of crate identity is only half resolved.** A lock
+  that needs more features than a published crate carries now plans as
+  `feature-up` plus an `abi-up` for every consumer, since features feed the
+  ABI token. There is still one recipe per crate version, so the published
+  set only ever grows, and every growth is a rebuild wave.
 - **Two generators still exist.** `gen-rust-external-recipes.sh` and
   `gen-rust-internal-recipes.sh` predate `rust_plan`'s workspace support.
   Feature parity is there; retiring them is a maintainer call.

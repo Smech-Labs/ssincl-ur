@@ -14,8 +14,8 @@ build_deps unioned in), and every registry rust-* library that links it,
 transitively, `abi-up` (canonical recipe dir cloned verbatim, release+1),
 since features feed the ABI token. Binaries are not walked: they carry no
 rustlib requires. Only a recipe that declares `[rust] features` is judged.
-The docs/ tables (rust-packaging.md, rust-packaging-howto.md) still list the
-old seven classes; the update is pending maintainer approval.
+docs/design/rust-packaging.md and docs/rust-packaging-howto.md carry both
+classes (approved by the maintainer).
 
 2026-09-17 (promotion gate: refuse a build from a `-dirty` builder): new
 `promote::refuse_on_dirty_builder`, wired into `check_promotion_gates` right

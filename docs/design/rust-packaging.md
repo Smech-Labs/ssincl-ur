@@ -264,8 +264,10 @@ against the registry it would file into:
 | `new-line` | yes | new name, but another semver line of this crate is published -- this adds a coexisting package |
 | `version-up` | yes | the registry has this line at an older version |
 | `release-up` | yes | same version as the registry, re-filed at `release + 1` |
+| `feature-up` | yes | same version as the registry, but its canonical `[rust] features` lack some the lock resolves -- re-cut at `release + 1` with the union, canonical `[build_deps]` unioned in |
+| `abi-up` | yes | a registry crate library linking a `feature-up`, directly or transitively -- its canonical recipe re-filed verbatim at `release + 1`, because the feature change moved the token it links |
 | `downgrade` | yes | older than the registry, filed anyway -- only ever the operator-provided root |
-| `unchanged` | no | the registry is already at exactly this version |
+| `unchanged` | no | the registry is already at exactly this version, with every feature the lock needs |
 | `superseded` | no | the registry carries this line at a newer version |
 
 A plan of a settled closure is a couple of hundred `unchanged` lines and a
