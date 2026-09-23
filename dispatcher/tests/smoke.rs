@@ -23,6 +23,53 @@ fn daemon_from_config_builds_against_tempdir() {
 }
 
 #[test]
+fn a_registry_added_to_the_live_layout_dispatches_without_a_restart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut cfg = sample_config();
+    cfg.state_dir = dir.path().join("state");
+    std::fs::create_dir_all(&cfg.state_dir).unwrap();
+    let daemon = Daemon::from_config(cfg, None).expect("from_config");
+    let app = daemon.app_state();
+    let req = || DispatchRequest {
+        attestations: Vec::new(),
+        kind: DispatchKind::Registry {
+            registry: "base".into(),
+            recipe: None,
+            stage_repo: None,
+        },
+        mode: BuildMode::Release,
+        trigger: Trigger::Scheduled,
+    };
+    assert!(matches!(
+        app.scheduler.dispatch_run(req()),
+        Err(Error::RegistryUnknown(_))
+    ));
+
+    // What the layout API's apply_topology does on a registry create.
+    let recipes = dir.path().join("recipes/base");
+    std::fs::create_dir_all(&recipes).unwrap();
+    std::fs::write(recipes.join("registry.toml"), "[registry]\nname = \"base\"\n").unwrap();
+    {
+        let mut topo = app.topology.write().unwrap();
+        topo.registries.push(RegistryConfig {
+            name: "base".into(),
+            git_url: format!("file://{}", recipes.display()),
+            local_path: recipes,
+            default_mode: BuildMode::Release,
+            closure: None,
+        });
+        topo.stage_repos.push(StageRepoConfig {
+            name: "Base".into(),
+            root: dir.path().join("repos/Base"),
+            realizes: Some("base".into()),
+            primary: true,
+            ..Default::default()
+        });
+    }
+    app.scheduler.dispatch_run(req()).expect("dispatch after a live add");
+}
+
+#[test]
 fn daemon_from_config_rejects_missing_state_dir() {
     let mut cfg = sample_config();
     cfg.state_dir = PathBuf::from("/definitely/not/a/real/path/here");

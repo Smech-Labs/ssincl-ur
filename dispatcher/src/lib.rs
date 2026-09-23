@@ -109,7 +109,8 @@ pub use layout::{LayoutControl, LayoutWriter};
 pub use event_bus::{EventBus, EventBusHandle, EventMessage};
 pub use publisher::{PublishItem, PublishOutcome, StageRepoPublisher};
 pub use publisher_fs::{
-    FilesystemPublisher, RetractOutcome, retract_package_nvra, signer_from_seed_hex,
+    FilesystemPublisher, LiveRunRecordSink, RetractOutcome, retract_package_nvra,
+    signer_from_seed_hex,
 };
 pub use publisher_images::{
     ArtifactFile, ClosureEntry, ImageManifest, ImagePublisher, Index, IndexEntry, PublishRequest,

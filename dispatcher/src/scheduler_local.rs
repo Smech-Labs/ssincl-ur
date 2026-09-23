@@ -27,7 +27,6 @@
 //! [`Scheduler`] does not change as they fill in.
 
 use std::path::PathBuf;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use autobuilder_api::{BuildMode, Trigger};
@@ -39,7 +38,7 @@ use autobuilder_deps::{Stage, load as load_registry, order as compute_order};
 
 use crate::Error;
 use crate::clock::now_rfc3339;
-use crate::config::{RegistryConfig, StageRepoConfig};
+use crate::config::{RegistryConfig, SharedTopology, StageRepoConfig, Topology};
 use crate::scheduler::{DispatchKind, DispatchRequest, Scheduler};
 use crate::state::{JobFilter, StateStore};
 use crate::worker::WorkerHarness;
@@ -47,10 +46,9 @@ use crate::worker::WorkerHarness;
 /// Build a [`LocalScheduler`] from a list of registry configurations
 /// and a shared [`StateStore`].
 pub struct LocalScheduler {
-    registries: BTreeMap<String, RegistryConfig>,
-    /// Stage-repo configs, used to resolve a registry dispatch that
-    /// names no target to the registry's primary realizing repo.
-    stage_repos: Vec<StageRepoConfig>,
+    /// Read on every dispatch, never snapshotted: a registry or repo the
+    /// layout API adds is dispatchable at once, not after a restart.
+    topology: SharedTopology,
     state: Arc<dyn StateStore>,
     /// Shared with the [`LayerExecutor`] so `cancel_run` can interrupt
     /// the in-flight worker of a `Running` job. `None` (the default,
@@ -66,7 +64,8 @@ pub struct LocalScheduler {
 
 impl std::fmt::Debug for LocalScheduler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let names: Vec<&str> = self.registries.keys().map(String::as_str).collect();
+        let topo = self.topology.read().unwrap_or_else(|e| e.into_inner());
+        let names: Vec<&str> = topo.registries.iter().map(|r| r.name.as_str()).collect();
         f.debug_struct("LocalScheduler")
             .field("registries", &names)
             .finish_non_exhaustive()
@@ -79,13 +78,11 @@ impl LocalScheduler {
         stage_repos: Vec<StageRepoConfig>,
         state: Arc<dyn StateStore>,
     ) -> Self {
-        let map: BTreeMap<String, RegistryConfig> = registries
-            .into_iter()
-            .map(|r| (r.name.clone(), r))
-            .collect();
         LocalScheduler {
-            registries: map,
-            stage_repos,
+            topology: Arc::new(std::sync::RwLock::new(Topology {
+                registries,
+                stage_repos,
+            })),
             state,
             harness: None,
             compositions_root: None,
@@ -109,9 +106,19 @@ impl LocalScheduler {
         self
     }
 
-    fn lookup_registry(&self, name: &RegistryName) -> Result<&RegistryConfig, Error> {
-        self.registries
-            .get(name.as_str())
+    /// Share `topology` -- the daemon passes the handle the layout API
+    /// swaps, so both see the same registries and repos.
+    pub fn with_topology(mut self, topology: SharedTopology) -> Self {
+        self.topology = topology;
+        self
+    }
+
+    fn lookup_registry(&self, name: &RegistryName) -> Result<RegistryConfig, Error> {
+        let topo = self.topology.read().unwrap_or_else(|e| e.into_inner());
+        topo.registries
+            .iter()
+            .find(|r| r.name == name.as_str())
+            .cloned()
             .ok_or_else(|| Error::RegistryUnknown(name.as_str().to_string()))
     }
 
@@ -127,7 +134,8 @@ impl LocalScheduler {
         if let Some(s) = stage_repo {
             return Ok(s);
         }
-        crate::config::primary_repo_for(&self.stage_repos, registry)
+        let topo = self.topology.read().unwrap_or_else(|e| e.into_inner());
+        crate::config::primary_repo_for(&topo.stage_repos, registry)
             .map(|s| StageRepoName::from(s.name.as_str()))
             .ok_or_else(|| Error::ConfigInvalid {
                 message: format!("registry '{registry}' has no primary stage repo"),

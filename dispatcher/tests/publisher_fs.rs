@@ -8,9 +8,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use dispatcher::{
-    ArtifactRef, BuildMode, Error, FilesystemPublisher, Job, JobKind, JobState, PublishItem,
+    ArtifactRef, BuildMode, Error, FilesystemPublisher, Job, JobKind, JobState, LiveRunRecordSink,
+    PublishItem,
     PublishOutcome, RegistryName, Run, RunId, RunRecord, RunSummary, StageRepoName,
-    StageRepoPublisher, Trigger, retract_package_nvra,
+    StageRepoConfig, StageRepoPublisher, Topology, Trigger, retract_package_nvra,
 };
 
 fn publisher_with(name: &str, root: &PathBuf) -> FilesystemPublisher {
@@ -1467,4 +1468,47 @@ fn publish_provisional_pins_empty_map_writes_nothing() {
     )
         .unwrap();
     assert!(!root.join(repo_server::PROVISIONAL_PINS_FILE).exists());
+}
+
+#[test]
+fn the_live_sink_records_runs_for_a_repo_added_after_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let topology = std::sync::Arc::new(std::sync::RwLock::new(Topology::default()));
+    let sink = LiveRunRecordSink::new(topology.clone());
+    let record = RunRecord {
+        run: Run {
+            id: RunId::from("R-LIVE"),
+            trigger: Trigger::Scheduled,
+            mode: BuildMode::Release,
+            kind: JobKind::Build,
+            registry: RegistryName::from("base"),
+            registry_sha: String::new(),
+            stage_repo: StageRepoName::from("Base"),
+            started_at: "2026-09-23T00:00:00Z".into(),
+            finished_at: None,
+            summary: RunSummary {
+                layers_total: 0,
+                layers_done: 0,
+                recipes_total: 0,
+                recipes_ok: 0,
+                recipes_fail: 0,
+                recipes_skip: 0,
+            },
+            recipe_path: None,
+        },
+        jobs: vec![],
+    };
+    let base = StageRepoName::from("Base");
+    assert!(matches!(
+        sink.write_run_record(&base, &record),
+        Err(Error::StageRepoUnknown(_))
+    ));
+
+    topology.write().unwrap().stage_repos.push(StageRepoConfig {
+        name: "Base".into(),
+        root: dir.path().to_path_buf(),
+        ..Default::default()
+    });
+    sink.write_run_record(&base, &record).unwrap();
+    assert!(dir.path().join("runs/R-LIVE/manifest.toml").exists());
 }

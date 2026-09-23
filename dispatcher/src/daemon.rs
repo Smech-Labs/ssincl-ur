@@ -189,19 +189,18 @@ impl Daemon {
         // The scheduler shares the harness with the executor so
         // cancel_run can SIGKILL a Running job's worker; the executor's
         // wait() then transitions it to Cancelled.
-        let mut local = LocalScheduler::new(
-            config.registries.clone(),
-            config.stage_repos.clone(),
-            store.clone(),
-        )
-        .with_harness(harness.clone());
+        let topology: crate::config::SharedTopology = Arc::new(std::sync::RwLock::new(
+            crate::config::Topology::from_config(&config),
+        ));
+        let mut local = LocalScheduler::new(Vec::new(), Vec::new(), store.clone())
+            .with_topology(topology.clone())
+            .with_harness(harness.clone());
         if let Some(root) = &compositions_root {
             local = local.with_compositions_root(root.clone());
         }
         let scheduler: Arc<dyn Scheduler> = Arc::new(local);
-        let run_record_sink: Arc<dyn crate::publisher::StageRepoPublisher> = Arc::new(
-            crate::publisher_fs::FilesystemPublisher::from_stage_repo_configs(&config.stage_repos),
-        );
+        let run_record_sink: Arc<dyn crate::publisher::StageRepoPublisher> =
+            Arc::new(crate::publisher_fs::LiveRunRecordSink::new(topology.clone()));
         let executor = Arc::new(
             LayerExecutor::new(store.clone(), harness, bus.clone(), config.max_parallel_builds)
                 .with_eager_gc(&config.work_root(), &config.gc)
@@ -227,9 +226,7 @@ impl Daemon {
             scheduler,
             verifier,
             executor,
-            topology: Arc::new(std::sync::RwLock::new(crate::config::Topology::from_config(
-                &config,
-            ))),
+            topology,
             // A layout writer only when the config path is known (Subprocess
             // mode). Without it, mutations still validate + swap in memory but
             // are not persisted for workers -- correct for Noop/dev.

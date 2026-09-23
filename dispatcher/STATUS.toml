@@ -2,8 +2,15 @@ phase = "stable"
 api_stable = true
 spec = "docs/components/dispatcher.md"
 progress_pct = 100
-last_updated = "2026-09-22"
+last_updated = "2026-09-23"
 notes = """
+2026-09-23 (a layout edit is live for dispatch): LocalScheduler and the
+run-record sink took a startup copy of the registries and repos, so a
+registry added through the layout API was planned by converge (which reads
+the live SharedTopology) and then refused by dispatch_run with "registry
+<name> not configured" until a restart. Seen on build-ur adding `base`.
+Both now read the daemon's one SharedTopology handle per call.
+
 2026-09-22 (dispatch init provisions a packaged node): there is no `make
 init` on a node installed from packages, so `dispatch init` now does what a
 node needs from it. It reads the host's own /etc/pkg/repos.d and seeds a

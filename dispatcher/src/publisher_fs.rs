@@ -528,6 +528,39 @@ impl StageRepoPublisher for FilesystemPublisher {
     }
 }
 
+/// The daemon's run-record sink: resolves each repo's root from the live
+/// topology per write, so a repo the layout API adds records its runs
+/// without a restart.
+pub struct LiveRunRecordSink {
+    topology: crate::config::SharedTopology,
+}
+
+impl LiveRunRecordSink {
+    pub fn new(topology: crate::config::SharedTopology) -> Self {
+        LiveRunRecordSink { topology }
+    }
+
+    fn current(&self) -> FilesystemPublisher {
+        let topo = self.topology.read().unwrap_or_else(|e| e.into_inner());
+        FilesystemPublisher::from_stage_repo_configs(&topo.stage_repos)
+    }
+}
+
+impl StageRepoPublisher for LiveRunRecordSink {
+    fn publish_layer(
+        &self,
+        stage_repo: &StageRepoName,
+        items: &[PublishItem],
+        run_id: &RunId,
+    ) -> Result<PublishOutcome, Error> {
+        self.current().publish_layer(stage_repo, items, run_id)
+    }
+
+    fn write_run_record(&self, stage_repo: &StageRepoName, record: &RunRecord) -> Result<(), Error> {
+        self.current().write_run_record(stage_repo, record)
+    }
+}
+
 /// Retract every pkg-meta target matching `<name>/<any-subpkg>/
 /// <version>/<release>/<arch>/pkg-meta` from the stage repo at
 /// `stage_root`. Thin wrapper over
