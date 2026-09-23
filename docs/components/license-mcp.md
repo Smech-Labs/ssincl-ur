@@ -14,10 +14,18 @@ landing alongside).
 ## Purpose
 
 A standalone MCP server that takes file bytes and returns a
-per-file SPDX verdict. Combines three deterministic detection
-tiers with an MCP-driven curation loop:
+per-file SPDX verdict. Combines deterministic detection tiers
+with an MCP-driven curation loop:
 
-1. `SPDX-License-Identifier:` tag in the file: trust verbatim.
+1. `SPDX-License-Identifier:` tag in the file: trust verbatim. A
+   package manifest's declared license (Cargo.toml
+   `package.license`, package.json `license`, pyproject.toml
+   `project.license` as a string) is the same kind of statement
+   and is trusted the same way. Then short-form notices, read
+   exactly: a table of verbatim steward-published notices (MPL Exhibit A/B, the MPL-1.1
+   tri-license, the Apache appendix, LLVM's header, the Rust
+   `Apache-2.0 OR MIT` dual, ...) and a GNU grammar that parses
+   family + version + later-clause out of GNU grant phrasing.
 2. `askalono` against the builtin SPDX template store: high-
    confidence whole-license-text match.
 3. `askalono` against a license-mcp-curated store of header
@@ -171,7 +179,17 @@ Pattern-match kinds (deliberately tiny, no glob dep):
 
 The aggregator combines remaining files with the conservative
 `A AND B` rule from `autobuilder-license` (distinct licenses get
-AND'd, not silently merged).
+AND'd, not silently merged). A term with a top-level `OR` is
+parenthesized inside that chain, so a dual-licensed file cannot
+rebind the whole expression.
+
+One exception to plain AND-ing: when a package manifest declares an
+expression (`MIT OR Apache-2.0`), an expression that came only from
+a license document's own text (LICENSE*, COPYING*, NOTICE*, ...)
+and names only licenses the declaration offers is absorbed -- those
+files are the texts of the declared alternatives, not further
+licenses. A source file stating a license on its own (a tag, a
+notice) is never absorbed.
 
 The skip-list governs more than the aggregate. The
 `AggregateResult` carries `low_confidence_included` -- the count
@@ -320,6 +338,8 @@ never the request body.
 | `POST /license/v1/scan/chunk` | operator | `{session_id, submissions: [{label, bytes_base64}]}` -- run the ladder over one chunk; same 1 MiB per-file cap as the MCP scan tool |
 | `POST /license/v1/scan/finish` | operator | aggregate (optional `policy`), persist the scans row + unknowns, bump tier-3 hit counts; returns `{scan_id, aggregate, stats, unknowns}` |
 | `POST /license/v1/scan/abort` | operator | drop a session without persisting |
+| `GET /license/v1/reference/{id}` | viewer | reference text for an SPDX id or expression (percent-encoded); an expression returns every component's body under a `==== <id> ====` banner; ids resolve case-insensitively, `+` as `-or-later`, and through SPDX's `deprecated_` copies |
+| `POST /license/v1/reference/rank` | viewer | the review picker's candidate shortlist for a snippet |
 
 The pattern routes are the read+decide subset the human gate needs;
 the richer agent-only curation operations (resolve_unknown,
@@ -343,6 +363,24 @@ input bytes
    "SPDX-License-Identifier:"
        -> if found: per_file[label] = {spdx, source: "spdx_tag"}
           skip remaining tiers
+   then, for a Cargo.toml / package.json / pyproject.toml, the
+   declared license field when it parses as an SPDX expression
+       -> per_file[label] = {spdx, source: "manifest"}
+    |
+    v
+1.5 short-form notice over the first 16 KiB, normalized (lowercase,
+   punctuation and comment markers collapsed to single spaces):
+   a. the standard-notice table -- verbatim sentences, fragments
+      matched in order within a short gap
+       -> per_file[label] = {spdx, source: "standard_notice"}
+   b. otherwise the GNU grammar: a family mention directly after
+      grant phrasing ("the terms of the", "licensed under", ...),
+      its version, and its later-clause
+       -> per_file[label] = {spdx, source: "gnu_notice"}
+   Abstains on exception riders, negated grants, a second license
+   beside the notice, an unreadable version, or a snippet cut off
+   before the later-clause. NEWS / ChangeLog / HISTORY / CHANGES
+   are not read: they record relicensings, not the file's terms.
     |
     v
 2. askalono::detect against the builtin SPDX template store

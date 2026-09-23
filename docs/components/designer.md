@@ -727,6 +727,9 @@ CREATE TABLE license_scans (               -- (0012) completed license-mcp scans
                                             -- 'low_confidence' | 'recipe_policy'
     resolved_by        TEXT,                -- (0013) verified token sub of the curator
     resolved_at        TEXT,                -- (0013)
+    license_hint       TEXT,                -- (0025) the scanned recipe's own
+                                            -- license_hint, offered to the reviewer;
+                                            -- advisory, no gate reads it
     UNIQUE(recipe_name, source_sha256s)
 );
 
