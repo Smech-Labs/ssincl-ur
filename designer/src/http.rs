@@ -424,7 +424,15 @@ pub fn handle_request(
 
     match (method, rest) {
         ("POST", ["proposals", id, "decide"]) => {
-            guarded(state, auth_header, Role::Curator, |claims, st| {
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                if body_json.get("decision").and_then(Value::as_str) != Some("withdraw") {
+                    if let Err(r) = curator_only(claims, "approving or rejecting a proposal") {
+                        return r;
+                    }
+                }
+                if let Err(r) = proposal_gate(st, claims, id) {
+                    return r;
+                }
                 proposal_decide(st, claims, id, &body_json)
             })
         }
@@ -434,33 +442,47 @@ pub fn handle_request(
             })
         }
         ("POST", ["blocks", id, "resolve"]) => {
-            guarded(state, auth_header, Role::Curator, |claims, st| {
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                if body_json.get("instruction").and_then(Value::as_str) == Some("abandon") {
+                    if let Err(r) = curator_only(claims, "abandoning a blocked target") {
+                        return r;
+                    }
+                }
+                if let Err(r) = block_gate(st, claims, id) {
+                    return r;
+                }
                 block_resolve(st, claims, id, &body_json)
             })
         }
         ("POST", ["closures", name, "create"]) => {
-            guarded(state, auth_header, Role::Curator, |_claims, st| {
-                closure_create(st, name, &body_json)
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                in_closure(st, claims, name, || closure_create(st, name, &body_json))
             })
         }
         ("POST", ["closures", name, "pause"]) => {
-            guarded(state, auth_header, Role::Curator, |_claims, st| {
-                closure_pause(st, name, &body_json)
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                in_closure(st, claims, name, || closure_pause(st, name, &body_json))
             })
         }
         ("POST", ["closures", name, "resume"]) => {
-            guarded(state, auth_header, Role::Curator, |_claims, st| {
-                closure_resume(st, name)
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                in_closure(st, claims, name, || closure_resume(st, name))
             })
         }
+        // A forced abandon discards staged acceptances a curator made.
         ("POST", ["closures", name, "abandon"]) => {
-            guarded(state, auth_header, Role::Curator, |_claims, st| {
-                closure_abandon(st, name, &body_json)
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                if body_json.get("force").and_then(Value::as_bool) == Some(true) {
+                    if let Err(r) = curator_only(claims, "a forced abandon") {
+                        return r;
+                    }
+                }
+                in_closure(st, claims, name, || closure_abandon(st, name, &body_json))
             })
         }
         ("POST", ["closures", name, "reap"]) => {
-            guarded(state, auth_header, Role::Curator, |_claims, st| {
-                closure_reap(st, name)
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                in_closure(st, claims, name, || closure_reap(st, name))
             })
         }
         ("POST", ["closures", name, "stage-mode"]) => {
@@ -493,7 +515,7 @@ pub fn handle_request(
                 suggestion_reject(st, claims, id, &body_json)
             })
         }
-        ("POST", ["rules"]) => guarded(state, auth_header, Role::Curator, |claims, st| {
+        ("POST", ["rules"]) => guarded(state, auth_header, Role::Submitter, |claims, st| {
             rule_propose(st, claims, &body_json)
         }),
         ("POST", ["rules", id, "promote"]) => {
@@ -544,17 +566,22 @@ pub fn handle_request(
                 recipes_format(&body_json)
             })
         }
-        // Recipe authoring writes (Curator). redo opens an editable
-        // candidate cloned from a canonical recipe; save persists editor
-        // changes back onto that candidate and re-lints.
+        // Recipe authoring writes (Submitter, own closure). redo opens an
+        // editable candidate cloned from a canonical recipe; save persists
+        // editor changes back onto that candidate and re-lints.
         ("POST", ["recipes", "redo"]) => {
-            guarded(state, auth_header, Role::Curator, |_claims, st| {
-                recipes_redo(st, &body_json)
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                match closure_with_default(&body_json, "web-edit-") {
+                    (body, Some(c)) => in_closure(st, claims, &c, || recipes_redo(st, &body)),
+                    (body, None) => recipes_redo(st, &body),
+                }
             })
         }
         ("POST", ["candidates", closure, name, "save"]) => {
-            guarded(state, auth_header, Role::Curator, |claims, st| {
-                candidate_save(st, claims, closure, name, &body_json)
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                in_closure(st, claims, closure, || {
+                    candidate_save(st, claims, closure, name, &body_json)
+                })
             })
         }
         // The producer handoff (upstream-watcher / cve-watcher): file an
@@ -562,18 +589,30 @@ pub fn handle_request(
         // Not `save`, which only rewrites the files of a candidate that
         // already exists -- a bump has no prior target to save onto.
         ("POST", ["candidates", "submit"]) => {
-            guarded(state, auth_header, Role::Curator, |_claims, st| {
-                write_tool(st, |ctx| crate::mcp::tool_candidate_submit(ctx, &body_json))
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                let submit = || write_tool(st, |ctx| crate::mcp::tool_candidate_submit(ctx, &body_json));
+                match opt_str(&body_json, "closure") {
+                    Some(c) => in_closure(st, claims, &c, submit),
+                    None => submit(),
+                }
             })
         }
         // The Rust-root handoff (upstream-watcher). Reads a source tree by
         // absolute path, so the handler fences it to the data root.
-        ("POST", ["rust-plan"]) => guarded(state, auth_header, Role::Curator, |_claims, st| {
-            rust_plan(st, &body_json)
+        ("POST", ["rust-plan"]) => guarded(state, auth_header, Role::Submitter, |claims, st| {
+            match opt_str(&body_json, "closure") {
+                Some(c) => in_closure(st, claims, &c, || rust_plan(st, &body_json)),
+                None => rust_plan(st, &body_json),
+            }
         }),
         ("POST", ["recipes", "seed-from-url"]) => {
-            guarded(state, auth_header, Role::Curator, |_claims, st| {
-                recipes_seed_from_url(st, &body_json)
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                match closure_with_default(&body_json, "web-new-") {
+                    (body, Some(c)) => {
+                        in_closure(st, claims, &c, || recipes_seed_from_url(st, &body))
+                    }
+                    (body, None) => recipes_seed_from_url(st, &body),
+                }
             })
         }
         ("POST", ["recipes", "complete"]) => {
@@ -582,7 +621,10 @@ pub fn handle_request(
             })
         }
         ("POST", ["targets", id, "retry"]) => {
-            guarded(state, auth_header, Role::Curator, |claims, st| {
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                if let Err(r) = target_gate(st, claims, id) {
+                    return r;
+                }
                 target_retry(st, claims, id)
             })
         }
@@ -596,7 +638,10 @@ pub fn handle_request(
             })
         }
         ("POST", ["targets", id, "attach-upstream"]) => {
-            guarded(state, auth_header, Role::Curator, |claims, st| {
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                if let Err(r) = target_gate(st, claims, id) {
+                    return r;
+                }
                 let mut args = body_json.clone();
                 args["target_id"] = json!(id);
                 write_tool(st, |ctx| {
@@ -631,6 +676,147 @@ fn guarded(
     }
 }
 
+/// Refuse a submitter's write into a closure it did not create. Curator
+/// and admin always pass. See docs/design/rbac.md "Closure ownership".
+fn may_write(claims: &TokenClaims, c: &crate::rows::Closure) -> Result<(), HttpResponse> {
+    if dispatch_token::role_satisfies(claims.role, Role::Curator) {
+        return Ok(());
+    }
+    match c.created_by.as_deref() {
+        Some(owner) if owner == claims.sub => Ok(()),
+        Some(owner) => Err(HttpResponse::err(
+            403,
+            format!(
+                "closure {:?} was created by {owner:?}; a submitter writes only into closures it created",
+                c.name
+            ),
+        )),
+        None => Err(HttpResponse::err(
+            403,
+            format!(
+                "closure {:?} has no recorded creator; a submitter writes only into closures it created",
+                c.name
+            ),
+        )),
+    }
+}
+
+/// Run a write that lands in the closure named `closure`, behind the
+/// ownership gate. A closure the request creates -- absent before, present
+/// after a 200 -- is claimed for the caller, whatever its role.
+fn in_closure(
+    state: &ApiState,
+    claims: &TokenClaims,
+    closure: &str,
+    f: impl FnOnce() -> HttpResponse,
+) -> HttpResponse {
+    let existing = match state.journal().closure_by_name(closure) {
+        Ok(c) => c,
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    };
+    if let Some(c) = &existing {
+        if let Err(r) = may_write(claims, c) {
+            return r;
+        }
+    }
+    let mut resp = f();
+    if existing.is_none() && resp.status == 200 {
+        match state.journal().claim_closure(closure, &claims.sub) {
+            Ok(true) => {
+                if let Some(c) = resp.body.get_mut("closure").filter(|c| c.is_object()) {
+                    c["created_by"] = json!(claims.sub);
+                }
+            }
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("designer-api: claim closure {closure:?} for {:?}: {e}", claims.sub)
+            }
+        }
+    }
+    resp
+}
+
+/// The ownership gate for a write addressed by target. An unknown target
+/// passes, so the handler answers it with its own 404.
+fn target_gate(state: &ApiState, claims: &TokenClaims, id: &str) -> Result<(), HttpResponse> {
+    let journal = state.journal();
+    let target = match journal.get_target(&TargetId::from(id)) {
+        Ok(Some(t)) => t,
+        Ok(None) => return Ok(()),
+        Err(e) => return Err(HttpResponse::err(500, e.to_string())),
+    };
+    closure_id_gate(&journal, claims, &target.closure_id)
+}
+
+fn closure_id_gate(
+    journal: &Journal,
+    claims: &TokenClaims,
+    id: &crate::id::ClosureId,
+) -> Result<(), HttpResponse> {
+    match journal.get_closure(id) {
+        Ok(Some(c)) => may_write(claims, &c),
+        Ok(None) => Ok(()),
+        Err(e) => Err(HttpResponse::err(500, e.to_string())),
+    }
+}
+
+/// A block reaches its closure directly or through its target. A block
+/// with neither belongs to no closure, so no submitter owns it.
+fn block_gate(state: &ApiState, claims: &TokenClaims, id: &str) -> Result<(), HttpResponse> {
+    if dispatch_token::role_satisfies(claims.role, Role::Curator) {
+        return Ok(());
+    }
+    let journal = state.journal();
+    let block = match journal.get_block(&BlockId::from(id)) {
+        Ok(Some(b)) => b,
+        Ok(None) => return Ok(()),
+        Err(e) => return Err(HttpResponse::err(500, e.to_string())),
+    };
+    if let Some(cid) = &block.closure_id {
+        return closure_id_gate(&journal, claims, cid);
+    }
+    if let Some(tid) = &block.target_id {
+        drop(journal);
+        return target_gate(state, claims, tid.as_str());
+    }
+    Err(HttpResponse::err(
+        403,
+        format!("block {id:?} belongs to no closure; a submitter writes only into closures it created"),
+    ))
+}
+
+fn proposal_gate(state: &ApiState, claims: &TokenClaims, id: &str) -> Result<(), HttpResponse> {
+    let proposal = match state.journal().get_proposal(&ProposalId::from(id)) {
+        Ok(Some(p)) => p,
+        Ok(None) => return Ok(()),
+        Err(e) => return Err(HttpResponse::err(500, e.to_string())),
+    };
+    target_gate(state, claims, proposal.target_id.as_str())
+}
+
+/// Refuse an operation a submitter may not perform at all, whoever owns
+/// the closure.
+fn curator_only(claims: &TokenClaims, what: &str) -> Result<(), HttpResponse> {
+    if dispatch_token::role_satisfies(claims.role, Role::Curator) {
+        Ok(())
+    } else {
+        Err(HttpResponse::err(403, format!("{what} needs a curator token")))
+    }
+}
+
+/// Fill in the closure a handler would default to (`<prefix><name>`), so
+/// the ownership gate and the handler agree on it. `None` when the body
+/// names neither; the handler then refuses the request itself.
+fn closure_with_default(body: &Value, prefix: &str) -> (Value, Option<String>) {
+    let mut body = body.clone();
+    let closure = opt_str(&body, "closure")
+        .or_else(|| opt_str(&body, "name").map(|n| format!("{prefix}{n}")));
+    if let Some(c) = &closure {
+        body["closure"] = json!(c);
+    }
+    (body, closure)
+}
+
 fn query_param(path: &str, key: &str) -> Option<String> {
     let q = path.split_once('?')?.1;
     q.split('&')
@@ -658,6 +844,7 @@ fn closure_json(c: &crate::rows::Closure) -> Value {
         "reaped_at": c.reaped_at,
         "updated_at": c.updated_at,
         "stage_mode": c.stage_mode,
+        "created_by": c.created_by,
     })
 }
 
@@ -4997,5 +5184,212 @@ mod tests {
         let r = lint(json!({ "toml": "this is not toml =" }));
         assert_eq!(r.status, 200, "{:?}", r.body);
         assert_eq!(r.body["lint_clean"], false, "{:?}", r.body);
+    }
+
+    // ---- submitter role and closure ownership (docs/design/rbac.md) ----
+
+    fn sub_post(st: &ApiState, path: &str, sub: &str, body: Value) -> HttpResponse {
+        post_as(st, path, Role::Submitter, sub, &body)
+    }
+
+    fn owner(st: &ApiState, closure: &str) -> Option<String> {
+        st.journal().closure_by_name(closure).unwrap().unwrap().created_by
+    }
+
+    fn pending_proposal_of(st: &ApiState, t: &TargetId) -> crate::id::ProposalId {
+        let all = st
+            .journal()
+            .list_proposals_by_state(crate::model::ProposalState::Pending)
+            .unwrap();
+        all.into_iter().find(|p| &p.target_id == t).unwrap().id
+    }
+
+    #[test]
+    fn a_submitter_creates_a_closure_and_drives_it() {
+        let st = state_with(Some("dev"));
+        let c = "/designer/v1/closures/agent-fix";
+        let r = sub_post(&st, &format!("{c}/create"), "agent", json!({}));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(owner(&st, "agent-fix").as_deref(), Some("agent"));
+        assert_eq!(sub_post(&st, &format!("{c}/resume"), "agent", json!({})).status, 200);
+        assert_eq!(sub_post(&st, &format!("{c}/pause"), "agent", json!({})).status, 200);
+        let r = sub_post(&st, &format!("{c}/abandon"), "agent", json!({ "reason": "done" }));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_ne!(sub_post(&st, &format!("{c}/reap"), "agent", json!({})).status, 403);
+    }
+
+    #[test]
+    fn a_submitter_cannot_touch_another_owners_closure() {
+        let st = state_with(Some("dev"));
+        let r = sub_post(&st, "/designer/v1/closures/mine/create", "agent", json!({}));
+        assert_eq!(r.status, 200);
+        let r = sub_post(&st, "/designer/v1/closures/mine/resume", "other", json!({}));
+        assert_eq!(r.status, 403);
+        let msg = r.body["error"].to_string();
+        assert!(msg.contains("agent"), "the refusal names the owner: {msg}");
+        let r = sub_post(&st, "/designer/v1/closures/mine/abandon", "other", json!({ "reason": "x" }));
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn a_curator_created_closure_is_stamped_and_closed_to_submitters() {
+        let st = state_with(Some("dev"));
+        let r = post_as(&st, "/designer/v1/closures/c1/create", Role::Curator, "sofar", &json!({}));
+        assert_eq!(r.status, 200);
+        assert_eq!(owner(&st, "c1").as_deref(), Some("sofar"));
+        assert_eq!(r.body["closure"]["created_by"], "sofar");
+        let r = sub_post(&st, "/designer/v1/closures/c1/resume", "agent", json!({}));
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn an_unowned_closure_is_curator_only() {
+        let st = state_with(Some("dev"));
+        seed_closure_row(&st, "legacy");
+        let r = sub_post(&st, "/designer/v1/closures/legacy/pause", "agent", json!({}));
+        assert_eq!(r.status, 403);
+        assert!(r.body["error"].to_string().contains("no recorded creator"), "{:?}", r.body);
+        let r = post_as(&st, "/designer/v1/closures/legacy/pause", Role::Curator, "sofar", &json!({}));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(owner(&st, "legacy"), None, "an existing closure is never claimed");
+    }
+
+    #[test]
+    fn a_forced_abandon_needs_a_curator_even_for_the_owner() {
+        let st = state_with(Some("dev"));
+        sub_post(&st, "/designer/v1/closures/mine/create", "agent", json!({}));
+        let path = "/designer/v1/closures/mine/abandon";
+        let r = sub_post(&st, path, "agent", json!({ "reason": "x", "force": true }));
+        assert_eq!(r.status, 403);
+        let r = sub_post(&st, path, "agent", json!({ "reason": "x" }));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+    }
+
+    #[test]
+    fn a_submitter_withdraws_its_own_proposal_and_decides_nothing() {
+        let st = state_with(Some("dev"));
+        let t = seed_proposed_member(&st, "mine", "foo");
+        st.journal().claim_closure("mine", "agent").unwrap();
+        let pid = pending_proposal_of(&st, &t);
+        let path = format!("/designer/v1/proposals/{pid}/decide");
+        for verb in ["approve", "reject"] {
+            let r = sub_post(&st, &path, "agent", json!({ "decision": verb }));
+            assert_eq!(r.status, 403, "{verb}: {:?}", r.body);
+        }
+        let r = sub_post(&st, &path, "other", json!({ "decision": "withdraw" }));
+        assert_eq!(r.status, 403);
+        let r = sub_post(&st, &path, "agent", json!({ "decision": "withdraw" }));
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["state"], "withdrawn");
+    }
+
+    #[test]
+    fn a_submitter_cannot_withdraw_a_proposal_in_an_unowned_closure() {
+        let st = state_with(Some("dev"));
+        let t = seed_proposed_member(&st, "bumps", "foo");
+        let pid = pending_proposal_of(&st, &t);
+        let r = sub_post(
+            &st,
+            &format!("/designer/v1/proposals/{pid}/decide"),
+            "agent",
+            json!({ "decision": "withdraw" }),
+        );
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn target_writes_follow_the_targets_closure() {
+        let st = state_with(Some("dev"));
+        let theirs = seed_proposed_member(&st, "bumps", "foo");
+        let mine = seed_proposed_member(&st, "mine", "bar");
+        st.journal().claim_closure("mine", "agent").unwrap();
+        let retry = |t: &TargetId| {
+            sub_post(&st, &format!("/designer/v1/targets/{t}/retry"), "agent", json!({}))
+        };
+        assert_eq!(retry(&theirs).status, 403);
+        assert_ne!(retry(&mine).status, 403);
+        let r = sub_post(
+            &st,
+            &format!("/designer/v1/targets/{theirs}/attach-upstream"),
+            "agent",
+            json!({ "url": "https://example.com/foo.tar.gz" }),
+        );
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn block_resolve_follows_ownership_and_abandon_needs_a_curator() {
+        use crate::model::BlockKind;
+        use crate::rows::NewBlock;
+        let st = state_with(Some("dev"));
+        let theirs = seed_proposed_member(&st, "bumps", "foo");
+        let mine = seed_proposed_member(&st, "mine", "bar");
+        st.journal().claim_closure("mine", "agent").unwrap();
+        let block = |t: &TargetId| {
+            st.journal()
+                .open_block(&NewBlock {
+                    target_id: Some(t.clone()),
+                    closure_id: None,
+                    kind: BlockKind::DepCycle,
+                    summary: "s".into(),
+                    detail: "d".into(),
+                    attempts_ladder: "[]".into(),
+                    waiting_for_target_id: None,
+                })
+                .unwrap()
+        };
+        let (b_theirs, b_mine) = (block(&theirs), block(&mine));
+        let resolve = |b: &BlockId, body: Value| {
+            sub_post(&st, &format!("/designer/v1/blocks/{b}/resolve"), "agent", body)
+        };
+        assert_eq!(resolve(&b_theirs, json!({ "instruction": "retry" })).status, 403);
+        let r = resolve(&b_mine, json!({ "instruction": "abandon", "reason": "x" }));
+        assert_eq!(r.status, 403);
+        assert_ne!(resolve(&b_mine, json!({ "instruction": "retry" })).status, 403);
+    }
+
+    #[test]
+    fn candidate_save_into_an_unowned_closure_is_refused() {
+        let st = state_with(Some("dev"));
+        seed_proposed_member(&st, "bumps", "foo");
+        let r = sub_post(
+            &st,
+            "/designer/v1/candidates/bumps/foo/save",
+            "agent",
+            json!({ "files": { "recipe.toml": "x" } }),
+        );
+        assert_eq!(r.status, 403, "{:?}", r.body);
+    }
+
+    #[test]
+    fn a_submitter_redo_claims_the_default_closure() {
+        let st = state_with_canonical("dev");
+        let body = json!({ "name": "foo" });
+        let r = sub_post(&st, "/designer/v1/recipes/redo", "agent", body.clone());
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(owner(&st, "web-edit-foo").as_deref(), Some("agent"));
+        let r = sub_post(&st, "/designer/v1/recipes/redo", "other", body);
+        assert_eq!(r.status, 403);
+    }
+
+    #[test]
+    fn decisions_stay_with_curators() {
+        let st = state_with(Some("dev"));
+        sub_post(&st, "/designer/v1/closures/mine/create", "agent", json!({}));
+        for (path, body) in [
+            ("/designer/v1/closures/mine/stage-mode", json!({ "enabled": false })),
+            ("/designer/v1/closures/mine/flush", json!({})),
+            ("/designer/v1/closures/mine/revert-staged", json!({})),
+            ("/designer/v1/suggestions/s/accept", json!({})),
+            ("/designer/v1/suggestions/s/reject", json!({})),
+            ("/designer/v1/targets/t/abandon", json!({ "reason": "x" })),
+            ("/designer/v1/targets/t/revert-accept", json!({})),
+            ("/designer/v1/test-verdicts/t/decide", json!({})),
+            ("/designer/v1/curation-rules", json!({})),
+            ("/designer/v1/license-scans/l/resolve", json!({})),
+            ("/designer/v1/rules/r/promote", json!({})),
+        ] {
+            assert_eq!(sub_post(&st, path, "agent", body).status, 403, "{path}");
+        }
     }
 }
