@@ -786,7 +786,7 @@ fn bump_recipe_release(doc: &mut DocumentMut, candidate_dir: &Path) -> Result<u3
     Ok(next as u32)
 }
 
-fn clone_dir_contents(src: &Path, dst: &Path) -> Result<(), Error> {
+pub(crate) fn clone_dir_contents(src: &Path, dst: &Path) -> Result<(), Error> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;

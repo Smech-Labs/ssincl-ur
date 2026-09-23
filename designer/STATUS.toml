@@ -2,8 +2,21 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/designer.md"
 progress_pct = 99
-last_updated = "2026-09-17"
+last_updated = "2026-09-22"
 notes = """
+2026-09-22 (rust_plan: feature-up and abi-up): a crate the registry carries at
+the lock's exact version used to classify `unchanged` even when its canonical
+build lacked features the lock needs, so it was not filed and its consumers
+failed to compile (netavark 1.17.2: futures-util without `sink`, hyper without
+`http2`, 14 crates in all). plan_diff now classifies such a crate
+`feature-up` (re-cut at release+1 with the feature union, canonical
+build_deps unioned in), and every registry rust-* library that links it,
+transitively, `abi-up` (canonical recipe dir cloned verbatim, release+1),
+since features feed the ABI token. Binaries are not walked: they carry no
+rustlib requires. Only a recipe that declares `[rust] features` is judged.
+The docs/ tables (rust-packaging.md, rust-packaging-howto.md) still list the
+old seven classes; the update is pending maintainer approval.
+
 2026-09-17 (promotion gate: refuse a build from a `-dirty` builder): new
 `promote::refuse_on_dirty_builder`, wired into `check_promotion_gates` right
 after `candidate_store` so it fails fast, and on by default via

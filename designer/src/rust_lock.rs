@@ -282,6 +282,12 @@ pub struct CrateNames {
     /// API silently shrank. Features are additive, so the union is always the
     /// safe direction.
     features: BTreeMap<String, Vec<String>>,
+    /// recipe name -> its `[build_deps]` `(host_only, needed)`, the edges a
+    /// rehash walks backwards to find every consumer it strands.
+    deps: BTreeMap<String, (Vec<String>, Vec<String>)>,
+    /// The registry root this index was loaded from, so a re-cut can clone a
+    /// canonical recipe dir verbatim.
+    root: Option<PathBuf>,
 }
 
 impl CrateNames {
@@ -301,7 +307,7 @@ impl CrateNames {
     /// plain recipe, and without its current release a re-plan at the same
     /// version files a colliding N-V-R.
     pub fn load(registry_root: &Path) -> Self {
-        let mut out = Self::default();
+        let mut out = Self { root: Some(registry_root.to_path_buf()), ..Self::default() };
         let Ok(entries) = std::fs::read_dir(registry_root.join("recipes")) else {
             return out;
         };
@@ -332,10 +338,19 @@ impl CrateNames {
                     .filter_map(toml::Value::as_str)
                     .map(str::to_string)
                     .collect();
-                if !feats.is_empty() {
-                    out.features.insert(name.clone(), feats);
-                }
+                out.features.insert(name.clone(), feats);
             }
+            let edges = |k: &str| -> Vec<String> {
+                doc.get("build_deps")
+                    .and_then(|b| b.get(k))
+                    .and_then(toml::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(toml::Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            };
+            out.deps.insert(name.clone(), (edges("host_only"), edges("needed")));
             if !name.starts_with("rust-") {
                 continue;
             }
@@ -422,6 +437,54 @@ impl CrateNames {
         }
     }
 
+    /// Features the plan resolves for `recipe_name` that its canonical build
+    /// at this same `version` was compiled without. Every canonical recipe
+    /// carries cargo's fully expanded set with `default_features = false`, so
+    /// a plain set difference is the whole test. Empty for a version the
+    /// registry does not carry, and for a recipe that declares no `features`
+    /// at all, whose effective set cannot be read off the recipe.
+    pub fn feature_gap(&self, recipe_name: &str, version: &str, planned: &[String]) -> Vec<String> {
+        let Some(have) = self.features_for(recipe_name, version) else {
+            return Vec::new();
+        };
+        let have: BTreeSet<&str> = have.iter().map(String::as_str).collect();
+        planned.iter().filter(|f| !have.contains(f.as_str())).cloned().collect()
+    }
+
+    /// The canonical `[build_deps]` `(host_only, needed)` of `recipe_name`.
+    pub fn deps_of(&self, recipe_name: &str) -> (&[String], &[String]) {
+        self.deps.get(recipe_name).map_or((&[], &[]), |(h, n)| (h.as_slice(), n.as_slice()))
+    }
+
+    /// The canonical recipe dir for `recipe_name`, when the index was loaded
+    /// from a registry that carries it.
+    pub fn recipe_dir(&self, recipe_name: &str) -> Option<PathBuf> {
+        let dir = self.root.as_ref()?.join("recipes").join(recipe_name);
+        dir.join("recipe.toml").is_file().then_some(dir)
+    }
+
+    /// Every registry crate library that links one of `rehashed`, directly or
+    /// through another consumer. The token is a Merkle hash, so a consumer
+    /// that rebuilds moves its own token and strands its consumers in turn.
+    /// Binaries link statically and carry no rustlib requires, so only
+    /// `rust-*` recipes are walked.
+    pub fn rustlib_consumers(&self, rehashed: &BTreeSet<String>) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let mut frontier: Vec<&str> = rehashed.iter().map(String::as_str).collect();
+        while let Some(dep) = frontier.pop() {
+            for (name, (host_only, needed)) in &self.deps {
+                if name.starts_with("rust-")
+                    && !rehashed.contains(name)
+                    && host_only.iter().chain(needed).any(|e| e == dep)
+                    && out.insert(name.clone())
+                {
+                    frontier.push(name);
+                }
+            }
+        }
+        out
+    }
+
     /// The `(version, release)` the registry carries under `recipe_name`.
     pub fn current(&self, recipe_name: &str) -> Option<(&str, u32)> {
         self.current.get(recipe_name).map(|(v, r)| (v.as_str(), *r))
@@ -452,6 +515,14 @@ pub enum PlanChange {
     /// `rebuild_all` (otherwise a dependency at the registry's version is
     /// [`Self::Unchanged`]).
     ReleaseUp,
+    /// Same version as the registry, but this lock resolves features the
+    /// canonical build lacks. Re-cut at `release + 1` with the union, which
+    /// moves its ABI token.
+    FeatureUp,
+    /// Same version and the canonical recipe untouched, re-filed at
+    /// `release + 1` only because a crate it links is a [`Self::FeatureUp`]:
+    /// its old build names a token that no longer exists.
+    AbiUp,
     /// Older than the registry and filed anyway -- only ever the
     /// operator-provided root, whose downgrade is a deliberate ask.
     Downgrade,
@@ -470,6 +541,8 @@ impl PlanChange {
             Self::NewLine => "new-line",
             Self::VersionUp => "version-up",
             Self::ReleaseUp => "release-up",
+            Self::FeatureUp => "feature-up",
+            Self::AbiUp => "abi-up",
             Self::Downgrade => "downgrade",
             Self::Unchanged => "unchanged",
             Self::Superseded => "superseded",
@@ -585,6 +658,11 @@ pub fn plan_diff(
                 std::cmp::Ordering::Equal if p.needs_app_source() || rebuild_all => {
                     PlanChange::ReleaseUp
                 }
+                std::cmp::Ordering::Equal
+                    if !names.feature_gap(&p.package_name, &p.version, &p.features).is_empty() =>
+                {
+                    PlanChange::FeatureUp
+                }
                 std::cmp::Ordering::Equal => PlanChange::Unchanged,
                 std::cmp::Ordering::Less if p.needs_app_source() => PlanChange::Downgrade,
                 std::cmp::Ordering::Less => PlanChange::Superseded,
@@ -600,6 +678,32 @@ pub fn plan_diff(
             is_root: p.is_root,
             change,
         });
+    }
+    // A feature-up rehashes a crate other locks already link, and the rustlib
+    // gate refuses to land it while any consumer still names the old token.
+    // Filing those consumers here puts the whole wave in the dry run, where it
+    // is reviewed, rather than leaving it to surface as a refused flush.
+    let rehashed: BTreeSet<String> = entries
+        .iter()
+        .filter(|e| e.change == PlanChange::FeatureUp)
+        .map(|e| e.name.clone())
+        .collect();
+    for consumer in names.rustlib_consumers(&rehashed) {
+        let Some((version, have)) = names.current(&consumer) else { continue };
+        match entries.iter_mut().find(|e| e.name == consumer) {
+            Some(e) if e.change == PlanChange::Unchanged => e.change = PlanChange::AbiUp,
+            Some(_) => {}
+            None => entries.push(PlanEntry {
+                name: consumer.clone(),
+                crate_name: consumer.trim_start_matches("rust-").to_string(),
+                version: version.to_string(),
+                release: names.release_for(&consumer, version, release),
+                registry_version: Some(version.to_string()),
+                registry_release: Some(have),
+                is_root: false,
+                change: PlanChange::AbiUp,
+            }),
+        }
     }
     PlanDiff { entries }
 }
@@ -1282,6 +1386,9 @@ pub fn write_plan_recipes(
         let Some(planned) = filed.get(entry.package_name.as_str()) else {
             continue;
         };
+        if planned.change == PlanChange::AbiUp {
+            continue;
+        }
         // Every workspace member shares the app's one release tarball.
         let source_override = if entry.needs_app_source() { app_source } else { None };
         let doc = render_recipe(
@@ -1291,6 +1398,11 @@ pub fn write_plan_recipes(
             names.build_table(&entry.package_name),
             names.features_for(&entry.package_name, &entry.version),
         );
+        let doc = if planned.change == PlanChange::FeatureUp {
+            with_canonical_deps(doc, names.deps_of(&entry.package_name))
+        } else {
+            doc
+        };
         let raw = toml::to_string(&doc)
             .map_err(|e| Error::RustLock(format!("serialize {} recipe: {e}", entry.package_name)))?;
         let canonical = crate::recipe_fmt::format_recipe(&raw)?;
@@ -1304,7 +1416,43 @@ pub fn write_plan_recipes(
             is_bin: entry.is_bin,
         });
     }
+    for planned in diff.entries.iter().filter(|e| e.change == PlanChange::AbiUp) {
+        let src = names.recipe_dir(&planned.name).ok_or_else(|| {
+            Error::RustLock(format!("abi-up {}: no canonical recipe dir to re-cut", planned.name))
+        })?;
+        let dir = staging_dir.join(&planned.name);
+        crate::recipe_gen::clone_dir_contents(&src, &dir)?;
+        let text = std::fs::read_to_string(dir.join("recipe.toml"))?;
+        let mut doc: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|e| Error::RustLock(format!("parse {} recipe: {e}", planned.name)))?;
+        doc["recipe"]["release"] = toml_edit::value(i64::from(planned.release));
+        std::fs::write(dir.join("recipe.toml"), doc.to_string())?;
+        out.push(PlannedCandidate { name: planned.name.clone(), dir, is_bin: false });
+    }
     Ok((out, diff))
+}
+
+/// Union the canonical `[build_deps]` edges into a rendered feature-up. The
+/// unioned feature set can switch on an optional dependency this lock never
+/// resolved, and the build needs that crate staged.
+fn with_canonical_deps(mut doc: toml::Value, canonical: (&[String], &[String])) -> toml::Value {
+    let Some(bd) = doc.get_mut("build_deps").and_then(toml::Value::as_table_mut) else {
+        return doc;
+    };
+    for (key, canonical) in [("host_only", canonical.0), ("needed", canonical.1)] {
+        let mut have: BTreeSet<String> = bd
+            .get(key)
+            .and_then(toml::Value::as_array)
+            .map(|a| a.iter().filter_map(toml::Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
+        have.extend(canonical.iter().cloned());
+        bd.insert(
+            key.into(),
+            toml::Value::Array(have.into_iter().map(toml::Value::String).collect()),
+        );
+    }
+    doc
 }
 
 /// Plan a Rust app into a closure: ensure the closure exists (created PAUSED and
@@ -1591,6 +1739,127 @@ mod tests {
             .map(|v| v.as_str().unwrap())
             .collect();
         assert_eq!(feats, vec!["mount", "process", "std", "thread"]);
+    }
+
+    /// A registry where sha2 0.10.9 was built without the `std` the META lock
+    /// needs, hmac links it, pbkdf2 links hmac, and a binary links sha2.
+    fn feature_gap_registry() -> tempfile::TempDir {
+        let td = tempfile::tempdir().unwrap();
+        let put = |name: &str, body: &str| {
+            let dir = td.path().join("recipes").join(name);
+            std::fs::create_dir_all(dir.join("patches")).unwrap();
+            std::fs::write(dir.join("recipe.toml"), body).unwrap();
+        };
+        put(
+            "rust-sha2",
+            "[recipe]\nname = \"rust-sha2\"\nversion = \"0.10.9\"\nrelease = 3\n\n\
+             [build_deps]\nneeded = [\"zlib\"]\nhost_only = [\"rust-cfg-if\", \"rust-cpufeatures\"]\n\n\
+             [rust]\ndefault_features = false\nfeatures = []\n",
+        );
+        put(
+            "rust-cfg-if",
+            "[recipe]\nname = \"rust-cfg-if\"\nversion = \"1.0.4\"\nrelease = 1\n\n\
+             [rust]\ndefault_features = false\nfeatures = [\"alloc\", \"default\"]\n",
+        );
+        put(
+            "rust-hmac",
+            "# canonical comment kept\n[recipe]\nname = \"rust-hmac\"\nversion = \"0.12.1\"\nrelease = 2\n\n\
+             [build_deps]\nhost_only = [\"rust-sha2\"]\n",
+        );
+        std::fs::write(td.path().join("recipes/rust-hmac/patches/0001-x.patch"), "x\n").unwrap();
+        put(
+            "rust-pbkdf2",
+            "[recipe]\nname = \"rust-pbkdf2\"\nversion = \"0.12.2\"\nrelease = 1\n\n\
+             [build_deps]\nhost_only = [\"rust-hmac\"]\n",
+        );
+        put(
+            "hashtool",
+            "[recipe]\nname = \"hashtool\"\nversion = \"1.0.0\"\nrelease = 1\n\n\
+             [build_deps]\nhost_only = [\"rust-sha2\"]\n",
+        );
+        td
+    }
+
+    #[test]
+    fn a_feature_gap_on_a_same_version_crate_is_a_feature_up_and_strands_its_consumers() {
+        // netavark 1.17.2: futures-util sat in the registry at the lock's exact
+        // version but without `sink`, classified unchanged, and futures failed
+        // to compile against it.
+        let td = feature_gap_registry();
+        let names = CrateNames::load(td.path());
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let diff = plan_diff(&plan, &names, false, 1, false);
+        let e = |n: &str| diff.entries.iter().find(|e| e.name == n).unwrap().clone();
+
+        assert_eq!(e("rust-sha2").change, PlanChange::FeatureUp);
+        assert_eq!(e("rust-sha2").release, 4);
+        assert_eq!(e("rust-cfg-if").change, PlanChange::Unchanged);
+        // Direct and transitive consumers, both outside the lock.
+        assert_eq!(e("rust-hmac").change, PlanChange::AbiUp);
+        assert_eq!(e("rust-hmac").release, 3);
+        assert_eq!(e("rust-pbkdf2").change, PlanChange::AbiUp);
+        // A binary links statically and carries no rustlib requires.
+        assert!(!diff.entries.iter().any(|e| e.name == "hashtool"));
+    }
+
+    #[test]
+    fn a_consumer_inside_the_lock_is_re_filed_rather_than_left_unchanged() {
+        let td = feature_gap_registry();
+        // cfg-if now links sha2 in the registry, so the lock's own unchanged
+        // cfg-if is stranded too.
+        std::fs::write(
+            td.path().join("recipes/rust-cfg-if/recipe.toml"),
+            "[recipe]\nname = \"rust-cfg-if\"\nversion = \"1.0.4\"\nrelease = 1\n\n\
+             [build_deps]\nhost_only = [\"rust-sha2\"]\n\n\
+             [rust]\ndefault_features = false\nfeatures = [\"alloc\", \"default\"]\n",
+        )
+        .unwrap();
+        let names = CrateNames::load(td.path());
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let diff = plan_diff(&plan, &names, false, 1, false);
+        let cfg: Vec<_> = diff.entries.iter().filter(|e| e.name == "rust-cfg-if").collect();
+        assert_eq!(cfg.len(), 1, "reclassified in place, not added twice");
+        assert_eq!(cfg[0].change, PlanChange::AbiUp);
+    }
+
+    #[test]
+    fn no_feature_gap_means_no_cascade() {
+        let td = feature_gap_registry();
+        std::fs::write(
+            td.path().join("recipes/rust-sha2/recipe.toml"),
+            "[recipe]\nname = \"rust-sha2\"\nversion = \"0.10.9\"\nrelease = 3\n\n\
+             [rust]\ndefault_features = false\nfeatures = [\"std\"]\n",
+        )
+        .unwrap();
+        let names = CrateNames::load(td.path());
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let diff = plan_diff(&plan, &names, false, 1, false);
+        assert!(diff.entries.iter().all(|e| !matches!(e.change, PlanChange::FeatureUp | PlanChange::AbiUp)));
+    }
+
+    #[test]
+    fn write_plan_recipes_unions_a_feature_up_and_clones_an_abi_up_verbatim() {
+        let td = feature_gap_registry();
+        let names = CrateNames::load(td.path());
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let (cands, _) = write_plan_recipes(&plan, out.path(), None, 1, &names, false).unwrap();
+
+        let sha2: toml::Value =
+            std::fs::read_to_string(out.path().join("rust-sha2/recipe.toml")).unwrap().parse().unwrap();
+        assert_eq!(sha2["recipe"]["release"].as_integer(), Some(4));
+        assert_eq!(sha2["rust"]["features"].as_array().unwrap(), &vec![toml::Value::from("std")]);
+        let host: Vec<&str> =
+            sha2["build_deps"]["host_only"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert!(host.contains(&"rust-cpufeatures"), "canonical-only edge kept: {host:?}");
+        assert!(host.contains(&"rust-cfg-if"));
+        assert_eq!(sha2["build_deps"]["needed"].as_array().unwrap(), &vec![toml::Value::from("zlib")]);
+
+        let hmac = std::fs::read_to_string(out.path().join("rust-hmac/recipe.toml")).unwrap();
+        assert!(hmac.starts_with("# canonical comment kept\n"), "{hmac}");
+        assert!(hmac.contains("release = 3"), "{hmac}");
+        assert!(out.path().join("rust-hmac/patches/0001-x.patch").is_file());
+        assert!(cands.iter().any(|c| c.name == "rust-pbkdf2" && !c.is_bin));
     }
 
     #[test]

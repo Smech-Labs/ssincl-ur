@@ -2537,7 +2537,7 @@ pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, S
             "root_filed": app_source.is_some(),
             "counts": diff.counts(),
             "changes": plan_changes_json(&diff, show_unchanged),
-            "note": "DRY RUN -- nothing was written and no closure was created. Read `changes`, then re-call with apply=true (pass digest as expect_digest to refuse if the registry moved since). `unchanged`/`superseded` crates are not filed: cargo's lock is a lower bound, so the closure resolves them from canonical. `new-line` adds a second coexisting package for a crate the registry already carries on another semver line.",
+            "note": "DRY RUN -- nothing was written and no closure was created. Read `changes`, then re-call with apply=true (pass digest as expect_digest to refuse if the registry moved since). `unchanged`/`superseded` crates are not filed: cargo's lock is a lower bound, so the closure resolves them from canonical. `new-line` adds a second coexisting package for a crate the registry already carries on another semver line. `feature-up` re-cuts a same-version crate whose canonical build lacks features this lock needs, and `abi-up` re-files every registry crate library that links one, since the feature change moves its ABI token.",
         }));
     }
 
