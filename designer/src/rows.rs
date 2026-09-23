@@ -40,6 +40,10 @@ pub struct Closure {
     /// the pre-existing promote-on-accept behaviour. See
     /// docs/design/staged-promotion.md.
     pub stage_mode: bool,
+    /// The token sub whose designer-api request created the closure.
+    /// `None` for closures made elsewhere or predating migration 0026;
+    /// see docs/design/rbac.md "Closure ownership".
+    pub created_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

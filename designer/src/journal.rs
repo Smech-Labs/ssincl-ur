@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 25;
+pub const SCHEMA_VERSION: i64 = 26;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -61,6 +61,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (23, include_str!("../migrations/0023_withdraw_stranded_proposals.sql")),
     (24, include_str!("../migrations/0024_promotion_commits.sql")),
     (25, include_str!("../migrations/0025_license_scan_hint.sql")),
+    (26, include_str!("../migrations/0026_closure_created_by.sql")),
 ];
 
 fn promotion_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Promotion> {
@@ -152,7 +153,7 @@ impl Journal {
     pub fn get_closure(&self, id: &ClosureId) -> Result<Option<Closure>, Error> {
         self.conn
             .query_row(
-                "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at, registry, stage_mode \
+                "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at, registry, stage_mode, created_by \
                  FROM closures WHERE id = ?1",
                 params![id],
                 row_to_closure,
@@ -164,7 +165,7 @@ impl Journal {
     pub fn closure_by_name(&self, name: &str) -> Result<Option<Closure>, Error> {
         self.conn
             .query_row(
-                "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at, registry, stage_mode \
+                "SELECT id, name, spec_path, state, created_at, updated_at, note, reaped_at, registry, stage_mode, created_by \
                  FROM closures WHERE name = ?1",
                 params![name],
                 row_to_closure,
@@ -190,6 +191,17 @@ impl Journal {
             "UPDATE closures SET registry = ?1, updated_at = ?2 \
              WHERE name = ?3 AND registry IS NULL",
             params![registry, &now, name],
+        )?;
+        Ok(updated > 0)
+    }
+
+    /// Record `sub` as the closure's creator, unless one is already
+    /// recorded -- a closure's owner never changes. Returns true when a
+    /// row was updated. See docs/design/rbac.md "Closure ownership".
+    pub fn claim_closure(&self, name: &str, sub: &str) -> Result<bool, Error> {
+        let updated = self.conn.execute(
+            "UPDATE closures SET created_by = ?1 WHERE name = ?2 AND created_by IS NULL",
+            params![sub, name],
         )?;
         Ok(updated > 0)
     }
@@ -3521,6 +3533,7 @@ fn row_to_closure(row: &rusqlite::Row<'_>) -> rusqlite::Result<Closure> {
         reaped_at: row.get(7)?,
         registry: row.get(8)?,
         stage_mode: row.get::<_, i64>(9)? != 0,
+        created_by: row.get(10)?,
     })
 }
 
@@ -3824,6 +3837,18 @@ mod tests {
         assert_eq!(got.name, "gnome");
         assert_eq!(got.state, ClosureState::Active);
         assert_eq!(got.registry, None);
+    }
+
+    #[test]
+    fn a_closure_is_claimed_once_and_keeps_its_first_owner() {
+        let j = open();
+        let id = seed_closure(&j);
+        assert_eq!(j.get_closure(&id).unwrap().unwrap().created_by, None);
+        assert!(j.claim_closure("gnome", "agent").unwrap());
+        assert!(!j.claim_closure("gnome", "sofar").unwrap());
+        assert!(!j.claim_closure("absent", "agent").unwrap());
+        let got = j.closure_by_name("gnome").unwrap().unwrap();
+        assert_eq!(got.created_by.as_deref(), Some("agent"));
     }
 
     #[test]
@@ -5834,12 +5859,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_twenty_five() {
+    fn schema_version_is_twenty_six() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(25));
+        assert_eq!(j.schema_version().unwrap(), Some(26));
     }
 
     #[test]
