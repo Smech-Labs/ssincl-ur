@@ -1096,6 +1096,7 @@ install-bin:
 # units. The tradeoff to know about: no single file enumerates the
 # payload any more, so `make install-manifest` prints what would land.
 CONTRIB := $(wildcard $(REPO)/*/contrib)
+AGENT_DOCS := recipes naming systemd-units dependency-kinds
 
 install-aux:
 	if [ -z "$(strip $(DESTDIR))" ] && [ "$$(id -u)" != 0 ]; then
@@ -1137,8 +1138,19 @@ install-aux:
 	    for f in "$$c"/*.md; do
 	        [ -e "$$f" ] && install -m 0644 "$$f" "$(DESTDIR)$(DOCDIR)/"
 	    done
+	    # The agent kit: AGENTS.md, a harness config template and skills,
+	    # read in place by an agent's harness (see designer/contrib/agents).
+	    if [ -d "$$c/agents" ]; then
+	        (cd "$$c/agents" && find . -type f) | while read -r f; do
+	            install -Dm644 "$$c/agents/$$f" "$(DESTDIR)$(DATADIR)/dispatcher/agents/$${f#./}"
+	        done
+	    fi
 	done
 	install -m 0644 "$(REPO)/docs/design/deployment-layout.md" "$(DESTDIR)$(DOCDIR)/"
+	# What a recipe author reads on a host with no checkout.
+	for d in $(AGENT_DOCS); do
+	    install -m 0644 "$(REPO)/docs/design/$$d.md" "$(DESTDIR)$(DOCDIR)/"
+	done
 	echo "  installed payload from $(words $(CONTRIB)) contrib dirs"
 
 # Print what install-aux would place, without staging it. The answer to
@@ -1152,6 +1164,7 @@ install-manifest:
 	             "$$c"/factory/*.toml "$$c"/*.toml "$$c"/*.json "$$c"/*.md; do
 	        [ -e "$$f" ] && echo "$${f#$(REPO)/}" || true
 	    done
+	    [ -d "$$c/agents" ] && find "$$c/agents" -type f | sed 's|^$(REPO)/||' || true
 	done | sort
 
 # --- provision: what a package transaction would have done ----------
