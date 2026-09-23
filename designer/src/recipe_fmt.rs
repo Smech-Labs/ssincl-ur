@@ -28,12 +28,15 @@ const SECTION_ORDER: &[&str] = &[
     "build_deps",
     "stage",
     "abi",
+    "rust",
     "deps",
     "probes",
     "probe_args",
     "build",
+    "check",
     "classify",
     "permissions",
+    "package",
     "env",
 ];
 
@@ -171,6 +174,7 @@ pub fn format_recipe(input: &str) -> Result<String, Error> {
                 normalize_header(t.decor_mut(), first);
                 first = false;
                 normalize_table(t, &section);
+                place_nested(t, &mut pos);
             }
             Item::ArrayOfTables(aot) => {
                 for t in aot.iter_mut() {
@@ -179,6 +183,7 @@ pub fn format_recipe(input: &str) -> Result<String, Error> {
                     normalize_header(t.decor_mut(), first);
                     first = false;
                     normalize_table(t, &section);
+                    place_nested(t, &mut pos);
                 }
             }
             _ => {}
@@ -187,6 +192,30 @@ pub fn format_recipe(input: &str) -> Result<String, Error> {
 
     let rendered = doc.to_string();
     Ok(format!("{}\n", rendered.trim_matches('\n')))
+}
+
+/// Give a section's sub-tables (`[deps.subpackage_requires]`,
+/// `[[classify.prepend]]`) the positions right after their parent, in
+/// authored order. Without this they keep their parsed positions, and
+/// every section sorted after them lands inside their run.
+fn place_nested(t: &mut Table, pos: &mut usize) {
+    for (_, item) in t.iter_mut() {
+        match item {
+            Item::Table(sub) => {
+                sub.set_position(*pos);
+                *pos += 1;
+                place_nested(sub, pos);
+            }
+            Item::ArrayOfTables(aot) => {
+                for sub in aot.iter_mut() {
+                    sub.set_position(*pos);
+                    *pos += 1;
+                    place_nested(sub, pos);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Result of a lint pass.
@@ -498,6 +527,69 @@ host_only = []
             let once = fmt(src);
             assert_eq!(fmt(&once), once, "not idempotent for:\n{src}");
         }
+    }
+
+    const PREPEND_RUN: &str = "[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n\
+        [[classify.prepend]]\npattern = \"/usr/lib/a/**\"\ntarget = \"lib\"\n\n\
+        [[classify.prepend]]\npattern = \"/usr/lib/b/**\"\ntarget = \"lib\"\n\n\
+        [package]\nexclude = [\"/usr/bin/x\"]\n\n\
+        [env]\nA = \"1\"\n";
+
+    #[test]
+    fn package_and_env_follow_a_classify_prepend_run() {
+        let out = fmt(PREPEND_RUN);
+        assert_eq!(
+            headers(&out),
+            vec![
+                "[recipe]",
+                "[[classify.prepend]]",
+                "[[classify.prepend]]",
+                "[package]",
+                "[env]",
+            ],
+            "{out}"
+        );
+        assert_eq!(fmt(&out), out, "not idempotent");
+    }
+
+    #[test]
+    fn a_section_authored_before_the_run_moves_after_it() {
+        let src = PREPEND_RUN.replace("\n\n[package]\nexclude = [\"/usr/bin/x\"]", "");
+        let src = src.replace(
+            "[[classify.prepend]]\npattern = \"/usr/lib/a/**\"",
+            "[package]\nexclude = [\"/usr/bin/x\"]\n\n[[classify.prepend]]\npattern = \"/usr/lib/a/**\"",
+        );
+        let out = fmt(&src);
+        assert_eq!(
+            headers(&out),
+            vec!["[recipe]", "[[classify.prepend]]", "[[classify.prepend]]", "[package]", "[env]"],
+            "{out}"
+        );
+        assert_eq!(fmt(&out), out, "not idempotent");
+    }
+
+    #[test]
+    fn every_documented_section_has_its_place() {
+        let src = "[env]\nA = \"1\"\n\n[package]\nexclude = []\n\n[check]\nskip = true\n\n\
+            [deps.subpackage_requires]\nlib = [\"data\"]\n\n[rust]\ncrate_type = \"bin\"\n\n\
+            [deps]\nextra_requires = []\n\n[build]\nserial = true\n\n\
+            [recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n";
+        let out = fmt(src);
+        assert_eq!(
+            headers(&out),
+            vec![
+                "[recipe]",
+                "[rust]",
+                "[deps]",
+                "[deps.subpackage_requires]",
+                "[build]",
+                "[check]",
+                "[package]",
+                "[env]",
+            ],
+            "{out}"
+        );
+        assert_eq!(fmt(&out), out, "not idempotent");
     }
 
     #[test]
