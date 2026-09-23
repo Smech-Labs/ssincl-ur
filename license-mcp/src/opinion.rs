@@ -1,0 +1,273 @@
+//! The pure half of `license-opinion`: which review items to ask
+//! about, how to ask, and how to read the answer. The binary does the
+//! I/O (designer-api, license-api, the `claude` subprocess).
+//!
+//! The reader is an operator-side client, not part of license-api:
+//! the server never calls a model. An opinion is advisory and is filed
+//! through the same Curator-gated endpoint a human would use.
+
+use std::collections::HashSet;
+
+use serde_json::{Value, json};
+
+/// One review item: a distinct snippet from a needs_review scan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    /// The unknown row the opinion is filed against.
+    pub unknown_id: String,
+    pub labels: Vec<String>,
+    pub files: i64,
+    pub snippet: String,
+    /// The fuzzy matcher's low-confidence suggestion, if any.
+    pub suggested: Option<(String, f64)>,
+    /// The reference picker's best candidates, filled in by the caller.
+    pub candidates: Vec<(String, f64)>,
+}
+
+/// One answer from the reader.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    pub item: usize,
+    pub spdx: Option<String>,
+    pub confidence: f64,
+    pub rationale: String,
+}
+
+/// The unresolved, opinion-less items of one scan detail (`GET
+/// /license/v1/scans/<id>`) worth a reader's time: evidence that
+/// grants something, in a file the aggregate keeps. Snippets already
+/// in `seen` (from an earlier scan this run) are skipped; each new one
+/// is added.
+pub fn collect_items(scan: &Value, seen: &mut HashSet<String>) -> Vec<Item> {
+    let mut out: Vec<Item> = Vec::new();
+    for u in scan["unknowns"].as_array().into_iter().flatten() {
+        let snippet = u["snippet"].as_str().unwrap_or("");
+        let label = u["label"].as_str().unwrap_or("");
+        let files = u["occurrences"].as_i64().unwrap_or(1);
+        if let Some(item) = out.iter_mut().find(|i| i.snippet == snippet) {
+            item.labels.push(label.to_string());
+            item.files += files;
+            continue;
+        }
+        if !u["resolved_at"].is_null() || !u["opinion"].is_null() || seen.contains(snippet) {
+            continue;
+        }
+        let suggested = u["suggested_spdx"]
+            .as_str()
+            .map(|s| (s.to_string(), u["suggested_score"].as_f64().unwrap_or(0.0)));
+        let evidence = crate::Unknown {
+            id: String::new(),
+            label: label.to_string(),
+            snippet: snippet.to_string(),
+            suggested_spdx: suggested.as_ref().map(|(s, _)| s.clone()),
+            suggested_score: None,
+        };
+        if snippet.trim().is_empty() || !crate::unknown_worth_persisting(&evidence) {
+            continue;
+        }
+        out.push(Item {
+            unknown_id: u["id"].as_str().unwrap_or("").to_string(),
+            labels: vec![label.to_string()],
+            files,
+            snippet: snippet.to_string(),
+            suggested,
+            candidates: Vec::new(),
+        });
+    }
+    // A header every one of whose files the aggregate skips can never
+    // be the package's license; not worth a reading.
+    out.retain(|i| {
+        let keep = !i.labels.iter().all(|l| crate::default_policy_skips(l));
+        if keep {
+            seen.insert(i.snippet.clone());
+        }
+        keep
+    });
+    out.sort_by_key(|i| std::cmp::Reverse(i.files));
+    out
+}
+
+/// The reader's standing instructions.
+pub const SYSTEM_PROMPT: &str = "\
+You review license evidence for a Linux distribution's compliance \
+metadata. Each item is the license-bearing head of one source file \
+that the deterministic scanner could not identify with confidence.
+
+For each item, give the SPDX license expression the snippet itself \
+grants for the file it came from.
+- Use ids from the SPDX license list. Use LicenseRef-<Name> only when \
+  no listed license matches the text.
+- Keep the version clause exactly as written: \"or (at your option) \
+  any later version\" is -or-later; a bare version is -only.
+- Never drop a rider: an exception or additional permission is \
+  `<license> WITH <exception-id>`. If the rider has no SPDX exception \
+  id, say so in the rationale and lower your confidence.
+- Alternatives the text offers are OR; licenses that all apply are AND.
+- If the snippet grants no license -- a pointer to another file, a bare \
+  copyright line, prose about licensing, changelog or documentation \
+  text -- answer spdx null.
+- `suggested` and `reference candidates` come from a fuzzy text \
+  matcher and are often wrong; judge the text, not them.
+- confidence: your probability that a careful human reviewer books \
+  exactly this expression.
+- rationale: one or two sentences quoting the words that decide it.
+
+Answer every item, once, by its number.";
+
+/// The JSON schema `claude -p --json-schema` validates the reply against.
+pub fn reply_schema() -> String {
+    json!({
+        "type": "object",
+        "properties": {
+            "opinions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "item": { "type": "integer" },
+                        "spdx": { "type": ["string", "null"] },
+                        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+                        "rationale": { "type": "string" }
+                    },
+                    "required": ["item", "spdx", "confidence", "rationale"]
+                }
+            }
+        },
+        "required": ["opinions"]
+    })
+    .to_string()
+}
+
+/// Snippet cap per item in a prompt; the stored snippet is already
+/// capped at 8 KiB and the license head is at the top.
+const PROMPT_SNIPPET_CHARS: usize = 6000;
+
+/// The prompt for one batch, items numbered from 1.
+pub fn batch_prompt(items: &[Item]) -> String {
+    let mut p = String::new();
+    for (n, it) in items.iter().enumerate() {
+        p.push_str(&format!("=== item {} ===\n", n + 1));
+        let shown: Vec<&str> = it.labels.iter().take(5).map(String::as_str).collect();
+        p.push_str(&format!("files: {} ({})\n", it.files, shown.join(", ")));
+        if let Some((s, score)) = &it.suggested {
+            p.push_str(&format!("suggested: {s} (score {score:.2})\n"));
+        }
+        if !it.candidates.is_empty() {
+            let c: Vec<String> =
+                it.candidates.iter().map(|(id, s)| format!("{id} {s:.2}")).collect();
+            p.push_str(&format!("reference candidates: {}\n", c.join(", ")));
+        }
+        let snippet: String = it.snippet.chars().take(PROMPT_SNIPPET_CHARS).collect();
+        p.push_str("snippet:\n");
+        p.push_str(&snippet);
+        p.push_str("\n\n");
+    }
+    p
+}
+
+/// Read `claude -p --output-format json` output: the model that answered
+/// and the answers, each checked against the batch size. An answer for
+/// an item number outside the batch, or a second answer for one item,
+/// is dropped rather than trusted.
+pub fn parse_reply(reply: &Value, batch: usize) -> Result<(String, Vec<Answer>), String> {
+    if reply["is_error"].as_bool() == Some(true) {
+        return Err(format!("claude reported an error: {}", reply["result"]));
+    }
+    let model = reply["modelUsage"]
+        .as_object()
+        .and_then(|m| m.keys().next().cloned())
+        .unwrap_or_else(|| "claude".to_string());
+    let opinions = reply["structured_output"]["opinions"]
+        .as_array()
+        .ok_or("reply carries no structured_output.opinions")?;
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for o in opinions {
+        let Some(item) = o["item"].as_u64().map(|n| n as usize) else { continue };
+        if item == 0 || item > batch || !seen.insert(item) {
+            continue;
+        }
+        let Some(confidence) = o["confidence"].as_f64() else { continue };
+        out.push(Answer {
+            item: item - 1,
+            spdx: o["spdx"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from),
+            confidence: confidence.clamp(0.0, 1.0),
+            rationale: o["rationale"].as_str().unwrap_or("").trim().to_string(),
+        });
+    }
+    Ok((model, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scan() -> Value {
+        json!({ "unknowns": [
+            { "id": "U1", "label": "p/src/a.c", "occurrences": 3, "resolved_at": null, "opinion": null,
+              "snippet": "/* licensed under the Frobnitz License */", "suggested_spdx": "MIT", "suggested_score": 0.6 },
+            { "id": "U2", "label": "p/src/b.c", "occurrences": 2, "resolved_at": null, "opinion": null,
+              "snippet": "/* licensed under the Frobnitz License */", "suggested_spdx": "MIT", "suggested_score": 0.6 },
+            { "id": "U3", "label": "p/configure", "occurrences": 1, "resolved_at": null, "opinion": null,
+              "snippet": "# This configure script is free software; permission granted" },
+            { "id": "U4", "label": "p/x.c", "occurrences": 1, "resolved_at": "2026-09-23", "opinion": null,
+              "snippet": "/* permission granted */" },
+            { "id": "U5", "label": "p/y.c", "occurrences": 1, "resolved_at": null,
+              "opinion": { "spdx": "MIT" }, "snippet": "/* permission to use */" },
+            { "id": "U6", "label": "p/z.c", "occurrences": 9, "resolved_at": null, "opinion": null,
+              "snippet": "/* Copyright 2001 Someone */" },
+            { "id": "U7", "label": "p/w.c", "occurrences": 1, "resolved_at": null, "opinion": null,
+              "snippet": "/* This file is in the public domain. */" }
+        ]})
+    }
+
+    #[test]
+    fn items_are_distinct_open_evidence_in_kept_files() {
+        let mut seen = HashSet::new();
+        let items = collect_items(&scan(), &mut seen);
+        let ids: Vec<&str> = items.iter().map(|i| i.unknown_id.as_str()).collect();
+        // U2 folds into U1; configure is policy-skipped; resolved, already
+        // opined, and grant-less rows are left alone.
+        assert_eq!(ids, ["U1", "U7"]);
+        assert_eq!(items[0].files, 5);
+        assert_eq!(items[0].labels.len(), 2);
+        assert_eq!(items[0].suggested, Some(("MIT".into(), 0.6)));
+        // A second scan carrying the same snippet asks nothing again.
+        assert!(collect_items(&scan(), &mut seen).is_empty());
+    }
+
+    #[test]
+    fn prompt_numbers_items_and_carries_the_hints() {
+        let mut items = collect_items(&scan(), &mut HashSet::new());
+        items[0].candidates = vec![("MIT".into(), 0.41)];
+        let p = batch_prompt(&items);
+        assert!(p.contains("=== item 1 ===\nfiles: 5 (p/src/a.c, p/src/b.c)\nsuggested: MIT (score 0.60)\n"));
+        assert!(p.contains("reference candidates: MIT 0.41\n"));
+        assert!(p.contains("=== item 2 ==="));
+        let schema: Value = serde_json::from_str(&reply_schema()).unwrap();
+        assert_eq!(schema["required"][0], "opinions");
+    }
+
+    #[test]
+    fn replies_are_checked_against_the_batch() {
+        let reply = json!({
+            "is_error": false,
+            "modelUsage": { "claude-opus-5-5": {} },
+            "structured_output": { "opinions": [
+                { "item": 1, "spdx": "Apache-2.0", "confidence": 0.9, "rationale": " the appendix " },
+                { "item": 1, "spdx": "MIT", "confidence": 0.9, "rationale": "dup" },
+                { "item": 2, "spdx": null, "confidence": 1.4, "rationale": "a pointer" },
+                { "item": 3, "spdx": "MIT", "confidence": 0.5, "rationale": "out of range" },
+                { "item": 0, "spdx": "MIT", "confidence": 0.5, "rationale": "zero" }
+            ]}
+        });
+        let (model, answers) = parse_reply(&reply, 2).unwrap();
+        assert_eq!(model, "claude-opus-5-5");
+        assert_eq!(answers.len(), 2);
+        assert_eq!(answers[0], Answer { item: 0, spdx: Some("Apache-2.0".into()), confidence: 0.9, rationale: "the appendix".into() });
+        assert_eq!(answers[1].spdx, None);
+        assert_eq!(answers[1].confidence, 1.0);
+        assert!(parse_reply(&json!({ "is_error": true, "result": "x" }), 2).is_err());
+        assert!(parse_reply(&json!({ "is_error": false }), 2).is_err());
+    }
+}

@@ -1,0 +1,14 @@
+[Unit]
+Description=Ur Project license-opinion (advisory LLM opinions on the license review queue)
+
+# A user unit on purpose: it runs `claude -p` on the Claude login of the
+# account that installs it, and reads designer-api and license-api with
+# that account's own tokens (~/.config/ur/{designer,license}-token).
+# Nothing here needs, or gets, access to /var/lib/dispatcher.
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/license-opinion run --max 60
+# claude lives in the user's own bin dir in the common install.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+Nice=10
+TimeoutStartSec=45min

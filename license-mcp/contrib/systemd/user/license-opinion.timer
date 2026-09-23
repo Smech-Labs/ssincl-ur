@@ -1,0 +1,10 @@
+[Unit]
+Description=Ask for license opinions on new review items
+
+[Timer]
+OnBootSec=15min
+OnUnitInactiveSec=30min
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

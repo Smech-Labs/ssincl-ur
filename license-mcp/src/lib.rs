@@ -23,6 +23,7 @@ mod manifest;
 pub mod mcp;
 pub mod mcp_client;
 mod model;
+pub mod opinion;
 pub mod notice;
 mod rows;
 pub mod scan;
@@ -31,7 +32,7 @@ mod store_match;
 
 pub use aggregate::{
     AggregateResult, AggregationPolicy, DEFAULT_SKIP_PATTERNS, EXCLUDED_SAMPLE_MAX,
-    aggregate as aggregate_report,
+    aggregate as aggregate_report, default_policy_skips,
 };
 pub use error::Error;
 pub use id::{PatternEventId, PatternId, ScanId, UnknownId};

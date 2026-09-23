@@ -334,6 +334,12 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
     }
 }
 
+/// Whether the default policy leaves `label` out of the aggregate
+/// (vendored, autotools-generated, generated parser output, fixtures).
+pub fn default_policy_skips(label: &str) -> bool {
+    DEFAULT_SKIP_PATTERNS.iter().any(|p| Pattern(p.to_string()).matches(label))
+}
+
 /// Apply the include/skip decision for one file label.
 ///
 /// `extra_include` takes precedence over BOTH the default skip

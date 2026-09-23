@@ -20,6 +20,12 @@ path = "src/bin/license-mcp.rs"
 name = "license-api"
 path = "src/bin/license-api.rs"
 
+# Operator-side client: files advisory LLM opinions (via `claude -p`)
+# through license-api. The server binaries never call a model.
+[[bin]]
+name = "license-opinion"
+path = "src/bin/license-opinion.rs"
+
 [dependencies]
 version-stamp = { path = "../version-stamp" }
 # Tier-2 whole-license templates: the bundled, reviewed SPDX corpus
