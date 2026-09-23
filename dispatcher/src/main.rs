@@ -796,7 +796,7 @@ fn fmt_nvr(v: &Option<(String, u32)>) -> String {
 ///
 /// ```text
 /// dispatch token-mint --auth-key-hex <32-byte-seed-hex>
-///                     [--role admin|operator|curator|viewer|signer|tester]
+///                     [--role admin|operator|curator|submitter|viewer|signer|tester]
 ///                     [--sub <subject>]
 ///                     [--name <full name>] [--email <address>]
 ///                     [--exp-secs <N>]
@@ -845,6 +845,7 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
     let role = match role_str.as_str() {
         "admin" => Role::Admin,
         "operator" => Role::Operator,
+        "submitter" => Role::Submitter,
         "curator" => Role::Curator,
         "viewer" => Role::Viewer,
         "signer" => Role::Signer,
@@ -852,7 +853,7 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
         other => {
             return Err(Error::ConfigInvalid {
                 message: format!(
-                    "--role: unknown role '{other}' (admin|operator|curator|viewer|signer|tester)"
+                    "--role: unknown role '{other}' (admin|operator|curator|submitter|viewer|signer|tester)"
                 ),
             });
         }
@@ -904,6 +905,12 @@ fn token_mint(args: &[String]) -> Result<(), Error> {
         eprintln!(
             "dispatch token-mint: note -- operator covers builds, curator covers \
              designer approvals, and neither implies the other; admin spans both"
+        );
+    }
+    if role == Role::Submitter {
+        eprintln!(
+            "dispatch token-mint: note -- a submitter writes only into closures it \
+             created, and approves, rejects and accepts nothing"
         );
     }
     println!("{token}");
