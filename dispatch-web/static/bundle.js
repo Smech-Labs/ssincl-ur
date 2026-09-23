@@ -14754,12 +14754,18 @@
               contained: !!c.contained,
               exception: !!c.exception,
             }));
-            // The scan's own suggestion is ALWAYS a candidate, even
-            // when whole-text similarity ranked it off the shortlist.
+            // The scan's own suggestion leads the list, whatever
+            // whole-text similarity thought of it: it is what the
+            // "book as" field opens on and what the reference pane
+            // shows first. A compound suggestion (`A OR B`, `X WITH
+            // Y`) is kept whole -- the server returns every
+            // component's body for it.
             const sid = (u.suggested_spdx || "").trim();
-            if (sid && /^[A-Za-z0-9.+_-]+$/.test(sid)
-                && !ranked.some((c) => c.id === sid)) {
-              ranked.push({ id: sid, score: u.suggested_score || 0, suggested: true });
+            if (sid) {
+              const at = ranked.findIndex((c) => c.id === sid);
+              const own = at >= 0 ? ranked.splice(at, 1)[0] : { id: sid, score: u.suggested_score || 0 };
+              own.suggested = true;
+              ranked.unshift(own);
             }
             // GNU-family usage correction: -only and -or-later share
             // ONE body (the "any later version" phrase is in the
@@ -14771,6 +14777,7 @@
             // text is identical either way.
             const laterCue = /\bor\b[^.]{0,60}any later version/i.test(snippet);
             for (const c of ranked) {
+              if (/\s/.test(c.id)) continue; // an expression is kept as written
               if (laterCue && /-only$/.test(c.id)) {
                 c.id = c.id.replace(/-only$/, "-or-later");
                 c.usage = "snippet grants any-later-version";
@@ -14829,7 +14836,7 @@
           // flags them (it has the real SPDX exception list); the
           // name test only has to cover a typed id.
           const isException = (id) =>
-            /exception/i.test(id) || /^Linux-syscall-note$/.test(id);
+            !/\s/.test(id) && (/exception/i.test(id) || /^Linux-syscall-note$/.test(id));
           // Guards against an out-of-order render: a slow alignment
           // for a candidate the reviewer has already arrowed past
           // must not paint over the current one.
@@ -14846,7 +14853,8 @@
             highlightAggregate(c.id);
             const exc = c.exception != null ? c.exception : isException(c.id);
             navLabel.textContent =
-              `${c.id}  (${refIdx + 1}/${ranked.length})` + (exc ? "  [exception]" : "");
+              `${c.id}  (${refIdx + 1}/${ranked.length})` +
+              (c.suggested ? "  [suggested]" : "") + (exc ? "  [exception]" : "");
             navLabel.title = exc
               ? `${c.id} is a license EXCEPTION -- book as <license> WITH ${c.id}`
               : c.usage
@@ -14870,6 +14878,7 @@
             navLabel.textContent =
               `${c.id}  ${Math.round(c.a * 100)}% of snippet / ` +
               `${Math.round(c.b * 100)}% of reference  (${refIdx + 1}/${ranked.length})` +
+              (c.suggested ? "  [suggested]" : "") +
               (c.contained ? "  [contained]" : "") +
               (exc ? "  [exception]" : "");
             renderCompareSegments(snippetPre, c.segA);
