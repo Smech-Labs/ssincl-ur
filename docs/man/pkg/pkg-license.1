@@ -1,0 +1,247 @@
+.TH PKG\-LICENSE 1 "2026-09-23" "Ur Project" "Ur Project Manual"
+.SH NAME
+pkg\-license \- report what is installed under which license, and print the license text
+.SH SYNOPSIS
+.B pkg license
+.RI [ options ]
+.br
+.B pkg license
+.RI [ options ]
+.I name
+.SH DESCRIPTION
+Answers two questions that a package manager is the only thing on the system
+able to answer honestly: what every installed package is licensed under, and
+what the license actually says.
+.PP
+Both answers are local. Each installed manifest carries a
+.B [license]
+table holding
+.IR spdx ,
+the license expression the recipe declared, and
+.IR files ,
+the license files the build found, installed under
+.IR /usr/share/pkg\-licenses/<pkg>/ .
+Nothing is fetched and nothing is rescanned.
+.PP
+With no
+.IR name ,
+reports the whole installed set, one row per package, collapsed per
+.BR \-\-collapse .
+With a
+.IR name ,
+reports that one package in detail.
+.SS Declared and detected
+The two are reported side by side and never reconciled.
+.I declared
+is the package\-level expression, carried verbatim from the recipe's
+.B license_hint
+and authoritative.
+.I text
+is per\-file evidence: each file the license scan matched, with the SPDX id it
+matched for
+.I that file
+alone.
+.PP
+They can disagree, and the disagreement is usually not a defect \-\- a vendored
+source file under a compatible license the package\-level expression does not
+name is ordinary. The command's job is to put it in front of a human, not to
+rule on it.
+.SS What cannot be identified
+Two states are called out rather than passed over, because an unknown that
+looks like an answer is worse than an unknown that says so:
+.TP
+.B unidentified
+The expression uses the SPDX
+.B LicenseRef\-
+(or
+.BR DocumentRef\- )
+escape hatch, which is part of the SPDX standard but names a license no id
+resolves.
+.TP
+.B no text
+.B [license] files
+is empty: the license scan matched nothing in the source tree, so no license
+text was installed and the declared expression stands on the recipe's hint
+alone.
+.PP
+The two are independent \-\- a package can be either, both or neither.
+.BR \-\-unknown
+is the standing report of everything in either state.
+.SS Which set answers
+A
+.I name
+is resolved against the installed set first and the repository chain second,
+and the report says which answered:
+.B (installed)
+or
+.BR (repo) .
+"What am I running" and "what would I be agreeing to" are both questions about
+one name, and
+.B \-\-all
+forces the second.
+.SH OPTIONS
+.TP
+.B \-\-text
+Print the license text, each file under a
+.BI "==> " path " <=="
+header, in the order
+.B [license] files
+lists them. Requires a
+.IR name .
+.IP
+Exits non\-zero when there is nothing to print, rather than succeeding
+silently: a caller that asked for the license text must not be able to read an
+empty answer as a permissive license. A file that cannot be read warns on
+standard error and the others still print.
+.TP
+.B \-\-files
+List the license files as
+.IR "spdx path" ,
+one per line \-\- the per\-file evidence without the surrounding block.
+Requires a
+.IR name .
+.TP
+.B \-\-unknown
+Report only the packages that are
+.B unidentified
+or ship no text, each with the reason, followed by a count of how many of the
+listed rows that is. Exits zero: it is a report, not a check.
+.TP
+.B \-\-all
+Report the repository chain instead of the installed set. With a
+.IR name ,
+answer from the chain rather than preferring the installed copy.
+.PP
+All global options apply; see
+.BR pkg (1).
+.B \-\-collapse
+accepts
+.B main
+(the default) and
+.BR none ;
+.B sets
+and
+.B roots
+explain an installed set from its selection roots, which only
+.BR pkg-list (1)
+can do.
+.SH OUTPUT
+.SS The listing
+.PP
+.EX
+acl             GPL\-2.0\-or\-later AND LGPL\-2.1\-or\-later  [/bin, /lib]
+acl/doc         GPL\-2.0\-or\-later AND LGPL\-2.1\-or\-later
+fontconfig      MIT  [/lib]  (no text)
+tzdata          LicenseRef\-public\-domain  [/data]  (unidentified, no text)
+.EE
+.PP
+The bracket is the runtime subpackages the row collapsed, as in
+.BR pkg-list (1).
+The parenthesised trailing flag is never a second license: silence means the
+expression is an SPDX id and the text is on disk.
+.SS One package
+.PP
+.EX
+acl 2.4.0\-6  (installed)
+subpkgs:   /bin, /doc, /lib, /man
+declared:  GPL\-2.0\-or\-later AND LGPL\-2.1\-or\-later
+text:      /usr/share/pkg\-licenses/acl/doc/COPYING       GPL\-2.0\-only
+           /usr/share/pkg\-licenses/acl/doc/COPYING.LGPL  LGPL\-2.1\-only
+.EE
+.PP
+One block per distinct license fact rather than per subpackage:
+.B [license]
+is the same table across a source build, so printing it once per subpackage
+would repeat itself. Two blocks under one name therefore mean something real
+\-\- a half\-upgraded package, or subpackages that genuinely differ.
+.B \-\-collapse=none
+asks for a block per subpackage anyway.
+.SH EXAMPLES
+.SS What is this machine licensed under
+.PP
+.EX
+pkg license
+.EE
+.SS What cannot be identified
+.PP
+.EX
+pkg license \-\-unknown
+.EE
+.SS What one package says, and what it says in full
+.PP
+.EX
+pkg license openssl
+pkg license openssl \-\-text
+pkg license openssl \-\-text | less
+.EE
+.SS What a package you have not installed would commit you to
+.PP
+.EX
+pkg license nmap \-\-all
+.EE
+.SS Every distinct license expression on the machine, by frequency
+.PP
+.EX
+pkg \-\-json license \e
+  | jq \-r '.packages[].declared' | sort | uniq \-c | sort \-rn
+.EE
+.SS Anything mentioning the AGPL
+.PP
+.EX
+pkg \-\-json license \e
+  | jq \-r '.packages[] | select(.declared | test("AGPL")) | "\e(.name)/\e(.subpkg)"'
+.EE
+.SS Everything shipping no license text
+.PP
+.EX
+pkg \-\-json license \e
+  | jq \-r '.packages[] | select(.text == []) | .name' | sort \-u
+.EE
+.SS Every license file on the system, with the id matched for it
+.PP
+.EX
+pkg \-\-json license \e
+  | jq \-r '.packages[].text[] | "\e(.spdx)\et\e(.path)"' | sort \-u
+.EE
+.SH EXIT STATUS
+.TP
+.B 0
+The question was answered \-\- including an answer of "six packages cannot be
+identified".
+.TP
+.B 1
+.B \-\-text
+with no license text to print; an unusable argument; a name in neither the
+installed set nor the chain, which reports both failures.
+.SH FILES
+.TP
+.I /usr/share/pkg\-licenses/<pkg>/
+License text as installed by the build, at the paths
+.B [license] files
+records.
+.TP
+.I /var/lib/pkg/installed/
+The manifests every answer is read from.
+.SH NOTES
+Not yet implemented, and deliberately absent rather than approximated: a
+summary that counts packages per license id, a filter matching one id, and a
+check against a configured policy. All three need an expression
+.I parse
+\-\- the difference between
+.B "Apache\-2.0 OR MIT"
+and
+.B "GPL\-2.0\-only AND MIT"
+is the whole question, and a denial over the raw string would get it wrong in
+both directions. The parsed SPDX expression belongs in
+.BR pkg\-format ,
+which publishes only a syntax check today.
+.SH SEE ALSO
+.BR pkg (1),
+.BR pkg-info (1),
+.BR pkg-list (1),
+.BR pkg-query (1),
+.BR pkg-state (5),
+.BR pkg-subpkgs (7)
+.PP
+.IR docs/design/format.md ,
+.IR docs/design/sbom.md
