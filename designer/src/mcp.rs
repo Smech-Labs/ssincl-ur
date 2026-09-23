@@ -2553,7 +2553,7 @@ pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, S
     let topology = ctx.topology();
     let stack =
         crate::decision::RegistryStack::with_topology(&ctx.registry_set, topology.as_ref());
-    let (outcomes, applied) = crate::rust_lock::submit_plan(
+    let (outcomes, applied, carried) = crate::rust_lock::submit_plan(
         dirs,
         ctx.journal,
         &stack,
@@ -2581,7 +2581,8 @@ pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, S
         "root_filed": app_source.is_some(),
         "counts": applied.counts(),
         "changes": plan_changes_json(&applied, show_unchanged),
-        "note": "closure created PAUSED; call closure_resume to build (dependencies-first by topo rank).",
+        "carried": carried,
+        "note": "closure created PAUSED; call closure_resume to build (dependencies-first by topo rank). `carried` names were built on the closure's existing same-version candidate, keeping its hand fixes; their release is that candidate's, not the one in `changes`.",
         "designer_woken": woken,
     }))
 }

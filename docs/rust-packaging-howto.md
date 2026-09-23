@@ -81,6 +81,12 @@ ripgrep, a CLI we ship.
    The closure is created **paused and in stage mode**. Nothing builds and
    nothing can reach canonical until you say so.
 
+   Re-planning into a closure that already holds a hand-fixed candidate
+   (a patch, `[env]`, `post_install` refiled on top of the plan) keeps it:
+   same version, same source and at least the plan's release means the
+   plan's deps and features are unioned into that candidate rather than a
+   fresh render replacing it. The response lists those under `carried`.
+
 5. **Resume and let it build.** `closure_resume`. It builds
    dependencies-first by topo rank.
 

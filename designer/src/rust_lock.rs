@@ -1461,7 +1461,8 @@ fn with_canonical_deps(mut doc: toml::Value, canonical: (&[String], &[String])) 
 /// pinned to `registry` if absent -- the mass-import flow, so the runner sees no
 /// target until every one is filed and it is resumed), then render every crate
 /// recipe to `staging_dir` and file it into the closure in topo order. Returns
-/// the per-package submit outcomes plus the classified diff. The caller resumes
+/// the per-package submit outcomes, the classified diff, and the names built
+/// on the closure's own candidate (see [`carry_closure_candidate`]). The caller resumes
 /// the closure once this returns. The root binary is filed only when
 /// `app_source` is given.
 ///
@@ -1483,7 +1484,7 @@ pub fn submit_plan(
     upstream: &str,
     attribution: &crate::model::Attribution,
     rebuild_all: bool,
-) -> Result<(Vec<SubmitOutcome>, PlanDiff), Error> {
+) -> Result<(Vec<SubmitOutcome>, PlanDiff, Vec<String>), Error> {
     if journal.closure_by_name(closure_name)?.is_none() {
         journal.insert_closure_with_state(
             &NewClosure { name: closure_name.to_string(), spec_path: String::new() },
@@ -1510,8 +1511,19 @@ pub fn submit_plan(
         Some(r) => crate::model::Attribution::new(crate::model::Origin::Converger, format!("of {r}")),
         None => crate::model::Attribution::of(crate::model::Origin::Converger),
     };
+    let closure_id = journal.closure_by_name(closure_name)?.map(|c| c.id);
     let mut outcomes = Vec::new();
+    let mut carried = Vec::new();
     for c in &candidates {
+        let existing = match &closure_id {
+            Some(id) => journal.target_by_name_in_closure(id, &c.name)?.and_then(|t| t.recipe_path),
+            None => None,
+        };
+        if let Some(existing) = existing {
+            if carry_closure_candidate(&c.dir, Path::new(&existing))? {
+                carried.push(c.name.clone());
+            }
+        }
         let outcome = submit_candidate_into_closure(
             dirs,
             journal,
@@ -1528,7 +1540,77 @@ pub fn submit_plan(
         }
         outcomes.push(outcome);
     }
-    Ok((outcomes, diff))
+    Ok((outcomes, diff, carried))
+}
+
+/// Build on the closure's own candidate for this name instead of replacing it,
+/// when it is the same version from the same source and at least as new as
+/// what the plan would file. That candidate is where an operator's fixes live
+/// -- netavark's patch, `[env]`, `post_install` and extra requires were lost to
+/// a release-1 render on every re-plan. The plan's `host_only`, `needed` and
+/// `[rust] features` are unioned in; if that changes nothing the candidate's
+/// release is kept and the submit dedups, otherwise it files at release + 1.
+/// Returns whether `staged` was rewritten from `existing`.
+fn carry_closure_candidate(staged: &Path, existing: &Path) -> Result<bool, Error> {
+    let read = |dir: &Path| -> Result<String, Error> { Ok(std::fs::read_to_string(dir.join("recipe.toml"))?) };
+    let Ok(plan) = read(staged)?.parse::<toml::Value>() else { return Ok(false) };
+    let Ok(old_text) = read(existing) else { return Ok(false) };
+    let Ok(mut doc) = old_text.parse::<toml_edit::DocumentMut>() else { return Ok(false) };
+    let Ok(old) = old_text.parse::<toml::Value>() else { return Ok(false) };
+
+    let version = |v: &toml::Value| v.get("recipe")?.get("version")?.as_str().map(str::to_string);
+    let release = |v: &toml::Value| v.get("recipe")?.get("release")?.as_integer();
+    let shas = |v: &toml::Value| -> BTreeSet<String> {
+        v.get("source")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.get("sha256")?.as_str().map(str::to_string))
+            .collect()
+    };
+    let (Some(old_release), Some(plan_release)) = (release(&old), release(&plan)) else {
+        return Ok(false);
+    };
+    if version(&old) != version(&plan) || !shas(&plan).is_subset(&shas(&old)) || old_release < plan_release {
+        return Ok(false);
+    }
+
+    let mut changed = false;
+    for (table, key) in [("build_deps", "host_only"), ("build_deps", "needed"), ("rust", "features")] {
+        let wanted: Vec<&str> = plan
+            .get(table)
+            .and_then(|t| t.get(key))
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        if wanted.is_empty() {
+            continue;
+        }
+        if doc.get(table).is_none() {
+            doc[table] = toml_edit::table();
+        }
+        if doc[table].get(key).and_then(toml_edit::Item::as_array).is_none() {
+            doc[table][key] = toml_edit::value(toml_edit::Array::new());
+        }
+        let arr = doc[table][key].as_array_mut().expect("just ensured an array");
+        for w in wanted {
+            if !arr.iter().any(|v| v.as_str() == Some(w)) {
+                arr.push(w);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        doc["recipe"]["release"] = toml_edit::value(old_release + 1);
+    }
+
+    std::fs::remove_dir_all(staged)?;
+    crate::recipe_gen::clone_dir_contents(existing, staged)?;
+    let text = if changed { crate::recipe_fmt::format_recipe(&doc.to_string())? } else { old_text };
+    std::fs::write(staged.join("recipe.toml"), text)?;
+    Ok(true)
 }
 
 /// A deduped member keeps its target untouched, including a block from a
@@ -1946,6 +2028,71 @@ mod tests {
         assert!(!retry_a_failed_build(&j, &license).unwrap());
         assert_eq!(j.get_target(&license).unwrap().unwrap().state, TargetState::Blocked);
         assert!(!retry_a_failed_build(&j, &failed).unwrap(), "not blocked any more");
+    }
+
+    const PLANNED_ROOT: &str = "[recipe]\nname = \"tool\"\nversion = \"1.0\"\nrelease = 1\n\n\
+        [[source]]\nname = \"main\"\nurl = \"https://x/tool-1.0.tar.gz\"\nsha256 = \"aa\"\n\n\
+        [build_deps]\nneeded = []\nhost_only = [\"rust-a\", \"rust-b\"]\n\n\
+        [rust]\ndefault_features = false\nfeatures = []\n";
+
+    const FIXED_ROOT: &str = "[recipe]\nname = \"tool\"\nversion = \"1.0\"\nrelease = 4\n\n\
+        [[source]]\nname = \"main\"\nurl = \"https://x/tool-1.0.tar.gz\"\nsha256 = \"aa\"\n\n\
+        # the fix a plan render cannot know about\n\
+        [[patch]]\nfile = \"0001-fix.patch\"\nstrip = 1\n\n\
+        [build_deps]\nneeded = []\nhost_only = [\n    \"protobuf\",\n    \"rust-a\",\n    \"rust-b\",\n]\n\n\
+        [rust]\ndefault_features = false\nfeatures = []\n\n\
+        [env]\nFW = \"nftables\"\n";
+
+    fn carry_dirs(planned: &str, existing: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let td = tempfile::tempdir().unwrap();
+        let staged = td.path().join("staged");
+        let old = td.path().join("old");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::create_dir_all(old.join("patches")).unwrap();
+        std::fs::write(staged.join("recipe.toml"), planned).unwrap();
+        std::fs::write(old.join("recipe.toml"), existing).unwrap();
+        std::fs::write(old.join("patches/0001-fix.patch"), "fix\n").unwrap();
+        (td, staged, old)
+    }
+
+    #[test]
+    fn a_re_plan_keeps_the_closures_hand_fixed_candidate() {
+        // netavark: refiled at release 2, 3 and 4 by hand because every
+        // re-plan rendered a release-1 root without its patch and [env].
+        let (_td, staged, old) = carry_dirs(PLANNED_ROOT, FIXED_ROOT);
+        assert!(carry_closure_candidate(&staged, &old).unwrap());
+        assert_eq!(std::fs::read_to_string(staged.join("recipe.toml")).unwrap(), FIXED_ROOT);
+        assert!(staged.join("patches/0001-fix.patch").is_file());
+    }
+
+    #[test]
+    fn a_re_plan_adds_a_new_dep_to_the_kept_candidate_at_the_next_release() {
+        let planned = PLANNED_ROOT.replace("\"rust-b\"]", "\"rust-b\", \"rust-c\"]");
+        let (_td, staged, old) = carry_dirs(&planned, FIXED_ROOT);
+        assert!(carry_closure_candidate(&staged, &old).unwrap());
+        let got: toml::Value = std::fs::read_to_string(staged.join("recipe.toml")).unwrap().parse().unwrap();
+        assert_eq!(got["recipe"]["release"].as_integer(), Some(5));
+        let host: Vec<&str> =
+            got["build_deps"]["host_only"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert!(host.contains(&"rust-c") && host.contains(&"protobuf"), "{host:?}");
+        assert_eq!(got["env"]["FW"].as_str(), Some("nftables"));
+        assert!(got.get("patch").is_some());
+    }
+
+    #[test]
+    fn a_new_version_source_or_release_is_the_plans_to_render() {
+        for existing in [
+            FIXED_ROOT.replace("version = \"1.0\"", "version = \"0.9\""),
+            FIXED_ROOT.replace("sha256 = \"aa\"", "sha256 = \"bb\""),
+        ] {
+            let (_td, staged, old) = carry_dirs(PLANNED_ROOT, &existing);
+            assert!(!carry_closure_candidate(&staged, &old).unwrap());
+            assert_eq!(std::fs::read_to_string(staged.join("recipe.toml")).unwrap(), PLANNED_ROOT);
+        }
+        // A feature-up files past the candidate the closure holds.
+        let planned = PLANNED_ROOT.replace("release = 1", "release = 5");
+        let (_td, staged, old) = carry_dirs(&planned, FIXED_ROOT);
+        assert!(!carry_closure_candidate(&staged, &old).unwrap());
     }
 
     #[test]
