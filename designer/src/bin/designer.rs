@@ -2943,6 +2943,7 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
                             attached_by: "license-gaps --rescan".into(),
                             status,
                             review_reason,
+                            license_hint: outcome.license_hint.clone(),
                         },
                     ) {
                         Ok(_) => {

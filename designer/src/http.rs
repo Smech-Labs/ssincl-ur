@@ -1676,6 +1676,7 @@ fn license_scan_json(s: &crate::rows::LicenseScan) -> Value {
         "note": s.note,
         "resolved_by": s.resolved_by,
         "resolved_at": s.resolved_at,
+        "license_hint": s.license_hint,
     })
 }
 
@@ -3635,6 +3636,7 @@ mod tests {
                 status,
                 review_reason: (status == crate::model::LicenseScanStatus::NeedsReview)
                     .then(|| "noassertion".to_string()),
+                    license_hint: None,
             })
             .unwrap()
             .to_string()

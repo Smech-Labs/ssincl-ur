@@ -57,6 +57,9 @@ pub struct ScanRunOutcome {
     /// are agent-writable, so honoring them would reopen the trust
     /// hole); their presence forces human review instead.
     pub recipe_has_policy: bool,
+    /// The scanned recipe's own `[recipe].license_hint`, recorded
+    /// beside the verdict for the reviewer.
+    pub license_hint: Option<String>,
 }
 
 /// The low-confidence count that drives the review gate. Prefer
@@ -144,6 +147,7 @@ fn scan_and_record(
                 note: Some(note),
                 status,
                 review_reason,
+                license_hint: outcome.license_hint.clone(),
             }) {
                 return BackfillOutcome::Gap {
                     reason: format!("scan recorded ERROR: {e}"),
@@ -379,6 +383,11 @@ impl LicenseScanClient {
             Error::LicenseScan(format!("parse {}: {e}", recipe_toml.display()))
         })?;
         let recipe_has_policy = doc.get("license_scan").is_some();
+        let license_hint = doc
+            .get("recipe")
+            .and_then(|r| r.get("license_hint"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
         let sources: Vec<&toml::Value> = doc
             .get("source")
             .and_then(|s| s.as_array())
@@ -500,6 +509,7 @@ impl LicenseScanClient {
                 low_confidence,
                 unknowns,
                 recipe_has_policy,
+                license_hint,
             })
         })();
         if result.is_err() {
@@ -602,6 +612,7 @@ mod tests {
             low_confidence,
             unknowns: 3,
             recipe_has_policy: policy,
+            license_hint: None,
         }
     }
 
@@ -699,6 +710,7 @@ mod tests {
         assert_eq!(outcome.submitted, 2);
         assert_eq!(outcome.low_confidence, 0);
         assert!(!outcome.recipe_has_policy);
+        assert_eq!(outcome.license_hint.as_deref(), Some("ISC"));
 
         // begin, one chunk (2 small files fit one batch), finish. Block for
         // the three expected calls rather than snapshotting the channel: even
@@ -810,6 +822,7 @@ mod tests {
             note: None,
             status: LicenseScanStatus::Auto,
             review_reason: None,
+            license_hint: None,
         })
         .unwrap();
 

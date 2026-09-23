@@ -370,6 +370,9 @@ pub struct LicenseScan {
     pub review_reason: Option<String>,
     pub resolved_by: Option<String>,
     pub resolved_at: Option<String>,
+    /// The scanned recipe's own `license_hint`, offered to the
+    /// reviewer. Advisory; None on rows predating migration 0025.
+    pub license_hint: Option<String>,
 }
 
 /// Payload for [`crate::journal::Journal::supersede_license_scan`]:
@@ -385,6 +388,7 @@ pub struct SupersedeLicenseScan {
     pub attached_by: String,
     pub status: crate::model::LicenseScanStatus,
     pub review_reason: Option<String>,
+    pub license_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -398,6 +402,8 @@ pub struct NewLicenseScan {
     pub note: Option<String>,
     pub status: crate::model::LicenseScanStatus,
     pub review_reason: Option<String>,
+    /// The scanned recipe's own `license_hint`.
+    pub license_hint: Option<String>,
 }
 
 /// A license-scan verdict carried in from another node's export

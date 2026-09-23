@@ -2605,6 +2605,7 @@ mod tests {
             note: None,
             status: crate::model::LicenseScanStatus::Attached,
             review_reason: None,
+            license_hint: None,
         })
         .unwrap();
     }
@@ -3391,6 +3392,7 @@ mod tests {
             note: None,
             status: crate::model::LicenseScanStatus::NeedsReview,
             review_reason: Some("noassertion".into()),
+            license_hint: None,
         })
         .unwrap();
 
@@ -3435,6 +3437,7 @@ mod tests {
             note: None,
             status: crate::model::LicenseScanStatus::Attached,
             review_reason: None,
+            license_hint: None,
         })
         .unwrap();
 
@@ -3540,6 +3543,7 @@ mod tests {
             note: None,
             status: crate::model::LicenseScanStatus::Attached,
             review_reason: None,
+            license_hint: None,
         })
         .unwrap();
 

@@ -2747,6 +2747,7 @@ impl Runner {
             note: Some(note),
             status,
             review_reason,
+            license_hint: outcome.license_hint.clone(),
         }) {
             Ok(_) => {}
             // A parallel begin_target for the same recipe (two
@@ -5905,6 +5906,7 @@ recipe_path = "/abs/rust-serde"
                 note: None,
                 status: crate::model::LicenseScanStatus::Auto,
                 review_reason: None,
+                license_hint: None,
             })
             .unwrap();
 
@@ -5947,6 +5949,7 @@ recipe_path = "/abs/rust-serde"
                 note: None,
                 status: crate::model::LicenseScanStatus::NeedsReview,
                 review_reason: Some("noassertion".into()),
+                license_hint: None,
             })
             .unwrap();
 

@@ -30,7 +30,7 @@ use crate::model::*;
 use crate::rows::*;
 
 pub const SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
-pub const SCHEMA_VERSION: i64 = 24;
+pub const SCHEMA_VERSION: i64 = 25;
 
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
@@ -60,6 +60,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (22, include_str!("../migrations/0022_target_plan_id.sql")),
     (23, include_str!("../migrations/0023_withdraw_stranded_proposals.sql")),
     (24, include_str!("../migrations/0024_promotion_commits.sql")),
+    (25, include_str!("../migrations/0025_license_scan_hint.sql")),
 ];
 
 fn promotion_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Promotion> {
@@ -3075,8 +3076,8 @@ impl Journal {
             "INSERT OR IGNORE INTO license_scans \
                 (id, recipe_name, source_sha256s, scan_id, aggregate, \
                  unknown_unresolved, attached_by, attached_at, note, \
-                 status, review_reason) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 status, review_reason, license_hint) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 &id,
                 &new.recipe_name,
@@ -3089,6 +3090,7 @@ impl Journal {
                 &new.note,
                 new.status.as_str(),
                 &new.review_reason,
+                &new.license_hint,
             ],
         )?;
         if inserted == 0 {
@@ -3226,7 +3228,7 @@ impl Journal {
             "UPDATE license_scans \
              SET scan_id = ?2, aggregate = ?3, unknown_unresolved = ?4, \
                  attached_by = ?5, attached_at = ?6, status = ?7, \
-                 review_reason = ?8, note = ?9 \
+                 review_reason = ?8, note = ?9, license_hint = ?10 \
              WHERE id = ?1 AND status = 'needs_review'",
             params![
                 id,
@@ -3238,6 +3240,7 @@ impl Journal {
                 new.status.as_str(),
                 &new.review_reason,
                 &note,
+                &new.license_hint,
             ],
         )?;
         Ok(self
@@ -3502,7 +3505,7 @@ fn preview_names(names: &[String]) -> String {
 const LICENSE_SCAN_COLUMNS: &str =
     "id, recipe_name, source_sha256s, scan_id, aggregate, \
      unknown_unresolved, attached_by, attached_at, note, \
-     status, review_reason, resolved_by, resolved_at";
+     status, review_reason, resolved_by, resolved_at, license_hint";
 
 // ---- row mapping helpers ----
 
@@ -3615,6 +3618,7 @@ fn row_to_license_scan(row: &rusqlite::Row<'_>) -> rusqlite::Result<LicenseScan>
         review_reason: row.get(10)?,
         resolved_by: row.get(11)?,
         resolved_at: row.get(12)?,
+        license_hint: row.get(13)?,
     })
 }
 
@@ -5830,12 +5834,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_twenty_four() {
+    fn schema_version_is_twenty_five() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(24));
+        assert_eq!(j.schema_version().unwrap(), Some(25));
     }
 
     #[test]
@@ -6606,6 +6610,7 @@ mod tests {
             note: None,
             status: LicenseScanStatus::Attached,
             review_reason: None,
+            license_hint: None,
         }
     }
 
@@ -6674,6 +6679,30 @@ mod tests {
     }
 
     #[test]
+    fn license_hint_is_recorded_and_superseded_with_the_verdict() {
+        let j = open();
+        let id = j
+            .insert_license_scan(&NewLicenseScan {
+                license_hint: Some("MIT".into()),
+                ..needs_review_scan("tonic-prost", "eee")
+            })
+            .unwrap();
+        assert_eq!(j.get_license_scan(&id).unwrap().unwrap().license_hint.as_deref(), Some("MIT"));
+        let row = j
+            .supersede_license_scan(&id, &crate::rows::SupersedeLicenseScan {
+                scan_id: "01NEWSCAN".into(),
+                aggregate: "MIT".into(),
+                unknown_unresolved: 0,
+                attached_by: "license-gaps --rescan".into(),
+                status: LicenseScanStatus::Auto,
+                review_reason: None,
+                license_hint: Some("MIT OR Apache-2.0".into()),
+            })
+            .unwrap();
+        assert_eq!(row.license_hint.as_deref(), Some("MIT OR Apache-2.0"));
+    }
+
+    #[test]
     fn license_scan_status_round_trips() {
         let j = open();
         let id = j.insert_license_scan(&needs_review_scan("zlib", "ddd")).unwrap();
@@ -6724,6 +6753,7 @@ mod tests {
                 attached_by: "license-gaps --rescan".into(),
                 status: LicenseScanStatus::Auto,
                 review_reason: None,
+                license_hint: None,
             })
             .unwrap();
         assert_eq!(updated.status, LicenseScanStatus::Auto);
@@ -6749,6 +6779,7 @@ mod tests {
             attached_by: "license-gaps --rescan".into(),
             status: LicenseScanStatus::Auto,
             review_reason: None,
+            license_hint: None,
         };
         // Resolved = a curator's decision; the machine must not touch it.
         let id = j.insert_license_scan(&needs_review_scan("zlib", "ddd")).unwrap();

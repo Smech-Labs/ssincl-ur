@@ -302,6 +302,7 @@ mod tests {
             status,
             review_reason: (status == LicenseScanStatus::NeedsReview)
                 .then(|| "noassertion".into()),
+                license_hint: None,
         }
     }
 
