@@ -1521,9 +1521,35 @@ pub fn submit_plan(
             Some(stack),
         )?;
         journal.set_target_plan_id(&outcome.target_id, &plan_id)?;
+        if outcome.deduped {
+            retry_a_failed_build(journal, &outcome.target_id)?;
+        }
         outcomes.push(outcome);
     }
     Ok((outcomes, diff))
+}
+
+/// A deduped member keeps its target untouched, including a block from a
+/// build that failed against the previous plan's siblings -- futures against
+/// a futures-util without `sink`, before the re-plan filed the feature-up.
+/// The re-plan is exactly what changed under it, so a build failure is
+/// retried. A block that waits on a person (license, upstream choice) is
+/// left alone. Returns whether it retried.
+fn retry_a_failed_build(journal: &Journal, target_id: &crate::id::TargetId) -> Result<bool, Error> {
+    use crate::model::{BlockKind, TargetState};
+    let Some(target) = journal.get_target(target_id)? else { return Ok(false) };
+    if target.state != TargetState::Blocked {
+        return Ok(false);
+    }
+    let Some(block) = target.blocked_on.as_ref().map(|b| journal.get_block(b)).transpose()?.flatten()
+    else {
+        return Ok(false);
+    };
+    if !matches!(block.kind, BlockKind::NovelFailure | BlockKind::BudgetExhausted) {
+        return Ok(false);
+    }
+    journal.retry_target(target_id, "rust_plan: re-planned")?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -1860,6 +1886,44 @@ mod tests {
         assert!(hmac.contains("release = 3"), "{hmac}");
         assert!(out.path().join("rust-hmac/patches/0001-x.patch").is_file());
         assert!(cands.iter().any(|c| c.name == "rust-pbkdf2" && !c.is_bin));
+    }
+
+    #[test]
+    fn a_re_plan_retries_a_deduped_build_failure_but_not_a_human_block() {
+        use crate::model::{BlockKind, TargetState};
+        use crate::rows::{NewBlock, NewTarget};
+        let j = Journal::open_in_memory().unwrap();
+        let c = j.insert_closure(&NewClosure { name: "c".into(), spec_path: String::new() }).unwrap();
+        let blocked = |name: &str, kind: BlockKind| {
+            let t = j
+                .insert_target(&NewTarget {
+                    closure_id: c.clone(),
+                    name: name.into(),
+                    upstream: String::new(),
+                    topo_rank: 0,
+                    recipe_path: None,
+                })
+                .unwrap();
+            j.open_block(&NewBlock {
+                target_id: Some(t.clone()),
+                closure_id: None,
+                kind,
+                summary: "x".into(),
+                detail: "x".into(),
+                attempts_ladder: "[]".into(),
+                waiting_for_target_id: None,
+            })
+            .unwrap();
+            t
+        };
+        let failed = blocked("rust-futures", BlockKind::NovelFailure);
+        let license = blocked("rust-odd", BlockKind::LicenseUnclear);
+
+        assert!(retry_a_failed_build(&j, &failed).unwrap());
+        assert_eq!(j.get_target(&failed).unwrap().unwrap().state, TargetState::Pending);
+        assert!(!retry_a_failed_build(&j, &license).unwrap());
+        assert_eq!(j.get_target(&license).unwrap().unwrap().state, TargetState::Blocked);
+        assert!(!retry_a_failed_build(&j, &failed).unwrap(), "not blocked any more");
     }
 
     #[test]
