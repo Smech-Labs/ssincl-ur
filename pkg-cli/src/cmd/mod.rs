@@ -15,6 +15,7 @@ mod compose;
 mod info;
 mod install;
 mod keygen;
+mod license;
 mod list;
 mod offline;
 mod provenance;
@@ -69,6 +70,8 @@ pub enum Error {
     Build(String),
     #[error("set: {0}")]
     Set(String),
+    #[error("license: {0}")]
+    License(String),
     #[error("repo: {0}")]
     Repo(String),
     #[error("triggers: {0}")]
@@ -209,6 +212,7 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
         Command::Verify(a) => verify::run(ctx, a),
         Command::Repair(a) => repair::run(ctx, a),
         Command::Info(a) => info::run(ctx, a),
+        Command::License(a) => license::run(ctx, a),
         // Every compose backend needs uid-0 semantics: extraction chowns to
         // 0:0 and sets setuid bits, and the backend then reads those back off
         // the staging tree. Done here rather than in each backend so there is

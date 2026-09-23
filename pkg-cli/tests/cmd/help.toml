@@ -20,6 +20,7 @@ Commands:
   verify        Verify the on-disk state of an installed package
   repair        Restore an installed package's drifted files from its payload
   info          Print details of a manifest file
+  license       Report what the installed set, or one package, is licensed under, and print the license text it ships
   compose       Compose a deployable artifact from a closure
   bundle        Produce or install an offline .pkgtar bundle
   offline       Update an air-gapped system by hand-carried bundle

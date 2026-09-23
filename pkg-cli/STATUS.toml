@@ -2,8 +2,57 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/pkg-cli.md"
 progress_pct = 89
-last_updated = "2026-09-21"
+last_updated = "2026-09-23"
 notes = """
+2026-09-23 (`pkg license`): the first consumer-side license surface. Reads
+`[license]` out of pkg-state -- `spdx`, the recipe's hint carried verbatim,
+and `files`, the per-file evidence pointing at the text autobuilder-core
+installs under /usr/share/pkg-licenses/<pkg>/. No network, no rescan.
+
+`pkg license` lists the installed set (or the chain under --all); a named
+package gets a block per distinct license fact rather than per subpackage,
+since [license] is the same table across a source build and the listing rule
+that keeps /doc and /man on their own rows printed it three times over.
+--files is the per-file evidence flat, --text cats each file head(1)-style,
+--unknown reports the two things that cannot be identified: a LicenseRef-
+expression, and a package shipping no license text at all. Declared and
+detected are never reconciled -- they disagree routinely and that is the
+operator's call, not the tool's.
+
+Two behaviours worth keeping: --text exits non-zero when there is nothing to
+print, because a caller that asked for license text must not read silence as
+a permissive license; --unknown exits zero, because it is a report. A name is
+resolved installed-first then chain, and the block says which answered.
+
+Run against a copy of this machine's live state (283 packages, 666
+subpackages, 500 rows at --collapse=main): 87 rows ship no license text at
+all, including fontconfig, freetype, libX11, openssh, sudo and krb5, and 17
+subpackages declare a LicenseRef- (nmap, tzdata, linux-firmware, util-linux,
+p7zip, libmd). Both are producer-side findings, not client bugs -- the
+license scan matched nothing to install -- and they are exactly what the
+command exists to surface.
+
+Deliberately absent, all three waiting on a public parsed SPDX expression in
+pkg-format (which publishes only a syntax check, pub(crate), no AST):
+--summary counting packages per id, --match filtering on one, and --check
+against a configured policy. `Apache-2.0 OR MIT` with Apache denied is still
+installable and `GPL-2.0-only AND MIT` with MIT denied is not, so a denial
+over the raw string would be wrong in both directions. Nothing here
+re-implements that parser; the LicenseRef scan is a token-prefix test only.
+
+Docs: pkg-cli/JSON.md and pkg-cli/VERBOSITY.md carry the new shapes;
+docs/man/pkg/pkg-license.1 is new, with index rows in pkg.1 and the man
+README. docs/components/pkg-cli.md does NOT list this command yet -- that
+spec is maintainer-gated, and the code is currently ahead of it. Scope and
+the rest of the plan (an /etc/pkg.toml [license] policy, SBOM emission, CVE
+reporting) are in COMPLIANCE-VISIBILITY-PLAN.md and PKG-LICENSE-SKETCH.md at
+the workspace root.
+
+Coverage not measured: the packaged rustc has no profiler_builtins, so
+cargo llvm-cov cannot instrument here. 19 integration tests in
+tests/license.rs plus 7 unit tests cover every flag, both exit paths, the
+JSON shape and the installed-vs-chain split.
+
 2026-09-21 (current.json, consumer slice 3 of docs/design/repo.md
 "`current.json`"; maintainer-approved): the Current enumeration carries the
 current.json map beside the view and prefers it -- it decides the key set,

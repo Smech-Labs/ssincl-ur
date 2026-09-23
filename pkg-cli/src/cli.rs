@@ -198,6 +198,11 @@ pub enum Command {
     Repair(RepairArgs),
     #[command(about = "Print details of a manifest file")]
     Info(InfoArgs),
+    #[command(
+        about = "Report what the installed set, or one package, is licensed \
+                 under, and print the license text it ships"
+    )]
+    License(LicenseArgs),
 
     #[command(about = "Compose a deployable artifact from a closure")]
     Compose(ComposeArgs),
@@ -849,6 +854,54 @@ pub struct VerifyArgs {
         help = "Report only files that fail verification; omit the OK lines."
     )]
     pub quiet: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct LicenseArgs {
+    #[arg(
+        help = "A package name, optionally `name/subpkg`. Resolved against \
+                the installed set first and the repo chain second, and the \
+                report says which answered -- \"what am I running\" and \
+                \"what would I be agreeing to\" are both questions about one \
+                name. Omit it to report the whole installed set."
+    )]
+    pub spec: Option<String>,
+
+    #[arg(
+        long,
+        help = "Print the license text the package ships, each file with a \
+                `==> path <==` header. Reads the files `[license] files` \
+                names under /usr/share/pkg-licenses, so it needs the package \
+                installed. Requires a package argument. Exits non-zero when \
+                there is no text to print, rather than succeeding silently."
+    )]
+    pub text: bool,
+
+    #[arg(
+        long,
+        help = "List the license files the package ships as `<spdx> <path>`, \
+                one per line -- the per-file evidence behind the declared \
+                expression. Requires a package argument."
+    )]
+    pub files: bool,
+
+    #[arg(
+        long,
+        help = "Report only what cannot be identified: a package whose \
+                declared expression uses the SPDX `LicenseRef-` escape \
+                hatch, or that ships no license text, or both. Unknown \
+                information stated rather than omitted; see \
+                docs/design/sbom.md."
+    )]
+    pub unknown: bool,
+
+    #[arg(
+        long,
+        help = "Report what the repo chain makes current instead of the \
+                installed set. With a package argument, answer from the \
+                chain rather than preferring the installed copy."
+    )]
+    pub all: bool,
 }
 
 #[derive(Args, Debug)]

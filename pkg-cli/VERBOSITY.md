@@ -112,6 +112,7 @@ seam when it builds one.
 | `search` | index, scan file lists (`--file`), hit counts; `scan installed set` in place of all of it under `--installed` | installed-vs-repo file hit split | every manifest read |
 | `list` / `list-sets` | index, row/set counts, rows explained by selection roots | -- | per-root member counts and dependency-package counts, present/total |
 | `query` / `info` | match counts, file counts | -- | each matching subpkg |
+| `license` | subject and subpackage counts | -- | -- |
 | `verify` | verify N subpkgs: files checked + failed | per-subpkg file counts | every file, `ok`/`FAIL` |
 | `repair` | scan for drift, restore | per-subpkg drift + restore counts | every drifted path |
 | `set show` | direct member count | -- | -- |

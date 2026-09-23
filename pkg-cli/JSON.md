@@ -232,6 +232,50 @@ packages.
 }
 ```
 
+## `pkg license [SPEC] [--text] [--files] [--unknown] [--all]`
+
+```
+{
+  "ok": true,
+  "subject": "installed" | "repo",
+  "packages": [
+    {
+      "name":    "<pkg>",
+      "subpkg":  "<sub>",
+      "variant": null | "<ver>-<rel>",
+      "version": "<ver>",
+      "release": <u32>,
+      "arch":    "<arch>",
+      "declared":     "<SPDX expression>",
+      "unidentified": <bool>,
+      "text": [
+        { "path": "<abs>", "spdx": "<SPDX id>", "content": "<text>" | null },
+        ...
+      ]
+    },
+    ...
+  ]
+}
+```
+
+`subject` says which set answered: the installed state, or the repo chain
+(under `--all`, or when a named package is not installed).
+
+`declared` is the package-level expression verbatim -- the recipe's
+`license_hint`. `text` is the per-file evidence from `[license] files`, each
+entry carrying the id matched for *that file*, which may disagree with
+`declared`. `text` is `[]` rather than an absent key when the package ships
+no license text at all: the absence is the finding. `content` appears only
+under `--text`, and is `null` for a file that could not be read.
+
+`unidentified` is true when the expression uses the SPDX `LicenseRef-` /
+`DocumentRef-` escape hatch. There is deliberately no decomposition of
+`declared` into individual ids yet; that needs the parsed expression type
+pkg-format has not published.
+
+`--unknown` filters `packages` to the entries where `unidentified` is true or
+`text` is empty, and changes nothing else.
+
 ## `pkg list-sets` (and `pkg set list`, its `--all` spelling)
 
 ```
