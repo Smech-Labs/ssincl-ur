@@ -5392,4 +5392,49 @@ mod tests {
             assert_eq!(sub_post(&st, path, "agent", body).status, 403, "{path}");
         }
     }
+
+    #[test]
+    fn the_log_route_honours_its_bytes_query() {
+        use crate::rows::{NewAttempt, NewClosure, NewTarget};
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("attempt.log");
+        std::fs::write(&log, "x".repeat(20_000)).unwrap();
+        let st = state_with(Some("dev"));
+        let a = {
+            let j = st.journal();
+            let c = j
+                .insert_closure(&NewClosure { name: "c".into(), spec_path: "/x".into() })
+                .unwrap();
+            let t = j
+                .insert_target(&NewTarget {
+                    closure_id: c,
+                    name: "foo".into(),
+                    upstream: String::new(),
+                    topo_rank: 0,
+                    recipe_path: None,
+                })
+                .unwrap();
+            let a = j
+                .insert_attempt(&NewAttempt {
+                    target_id: t,
+                    parent_id: None,
+                    recipe_path: "/abs".into(),
+                    mutation: "{}".into(),
+                    rule_id: None,
+                    budget_class: None,
+                })
+                .unwrap();
+            j.attempt_finish(
+                &a,
+                crate::model::AttemptVerdict::FailCompile,
+                None,
+                Some(log.to_str().unwrap()),
+            )
+            .unwrap();
+            a
+        };
+        let r = get(&st, &format!("/designer/v1/attempts/{a}/log?bytes=10000"), Role::Viewer);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["bytes_returned"], 10000, "{:?}", r.body);
+    }
 }

@@ -1472,9 +1472,10 @@ pub(crate) fn tool_attempt_log_tail(journal: &Journal, args: &Value) -> Result<V
 
     let id_str = arg_string(args, "id")?;
     let id = AttemptId::from(id_str.as_str());
+    // The HTTP route forwards its `?bytes=` query as a string.
     let bytes_req: u64 = args
         .get("bytes")
-        .and_then(|v| v.as_u64())
+        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
         .unwrap_or(DEFAULT_BYTES)
         .min(MAX_BYTES);
     let attempt = journal
