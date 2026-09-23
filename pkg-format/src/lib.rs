@@ -15,7 +15,7 @@ mod error;
 mod head;
 pub mod index;
 mod parse;
-mod spdx;
+pub mod spdx;
 mod validate;
 
 pub use error::Error;

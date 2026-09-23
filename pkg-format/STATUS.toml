@@ -2,8 +2,53 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/pkg-format.md"
 progress_pct = 95
-last_updated = "2026-09-18"
+last_updated = "2026-09-23"
 notes = """
+2026-09-23 (`spdx` is public, as the spec always said it was): the module was
+`mod spdx;` while docs/components/pkg-format.md listed `pub mod spdx;  // SPDX
+expression parsing and comparison`. It now exports what it describes.
+
+`parse` returns an `Expr` tree -- `License { id, exception }`, n-ary `And`,
+n-ary `Or` -- and `check` is `parse` with the tree dropped, so the accepted
+language is unchanged to the byte. Leniency about id spelling stays, for the
+reason already written into the module: rejecting an expression the
+autobuilder green-lit would hard-fail a manifest over valid SPDX.
+
+Operator precedence is now real, and this is the one behaviour change: `A OR B
+AND C` is `A OR (B AND C)` per the SPDX grammar. The old check discarded
+structure and so had no precedence to get wrong. Every mixed AND/OR expression
+in the live corpus is parenthesized (5 of 45 distinct expressions), so nothing
+on a machine today changes meaning; an unparenthesized one now means what SPDX
+says.
+
+`satisfying_set(permitted)` is the API a license policy actually needs: the
+obligations taken on under a predicate, or None when no choice avoids what the
+predicate rejects. `Apache-2.0 OR MIT` with Apache-2.0 denied is still
+installable under MIT and `GPL-2.0-only AND MIT` with MIT denied is not, and a
+test over the id list gets both wrong in opposite directions. `is_required` is
+its complement, for telling a license you are bound by from one you are merely
+offered. `permitted` sees exceptions as well as ids, so a policy can name
+either.
+
+`base_id` strips SPDX's grant suffixes (`-only`, `-or-later`, legacy `+`).
+Needed because a recipe declares the grant while a scanner reports the text it
+matched: comparing `GPL-2.0-or-later` against the `GPL-2.0-only` COPYING it
+ships verbatim reported 333 of 500 rows on a live install as disagreeing with
+themselves. On the base id that report drops to 191, all of them real.
+
+`(A OR B) WITH exc` -- not legal strict SPDX, but accepted here before and
+still -- distributes the exception over the group's leaves rather than being
+tightened into a parse error.
+
+Consumer: pkg-cli's `pkg license` (--summary, --match, --mismatch, --check).
+Not added: expression *equivalence*, the other half of what the spec line says
+this module is for. Nothing needs it yet.
+
+Coverage and mutation unmeasured for this change: cargo-mutants is not
+installed on this host and the packaged rustc has no profiler_builtins. 25
+unit tests cover the tree, precedence, the escape hatch, satisfiability and
+the grant suffixes.
+
 2026-09-18 (round-trip: two schema-added fields serialized their own
 absence): `Header::published` and `SourceEntry::spdx` were both
 `#[serde(default)]` with no `skip_serializing_if`. `pkg provenance verify`
