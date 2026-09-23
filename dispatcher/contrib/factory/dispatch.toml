@@ -20,6 +20,14 @@
 worker_mode = "subprocess"
 worker_run_pipeline = true
 
+# What a build sandbox does with a syscall its seccomp allowlist does not
+# name. "softgap" keeps the dangerous deny set fatal but turns the
+# unclassified tail into ENOSYS, so a build tool reaching for a benign
+# syscall we have not listed yet degrades instead of dying with SIGSYS.
+# "fatal" (the built-in default) kills and coredumps on every gap --
+# useful when hunting allowlist gaps, noisy everywhere else.
+seccomp_deny_action = "softgap"
+
 # max_parallel_builds is deliberately unset: the dispatcher defaults to
 # available_parallelism/2, which scales per machine. Pin it only if you
 # want to cap build load below that.

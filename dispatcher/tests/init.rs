@@ -220,6 +220,15 @@ fn the_seeded_node_passes_the_daemons_own_config_load() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("config ok"));
 }
 
+#[test]
+fn the_factory_config_ships_softgap_seccomp() {
+    // A fresh +build-sys host must not SIGSYS on a benign allowlist gap
+    // that the dev farm silently rode through on a hand-set softgap.
+    let factory = concat!(env!("CARGO_MANIFEST_DIR"), "/contrib/factory/dispatch.toml");
+    let doc: toml::Table = std::fs::read_to_string(factory).unwrap().parse().unwrap();
+    assert_eq!(doc["seccomp_deny_action"].as_str(), Some("softgap"));
+}
+
 fn subids(root: &Path) -> std::process::Output {
     Command::new(BIN)
         .args(["subids", "--root"])
