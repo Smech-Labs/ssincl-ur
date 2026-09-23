@@ -340,6 +340,7 @@ never the request body.
 | `POST /license/v1/scan/abort` | operator | drop a session without persisting |
 | `GET /license/v1/reference/{id}` | viewer | reference text for an SPDX id or expression (percent-encoded); an expression returns every component's body under a `==== <id> ====` banner; ids resolve case-insensitively, `+` as `-or-later`, and through SPDX's `deprecated_` copies |
 | `POST /license/v1/reference/rank` | viewer | the review picker's candidate shortlist for a snippet |
+| `POST /license/v1/unknowns/{id}/opinion` | curator | file an advisory opinion on the unknown's snippet: `{spdx: string or null, confidence, rationale, model}`; the SPDX goes through the booking policy (translate, blacklist, validate); `null` reads "not a license grant" |
 
 The pattern routes are the read+decide subset the human gate needs;
 the richer agent-only curation operations (resolve_unknown,
@@ -484,9 +485,40 @@ versioned, same protocol as designer's journal. Tables:
 - `excluded_snippets`: `id, snippet_text (UNIQUE), label_sample,
    decided_by, decided_at, retired_at, retire_reason` -- the "no
    license" suppression set (migration 0007)
+- `opinions`: `id, snippet, unknown_id, spdx, confidence,
+   rationale, model, decided_by, created_at` -- advisory readings
+   keyed on the snippet (migration 0010); append-only
 
 Atomic-rename writes apply to any plain-file artifact that lives
 alongside the journal (same protocol as `STATUS.toml`).
+
+## Advisory opinions (`license-opinion`)
+
+A review item the deterministic tiers cannot answer waits for a
+human with, at best, a similarity score. An opinion is a second
+reader's answer filed beside it -- the SPDX expression it would
+book (or none: "not a license grant"), its confidence, and a
+one-line rationale -- so the reviewer starts from a reasoned
+proposal.
+
+- **Storage.** `opinions` (migration 0010), append-only, keyed on
+  the snippet text: the same header in a later scan shows the
+  opinion already filed; the newest row per snippet is shown. The
+  scan detail and the grouped queue carry it per unknown.
+- **Advisory only.** Nothing books, resolves, or aggregates from
+  an opinion. The review surface offers it first (the book-as
+  field opens on it, the resolve form offers it as a chip); a
+  human still clicks.
+- **The reader.** `license-opinion run` is an operator-side
+  client, installed as a per-user systemd timer
+  (`contrib/systemd/user/`) under the account whose Claude login
+  pays for it. For each needs_review scan designer-api lists, it
+  collects the open items -- one per distinct snippet, grant
+  language present, in a file the default policy keeps, no
+  opinion yet -- and asks `claude -p` in batches: tool-less, no
+  session, no MCP servers, no project CLAUDE.md, reply validated
+  against a JSON schema. Each answer is filed through the Curator
+  opinion route with the reader's own token.
 
 ## Out of scope
 
@@ -495,10 +527,11 @@ alongside the journal (same protocol as `STATUS.toml`).
 - Re-validating askalono's verdicts. license-mcp trusts the
   detector; if askalono is wrong on a builtin template, that's
   an askalono bug, not a license-mcp one.
-- Calling out to Claude / LLMs directly. License-mcp talks MCP;
-  the agent on the other end of the JSON-RPC connection is
-  whatever the operator runs. Designer-style "park questions in
-  the journal" is the integration model.
+- Calling out to Claude / LLMs directly. The server binaries
+  (license-api, license-mcp) never call a model; license-mcp
+  talks MCP and the agent on the other end is whatever the
+  operator runs. The one model-backed path is the operator-side
+  `license-opinion` client (see "Advisory opinions").
 - Mass-edit operations across the corpus. Pattern lifecycle moves
   one row at a time; deliberate.
 
