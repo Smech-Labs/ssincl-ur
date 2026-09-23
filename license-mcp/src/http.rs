@@ -689,13 +689,58 @@ fn reference_list(state: &ApiState) -> HttpResponse {
     HttpResponse::ok(json!({ "licenses": ordered, "extra": extra }))
 }
 
-/// Resolve a reference body for an SPDX id: the bundled corpus
-/// first (the -only/-or-later usage modifier normalizes to the
-/// shared body), then the on-disk `make license-corpus` assets --
-/// exact id, then the base id. The id doubles as a filename
-/// component, so anything outside the SPDX id alphabet is refused
-/// (no traversal).
+/// Resolve a reference body for an SPDX id or expression.
+///
+/// A compound expression (`LGPL-3.0-or-later OR GPL-2.0-or-later`,
+/// `Apache-2.0 WITH LLVM-exception`) is every component's body in
+/// order, each under a `==== <id> ====` banner; a component with no
+/// text says so in place. None only when no component resolves.
 fn resolve_reference_text(state: &ApiState, spdx: &str) -> Option<String> {
+    let ids = expression_ids(spdx);
+    if let [one] = ids.as_slice() {
+        return resolve_one_reference(state, one);
+    }
+    let bodies: Vec<(&str, Option<String>)> =
+        ids.iter().map(|id| (id.as_str(), resolve_one_reference(state, id))).collect();
+    if bodies.iter().all(|(_, b)| b.is_none()) {
+        return None;
+    }
+    Some(
+        bodies
+            .into_iter()
+            .map(|(id, body)| {
+                let body = body.unwrap_or_else(|| "(no reference text for this id)".to_string());
+                format!("==== {id} ====\n\n{}", body.trim_end())
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    )
+}
+
+/// The distinct license and exception ids of an SPDX expression, in
+/// order: operators and parentheses dropped, no parse required (so a
+/// deprecated or LicenseRef- id still gets looked up).
+fn expression_ids(spdx: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tok in spdx.split(|c: char| c.is_whitespace() || c == '(' || c == ')') {
+        if tok.is_empty() || ["and", "or", "with"].contains(&tok.to_ascii_lowercase().as_str()) {
+            continue;
+        }
+        if !out.iter().any(|o| o == tok) {
+            out.push(tok.to_string());
+        }
+    }
+    out
+}
+
+/// One id's body: the bundled corpus first (the -only/-or-later usage
+/// modifier normalizes to the shared body), then the on-disk
+/// `make license-corpus` assets, case-insensitively, trying the id as
+/// written, its usage forms (`GPL-2.0+` and deprecated bare `GPL-2.0`
+/// are the `-or-later` / `-only` files), the base id, and SPDX's
+/// `deprecated_<id>` copy. The id doubles as a filename component, so
+/// anything outside the SPDX id alphabet is refused (no traversal).
+fn resolve_one_reference(state: &ApiState, spdx: &str) -> Option<String> {
     if let Some(text) = reference_text_for(spdx) {
         return Some(text.to_string());
     }
@@ -707,16 +752,50 @@ fn resolve_reference_text(state: &ApiState, spdx: &str) -> Option<String> {
         return None;
     }
     let dir = state.reference_dir.as_ref()?;
-    if let Ok(text) = std::fs::read_to_string(dir.join(format!("{spdx}.txt"))) {
-        return Some(text);
-    }
     let base = license_base_id(spdx);
-    if base != spdx {
-        if let Ok(text) = std::fs::read_to_string(dir.join(format!("{base}.txt"))) {
-            return Some(text);
-        }
+    let mut candidates = vec![spdx.to_string()];
+    if let Some(plus) = spdx.strip_suffix('+') {
+        candidates.push(format!("{plus}-or-later"));
     }
-    None
+    candidates.push(format!("{base}-only"));
+    candidates.push(base.to_string());
+    candidates.push(format!("deprecated_{spdx}"));
+    candidates.push(format!("deprecated_{base}"));
+
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    candidates.iter().find_map(|c| {
+        let want = format!("{c}.txt");
+        let name = names
+            .iter()
+            .find(|n| **n == want)
+            .or_else(|| names.iter().find(|n| n.eq_ignore_ascii_case(&want)))?;
+        std::fs::read_to_string(dir.join(name)).ok()
+    })
+}
+
+/// `%XX` escapes in a path segment decoded; the router splits on '/'
+/// without decoding, and an expression id carries spaces.
+fn percent_decode(seg: &str) -> String {
+    let b = seg.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Rank EVERY reference body against a snippet and return the best
@@ -791,8 +870,9 @@ fn rank_candidate(spdx: &str, score: f32, contained: bool) -> Value {
     })
 }
 
-/// One reference text by SPDX id, bundled or on-disk.
+/// One reference text by SPDX id or expression, bundled or on-disk.
 fn reference_detail(state: &ApiState, id: &str) -> HttpResponse {
+    let id = &percent_decode(id);
     match resolve_reference_text(state, id) {
         Some(text) => HttpResponse::ok(json!({ "spdx": id, "text": text })),
         None => HttpResponse::err(404, format!("no reference text available for {id:?}")),
@@ -2115,6 +2195,50 @@ mod tests {
         for (name, _) in autobuilder_license::CORPUS {
             assert!(ids.contains(name), "{name} missing from reference list");
         }
+    }
+
+    /// A reference dir shaped like `make license-corpus` output.
+    fn reference_state() -> (ApiState, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, body) in [
+            ("LGPL-2.0-or-later.txt", "GNU LIBRARY GENERAL PUBLIC LICENSE (or later)"),
+            ("deprecated_LGPL-2.0+.txt", "deprecated copy"),
+            ("LLVM-exception.txt", "LLVM Exceptions to the Apache 2.0 License"),
+            ("MPL-1.1.txt", "Mozilla Public License Version 1.1"),
+        ] {
+            std::fs::write(dir.path().join(name), body).unwrap();
+        }
+        (state().with_reference_dir(dir.path()), dir)
+    }
+
+    #[test]
+    fn reference_detail_resolves_what_the_review_pane_asks_for() {
+        let (st, _dir) = reference_state();
+        let text = |id: &str| {
+            let r = get_viewer(&st, &format!("/license/v1/reference/{id}"));
+            (r.status, r.body["text"].as_str().unwrap_or("").to_string())
+        };
+        // Legacy `+` is the -or-later file, and ids are case-blind.
+        assert_eq!(text("LGPL-2.0+").1, "GNU LIBRARY GENERAL PUBLIC LICENSE (or later)");
+        assert_eq!(text("mpl-1.1").1, "Mozilla Public License Version 1.1");
+        // An expression is every component, bannered, percent-decoded.
+        let (status, dual) = text("LGPL-3.0-or-later%20OR%20MPL-1.1");
+        assert_eq!(status, 200);
+        assert!(dual.starts_with("==== LGPL-3.0-or-later ===="), "{dual}");
+        assert!(dual.contains("==== MPL-1.1 ====\n\nMozilla Public License Version 1.1"), "{dual}");
+        let (_, with) = text("Apache-2.0%20WITH%20LLVM-exception");
+        assert!(with.contains("==== LLVM-exception ====\n\nLLVM Exceptions"), "{with}");
+        let (_, missing) = text("(MPL-1.1%20OR%20Frob-1.0)");
+        assert!(missing.contains("==== Frob-1.0 ====\n\n(no reference text for this id)"), "{missing}");
+        assert_eq!(text("Frob-1.0%20OR%20Zorp-2.0").0, 404);
+        assert_eq!(text("..%2F..%2Fetc%2Fpasswd").0, 404);
+    }
+
+    #[test]
+    fn percent_decode_leaves_stray_percents_alone() {
+        assert_eq!(percent_decode("A%20OR%20B"), "A OR B");
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%zz%2"), "%zz%2");
     }
 
     fn mit_state() -> ApiState {
