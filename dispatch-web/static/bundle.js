@@ -14680,11 +14680,23 @@
               ? h("span", { class: "scan-booked" }, " booked as pattern")
               : null,
           ));
+          // An advisory reading filed by license-opinion: what it would
+          // book and why. Never booked on its own.
+          if (u.opinion) {
+            const o = u.opinion;
+            panel.appendChild(h(
+              "div",
+              { class: "muted scan-opinion", title: `${o.model}, ${o.created_at}` },
+              h("span", { class: "scan-suggestion" },
+                `opinion: ${o.spdx || "no license"} (${Math.round((o.confidence || 0) * 100)}%)`),
+              ` -- ${o.rationale}`,
+            ));
+          }
 
           const spdxInput = h("input", {
             type: "text",
             class: "book-spdx",
-            value: u.suggested_spdx || "",
+            value: (u.opinion && u.opinion.spdx) || u.suggested_spdx || "",
             placeholder: "SPDX expression",
           });
           const navLabel = h("span", { class: "mono book-nav-label" }, "ranking...");
@@ -14760,13 +14772,19 @@
             // shows first. A compound suggestion (`A OR B`, `X WITH
             // Y`) is kept whole -- the server returns every
             // component's body for it.
-            const sid = (u.suggested_spdx || "").trim();
-            if (sid) {
-              const at = ranked.findIndex((c) => c.id === sid);
-              const own = at >= 0 ? ranked.splice(at, 1)[0] : { id: sid, score: u.suggested_score || 0 };
-              own.suggested = true;
+            // An opinion's answer goes in front of the suggestion: it
+            // read the text rather than scoring it. A "no license"
+            // opinion names nothing to book, so it adds no candidate.
+            const lead = (id, flag, score) => {
+              const at = ranked.findIndex((c) => c.id === id);
+              const own = at >= 0 ? ranked.splice(at, 1)[0] : { id, score };
+              own[flag] = true;
               ranked.unshift(own);
-            }
+            };
+            const sid = (u.suggested_spdx || "").trim();
+            if (sid) lead(sid, "suggested", u.suggested_score || 0);
+            const oid = ((u.opinion && u.opinion.spdx) || "").trim();
+            if (oid) lead(oid, "opinion", u.opinion.confidence || 0);
             // GNU-family usage correction: -only and -or-later share
             // ONE body (the "any later version" phrase is in the
             // license's own how-to-apply appendix), so similarity
@@ -14854,6 +14872,7 @@
             const exc = c.exception != null ? c.exception : isException(c.id);
             navLabel.textContent =
               `${c.id}  (${refIdx + 1}/${ranked.length})` +
+              (c.opinion ? "  [opinion]" : "") +
               (c.suggested ? "  [suggested]" : "") + (exc ? "  [exception]" : "");
             navLabel.title = exc
               ? `${c.id} is a license EXCEPTION -- book as <license> WITH ${c.id}`
@@ -14878,6 +14897,7 @@
             navLabel.textContent =
               `${c.id}  ${Math.round(c.a * 100)}% of snippet / ` +
               `${Math.round(c.b * 100)}% of reference  (${refIdx + 1}/${ranked.length})` +
+              (c.opinion ? "  [opinion]" : "") +
               (c.suggested ? "  [suggested]" : "") +
               (c.contained ? "  [contained]" : "") +
               (exc ? "  [exception]" : "");
@@ -15082,6 +15102,17 @@
       .sort((a, b) => b[1] - a[1])
       .map(([sid]) => sid)
       .slice(0, 6);
+    const opinionFiles = new Map();
+    for (const u of bookedUnknowns || []) {
+      const oid = ((u.opinion && u.opinion.spdx) || "").trim();
+      if (oid && !u.resolved_at) {
+        opinionFiles.set(oid, (opinionFiles.get(oid) || 0) + (u.occurrences || 1));
+      }
+    }
+    const opinions = [...opinionFiles.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([oid]) => oid)
+      .slice(0, 6);
     const hint = h(
       "div",
       { class: "resolve-mix" },
@@ -15104,6 +15135,9 @@
     if (s.aggregate && s.aggregate !== "NOASSERTION") offer(s.aggregate);
     if (declared) {
       offer({ text: declared, node: h("span", null, "recipe: ", h("span", { class: "mono" }, declared)) });
+    }
+    for (const oid of opinions) {
+      offer({ text: oid, node: h("span", null, "opinion: ", h("span", { class: "mono" }, oid)) });
     }
     for (const sid of suggestions) {
       offer({ text: sid, node: h("span", null, "suggested: ", h("span", { class: "mono" }, sid)) });

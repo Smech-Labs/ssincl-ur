@@ -2091,6 +2091,7 @@ a.act:hover { border-color: var(--fg-mute); }
 .scan-detail-body .scan-unknown-head { font-size: 0.95em; }
 .scan-detail-body .scan-unknown-head .mono { font-family: var(--mono); }
 .scan-detail-body .scan-suggestion { color: var(--warn); font-family: var(--mono); }
+.scan-detail-body .scan-opinion { font-size: 0.9em; margin: 2px 0 4px; max-height: 3.2em; overflow-y: auto; }
 .scan-detail-body .compare-text {
   margin: 0.3em 0 0;
   padding: 0.5em;
