@@ -40,7 +40,7 @@ use crate::store_match::TemplateStore;
 /// if it is older. A journal newer than this constant is treated
 /// as a read-only foreign artifact -- the binary refuses to
 /// downgrade-modify it. Bump in lockstep with each new migration file.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -61,6 +61,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     ),
     (8, include_str!("../migrations/0008_unknown_group_key.sql")),
     (9, include_str!("../migrations/0009_unknown_retriage.sql")),
+    (10, include_str!("../migrations/0010_opinions.sql")),
 ];
 
 /// Snapshot returned by [`Journal::materialize_store`].
@@ -737,6 +738,38 @@ impl Journal {
         decided_by: &str,
         snippet_override: Option<String>,
     ) -> Result<(PatternId, String), String> {
+        let spdx = self.canonical_spdx(raw_spdx)?;
+
+        let unknown = self
+            .get_unknown(unknown_id)
+            .map_err(|e| format!("sqlite: {e}"))?
+            .ok_or_else(|| format!("unknown {:?} not found", unknown_id.to_string()))?;
+        if unknown.resolved_at.is_some() {
+            return Err(format!(
+                "unknown {:?} is already resolved (by pattern {pid:?} at {at:?})",
+                unknown_id.to_string(),
+                pid = unknown
+                    .resolved_by_pattern_id
+                    .as_ref()
+                    .map(|p| p.to_string()),
+                at = unknown.resolved_at,
+            ));
+        }
+
+        let snippet = snippet_override.unwrap_or_else(|| unknown.snippet.clone());
+        if snippet.trim().is_empty() {
+            return Err(
+                "snippet is empty after defaulting; cannot create a pattern with no text"
+                    .to_string(),
+            );
+        }
+        self.book_curated_pattern(unknown_id, snippet, spdx, decided_by)
+    }
+
+    /// The SPDX policy every decision about an unknown goes through:
+    /// translate a loose string, refuse blacklisted values, and
+    /// LAX-validate. Error strings are user-facing.
+    pub fn canonical_spdx(&self, raw_spdx: &str) -> Result<String, String> {
         let translated = self
             .lookup_translation(raw_spdx)
             .map_err(|e| format!("sqlite: {e}"))?
@@ -763,31 +796,16 @@ impl Journal {
             }
             return Err(format!("invalid SPDX expression {spdx:?}: {e}"));
         }
+        Ok(spdx)
+    }
 
-        let unknown = self
-            .get_unknown(unknown_id)
-            .map_err(|e| format!("sqlite: {e}"))?
-            .ok_or_else(|| format!("unknown {:?} not found", unknown_id.to_string()))?;
-        if unknown.resolved_at.is_some() {
-            return Err(format!(
-                "unknown {:?} is already resolved (by pattern {pid:?} at {at:?})",
-                unknown_id.to_string(),
-                pid = unknown
-                    .resolved_by_pattern_id
-                    .as_ref()
-                    .map(|p| p.to_string()),
-                at = unknown.resolved_at,
-            ));
-        }
-
-        let snippet = snippet_override.unwrap_or_else(|| unknown.snippet.clone());
-        if snippet.trim().is_empty() {
-            return Err(
-                "snippet is empty after defaulting; cannot create a pattern with no text"
-                    .to_string(),
-            );
-        }
-
+    fn book_curated_pattern(
+        &self,
+        unknown_id: &UnknownId,
+        snippet: String,
+        spdx: String,
+        decided_by: &str,
+    ) -> Result<(PatternId, String), String> {
         let pattern_id = self
             .insert_pattern(&crate::rows::NewPattern {
                 snippet_text: snippet,
@@ -1120,6 +1138,86 @@ impl Journal {
             self.exclude_snippet(&unknown.snippet, Some(&unknown.label), decided_by)?;
         let cleared = self.clear_unknowns_with_snippet(&unknown.snippet)?;
         Ok((excluded_id, cleared))
+    }
+
+    /// File an advisory opinion on an unknown's snippet. `spdx` None
+    /// reads "this is not a license grant"; Some goes through the same
+    /// translate / blacklist / validate policy a booking does. Returns
+    /// the stored row.
+    pub fn file_opinion(
+        &self,
+        unknown_id: &UnknownId,
+        spdx: Option<&str>,
+        confidence: f64,
+        rationale: &str,
+        model: &str,
+        decided_by: &str,
+    ) -> Result<crate::rows::Opinion, String> {
+        if !(0.0..=1.0).contains(&confidence) {
+            return Err(format!("confidence {confidence} is outside 0.0..=1.0"));
+        }
+        if rationale.trim().is_empty() || model.trim().is_empty() {
+            return Err("rationale and model must be non-empty".to_string());
+        }
+        let spdx = spdx.map(|s| self.canonical_spdx(s)).transpose()?;
+        let unknown = self
+            .get_unknown(unknown_id)
+            .map_err(|e| format!("sqlite: {e}"))?
+            .ok_or_else(|| format!("unknown {:?} not found", unknown_id.to_string()))?;
+        let id = ulid::Ulid::new().to_string();
+        let now = now_rfc3339(&self.conn).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO opinions (id, snippet, unknown_id, spdx, confidence, rationale, \
+                                       model, decided_by, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    &id,
+                    &unknown.snippet,
+                    unknown_id.to_string(),
+                    &spdx,
+                    confidence,
+                    rationale.trim(),
+                    model.trim(),
+                    decided_by,
+                    &now,
+                ],
+            )
+            .map_err(|e| format!("sqlite: {e}"))?;
+        Ok(crate::rows::Opinion {
+            id,
+            unknown_id: unknown_id.to_string(),
+            spdx,
+            confidence,
+            rationale: rationale.trim().to_string(),
+            model: model.trim().to_string(),
+            decided_by: decided_by.to_string(),
+            created_at: now,
+        })
+    }
+
+    /// The newest opinion filed on this exact snippet, from any row.
+    pub fn latest_opinion(&self, snippet: &str) -> Result<Option<crate::rows::Opinion>, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, unknown_id, spdx, confidence, rationale, model, decided_by, created_at \
+                 FROM opinions WHERE snippet = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                params![snippet],
+                |r| {
+                    Ok(crate::rows::Opinion {
+                        id: r.get(0)?,
+                        unknown_id: r.get(1)?,
+                        spdx: r.get(2)?,
+                        confidence: r.get(3)?,
+                        rationale: r.get(4)?,
+                        model: r.get(5)?,
+                        decided_by: r.get(6)?,
+                        created_at: r.get(7)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     /// List excluded-snippet rows. Active-only unless
@@ -2086,6 +2184,39 @@ See the accompanying LICENSE file for the full text.
         let open = j.list_unresolved_unknowns().unwrap();
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].label, "cpio/NEWS");
+    }
+
+    #[test]
+    fn an_opinion_follows_its_snippet_and_the_newest_wins() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let header = "/* Released under the terms of the Frobnitz license. */";
+        let first = j.insert_unknown(&scan_id, "a.c", header, None, None).unwrap();
+        j.file_opinion(&first, Some("Apache-2.0"), 0.6, "reads like Apache", "m1", "bot")
+            .unwrap();
+        // A later scan of the same header sees the opinion already filed.
+        let second = j.insert_unknown(&scan_id, "b.c", header, None, None).unwrap();
+        let o = j.latest_opinion(header).unwrap().unwrap();
+        assert_eq!(o.spdx.as_deref(), Some("Apache-2.0"));
+        assert_eq!(o.unknown_id, first.to_string());
+        j.file_opinion(&second, None, 0.9, "a reference, grants nothing", "m2", "bot").unwrap();
+        let o = j.latest_opinion(header).unwrap().unwrap();
+        assert_eq!(o.spdx, None);
+        assert_eq!(o.model, "m2");
+        assert!(j.latest_opinion("other").unwrap().is_none());
+    }
+
+    #[test]
+    fn an_opinion_goes_through_the_booking_policy() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let u = j.insert_unknown(&scan_id, "a.c", "x", None, None).unwrap();
+        assert!(j.file_opinion(&u, Some("not an spdx ((("), 0.5, "r", "m", "bot").is_err());
+        assert!(j.file_opinion(&u, Some("MIT"), 1.5, "r", "m", "bot").is_err());
+        assert!(j.file_opinion(&u, Some("MIT"), 0.5, " ", "m", "bot").is_err());
+        let missing = UnknownId::from("01NOSUCHUNKNOWN0000000000");
+        assert!(j.file_opinion(&missing, Some("MIT"), 0.5, "r", "m", "bot").unwrap_err().contains("not found"));
+        assert_eq!(j.file_opinion(&u, Some("MIT"), 0.5, "r", "m", "bot").unwrap().spdx.as_deref(), Some("MIT"));
     }
 
     #[test]

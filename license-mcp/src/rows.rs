@@ -114,6 +114,21 @@ pub struct UnknownRow {
     pub occurrences: i64,
 }
 
+/// An advisory reading of one review item's snippet (migration 0010).
+/// Nothing books or aggregates from it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opinion {
+    pub id: String,
+    pub unknown_id: String,
+    /// Canonical SPDX, or None for "not a license grant".
+    pub spdx: Option<String>,
+    pub confidence: f64,
+    pub rationale: String,
+    pub model: String,
+    pub decided_by: String,
+    pub created_at: String,
+}
+
 /// One entry of the collapsed review queue: every unresolved unknown
 /// carrying the same license notice, however different the header prose
 /// around it. Produced by [`crate::Journal::list_unresolved_groups`].

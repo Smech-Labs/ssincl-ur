@@ -38,7 +38,7 @@ pub use id::{PatternEventId, PatternId, ScanId, UnknownId};
 pub use journal::{CustomStoreSnapshot, Journal, SCHEMA_VERSION};
 pub use model::PatternStatus;
 pub use rows::{
-    BlacklistEntry, NewPattern, NewScan, Pattern, PatternEvent, Scan, TranslationEntry,
+    BlacklistEntry, NewPattern, NewScan, Opinion, Pattern, PatternEvent, Scan, TranslationEntry,
     RetriageReport, UnknownGroup, UnknownRow,
 };
 pub use scan::{

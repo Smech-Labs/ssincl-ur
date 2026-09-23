@@ -224,6 +224,11 @@ pub fn handle_request(
                 unknown_resolve(st, claims, id, &body_json)
             })
         }
+        ("POST", ["unknowns", id, "opinion"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                unknown_opinion(st, claims, id, &body_json)
+            })
+        }
         ("POST", ["unknowns", id, "exclude"]) => {
             guarded(state, auth_header, Role::Curator, |claims, st| {
                 unknown_exclude(st, claims, id)
@@ -913,6 +918,7 @@ fn scan_detail(state: &ApiState, id: &str) -> HttpResponse {
             }
         }
     }
+    let opinions = opinions_for(&j, unknowns.iter().map(|u| u.snippet.as_str()));
     HttpResponse::ok(json!({
         "id": scan.id.to_string(),
         "started_at": scan.started_at,
@@ -935,6 +941,7 @@ fn scan_detail(state: &ApiState, id: &str) -> HttpResponse {
                 .as_ref()
                 .and_then(|p| booked_spdx.get(&p.to_string())),
             "resolved_at": u.resolved_at,
+            "opinion": opinions.get(u.snippet.as_str()),
         })).collect::<Vec<_>>(),
     }))
 }
@@ -974,6 +981,62 @@ fn unknown_resolve(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
             HttpResponse::err(status, msg)
         }
     }
+}
+
+/// File an advisory opinion on an unknown's snippet: `{spdx: string |
+/// null, confidence, rationale, model}`. `spdx: null` reads "not a
+/// license grant". Advisory only -- nothing is booked; the review
+/// surface shows it beside the evidence. Actor is the verified token
+/// sub.
+fn unknown_opinion(state: &ApiState, claims: &TokenClaims, id: &str, body: &Value) -> HttpResponse {
+    let spdx = match body.get("spdx") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
+        Some(_) => return HttpResponse::err(400, "\"spdx\" must be a non-empty string or null"),
+    };
+    let Some(confidence) = body.get("confidence").and_then(Value::as_f64) else {
+        return HttpResponse::err(400, "missing required number field \"confidence\"");
+    };
+    let text = |k: &str| body.get(k).and_then(Value::as_str).unwrap_or("");
+    let uid = crate::id::UnknownId::from(id);
+    match state.journal().file_opinion(
+        &uid,
+        spdx,
+        confidence,
+        text("rationale"),
+        text("model"),
+        &claims.sub,
+    ) {
+        Ok(o) => HttpResponse::ok(json!({ "opinion": opinion_json(&o) })),
+        Err(msg) => HttpResponse::err(if msg.contains("not found") { 404 } else { 400 }, msg),
+    }
+}
+
+fn opinion_json(o: &crate::rows::Opinion) -> Value {
+    json!({
+        "spdx": o.spdx,
+        "confidence": o.confidence,
+        "rationale": o.rationale,
+        "model": o.model,
+        "decided_by": o.decided_by,
+        "created_at": o.created_at,
+    })
+}
+
+/// The newest opinion per distinct snippet, looked up once each.
+fn opinions_for<'a>(
+    j: &Journal,
+    snippets: impl Iterator<Item = &'a str>,
+) -> HashMap<&'a str, Value> {
+    let mut out = HashMap::new();
+    for s in snippets {
+        if let std::collections::hash_map::Entry::Vacant(e) = out.entry(s) {
+            if let Ok(Some(o)) = j.latest_opinion(s) {
+                e.insert(opinion_json(&o));
+            }
+        }
+    }
+    out
 }
 
 /// Disposition an unknown as "this file carries no license": the
@@ -1064,10 +1127,12 @@ fn unknown_groups_list(state: &ApiState, limit: Option<i64>) -> HttpResponse {
         Some(n) if n > 0 => Some(n),
         _ => Some(200),
     };
-    let groups = match state.journal().list_unresolved_groups(limit) {
+    let j = state.journal();
+    let groups = match j.list_unresolved_groups(limit) {
         Ok(v) => v,
         Err(e) => return HttpResponse::err(500, format!("sqlite: {e}")),
     };
+    let opinions = opinions_for(&j, groups.iter().map(|g| g.snippet.as_str()));
     let items: Vec<Value> = groups
         .iter()
         .map(|g| {
@@ -1081,6 +1146,7 @@ fn unknown_groups_list(state: &ApiState, limit: Option<i64>) -> HttpResponse {
                 "snippet_head": head(&g.snippet, 1200),
                 "suggested_spdx": g.suggested_spdx,
                 "distinct_suggestions": g.distinct_suggestions,
+                "opinion": opinions.get(g.snippet.as_str()),
             })
         })
         .collect();
@@ -2120,6 +2186,47 @@ mod tests {
         assert_eq!(f.status, 200, "{:?}", f.body);
         assert_eq!(f.body["aggregate"]["spdx"], "NOASSERTION");
         assert_eq!(f.body["stats"]["submitted"], 0);
+    }
+
+    #[test]
+    fn an_opinion_is_filed_by_a_curator_and_shown_with_the_evidence() {
+        let st = state();
+        let scan_id = st
+            .journal()
+            .insert_scan(&crate::rows::NewScan {
+                started_at: "2026-09-23T00:00:00Z".into(),
+                finished_at: "2026-09-23T00:00:01Z".into(),
+                submission_count: 1,
+                matched_count: 0,
+                unknown_count: 1,
+            })
+            .unwrap();
+        let uid = st
+            .journal()
+            .insert_unknown(&scan_id, "src/a.c", "/* Frobnitz terms apply. */", None, None)
+            .unwrap();
+        let path = format!("/license/v1/unknowns/{uid}/opinion");
+        let body = json!({"spdx": "MIT", "confidence": 0.8, "rationale": "MIT body", "model": "m"}).to_string();
+        let viewer = handle_request(&st, "POST", &path, Some(&token(Role::Viewer, "v")), &body);
+        assert_eq!(viewer.status, 403);
+        let r = handle_request(&st, "POST", &path, Some(&token(Role::Curator, "opinion-bot")), &body);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["opinion"]["decided_by"], "opinion-bot");
+        let bad = json!({"spdx": 7, "confidence": 0.8, "rationale": "r", "model": "m"}).to_string();
+        let bad = handle_request(&st, "POST", &path, Some(&token(Role::Curator, "c")), &bad);
+        assert_eq!(bad.status, 400);
+
+        let d = get_viewer(&st, &format!("/license/v1/scans/{scan_id}"));
+        assert_eq!(d.body["unknowns"][0]["opinion"]["spdx"], "MIT");
+        let g = get_viewer(&st, "/license/v1/unknowns/groups");
+        assert_eq!(g.body["groups"][0]["opinion"]["rationale"], "MIT body");
+
+        let none = json!({"spdx": null, "confidence": 0.9, "rationale": "a pointer", "model": "m"}).to_string();
+        let r = handle_request(&st, "POST", &path, Some(&token(Role::Curator, "c")), &none);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let d = get_viewer(&st, &format!("/license/v1/scans/{scan_id}"));
+        assert!(d.body["unknowns"][0]["opinion"]["spdx"].is_null());
+        assert_eq!(d.body["unknowns"][0]["opinion"]["rationale"], "a pointer");
     }
 
     #[test]
