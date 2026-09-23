@@ -232,7 +232,7 @@ packages.
 }
 ```
 
-## `pkg license [SPEC] [--text] [--files] [--unknown] [--all]`
+## `pkg license [SPEC] [--text] [--files] [--unknown] [--mismatch] [--check] [--match GLOB] [--all]`
 
 ```
 {
@@ -247,11 +247,15 @@ packages.
       "release": <u32>,
       "arch":    "<arch>",
       "declared":     "<SPDX expression>",
+      "ids":          ["<SPDX id>", ...],
+      "required":     ["<SPDX id>", ...],
       "unidentified": <bool>,
       "text": [
         { "path": "<abs>", "spdx": "<SPDX id>", "content": "<text>" | null },
         ...
-      ]
+      ],
+      "blocked":    ["<SPDX term>", ...],
+      "undeclared": [ { "spdx": "<SPDX id>", "path": "<abs>" }, ... ]
     },
     ...
   ]
@@ -262,19 +266,55 @@ packages.
 (under `--all`, or when a named package is not installed).
 
 `declared` is the package-level expression verbatim -- the recipe's
-`license_hint`. `text` is the per-file evidence from `[license] files`, each
-entry carrying the id matched for *that file*, which may disagree with
-`declared`. `text` is `[]` rather than an absent key when the package ships
-no license text at all: the absence is the finding. `content` appears only
-under `--text`, and is `null` for a file that could not be read.
+`license_hint`. `ids` is its decomposition and `required` the subset no choice
+through the expression can avoid, so a consumer never has to parse SPDX to ask
+"is there any GPL here" or "am I actually bound by it". For
+`Apache-2.0 OR MIT`, `ids` holds both and `required` is empty.
+
+`text` is the per-file evidence from `[license] files`, each entry carrying the
+id matched for *that file*, which may disagree with `declared`. It is `[]`
+rather than an absent key when the package ships no license text at all: the
+absence is the finding. `content` appears only under `--text`, and is `null`
+for a file that could not be read.
 
 `unidentified` is true when the expression uses the SPDX `LicenseRef-` /
-`DocumentRef-` escape hatch. There is deliberately no decomposition of
-`declared` into individual ids yet; that needs the parsed expression type
-pkg-format has not published.
+`DocumentRef-` escape hatch, or does not parse.
 
-`--unknown` filters `packages` to the entries where `unidentified` is true or
-`text` is empty, and changes nothing else.
+`blocked` appears only under `--check`: the terms `[license]` refuses that this
+expression names. It can be empty on a reported package -- that is the
+`unknown = "deny"` case, where nothing named was refused but the expression
+cannot be identified. `undeclared` appears only under `--mismatch`.
+
+`--unknown`, `--mismatch` and `--check` filter `packages` and change nothing
+else; `--match` filters it further. `--check` reports a violation through the
+**exit code** (1), not through `ok`: a found violation is a successful report,
+as with `pkg check-update`.
+
+### `pkg license --summary`
+
+A different question, so a different document:
+
+```
+{
+  "ok": true,
+  "subject": "installed" | "repo",
+  "licenses": [
+    { "id": "<SPDX id>", "packages": <usize>, "optional": <usize> },
+    ...
+  ],
+  "totals": {
+    "packages":     <usize>,
+    "ids":          <usize>,
+    "unidentified": <usize>,
+    "without_text": <usize>
+  }
+}
+```
+
+`optional` is how many of those packages are merely *offered* that license --
+it appears only on a branch of an `OR` they could decline. `licenses` is
+ordered by id; the human listing orders by count. Counts are per collapsed
+row, so they follow `--collapse`, unlike `packages` above.
 
 ## `pkg list-sets` (and `pkg set list`, its `--all` spelling)
 

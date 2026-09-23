@@ -897,6 +897,43 @@ pub struct LicenseArgs {
 
     #[arg(
         long,
+        help = "Count packages per license id instead of listing them, \
+                commonest first. An id carried only by an `OR` branch is \
+                also counted as optional -- a license you are offered, not \
+                one you are bound by."
+    )]
+    pub summary: bool,
+
+    #[arg(
+        long = "match",
+        value_name = "GLOB",
+        help = "Report only packages whose expression names a matching \
+                license id or WITH exception. Case-insensitive; `*` and `?` \
+                glob (`GPL-*`). Applies before every other report, so it \
+                narrows the listing, the summary and the policy check alike."
+    )]
+    pub match_glob: Option<String>,
+
+    #[arg(
+        long,
+        help = "Report packages shipping a license file whose detected id \
+                the declared expression does not name. A review aid, not a \
+                defect list: a vendored file under a compatible license the \
+                package-level expression does not mention is ordinary."
+    )]
+    pub mismatch: bool,
+
+    #[arg(
+        long,
+        help = "Check the reported set against `[license]` in \
+                /etc/pkg.toml and exit 1 if anything violates it. Reports \
+                what is already installed, which the install-time gate \
+                never saw. Never prompts, never changes anything."
+    )]
+    pub check: bool,
+
+    #[arg(
+        long,
         help = "Report what the repo chain makes current instead of the \
                 installed set. With a package argument, answer from the \
                 chain rather than preferring the installed copy."

@@ -4,6 +4,47 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 89
 last_updated = "2026-09-23"
 notes = """
+2026-09-23 (`pkg license` gets the reports that need a parse): pkg-format now
+publishes `spdx::Expr`, so --summary, --match, --mismatch and --check landed
+on top of it. Nothing tests the raw expression string any more; `[license]` in
+/etc/pkg.toml is the first client-side policy.
+
+--summary counts packages per id, commonest first, and marks how many hold it
+only on an OR branch. On this machine's 500 rows: GPL-2.0-or-later 118 (11
+optional), LGPL-3.0-or-later 12 (6 optional) -- half of that one is dual
+licensed, which is the misreading the column exists to prevent.
+
+--check evaluates `[license] deny/allow/unknown` over the parsed expression.
+An absent table permits everything and the check says "nothing to check"
+rather than reporting a clean run it never performed. It owns its exit code
+(0 clean, 1 violation) the way check-update does, so under --json the document
+still says ok: true and the verdict rides the exit code. With deny =
+["AGPL-*", "LicenseRef-unRAR"], unknown = "deny": 13 of 500 rows refused.
+
+--mismatch needed a real fix. Comparing declared against detected verbatim
+reported 333 of 500 rows, because a recipe declares the grant
+(GPL-2.0-or-later) while askalono reports the text it matched (GPL-2.0-only).
+Comparing on pkg_format::spdx::base_id drops it to 191, and every remaining
+row is a genuine discrepancy: autoconf declares GPL-3.0-or-later and ships a
+GPL-2.0 COPYING, automake the reverse, appstream ships an OFL font license in
+test samples, audit declares LGPL-2.0-or-later and ships the 2.1 text.
+
+glob_matches moved out of cmd/search.rs into common/glob.rs -- two surfaces
+match patterns now (paths, SPDX terms) and two matchers would have drifted
+into two pattern languages. Case folding stays the caller's: paths are
+case-sensitive, SPDX ids are not.
+
+Docs: pkg-cli/JSON.md carries the new keys and the separate --summary
+document; docs/man/pkg/pkg.toml.5 documents [license]; pkg-license.1 carries
+the four new options. docs/components/pkg-cli.md still does not list this
+command -- maintainer-gated.
+
+Still not here, and the natural next step: the install-time gate. `pkg
+install` refusing a denied package before downloading it needs no new
+evaluation -- the resolution index already carries every candidate's
+expression -- but it does need the prompt path, the acceptance record and a
+decision about where an uninstalled package's license text comes from.
+
 2026-09-23 (`pkg license`): the first consumer-side license surface. Reads
 `[license]` out of pkg-state -- `spdx`, the recipe's hint carried verbatim,
 and `files`, the per-file evidence pointing at the text autobuilder-core

@@ -35,24 +35,36 @@ Options:
       --unknown
           Report only what cannot be identified: a package whose declared expression uses the SPDX `LicenseRef-` escape hatch, or that ships no license text, or both. Unknown information stated rather than omitted; see docs/design/sbom.md.
 
-      --all
-          Report what the repo chain makes current instead of the installed set. With a package argument, answer from the chain rather than preferring the installed copy.
+      --summary
+          Count packages per license id instead of listing them, commonest first. An id carried only by an `OR` branch is also counted as optional -- a license you are offered, not one you are bound by.
 
   -v, --verbose...
           Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.
 
+      --match <GLOB>
+          Report only packages whose expression names a matching license id or WITH exception. Case-insensitive; `*` and `?` glob (`GPL-*`). Applies before every other report, so it narrows the listing, the summary and the policy check alike.
+
       --no-progress
           Do not draw the download progress line. Progress is drawn on stderr while pkg waits on the network -- the per-manifest metadata walk and each payload fetch -- and is already off whenever stderr is not a terminal or --json was given, so this is for the interactive run that wants silence anyway.
+
+      --mismatch
+          Report packages shipping a license file whose detected id the declared expression does not name. A review aid, not a defect list: a vendored file under a compatible license the package-level expression does not mention is ordinary.
 
       --state-root <STATE_ROOT>
           Root directory holding pkg-state (installed/, installed.staging/, index/)
           
           [default: /var/lib/pkg]
 
+      --check
+          Check the reported set against `[license]` in /etc/pkg.toml and exit 1 if anything violates it. Reports what is already installed, which the install-time gate never saw. Never prompts, never changes anything.
+
       --repo <REPO>
           Directory containing pkg-meta manifests (*.pkg-meta) for the repo index
           
           [default: /var/lib/pkg/repo]
+
+      --all
+          Report what the repo chain makes current instead of the installed set. With a package argument, answer from the chain rather than preferring the installed copy.
 
       --payload-dir <PAYLOAD_DIR>
           Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.

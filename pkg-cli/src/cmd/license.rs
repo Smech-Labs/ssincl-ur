@@ -12,19 +12,21 @@
 //! operator auditing a machine wants to see that rather than be handed one
 //! blended answer.
 //!
-//! Two things this deliberately does not do, both waiting on a public parsed
-//! SPDX expression in pkg-format: decompose an expression into its ids
-//! (`--summary`, `--match`) and evaluate one against a policy (`--check`).
-//! Everything here answers from the expression string verbatim; nothing
-//! re-implements the parser pkg-format already owns.
+//! Every judgement about an expression goes through `pkg_format::spdx`, which
+//! parses it into a tree. Nothing here tests the raw string: `Apache-2.0 OR
+//! MIT` with Apache-2.0 denied is still installable and `GPL-2.0-only AND
+//! MIT` with MIT denied is not, and only the parse can tell those apart.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::process::ExitCode;
 
+use pkg_format::spdx::Expr;
 use pkg_format::{LicenseFileEntry, Manifest};
 use pkg_resolve::PackageId;
 
 use crate::cli::{Collapse, LicenseArgs};
 use crate::cmd::{Ctx, Error};
+use crate::common::config::{LicenseConfig, Unknown};
 use crate::common::{
     build_chain, collapse, repo, repo_labels,
     subpkg::{expand_installed, expand_repo},
@@ -57,6 +59,14 @@ struct Entry {
     release: u32,
     arch: String,
     declared: String,
+    /// The parse of `declared`, or `None` when it does not parse.
+    ///
+    /// It always should: pkg-format validates the expression when it reads
+    /// the manifest, so nothing unparseable reaches installed state or the
+    /// index. A `None` here is therefore a pkg-format bug rather than a
+    /// package problem -- but the report's job is to keep reporting, so it
+    /// is folded into "unidentified" rather than aborting the listing.
+    expr: Option<Expr>,
     text: Vec<LicenseFileEntry>,
 }
 
@@ -70,12 +80,84 @@ impl Entry {
             release: m.package.release,
             arch: m.package.arch.clone(),
             declared: m.license.spdx.clone(),
+            expr: pkg_format::spdx::parse(&m.license.spdx).ok(),
             text: m.license.files.clone(),
         }
     }
 
     fn vr(&self) -> String {
         format!("{}-{}", self.version, self.release)
+    }
+
+    /// Every license id the expression names, in sorted order.
+    fn ids(&self) -> Vec<String> {
+        self.expr.as_ref().map(|e| e.ids().iter().map(|s| s.to_string()).collect()).unwrap_or_default()
+    }
+
+    /// The ids no choice through the expression can avoid.
+    fn required(&self) -> Vec<String> {
+        match &self.expr {
+            Some(e) => e.ids().iter().filter(|id| e.is_required(id)).map(|s| s.to_string()).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    fn unidentified(&self) -> bool {
+        self.expr.as_ref().is_none_or(Expr::has_license_ref)
+    }
+
+    /// Terms the policy refuses that this expression actually names. Empty
+    /// when the package passes, which is not the same as the policy having
+    /// nothing to say about it.
+    fn blocked_by(&self, cfg: &LicenseConfig) -> Vec<String> {
+        match &self.expr {
+            None => Vec::new(),
+            Some(e) => e
+                .ids()
+                .iter()
+                .chain(e.exceptions().iter())
+                .filter(|t| !cfg.permits(t))
+                .map(|s| s.to_string())
+                .collect(),
+        }
+    }
+
+    /// Does the policy accept this package at all?
+    fn passes(&self, cfg: &LicenseConfig) -> bool {
+        if cfg.unknown == Unknown::Deny && self.unidentified() {
+            return false;
+        }
+        match &self.expr {
+            // Unparseable: nothing to evaluate. Only the unknown axis above
+            // can refuse it, and if that is set to allow, so is this.
+            None => true,
+            Some(e) => e.satisfying_set(&|t: &str| cfg.permits(t)).is_some(),
+        }
+    }
+
+    /// File ids the declared expression does not name, with the file each
+    /// came from.
+    ///
+    /// Compared on the base license (`pkg_format::spdx::base_id`) and
+    /// case-insensitively. A recipe declares the grant it makes
+    /// (`GPL-2.0-or-later`) while the scanner reports the text it matched
+    /// (`GPL-2.0-only`), and treating that pair as a disagreement reported
+    /// 333 of 500 rows on a live install -- two thirds of the machine, all of
+    /// it correct packaging. Neither is a spelling difference worth a
+    /// human's attention; a genuinely different license is.
+    fn undeclared_text(&self) -> Vec<(String, String)> {
+        let declared: BTreeSet<String> = self
+            .ids()
+            .iter()
+            .map(|i| pkg_format::spdx::base_id(i).to_ascii_lowercase())
+            .collect();
+        self.text
+            .iter()
+            .filter(|f| {
+                !declared.contains(&pkg_format::spdx::base_id(&f.spdx).to_ascii_lowercase())
+            })
+            .map(|f| (f.spdx.clone(), f.path.clone()))
+            .collect()
     }
 
     /// What two entries must agree on before one row may stand for both: the
@@ -91,40 +173,115 @@ impl Entry {
     }
 }
 
-pub fn run(ctx: &Ctx, args: LicenseArgs) -> Result<(), Error> {
+/// One report per invocation. `--match` is a filter rather than a report, so
+/// it composes with all of them.
+#[derive(PartialEq, Eq)]
+enum Report {
+    List,
+    Summary,
+    Unknown,
+    Mismatch,
+    Check,
+}
+
+pub fn run(ctx: &Ctx, args: LicenseArgs) -> Result<ExitCode, Error> {
     let level = collapse::package_level(ctx.collapse)?;
-    if (args.text || args.files) && args.spec.is_none() {
-        return Err(Error::License(format!(
-            "--{} reports on one package; name it",
-            if args.text { "text" } else { "files" }
-        )));
+    let report = chosen_report(&args)?;
+    let (subject, mut entries) = select(ctx, &args)?;
+    if let Some(glob) = &args.match_glob {
+        entries.retain(|e| !matched_terms(e, glob).is_empty());
     }
-    if args.unknown && args.spec.is_some() {
-        return Err(Error::License(
-            "--unknown reports over a whole set, so it takes no package argument; \
-             `pkg license <name>` already says whether that one is identified"
-                .to_string(),
-        ));
-    }
-    let (subject, entries) = select(ctx, &args)?;
     verbose::log(
         1,
         format!("license: {} {} subpackage(s)", entries.len(), subject.as_str()),
     );
 
     if ctx.json {
-        emit_json(subject, &entries, args.text);
-        return Ok(());
+        if report == Report::Summary {
+            emit_summary_json(subject, &entries, level);
+        } else {
+            emit_json(subject, &filtered(&entries, &report, &ctx.license), &args, &ctx.license);
+        }
+        // The verdict still rides on the exit code under --json: the document
+        // reports what was found, and "found something" is not an error.
+        return Ok(verdict(&entries, &report, &ctx.license));
     }
     if args.spec.is_some() {
-        return blocks(subject, &entries, level, &args);
+        blocks(subject, &entries, level, &args)?;
+        return Ok(ExitCode::SUCCESS);
     }
-    if args.unknown {
-        unknown_report(&entries, level);
-        return Ok(());
+    match report {
+        Report::List => listing(&entries, level, &args),
+        Report::Summary => summary_report(&entries, level),
+        Report::Unknown => filtered_report(&entries, level, why),
+        Report::Mismatch => filtered_report(&entries, level, mismatch_why),
+        Report::Check => return check_report(ctx, &entries, level),
     }
-    listing(&entries, level);
-    Ok(())
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Which report the flags asked for, refusing the combinations that would
+/// have to answer two questions at once.
+fn chosen_report(args: &LicenseArgs) -> Result<Report, Error> {
+    if (args.text || args.files) && args.spec.is_none() {
+        return Err(Error::License(format!(
+            "--{} reports on one package; name it",
+            if args.text { "text" } else { "files" }
+        )));
+    }
+    let picked: Vec<(&str, Report)> = [
+        ("--summary", Report::Summary),
+        ("--unknown", Report::Unknown),
+        ("--mismatch", Report::Mismatch),
+        ("--check", Report::Check),
+    ]
+    .into_iter()
+    .zip([args.summary, args.unknown, args.mismatch, args.check])
+    .filter_map(|((flag, r), on)| on.then_some((flag, r)))
+    .collect();
+    if picked.len() > 1 {
+        return Err(Error::License(format!(
+            "{} are four different reports; ask for one",
+            picked.iter().map(|(f, _)| *f).collect::<Vec<_>>().join(", ")
+        )));
+    }
+    let Some((flag, report)) = picked.into_iter().next() else {
+        if args.match_glob.is_some() && args.spec.is_some() {
+            return Err(Error::License(
+                "--match narrows a set; a named package is already one package".to_string(),
+            ));
+        }
+        return Ok(Report::List);
+    };
+    if args.spec.is_some() {
+        return Err(Error::License(format!(
+            "{flag} reports over a whole set, so it takes no package argument; \
+             `pkg license <name>` already says what that one declares"
+        )));
+    }
+    Ok(report)
+}
+
+/// The subset a report is about. `--check` is the only one whose subset
+/// depends on configuration rather than on the packages alone.
+fn filtered<'a>(entries: &'a [Entry], report: &Report, cfg: &LicenseConfig) -> Vec<&'a Entry> {
+    entries
+        .iter()
+        .filter(|e| match report {
+            Report::List | Report::Summary => true,
+            Report::Unknown => !why(e).is_empty(),
+            Report::Mismatch => !e.undeclared_text().is_empty(),
+            Report::Check => !e.passes(cfg),
+        })
+        .collect()
+}
+
+fn verdict(entries: &[Entry], report: &Report, cfg: &LicenseConfig) -> ExitCode {
+    if *report == Report::Check && entries.iter().any(|e| !e.passes(cfg)) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 /// The entries the arguments name, and which set they came from.
@@ -201,25 +358,10 @@ fn chain_entries(ctx: &Ctx, spec: Option<&str>) -> Result<Vec<Entry>, Error> {
         .collect())
 }
 
-/// Does the expression name a license the SPDX list cannot? `LicenseRef-x`
-/// and the cross-document `DocumentRef-a:LicenseRef-b` are the format's
-/// escape hatch (docs/design/format.md) -- part of the standard, not a
-/// workaround, but a package using one is a package whose license nothing
-/// downstream can identify from the id alone.
-///
-/// A prefix scan over the expression's delimited tokens, not a parse: it
-/// answers only "does any token name a ref", which every well-formed
-/// expression spells the same way. Decomposing an expression into its ids is
-/// pkg-format's job and lands with the public expression type.
-fn unidentified(spdx: &str) -> bool {
-    spdx.split(|c: char| c.is_ascii_whitespace() || c == '(' || c == ')')
-        .any(|t| t.starts_with("LicenseRef-") || t.starts_with("DocumentRef-"))
-}
-
-/// The trailing flag on a listing row. Never a second license -- silence means
-/// the declared expression is an SPDX id and the text is on disk.
+/// The trailing flag on a listing row. Never a second license -- silence
+/// means the declared expression is an SPDX id and the text is on disk.
 fn note(e: &Entry) -> String {
-    match (unidentified(&e.declared), e.text.is_empty()) {
+    match (e.unidentified(), e.text.is_empty()) {
         (true, true) => "unidentified, no text",
         (true, false) => "unidentified",
         (false, true) => "no text",
@@ -230,13 +372,62 @@ fn note(e: &Entry) -> String {
 
 /// The same two facts as [`note`], said as a reason rather than a label.
 fn why(e: &Entry) -> String {
-    match (unidentified(&e.declared), e.text.is_empty()) {
+    match (e.unidentified(), e.text.is_empty()) {
         (true, true) => "not an SPDX id, no text",
         (true, false) => "not an SPDX id",
         (false, true) => "no license text shipped",
         (false, false) => "",
     }
     .to_string()
+}
+
+/// Every id or exception `glob` names, matched case-insensitively.
+fn matched_terms(e: &Entry, glob: &str) -> Vec<String> {
+    let Some(expr) = &e.expr else {
+        return Vec::new();
+    };
+    let g = glob.to_ascii_lowercase();
+    expr.ids()
+        .iter()
+        .chain(expr.exceptions().iter())
+        .filter(|t| {
+            let t = t.to_ascii_lowercase();
+            if crate::common::glob::is_pattern(&g) {
+                crate::common::glob::matches(&g, &t)
+            } else {
+                g == t
+            }
+        })
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// What `--match` puts in the flag: which terms matched, and whether the
+/// package is actually bound by them.
+fn matched_note(e: &Entry, glob: &str) -> String {
+    let hits = matched_terms(e, glob);
+    if hits.is_empty() {
+        return String::new();
+    }
+    let optional = e
+        .expr
+        .as_ref()
+        .is_some_and(|x| hits.iter().all(|t| !x.is_required(t)));
+    format!(
+        "matched {}{}",
+        hits.join(", "),
+        if optional { ", optional" } else { "" }
+    )
+}
+
+/// What `--mismatch` puts in the flag: each detected id the declared
+/// expression does not name, and the file it came from.
+fn mismatch_why(e: &Entry) -> String {
+    e.undeclared_text()
+        .iter()
+        .map(|(spdx, path)| format!("{spdx} in {path}"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn rows(entries: &[Entry], level: Collapse) -> Vec<collapse::Row<&Entry, String>> {
@@ -295,30 +486,132 @@ fn table_lines(
         .collect()
 }
 
-fn listing(entries: &[Entry], level: Collapse) {
+fn listing(entries: &[Entry], level: Collapse, args: &LicenseArgs) {
     let rows = rows(entries, level);
     if rows.is_empty() {
         println!("(no packages)");
         return;
     }
-    for line in table_lines(&rows, note) {
+    // Under --match the flag says what matched rather than what is missing:
+    // the operator asked about one license, and every row is there because it
+    // named it.
+    let lines = match &args.match_glob {
+        Some(g) => table_lines(&rows, |e| matched_note(e, g)),
+        None => table_lines(&rows, note),
+    };
+    for line in lines {
         println!("{line}");
     }
 }
 
-fn unknown_report(entries: &[Entry], level: Collapse) {
+/// A report that is a subset of the listing plus a reason per row: `--unknown`
+/// and `--mismatch` differ only in which rows they keep and what they say
+/// about them, and the denominator is every row the level produced.
+fn filtered_report(entries: &[Entry], level: Collapse, reason: fn(&Entry) -> String) {
     let all = rows(entries, level);
     let total = all.len();
     let hits: Vec<collapse::Row<&Entry, String>> =
-        all.into_iter().filter(|r| !why(r.first()).is_empty()).collect();
+        all.into_iter().filter(|r| !reason(r.first()).is_empty()).collect();
     let n = hits.len();
     if !hits.is_empty() {
-        for line in table_lines(&hits, why) {
+        for line in table_lines(&hits, reason) {
             println!("{line}");
         }
         println!("--");
     }
     println!("{n} of {total} packages");
+}
+
+/// Packages per license id, commonest first, with the count that are merely
+/// offered it.
+///
+/// The `optional` column is the one that carries the report: without it a
+/// dual-licensed corpus reads as far more encumbered than it is, because
+/// every `A OR B` counts once under each. An id is optional for a package
+/// when some choice through the expression avoids it.
+fn summary_report(entries: &[Entry], level: Collapse) {
+    let rows = rows(entries, level);
+    let mut count: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let (mut unidentified, mut textless) = (0usize, 0usize);
+    for r in &rows {
+        let e = r.first();
+        if e.unidentified() {
+            unidentified += 1;
+        }
+        if e.text.is_empty() {
+            textless += 1;
+        }
+        let required = e.required();
+        for id in e.ids() {
+            let slot = count.entry(id.clone()).or_default();
+            slot.0 += 1;
+            if !required.contains(&id) {
+                slot.1 += 1;
+            }
+        }
+    }
+    let mut table: Vec<(&String, &(usize, usize))> = count.iter().collect();
+    // Commonest first; ties by id, so the order is stable across runs.
+    table.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(b.0)));
+    if !table.is_empty() {
+        let w = table.iter().map(|(id, _)| id.len()).max().unwrap_or(0);
+        let cw = table.iter().map(|(_, c)| c.0.to_string().len()).max().unwrap_or(0);
+        for (id, (packages, optional)) in &table {
+            let mut line = format!("{:<w$}  {:>cw$}", id, packages);
+            if *optional > 0 {
+                line = format!("{line}  ({optional} optional)");
+            }
+            println!("{line}");
+        }
+        println!("--");
+    }
+    println!(
+        "{} packages, {} distinct ids, {unidentified} unidentified, {textless} without text",
+        rows.len(),
+        table.len()
+    );
+}
+
+/// Check the reported set against `[license]` in /etc/pkg.toml.
+///
+/// This is the only report with a verdict, and it exists because the
+/// install-time gate never saw what was installed before the policy was
+/// written. It reports and exits; what to do about a violation is the
+/// operator's call, not this command's.
+fn check_report(ctx: &Ctx, entries: &[Entry], level: Collapse) -> Result<ExitCode, Error> {
+    let cfg = &ctx.license;
+    if cfg.is_empty() {
+        // Not an error, and emphatically not a clean bill of health: there
+        // was nothing to check against.
+        println!("no [license] policy configured; nothing to check");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let all = rows(entries, level);
+    let total = all.len();
+    let hits: Vec<collapse::Row<&Entry, String>> =
+        all.into_iter().filter(|r| !r.first().passes(cfg)).collect();
+    let n = hits.len();
+    if hits.is_empty() {
+        println!("0 of {total} packages violate [license]");
+        return Ok(ExitCode::SUCCESS);
+    }
+    for line in table_lines(&hits, |e| refusal(e, cfg)) {
+        println!("{line}");
+    }
+    println!("--");
+    println!("{n} of {total} packages violate [license]");
+    Ok(ExitCode::FAILURE)
+}
+
+/// Why the policy refused this package.
+fn refusal(e: &Entry, cfg: &LicenseConfig) -> String {
+    let blocked = e.blocked_by(cfg);
+    let unknown = cfg.unknown == Unknown::Deny && e.unidentified();
+    match (unknown, blocked.is_empty()) {
+        (true, true) => "unidentified, and unknown = \"deny\"".to_string(),
+        (true, false) => format!("unidentified, and denied: {}", blocked.join(", ")),
+        (false, _) => format!("denied: {}", blocked.join(", ")),
+    }
 }
 
 /// One block per distinct license fact, not per subpackage.
@@ -473,14 +766,14 @@ fn print_text(blocks: &[Block]) -> Result<(), Error> {
 ///
 /// `text` is `[]` rather than an absent key when nothing shipped: the absence
 /// is the finding, and a consumer must be able to see it without inferring it
-/// from a missing field. There is deliberately no decomposition of `declared`
-/// into ids here -- that needs the parse pkg-format has not published yet, and
-/// a half-answer keyed the same way would be worse than none.
-fn emit_json(subject: Subject, entries: &[Entry], with_text: bool) {
+/// from a missing field. `ids` and `required` are the decomposition, so a
+/// consumer never has to parse SPDX to ask "is there any GPL here" or "am I
+/// actually bound by it".
+fn emit_json(subject: Subject, entries: &[&Entry], args: &LicenseArgs, cfg: &LicenseConfig) {
     let packages: Vec<serde_json::Value> = entries
         .iter()
         .map(|e| {
-            serde_json::json!({
+            let mut v = serde_json::json!({
                 "name":    e.name,
                 "subpkg":  e.subpkg,
                 "variant": e.variant,
@@ -488,10 +781,12 @@ fn emit_json(subject: Subject, entries: &[Entry], with_text: bool) {
                 "release": e.release,
                 "arch":    e.arch,
                 "declared": e.declared,
-                "unidentified": unidentified(&e.declared),
+                "ids":      e.ids(),
+                "required": e.required(),
+                "unidentified": e.unidentified(),
                 "text": e.text.iter().map(|f| {
                     let mut o = serde_json::json!({ "path": f.path, "spdx": f.spdx });
-                    if with_text {
+                    if args.text {
                         let content = std::fs::read(&f.path)
                             .map(|b| String::from_utf8_lossy(&b).into_owned())
                             .ok();
@@ -505,13 +800,74 @@ fn emit_json(subject: Subject, entries: &[Entry], with_text: bool) {
                     }
                     o
                 }).collect::<Vec<_>>(),
-            })
+            });
+            let obj = v.as_object_mut().expect("object");
+            if args.check {
+                // Why the policy refused, not just that it did: a consumer
+                // cannot recompute this without reimplementing the policy.
+                obj.insert("blocked".into(), serde_json::json!(e.blocked_by(cfg)));
+            }
+            if args.mismatch {
+                obj.insert(
+                    "undeclared".into(),
+                    serde_json::json!(e
+                        .undeclared_text()
+                        .into_iter()
+                        .map(|(spdx, path)| serde_json::json!({ "spdx": spdx, "path": path }))
+                        .collect::<Vec<_>>()),
+                );
+            }
+            v
         })
         .collect();
     let v = serde_json::json!({
         "ok": true,
         "subject": subject.as_str(),
         "packages": packages,
+    });
+    println!("{}", serde_json::to_string_pretty(&v).unwrap());
+}
+
+/// `--summary` is a different question, so it is a different document: the
+/// per-package array would not answer it and the counts are not derivable
+/// from it without redoing the required/optional split.
+fn emit_summary_json(subject: Subject, entries: &[Entry], level: Collapse) {
+    let rows = rows(entries, level);
+    let mut count: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let (mut unidentified, mut textless) = (0usize, 0usize);
+    for r in &rows {
+        let e = r.first();
+        if e.unidentified() {
+            unidentified += 1;
+        }
+        if e.text.is_empty() {
+            textless += 1;
+        }
+        let required = e.required();
+        for id in e.ids() {
+            let slot = count.entry(id.clone()).or_default();
+            slot.0 += 1;
+            if !required.contains(&id) {
+                slot.1 += 1;
+            }
+        }
+    }
+    let licenses: Vec<serde_json::Value> = count
+        .iter()
+        .map(|(id, (packages, optional))| {
+            serde_json::json!({ "id": id, "packages": packages, "optional": optional })
+        })
+        .collect();
+    let v = serde_json::json!({
+        "ok": true,
+        "subject": subject.as_str(),
+        "licenses": licenses,
+        "totals": {
+            "packages": rows.len(),
+            "ids": count.len(),
+            "unidentified": unidentified,
+            "without_text": textless,
+        },
     });
     println!("{}", serde_json::to_string_pretty(&v).unwrap());
 }
@@ -529,6 +885,7 @@ mod tests {
             release: 1,
             arch: "x86_64".into(),
             declared: declared.into(),
+            expr: pkg_format::spdx::parse(declared).ok(),
             text: text
                 .iter()
                 .map(|(p, s)| LicenseFileEntry { path: (*p).into(), spdx: (*s).into() })
@@ -536,28 +893,32 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_plain_id_is_identified() {
-        assert!(!unidentified("MIT"));
-        assert!(!unidentified("Apache-2.0 OR MIT"));
-        assert!(!unidentified("GPL-3.0-or-later WITH GCC-exception-3.1"));
+    fn cfg(deny: &[&str], allow: &[&str], unknown: Unknown) -> LicenseConfig {
+        LicenseConfig {
+            deny: deny.iter().map(|s| s.to_string()).collect(),
+            allow: allow.iter().map(|s| s.to_string()).collect(),
+            unknown,
+        }
     }
 
     #[test]
-    fn the_escape_hatch_is_unidentified_wherever_it_sits() {
-        assert!(unidentified("LicenseRef-intel-ucode"));
-        assert!(unidentified("MIT AND LicenseRef-vendor"));
-        assert!(unidentified("(MIT OR LicenseRef-vendor)"));
-        assert!(unidentified("DocumentRef-spdx:LicenseRef-x"));
-        assert!(unidentified("GPL-2.0-only WITH LicenseRef-custom-exception"));
+    fn the_escape_hatch_reads_as_unidentified() {
+        assert!(!entry("MIT", &[]).unidentified());
+        assert!(entry("MIT OR LicenseRef-vendor", &[]).unidentified());
     }
 
-    // An id that merely contains the word must not trip the scan -- the
-    // escape hatch is a prefix, and SPDX ids are free to contain anything.
+    // pkg-format validates the expression when it reads a manifest, so this
+    // is unreachable through the front door -- but the report must still
+    // report rather than panic on it, and an expression nothing can parse is
+    // exactly an expression nothing can identify.
     #[test]
-    fn an_id_that_only_mentions_a_ref_is_not_one() {
-        assert!(!unidentified("NotALicenseRef-x"));
-        assert!(!unidentified("MIT-LicenseRef"));
+    fn an_unparseable_expression_is_unidentified_not_fatal() {
+        let e = entry("Probably MIT or whatever", &[]);
+        assert!(e.expr.is_none());
+        assert!(e.unidentified());
+        assert!(e.ids().is_empty());
+        assert!(e.required().is_empty());
+        assert_eq!(note(&e), "unidentified, no text");
     }
 
     #[test]
@@ -574,6 +935,88 @@ mod tests {
         assert_eq!(why(&entry("MIT", &[])), "no license text shipped");
         assert_eq!(why(&entry("LicenseRef-x", &[("/a", "MIT")])), "not an SPDX id");
         assert_eq!(why(&entry("LicenseRef-x", &[])), "not an SPDX id, no text");
+    }
+
+    #[test]
+    fn ids_and_required_split_the_offered_from_the_binding() {
+        let e = entry("MIT AND (GPL-2.0-only OR BSD-3-Clause)", &[]);
+        assert_eq!(e.ids(), ["BSD-3-Clause", "GPL-2.0-only", "MIT"]);
+        assert_eq!(e.required(), ["MIT"]);
+    }
+
+    #[test]
+    fn match_is_case_insensitive_and_globs() {
+        let e = entry("GPL-3.0-or-later WITH GCC-exception-3.1", &[]);
+        assert_eq!(matched_terms(&e, "gpl-3.0-or-later"), ["GPL-3.0-or-later"]);
+        assert_eq!(matched_terms(&e, "GPL-*"), ["GPL-3.0-or-later"]);
+        // Exceptions are terms too, so a policy or a filter can name one.
+        assert_eq!(matched_terms(&e, "*exception*"), ["GCC-exception-3.1"]);
+        assert!(matched_terms(&e, "MIT").is_empty());
+    }
+
+    #[test]
+    fn a_match_on_an_or_branch_reports_itself_optional() {
+        assert_eq!(matched_note(&entry("Apache-2.0 OR MIT", &[]), "MIT"), "matched MIT, optional");
+        assert_eq!(matched_note(&entry("Apache-2.0 AND MIT", &[]), "MIT"), "matched MIT");
+        assert_eq!(matched_note(&entry("MIT", &[]), "Zlib"), "");
+    }
+
+    #[test]
+    fn mismatch_names_the_file_the_id_came_from() {
+        let e = entry("MIT", &[("/usr/share/pkg-licenses/x/COPYING", "ISC")]);
+        assert_eq!(mismatch_why(&e), "ISC in /usr/share/pkg-licenses/x/COPYING");
+        // A declared id is no mismatch, and case is not a difference.
+        assert_eq!(mismatch_why(&entry("MIT", &[("/a", "mit")])), "");
+        // Nor is the grant suffix: declaring "or later" over the bare text of
+        // that license is how every GPL package in the corpus is shipped.
+        assert_eq!(mismatch_why(&entry("GPL-2.0-or-later", &[("/a", "GPL-2.0-only")])), "");
+        // A different license still is one.
+        assert_eq!(
+            mismatch_why(&entry("GPL-2.0-or-later", &[("/a", "LGPL-2.1-only")])),
+            "LGPL-2.1-only in /a"
+        );
+    }
+
+    // The reason the policy goes through the parse: an OR survives a denial
+    // of one branch, an AND does not.
+    #[test]
+    fn a_denial_is_evaluated_over_the_expression_not_the_id_list() {
+        let c = cfg(&["Apache-2.0"], &[], Unknown::Allow);
+        assert!(entry("Apache-2.0 OR MIT", &[]).passes(&c));
+        assert!(!entry("Apache-2.0 AND MIT", &[]).passes(&c));
+        assert!(entry("MIT", &[]).passes(&c));
+    }
+
+    #[test]
+    fn an_allowlist_refuses_what_it_does_not_name() {
+        let c = cfg(&[], &["MIT", "BSD-*"], Unknown::Allow);
+        assert!(entry("MIT AND BSD-3-Clause", &[]).passes(&c));
+        assert!(!entry("MIT AND GPL-2.0-only", &[]).passes(&c));
+    }
+
+    #[test]
+    fn the_unknown_axis_is_separate_from_the_lists() {
+        let deny_unknown = cfg(&[], &[], Unknown::Deny);
+        assert!(!entry("LicenseRef-vendor", &[]).passes(&deny_unknown));
+        assert!(entry("MIT", &[]).passes(&deny_unknown));
+        // With unknown = allow (the default), a LicenseRef passes unless a
+        // list names it.
+        assert!(entry("LicenseRef-vendor", &[]).passes(&cfg(&[], &[], Unknown::Allow)));
+        assert!(!entry("LicenseRef-vendor", &[]).passes(&cfg(&["LicenseRef-*"], &[], Unknown::Allow)));
+    }
+
+    #[test]
+    fn the_refusal_says_which_terms_were_refused() {
+        let c = cfg(&["AGPL-3.0-only"], &[], Unknown::Deny);
+        assert_eq!(refusal(&entry("AGPL-3.0-only", &[]), &c), "denied: AGPL-3.0-only");
+        assert_eq!(
+            refusal(&entry("LicenseRef-x", &[]), &c),
+            "unidentified, and unknown = \"deny\""
+        );
+        assert_eq!(
+            refusal(&entry("LicenseRef-x AND AGPL-3.0-only", &[]), &c),
+            "unidentified, and denied: AGPL-3.0-only"
+        );
     }
 
     // Two subpackages of one build share a key and fold; a differing N-V-R or

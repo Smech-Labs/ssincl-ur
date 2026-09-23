@@ -31,39 +31,11 @@ const INSTALLED: &str = "installed";
 fn path_matches(query: &str, path: &str) -> bool {
     let subject =
         if query.contains('/') { path } else { path.rsplit('/').next().unwrap_or(path) };
-    if query.contains('*') || query.contains('?') {
-        glob_matches(query, subject)
+    if crate::common::glob::is_pattern(query) {
+        crate::common::glob::matches(query, subject)
     } else {
         query == subject
     }
-}
-
-/// `*` (any run of characters, including `/`) and `?` (exactly one) only --
-/// no character classes, no brace expansion. Backtracking on the last star,
-/// so it stays linear in practice and needs no dependency.
-fn glob_matches(pattern: &str, s: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = s.chars().collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let (mut star, mut retry) = (None, 0usize);
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            retry = ti;
-            pi += 1;
-        } else if let Some(s) = star {
-            // The last star swallows one more character and we resume after it.
-            pi = s + 1;
-            retry += 1;
-            ti = retry;
-        } else {
-            return false;
-        }
-    }
-    p[pi..].iter().all(|c| *c == '*')
 }
 
 /// Every path in `m` the query names, in manifest order.
@@ -432,16 +404,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn glob_edges() {
-        assert!(glob_matches("*", ""));
-        assert!(glob_matches("**", "/a/b"));
-        assert!(glob_matches("a*b*c", "axxbyyc"));
-        assert!(!glob_matches("a*b*c", "axxbyy"));
-        assert!(!glob_matches("?", ""));
-        assert!(glob_matches("abc", "abc"));
-        assert!(!glob_matches("abc", "abcd"));
-        // Backtracking: the first star must give ground for the literal tail.
-        assert!(glob_matches("*.so.6", "libc.so.6.so.6"));
-    }
 }

@@ -9,16 +9,27 @@ mod support;
 use support::{fixture_manifest, pkg_bin, write_manifest_canonical};
 
 fn run(state_root: &Path, args: &[&str]) -> Output {
+    run_with_config(state_root, support::empty_config(), args)
+}
+
+fn run_with_config(state_root: &Path, config: &Path, args: &[&str]) -> Output {
     Command::new(pkg_bin())
         .arg("--repos-dir")
         .arg(support::empty_repos_dir())
         .arg("--config")
-        .arg(support::empty_config())
+        .arg(config)
         .arg("--state-root")
         .arg(state_root)
         .args(args)
         .output()
         .expect("spawn pkg")
+}
+
+/// A `/etc/pkg.toml` holding just a `[license]` table.
+fn policy(dir: &Path, body: &str) -> std::path::PathBuf {
+    let p = dir.join("pkg.toml");
+    std::fs::write(&p, format!("[license]\n{body}")).unwrap();
+    p
 }
 
 fn stdout(o: &Output) -> String {
@@ -346,4 +357,201 @@ fn an_empty_machine_lists_nothing_without_pretending_otherwise() {
     let state = tmp.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     assert_eq!(stdout(&run(&state, &["license"])), "(no packages)\n");
+}
+
+#[test]
+fn summary_counts_packages_per_id_and_marks_what_is_only_offered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    install(
+        &state,
+        &[
+            pkg("a", "bin", "MIT", &[]),
+            pkg("b", "bin", "MIT AND Zlib", &[]),
+            // MIT here is a choice, not an obligation.
+            pkg("c", "bin", "Apache-2.0 OR MIT", &[]),
+        ],
+    );
+    let out = run(&state, &["license", "--summary"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = squash(&stdout(&out));
+    assert!(s.contains("MIT 3 (1 optional)\n"), "{s}");
+    assert!(s.contains("Apache-2.0 1 (1 optional)\n"), "{s}");
+    // Zlib is named by exactly one package and binds it.
+    assert!(s.contains("Zlib 1\n"), "{s}");
+    assert!(s.trim_end().ends_with("3 packages, 3 distinct ids, 0 unidentified, 3 without text"), "{s}");
+}
+
+#[test]
+fn match_filters_and_says_what_it_matched() {
+    let (state, _lic, _t) = machine();
+    let out = run(&state, &["license", "--match", "gpl-*"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = squash(&stdout(&out));
+    assert!(s.contains("gzip GPL-3.0-or-later [/bin] (matched GPL-3.0-or-later)"), "{s}");
+    // Case-insensitive and glob, but nothing else comes along.
+    assert!(!s.contains("fontconfig"), "{s}");
+    assert!(!s.contains("tzdata"), "{s}");
+}
+
+#[test]
+fn a_match_on_one_branch_of_an_or_is_reported_optional() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    install(&state, &[pkg("dual", "bin", "Apache-2.0 OR MIT", &[])]);
+    let s = squash(&stdout(&run(&state, &["license", "--match", "MIT"])));
+    assert!(s.contains("(matched MIT, optional)"), "{s}");
+}
+
+#[test]
+fn mismatch_ignores_a_grant_suffix_and_reports_a_different_license() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    install(
+        &state,
+        &[
+            // The ordinary shape: declare the grant, ship the license text.
+            pkg("ordinary", "bin", "GPL-2.0-or-later", &[("/l/COPYING", "GPL-2.0-only")]),
+            pkg("vendored", "bin", "MIT", &[("/l/vendor/LICENSE", "ISC")]),
+        ],
+    );
+    let out = run(&state, &["license", "--mismatch"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = squash(&stdout(&out));
+    assert!(s.contains("vendored MIT [/bin] (ISC in /l/vendor/LICENSE)"), "{s}");
+    assert!(!s.contains("ordinary"), "{s}");
+    assert!(s.trim_end().ends_with("1 of 2 packages"), "{s}");
+}
+
+#[test]
+fn check_without_a_policy_says_so_rather_than_passing() {
+    let (state, _lic, _t) = machine();
+    let out = run(&state, &["license", "--check"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "no [license] policy configured; nothing to check\n");
+}
+
+#[test]
+fn check_exits_nonzero_naming_the_refused_terms() {
+    let (state, _lic, t) = machine();
+    let cfg = policy(t.path(), "deny = [\"gpl-3.0-*\"]\n");
+    let out = run_with_config(&state, &cfg, &["license", "--check"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    let s = squash(&stdout(&out));
+    assert!(s.contains("gzip GPL-3.0-or-later [/bin] (denied: GPL-3.0-or-later)"), "{s}");
+    assert!(!s.contains("fontconfig"), "{s}");
+    assert!(s.trim_end().ends_with("2 of 5 packages violate [license]"), "{s}");
+}
+
+// The reason the policy is evaluated over the parsed expression: an OR
+// survives the denial of one branch.
+#[test]
+fn a_denied_branch_of_an_or_is_not_a_violation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    install(
+        &state,
+        &[
+            pkg("dual", "bin", "Apache-2.0 OR MIT", &[]),
+            pkg("both", "bin", "Apache-2.0 AND MIT", &[]),
+        ],
+    );
+    let cfg = policy(tmp.path(), "deny = [\"Apache-2.0\"]\n");
+    let out = run_with_config(&state, &cfg, &["license", "--check"]);
+    assert_eq!(out.status.code(), Some(1));
+    let s = squash(&stdout(&out));
+    assert!(s.contains("both"), "{s}");
+    assert!(!s.contains("dual"), "{s}");
+    assert!(s.trim_end().ends_with("1 of 2 packages violate [license]"), "{s}");
+}
+
+#[test]
+fn a_clean_check_says_zero_and_exits_zero() {
+    let (state, _lic, t) = machine();
+    let cfg = policy(t.path(), "deny = [\"AGPL-3.0-only\"]\n");
+    let out = run_with_config(&state, &cfg, &["license", "--check"]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert_eq!(stdout(&out), "0 of 5 packages violate [license]\n");
+}
+
+#[test]
+fn unknown_deny_refuses_a_licenseref() {
+    let (state, _lic, t) = machine();
+    let cfg = policy(t.path(), "unknown = \"deny\"\n");
+    let out = run_with_config(&state, &cfg, &["license", "--check"]);
+    assert_eq!(out.status.code(), Some(1));
+    let s = squash(&stdout(&out));
+    assert!(s.contains("tzdata LicenseRef-public-domain [/data] (unidentified, and unknown = \"deny\")"), "{s}");
+    assert!(s.trim_end().ends_with("1 of 5 packages violate [license]"), "{s}");
+}
+
+#[test]
+fn match_narrows_the_check_like_every_other_report() {
+    let (state, _lic, t) = machine();
+    let cfg = policy(t.path(), "unknown = \"deny\"\n");
+    // tzdata is the only unidentified package, and this filter excludes it.
+    let out = run_with_config(&state, &cfg, &["license", "--check", "--match", "GPL-*"]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert_eq!(stdout(&out), "0 of 2 packages violate [license]\n");
+}
+
+#[test]
+fn json_carries_the_decomposition_and_the_check_verdict_rides_the_exit_code() {
+    let (state, _lic, t) = machine();
+    let v: serde_json::Value =
+        serde_json::from_str(&stdout(&run(&state, &["--json", "license", "gzip"]))).unwrap();
+    let p = &v["packages"][0];
+    assert_eq!(p["ids"], serde_json::json!(["GPL-3.0-or-later"]));
+    assert_eq!(p["required"], serde_json::json!(["GPL-3.0-or-later"]));
+
+    let cfg = policy(t.path(), "deny = [\"GPL-3.0-or-later\"]\n");
+    let out = run_with_config(&state, &cfg, &["--json", "license", "--check"]);
+    assert_eq!(out.status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    // A found violation is not a failed command: ok stays true and the
+    // exit code carries the verdict, as check-update does.
+    assert_eq!(v["ok"], true);
+    let pkgs = v["packages"].as_array().unwrap();
+    assert_eq!(pkgs.len(), 2, "{v}");
+    assert_eq!(pkgs[0]["blocked"], serde_json::json!(["GPL-3.0-or-later"]));
+}
+
+#[test]
+fn json_summary_is_its_own_document() {
+    let (state, _lic, _t) = machine();
+    let out = run(&state, &["--json", "license", "--summary"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    let ls = v["licenses"].as_array().unwrap();
+    assert!(ls.iter().any(|l| l["id"] == "MIT" && l["packages"] == 2 && l["optional"] == 0), "{v}");
+    assert_eq!(v["totals"]["packages"], 5);
+    assert_eq!(v["totals"]["unidentified"], 1);
+    assert_eq!(v["totals"]["without_text"], 3);
+}
+
+#[test]
+fn two_reports_at_once_are_refused_by_name() {
+    let (state, _lic, _t) = machine();
+    let out = run(&state, &["license", "--summary", "--unknown"]);
+    assert!(!out.status.success());
+    let e = stderr(&out);
+    assert!(e.contains("--summary, --unknown"), "{e}");
+    assert!(e.contains("ask for one"), "{e}");
+}
+
+#[test]
+fn a_set_report_refuses_a_package_argument() {
+    let (state, _lic, _t) = machine();
+    for flag in ["--summary", "--unknown", "--mismatch", "--check"] {
+        let out = run(&state, &["license", "gzip", flag]);
+        assert!(!out.status.success(), "{flag}");
+        assert!(stderr(&out).contains("takes no package argument"), "{}", stderr(&out));
+    }
+    let out = run(&state, &["license", "gzip", "--match", "MIT"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("already one package"), "{}", stderr(&out));
 }

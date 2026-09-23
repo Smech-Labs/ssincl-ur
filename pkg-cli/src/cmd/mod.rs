@@ -121,6 +121,10 @@ pub struct Ctx {
     /// Top-level `confirm` level from `--config` (`/etc/pkg.toml`): how much
     /// confirmation system-modifying operations need.
     pub confirm: crate::common::confirm::Level,
+    /// `[license]` from `--config` (`/etc/pkg.toml`): which licenses this
+    /// machine accepts. Empty by default, and an empty policy permits
+    /// everything.
+    pub license: crate::common::config::LicenseConfig,
     /// `--yes`: skip the confirmation prompt for this invocation.
     pub assume_yes: bool,
     /// `--collapse`: how far a human listing folds a package's subpackages.
@@ -160,6 +164,7 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
         configured,
         include_subpkgs: config.install.include_subpkgs,
         confirm: config.confirm,
+        license: config.license,
         assume_yes: cli.yes,
         collapse: cli.collapse,
         json: cli.json,
@@ -170,6 +175,10 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
     // its exit code rather than having one inferred from Ok vs Err.
     let outcome = match cli.command {
         Command::CheckUpdate(a) => check_update::run(&ctx, a),
+        // Same reason as check-update: `--check` answers a two-value question
+        // that is not "did the command work", so it owns its exit code rather
+        // than having one inferred from Ok vs Err.
+        Command::License(a) => license::run(&ctx, a),
         other => dispatch_unit(other, &ctx).map(|()| ExitCode::SUCCESS),
     };
     // Raise this machine's rollback floor by whatever the command verified.
@@ -200,6 +209,7 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
     match command {
         // Handled by `dispatch`, which owns the exit code.
         Command::CheckUpdate(_) => unreachable!("check-update is dispatched with its exit code"),
+        Command::License(_) => unreachable!("license is dispatched with its exit code"),
         Command::Install(a) => install::run(ctx, a),
         Command::Remove(a) => remove::run(ctx, a),
         Command::Autoremove(a) => autoremove::run(ctx, a),
@@ -212,7 +222,6 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
         Command::Verify(a) => verify::run(ctx, a),
         Command::Repair(a) => repair::run(ctx, a),
         Command::Info(a) => info::run(ctx, a),
-        Command::License(a) => license::run(ctx, a),
         // Every compose backend needs uid-0 semantics: extraction chowns to
         // 0:0 and sets setuid bits, and the backend then reads those back off
         // the staging tree. Done here rather than in each backend so there is

@@ -980,6 +980,7 @@ mod tests {
             configured: Vec::new(),
             include_subpkgs: Vec::new(),
             confirm: Default::default(),
+            license: Default::default(),
             assume_yes: false,
             collapse: None,
             json: false,

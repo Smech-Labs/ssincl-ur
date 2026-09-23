@@ -196,6 +196,7 @@ impl Fixture {
             configured: Vec::new(),
             include_subpkgs: Vec::new(),
             confirm: Default::default(),
+            license: Default::default(),
             assume_yes: true,
             collapse: None,
             json: false,
