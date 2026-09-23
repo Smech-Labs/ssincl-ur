@@ -15020,8 +15020,9 @@
   }
 
   // Curator decision on an ambiguous scan: the final SPDX aggregate.
-  // The computed value is offered as a canned chip when the scan
-  // produced one (low-confidence case); NOASSERTION never is.
+  // Offered as canned chips: the computed value (never NOASSERTION),
+  // the recipe's own license_hint, and the scan's unbooked
+  // suggestions. A NOASSERTION scan prefills from the license_hint.
   async function licenseScanResolve(s, bookedUnknowns) {
     // Pre-fill = computed aggregate + everything the curator BOOKED
     // from this scan's evidence (each booked unknown points at its
@@ -15064,13 +15065,48 @@
           h("mark", { class: "booked-term", title: "booked this session" }, t),
         ]),
       );
-    const hint = h("div", { class: "resolve-mix" }, mixNode());
-    const canned = [];
-    if (prefill) {
-      canned.push(bookedTerms.length ? { text: prefill, node: mixNode() } : prefill);
+    // What the recipe itself declares. For a NOASSERTION scan it is
+    // the only starting point there is, so it becomes the prefill.
+    const declared = (s.license_hint || "").trim();
+    if (!prefill && declared) prefill = declared;
+    // The scan's own low-confidence suggestions not yet booked: one
+    // chip each, most files first.
+    const suggestionFiles = new Map();
+    for (const u of bookedUnknowns || []) {
+      const sid = (u.suggested_spdx || "").trim();
+      if (sid && !u.resolved_at) {
+        suggestionFiles.set(sid, (suggestionFiles.get(sid) || 0) + (u.occurrences || 1));
+      }
     }
-    if (s.aggregate && s.aggregate !== "NOASSERTION" && s.aggregate !== prefill) {
-      canned.push(s.aggregate);
+    const suggestions = [...suggestionFiles.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([sid]) => sid)
+      .slice(0, 6);
+    const hint = h(
+      "div",
+      { class: "resolve-mix" },
+      mixNode(),
+      declared
+        ? h("div", null, "recipe declares: ", h("span", { class: "mono" }, declared))
+        : h("div", { class: "muted" }, "recipe declares no license_hint on record (re-scan to record it)"),
+    );
+    const canned = [];
+    const offered = new Set();
+    const offer = (item) => {
+      const text = typeof item === "string" ? item : item.text;
+      if (!text || offered.has(text)) return;
+      offered.add(text);
+      canned.push(item);
+    };
+    if (prefill) {
+      offer(bookedTerms.length ? { text: prefill, node: mixNode() } : prefill);
+    }
+    if (s.aggregate && s.aggregate !== "NOASSERTION") offer(s.aggregate);
+    if (declared) {
+      offer({ text: declared, node: h("span", null, "recipe: ", h("span", { class: "mono" }, declared)) });
+    }
+    for (const sid of suggestions) {
+      offer({ text: sid, node: h("span", null, "suggested: ", h("span", { class: "mono" }, sid)) });
     }
     const v = await modalForm({
       title: `resolve license for ${s.recipe}`,
