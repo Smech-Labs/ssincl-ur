@@ -44,7 +44,9 @@ report the result. Promotion is the maintainer's decision.
 Search results carry `source_key`, the canonical path of the recipe
 (`/var/lib/dispatcher/recipes/<registry>/recipes/<pkg>/recipe.toml`).
 The `<registry>` in it is where the package lives, and a change files
-into that same registry. Zero `recipe_name` hits means no recipe exists
+into that same registry. One exception: toolchain recipes appear in
+both `base` and `buildroot`, because `buildroot` is rebased from
+`base` -- file those into `base` only. Zero `recipe_name` hits means no recipe exists
 in any registry.
 
 Reference docs ship with the package:
@@ -214,7 +216,9 @@ before filing. Patches apply with `strip = 1` by default.
   script shebangs. It does **not** see Python imports, QML imports, or
   anything a script execs after a `#!/bin/sh` trampoline -- declare
   those in `extra_requires`. A Python C extension needs both the
-  module's `data` and `lib` subpackages.
+  module's `data` and `lib` subpackages, and a tool using GObject
+  introspection also needs `gobject-introspection/lib` for the typelibs
+  of the libraries it loads.
 - The implicit edge from `bin` to `data` exists; nothing links `lib` to
   `data`. A library whose runtime data (GSettings schemas, a `qmldir`,
   translations) sits in `data` must declare that edge in
