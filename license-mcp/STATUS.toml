@@ -4,6 +4,23 @@ spec = "docs/components/license-mcp.md"
 progress_pct = 100
 last_updated = "2026-09-23"
 notes = """
+2026-09-23 (later): advisory opinions. Migration 0010 `opinions`
+(append-only, keyed on snippet text), POST /unknowns/{id}/opinion
+(Curator, booking SPDX policy via the factored-out
+Journal::canonical_spdx), opinions returned in scan detail and the
+grouped queue. New bin `license-opinion run`: operator-side client on
+a per-user timer (contrib/systemd/user/) that asks `claude -p`
+(tool-less, JSON-schema-validated) about open items of needs_review
+scans and files the answers. Advisory only; nothing books from it.
+dispatch-web shows the opinion first in the book-as picker and as a
+resolve chip. Tried on six live gnome-shell items: $0.05, 6s,
+answers correct where the fuzzy suggestion was wrong.
+
+NOT DONE: the packaged license-mcp recipe installs system units only;
+shipping license-opinion + its user units through the distro needs the
+recipe to install the new bin and contrib/systemd/user/ at the next
+release.
+
 2026-09-23: exact-read tiers for short-form license statements.
 askalono matched whole source files against whole license bodies, so
 a three-line header never scored high: the biggest review group on
