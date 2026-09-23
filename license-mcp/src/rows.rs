@@ -160,6 +160,8 @@ pub struct RetriageReport {
     pub by_spdx_tag: usize,
     /// Answered by the GNU notice grammar.
     pub by_gnu_notice: usize,
+    /// Answered by a verbatim steward-published short-form notice.
+    pub by_standard_notice: usize,
     /// Left queued because the evidence declares two different SPDX
     /// tags. That is a genuine review question, not residue.
     pub left_tag_conflict: usize,

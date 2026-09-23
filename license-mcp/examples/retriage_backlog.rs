@@ -6,8 +6,9 @@
 //! even though a rescan today would never produce them. They are not
 //! awaiting judgment; the parser has the answer.
 //!
-//! Only the SPDX-tag short-circuit and the GNU notice grammar are
-//! replayed -- exact parsers, no corpus state, no scoring. It mints no
+//! Only the SPDX-tag short-circuit and the short-form notice readers
+//! (the standard-notice table and the GNU grammar) are replayed --
+//! exact parsers, no corpus state, no scoring. It mints no
 //! pattern and records no curator decision.
 //!
 //!     cargo run -p license-mcp --example retriage_backlog -- <journal.sqlite>          # dry run
@@ -36,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let apply = mode == "--apply";
     let r = journal.retriage_unresolved(apply)?;
-    let answered = r.by_spdx_tag + r.by_gnu_notice;
+    let answered = r.by_spdx_tag + r.by_standard_notice + r.by_gnu_notice;
 
     println!(
         "{} {} unresolved rows",
@@ -53,6 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         answered as f64 * 100.0 / r.visited.max(1) as f64
     );
     println!("  {:>7} by SPDX tag", r.by_spdx_tag);
+    println!("  {:>7} by standard notice", r.by_standard_notice);
     println!("  {:>7} by GNU notice grammar", r.by_gnu_notice);
     println!(
         "  {:>7} left queued -- no exact parser has an answer",

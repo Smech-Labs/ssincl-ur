@@ -549,9 +549,10 @@ impl Journal {
     /// improves. They are not awaiting judgment -- a rescan today would
     /// never produce them.
     ///
-    /// Only `detect_spdx_tag` and `detect_gnu_notice` are replayed. Both
-    /// are exact parsers with no corpus state and no scoring, so their
-    /// answer does not depend on when they run. The askalono tiers are
+    /// Only `detect_spdx_tag` and `detect_notice` (the standard-notice
+    /// table plus the GNU grammar) are replayed. All are exact parsers
+    /// with no corpus state and no scoring, so their answer does not
+    /// depend on when they run. The askalono tiers are
     /// deliberately excluded: they score against a corpus that changes,
     /// so replaying them is a different operation with a different risk.
     ///
@@ -566,9 +567,13 @@ impl Journal {
         {
             let mut stmt = self
                 .conn
-                .prepare("SELECT id, snippet FROM unknowns WHERE resolved_at IS NULL")?;
+                .prepare("SELECT id, label, snippet FROM unknowns WHERE resolved_at IS NULL")?;
             let mapped = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
             })?;
             for row in mapped {
                 rows.push(row?);
@@ -581,7 +586,7 @@ impl Journal {
         };
         let tx = self.conn.unchecked_transaction()?;
         let now = now_rfc3339(&tx)?;
-        for (id, snippet) in rows {
+        for (id, label, snippet) in rows {
             // Tag first: it is the ladder's own order, and a declared
             // tag outranks anything inferred from the notice text.
             let (tier, spdx) = match crate::spdx_tag::detect_spdx_tag(snippet.as_bytes()) {
@@ -593,8 +598,12 @@ impl Journal {
                     continue;
                 }
                 crate::spdx_tag::SpdxTagOutcome::None => {
-                    match crate::gnu_notice::detect_gnu_notice(snippet.as_bytes()) {
-                        Some(expr) => ("gnu_notice", expr),
+                    let notice = crate::notice::notice_applies(&label)
+                        .then(|| crate::notice::detect_notice(snippet.as_bytes()))
+                        .flatten();
+                    match notice {
+                        Some((crate::notice::NoticeKind::Gnu, expr)) => ("gnu_notice", expr),
+                        Some((crate::notice::NoticeKind::Standard, expr)) => ("standard_notice", expr),
                         None => {
                             report.left_unanswered += 1;
                             continue;
@@ -604,6 +613,7 @@ impl Journal {
             };
             match tier {
                 "spdx_tag" => report.by_spdx_tag += 1,
+                "standard_notice" => report.by_standard_notice += 1,
                 _ => report.by_gnu_notice += 1,
             }
             *report.by_spdx.entry(spdx.clone()).or_default() += 1;
@@ -2055,6 +2065,27 @@ See the accompanying LICENSE file for the full text.
         let open = j.list_unresolved_unknowns().unwrap();
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].label, "odd.c");
+    }
+
+    #[test]
+    fn retriage_books_standard_notices_but_not_history_documents() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let mpl = "/* This Source Code Form is subject to the terms of the Mozilla Public\n \
+                   * License, v. 2.0. If a copy of the MPL was not distributed with this\n \
+                   * file, You can obtain one at http://mozilla.org/MPL/2.0/. */";
+        j.insert_unknown(&scan_id, "nss/lib/cert.c", mpl, None, None).unwrap();
+        j.insert_unknown(&scan_id, "cpio/NEWS", "* Licensed under the GPLv3.", None, None)
+            .unwrap();
+
+        let r = j.retriage_unresolved(true).unwrap();
+        assert_eq!(r.by_standard_notice, 1);
+        assert_eq!(r.by_gnu_notice, 0);
+        assert_eq!(r.left_unanswered, 1);
+        assert_eq!(r.by_spdx.get("MPL-2.0"), Some(&1));
+        let open = j.list_unresolved_unknowns().unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].label, "cpio/NEWS");
     }
 
     #[test]
