@@ -2,8 +2,40 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/license-mcp.md"
 progress_pct = 100
-last_updated = "2026-09-05"
+last_updated = "2026-09-23"
 notes = """
+2026-09-23: exact-read tiers for short-form license statements.
+askalono matched whole source files against whole license bodies, so
+a three-line header never scored high: the biggest review group on
+the live queue was MPL-2.0's Exhibit A alone, 195,276 files.
+
+New: notice.rs (verbatim steward-published notices -- MPL-2.0 A/B,
+MPL-1.1 and the tri-license, Apache appendix/ASF/OpenSSL 3, LLVM,
+OpenSSL, the Rust Apache-2.0 OR MIT dual and the bytecodealliance
+triple); the GNU grammar rewritten to read any grant phrasing, bare
+GPL/LGPL/AGPL abbreviations, versions before or after the family, and
+GnuPG's "terms of either" dual; manifest.rs (Cargo/npm/PEP 639
+declared license, trusted like a tag). New sources standard_notice and
+manifest. Re-triage replays the notice tier. Aggregate: OR terms are
+parenthesized; a manifest declaration absorbs its alternatives'
+license texts. Reference lookup resolves expressions, legacy `+` ids,
+case, and deprecated_ copies.
+
+Measured with examples/measure_notice_groups over the stored full
+evidence of the latest scan of 1156 recipes: 49.3% of 284k queued
+files answered; on the whole queue dump (878k files, heads only)
+39.1%. Every curator booking it answers agrees except three where the
+curator was wrong (flex gettext.h is Library GPL; two Google Apache
+headers booked FSL-1.1-ALv2). Abstentions added from that audit:
+negated grants (samba), unreadable second grant, a non-GNU license
+beside a GNU one, dual phrasing around one GNU grant, a snippet cut
+inside "or (at y", and history documents (NEWS/ChangeLog).
+
+NOT DONE HERE -- deploy + backlog: license-api needs a rebuild and
+restart; then `retriage_backlog <journal>` (dry run, then --apply,
+as the dispatch user) and `designer license-gaps
+--rescan-needs-review` to re-verdict the open review queue.
+
 2026-09-05: quality-only simplification pass (the workspace sweep). 14
 commits, 466a2129..58f0bc98, production code only. 299 tests green
 before and after -- none added, removed, weakened or ignored, checked
