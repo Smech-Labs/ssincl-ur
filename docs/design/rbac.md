@@ -23,7 +23,8 @@ The authorization primitives are already built, but for the
 dispatcher pipeline, not for designer approvals.
 
 - **`autobuilder-api/src/auth.rs`** defines `Role`
-  (`Viewer / Operator / Admin / Signer`, exactly one per token),
+  (`Viewer / Operator / Submitter / Curator / Admin / Signer /
+  Tester`, exactly one per token),
   `Scope` (glob patterns over registries + stage-repos), and
   `TokenClaims` (`sub`, `role`, `scope`, `iat`, `exp`, `aud`).
 - **Tokens are PASETO v4 public**, verified -- never minted -- by
@@ -62,7 +63,8 @@ distinct role rather than overloading `Operator`.
 | -------- | ----------- | --------------------------------------------------------- |
 | viewer   | both        | read everything; make no decisions                        |
 | operator | dispatcher  | viewer + submit/cancel jobs, refresh registries           |
-| curator  | designer    | viewer + recipe-level approvals + author candidate rules  |
+| submitter | designer   | viewer + author and build inside closures it created      |
+| curator  | designer    | submitter + recipe-level approvals + author candidate rules |
 | admin    | both        | curator + operator + rule lifecycle + token/user mgmt     |
 | signer   | machine     | sign manifests (unchanged, machine-only)                  |
 | tester   | machine     | publish image test results; nothing else                  |
@@ -77,6 +79,12 @@ The split between `curator` and `admin` for designer work follows
   candidate to curated, graduating a classification rule into a
   mutation rule, or retiring a curated rule. These change how
   designer behaves unsupervised, so they sit at the higher gate.
+
+A **submitter** sits below curator: it writes recipes and drives
+builds, but it decides nothing. It is the credential for an
+unattended authoring agent, where a curator token would let the agent
+approve its own work. What it may touch is bounded by
+[closure ownership](#closure-ownership), not only by role.
 
 `tester` is the credential of one test host. Like `signer` it is
 orthogonal: it implies no other role and no other role implies it, and
@@ -96,15 +104,31 @@ Every designer decision point mapped to its minimum role. Operation
 names are the designer-mcp tool names; the new HTTP API exposes the
 same set (see [Topology](#topology)).
 
+"Own" means the operation's closure is one the token's `sub` created;
+see [Closure ownership](#closure-ownership). A curator or admin is
+never subject to the ownership check.
+
 | Operation                          | Min role | Rationale                                          |
 | ---------------------------------- | -------- | -------------------------------------------------- |
 | `*_list`, `*_inspect`, `journal_query` | viewer | read-only projections                          |
-| `proposal_decide` (approve/reject/withdraw) | curator | tier-2 promotion gate; recipe-level only  |
+| `recipe_lint`, recipe format / complete | viewer | pure functions of the submitted text          |
+| `closure_create`, `rust_plan`, seed-from-url | submitter | the new closure is the caller's own     |
+| `candidate_submit`, candidate save, `redo` | submitter, own | writes a candidate; reopens a same-name target |
+| `closure_pause` / `closure_resume` / `closure_reap` | submitter, own | scheduling and disk, no decision |
+| `closure_abandon` without `force`  | submitter, own | refuses a closure holding staged members     |
+| `closure_abandon` with `force`     | curator  | discards staged acceptances a curator made         |
+| `target_retry`, `seed_attach_upstream` | submitter, own | rebuild; no decision                      |
+| `block_resolve` retry / try_mutation / propose_rule | submitter, own | a rebuild, or one mutation to a candidate |
+| `block_resolve` abandon            | curator  | gives up on a target                               |
+| `rule_propose`                     | submitter | creates a *candidate* rule (inert)                |
+| `proposal_decide` withdraw         | submitter, own | retracts the caller's own proposal           |
+| `proposal_decide` approve / reject | curator  | tier-2 promotion gate; recipe-level only           |
 | `suggestion_accept` / `suggestion_reject` | curator | dependency triage; recipe-level           |
+| test verdict decide                | curator  | a verdict on a built image                         |
+| `closure_flush`, stage mode, `revert_staged` | curator | promotion and its undo                   |
+| `target_abandon`, `target_revert_accept` | curator | give up on, or undo, a decided target        |
 | `curation_rule_add` / `curation_rule_retire` | curator | deny-list curation policy              |
-| `block_resolve` retry / try_mutation / abandon | curator | recipe-level or give-up; no autonomy change |
-| `block_resolve` propose_rule       | curator  | creates a *candidate* rule (inert) + one mutation  |
-| `rule_propose`                     | curator  | creates a *candidate* rule (inert)                 |
+| license scan resolve               | curator  | a compliance decision                              |
 | `rule_promote`                     | admin    | candidate -> curated: rule now fires autonomously  |
 | `rule_graduate`                    | admin    | classification -> mutation: autonomous recipe edits |
 | `rule_retire`                      | admin    | changes curated autonomous behavior                |
@@ -113,7 +137,34 @@ same set (see [Topology](#topology)).
 The dividing line is crisp: **curators author and decide; admins
 control what runs unattended.** A curator can propose a rule and
 apply its mutation once to unblock a target, but only an admin can
-let that rule fire across the corpus.
+let that rule fire across the corpus. Below both, **submitters write
+and build but never decide**: nothing a submitter can do moves a
+package toward a signed repo, and nothing it can do undoes a decision
+someone else made.
+
+## Closure ownership
+
+`closures.created_by` holds the `sub` of the token whose request
+created the closure. Every designer-api path that can create one --
+`closure_create`, `rust_plan`, seed-from-url, `redo` -- stamps it, for
+every role. Closures created outside designer-api (the CLI, the
+runner, the watchers' bump closures) and every closure predating the
+column carry `NULL` and belong to no one.
+
+A submitter's write must land in a closure it owns, or in one the same
+request creates. Ownership reaches the other rows through their
+closure: a target through `targets.closure_id`, a proposal through its
+target, a block through its target or closure.
+
+The scope is every write, not only the two withdraw-style ones,
+because writing into a closure is enough to undo a decision in it: a
+candidate save or submit onto a `proposed` target withdraws its
+proposal, a redo reopens a same-name target in any state, promoted
+included, and a redo revives an abandoned closure. Reads are not scoped; a submitter
+sees everything a viewer does.
+
+A refusal is a `403` naming the closure and its owner, so an agent
+reports it instead of retrying.
 
 ## Scope semantics
 
