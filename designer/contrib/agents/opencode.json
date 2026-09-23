@@ -1,0 +1,44 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": ["/usr/share/dispatcher/agents/AGENTS.md"],
+  "mcp": {
+    "designer": {
+      "type": "local",
+      "command": ["/usr/bin/designer-mcp", "serve"],
+      "enabled": true,
+      "timeout": 15000
+    },
+    "upstream-resolver": {
+      "type": "local",
+      "command": ["/usr/bin/upstream-resolver-mcp", "serve"],
+      "enabled": true,
+      "timeout": 15000
+    }
+  },
+  "tools": {
+    "designer_block_list": false,
+    "designer_closure_list": false,
+    "designer_closure_test_diff": false,
+    "designer_curation_rule_*": false,
+    "designer_rule_*": false,
+    "designer_rust_plan": false,
+    "designer_seed_attach_upstream": false,
+    "designer_suggestion_*": false,
+    "designer_target_abandon": false,
+    "designer_target_revert_accept": false
+  },
+  "permission": {
+    "bash": {
+      "*": "ask",
+      "sudo *": "deny",
+      "curl *": "allow",
+      "tar *": "allow",
+      "diff *": "allow",
+      "patch *": "allow",
+      "ls *": "allow",
+      "cat *": "allow",
+      "grep *": "allow",
+      "find *": "allow"
+    }
+  }
+}
