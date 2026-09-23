@@ -1159,7 +1159,7 @@ mod tests {
         // askalono_custom (not no_match).
         let j = fresh();
         let header = "Permission is hereby granted, free of charge, to anyone obtaining this file \
-                      to use, modify and redistribute the software under the terms of the GPL-3.0 license. \
+                      to use, modify and redistribute the software under the terms of the Frobnitz license. \
                       The software is provided as-is with no warranty of any kind, express or implied.";
         let id = insert(&j, header, "GPL-3.0");
         j.promote_pattern(&id, "alice", None).unwrap();
@@ -1249,7 +1249,7 @@ mod tests {
         // file; observe hit_count went from 0 to 1.
         let j = fresh();
         let header = "Permission is hereby granted, free of charge, to anyone obtaining this file \
-                      to use, modify and redistribute the software under the terms of the GPL-3.0 license. \
+                      to use, modify and redistribute the software under the terms of the Frobnitz license. \
                       The software is provided as-is with no warranty of any kind, express or implied.";
         let id = insert(&j, header, "GPL-3.0");
         j.promote_pattern(&id, "alice", None).unwrap();
