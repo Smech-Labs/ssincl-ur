@@ -14,9 +14,11 @@ contrib/agents:
   'find contrib/agents -type f | while read -r f; do install -Dm644 "$f" "$DESTDIR/usr/share/dispatcher/agents/${f#contrib/agents/}"; done',
   'for d in recipes naming systemd-units dependency-kinds; do install -Dm644 "../docs/design/$d.md" "$DESTDIR/usr/share/doc/dispatcher/$d.md"; done',
 Also 9a1a7086: attempt_log_tail honours `bytes` over designer-api (was
-always 4096). Open: recipe_fmt.rs SECTION_ORDER lacks `package`, so fmt
-splices [package]/[env] into a [[classify.prepend]] run and is not
-idempotent.
+always 4096). 8fb3ffe3: fmt emits the recipes.md section order (rust,
+check, package were missing; nested tables now follow their parent).
+Measured on the 801 staged recipes in the repo: 437 newly "would
+reformat", 322 of them rust-*; nothing gates on it and promotion
+canonicalizes, so the reorder lands once per recipe.
 
 2026-09-23 (submitter role, approved by the maintainer): designer-api
 routes that author or build drop from curator to the new `submitter`

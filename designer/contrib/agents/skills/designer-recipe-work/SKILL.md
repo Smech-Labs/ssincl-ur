@@ -131,8 +131,7 @@ original block and your closure.
 
    It returns `clean`, a `diff`, the formatter's `canonical` text and
    semantic `diagnostics`. Take `canonical` as the section order, then
-   fix every error diagnostic. Warnings are advice. (See the formatter
-   caveat under "Pitfalls".)
+   fix every error diagnostic. Warnings are advice.
 
 5. **File it** (the staging dir is read on your side and sent as
    content):
@@ -281,12 +280,11 @@ before filing. Patches apply with `strip = 1` by default.
 
 **The formatter**
 
-- `recipe_lint`'s `canonical` output currently splices `[package]` and
-  `[env]` into the middle of a `[[classify.prepend]]` run, and is not
-  stable on a second pass. If your recipe has both, keep the sections
-  in the order `recipes.md` gives, accept the resulting format
-  diagnostic, and mention it in your report rather than fighting the
-  formatter.
+- `recipe_lint`'s `canonical` output is the section order to use. Many
+  canonical recipes predate the current order (a `[rust]` section
+  after `[probes]`, a `[check]` after `[env]`), so a recipe you start
+  from may lint as "would reformat" before you change anything. Take
+  the `canonical` text; the reorder is expected.
 
 ## Reference packaging
 
