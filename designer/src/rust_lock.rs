@@ -463,20 +463,21 @@ impl CrateNames {
         dir.join("recipe.toml").is_file().then_some(dir)
     }
 
-    /// Every registry crate library that links one of `rehashed`, directly or
-    /// through another consumer. The token is a Merkle hash, so a consumer
-    /// that rebuilds moves its own token and strands its consumers in turn.
-    /// Binaries link statically and carry no rustlib requires, so only
-    /// `rust-*` recipes are walked.
+    /// Every registry recipe that links one of `rehashed`, directly or
+    /// through another consumer. The token is a Merkle hash, so a crate
+    /// library that rebuilds moves its own token and strands its consumers in
+    /// turn. A binary links statically but still records each crate's exact
+    /// hash as a rustlib require, so it is stranded too -- loupe, pkg,
+    /// dispatch -- but nothing links a binary, so the walk stops there.
     pub fn rustlib_consumers(&self, rehashed: &BTreeSet<String>) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         let mut frontier: Vec<&str> = rehashed.iter().map(String::as_str).collect();
         while let Some(dep) = frontier.pop() {
             for (name, (host_only, needed)) in &self.deps {
-                if name.starts_with("rust-")
-                    && !rehashed.contains(name)
+                if !rehashed.contains(name)
                     && host_only.iter().chain(needed).any(|e| e == dep)
                     && out.insert(name.clone())
+                    && name.starts_with("rust-")
                 {
                     frontier.push(name);
                 }
@@ -690,12 +691,13 @@ pub fn plan_diff(
         .collect();
     for consumer in names.rustlib_consumers(&rehashed) {
         let Some((version, have)) = names.current(&consumer) else { continue };
+        let crate_name = consumer.strip_prefix("rust-").unwrap_or(&consumer).to_string();
         match entries.iter_mut().find(|e| e.name == consumer) {
             Some(e) if e.change == PlanChange::Unchanged => e.change = PlanChange::AbiUp,
             Some(_) => {}
             None => entries.push(PlanEntry {
                 name: consumer.clone(),
-                crate_name: consumer.trim_start_matches("rust-").to_string(),
+                crate_name,
                 version: version.to_string(),
                 release: names.release_for(&consumer, version, release),
                 registry_version: Some(version.to_string()),
@@ -1824,8 +1826,28 @@ mod tests {
         assert_eq!(e("rust-hmac").change, PlanChange::AbiUp);
         assert_eq!(e("rust-hmac").release, 3);
         assert_eq!(e("rust-pbkdf2").change, PlanChange::AbiUp);
-        // A binary links statically and carries no rustlib requires.
-        assert!(!diff.entries.iter().any(|e| e.name == "hashtool"));
+        // A binary records the exact hash as a rustlib require too.
+        assert_eq!(e("hashtool").change, PlanChange::AbiUp);
+        assert_eq!(e("hashtool").crate_name, "hashtool");
+    }
+
+    #[test]
+    fn the_consumer_walk_stops_at_a_binary() {
+        // Nothing links a binary, so a recipe that names one in its
+        // build_deps (a C package building against a tool) is not stranded.
+        let td = feature_gap_registry();
+        let dir = td.path().join("recipes/uses-hashtool");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            "[recipe]\nname = \"uses-hashtool\"\nversion = \"1\"\nrelease = 1\n\n\
+             [build_deps]\nneeded = [\"hashtool\"]\n",
+        )
+        .unwrap();
+        let names = CrateNames::load(td.path());
+        let got = names.rustlib_consumers(&BTreeSet::from(["rust-sha2".to_string()]));
+        assert!(got.contains("hashtool"));
+        assert!(!got.contains("uses-hashtool"), "{got:?}");
     }
 
     #[test]

@@ -264,7 +264,7 @@ To drop the whole thing, `closure_abandon`.
 | `version-up` | yes | registry has this line at an older version | no |
 | `release-up` | yes | same version, re-filed at `release + 1` | no |
 | `feature-up` | yes | same version, but the canonical build lacks features this lock needs; re-cut at `release + 1` with the union | **read these** -- each one rehashes a shared crate |
-| `abi-up` | yes | a registry crate library that links a `feature-up`, directly or transitively; its canonical recipe re-filed verbatim at `release + 1` | check the count -- this is the wave a feature-up costs |
+| `abi-up` | yes | a registry package that links a `feature-up` -- a crate library directly or transitively, or a binary, which records the exact hash too; its canonical recipe re-filed verbatim at `release + 1` | check the count -- this is the wave a feature-up costs |
 | `downgrade` | yes | older than the registry, filed anyway -- only the root and workspace members | **read these** -- is this the release you meant? |
 | `unchanged` | no | registry already at exactly this version, with every feature the lock needs | no |
 | `superseded` | no | registry carries this line at a **newer** version | no; the lock is a lower bound |
