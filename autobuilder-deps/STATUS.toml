@@ -2,8 +2,21 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/autobuilder-deps.md"
 progress_pct = 95
-last_updated = "2026-09-12"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: from the pre-release review
+(review-reports/2026-09-24/autobuilder-deps/).
+StageIncompatible now names the build stage and the dep's whole range
+(it used to compare the dep's stage_max with the recipe's stage_min,
+which was false in either direction). DuplicateSetName replaces the
+borrowed pkg_set NameCollision message for two set files that claim one
+name. read_recipe_toml has direct tests.
+Open: FIX-1, a host_only cycle hard-errors in order(). It needs a
+maintainer decision: docs/components/autobuilder-deps.md says any cycle
+is a bug, while docs/design/dependency-kinds.md says host_only edges
+relax. Only the manual full-registry dispatch reaches order(). FIX-4:
+the component doc still says "Not started" (docs lane).
+
 2026-09-12: RegistryHeader loses `seed` and `stage_max`. Neither was
 read anywhere; the build floor has come from the stage repo `kind` since
 the Seed/Buildroot split. This is a breaking pub-field removal, taken
