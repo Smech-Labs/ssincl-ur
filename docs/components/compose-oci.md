@@ -1,55 +1,87 @@
 # compose-oci
 
 **Layer:** Composition
-**Sizing:** M (~4 weeks)
-**Status:** Not started
+**Status:** Implementing (~80%); `api_stable = false`. See [`STATUS.toml`](../../compose-oci/STATUS.toml).
 
 ## Purpose
 
-Produces an OCI-spec-compliant container image from a package closure or a stack of slices. Per-slice layer when sourced from slices; merged single layer when composing from a flat package set.
+Produces an OCI-spec-compliant container image from a package closure or a stack of slices. Per-slice layer when sourced from slices; merged single layer when composing from a flat package set. Only the merged mode is implemented.
 
 ## Position in architecture
 
-- **Depends on:** compose-core, compose-slice (for slice -> layer conversion), triggers-runner.
-- **Depended on by:** pkg-cli, repo-server (for OCI registry hosting).
+- **Depends on:** compose-core (the `Composer` pipeline, `extract_closure`, `record_installed`, `run_prebake_triggers`), pkg-install (`PayloadStore`), pkg-resolve (`RepoIndex`); externals `tar`, `sha2`, `serde_json`. compose-slice is not a dependency: `Merged` needs nothing from it, and `PerSlice` would bring it back. triggers-runner is reached only through compose-core.
+- **Depended on by:** pkg-cli (`pkg compose oci` and the `[oci]` composition descriptor route). repo-server does not consume it; there is no registry hosting.
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
-pub struct OciComposer {
-    pub layout: OciLayout,            // PerSlice | Merged
-    pub registry_target: Option<RegistryRef>,
+pub enum OciLayout { PerSlice, Merged }
+pub struct RegistryRef(pub String);            // placeholder, never read
+pub struct OciImage { pub path: PathBuf }      // image-layout directory
+
+pub struct OciComposer<'r, 's> {
+    pub layout: OciLayout,
+    pub registry_target: Option<RegistryRef>,  // unread
+    pub spec: ImageSpec,
+    /* staging_dir, output, payload seam */
+}
+impl OciComposer<'_, '_> { pub fn output_path(&self) -> &Path; }
+impl Composer for OciComposer<'_, '_> { /* write_files, apply_drops, run_triggers, finalize */ }
+
+pub fn open_at<'r, 's>(staging_dir: &Path, output: &Path, layout: OciLayout,
+                       repo: &'r RepoIndex, store: &'s dyn PayloadStore)
+    -> Result<OciComposer<'r, 's>, Error>;
+pub fn open(layout: OciLayout) -> OciComposer<'static, 'static>;  // no seam: every pipeline method fails NoSeam
+
+pub struct ImageSpec { architecture, os, env, cmd, labels, ref_name }  // Default: amd64, linux, /bin/bash, "latest"
+pub fn oci_arch(machine: &str) -> &str;        // x86_64 -> amd64, aarch64 -> arm64
+pub fn read_layer_digest(root: &Path) -> Result<String, Error>;
+pub struct Blob { pub digest: String, pub size: u64 }
+
+pub fn write_image(image: &OciImage, dest: &Path) -> Result<(), Error>;  // deterministic tar of the layout (oci-archive)
+pub fn push(image: &OciImage, registry: &RegistryRef) -> Result<(), Error>;  // always Error::Unimplemented
+
+pub mod bundle {
+    pub struct BundleSpec { args, env, cwd, hostname, terminal, rootless }
+    pub fn unpack(image_root: &Path, layer_digest: &str, bundle: &Path, spec: &BundleSpec)
+        -> Result<PathBuf, Error>;             // image layout -> runtime bundle (config.json + rootfs/)
 }
 
-pub fn open(layout: OciLayout) -> OciComposer;
-
-impl Composer for OciComposer { /* ... */ }
-
-pub fn write_image(image: &OciImage, dest: &Path) -> Result<(), Error>;
-pub fn push(image: &OciImage, registry: &RegistryRef) -> Result<(), Error>;
+pub enum Error { Unimplemented, NoSeam, UnsupportedLayout, Io, Json,
+                 OutputInsideStaging, NonUtf8Path }
+pub use pkg_install::PayloadStore;
+pub use pkg_resolve::RepoIndex;
 ```
+
+`open_at` replaces the planned `open(layout)`: a closure carries manifest references, not payload bytes, so extraction needs the `repo` + `PayloadStore` seam that compose-slice and compose-fhs use. `finalize` writes an OCI image-layout directory (`oci-layout`, `index.json`, `blobs/sha256/`) at `output`.
+
+Not implemented: `PerSlice` layout (refused at `open_at` with `Error::UnsupportedLayout`), `push`, and any use of `registry_target`.
 
 ## Key invariants
 
-- Output validates against the OCI image-spec.
-- Triggers pre-baked during composition.
-- Per-slice layer mode: each slice maps to one OCI layer; layer hashes match slice hashes.
-- Merged mode: single layer for the whole closure.
+- Output is an OCI image layout: every blob filename equals the sha256 of its own bytes; index -> manifest -> config resolve to real blobs; mediaTypes are the OCI v1 ones. Conformance is checked structurally and by a real runtime (crun), not by an independent validator.
+- The layer is uncompressed (`application/vnd.oci.image.layer.v1.tar`), so the layer descriptor digest and the config `diff_id` are the same value.
+- Deterministic: the layer tar has fixed mtime, uid/gid 0, empty owner names, entries sorted by path (parents before children); permission bits are carried over. The config omits `created`. The same closure composes to the same manifest digest and a byte-identical `index.json`.
+- Device nodes, fifos and sockets are not put in the layer; the runtime supplies `/dev`. Non-UTF-8 staged paths are refused.
+- The package database (`var/lib/pkg/installed/`) is recorded before prebake and lives inside the layer, so `pkg` in the container sees its own packages.
+- Triggers are pre-baked during composition (`TriggerMode::Prebake`) over the staged tree, so their caches are inside the layer digest. An `Online` request is a no-op.
+- `output` must not be inside `staging_dir`; `open_at` refuses it.
+- `PerSlice` is refused by name rather than silently composed as `Merged`. The planned "layer hashes match slice hashes" invariant is unanswered: slice digests are over erofs bytes, OCI layer digests over tar bytes.
 
 ## Test requirements
 
 - **Unit:** layout selection, manifest emission, layer ordering.
-- **Spec conformance:** validate output against OCI image-spec.
-- **Integration:** run image via podman; verify container starts and expected files present.
+- **Spec conformance:** structural checks of the layout (blob digests, descriptor resolution, diff_id). No OCI validator (skopeo, oci-image-tool) is packaged -- both are Go.
+- **Integration:** run the image under a real OCI runtime; verify the container starts and expected files are present. crun stands in for podman (Go, unpackageable here); podman shells out to the same runtime. `tests/runtime.rs` is gated on `COMPOSE_OCI_IMAGE` and `COMPOSE_OCI_CRUN` and skips without them.
 
 ## Acceptance criteria for MVP
 
-- [ ] Compose OCI image from a closure; podman run succeeds.
-- [ ] Compose OCI image from a slice stack (per-slice layer mode); podman run succeeds.
-- [ ] Output validates against OCI spec.
-- [ ] Coverage >=90%.
+- [x] Compose OCI image from a closure; a real runtime runs it (crun: a shell and `pkg --version` inside `container-base`).
+- [ ] Compose OCI image from a slice stack (per-slice layer mode); runtime run succeeds.
+- [ ] Output validates against OCI spec with an independent validator (structural checks only today).
+- [ ] Coverage >=90% (measured 88.5% lines, 80.3% regions, 2026-09-24).
 
 ## References
 
 - OCI image spec: https://github.com/opencontainers/image-spec
-- skopeo for spec validation.
+- OCI runtime spec (bundle format): https://github.com/opencontainers/runtime-spec
