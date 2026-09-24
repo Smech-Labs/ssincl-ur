@@ -423,3 +423,19 @@ fn a_different_installed_build_is_a_pending_restart() {
     u.build.installed = None;
     assert_eq!(u.version(), ("?".to_string(), services::Certainty::Unknown));
 }
+
+#[test]
+fn unit_files_are_listed_without_templates() {
+    let out = "dispatcher.service                 enabled  enabled\n\
+               getty@.service                     enabled  enabled\n\
+               upstream-resolver-api.service      enabled  enabled\n\
+               dispatch-repo-mirror.timer         enabled  enabled\n";
+    assert_eq!(
+        services::parse_unit_files(out),
+        [
+            "dispatcher.service",
+            "upstream-resolver-api.service",
+            "dispatch-repo-mirror.timer"
+        ]
+    );
+}

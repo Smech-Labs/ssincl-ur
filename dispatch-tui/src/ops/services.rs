@@ -332,18 +332,52 @@ pub fn units() -> Result<Vec<Unit>, Error> {
     Ok(units)
 }
 
+/// A glob only matches units systemd holds in memory, and a stopped unit
+/// nothing references is unloaded: it vanished from the list and could not
+/// be started again from here. Naming every installed unit file loads it.
 fn discover() -> Result<Vec<String>, Error> {
-    let out = systemctl(&[
-        "*.service".to_string(),
-        "*.timer".to_string(),
-        "--property=Id,Description".to_string(),
-        "--no-pager".to_string(),
-    ])?;
-    Ok(parse_show(&out)
+    let mut args = vec!["*.service".to_string(), "*.timer".to_string()];
+    args.extend(parse_unit_files(&list_unit_files()?));
+    args.push("--property=Id,Description".to_string());
+    args.push("--no-pager".to_string());
+    let mut ids: Vec<String> = parse_show(&systemctl(&args)?)
         .into_iter()
         .filter(|u| u.description.starts_with(MARKER))
         .map(|u| u.id)
-        .collect())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
+fn list_unit_files() -> Result<String, Error> {
+    let out = Command::new("systemctl")
+        .args([
+            "list-unit-files",
+            "--type=service,timer",
+            "--no-legend",
+            "--no-pager",
+            "--plain",
+        ])
+        .output()
+        .map_err(|e| Error::io(Path::new("systemctl"), e))?;
+    if !out.status.success() {
+        return Err(Error::refused(format!(
+            "systemctl list-unit-files failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Unit names from `systemctl list-unit-files`, less templates: `foo@.service`
+/// is not a unit `show` can load.
+pub fn parse_unit_files(out: &str) -> Vec<String> {
+    out.lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|n| !n.contains("@."))
+        .map(str::to_string)
+        .collect()
 }
 
 fn systemctl(args: &[String]) -> Result<String, Error> {
