@@ -801,6 +801,7 @@ fn containment_candidate(sub: &Submission<'_>) -> bool {
         .to_ascii_lowercase();
     const DOC_NAMES: &[&str] = &[
         "license", "licence", "copying", "notice", "copyright", "legal", "readme",
+        "attribution",
     ];
     let doc_shaped = DOC_NAMES.iter().any(|n| base.contains(n));
     if !doc_shaped && sub.bytes.len() > CONTAINMENT_SMALL_FILE_BYTES {
