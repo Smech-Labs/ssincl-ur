@@ -163,17 +163,49 @@ pub fn emit(
     Ok(())
 }
 
+/// The licence report beside a composed artifact.
+///
+/// Beside the SBOM rather than inside it: the SBOM states every declared
+/// expression exactly, in a format an auditor's tooling already reads, and
+/// bending it to also carry per-file scanner evidence would be bending a
+/// standard to hold something it does not model. Two documents, each saying
+/// one thing well.
+pub fn emit_licenses(
+    ctx: &Ctx,
+    wanted: bool,
+    kind: &str,
+    artifact: &Path,
+    manifests: &[(PackageId, Manifest)],
+) -> Result<(), Error> {
+    if !wanted {
+        return Ok(());
+    }
+    let name = artifact
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| artifact.display().to_string());
+    let body = crate::cmd::license::composition_report(kind, &name, manifests);
+    let mut path = artifact.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    path.push(".licenses.json");
+    let path = artifact.with_file_name(path);
+    write_document(&path, &body)?;
+    if !ctx.json {
+        println!("  licenses: {}", path.display());
+    }
+    Ok(())
+}
+
 /// A device target publishes no file, so there is nowhere beside it to put a
 /// sidecar. Refused early, before a multi-minute compose, rather than
 /// discovered at the end.
-pub fn refuse_device_target(formats: &[String]) -> Result<(), Error> {
-    if formats.is_empty() {
+pub fn refuse_device_target(formats: &[String], licenses: bool) -> Result<(), Error> {
+    if formats.is_empty() && !licenses {
         return Ok(());
     }
     Err(Error::Sbom(
-        "--sbom writes a document beside the artifact, and a --target device publishes no \
-         file. Compose to --output and write the device from that, or run `pkg sbom` \
-         against the installed system once it boots"
+        "--sbom and --licenses write a document beside the artifact, and a --target device \
+         publishes no file. Compose to --output and write the device from that, or run \
+         `pkg sbom` against the installed system once it boots"
             .to_string(),
     ))
 }

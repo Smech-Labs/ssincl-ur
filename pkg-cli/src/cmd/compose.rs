@@ -143,6 +143,7 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
         println!("  pkg-state: {}", state_root.display());
     }
     crate::cmd::sbom::emit(ctx, &args.sbom, "fhs", &out.artifact, &sbom)?;
+    crate::cmd::sbom::emit_licenses(ctx, args.licenses, "fhs", &out.artifact, &sbom)?;
     Ok(())
 }
 
@@ -182,6 +183,7 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
         println!("composed slice: {}", args.output.display());
     }
     crate::cmd::sbom::emit(ctx, &args.sbom, "slice", &args.output, &sbom)?;
+    crate::cmd::sbom::emit_licenses(ctx, args.licenses, "slice", &args.output, &sbom)?;
     Ok(())
 }
 
@@ -233,6 +235,7 @@ pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -
         println!("composed oci image: {}", args.output.display());
     }
     crate::cmd::sbom::emit(ctx, &args.sbom, "oci", &args.output, &sbom)?;
+    crate::cmd::sbom::emit_licenses(ctx, args.licenses, "oci", &args.output, &sbom)?;
     Ok(())
 }
 
@@ -275,7 +278,7 @@ pub fn image_with_format(
     // multi-minute compose that fails at the end over a flag combination is
     // the worst place to learn about it.
     if args.target.is_some() {
-        crate::cmd::sbom::refuse_device_target(&args.sbom)?;
+        crate::cmd::sbom::refuse_device_target(&args.sbom, args.licenses)?;
     }
     print_closure(&closure, ctx, &named)?;
     if args.dry_run {
@@ -395,6 +398,7 @@ pub fn image_with_format(
     // Beside the published image, not the raw intermediate: the intermediate
     // is scratch, and the pair that travels together is image + document.
     crate::cmd::sbom::emit(ctx, &args.sbom, "image", &output, &sbom)?;
+    crate::cmd::sbom::emit_licenses(ctx, args.licenses, "image", &output, &sbom)?;
     Ok(())
 }
 
@@ -719,6 +723,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                     force: args.force,
                     dry_run: args.dry_run,
                     sbom: args.sbom.clone(),
+                    licenses: args.licenses,
                 },
                 spec,
                 format,
@@ -732,6 +737,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 trust_key: trust_key.clone(),
                 dry_run: args.dry_run,
                 sbom: args.sbom.clone(),
+                licenses: args.licenses,
             },
         ),
         Kind::Oci => {
@@ -766,6 +772,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                     layout,
                     dry_run: args.dry_run,
                     sbom: args.sbom.clone(),
+                    licenses: args.licenses,
                 },
                 spec,
             )
@@ -779,6 +786,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 state_dir: None,
                 dry_run: args.dry_run,
                 sbom: args.sbom.clone(),
+                licenses: args.licenses,
             },
         ),
         // pkgtar is `pkg bundle create`, which needs a --tuf-dir this

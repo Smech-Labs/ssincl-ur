@@ -334,7 +334,10 @@ fn installed_entries(ctx: &Ctx, spec: Option<&str>) -> Result<Vec<Entry>, Error>
             None => true,
             Some(w) => w.iter().any(|x| x.name == id.name && x.subpkg == id.subpkg),
         })
-        .map(|(id, m)| Entry::of(&id.name, &id.subpkg, id.variant.clone(), m))
+        // pkg-resolve's id has no variant: a composed closure holds one
+        // build per id, and a multi-installable name's variants are a
+        // property of installed state rather than of a resolution.
+        .map(|(id, m)| Entry::of(&id.name, &id.subpkg, None, m))
         .collect())
 }
 
@@ -762,45 +765,51 @@ fn print_text(blocks: &[Block]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Always the flat per-subpackage list, whatever `--collapse` says.
+/// One package's licence facts, the shape `pkg license --json` and the
+/// composed-artifact report both carry.
 ///
 /// `text` is `[]` rather than an absent key when nothing shipped: the absence
 /// is the finding, and a consumer must be able to see it without inferring it
 /// from a missing field. `ids` and `required` are the decomposition, so a
 /// consumer never has to parse SPDX to ask "is there any GPL here" or "am I
 /// actually bound by it".
+fn package_json(e: &Entry, with_content: bool) -> serde_json::Value {
+    serde_json::json!({
+        "name":    e.name,
+        "subpkg":  e.subpkg,
+        "variant": e.variant,
+        "version": e.version,
+        "release": e.release,
+        "arch":    e.arch,
+        "declared": e.declared,
+        "ids":      e.ids(),
+        "required": e.required(),
+        "unidentified": e.unidentified(),
+        "text": e.text.iter().map(|f| {
+            let mut o = serde_json::json!({ "path": f.path, "spdx": f.spdx });
+            if with_content {
+                let content = std::fs::read(&f.path)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .ok();
+                o.as_object_mut().expect("object").insert(
+                    "content".into(),
+                    match content {
+                        Some(c) => serde_json::Value::String(c),
+                        None => serde_json::Value::Null,
+                    },
+                );
+            }
+            o
+        }).collect::<Vec<_>>(),
+    })
+}
+
+/// Always the flat per-subpackage list, whatever `--collapse` says.
 fn emit_json(subject: Subject, entries: &[&Entry], args: &LicenseArgs, cfg: &LicenseConfig) {
     let packages: Vec<serde_json::Value> = entries
         .iter()
         .map(|e| {
-            let mut v = serde_json::json!({
-                "name":    e.name,
-                "subpkg":  e.subpkg,
-                "variant": e.variant,
-                "version": e.version,
-                "release": e.release,
-                "arch":    e.arch,
-                "declared": e.declared,
-                "ids":      e.ids(),
-                "required": e.required(),
-                "unidentified": e.unidentified(),
-                "text": e.text.iter().map(|f| {
-                    let mut o = serde_json::json!({ "path": f.path, "spdx": f.spdx });
-                    if args.text {
-                        let content = std::fs::read(&f.path)
-                            .map(|b| String::from_utf8_lossy(&b).into_owned())
-                            .ok();
-                        o.as_object_mut().unwrap().insert(
-                            "content".into(),
-                            match content {
-                                Some(c) => serde_json::Value::String(c),
-                                None => serde_json::Value::Null,
-                            },
-                        );
-                    }
-                    o
-                }).collect::<Vec<_>>(),
-            });
+            let mut v = package_json(e, args.text);
             let obj = v.as_object_mut().expect("object");
             if args.check {
                 // Why the policy refused, not just that it did: a consumer
@@ -826,6 +835,52 @@ fn emit_json(subject: Subject, entries: &[&Entry], args: &LicenseArgs, cfg: &Lic
         "packages": packages,
     });
     println!("{}", serde_json::to_string_pretty(&v).unwrap());
+}
+
+/// The licence report that ships beside a composed artifact.
+///
+/// The SBOM already states every declared expression, exactly and in a
+/// standard format. This is the detail that does not fit one: which file in
+/// each package the scanner matched and what it matched it as, and the
+/// running count of what could not be identified. Same per-package shape as
+/// `pkg license --json`, so one parser reads both.
+///
+/// Licence *text* is deliberately not carried. It is in the image, at the
+/// paths below.
+pub fn composition_report(kind: &str, name: &str, manifests: &[(PackageId, Manifest)]) -> String {
+    let entries: Vec<Entry> = manifests
+        .iter()
+        // pkg-resolve's id has no variant: a composed closure holds one build
+        // per id, and a multi-installable name's variants are a property of
+        // installed state rather than of a resolution.
+        .map(|(id, m)| Entry::of(&id.name, &id.subpkg, None, m))
+        .collect();
+    let (unidentified, textless) = entries.iter().fold((0usize, 0usize), |(u, t), e| {
+        (u + usize::from(e.unidentified()), t + usize::from(e.text.is_empty()))
+    });
+    let mut ids: BTreeMap<String, usize> = BTreeMap::new();
+    for e in &entries {
+        for id in e.ids() {
+            *ids.entry(id).or_default() += 1;
+        }
+    }
+    let v = serde_json::json!({
+        "schema": 1,
+        "subject": kind,
+        "name": name,
+        "packages": entries.iter().map(|e| package_json(e, false)).collect::<Vec<_>>(),
+        "licenses": ids
+            .iter()
+            .map(|(id, n)| serde_json::json!({ "id": id, "packages": n }))
+            .collect::<Vec<_>>(),
+        "totals": {
+            "packages": entries.len(),
+            "ids": ids.len(),
+            "unidentified": unidentified,
+            "without_text": textless,
+        },
+    });
+    serde_json::to_string_pretty(&v).expect("json")
 }
 
 /// `--summary` is a different question, so it is a different document: the

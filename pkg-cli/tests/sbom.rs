@@ -278,6 +278,7 @@ fn compose_root_writes_a_sidecar_for_the_closure_it_composed() {
             &trust_key,
             "--sbom",
             "spdx,cyclonedx",
+            "--licenses",
         ])
         .output()
         .expect("spawn pkg");
@@ -287,6 +288,20 @@ fn compose_root_writes_a_sidecar_for_the_closure_it_composed() {
     let cdx = target.with_file_name("rootfs.cdx.json");
     assert!(spdx.is_file(), "no spdx sidecar: {}", String::from_utf8_lossy(&out.stdout));
     assert!(cdx.is_file(), "no cyclonedx sidecar");
+
+    let lic = target.with_file_name("rootfs.licenses.json");
+    assert!(lic.is_file(), "no licence report");
+    let l: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&lic).unwrap()).unwrap();
+    assert_eq!(l["schema"], 1);
+    assert_eq!(l["subject"], "fhs");
+    assert_eq!(l["name"], "rootfs");
+    assert_eq!(l["totals"]["packages"], 1);
+    assert_eq!(l["packages"][0]["declared"], "GPL-3.0-or-later");
+    assert_eq!(l["licenses"][0]["id"], "GPL-3.0-or-later");
+    // The report names where the text is, and does not carry the text.
+    assert!(l["packages"][0]["text"].is_array());
+    assert!(std::fs::read_to_string(&lic).unwrap().len() < 4096);
 
     let v: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&spdx).unwrap()).unwrap();

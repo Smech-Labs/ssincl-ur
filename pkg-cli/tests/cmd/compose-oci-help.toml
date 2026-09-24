@@ -53,6 +53,9 @@ Options:
           
           [default: /var/lib/pkg]
 
+      --licenses
+          Also write a licence report beside the artifact. The SBOM already states every declared expression; this is the detail that does not fit one -- which file in each package the scanner matched and as what, and how much of the closure could not be identified. Licence text is not carried: it is inside the image, at the paths the report names.
+
       --repo <REPO>
           Directory containing pkg-meta manifests (*.pkg-meta) for the repo index
           

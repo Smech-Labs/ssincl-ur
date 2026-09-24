@@ -347,6 +347,24 @@ The schemas are the formats' own. What the projection guarantees:
 the component list and the timestamp pinned (an unset `SOURCE_DATE_EPOCH`
 means the epoch, not the clock).
 
+`pkg compose --licenses` writes `<artifact>.licenses.json` beside it:
+
+```
+{
+  "schema": 1,
+  "subject": "fhs" | "slice" | "oci" | "image",
+  "name": "<artifact file name>",
+  "packages": [ ... ],
+  "licenses": [ { "id": "<SPDX id>", "packages": <usize> }, ... ],
+  "totals": { "packages": <usize>, "ids": <usize>,
+              "unidentified": <usize>, "without_text": <usize> }
+}
+```
+
+Each `packages` entry has the same shape as `pkg license --json` above
+(without `blocked` / `undeclared`), so one parser reads both. Licence text is
+not carried: it is inside the artifact, at the paths under `text`.
+
 ## `pkg list-sets` (and `pkg set list`, its `--all` spelling)
 
 ```

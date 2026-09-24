@@ -1040,6 +1040,16 @@ pub struct ComposeArgs {
                 the artifact."
     )]
     pub sbom: Vec<String>,
+    #[arg(
+        long,
+        help = "Also write a licence report beside the artifact. The SBOM \
+                already states every declared expression; this is the detail \
+                that does not fit one -- which file in each package the \
+                scanner matched and as what, and how much of the closure \
+                could not be identified. Licence text is not carried: it is \
+                inside the image, at the paths the report names."
+    )]
+    pub licenses: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -1079,6 +1089,16 @@ pub struct ComposeRootArgs {
                 the artifact."
     )]
     pub sbom: Vec<String>,
+    #[arg(
+        long,
+        help = "Also write a licence report beside the artifact. The SBOM \
+                already states every declared expression; this is the detail \
+                that does not fit one -- which file in each package the \
+                scanner matched and as what, and how much of the closure \
+                could not be identified. Licence text is not carried: it is \
+                inside the image, at the paths the report names."
+    )]
+    pub licenses: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1101,6 +1121,16 @@ pub struct ComposeSliceArgs {
                 the artifact."
     )]
     pub sbom: Vec<String>,
+    #[arg(
+        long,
+        help = "Also write a licence report beside the artifact. The SBOM \
+                already states every declared expression; this is the detail \
+                that does not fit one -- which file in each package the \
+                scanner matched and as what, and how much of the closure \
+                could not be identified. Licence text is not carried: it is \
+                inside the image, at the paths the report names."
+    )]
+    pub licenses: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1125,6 +1155,16 @@ pub struct ComposeOciArgs {
                 the artifact."
     )]
     pub sbom: Vec<String>,
+    #[arg(
+        long,
+        help = "Also write a licence report beside the artifact. The SBOM \
+                already states every declared expression; this is the detail \
+                that does not fit one -- which file in each package the \
+                scanner matched and as what, and how much of the closure \
+                could not be identified. Licence text is not carried: it is \
+                inside the image, at the paths the report names."
+    )]
+    pub licenses: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1158,6 +1198,16 @@ pub struct ComposeImageArgs {
                 the artifact."
     )]
     pub sbom: Vec<String>,
+    #[arg(
+        long,
+        help = "Also write a licence report beside the artifact. The SBOM \
+                already states every declared expression; this is the detail \
+                that does not fit one -- which file in each package the \
+                scanner matched and as what, and how much of the closure \
+                could not be identified. Licence text is not carried: it is \
+                inside the image, at the paths the report names."
+    )]
+    pub licenses: bool,
 }
 
 #[derive(Args, Debug)]

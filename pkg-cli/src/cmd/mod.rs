@@ -23,7 +23,7 @@ mod query;
 mod remove;
 mod repair;
 mod repo;
-mod sbom;
+pub mod sbom;
 mod search;
 mod set;
 mod sign;

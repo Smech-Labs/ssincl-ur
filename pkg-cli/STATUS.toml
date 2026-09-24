@@ -4,6 +4,19 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 89
 last_updated = "2026-09-23"
 notes = """
+2026-09-23 (`compose --licenses`): a licence report beside the SBOM,
+<artifact>.licenses.json -- each package's declared expression, the per-file
+evidence behind it, and the counts of what could not be identified. Same
+per-package JSON shape as `pkg license --json`, so one parser reads both.
+
+Beside the SBOM rather than inside it: the SBOM states every declared
+expression exactly in a standard format, and bending SPDX to carry per-file
+scanner evidence would be bending a standard to hold what it does not model.
+No licence text -- it is in the image, at the paths the report names.
+
+The dispatcher asks for this and for --sbom on every image build and
+publishes all three into the image store; see dispatcher/STATUS.toml.
+
 2026-09-23 (`pkg sbom`, and `pkg compose --sbom`): the installed set and a
 composed closure now project into SPDX 2.3 and CycloneDX 1.6 JSON through the
 new sbom-core crate. Neither path scans anything: the component list is

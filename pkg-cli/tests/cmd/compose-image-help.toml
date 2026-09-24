@@ -59,6 +59,9 @@ Options:
       --sbom <FORMAT>
           Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, or both. The component list is the resolved closure, not a scan of the produced tree, and the document reproduces with the artifact.
 
+      --licenses
+          Also write a licence report beside the artifact. The SBOM already states every declared expression; this is the detail that does not fit one -- which file in each package the scanner matched and as what, and how much of the closure could not be identified. Licence text is not carried: it is inside the image, at the paths the report names.
+
       --payload-dir <PAYLOAD_DIR>
           Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.
 
