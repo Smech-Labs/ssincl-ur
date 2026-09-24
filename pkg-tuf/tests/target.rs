@@ -132,3 +132,30 @@ fn multiple_hashes_all_must_match() {
         other => panic!("expected unsupported algorithm first, got {other:?}"),
     }
 }
+
+fn assert_hash_mismatch(expected_hex: &str) {
+    let blob = b"hello, ur\n";
+    let t = target_with(blob.len() as u64, expected_hex);
+    match verify_target(&t, blob) {
+        Err(Error::TargetHashMismatch { algorithm }) => assert_eq!(algorithm, "sha256"),
+        other => panic!("{expected_hex:?}: {other:?}"),
+    }
+}
+
+#[test]
+fn an_empty_expected_hash_matches_nothing() {
+    assert_hash_mismatch("");
+}
+
+#[test]
+fn a_truncated_or_extended_expected_hash_matches_nothing() {
+    let real = sha256_hex(b"hello, ur\n");
+    assert_hash_mismatch(&real[..63]);
+    assert_hash_mismatch(&real[..2]);
+    assert_hash_mismatch(&format!("{real}0"));
+}
+
+#[test]
+fn an_uppercase_expected_hash_fails_closed() {
+    assert_hash_mismatch(&sha256_hex(b"hello, ur\n").to_uppercase());
+}

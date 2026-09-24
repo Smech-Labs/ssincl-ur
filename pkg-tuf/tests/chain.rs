@@ -298,3 +298,27 @@ fn full_envelope_round_trip_through_chain() {
     let tg2 = tg_env.to_json_bytes().unwrap();
     verify_chain(&root, &ts2, &ss2, &tg2).unwrap();
 }
+
+#[test]
+fn an_empty_expected_meta_hash_matches_nothing() {
+    let signer = signer_from_seed(15);
+    let (root, _ts, ss, tg) = build_chain(&signer, 1, 1, 1);
+    let mut pin = Timestamp::new(1, future_expires());
+    pin.meta.insert(
+        "snapshot.json".to_string(),
+        MetaFile {
+            version: 1,
+            length: None,
+            hashes: Some([("sha256".to_string(), String::new())].into_iter().collect()),
+        },
+    );
+    let ts = signer.sign_role(pin).unwrap().to_json_bytes().unwrap();
+    match verify_chain(&root, &ts, &ss, &tg).unwrap_err() {
+        Error::MetaHashMismatch {
+            role: "timestamp",
+            filename: "snapshot.json",
+            ..
+        } => {}
+        other => panic!("{other:?}"),
+    }
+}
