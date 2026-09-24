@@ -1,8 +1,7 @@
 # test-fuzz
 
 **Layer:** Test infrastructure
-**Sizing:** M (~3 weeks)
-**Status:** Not started
+**Status:** Implementing (~75%); `api_stable = false`. See [`STATUS.toml`](../../test-fuzz/STATUS.toml).
 
 ## Purpose
 
@@ -10,14 +9,16 @@
 
 ## Position in architecture
 
-- **Depends on:** `bolero` (Rust crate), `cargo-bolero` (CLI), `cargo-afl` + AFL++ (system dep, used as the coverage-guided engine on stable rust).
-- **Depended on by:** pkg-format, pkg-payload, pkg-tar, pkg-tuf (fuzz harnesses).
+`test-fuzz` is not a cargo package and is not in the workspace. Each harness under `harnesses/` is its own crate with an empty `[workspace]` table, so `bolero` never enters the workspace dependency graph.
+
+- **Depends on:** `bolero = "0.13"` (per harness), path deps on the crate under test (`pkg-format`, `pkg-payload`, `pkg-sign`, `pkg-tuf`, `autobuilder-malware`), and `test-corpus` for seed inputs (symlinks). Coverage-guided runs need `cargo-bolero`, `cargo-afl` + AFL++, and a rustup-managed stable toolchain.
+- **Depended on by:** nothing at build time. The fuzzed crates list it as their fuzz-coverage provider in their own `STATUS.toml`.
 
 ## Why bolero, not cargo-fuzz
 
 `cargo-fuzz` requires nightly rust because its libfuzzer instrumentation hangs off `-Zsanitizer=*` codegen flags. The workspace targets stable. `bolero` is a stable-rust harness driver that abstracts over multiple coverage-guided backends (AFL, honggfuzz, libfuzzer, kani); harness source code is engine-agnostic and the engine is selected at run time.
 
-Default engine for CI is **AFL++** via `cargo-afl` -- stable rust, OSS-Fuzz pedigree, no nightly toolchain required.
+Default engine for CI is **AFL++** via `cargo-afl` -- stable rust, OSS-Fuzz pedigree, no nightly toolchain required. bolero's coverage instrumentation still passes `-Cpasses=sancov-module -Zsanitizer=address`; `--rustc-bootstrap` makes stable rustc accept them, and the ASAN runtime comes from the rustup `rust-std` component (Fedora's `rust-std-static` does not ship it). The harness source itself stays stable-only.
 
 ## Layout
 
@@ -25,33 +26,57 @@ Default engine for CI is **AFL++** via `cargo-afl` -- stable rust, OSS-Fuzz pedi
 test-fuzz/
 +-- harnesses/
 |   +-- pkg-format-parse/
-|   |   +-- Cargo.toml                   (own [workspace], depends on bolero)
-|   |   +-- fuzz_targets/
-|   |   |   +-- parse_manifest.rs        (fn main { bolero::check!()... })
+|   |   +-- Cargo.toml                   (own [workspace], [profile.fuzz], bolero + path dep)
+|   |   +-- src/lib.rs                   (empty; cargo needs a lib root)
+|   |   +-- tests/
+|   |   |   +-- parse_manifest.rs        (#[test] fn with bolero::check!().for_each)
 |   |   +-- seed_corpus/
-|   |       +-- parse_manifest/          (symlinks into ../../../test-corpus/)
+|   |       +-- parse_manifest/          (symlinks into ../../../../../test-corpus/)
 |   +-- pkg-sign-decode-pubkey/          (same shape)
 |   +-- ...
 +-- ci/
-|   +-- schedule.toml                    (per-harness budget + engine)
-+-- README.md                            (run instructions, triage workflow)
+|   +-- schedule.toml                    (per-harness weekly budget, run cap, engine)
++-- README.md                            (run instructions, AFL quirks, triage workflow)
 +-- STATUS.toml
 ```
+
+## Harnesses (as built)
+
+Eight harness crates, ten bolero targets:
+
+| Harness crate | Target(s) | Entry point | Seeds | In `schedule.toml` |
+|---|---|---|---|---|
+| `pkg-format-parse` | `parse_manifest` | `pkg_format::parse(&[u8])` | 38 (test-corpus) | yes |
+| `pkg-format-index-decode` | `decode_index` | `pkg_format::index::decode(&[u8])` | none | no |
+| `pkg-format-parse-provenance` | `parse_record`, `parse_stub` | `pkg_format::provenance::parse_record` / `parse_stub` (UTF-8 filtered) | none | no |
+| `pkg-sign-decode-pubkey` | `decode_pubkey` | `pkg_sign::decode_pubkey(&str)` (UTF-8 filtered) | 13 (test-corpus) | yes |
+| `pkg-sign-signature-from-hex` | `signature_from_hex` | `pkg_sign::Signature::from_hex(&str)` (UTF-8 filtered) | 13 (test-corpus) | yes |
+| `pkg-tuf-parse-root` | `parse_root` | `pkg_tuf::Signed::<Root>::parse(&[u8])` | 5 (test-corpus) | yes |
+| `pkg-payload-open` | `open_payload` | `pkg_payload::open(cursor, &manifest).verify_only()` against a fixed 03-symlink reference manifest | 9 (test-corpus) | yes |
+| `malware-scan-source` | `scan_source_bytes`, `scan_source_path` | `autobuilder_malware::SourceScan` over file bytes / entry path + symlink target | 18 (in-harness files) | no |
+
+Not implemented: a `pkg-tar` harness (`read_bundle` / `BundleReader`), and parse-only harnesses for `Signed<Timestamp|Snapshot|Targets>`.
 
 ## Key invariants
 
 - One harness per parser entry point. Diversity catches more.
-- Corpus is committed to the repo. Reproducible fuzz inputs.
-- CI runs N hours/week per harness; new bugs add regression entries.
-- Harness source is stable rust. No `#[no_main]`, no `#[cfg(fuzzing)]`. Just `fn main` and `bolero::check!()`.
+- Harnesses fuzz parsers only, no crypto on the hot path. `pkg-tuf` is fuzzed at `Signed::parse`, not `verify_root`; `pkg-payload` takes the manifest as a fixed trusted fixture and mutates only the payload blob.
+- Every target returns `Option`/`Result`; the harness discards it. The failure being hunted is a panic, unbounded allocation, or hang, never a wrong value.
+- Seed corpus is committed to the repo -- symlinks into `test-corpus/` for the pkg-* harnesses, plain files for `malware-scan-source`. Fuzzer state (`tests/__fuzz__/`) is not committed.
+- Harness source is stable rust. No `#[no_main]`, no `#[cfg(fuzzing)]`. Just a `#[test]` fn and `bolero::check!()`.
+- Every harness listed in `ci/schedule.toml` gets `engine = "afl"`, 24h/week cumulative, 1h per run. Three harnesses are not yet listed (see table).
 
 ## Test requirements
 
-- **Self-tests:** `cargo run --release` on a harness produces deterministic results given the same corpus + same code (bolero's default rng engine is seeded).
-- **Regression:** every committed corpus entry must be reachable by `cargo bolero test <target>` and must not panic the harness.
+- **Self-tests:** `cargo test <target>` in a harness crate runs bolero's rng engine for its default 1s budget on stable rust with no extra tooling.
+- **Regression:** every committed corpus entry must be reachable by `cargo bolero test <target> --corpus-dir seed_corpus/<target>` and must not panic the harness.
 
 ## Acceptance criteria for MVP
 
-- [ ] Harnesses for every parser entry point in pkg-format, pkg-payload, pkg-tar, pkg-tuf.
-- [ ] CI schedule running, AFL backend selected, budget honored.
-- [ ] Bug-triggering inputs added back to corpus on every find.
+- [x] Harnesses for the parser entry points in pkg-format (`parse`, `index::decode`, `provenance`), pkg-sign, pkg-tuf (`Signed<Root>`), pkg-payload.
+- [ ] Harness for pkg-tar. pkg-tar now exists (phase mvp); no harness written yet.
+- [x] Harness sources are stable rust; nightly flags only via `--rustc-bootstrap` on coverage-guided runs.
+- [x] Coverage-guided AFL++ runs verified end-to-end on a rustup host (README records the invocation and results).
+- [ ] CI schedule running, AFL backend selected, budget honored. `schedule.toml` exists with `engine = "afl"` for five harnesses; no CI runner executes it, and `pkg-format-index-decode`, `pkg-format-parse-provenance`, `malware-scan-source` are unscheduled.
+- [ ] 24h no-crash AFL++ run per harness on a CI runner.
+- [x] Bug-triggering-inputs round-trip workflow documented in README.
