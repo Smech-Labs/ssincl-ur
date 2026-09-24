@@ -2,8 +2,23 @@ phase = "mvp"
 api_stable = true
 spec = "docs/components/catalog.md"
 progress_pct = 95
-last_updated = "2026-09-05"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24 (strict parsing): every raw TOML struct now denies unknown
+fields, and [[recipe_registry]] consumes is parsed only to refuse a
+non-empty list. Before, a catalog declaring the registry->repo shadow
+stack from docs/design/catalog.md loaded with the field silently
+dropped, as did any typo'd key. consumes = [] (the documented root
+default) still loads. Both surface as Error::Toml; no API change.
+Checked first: /var/lib/dispatcher/catalog/catalog.toml (revision 9)
+loads unchanged with the real owner key and uses only known keys; no
+catalog.toml exists under /etc. 83 tests, was 79.
+
+Not done: Serialize on the Decl types, so the serde round-trip
+reproducibility check in docs/components/catalog.md stays unchecked.
+Adding it would commit a serialized form of Catalog as public API
+(Arch/Stage/RegistryShape spellings, map-key shape), a design call.
+
 2026-09-05 (path confinement): trust-root confinement is now
 filesystem containment, not just a lexical check on the declared
 string. validate_trust_root_path walked Path::components() of the

@@ -359,3 +359,45 @@ fn omit_optional_sections_loads() {
         .expect("optional image_registry omitted");
     assert!(cat.image_registries.is_empty());
 }
+
+fn with_recipe_registry_line(fx: &mut Fixture, line: &str) {
+    let patched = fx.catalog_toml.replace(
+        "stage_max = \"stage2\"\n",
+        &format!("stage_max = \"stage2\"\n{line}\n"),
+    );
+    assert_ne!(patched, fx.catalog_toml);
+    fx.replace_catalog(patched);
+}
+
+#[test]
+fn recipe_registry_nonempty_consumes_is_refused() {
+    let mut fx = Fixture::build();
+    with_recipe_registry_line(&mut fx, "consumes = [\"bootstrap\"]");
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1)
+        .expect_err("an unimplemented shadow stack must not be dropped silently");
+    assert!(matches!(&err, Error::Toml(m) if m.message().contains("consumes")), "{err:?}");
+}
+
+#[test]
+fn recipe_registry_empty_consumes_loads() {
+    let mut fx = Fixture::build();
+    with_recipe_registry_line(&mut fx, "consumes = []");
+    catalog::load(fx.root(), &fx.owner_pk, 1).expect("consumes = [] is the root-registry default");
+}
+
+#[test]
+fn unknown_field_is_refused() {
+    let mut fx = Fixture::build();
+    with_recipe_registry_line(&mut fx, "publish_to = \"bootstrap\"");
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("typo'd key");
+    assert!(matches!(&err, Error::Toml(m) if m.message().contains("publish_to")), "{err:?}");
+}
+
+#[test]
+fn unknown_section_is_refused() {
+    let mut fx = Fixture::build();
+    let patched = format!("{}\n[mirrors]\nurl = \"x\"\n", fx.catalog_toml);
+    fx.replace_catalog(patched);
+    let err = catalog::load(fx.root(), &fx.owner_pk, 1).expect_err("unknown section");
+    assert!(matches!(err, Error::Toml(_)), "{err:?}");
+}

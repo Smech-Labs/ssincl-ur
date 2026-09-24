@@ -20,6 +20,7 @@ use crate::types::{
 };
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawCatalog {
     pub catalog: RawIdentity,
     #[serde(rename = "stage_repo", default)]
@@ -34,6 +35,7 @@ pub(crate) struct RawCatalog {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawIdentity {
     pub name: String,
     pub schema: u32,
@@ -45,12 +47,14 @@ pub(crate) struct RawIdentity {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawIdentitySigning {
     #[serde(deserialize_with = "deserialize_fingerprint")]
     pub owner_key_fingerprint: KeyFingerprint,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawStageRepo {
     pub name: String,
     pub tuf_root_path: String,
@@ -69,6 +73,7 @@ fn default_retention_days() -> u32 {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawReleaseRepo {
     pub name: String,
     pub url: String,
@@ -77,6 +82,7 @@ pub(crate) struct RawReleaseRepo {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawRecipeRegistry {
     pub name: String,
     pub git_url: String,
@@ -87,9 +93,15 @@ pub(crate) struct RawRecipeRegistry {
     pub publishes_to: String,
     #[serde(deserialize_with = "deserialize_stage")]
     pub stage_max: Stage,
+    // Parsed only to refuse it: dropping a declared shadow stack would
+    // load a catalog that does not mean what it says.
+    #[serde(default, deserialize_with = "deserialize_unimplemented_consumes")]
+    #[allow(dead_code)]
+    pub consumes: (),
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawImageRegistry {
     pub name: String,
     pub git_url: String,
@@ -101,6 +113,7 @@ pub(crate) struct RawImageRegistry {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawSigning {
     pub farm_url: String,
 }
@@ -130,6 +143,17 @@ fn deserialize_shape<'de, D: Deserializer<'de>>(d: D) -> Result<RegistryShape, D
 fn deserialize_stage<'de, D: Deserializer<'de>>(d: D) -> Result<Stage, D::Error> {
     let s = String::deserialize(d)?;
     Stage::parse(&s).ok_or_else(|| serde::de::Error::custom(format!("unknown stage: {s}")))
+}
+
+fn deserialize_unimplemented_consumes<'de, D: Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    let refs = Vec::<String>::deserialize(d)?;
+    if refs.is_empty() {
+        Ok(())
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "recipe_registry consumes is not implemented; declared {refs:?}"
+        )))
+    }
 }
 
 /// Convert a parsed raw catalog into the typed `Catalog`. Performs
