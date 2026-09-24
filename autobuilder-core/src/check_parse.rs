@@ -175,6 +175,8 @@ pub fn parse_counts(probe_name: &str, text: &str) -> Option<CheckResult> {
         "autotools" | "make" => parse_automake(text)
             .or_else(|| parse_autotest(text))
             .or_else(|| parse_dejagnu(text))
+            .or_else(|| parse_util_linux_ts(text))
+            .or_else(|| parse_e2fsprogs(text))
             .or_else(|| parse_automake_serial(text))
             .or_else(|| parse_gtest(text))
             .or_else(|| parse_prove(text))
@@ -691,6 +693,57 @@ fn parse_dejagnu(text: &str) -> Option<CheckResult> {
     Some(r)
 }
 
+/// util-linux's `tests/run.sh` tail: `All N tests PASSED` or `F tests of N
+/// FAILED`. Skips are not totalled by the harness, so passed = N - F.
+fn parse_util_linux_ts(text: &str) -> Option<CheckResult> {
+    for line in text.lines() {
+        let l = line.trim();
+        if let Some(n) = l
+            .strip_prefix("All ")
+            .and_then(|r| r.strip_suffix(" tests PASSED"))
+            .and_then(|n| n.parse().ok())
+        {
+            return Some(CheckResult {
+                passed: n,
+                ..CheckResult::default()
+            });
+        }
+        if let Some((f, rest)) = l.strip_suffix(" FAILED").and_then(|r| r.split_once(" tests of ")) {
+            if let (Ok(failed), Ok(total)) = (f.parse::<u32>(), rest.parse::<u32>()) {
+                return Some(CheckResult {
+                    passed: total.saturating_sub(failed),
+                    failed,
+                    ..CheckResult::default()
+                });
+            }
+        }
+    }
+    None
+}
+
+/// e2fsprogs' `tests/test_post`: `N tests succeeded<TAB>M tests failed`.
+/// Skipped tests count in neither; each prints `<name>: <desc>: skipped`.
+fn parse_e2fsprogs(text: &str) -> Option<CheckResult> {
+    let (passed, failed) = text.lines().find_map(|line| {
+        let (ok, bad) = line.trim().split_once(" tests succeeded")?;
+        let failed = bad.trim().strip_suffix(" tests failed")?.parse().ok()?;
+        Some((ok.parse().ok()?, failed))
+    })?;
+    let skipped = text
+        .lines()
+        .filter(|l| {
+            let l = l.trim_end();
+            l.ends_with(": skipped") || l.contains(": skipped (")
+        })
+        .count() as u32;
+    Some(CheckResult {
+        passed,
+        failed,
+        skipped,
+        ..CheckResult::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -771,6 +824,38 @@ Total Test time (real) =   3.21 sec
         let r = parse_ctest("100% tests passed, 0 tests failed out of 8\n").unwrap();
         assert_eq!(r.passed, 8);
         assert_eq!(r.failed, 0);
+    }
+
+    #[test]
+    fn util_linux_ts_all_passed() {
+        let text = "\
+ libsmartcols: filter                                        ... OK (all 65 sub-tests PASSED)
+---------------------------------------------------------------------
+  All 368 tests PASSED
+---------------------------------------------------------------------
+make[3]: Leaving directory '/build/build'
+";
+        let r = parse_counts("autotools", text).unwrap();
+        assert_eq!((r.passed, r.failed), (368, 0));
+    }
+
+    #[test]
+    fn util_linux_ts_some_failed() {
+        let r = parse_counts("autotools", "  3 tests of 368 FAILED\n").unwrap();
+        assert_eq!((r.passed, r.failed), (365, 3));
+    }
+
+    #[test]
+    fn e2fsprogs_summary_counts_skips() {
+        let text = "\
+u_direct_io: direct I/O in unix_io: skipped (not root)
+u_dryrun: e2undo dry run: ok
+m_slow: some slow test: skipped
+390 tests succeeded\t2 tests failed
+Tests failed: f_a f_b
+";
+        let r = parse_counts("autotools", text).unwrap();
+        assert_eq!((r.passed, r.failed, r.skipped), (390, 2, 2));
     }
 
     #[test]
