@@ -311,6 +311,24 @@ fn a_root_that_does_not_verify_stops_the_repo_cold() {
 }
 
 #[test]
+fn a_root_file_declaring_another_version_stops_the_repo_cold() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    repo.roll(Vec::new());
+    let p = repo.root.join("metadata/1.root.json");
+    let mut root = pkg_tuf::Signed::<pkg_tuf::Root>::parse(&std::fs::read(&p).unwrap())
+        .unwrap()
+        .signed;
+    root.version = 5;
+    std::fs::write(&p, repo.signer.sign_role(root).unwrap().to_json_bytes().unwrap()).unwrap();
+
+    let report = repo.verify(Options::quick());
+    let d = details(&report);
+    assert!(d.iter().any(|x| x.contains("declares version 5")), "{d:?}");
+    assert_eq!(report.repos[0].skipped.as_deref(), Some("no verifiable root"));
+}
+
+#[test]
 fn depth_and_breadth_bound_the_work() {
     let anchor_only = Options {
         depth: Stage::Anchor,

@@ -394,3 +394,21 @@ fn a_build_missing_from_archive_json_is_refused_with_the_migration() {
     );
     assert!(why.contains("repo-backfill-archive"), "{why}");
 }
+
+#[test]
+fn a_root_file_declaring_another_version_is_refused_before_anything_is_written() {
+    let f = fixture();
+    f.lose("4.0.1");
+    let hex = std::fs::read_to_string(f.dir.path().join(format!("{REPO}.seed"))).unwrap();
+    let signer =
+        pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_seed_hex(hex.trim()).unwrap()).unwrap();
+    let path = f.root.join("metadata/1.root.json");
+    let mut root = pkg_tuf::Signed::<pkg_tuf::Root>::parse(&f.meta("1.root.json")).unwrap().signed;
+    root.version = 5;
+    std::fs::write(&path, signer.sign_role(root).unwrap().to_json_bytes().unwrap()).unwrap();
+    let before = f.meta("targets.json");
+
+    let why = refusal(f.plan("4.0.1", Scope::Missing));
+    assert!(why.contains("declares version 5"), "{why}");
+    assert_eq!(f.meta("targets.json"), before);
+}

@@ -384,12 +384,20 @@ fn enrolled(meta: &Path, signer: &pkg_tuf::Signer) -> Result<(), Error> {
         let Ok(bytes) = std::fs::read(meta.join(format!("{n}.root.json"))) else {
             break;
         };
-        root = Some(pkg_tuf::verify_root(&bytes, root.as_ref()).map_err(|e| {
+        let r = pkg_tuf::verify_root(&bytes, root.as_ref()).map_err(|e| {
             Error::refused(format!(
                 "{n}.root.json does not verify ({e}). Run verify before \
                  re-signing anything in this repo."
             ))
-        })?);
+        })?;
+        if r.version != n {
+            return Err(Error::refused(format!(
+                "{n}.root.json declares version {}. Run verify before \
+                 re-signing anything in this repo.",
+                r.version
+            )));
+        }
+        root = Some(r);
     }
     let root = root.ok_or_else(|| {
         Error::refused(format!(

@@ -405,6 +405,16 @@ fn verify_root_chain(
             break;
         };
         match pkg_tuf::verify_root(&bytes, trusted.as_ref()) {
+            // verify_root checks succession only from hop 2 on.
+            Ok(r) if r.version != n => {
+                findings.push(Finding {
+                    repo: repo.to_string(),
+                    stage: Stage::Anchor,
+                    subject: format!("{n}.root.json"),
+                    detail: format!("root declares version {}", r.version),
+                });
+                return None;
+            }
             Ok(r) => {
                 counts.roots += 1;
                 trusted = Some(r);
