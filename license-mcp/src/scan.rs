@@ -676,6 +676,9 @@ fn header_match(sub: &Submission<'_>, builtin: &TemplateStore) -> Option<StoreMa
     // Only a real comment block: for a file that does not open with one
     // the "header" is just its first 8 KiB, and a concatenated NOTICE
     // would match its first license and drop the rest.
+    if is_prose_document(sub.label) {
+        return None;
+    }
     let text = first_utf8_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES);
     let end = header_block_end(&text)?;
     let header = text[..end].trim_end();
@@ -710,7 +713,7 @@ fn exact_verdict(sub: &Submission<'_>, source: DetectionSource, spdx: String) ->
 /// here for plain source.
 fn residue(sub: &Submission<'_>) -> (PerFile, Option<Unknown>) {
     let id = ulid::Ulid::new().to_string();
-    let snippet = header_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES);
+    let snippet = evidence_snippet(sub);
     (
         PerFile {
             label: sub.label.to_string(),
@@ -848,7 +851,7 @@ fn low_confidence_unknown(sub: &Submission<'_>, suggested_spdx: String, score: f
     Unknown {
         id: ulid::Ulid::new().to_string(),
         label: sub.label.to_string(),
-        snippet: header_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES),
+        snippet: evidence_snippet(sub),
         suggested_spdx: Some(suggested_spdx),
         suggested_score: Some(score),
     }
@@ -862,6 +865,26 @@ fn low_confidence_unknown(sub: &Submission<'_>, suggested_spdx: String, score: f
 /// Files that do not open with a comment (plain LICENSE / COPYING, data
 /// files) keep the full capped head. A header that runs past the cap
 /// keeps the full capped head too.
+/// The review evidence for one file: its leading comment header, or
+/// for a prose document its whole capped head. In Markdown a `#` line
+/// is a heading, not a comment, and trimming at it left ATTRIBUTION.md
+/// files as the single line "# Attribution" -- evidence nobody can judge.
+fn evidence_snippet(sub: &Submission<'_>) -> String {
+    if is_prose_document(sub.label) {
+        first_utf8_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES)
+    } else {
+        header_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES)
+    }
+}
+
+/// Markup and plain-text documents, whose `#` lines are not comments.
+fn is_prose_document(label: &str) -> bool {
+    let base = label.rsplit('/').next().unwrap_or(label).to_ascii_lowercase();
+    [".md", ".markdown", ".rst", ".txt", ".adoc", ".org"]
+        .iter()
+        .any(|ext| base.ends_with(ext))
+}
+
 fn header_snippet(bytes: &[u8], cap: usize) -> String {
     let text = first_utf8_snippet(bytes, cap);
     match header_block_end(&text) {
@@ -1228,6 +1251,18 @@ copies or substantial portions of the Software.
         bare.extend(std::iter::repeat_n(b"int frob(int x) { return x * 3 + table[x]; }\n".as_slice(), 400).flatten());
         let r = scan_submissions(&[sub("src/b.c", &bare)], &builtin_with_mit(), &empty(), &no_lookup(), &HashSet::new());
         assert_ne!(r.per_file[0].source, DetectionSource::AskalonoHeader);
+    }
+
+    #[test]
+    fn a_markdown_heading_is_not_a_comment_header() {
+        let md = b"# Attribution\n\nglam's quaternion code is derived from DirectXMath,\n\
+                   licensed under the MIT license.\n";
+        let r = scan_submissions(&[sub("glam-0.29.3/ATTRIBUTION.md", md)], &empty(), &empty(), &no_lookup(), &HashSet::new());
+        assert_eq!(r.unknowns[0].snippet, std::str::from_utf8(md).unwrap());
+        // A shell script's `#` header is still trimmed at the first code line.
+        let sh = b"# Copyright 2020 X\n# Licensed under the terms of the Frobnitz license.\n\necho hi\n";
+        let r = scan_submissions(&[sub("tools/run.sh", sh)], &empty(), &empty(), &no_lookup(), &HashSet::new());
+        assert!(!r.unknowns[0].snippet.contains("echo"), "{:?}", r.unknowns[0].snippet);
     }
 
     #[test]
