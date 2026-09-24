@@ -179,6 +179,17 @@ pub fn detect_notice(bytes: &[u8]) -> Option<(NoticeKind, String)> {
     }
 }
 
+/// Whether the text states a license either notice reader sees -- a
+/// table notice, a GNU grant, or a GNU grant it cannot read -- whether
+/// or not [`detect_notice`] could settle on one answer.
+pub fn names_a_license(bytes: &[u8]) -> bool {
+    let Some(head) = notice_head(bytes) else { return false };
+    let norm = normalize_notice(head);
+    let (hits, _) = cut_standard(&norm);
+    let g = scan_gnu(&norm);
+    !hits.is_empty() || !g.grants.is_empty() || g.unresolved || g.negated
+}
+
 /// Every distinct table notice in `norm`, and `norm` with each matched
 /// span blanked so the leftovers can be checked for other grants.
 fn cut_standard(norm: &str) -> (Vec<&'static str>, String) {

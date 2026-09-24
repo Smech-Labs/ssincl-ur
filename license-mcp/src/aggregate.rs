@@ -272,6 +272,7 @@ pub fn aggregate(report: &ScanReport, policy: &AggregationPolicy) -> AggregateRe
             | DetectionSource::SpdxTagConflict
             | DetectionSource::GnuNotice
             | DetectionSource::StandardNotice
+            | DetectionSource::AskalonoHeader
             | DetectionSource::Manifest
             | DetectionSource::AskalonoBuiltin
             | DetectionSource::AskalonoCustom

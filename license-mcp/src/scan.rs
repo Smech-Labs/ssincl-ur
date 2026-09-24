@@ -51,6 +51,10 @@ pub enum DetectionSource {
     /// header notice names family, version, and later-clause in
     /// fixed phrasing -- parsed, not fuzzy-matched.
     GnuNotice,
+    /// The builtin store matched the file's leading comment block, not
+    /// the whole file (tier 2.5): a full license text in a source
+    /// header, diluted below the threshold by the code after it.
+    AskalonoHeader,
     /// A verbatim steward-published short-form notice (MPL Exhibit
     /// A, the Apache appendix, the LLVM header, ...), matched as
     /// exact normalized text -- see notice.rs.
@@ -82,6 +86,7 @@ impl DetectionSource {
             DetectionSource::SpdxTag => "spdx_tag",
             DetectionSource::SpdxTagConflict => "spdx_tag_conflict",
             DetectionSource::GnuNotice => "gnu_notice",
+            DetectionSource::AskalonoHeader => "askalono_header",
             DetectionSource::StandardNotice => "standard_notice",
             DetectionSource::Manifest => "manifest",
             DetectionSource::AskalonoBuiltin => "askalono_builtin",
@@ -174,6 +179,8 @@ pub struct ScanStats {
     #[serde(default)]
     pub gnu_notice: usize,
     #[serde(default)]
+    pub askalono_header: usize,
+    #[serde(default)]
     pub standard_notice: usize,
     #[serde(default)]
     pub manifest: usize,
@@ -200,6 +207,7 @@ impl ScanStats {
             + self.spdx_tag_conflict
             + self.gnu_notice
             + self.standard_notice
+            + self.askalono_header
             + self.manifest
             + self.askalono_builtin
             + self.askalono_custom
@@ -286,6 +294,7 @@ pub fn merge_reports(into: &mut ScanReport, chunk: ScanReport) {
     into.stats.spdx_tag_conflict += chunk.stats.spdx_tag_conflict;
     into.stats.gnu_notice += chunk.stats.gnu_notice;
     into.stats.standard_notice += chunk.stats.standard_notice;
+    into.stats.askalono_header += chunk.stats.askalono_header;
     into.stats.manifest += chunk.stats.manifest;
     into.stats.askalono_builtin += chunk.stats.askalono_builtin;
     into.stats.askalono_custom += chunk.stats.askalono_custom;
@@ -380,6 +389,7 @@ pub fn scan_submissions(
             DetectionSource::SpdxTagConflict => stats.spdx_tag_conflict += 1,
             DetectionSource::GnuNotice => stats.gnu_notice += 1,
             DetectionSource::StandardNotice => stats.standard_notice += 1,
+            DetectionSource::AskalonoHeader => stats.askalono_header += 1,
             DetectionSource::Manifest => stats.manifest += 1,
             DetectionSource::AskalonoBuiltin => stats.askalono_builtin += 1,
             DetectionSource::AskalonoCustom => stats.askalono_custom += 1,
@@ -533,7 +543,26 @@ fn scan_one_inner(
     // Tier 2: askalono against the builtin SPDX store.
     // The store's askalono name IS the SPDX identifier for
     // builtin templates, so the template_name equals spdx[0].
-    match input.match_against(builtin) {
+    let whole = input.match_against(builtin);
+    if !matches!(whole, StoreMatchOutcome::Found { .. }) {
+        // Tier 2.5: the same store over the leading comment block. A
+        // full MIT/BSD/ISC text pasted into a source header is diluted
+        // below the threshold by the thousand lines of code after it.
+        if let Some(StoreMatchOutcome::Found { spdx, score }) = header_match(sub, builtin) {
+            return (
+                PerFile {
+                    label: sub.label.to_string(),
+                    source: DetectionSource::AskalonoHeader,
+                    spdx: vec![spdx.clone()],
+                    score: Some(score),
+                    low_confidence: None,
+                    template_name: Some(spdx),
+                },
+                None,
+            );
+        }
+    }
+    match whole {
         StoreMatchOutcome::Found { spdx, score } => {
             return (
                 PerFile {
@@ -635,6 +664,29 @@ fn scan_one_inner(
 
     // Tier 4: residue.
     residue(sub)
+}
+
+/// Tier 2.5: the builtin store over the file's leading comment block.
+/// None when the file does not open with a comment block, when the
+/// block is the whole file (the
+/// whole-file match already read it), when it grants nothing, or when
+/// it also names a license the notice readers see -- a second notice
+/// in the same header, where one Found would drop the other.
+fn header_match(sub: &Submission<'_>, builtin: &TemplateStore) -> Option<StoreMatchOutcome> {
+    // Only a real comment block: for a file that does not open with one
+    // the "header" is just its first 8 KiB, and a concatenated NOTICE
+    // would match its first license and drop the rest.
+    let text = first_utf8_snippet(sub.bytes, UNKNOWN_SNIPPET_BYTES);
+    let end = header_block_end(&text)?;
+    let header = text[..end].trim_end();
+    if header.len() >= sub.bytes.len() || !has_grant_language(header.as_bytes()) {
+        return None;
+    }
+    if crate::notice::names_a_license(header.as_bytes()) {
+        return None;
+    }
+    let prepared = PreparedText::from_bytes(header.as_bytes())?;
+    Some(match_store_prepared(&prepared, builtin))
 }
 
 /// The per-file row for a tier that reads its answer exactly: no
@@ -1133,6 +1185,51 @@ copies or substantial portions of the Software.
         assert_eq!(pf.template_name.as_deref(), Some("MIT"));
     }
 
+    /// A source file: `header` as a C comment block, then enough code
+    /// to dilute a whole-file match below the threshold.
+    fn source_with_header(header: &str) -> Vec<u8> {
+        let mut f = String::from("/*\n");
+        for line in header.lines() {
+            f.push_str(" * ");
+            f.push_str(line);
+            f.push('\n');
+        }
+        f.push_str(" */\n\n#include <stdio.h>\n\n");
+        for i in 0..400 {
+            f.push_str(&format!("static int frob_{i}(int x) {{ return x * {i} + frob_table[{i}]; }}\n"));
+        }
+        f.into_bytes()
+    }
+
+    #[test]
+    fn a_license_text_in_a_source_header_matches_on_the_header() {
+        let mit = std::str::from_utf8(MIT_REAL_INSTANCE).unwrap();
+        let file = source_with_header(mit);
+        let r = scan_submissions(&[sub("src/imrat.c", &file)], &builtin_with_mit(), &empty(), &no_lookup(), &HashSet::new());
+        let pf = &r.per_file[0];
+        assert_eq!(pf.source, DetectionSource::AskalonoHeader, "{pf:?}");
+        assert_eq!(pf.spdx, vec!["MIT".to_string()]);
+        assert!(pf.score.unwrap() >= crate::HIGH_CONFIDENCE);
+        assert_eq!(r.stats.askalono_header, 1);
+        assert!(r.unknowns.is_empty());
+    }
+
+    #[test]
+    fn the_header_pass_stands_down_beside_a_second_license_or_without_a_comment() {
+        let mit = std::str::from_utf8(MIT_REAL_INSTANCE).unwrap();
+        let two = format!("{mit}\nParts of this file are licensed under the GNU GPL v2.");
+        let file = source_with_header(&two);
+        let r = scan_submissions(&[sub("src/a.c", &file)], &builtin_with_mit(), &empty(), &no_lookup(), &HashSet::new());
+        assert_ne!(r.per_file[0].source, DetectionSource::AskalonoHeader);
+
+        // No leading comment: the "header" would just be the first
+        // 8 KiB, which is not a header.
+        let mut bare = format!("{mit}\n\n").into_bytes();
+        bare.extend(std::iter::repeat_n(b"int frob(int x) { return x * 3 + table[x]; }\n".as_slice(), 400).flatten());
+        let r = scan_submissions(&[sub("src/b.c", &bare)], &builtin_with_mit(), &empty(), &no_lookup(), &HashSet::new());
+        assert_ne!(r.per_file[0].source, DetectionSource::AskalonoHeader);
+    }
+
     #[test]
     fn concatenated_notice_matches_via_containment_tier() {
         // The e2fsprogs-NOTICE shape: a custom multi-license notice
@@ -1517,6 +1614,7 @@ Free Software Foundation, either version 3 of the License, or (at your option) a
                 spdx_tag_conflict: 3,
                 gnu_notice: 4,
                 standard_notice: 11,
+                askalono_header: 13,
                 manifest: 12,
                 askalono_builtin: 5,
                 askalono_custom: 6,
@@ -1535,6 +1633,7 @@ Free Software Foundation, either version 3 of the License, or (at your option) a
                 spdx_tag_conflict: 300,
                 gnu_notice: 400,
                 standard_notice: 1100,
+                askalono_header: 1300,
                 manifest: 1200,
                 askalono_builtin: 500,
                 askalono_custom: 600,
@@ -1552,6 +1651,7 @@ Free Software Foundation, either version 3 of the License, or (at your option) a
         assert_eq!(into.stats.spdx_tag_conflict, 303);
         assert_eq!(into.stats.gnu_notice, 404);
         assert_eq!(into.stats.standard_notice, 1111);
+        assert_eq!(into.stats.askalono_header, 1313);
         assert_eq!(into.stats.manifest, 1212);
         assert_eq!(into.stats.askalono_builtin, 505);
         assert_eq!(into.stats.askalono_custom, 606);
