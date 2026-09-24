@@ -323,12 +323,16 @@ fn first_u32(s: &str) -> Option<u32> {
 fn parse_ctest(text: &str) -> Option<CheckResult> {
     for line in text.lines() {
         let l = line.trim();
-        if !l.contains("tests failed out of") {
+        // CMake 4 drops the failed clause when nothing failed:
+        // "100% tests passed out of Z".
+        let failed = if l.contains("tests failed out of") {
+            let (_, after_passed) = l.split_once("tests passed,")?;
+            first_u32(after_passed.trim())?
+        } else if l.contains("% tests passed out of") {
+            0
+        } else {
             continue;
-        }
-        // "... NN% tests passed, M tests failed out of Z"
-        let (_, after_passed) = l.split_once("tests passed,")?;
-        let failed = first_u32(after_passed.trim())?;
+        };
         let (_, after_out_of) = l.split_once("out of")?;
         let total = first_u32(after_out_of.trim())?;
         let passed = total.saturating_sub(failed);
@@ -767,6 +771,14 @@ Total Test time (real) =   3.21 sec
         let r = parse_ctest("100% tests passed, 0 tests failed out of 8\n").unwrap();
         assert_eq!(r.passed, 8);
         assert_eq!(r.failed, 0);
+    }
+
+    #[test]
+    fn ctest4_all_passed_omits_failed_clause() {
+        let r = parse_counts("cmake", "100% tests passed out of 3\n").unwrap();
+        assert_eq!((r.passed, r.failed), (3, 0));
+        let r = classify("cmake", b"100% tests passed out of 3\n", b"", true, false);
+        assert_eq!(r.status, CheckStatus::Ran);
     }
 
     #[test]
