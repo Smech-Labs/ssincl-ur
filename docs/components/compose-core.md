@@ -1,17 +1,16 @@
 # compose-core
 
 **Layer:** Composition
-**Sizing:** M (~4 weeks)
-**Status:** Not started
+**Status:** Implementing (~70%); `api_stable = true`. See [`STATUS.toml`](../../compose-core/STATUS.toml).
 
 ## Purpose
 
-Defines the `Composer` trait and the shared composition pipeline. All four backends (`compose-fhs`, `compose-slice`, `compose-oci`, `compose-disk`) implement against this surface.
+Defines the `Composer` trait and the shared composition pipeline. All four backends (`compose-fhs`, `compose-slice`, `compose-oci`, `compose-disk`) implement against this surface. It also owns the materializer steps the offline backends share -- closure extraction, prebake triggers, package-database recording, and mkfs-style process classification -- so those backends cannot drift on them.
 
 ## Position in architecture
 
-- **Depends on:** pkg-format, pkg-resolve, pkg-sign, triggers-runner. (pkg-payload is consumed by each backend during `write_files`, not by `compose-core` directly.)
-- **Depended on by:** compose-fhs, compose-slice, compose-oci, compose-disk.
+- **Depends on:** pkg-format, pkg-resolve, pkg-sign, pkg-install (the `PayloadStore` trait), pkg-payload (payload reader), pkg-state (package database), triggers-core, triggers-runner; thiserror.
+- **Depended on by:** compose-fhs, compose-slice, compose-oci, compose-disk, pkg-cli (calls `compose()` from its `compose`, `build` and `sbom` commands).
 
 ## Public API surface
 
@@ -24,6 +23,8 @@ pub trait Composer {
 }
 
 pub enum TriggerMode { Online, Prebake }
+pub struct TriggerResults { pub results: Vec<TriggerResult> }
+pub struct CompositionOutput { pub artifact: PathBuf, pub triggers: TriggerResults }
 
 pub fn compose<C: Composer>(
     composer: C,
@@ -32,6 +33,27 @@ pub fn compose<C: Composer>(
     repo: &RepoIndex,
     trusted_keys: &[pkg_sign::PublicKey],
 ) -> Result<CompositionOutput, Error>;
+
+// Shared backend steps
+pub fn extract_closure(closure: &Closure, repo: &RepoIndex,
+                       store: &dyn PayloadStore, staging_dir: &Path) -> Result<(), Error>;
+pub fn run_prebake_triggers(staging_dir: &Path, changed: &[PathBuf]) -> TriggerResults;
+pub const STATE_DIR: &str = "var/lib/pkg";
+pub fn record_installed(staging: &Path, closure: &Closure, repo: &RepoIndex) -> Result<(), Error>;
+pub fn record_roots(staging: &Path, roots: &Roots) -> Result<(), Error>;
+pub fn exit_code(status: &ExitStatus) -> i32;       // -1 on signal death
+pub fn spawn_missing(e: &io::Error) -> bool;        // NotFound
+
+pub enum Error {
+    ManifestMissing(Selected), SignatureUntrusted(Selected),
+    SignatureInvalid { selected, source: pkg_sign::Error },
+    Backend(Box<dyn Error + Send + Sync>),
+    PayloadStore { sha256, source: io::Error }, PayloadExtract(pkg_payload::Error),
+    State { path, detail },
+}
+
+// Re-exports: pkg_resolve::{Closure, RepoIndex, Selected}, pkg_state::Roots,
+// triggers_runner::TriggerResult. pkg_sign::PublicKey is not re-exported.
 ```
 
 The `compose()` function runs the shared pipeline:
@@ -44,6 +66,8 @@ materializer.run_triggers(mode)
 materializer.finalize()
 ```
 
+If `finalize` returns empty trigger results, `compose()` fills them with what `run_triggers` returned.
+
 Verification split:
 
 - **Manifest signature** (step 1) is verified by `compose-core` itself
@@ -51,19 +75,21 @@ Verification split:
   composer method runs. Three failure modes:
   `Error::ManifestMissing` (closure references a `Selected` not in
   `repo`), `Error::SignatureUntrusted` (manifest's signing key is not
-  in `trusted_keys`), and `Error::SignatureInvalid` (signature bytes
-  malformed or do not verify against the manifest's canonical bytes).
-  Removals and the old side of upgrades are not verified -- composition
-  only needs trusted bytes for the input side.
-- **Per-file payload hashes** (step 2) are verified by the backend
-  implementation's own use of `pkg-payload::PayloadReader`
-  (`extract_to` / `verify_only`) during `write_files`. The trait
-  keeps the single-argument `write_files(&Closure)` shape; an
+  in `trusted_keys`), and `Error::SignatureInvalid` (key or signature
+  hex malformed, or signature does not verify against the manifest's
+  canonical bytes). Removals and the old side of upgrades are not
+  verified -- composition only needs trusted bytes for the input side.
+- **Per-file payload hashes** (step 2) are verified by
+  `pkg-payload::PayloadReader::extract_to` during `write_files`. The
+  payload-extracting backends (slice, OCI, disk) get this through
+  `extract_closure`, which resolves each `Selected` to the same manifest
+  step 1 trusted and surfaces a hash mismatch as `Error::PayloadExtract`.
+  compose-fhs materializes through `pkg_install::Engine` instead. An
   `extract_to(Ok)` is the per-file verification signal.
 - **Fetch** -- pulling `.pkg-meta` and `.pkg-data` bytes off the
   network or local cache -- is the caller's responsibility. The
-  `RepoIndex` is passed in already populated; the backend
-  implementation owns its own `pkg-payload::Read` source.
+  `RepoIndex` is passed in already populated; the backend supplies the
+  `PayloadStore`.
 
 `mode` is chosen by the caller (FHS install passes `Online`; the
 three offline backends pass `Prebake`). `trusted_keys` is populated
@@ -71,12 +97,20 @@ from the caller's trust source (TUF targets, BDFL keystore,
 sigstore, ...); `compose-core` does not fetch keys, does not assume
 a key store, and does not embed defaults.
 
+`record_installed` / `record_roots` write the composed tree's package
+database at `var/lib/pkg` using the same `pkg-state` transaction shape a
+live `pkg install` uses, so the guest's own `pkg` sees its packages.
+compose-oci and compose-disk call them; compose-fhs does not, because
+`pkg_install::Engine` records as part of its own transaction.
+
 ## Key invariants
 
-- All four backends produce a deterministic output given the same closure.
-- Verification before any state mutation: no partial composition leaks.
+- Verification before any state mutation: a signature failure aborts `compose()` before any composer method runs, so no partial composition leaks.
+- A backend error at any step aborts the rest of the pipeline.
+- The installed set is always the `install` list plus the new side of each `upgrade`; `extract_closure` and `record_installed` use the same set, so the recorded database and the extracted files cannot disagree.
+- Online vs prebaked trigger timing is the backend's responsibility, but `compose-core` tells it which; `mode` is passed to `run_triggers` verbatim.
 - `apply_drops` handles sysusers.d, tmpfiles.d, systemd-preset, factory in a backend-defined way.
-- Online vs prebaked trigger timing is the backend's responsibility, but `compose-core` tells it which.
+- Deterministic output per backend for the same closure is a trait contract on implementors; `compose()` adds no timestamps, PRNG or environment reads, but compose-core does not test it.
 
 ## Test requirements
 
@@ -86,6 +120,6 @@ a key store, and does not embed defaults.
 
 ## Acceptance criteria for MVP
 
-- [ ] All four composition backends implement the trait correctly.
-- [ ] Pipeline catches verification failures before mutation.
-- [ ] Coverage >=90%.
+- [x] All four composition backends implement the trait (compose-fhs, compose-slice, compose-oci, compose-disk); correctness is asserted in each backend's own tests, not here.
+- [x] Pipeline catches verification failures before mutation (`tests/pipeline.rs`: missing, untrusted, tampered and malformed-signature cases).
+- [ ] Coverage >=90%. Measured 2026-09-24: 81.7% region / 84.5% line; `state.rs` (68.7% region) and `extract.rs` (81.1%) are below the gate.
