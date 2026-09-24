@@ -5,6 +5,10 @@ progress_pct = 92
 last_invocation_works = true
 last_updated = "2026-09-24"
 notes = """
+2026-09-24: verify and retract refuse an N.root.json that declares a
+version other than N. Hop 1 had no check, because pkg_tuf::verify_root
+enforces succession only from hop 2 on.
+
 2026-09-24 (services tab: running versions; maintainer-asked): a VERSION
 column in tab 2 and in `dispatch-tui services`. The running build is asked
 through /proc/<pid>/exe --version, which executes the process's own image
