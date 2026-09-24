@@ -2,8 +2,30 @@ phase = "implementing"
 api_stable = true
 spec = "docs/components/compose-core.md"
 progress_pct = 70
-last_updated = "2026-09-04"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24 (coverage re-measured). The 99.06% region / 100% line
+figures from 2026-05-11 predate extract.rs and state.rs and had gone
+stale: measured today before this change, 81.67% region / 84.48% line,
+below the gate. state.rs sat at 68.67% region with record_installed
+never run by any test; extract.rs had no happy path and no
+PayloadExtract arm.
+
+New tests/state.rs drives record_installed and record_roots against a
+real pkg-state store (install + upgrade-new recorded, picked version
+not another candidate, ManifestMissing commits nothing, duplicate id,
+uncreatable dir, unopenable store, corrupt roots.toml). tests/extract.rs
+gains a real-payload happy path and the PayloadExtract arm.
+
+  LLVM_COV=/usr/bin/llvm-cov LLVM_PROFDATA=/usr/bin/llvm-profdata \
+    cargo llvm-cov -p compose-core --summary-only
+    region 99.10%, line 99.57%, fn 100.00%
+
+The historical entries below are left as written; their coverage and
+test-count figures are superseded by this one.
+
+---
+
 2026-09-04 (record_installed lifted up from compose-disk). A fourth
 shared step joins extract / process / triggers: recording the composed
 tree's package database at var/lib/pkg.
@@ -234,7 +256,7 @@ instability surface stays narrow.
 Acceptance criteria from docs/components/compose-core.md:
   [ ] All four composition backends implement the trait correctly.
   [x] Pipeline catches verification failures before mutation.
-  [x] Coverage >=90% (met locally for compose-core's own surface; the
+  [x] Coverage >=90% (99.57% line, re-measured 2026-09-24; the
       overall backend test load lives in the four compose-* crates).
 """
 
