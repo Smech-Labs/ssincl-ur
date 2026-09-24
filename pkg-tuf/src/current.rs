@@ -20,6 +20,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::Deserialize;
+
 use crate::error::Error;
 use crate::role::{TargetFile, Targets};
 
@@ -31,24 +33,28 @@ pub fn is_pkg_meta_key(key: &str) -> bool {
     key.starts_with("pkgs/") && key.ends_with("/pkg-meta")
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TargetMap {
+    schema: u32,
+    #[serde(deserialize_with = "crate::de::unique_btreemap")]
+    targets: BTreeMap<String, TargetFile>,
+}
+
 /// Parse a demoted target map -- `current.json` or `archive.json`.
 ///
 /// Both are `{"schema":1,"targets":{<key>:<TargetFile>}}`; they differ only in
 /// which set they carry.
 pub fn parse_target_map(bytes: &[u8]) -> Result<BTreeMap<String, TargetFile>, Error> {
-    let doc: serde_json::Value =
+    let map: TargetMap =
         serde_json::from_slice(bytes).map_err(|e| Error::TargetMapMalformed(e.to_string()))?;
-    let obj = doc
-        .get("targets")
-        .and_then(|t| t.as_object())
-        .ok_or_else(|| Error::TargetMapMalformed("target map has no targets object".to_string()))?;
-    let mut out = BTreeMap::new();
-    for (k, v) in obj {
-        let tf: TargetFile = serde_json::from_value(v.clone())
-            .map_err(|e| Error::TargetMapMalformed(format!("target {k}: {e}")))?;
-        out.insert(k.clone(), tf);
+    if map.schema != 1 {
+        return Err(Error::TargetMapMalformed(format!(
+            "unsupported schema {}",
+            map.schema
+        )));
     }
-    Ok(out)
+    Ok(map.targets)
 }
 
 /// The repo's current `pkg-meta` set.
@@ -135,6 +141,41 @@ mod tests {
         let t = targets_with(&["pkgs/acl/bin/2.4.0/1/x86_64/pkg-meta"]);
         assert!(current_set(&t, Some(b"{")).is_err());
         assert!(current_set(&t, Some(br#"{"schema":1}"#)).is_err());
+    }
+
+    fn malformed(bytes: &[u8]) -> String {
+        match parse_target_map(bytes) {
+            Err(Error::TargetMapMalformed(m)) => m,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_duplicate_target_key_is_refused() {
+        let m = malformed(
+            br#"{"schema":1,"targets":{"k":{"length":1,"hashes":{"sha256":"aa"}},"k":{"length":9,"hashes":{"sha256":"cc"}}}}"#,
+        );
+        assert!(m.contains("duplicate"), "{m}");
+    }
+
+    #[test]
+    fn a_duplicate_hash_algorithm_is_refused() {
+        let m = malformed(
+            br#"{"schema":1,"targets":{"k":{"length":1,"hashes":{"sha256":"aa","sha256":"bb"}}}}"#,
+        );
+        assert!(m.contains("duplicate"), "{m}");
+    }
+
+    #[test]
+    fn only_schema_1_is_read() {
+        assert!(malformed(br#"{"schema":2,"targets":{}}"#).contains("schema 2"));
+        assert!(malformed(br#"{"targets":{}}"#).contains("schema"));
+    }
+
+    #[test]
+    fn an_unknown_top_level_key_is_refused() {
+        let m = malformed(br#"{"schema":1,"targets":{},"extra":1}"#);
+        assert!(m.contains("extra"), "{m}");
     }
 
     #[test]
