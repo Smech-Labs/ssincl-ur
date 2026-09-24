@@ -12,9 +12,16 @@ harness's `--root` gets its own.
 `designer rule-export` and `designer rule-import` default to it:
 
 - `designer rule-export` (no `--out`) writes `rules.toml` there -- a
-  snapshot of every active rule in the journal.
-- `designer rule-import` (no path) ingests every `*.toml` file there.
-  Drop community bundles in, run one import, done.
+  snapshot of the journal's knowledge rules in `candidate` and `curated`
+  state (plus `retired` with `--include-retired`) and its curation rules.
+- `designer rule-import` (no path) ingests every `*.toml` rule bundle
+  there. Drop community bundles in, run one import, done. The folder is
+  shared: `license-scans.toml` from `designer license-export` sits beside
+  `rules.toml`, and a file whose `[meta].format` names another bundle
+  kind is skipped rather than rejected.
+
+Both take `--knowledge-only` or `--curation-only` to move one rule
+family.
 
 An explicit path to either command overrides the default: a single
 bundle file, or another directory of bundles.
@@ -55,8 +62,9 @@ reason = "no python anywhere"
 `condition` and `mutation` are JSON strings the journal treats as
 opaque; `rule-import` validates their shape against `kind` before
 inserting. A classification body is `{emit_suggestion: {...}}` or
-`{emit_patch_hint: {...}}`; a mutation body is `{add_build_deps: [...]}`
-or `{set_overrides_build_serial: bool}`.
+`{emit_patch_hint: {...}}`; a mutation body is `{add_build_deps: [...]}`,
+`{set_overrides_build_serial: bool}` or
+`{set_overrides_build_hardening: bool}`.
 
 ## Trust is local and never travels
 
