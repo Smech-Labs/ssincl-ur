@@ -7,7 +7,8 @@ mod common;
 
 use common::{future_expires, sample_targets, signer_from_seed};
 use pkg_tuf::{
-    Error, Root, RoleEntry, Snapshot, Targets, Timestamp, check_no_rollback, enroll,
+    Error, Root, RoleEntry, RoleName, Snapshot, Targets, Timestamp, check_no_rollback, enroll,
+    enroll_key, revoke, role_keys_changed,
 };
 use std::collections::BTreeMap;
 
@@ -123,4 +124,50 @@ fn rollback_check_works_for_root() {
         } => {}
         other => panic!("unexpected error: {other:?}"),
     }
+}
+
+fn clerk_root(clerk_seed: u8) -> Root {
+    let mut r = Root::new(1, future_expires());
+    enroll(&mut r, RoleName::Root, &signer_from_seed(200)).unwrap();
+    for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+        enroll(&mut r, role, &signer_from_seed(clerk_seed)).unwrap();
+    }
+    r
+}
+
+#[test]
+fn role_keys_unchanged_when_only_the_order_differs() {
+    let mut old = clerk_root(201);
+    enroll_key(&mut old, RoleName::Targets, &signer_from_seed(202).key()).unwrap();
+    let mut new = old.clone();
+    new.version = 2;
+    new.roles.get_mut("targets").unwrap().keyids.reverse();
+    assert!(!role_keys_changed(&old, &new, RoleName::Targets));
+}
+
+#[test]
+fn role_keys_changed_when_a_key_is_swapped() {
+    let old = clerk_root(203);
+    let mut new = old.clone();
+    enroll_key(&mut new, RoleName::Timestamp, &signer_from_seed(204).key()).unwrap();
+    assert!(revoke(&mut new, RoleName::Timestamp, signer_from_seed(203).keyid()).unwrap());
+    assert!(role_keys_changed(&old, &new, RoleName::Timestamp));
+    assert!(!role_keys_changed(&old, &new, RoleName::Targets));
+}
+
+#[test]
+fn role_keys_changed_when_the_threshold_changes() {
+    let mut old = clerk_root(205);
+    enroll_key(&mut old, RoleName::Snapshot, &signer_from_seed(206).key()).unwrap();
+    let mut new = old.clone();
+    new.roles.get_mut("snapshot").unwrap().threshold = 2;
+    assert!(role_keys_changed(&old, &new, RoleName::Snapshot));
+}
+
+#[test]
+fn a_role_missing_from_one_root_counts_as_changed() {
+    let old = clerk_root(207);
+    let mut new = old.clone();
+    new.roles.remove("targets");
+    assert!(role_keys_changed(&old, &new, RoleName::Targets));
 }
