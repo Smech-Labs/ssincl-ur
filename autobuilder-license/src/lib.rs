@@ -24,6 +24,7 @@ pub use detect::{
     detect_with_store, detect_with_store_filtered, match_prepared, match_prepared_with_thresholds,
     match_text,
     match_text_with_thresholds, rank_prepared, scan_contained, scan_contained_prepared,
+    scan_contained_topdown_prepared,
 };
 pub use store::{Store, builtin_store, ranking_store};
 

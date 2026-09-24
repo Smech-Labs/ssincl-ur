@@ -168,14 +168,44 @@ pub fn scan_contained_prepared(
     prepared: &PreparedText,
     confidence: f32,
 ) -> Vec<(String, f32)> {
-    if store.is_empty() {
-        return Vec::new();
-    }
     let strategy = ScanStrategy::new(store.inner())
         .mode(ScanMode::Elimination)
         .confidence_threshold(confidence)
         .optimize(true)
         .max_passes(10);
+    contained_with(store, strategy, prepared, confidence)
+}
+
+/// Like [`scan_contained_prepared`] with askalono's TopDown strategy,
+/// which walks the text with a window and names each license text it
+/// finds on its own -- askalono's mode "for attribution documents, or
+/// text files containing multiple licenses". Elimination starts from
+/// the best whole-document candidate, and against a store of ~800
+/// near-variants that is often a sibling (X11-swapped for a file of
+/// three MIT texts) whose refined score falls short, ending the scan.
+/// Markedly slower than Elimination: callers run it only on files
+/// named as license documents, and only when Elimination found nothing.
+pub fn scan_contained_topdown_prepared(
+    store: &Store,
+    prepared: &PreparedText,
+    confidence: f32,
+) -> Vec<(String, f32)> {
+    let strategy = ScanStrategy::new(store.inner())
+        .mode(ScanMode::TopDown)
+        .confidence_threshold(confidence)
+        .optimize(true);
+    contained_with(store, strategy, prepared, confidence)
+}
+
+fn contained_with(
+    store: &Store,
+    strategy: ScanStrategy<'_>,
+    prepared: &PreparedText,
+    confidence: f32,
+) -> Vec<(String, f32)> {
+    if store.is_empty() {
+        return Vec::new();
+    }
     let Ok(result) = strategy.scan(&prepared.0) else {
         return Vec::new();
     };
@@ -467,6 +497,25 @@ maintainer before shipping alpha versions.\n\n\
         let out = scan_contained(&store, combined.as_bytes(), HIGH_CONFIDENCE);
         assert!(out.iter().any(|(n, _)| n == "MIT"), "expected MIT, got {out:?}");
         assert!(out.iter().any(|(n, _)| n == "0BSD"), "expected 0BSD, got {out:?}");
+    }
+
+    /// An attribution document: several full license texts for ported
+    /// code, each under its own heading. TopDown names each text on its
+    /// own; distinct licenses both come back, a repeated one once.
+    #[test]
+    fn topdown_reads_each_text_of_an_attribution_document() {
+        let s = crate::builtin_store();
+        let doc = format!(
+            "# Attribution\n\nThis crate contains code ported from the following projects.\n\n\
+             ## First\n\n{mit}\n\n## Second\n\n{mit}\n\n## Third\n\n{zlib}\n",
+            mit = corpus_text("MIT"),
+            zlib = corpus_text("Zlib"),
+        );
+        let prepared = PreparedText::from_bytes(doc.as_bytes()).unwrap();
+        let found = scan_contained_topdown_prepared(&s, &prepared, 0.8);
+        let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["MIT", "Zlib"], "{found:?}");
+        assert!(scan_contained_topdown_prepared(&Store::empty(), &prepared, 0.8).is_empty());
     }
 
     #[test]
