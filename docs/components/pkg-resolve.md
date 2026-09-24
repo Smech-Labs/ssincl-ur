@@ -1,39 +1,35 @@
 # pkg-resolve
 
 **Layer:** Install
-**Sizing:** M (~4 weeks)
-**Status:** Not started
+**Status:** MVP (~95%); `api_stable = false`. See [`STATUS.toml`](../../pkg-resolve/STATUS.toml).
 
 ## Purpose
 
-Dependency resolver. Wraps `resolvo` to expose Requires/Provides/Conflicts/multi-installable semantics over our package model. Returns closures (sets of packages that satisfy a goal) for the install path and for composition.
+Dependency resolver. Expresses Requires/Provides/Conflicts/multi-installable semantics over our package model and returns closures (sets of packages that satisfy a goal) for the install path, for composition, and for build sysroots. It is a hand-rolled, deterministic breadth-first dependency walk, not a SAT solver; `resolvo` was the original plan and is not used. A `resolvo`-backed alternative stays deferred until the BFS shows up as a performance or correctness limit.
 
 ## Position in architecture
 
-- **Depends on:** pkg-format.
-- **Depended on by:** pkg-install, compose-core, pkg-cli, autobuilder-core (for build-deps).
+- **Depends on:** pkg-format (`Manifest`, `Capability`, `provided_abi_token`); externals: `thiserror` only (`proptest` for tests).
+- **Depended on by:** pkg-install, pkg-cli, compose-core and the compose backends (compose-fhs, compose-slice, compose-oci, compose-disk), pkg-sysroot, dispatcher (buildroot closures in `ResolveMode::Build` / `SysBuild`), designer, dispatch-web, bump-watcher. Several of those consume only the version ordering (`vercmp`, `cmp_nvr`, `parse_release`).
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
-pub struct Resolver { /* indexes a repo or a state */ }
+pub fn from_repo(repo: &RepoIndex) -> Resolver<'_>;
+pub fn from_state(state: &StateView) -> Resolver<'_>;
+pub fn from_both<'a>(repo: &'a RepoIndex, state: &'a StateView) -> Resolver<'a>;
+// (also as Resolver::from_repo / from_state / from_both)
 
-pub fn from_repo(repo: &RepoIndex) -> Resolver;
-pub fn from_state(state: &State) -> Resolver;
-pub fn from_both(repo: &RepoIndex, state: &State) -> Resolver;
-pub fn from_overlay(stack: &[RepoIndex]) -> Resolver;  // build-input stack
-
-impl Resolver {
+impl<'a> Resolver<'a> {
+    pub fn with_mode(self, mode: ResolveMode) -> Self;   // default Install
     pub fn resolve(&self, goals: &[Goal]) -> Result<Closure, ResolutionError>;
-
-    /// `resolve` with the dependency-edge refusals downgraded to
-    /// warnings -- the resolver half of `--force`. Returns the closure
-    /// alongside every refusal it overrode; an empty Vec means the
-    /// closure is exactly what strict `resolve` would have produced.
-    /// What it will NOT relax is in "Forced resolution" below.
+    /// Dependency-edge refusals downgraded to warnings -- the resolver
+    /// half of `--force`. See "Forced resolution".
     pub fn resolve_forced(&self, goals: &[Goal])
         -> Result<(Closure, Vec<ResolutionError>), ResolutionError>;
-
+    /// Installed instances not reachable from `keep_names`.
+    pub fn orphans(&self, keep_names: &BTreeSet<String>)
+        -> Result<Vec<Selected>, ResolutionError>;
     pub fn explain_failure(&self, err: &ResolutionError) -> String;  // for users
 }
 
@@ -45,19 +41,38 @@ pub enum Goal {
     Converge(Selected),
 }
 
-pub struct Selected {
-    pub id: PackageId,
-    pub version: String,
-    pub release: u32,
-    pub digest: String,
-}
+pub enum ResolveMode { Install, Build, SysBuild }
 
+pub struct PackageId { pub name: String, pub subpkg: String }     // Display: name/subpkg
+pub struct PackageSpec { pub id: PackageId, pub constraint: VersionConstraint }
+pub struct Selected { pub id: PackageId, pub version: String, pub release: u32, pub digest: String }
 pub struct Closure {
     pub install: Vec<Selected>,
     pub remove: Vec<Selected>,
     pub upgrade: Vec<(Selected, Selected)>,  // (from, to)
 }
+
+pub struct RepoIndex;   // new, insert, from_manifests, candidates, by_digest, exact, ids, manifests
+pub struct StateView;   // new, insert, from_manifests, get, versions, ids, manifests, len
+
+pub enum ResolutionError {
+    NoCandidate { .. }, Conflict(Box<Conflict>), BadConstraint(String), BadVersion(String),
+    MultiVersionDisallowed(String), NotFound(PackageId), HoldViolated { .. },
+    HoldOnNonInstalled(PackageId), DependentBlocksRemoval { .. },
+}
+impl ResolutionError { pub fn is_relaxable(&self) -> bool; }
+pub struct Conflict { pub requirer, pub requirement, pub conflicting, pub reason: ConflictReason }
+pub enum ConflictReason { NoVersionMatches { .. }, ExplicitConflict { .. }, MissingProvider { .. } }
+
+pub enum VersionConstraint { Any, All(Vec<Atom>) }   // parse, matches, any, exact
+pub fn vercmp(a: &str, b: &str) -> Ordering;         // rpmvercmp, incl. ~ and ^
+pub fn cmp_nvr(va: &str, ra: u64, vb: &str, rb: u64) -> Ordering;
+pub fn parse_release(r: &str) -> u64;                // unparseable -> 0
 ```
+
+`cmp_nvr` is the workspace's ordering of record for "newest build wins"; consumers route their N-V-R ordering through it rather than open-coding a version split.
+
+Not implemented: `from_overlay(stack)` (see "Cross-repo overlay" below), a targeted `Hold(Selected)` for one multi-installable instance, and any upgrade/downgrade goal (see below).
 
 ### Goal semantics for multi-installable packages
 
@@ -65,26 +80,28 @@ A package with `multi_installable.enabled = true` (kernels, gcc, jdk,
 etc.) may have several versions in state at the same time. The
 resolver treats those instances independently:
 
-- `Goal::Install(spec)`: if the selected candidate is multi-installable
-  and a different version is already installed, the candidate is
-  added alongside the existing instance(s). The existing instances are
-  not displaced; the closure reports the new candidate in `install`,
-  not `upgrade`.
+- `Goal::Install(spec)`: an installed instance whose version satisfies
+  the constraint satisfies the goal. Otherwise the highest matching
+  candidate is picked. If it is multi-installable and a different
+  version is already installed, it is added alongside the existing
+  instance(s); the existing instances are not displaced and the closure
+  reports the new candidate in `install`, not `upgrade`. A
+  single-installable candidate replaces the installed instance as an
+  `upgrade` pair.
 - `Goal::Remove(id)`: removes every installed instance of `id`. For
   single-installable packages this is at most one; for multi-installable
   it is all of them. Each removed instance appears in `closure.remove`
-  with its own version.
-- `Goal::RemoveOne(selected)`: removes exactly one installed instance
-  identified by `(id, version)`. If no installed instance has that
-  exact version, the resolver returns `NotFound`. Used for
+  with its own version. `NotFound` if nothing is installed.
+- `Goal::RemoveOne(selected)`: removes exactly one installed instance,
+  matched on its payload digest. If no installed instance of `id`
+  carries that digest, the resolver returns `NotFound`. Used for
   multi-installable packages when the user wants to drop a specific
-  version (e.g. an old kernel) while keeping the others. For
-  single-installable packages it is equivalent to `Remove(id)` when
-  the version matches; otherwise `NotFound`. The hold and dependent
-  checks fire just like for `Remove`: if `id` is held the call
-  fails, and if removing this specific instance leaves a dependent's
-  requirement unmet and no surviving instance of `id` satisfies the
-  requirement, `DependentBlocksRemoval` fires.
+  version (e.g. an old kernel) while keeping the others; accepted for
+  single-installable packages too. The hold and dependent checks fire
+  just like for `Remove`: if `id` is held the call fails, and if
+  removing this specific instance leaves a dependent's requirement
+  unmet and no surviving instance of `id` satisfies the requirement,
+  `DependentBlocksRemoval` fires.
 - `Goal::Converge(sel)`: make `sel.id` be exactly the artifact named by
   `sel.digest`, whatever is installed now. **This is the client update
   path** -- `pkg upgrade` issues one `Converge` per installed package,
@@ -99,34 +116,52 @@ resolver treats those instances independently:
   matches a `=<version>` package require against. Such a move leaves the
   resolver as an **upgrade pair whose two sides share a digest**, which
   is the consumer's signal to rewrite the manifest and fetch nothing.
+  The pinned artifact is looked up with `RepoIndex::exact` (digest and
+  label) first, falling back to `by_digest` only for a hand-built
+  `Selected` whose label no candidate carries.
   A goal is already satisfied -- and drops out of the closure -- only
   when an installed instance matches `sel` on digest *and* on
   `(version, release)`. Multi-installable ids are the exception and keep
   the digest-only test: several instances live side by side, so an
   identical payload under another label is a sibling that is
   legitimately present, not a stale label to correct. A hold on
-  `sel.id` does not fire for an already-satisfied goal; otherwise a hold
-  fails the resolution. If no candidate in the repo carries that digest the
+  `sel.id` does not fire when an installed instance already carries
+  `sel.digest` (whatever its label); otherwise a hold fails the
+  resolution. If no candidate in the repo carries that digest the
   resolver returns `NotFound`, because a pin naming an artifact the repo
   does not have is a producer-side error and must not be papered over by
   selecting a neighbouring version.
 - `Goal::Hold(id)`: pins every installed instance of `id`. No converges
   or removes of any instance may proceed while the hold is in effect,
-  including add-alongside ones on a multi-installable package.
-  Converging onto an artifact that is already installed is not a move
-  and so is exempt.
+  including a converge that would add an instance alongside on a
+  multi-installable package, and an `Install` that would replace a
+  single-installable instance fails with `HoldViolated`. An `Install`
+  that adds a multi-installable candidate alongside is permitted, since
+  it leaves the held instances untouched. Converging onto bytes that are
+  already installed is not a move and so is exempt. Holding an id with
+  no installed instance fails with `HoldOnNonInstalled`: there is
+  nothing to pin, and silently accepting it would let the operator
+  believe a later install is blocked when it is not.
 
 **There is no max-over-repo update goal.** The resolver deliberately
 does not offer a "give me the newest build of this name" verb, the way
-`dnf upgrade` does. The producer decides what is current by moving a
-pin; the client converges onto whatever artifact that pointer names. A
-goal that took the maximum over the repo instead would climb past a pin
-whenever a repo still carried a newer build, which is the exact failure
-the pin model exists to prevent, and it could express neither a
-downgrade nor a same-N-V-R move between repos. Version comparison
-survives only inside candidate selection for a constraint
-(`Install` with a version range). See [`pkg-cli.md`](pkg-cli.md) and
-[`../design/repo.md`](../design/repo.md).
+`dnf upgrade` does (a `Goal::Upgrade` of that shape existed and was
+removed). The producer decides what is current by moving a pin; the
+client converges onto whatever artifact that pointer names. A goal that
+took the maximum over the repo instead would climb past a pin whenever
+a repo still carried a newer build, which is the exact failure the pin
+model exists to prevent, and it could express neither a downgrade nor a
+same-N-V-R move between repos. For the same reason there is no
+`Goal::Downgrade`: a revert is a `Converge` onto an older digest.
+Version comparison survives only inside candidate selection for a
+constraint (`Install` with a version range, and dependency edges). See
+[`pkg-cli.md`](pkg-cli.md) and [`../design/repo.md`](../design/repo.md).
+
+Converging a package downward does not cascade to its dependencies.
+Candidate selection still takes the highest match, so newer libraries
+usually satisfy an older consumer; when they do not, resolution fails
+rather than dragging the closure backwards, and the caller widens the
+revert by naming more packages.
 
 Closures are deterministic. `install`, `remove`, and `upgrade` are
 sorted by `Selected`, which orders on `(id, version, release, digest)`.
@@ -135,6 +170,53 @@ content: two repos can publish the same N-V-R built against different
 buildroots, and a release bump within one repo often reproduces
 byte-identical payloads. Neither case is answerable by comparing
 versions.
+
+## Capability matching and resolve modes
+
+A require is matched per namespace:
+
+- `name/subpkg` package requires match the provider's package version
+  against the constraint.
+- `soname`: the constraint is an ABI floor compared against the
+  provider's interface token (`abi` attribute, else the realname
+  suffix). A bare-soname provider with no token satisfies any floor.
+- `rustlib`: exact match on the provide's `abi` hash; a provide with no
+  hash satisfies only an unconstrained require.
+- `interp` (shebang autodep): satisfied by shipping the named file --
+  an absolute path exactly, a bare name by basename under `/usr/bin` or
+  `/usr/sbin`. The constraint is ignored.
+- `pkgconfig`, `perl`: presence of the provide is the whole contract.
+- anything else: the provider's package version against the constraint.
+
+`rustlib`, `pkgconfig` and `perlapi` are build-provenance namespaces.
+Which of them a walk honors depends on `ResolveMode`:
+
+| mode       | context                            | rustlib | pkgconfig | perlapi |
+|------------|------------------------------------|---------|-----------|---------|
+| `Install`  | install/runtime transaction        | skip    | skip      | skip    |
+| `Build`    | buildroot runtime-requires closure | honor   | skip      | skip    |
+| `SysBuild` | `-sys` crate build-sysroot pass    | honor   | honor     | skip    |
+
+`perlapi` is a drift-tracking record read off manifests by bump-watcher
+and drives no closure. A `rustlib:` require on a package that itself
+provides no `rustlib:` capability (a statically linked Rust tool) is
+skipped in every mode. See
+[`../design/rustlib-capability.md`](../design/rustlib-capability.md)
+and [`../design/abi-rebuild.md`](../design/abi-rebuild.md).
+
+## Orphans
+
+`orphans(keep_names)` is the sweep behind `remove = installed -
+closure(roots)` for package sets
+([`../design/package-sets.md`](../design/package-sets.md)). Given the
+package names still wanted (set expansion is the caller's job), it
+returns every installed instance not reachable from them. Reachability
+is computed inside the installed state only: every installed instance
+of a kept name (every subpkg, every multi-installable variant) is
+anchored with a `Converge`, and its requires closure is retained under
+the resolver's `ResolveMode`. A resolver with no state has no orphans.
+It assumes the installed set is closed; a pre-existing unsatisfied
+require surfaces as a `ResolutionError` rather than as an orphan.
 
 ## Forced resolution
 
@@ -146,10 +228,13 @@ get past, no matter what they typed.
 
 The line it draws is **goals are strict; edges are relaxable**. A goal is
 what the operator named; an edge is what the graph inferred on their
-behalf.
+behalf. Only the dependency walk, the global conflict check and the
+dependent check consult the relaxation; placing goals never does. The
+predicate is `ResolutionError::is_relaxable` (`Conflict` and
+`DependentBlocksRemoval`), public so callers can explain the line.
 
 Relaxed under `resolve_forced` -- each one dropped from the closure and
-returned in the overrides Vec:
+returned in the overrides Vec, all of them rather than the first:
 
 - an unsatisfiable dependency (`Conflict`/`MissingProvider`): nothing
   provides the capability. The dependent installs without it.
@@ -181,6 +266,11 @@ operator approves the damage rather than discovering it.
 
 ## Cross-repo overlay (build inputs)
 
+**Not implemented.** Only `from_repo`, `from_state` and `from_both`
+exist; there is no `from_overlay`, no shadow-key precedence and no
+`[[shadowed]]` audit rows. Consumers must not assume the overlay is
+available. The rest of this section is the planned design, post-MVP.
+
 The install path resolves against a single repo (the release repo
 the host is configured to consume) plus local state. The **build**
 path is different: a recipe registry can declare a `consumes`
@@ -188,7 +278,7 @@ stack on top of its own outputs (see
 [`../design/catalog.md`](../design/catalog.md)), and the resolver
 sees the union of those repos as its input universe.
 
-`from_overlay(stack)` takes that ordered slice of `RepoIndex`
+`from_overlay(stack)` would take that ordered slice of `RepoIndex`
 values. The caller -- `autobuilder-core` driven by the catalog --
 arranges the stack so that index 0 is the publishing registry's
 own stage repo and subsequent entries are the registries it
@@ -237,14 +327,14 @@ repo itself never overlays.
 
 ## Key invariants
 
-- Resolver is deterministic given a fixed repo + state + goals.
-- Resolution failures explain *why* (which constraint, which package). Users do not see opaque SAT errors.
-- Multi-installable packages model parallel-installable correctly (kernels, gcc, etc.).
+- Resolver is deterministic given a fixed repo + state + goals: closures are sorted, candidate selection takes the highest `(version, release)` by `cmp_nvr`, and repo-side ties go to the earliest-indexed candidate.
+- Resolution failures explain *why* (which constraint, which package). `explain_failure` renders the `Conflict` directly, and a one-party failure (missing provider, no version in range) never names the requirer as its own blocker.
+- Multi-installable packages model parallel-installable correctly (kernels, gcc, etc.); a single-installable id never ends up with two chosen versions (`MultiVersionDisallowed`).
 - **Convergence is identity, not comparison.** Every goal that follows a
   producer-side pointer -- a pin, a set member -- is a `Converge` keyed on
   the payload digest. Version comparison survives only inside candidate
-  selection for a constraint (`Install` with a version range); it never
-  decides whether an installed package is current.
+  selection for a constraint; it never decides whether an installed
+  package is current.
 - **The closure records the artifact the resolver chose, label included.**
   Identity selects; the label is then carried, not discarded. Dropping a
   member because its bytes are already on disk under an older label
@@ -255,17 +345,18 @@ repo itself never overlays.
   is ambiguous by construction whenever a release bump reproduced bytes,
   and is only for callers that genuinely mean "whichever build has these
   bytes".
+- **Goals are strict under `--force`.** Only inferred edges relax.
 
 ## Test requirements
 
-- **Unit:** every goal type, every constraint shape (Requires, Provides, Conflicts, version ranges). For `Converge`: the already-satisfied case, the downgrade case, the same-N-V-R cross-repo case, the same-digest-new-label relabel case (and its multi-installable counterpart, which stays a no-op), and the digest-not-in-repo `NotFound` case.
-- **Property-based:** random package graphs; resolution either succeeds with a valid closure or fails with a failing constraint identified.
-- **Resolver-equivalence:** known-good resolvable scenarios from RPM produce equivalent closures.
-- **Performance:** resolve a 10,000-package goal in under 5 seconds.
+- **Unit:** every goal type, every constraint shape (Requires, Provides, Conflicts, version ranges), every capability namespace and resolve mode. For `Converge`: the already-satisfied case, the downgrade case, the same-N-V-R cross-repo case, the same-digest-new-label relabel case (and its multi-installable counterpart, which stays a no-op), and the digest-not-in-repo `NotFound` case.
+- **Property-based:** random package graphs; resolution either succeeds with a valid closure or fails with a failing constraint identified. 1024 cases always; 10,000 cases under `--ignored`.
+- **Resolver-equivalence:** known-good resolvable scenarios from RPM produce equivalent closures (`tests/rpm_equivalence.rs`).
+- **Performance:** resolve a 10,000-package goal in under 5 seconds (`tests/perf.rs`, `--release -- --ignored`).
 
 ## Acceptance criteria for MVP
 
-- [ ] Handles realistic RPM-shaped package graphs (Provides + Requires + Conflicts + virtual packages).
-- [ ] Failure explanations are human-readable.
-- [ ] Performance acceptable on a Fedora-scale package graph (~70k packages).
-- [ ] Coverage >=90%; proptest exercises >=10,000 random graphs.
+- [x] Handles realistic RPM-shaped package graphs (Provides + Requires + Conflicts + virtual packages) -- 13 dnf-shaped scenarios in `tests/rpm_equivalence.rs`.
+- [x] Failure explanations are human-readable (`tests/render_and_ctor.rs`).
+- [x] Performance acceptable on a Fedora-scale package graph (~70k packages) -- 10k and 70k chain and independent-install gates in `tests/perf.rs`.
+- [x] Coverage >=90% (98.59% lines, `cargo llvm-cov`, 2026-09-24); proptest exercises >=10,000 random graphs (`tests/proptest_10k.rs`).
