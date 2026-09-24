@@ -130,7 +130,7 @@ pub struct Root {
 impl Root {
     pub fn new(version: u64, expires: String) -> Root {
         Root {
-            _type: "root".to_string(),
+            _type: RoleName::Root.as_str().to_string(),
             spec_version: SPEC_VERSION.to_string(),
             version,
             expires,
@@ -176,7 +176,7 @@ pub struct Targets {
 impl Targets {
     pub fn new(version: u64, expires: String) -> Targets {
         Targets {
-            _type: "targets".to_string(),
+            _type: RoleName::Targets.as_str().to_string(),
             spec_version: SPEC_VERSION.to_string(),
             version,
             expires,
@@ -212,7 +212,7 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn new(version: u64, expires: String) -> Snapshot {
         Snapshot {
-            _type: "snapshot".to_string(),
+            _type: RoleName::Snapshot.as_str().to_string(),
             spec_version: SPEC_VERSION.to_string(),
             version,
             expires,
@@ -235,7 +235,7 @@ pub struct Timestamp {
 impl Timestamp {
     pub fn new(version: u64, expires: String) -> Timestamp {
         Timestamp {
-            _type: "timestamp".to_string(),
+            _type: RoleName::Timestamp.as_str().to_string(),
             spec_version: SPEC_VERSION.to_string(),
             version,
             expires,
@@ -251,67 +251,29 @@ pub trait Role: Serialize + for<'de> Deserialize<'de> {
     fn check_type(&self) -> Result<(), Error>;
 }
 
-impl Role for Root {
-    const NAME: RoleName = RoleName::Root;
-    fn version(&self) -> u64 {
-        self.version
-    }
-    fn expires(&self) -> &str {
-        &self.expires
-    }
-    fn check_type(&self) -> Result<(), Error> {
-        check_role_type(self._type.as_str(), "root")?;
-        check_spec_version(&self.spec_version)
-    }
+macro_rules! impl_role {
+    ($t:ty, $name:ident) => {
+        impl Role for $t {
+            const NAME: RoleName = RoleName::$name;
+            fn version(&self) -> u64 {
+                self.version
+            }
+            fn expires(&self) -> &str {
+                &self.expires
+            }
+            fn check_type(&self) -> Result<(), Error> {
+                check_role_type(&self._type, Self::NAME.as_str())?;
+                check_spec_version(&self.spec_version)
+            }
+        }
+    };
 }
 
-impl Role for Targets {
-    const NAME: RoleName = RoleName::Targets;
-    fn version(&self) -> u64 {
-        self.version
-    }
-    fn expires(&self) -> &str {
-        &self.expires
-    }
-    fn check_type(&self) -> Result<(), Error> {
-        check_role_type(self._type.as_str(), "targets")?;
-        check_spec_version(&self.spec_version)
-    }
-}
+impl_role!(Root, Root);
+impl_role!(Targets, Targets);
+impl_role!(Snapshot, Snapshot);
+impl_role!(Timestamp, Timestamp);
 
-impl Role for Snapshot {
-    const NAME: RoleName = RoleName::Snapshot;
-    fn version(&self) -> u64 {
-        self.version
-    }
-    fn expires(&self) -> &str {
-        &self.expires
-    }
-    fn check_type(&self) -> Result<(), Error> {
-        check_role_type(self._type.as_str(), "snapshot")?;
-        check_spec_version(&self.spec_version)
-    }
-}
-
-impl Role for Timestamp {
-    const NAME: RoleName = RoleName::Timestamp;
-    fn version(&self) -> u64 {
-        self.version
-    }
-    fn expires(&self) -> &str {
-        &self.expires
-    }
-    fn check_type(&self) -> Result<(), Error> {
-        check_role_type(self._type.as_str(), "timestamp")?;
-        check_spec_version(&self.spec_version)
-    }
-}
-
-/// Reject role bodies whose `spec_version` does not match this build's
-/// supported version. Without this guard a v2.x role from the wild
-/// would parse and verify cleanly, then behavior would diverge silently
-/// from whatever the v2.x spec actually says -- the textbook
-/// forward-compatibility footgun.
 fn check_spec_version(got: &str) -> Result<(), Error> {
     if got != SPEC_VERSION {
         return Err(Error::UnsupportedSpecVersion(got.to_string()));
