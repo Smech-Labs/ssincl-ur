@@ -102,6 +102,17 @@ fn main() -> ExitCode {
 
     let t0 = Instant::now();
     let report = scan_submissions(&submissions, &builtin, &custom, &spdx_by_template, &excluded);
+    // SCAN_TREE_DUMP=<path>: one `label<TAB>source<TAB>spdx` line per
+    // file, for diffing two builds' verdicts over the same tree.
+    if let Ok(dump) = std::env::var("SCAN_TREE_DUMP") {
+        let mut lines: Vec<String> = report
+            .per_file
+            .iter()
+            .map(|p| format!("{}\t{}\t{}", p.label, p.source.as_str(), p.spdx.join(" | ")))
+            .collect();
+        lines.sort();
+        let _ = std::fs::write(dump, lines.join("\n") + "\n");
+    }
     let dt = t0.elapsed();
 
     print_report(&report, dt.as_secs_f64());
@@ -120,8 +131,11 @@ fn print_report(report: &ScanReport, secs: f64) {
     println!("============================================================");
     println!("  spdx_tag           {}", s.spdx_tag);
     println!("  spdx_tag_conflict  {}", s.spdx_tag_conflict);
+    println!("  manifest           {}", s.manifest);
+    println!("  standard_notice    {}", s.standard_notice);
     println!("  gnu_notice         {}", s.gnu_notice);
     println!("  askalono_builtin   {}", s.askalono_builtin);
+    println!("  askalono_header    {}", s.askalono_header);
     println!("  askalono_custom    {}", s.askalono_custom);
     println!("  askalono_contained {}", s.askalono_contained);
     println!("  low_confidence     {}", s.low_confidence);
