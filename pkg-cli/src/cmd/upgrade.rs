@@ -258,7 +258,7 @@ pub(crate) fn apply_goals(
     keep_staged: bool,
     prefetch: bool,
 ) -> Result<(), Error> {
-    let mut engine = pkg_install::open_with_manifests(&ctx.state_root, repo_idx, store, manifests)
+    let engine = pkg_install::open_with_manifests(&ctx.state_root, repo_idx, store, manifests)
         .map_err(|e| Error::Install(e.to_string()))?;
     crate::common::verbose::log(
         1,
