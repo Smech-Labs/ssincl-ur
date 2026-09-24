@@ -1,54 +1,79 @@
 # pkg-tar
 
 **Layer:** Format & primitives
-**Sizing:** S (~2 weeks)
-**Status:** Not started
+**Status:** MVP (~80%); `api_stable = false`. See [`STATUS.toml`](../../pkg-tar/STATUS.toml).
 
 ## Purpose
 
-`.pkgtar` offline bundle reader and writer. A `.pkgtar` is a tar wrapping a closure of `pkg-meta` files, content-addressed `data/` blobs, and a frozen TUF metadata snapshot. Self-verifying.
+`.pkgtar` offline bundle reader and writer. A `.pkgtar` is a zstd-compressed tar wrapping a closure of `pkg-meta` files, content-addressed `data/` blobs, and a frozen TUF metadata snapshot (`targets.json`, `snapshot.json`, `timestamp.json`; `root.json` deliberately does not travel inside -- trust roots arrive out of band). Self-verifying at the structural layer: the reader checks shape, digests and sizes on construction.
+
+pkg-tar serializes a closure it is handed; it does not compute one. Walking a target package's dependency closure is the caller's job (`pkg bundle create`, `pkg offline` in pkg-cli).
 
 ## Position in architecture
 
-- **Depends on:** pkg-format, pkg-payload, pkg-tuf.
-- **Depended on by:** pkg-cli, repo-server, signing-farm-controller.
+- **Depends on:** pkg-format (manifest type, parse, canonical bytes), pkg-tuf (`validate_snapshot` for the role envelopes), repo-layout (canonical `pkgs/` and `data/` keys). Externals: `tar`, `zstd`, `sha2`, `hex`, `thiserror`.
+- **Depended on by:** pkg-cli (`pkg bundle`, `pkg offline` write and read bundles).
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
-pub fn read_bundle<R: Read>(reader: R) -> Result<BundleReader<R>, Error>;
+pub type Sha256 = [u8; 32];
+
+pub struct Closure { pub manifests: Vec<Manifest>, pub data_blobs: HashMap<Sha256, Vec<u8>> }
+pub struct TufSnapshot { pub targets: Vec<u8>, pub snapshot: Vec<u8>, pub timestamp: Vec<u8> }
+
 pub fn write_bundle<W: Write>(closure: &Closure, tuf_snapshot: &TufSnapshot, out: W) -> Result<(), Error>;
 
-pub struct Closure {
-    pub manifests: Vec<Manifest>,
-    pub data_blobs: HashMap<Sha256, Vec<u8>>,
-}
+pub fn read_bundle<R: Read>(reader: R) -> Result<BundleReader<R>, Error>;
+pub fn read_bundle_with<R: Read>(reader: R, options: &ReadOptions) -> Result<BundleReader<R>, Error>;
+
+pub const MAX_ENTRY_BYTES: u64;      // 8 GiB
+pub const MAX_TOTAL_BYTES: u64;      // 64 GiB
+pub const MAX_ENTRIES: u64;          // 1_048_576
+pub const MAX_ZSTD_WINDOW_LOG: u32;  // 27
+pub struct ReadOptions { pub max_entry_bytes, pub max_total_bytes, pub max_entries, pub zstd_window_log_max }
+impl ReadOptions { pub const fn defaults() -> Self; }  // also Default
 
 impl<R: Read> BundleReader<R> {
     pub fn manifests(&self) -> &[Manifest];
-    pub fn closure(&self) -> Closure;
+    pub fn closure(&self) -> Closure;              // deep clone of manifests + blobs
+    pub fn tuf_snapshot(&self) -> &TufSnapshot;
     pub fn extract_to_repo(&mut self, dest: &Path) -> Result<(), Error>;
 }
+
+pub enum Error { Io, InvalidPayloadSha256Hex, MissingBlob, OrphanBlob, BlobHashMismatch,
+    BlobSizeMismatch, InvalidTufEnvelope, MissingMetadataFile, UnknownTarEntry, DuplicateTarEntry,
+    ManifestParse, BadBlobPath, BlobPathHashMismatch, EntryTooLarge, TotalBytesExceeded,
+    TooManyEntries, UnsafeExtractPath, ExtractCommitFailed }
 ```
 
-**Reading a bundle is not installing one.** `closure()` hands back the manifests and blobs so a caller can serve them from memory -- an index and a `PayloadStore` -- which is how `pkg bundle install` and `pkg offline upgrade` install onto a system without writing a repository first. `extract_to_repo` is the other, rarer direction: materialize the bundle *as* a repository directory, for a mirror or an archive. The client uses `closure()`; nothing in the install path extracts.
+`read_bundle` consumes the whole stream and buffers every entry in memory; `BundleReader` can only be built by it, so holding one means every in-bundle check passed. `R` is a marker only.
+
+**Reading a bundle is not installing one.** `closure()` hands back the manifests and blobs so a caller can serve them from memory -- an index and a payload store -- which is how `pkg bundle install` and `pkg offline upgrade` install onto a system without writing a repository first. `extract_to_repo` is the other, rarer direction: materialize the bundle *as* a repository directory, for a mirror or an archive. The client uses `closure()`; nothing in the install path extracts.
 
 ## Key invariants
 
-- Bundle is self-contained: TUF metadata inside verifies the manifests; manifests verify the data blobs.
-- Layout inside the tar matches the published-repo layout exactly (`pkgs/<name>/<subpkg>/.../pkg-meta`, `data/<sha[:2]>/<sha[2:4]>/<sha>`).
-- Compression: zstd inside the tar (or rename suffix `.pkgtar.zst`).
+- **Layout matches the published repo.** Tar entries are `pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/pkg-meta`, `data/<sha[:2]>/<sha[2:4]>/<sha>`, and `metadata/{targets,snapshot,timestamp}.json`, keyed through repo-layout. Any other path is `UnknownTarEntry`; a repeated path is `DuplicateTarEntry`.
+- **Compression:** the tar is wrapped in a single zstd frame (tar.zst, level 0, matching pkg-payload). The reader caps the zstd window log before decoding.
+- **Deterministic output.** Entries are sorted by path; headers carry mtime 0, uid/gid 0, empty owner names, mode 0644. Identical inputs give byte-identical bundles.
+- **A bundle carries exactly the blobs its manifests reference.** The writer refuses a missing blob, an orphan blob, a blob whose bytes do not hash to its key, a size that disagrees with `[payload].size`, and a `payload.sha256` that is not 64 lowercase hex chars. All validation runs before the first byte is written, so `out` is untouched on error.
+- **What the reader verifies:** zstd/tar framing, entry paths, each `pkg-meta` parses, each role envelope parses as its pkg-tuf `Signed<T>` (an empty role is `MissingMetadataFile`), each blob hashes to its path, each manifest's payload is present at the declared size.
+- **What the reader does not verify:** manifest signatures and the TUF chain (targets binding, root trust anchor). Those need a trust root that does not travel in the bundle; pkg-cli runs `verify_manifests` against its trusted keys after `read_bundle`. The reader also does not check that a `pkgs/` tar path equals the `manifest_key` of the manifest inside it, so two paths carrying the same NVRA both verify (tracked in STATUS).
+- **Bounded read.** Entry count, declared per-entry size and declared running total are checked before any entry body is read; a post-read total check catches archives whose bodies exceed their headers.
+- **Extraction cannot escape `dest`.** `extract_to_repo` re-derives every path from parsed manifest fields and rejects any non-plain component (`..`, a root, a leading `.`) or an embedded NUL (`UnsafeExtractPath`) before creating anything.
+- **Extraction atomicity is two-regime.** Files stage to sibling `.pkgtar-tmp.<n>` names; a failure before any rename unlinks every tmp. A rename failure mid-commit leaves the already-renamed files in place and surfaces `ExtractCommitFailed { target, committed_count }`; the recovery is a fresh extraction into a clean directory.
+- **Known limit:** the writer cannot emit a `pkgs/` key longer than 100 bytes (GNU header `set_path` without a long-name entry); it fails with `Error::Io`.
 
 ## Test requirements
 
 - **Unit:** write/read round-trip with multi-package closures.
 - **Self-verification:** bundle from another instance verifies cleanly.
-- **Tampering:** modified `.pkgtar` files surface errors at the right layer (TUF / manifest sig / file hash).
+- **Tampering:** modified `.pkgtar` files surface errors at the right layer (framing / TUF envelope / manifest parse / blob hash / payload reference). Signature-layer tampering is caught by the caller, not here.
 
 ## Acceptance criteria for MVP
 
-- [ ] Closure-bundling: given a target package, emit a `.pkgtar` containing it + transitive closure.
-- [ ] A bundle's closure reads back in memory: manifests as an index, blobs as a payload store, enough for a caller to install from it with no repository on disk.
-- [ ] Bundle extracts cleanly into a fresh repo directory, for the mirror/archive case.
-- [ ] Tampered bundles fail verification at the appropriate layer.
-- [ ] Coverage >=90%.
+- [x] Closure-bundling: `write_bundle` emits a deterministic `.pkgtar` for a caller-supplied closure (the transitive walk lives in pkg-cli).
+- [x] A bundle's closure reads back in memory: manifests as an index, blobs as a payload store, enough for a caller to install from it with no repository on disk (`closure()`, used by pkg-cli).
+- [x] Bundle extracts cleanly into a fresh repo directory, for the mirror/archive case.
+- [x] Tampered bundles fail verification at the appropriate structural layer (tests pin the `Error` variant per tamper class).
+- [x] Coverage >=90% (96.15% regions, 96.99% lines, measured 2026-09-24).
