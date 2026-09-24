@@ -8104,6 +8104,14 @@
     return h("span", { class: "tbadges" }, ...items);
   }
 
+  // Anything a human could still promote, reject, unblock or abandon.
+  // Terminal closures have none by definition.
+  function closureHasWork(c) {
+    if (c.state === "completed" || c.state === "abandoned") return false;
+    const t = c.target_counts;
+    return !!t && t.pending + t.building + t.blocked + t.proposed + t.accepted > 0;
+  }
+
   // The closures matrix. State is not a column -- the action button
   // already encodes it (pause=active, resume=paused, reap=terminal), so
   // only a "paused" pill rides the name. The in-flight states collapse
@@ -8111,13 +8119,16 @@
   // needs review) / promoted / abandoned (muted) + total. pkgs/disk are
   // the server-computed per-closure scratch-store footprint.
   function renderClosuresTable(closures) {
-    // Settled (cleanup-ready) closures sink to the bottom; the server
-    // already name-orders the rows, and the sort is stable, so each
-    // group stays alphabetical.
+    // Closures with nothing left to act on sink below the ones that do;
+    // each group is newest first.
     const settledIdle = new Map(closures.map((c) => [c.id, closureSettledIdle(c)]));
+    const created = (c) => Date.parse(c.created_at || "") || 0;
     const ordered = closures
       .slice()
-      .sort((a, b) => (settledIdle.get(a.id) != null ? 1 : 0) - (settledIdle.get(b.id) != null ? 1 : 0));
+      .sort(
+        (a, b) =>
+          (closureHasWork(b) ? 1 : 0) - (closureHasWork(a) ? 1 : 0) || created(b) - created(a),
+      );
     return h(
       "table",
       { class: "designer-closures" },
