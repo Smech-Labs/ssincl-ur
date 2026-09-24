@@ -2,8 +2,27 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-tuf.md"
 progress_pct = 96
-last_updated = "2026-09-04"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: the three MAJORs from the pre-release review
+(review-reports/2026-09-24/pkg-tuf/SECURITY.md S1-S3).
+S1: a keyid alias via hex case (the same key as "ab.." and "AB..", each
+with a correctly derived keyid) counted one signature twice.
+check_ed25519 now requires lowercase hex and returns the key bytes, and
+verify_role counts signers by key bytes. A role that declares a
+malformed key now fails hard instead of skipping that key.
+S2: verify_root(bytes, Some(prev)) now requires version == prev + 1
+(RootVersionNotSuccessor). A replayed older root no longer re-verifies.
+S3: role_keys_changed(old, new, role) says when a root rotation must
+discard a trusted rollback floor (TUF 5.3.11).
+Handoffs to other lanes, not done here:
+pkg-fetch-blob and pkg-cli must reset their floors using
+role_keys_changed, before the root/clerk split goes live.
+repo-server mirror.rs and dispatch-tui verify.rs/retract.rs must check
+that 1.root.json declares version 1, because hop 1 has no previous root.
+pkg-sign still uses non-strict Ed25519 verify.
+Crate total: 167 tests.
+
 2026-09-04: enroll_key + revoke -- the write half of the rotation
 ceremony (TRUST-GO-LIVE-PLAN.md). `enroll_key` authorizes a public key
 for a role, so an offline root signer can enroll a clerk key it holds
@@ -37,7 +56,8 @@ the strongest result of the sweep, on the crate anchoring the trust
 chain. All three survivors are inert serde Visitor boilerplate
 (`expecting`, `visit_none`, `visit_unit` in de.rs); every threshold,
 keyid-binding, expiry and rollback path is pinned. The keyid-aliasing
-BLOCKER fixed on 2026-07-27 does not reappear.
+BLOCKER fixed on 2026-07-27 does not reappear (wrong: the hex-case
+alias survived it; fixed 2026-09-24, see above).
 
 2026-07-27 (review sweep, BLOCKER): verify_role now enforces the TUF
 spec 5.7 keyid binding -- for every keyid a role declares, re-derive
