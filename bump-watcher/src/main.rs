@@ -34,8 +34,12 @@ fn main() -> ExitCode {
     match args.next().as_deref() {
         Some("scan") => cmd_scan(args),
         Some("watch") => cmd_watch(args),
+        Some("version" | "--version" | "-V") => {
+            println!("bump-watcher {}", version_stamp::VERSION);
+            ExitCode::SUCCESS
+        }
         _ => {
-            eprintln!("{SCAN_USAGE}\n{WATCH_USAGE}");
+            eprintln!("{SCAN_USAGE}\n{WATCH_USAGE}\nusage: bump-watcher version");
             ExitCode::from(2)
         }
     }

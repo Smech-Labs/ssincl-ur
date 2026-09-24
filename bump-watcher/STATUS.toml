@@ -2,8 +2,13 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/bump-watcher.md"
 progress_pct = 90
-last_updated = "2026-09-01"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24 (--version; maintainer-asked, a cross-lane edit from dispatch-tui):
+`bump-watcher version | --version | -V` prints "bump-watcher <version>". dispatch-tui's services tab reads a daemon's running build by
+executing /proc/<pid>/exe --version and expects exactly "<name> <version>";
+tests/version_flag.rs pins that shape.
+
 2026-09-01 (first mutation run -- this crate had never been mutated):
 124 mutants: 71 caught, 35 missed, 18 unviable. 67.0% kill rate --
 BELOW the >=80% gate, and the lowest of the nine-crate backlog.
