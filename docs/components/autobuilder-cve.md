@@ -1,30 +1,43 @@
 # autobuilder-cve
 
 **Layer:** Autobuilder
-**Sizing:** S (~3 weeks)
-**Status:** Not started
+**Status:** MVP (~80%); `api_stable = false`. See [`STATUS.toml`](../../autobuilder-cve/STATUS.toml).
 
 ## Purpose
 
 Build-time CVE scan gate. Queries a local OSV advisory index (populated by
 `cve-watcher`) for every package name + upstream version that passes through
 `autobuilder-core`, groups CVE hits into review units (one unit per package
-per upstream version), persists the scan result and verdict in SQLite, and
-exposes a gate predicate used by the dispatcher before promotion into a
-closure.
+per upstream version), tiers each hit by release-branch applicability,
+persists the scan result and verdict in SQLite, and exposes a gate predicate
+meant for the dispatcher before promotion into a closure.
 
 Analogous role to `autobuilder-license`: a deterministic, fast scan that
 produces a `NeedsReview` signal and blocks promotion until a human (via
 `cve-mcp`) settles every open group.
 
+This crate is a library only (no binary). It owns the whole
+`data/cve/journal.sqlite` schema -- both the OSV index tables `cve-watcher`
+writes and the verdict tables written here and by `cve-mcp`.
+
 ## Position in architecture
 
-- **Depends on:** the local OSV index on disk (populated by `cve-watcher`);
-  rusqlite; no internal crate dependencies.
-- **Depended on by:** autobuilder-core (calls `scan` at post-build time);
-  cve-mcp (reads and writes the verdict journal); cve-watcher (shares the
-  journal schema for exposure records).
-- **Tier:** 0 -- no internal Rust crate dependencies.
+- **Depends on:** `version-line` (shared comparator, range match, and the
+  Lua line/branch projection); externals rusqlite (bundled), ulid, serde,
+  serde_json, thiserror.
+- **Depended on by:**
+  - `autobuilder-core` -- calls `open_or_init` + `scan` post-build
+    (informational; the build worker passes the journal path only once
+    `cve-watcher` has created it, and the reproducibility re-run does not
+    scan).
+  - `cve-mcp` -- reads groups, details, exposures, line specs and aliases;
+    writes verdicts, line specs and aliases.
+  - `cve-watcher` -- shares the journal schema, writes the OSV index and
+    `cve_exposures`, re-scans groups after an index refresh, uses `in_range`.
+- **Not yet consumed:** `promotion_gate` has no production caller. The
+  dispatcher and designer promotion paths do not check it, so today a
+  `NeedsReview` or `Rejected` group does not block promotion.
+- **Tier:** 1 -- depends on `version-line`.
 
 ## Matching strategy
 
@@ -33,120 +46,160 @@ is vulnerable, so is our build. The CVE match key is therefore
 `(source_name, upstream_version)` -- the same tuple OSV and NVD file CVEs
 against. No CPE. No distro-specific EVR comparison. No OVAL.
 
-The local index is a SQLite file populated by `cve-watcher` from the OSV GCS
-dump (`gs://osv-vulnerabilities/<ecosystem>/all.zip`, refreshed weekly). The
-index schema is:
+The OSV index lives in the same journal file, populated by `cve-watcher`
+from the OSV GCS dumps. The index table is:
 
 ```sql
 CREATE TABLE osv_vuln (
-    osv_id      TEXT NOT NULL,          -- OSV record id (may alias a CVE)
-    cve_aliases TEXT,                   -- comma-separated CVE-YYYY-NNNN
-    pkg_name    TEXT NOT NULL,          -- affected[].package.name
-    introduced  TEXT,                   -- range start (upstream version)
-    fixed       TEXT,                   -- range end; NULL means open
-    severity    TEXT,                   -- highest CVSS vector string (v4 > v3 > v2)
-    cvss_score  REAL,                   -- numeric score from that vector (0.0-10.0)
-    summary     TEXT,                   -- OSV record summary
-    references  TEXT,                   -- JSON array of {type, url} from OSV references[]
-    PRIMARY KEY (osv_id, pkg_name)
+    osv_id       TEXT NOT NULL,   -- OSV record id (may alias a CVE)
+    cve_aliases  TEXT,            -- comma-separated CVE-YYYY-NNNN
+    pkg_name     TEXT NOT NULL,   -- affected[].package.name
+    ecosystem    TEXT NOT NULL,   -- affected[].package.ecosystem (base)
+    introduced   TEXT,            -- range start; NULL/"0" = from origin
+    fixed        TEXT,            -- range end; NULL = open
+    severity     TEXT,            -- highest CVSS vector string (v4 > v3 > v2)
+    cvss_score   REAL,            -- numeric score from that vector (0.0-10.0)
+    summary      TEXT,
+    "references" TEXT,            -- JSON array of {type, url}
+    refreshed_at TEXT NOT NULL
 );
 CREATE INDEX osv_vuln_pkg ON osv_vuln(pkg_name);
 ```
 
-At scan time, `autobuilder-cve` queries by `pkg_name = recipe.name` and then
-applies version comparison (semver-first; fall back to version-number
-comparison for non-semver upstreams) to determine whether
-`introduced <= recipe.version < fixed`. All matching records are grouped into
-one `CveGroup` per `(source_name, upstream_version)` -- the Arch Linux AVG
-model. The group is the unit of human review, not the individual CVE.
+There is no primary key: one OSV record carries one row per range.
+Alongside it, `cve_epss` (EPSS score + percentile per CVE), `cve_kev` (CISA
+KEV membership) and `osv_refresh_log` are also `cve-watcher`'s.
 
-## Public API surface (planned)
+At scan time, `autobuilder-cve` queries by `pkg_name IN (source_name,
+<curated aliases>)`, regroups rows by `osv_id`, and keeps a record if any of
+its ranges covers our version (`introduced <= version < fixed`, see Version
+comparison). Two filters then apply:
+
+- **Upstream-authoritative preference.** Distro ecosystems (Debian, Alpine,
+  AlmaLinux, Linux, Ubuntu, Rocky Linux, openSUSE, SUSE, Red Hat,
+  Chainguard, Wolfi, Mageia) file every branch's fix as a coarse
+  `[0, fixed)` range. When every CVE of a distro record is also covered by
+  an authoritative-ecosystem record, the distro record is dropped. Unknown
+  ecosystems count as authoritative (they never suppress anything).
+- **Branch applicability** (`Applicability`), per record, using the source's
+  line projection (default `major.minor`, or a curated Lua snippet in
+  `cve_line_specs`): a matched open range -> `Applicable`; a same-line fix at
+  or below us -> `AlreadyFixedOnBranch`; a same-line fix ahead of us ->
+  `Applicable`; no same-line range -> `HigherBranchOnly`.
+
+All surviving records are grouped into one `CveGroup` per
+`(source_name, upstream_version)` -- the Arch Linux AVG model. The group is
+the unit of human review, not the individual CVE. `applicable_count` is the
+number of distinct CVEs with a live (non-`AlreadyFixedOnBranch`) record.
+
+Name aliases (`cve_pkg_aliases`, e.g. openssl -> openssl3) are curation in
+the journal, not in the recipe.
+
+## Public API surface
+
+All operations are free functions over a `rusqlite::Connection`.
 
 ```rust
-/// Scan a package against the local OSV index.
-/// `source_name` is the upstream project name (must match OSV `pkg_name`).
-/// `version` is the upstream version string (no RPM epoch/release suffix).
-pub fn scan(
-    db: &Connection,
-    source_name: &str,
-    version: &str,
-    purl: &str,          // pkg:rpm/ur/<name>@<version>-<release>
-) -> Result<CveScanResult, Error>;
+pub const SCHEMA_VERSION: i64;                       // 5
+pub fn open_or_init(path: &Path) -> Result<Connection, Error>;
+pub fn open_in_memory() -> Result<Connection, Error>;
 
-pub struct CveScanResult {
-    pub source_name: String,
-    pub version: String,
-    pub purl: String,
-    pub group: Option<CveGroup>,   // None = clean (no CVE hits)
-    pub scan_id: Ulid,
-}
+/// `purl` is recorded as given (autobuilder-core passes
+/// pkg:rpm/ur/<name>@<version>-<release>).
+pub fn scan(conn: &Connection, source_name: &str, version: &str, purl: &str)
+    -> Result<CveScanResult, Error>;
+pub fn promotion_gate(conn: &Connection, source_name: &str, version: &str)
+    -> Result<(), PromotionBlocked>;
+pub fn decide(conn: &Connection, group_id: &GroupId, status: CveStatus,
+              rationale: &str, decided_by: &str) -> Result<CveGroup, Error>;
+
+pub fn get_group(conn, id: &GroupId) -> Result<Option<CveGroup>, Error>;
+pub fn list_groups(conn, status: Option<CveStatus>, limit: usize) -> Result<Vec<CveGroup>, Error>;
+pub fn group_cve_details(conn, id: &GroupId) -> Result<Vec<CveDetail>, Error>;
+pub fn list_exposures(conn, limit: usize) -> Result<Vec<Exposure>, Error>;
+
+// Curation: per-source line projection and OSV name aliases.
+pub fn line_spec_for / set_line_spec / clear_line_spec / list_line_specs;
+pub fn aliases_for / add_alias / remove_alias / list_aliases;
+
+pub fn applicability(version: &str, ranges: &[(Option<String>, Option<String>)],
+                     line_src: &str) -> (Applicability, Option<String>);
+pub fn ecosystem_is_authoritative(ecosystem: &str) -> bool;
+pub use version_line::{compare, in_range};
+
+pub struct CveScanResult { source_name, version, purl,
+    group: Option<CveGroup> /* None = clean */, scan_id: GroupId }
 
 pub struct CveGroup {
-    pub id: Ulid,
-    pub source_name: String,
-    pub version: String,
-    pub purl: String,
-    pub cve_ids: Vec<String>,        // all CVE aliases from matching OSV records
-    pub osv_ids: Vec<String>,        // OSV record ids
-    pub fixed_version: Option<String>, // earliest fixed version across all matching records
-    pub max_severity: Severity,      // derived from highest CVSS version present (v4 > v3 > v2)
-    pub max_cvss: f32,               // 0.0-10.0 from that version
-    pub max_epss: f32,               // highest EPSS score across CVEs in group (0.0-1.0)
-    pub kev_count: u32,              // number of CVEs in this group that appear in CISA KEV
-    pub summary: String,             // concatenated OSV summaries
-    pub status: CveStatus,
-    pub verdicts: Vec<CveVerdict>,   // full history, most recent last
+    id: GroupId, source_name, version, purl,
+    cve_ids: Vec<String>, osv_ids: Vec<String>,   // sorted, deduped
+    fixed_version: Option<String>,                // earliest across matches
+    applicable_count: u32,
+    max_severity: Severity, max_cvss: f32, max_epss: f32, kev_count: u32,
+    summary: String, status: CveStatus,
+    scanned_at: String,                           // RFC3339 UTC ms
+    verdicts: Vec<CveVerdict>,                    // oldest first
 }
+pub struct CveVerdict { status, rationale, decided_by, decided_at: String }
+pub struct CveDetail { osv_id, source /* ecosystem */, cve_aliases, cvss_vector,
+    cvss_score, epss_score, epss_percentile, kev, fixed_version,
+    applicability, branch_fix, summary, refs: Vec<CveRef> }
+pub struct Exposure { id, source_name, version, release: Option<u32>, purl,
+    osv_id, cve_aliases, severity, ..., detected_at, rebuild_proposed_at }
+pub struct LineSpec { source_name, line_src, set_by, set_at }
+pub struct PkgAlias { source_name, alias, set_by, set_at }
+pub struct GroupId;                                  // ULID newtype
 
-pub enum Severity { Unknown, Low, Medium, High, Critical }
-
+pub enum Severity { Unknown, Low, Medium, High, Critical }   // Ord; from_score()
+pub enum Applicability { AlreadyFixedOnBranch, Applicable, HigherBranchOnly }
 pub enum CveStatus {
-    Clean,           // no hits
-    NeedsReview,     // hits, no verdict yet
+    Clean,           // no hits; sentinel row
+    FixedOnBranch,   // every hit AlreadyFixedOnBranch, no KEV; auto-cleared
+    NeedsReview,     // live hits, no verdict yet
     AcceptedRisk,    // human accepted; rationale required
-    Waived,          // inapplicable (false positive, not reachable); rationale required
+    Waived,          // inapplicable; rationale required
     Rejected,        // blocks promotion
 }
-
-pub struct CveVerdict {
-    pub status: CveStatus,
-    pub rationale: String,
-    pub decided_by: String,   // PASETO token sub
-    pub decided_at: DateTime<Utc>,
-}
-
-/// Gate predicate used by dispatcher before closure promotion.
-/// Returns Ok(()) if the package may be promoted, Err with reason otherwise.
-pub fn promotion_gate(db: &Connection, source_name: &str, version: &str)
-    -> Result<(), PromotionBlocked>;
-
 pub enum PromotionBlocked {
-    NeedsReview { group_id: Ulid, cve_count: usize, max_severity: Severity },
-    Rejected    { group_id: Ulid, rationale: String },
-    NoScan,     // package has never been scanned; treat as NeedsReview
+    NeedsReview { group_id, cve_count: usize, max_severity: Severity },
+    Rejected    { group_id, rationale: String },
+    NoScan,      // never scanned; blocks
 }
+pub enum Error { Sqlite, Json, GroupNotFound, RationaleRequired, InvalidDecision,
+    RejectedPermanent, NothingToDecide, InvalidLineSpec, InvalidAlias }
 ```
+
+Not implemented: a typed write API for `cve_exposures` (cve-watcher writes
+the table directly); `CveGroup` timestamps are strings, not `DateTime<Utc>`.
 
 ## CVE group lifecycle
 
 ```
 scan() hits OSV index
     |
-    +-- no hits --> CveStatus::Clean (no group row; gate passes)
+    +-- no hits --> Clean sentinel row; scan returns group = None; gate passes
     |
-    +-- hits --> group row inserted with status NeedsReview
+    +-- hits, none live, no KEV --> FixedOnBranch; gate passes
+    |
+    +-- live hit or any KEV --> NeedsReview; gate blocks
                      |
                      v
                  cve-mcp presents group to reviewer
                      |
                      +-- AcceptedRisk (rationale) --> gate passes
                      +-- Waived (rationale)       --> gate passes
-                     +-- Rejected (rationale)     --> gate blocks forever
+                     +-- Rejected (rationale)     --> gate blocks
                      |
                      v
                  re-scan on next build of a new upstream version
-                 produces a fresh group; old group is superseded
+                 produces a fresh group; old group is retained
 ```
+
+A re-scan of the same (name, version) updates the existing row. A human
+decision (`AcceptedRisk`/`Waived`/`Rejected`) sticks unless an OSV id not in
+the previous scan appears; everything else is recomputed, so a
+`FixedOnBranch` group reopens to `NeedsReview` when a live CVE shows up and
+a `NeedsReview` group collapses to `FixedOnBranch` when its live set empties.
 
 When a new upstream version of a package is built, `scan()` creates a new
 group for the new version. Old groups from previous versions are retained in
@@ -155,71 +208,75 @@ version may re-hit the same CVEs if they are not fixed, requiring a new verdict.
 
 ## Persistence
 
-`data/cve/journal.sqlite` -- SQLite WAL, schema versioned via migration table.
+`data/cve/journal.sqlite` -- SQLite WAL, schema versioned via the
+`schema_version` table, migrations embedded from `migrations/0001..0005`.
 
 ```sql
 CREATE TABLE cve_groups (
-    id            TEXT PRIMARY KEY,  -- ULID
-    source_name   TEXT NOT NULL,
-    version       TEXT NOT NULL,
-    purl          TEXT NOT NULL,
-    cve_ids       TEXT NOT NULL,     -- JSON array of CVE-YYYY-NNNN strings
-    osv_ids       TEXT NOT NULL,     -- JSON array of OSV record ids
-    fixed_version TEXT,              -- earliest fixed version across all matching records
-    max_severity  TEXT NOT NULL,     -- Severity enum (Unknown/Low/Medium/High/Critical)
-    max_cvss      REAL NOT NULL,     -- numeric score from highest CVSS version present
-    max_epss      REAL NOT NULL DEFAULT 0, -- highest EPSS probability across CVEs in group
-    kev_count     INTEGER NOT NULL DEFAULT 0, -- count of CVEs in CISA KEV
-    summary       TEXT NOT NULL,
-    status        TEXT NOT NULL,     -- CveStatus variant name
-    scanned_at    TEXT NOT NULL,     -- ISO-8601
-    UNIQUE (source_name, version)    -- one group per (name, version)
+    id               TEXT PRIMARY KEY,  -- ULID
+    source_name      TEXT NOT NULL,
+    version          TEXT NOT NULL,
+    purl             TEXT NOT NULL,
+    cve_ids          TEXT NOT NULL,     -- JSON array of CVE-YYYY-NNNN strings
+    osv_ids          TEXT NOT NULL,     -- JSON array of OSV record ids
+    fixed_version    TEXT,
+    max_severity     TEXT NOT NULL,     -- Severity variant name
+    max_cvss         REAL NOT NULL,
+    max_epss         REAL NOT NULL DEFAULT 0,
+    kev_count        INTEGER NOT NULL DEFAULT 0,
+    summary          TEXT NOT NULL,
+    status           TEXT NOT NULL,     -- CveStatus variant name
+    scanned_at       TEXT NOT NULL,
+    applicable_count INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (source_name, version)
 );
 
 CREATE TABLE cve_verdicts (
+    id          TEXT PRIMARY KEY,       -- ULID
     group_id    TEXT NOT NULL REFERENCES cve_groups(id),
     status      TEXT NOT NULL,
     rationale   TEXT NOT NULL,
     decided_by  TEXT NOT NULL,
-    decided_at  TEXT NOT NULL,
-    PRIMARY KEY (group_id, decided_at)
+    decided_at  TEXT NOT NULL
 );
 
 CREATE TABLE cve_exposures (
-    id                  TEXT PRIMARY KEY,  -- ULID
-    source_name         TEXT NOT NULL,
-    version             TEXT NOT NULL,
-    purl                TEXT NOT NULL,
-    osv_id              TEXT NOT NULL,
-    cve_aliases         TEXT NOT NULL,
-    severity            TEXT NOT NULL,
-    cvss_vector         TEXT,
-    cvss_score          REAL,
-    epss_score          REAL,             -- at time of detection
-    epss_percentile     REAL,
-    kev                 INTEGER NOT NULL DEFAULT 0,  -- 1 if in CISA KEV
-    fixed_version       TEXT,             -- from osv_vuln.fixed
-    references          TEXT,             -- JSON [{type, url}]
-    detected_at         TEXT NOT NULL,
-    rebuild_proposed_at TEXT,             -- set when cve-watcher submits a rebuild
+    id TEXT PRIMARY KEY, source_name, version, purl, osv_id, cve_aliases,
+    severity, cvss_vector, cvss_score, epss_score, epss_percentile,
+    kev INTEGER NOT NULL DEFAULT 0, fixed_version, "references",
+    detected_at, rebuild_proposed_at, "release" INTEGER,
     UNIQUE (source_name, version, osv_id)
 );
+
+CREATE TABLE cve_line_specs  (source_name PRIMARY KEY, line_src, set_by, set_at);
+CREATE TABLE cve_pkg_aliases (source_name, alias, set_by, set_at,
+                              PRIMARY KEY (source_name, alias));
 ```
 
+A clean scan writes a sentinel `cve_groups` row with status `Clean`, so the
+gate can tell clean-scanned (pass) from never-scanned (`NoScan`, block).
+`cve_verdicts` uses a ULID surrogate key: two verdicts in the same
+millisecond must not collide.
+
 `cve_exposures` is written by `cve-watcher` (promoted packages gaining new
-CVEs post-promotion). `cve_groups` and `cve_verdicts` are written by
-`autobuilder-cve` and `cve-mcp`.
+CVEs post-promotion) and read here via `list_exposures`. `cve_groups` and
+`cve_verdicts` are written by `autobuilder-cve` (`scan`, `decide`), called
+from `autobuilder-core`, `cve-mcp` and `cve-watcher`.
 
 ## Version comparison
 
-Version comparison uses the following precedence:
-1. If both strings parse as semver: semver ordering.
-2. Otherwise: split on `.`, `-` and `_`; compare components numerically
-   where possible, lexicographically otherwise. An RPM-style epoch prefix
-   (`N:`) is stripped. A release suffix is **not** stripped -- it is
-   tokenized like any other component, so `1.5.2` ranks below `1.5.2-1.fc43`
-   and the CVE stays flagged. Stripping it would rank the two equal and
-   silently clear the CVE, which is the wrong direction (see below).
+The comparator is `version_line::compare`; there is no semver step:
+
+- An RPM-style epoch prefix (`N:`) is stripped.
+- The string is split on `.`, `-` and `_`, and each part again at every
+  digit/letter boundary (`10.3p1` -> `10 . 3 . p . 1`).
+- Components compare numerically when both are numeric, lexically when
+  both are text, and numeric outranks text. The shorter side is padded with
+  numeric zero.
+- A release suffix is **not** stripped -- it is tokenized like any other
+  component, so `1.5.2` ranks below `1.5.2-1.fc43` and the CVE stays
+  flagged. Stripping it would rank the two equal and silently clear the
+  CVE, which is the wrong direction (see below).
 
 `version-line` ranks a trailing *text* component below the numeric it
 follows, so that a pre-release sorts before its release: `2.6.1-rc1` is
@@ -227,11 +284,12 @@ below `2.6.1`. Distro trackers reuse the same shape for a rebuild of an
 upstream version we ship verbatim -- `2.0.21-stable`, `1.5.2-r2`, `1.4-p6`
 -- where the meaning is the opposite: the fix exists only in the rebuild,
 and we do not have it. `autobuilder-cve` therefore wraps the comparator
-(`version::fix_is_ahead`): a `fixed` value that is exactly our version plus
-a suffix counts as a fix we are missing, unless the suffix is a recognized
-pre-release marker (`rc`, `alpha`, `beta`, `pre`, `dev`, `snapshot`).
+(`version::fix_is_ahead`, used by both range matching and `applicability`):
+a `fixed` value that is exactly our version plus a suffix counts as a fix we
+are missing, unless the suffix is a recognized pre-release marker (`rc`,
+`alpha`, `beta`, `pre`, `dev`, `snapshot`).
 
-False positives (our version is affected by semver comparison but the distro
+False positives (our version is affected by the comparison but the distro
 advisory was for a backported build with the same upstream version) are
 acceptable -- they surface as `NeedsReview` groups and the human marks them
 `Waived`. False negatives (a real CVE missed entirely) are not acceptable.
@@ -239,43 +297,54 @@ Every rule above resolves ambiguity in that direction.
 
 ## Key invariants
 
-- **Scan before promotion.** The dispatcher calls `promotion_gate()` for
-  every package entering a closure. A `NoScan` result is treated as
-  `NeedsReview` and blocks promotion until a scan runs.
-- **One group per (name, version).** A re-scan of the same (name, version)
-  refreshes the CVE list but preserves any existing verdict. If a verdict
-  exists and no new CVE IDs appeared since it was issued, the gate uses the
-  existing verdict. If new CVE IDs appeared, the status resets to
-  `NeedsReview` regardless of the prior verdict.
-- **Rationale required for AcceptedRisk and Waived.** Empty rationale is a
-  validation error at the MCP/API layer.
-- **Rejected is permanent.** A `Rejected` group blocks the current version
-  forever. Building a patched upstream version starts a fresh group.
-- **Read-only access to OSV index.** The scan function never writes to the
-  OSV index; that file is owned by `cve-watcher`.
+- **Scan before promotion.** `promotion_gate()` returns `NoScan` for a
+  package that was never scanned, and `NoScan` blocks. Not enforced today:
+  nothing calls `promotion_gate()` before closure promotion.
+- **One group per (name, version).** Enforced by `UNIQUE (source_name,
+  version)`; a re-scan updates the same row. A reviewer verdict survives a
+  re-scan unless a new OSV id appeared, in which case the status resets to
+  the scanner's status (`NeedsReview` or `FixedOnBranch`). The verdict
+  history is retained.
+- **KEV is never branch-suppressed.** A group with any KEV CVE cannot
+  auto-clear to `FixedOnBranch`.
+- **Rationale required for every decision.** `decide()` rejects an empty
+  or whitespace-only rationale; only `AcceptedRisk`, `Waived` and `Rejected`
+  are valid decisions; `Clean` groups cannot be decided on.
+- **Rejected cannot be re-decided.** `decide()` on a `Rejected` group
+  returns `RejectedPermanent`. Caveat: a re-scan that finds a new OSV id
+  resets a `Rejected` group to the scanner status like any other verdict,
+  after which it can be decided again.
+- **An unparseable stored status blocks.** A corrupt status string is read
+  as `NeedsReview`, never as a passing state.
+- **Read-only access to the OSV index.** `scan()` never writes `osv_vuln`,
+  `cve_epss` or `cve_kev`; those are owned by `cve-watcher`.
 
 ## Test requirements
 
 - **Unit:** version comparison for semver, date-stamped, and RPM-EVR inputs;
   range boundary conditions (`introduced` only, `fixed` only, both, open
-  ranges).
-- **Integration:** synthetic OSV index with 10 packages; scan each, verify
-  group CVE lists and severity; verify gate predicate for all four status
-  paths.
+  ranges); rebuild-suffix vs pre-release fixes.
+- **Integration:** synthetic OSV index; scan, verify group CVE lists and
+  severity; verify gate predicate for every status path; branch tiering,
+  authoritative preference, line specs and aliases.
 - **Edge cases:** package with no entry in index (Clean); package with
   multiple OSV records; re-scan with added CVE resets status to NeedsReview.
 
 ## Acceptance criteria for MVP
 
-- [ ] `scan()` correctly identifies CVE hits against the synthetic index for
+- [x] `scan()` correctly identifies CVE hits against the synthetic index for
       all range boundary cases.
-- [ ] One group per (name, version) enforced; re-scan with new CVEs resets
+- [x] One group per (name, version) enforced; re-scan with new CVEs resets
       status.
-- [ ] `promotion_gate()` returns the right result for each `CveStatus`.
-- [ ] Rationale enforcement: `AcceptedRisk` / `Waived` without rationale
+- [x] `promotion_gate()` returns the right result for each `CveStatus`.
+- [x] Rationale enforcement: `AcceptedRisk` / `Waived` without rationale
       returns an error.
-- [ ] `Rejected` is permanent for the same (name, version).
-- [ ] Coverage >=90%.
+- [ ] `Rejected` is permanent for the same (name, version). `decide()`
+      refuses to lift it, but a re-scan with a new OSV id resets it.
+- [x] Coverage >=90% (measured 2026-09-24: lines 96.4%, regions 91.1%,
+      functions 95.5%; 22 unit + 36 integration tests).
+- [ ] `promotion_gate()` called by the dispatcher before closure promotion.
+- [ ] proptest on the version comparator; mutation pass.
 
 ## Out of scope
 
