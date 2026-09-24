@@ -41,28 +41,25 @@ fn happy_path_with_version_only_meta() {
 fn timestamp_signature_failure_stops_the_chain() {
     let signer = signer_from_seed(3);
     let (root, mut ts, ss, tg) = build_chain(&signer, 1, 1, 1);
-    // Corrupt one byte inside the signature hex (anywhere past
-    // `"signatures":` lands in a sig value): the signed body parses
-    // cleanly and passes type / spec_version / canonical-encoding
-    // checks, but signature verification rejects the tamper. Picking
-    // a byte inside the body (e.g. the `1` in spec_version) would
-    // bounce at parse time rather than at signature verification,
-    // which is a different test.
-    let marker = b"\"signatures\":";
-    let sigs_start = ts
+    // Flip one hex digit inside the signature value: the body still parses
+    // and passes every structural check, so only signature verification can
+    // refuse it.
+    let marker = b"\"sig\":\"";
+    let i = ts
         .windows(marker.len())
         .position(|w| w == marker)
-        .expect("envelope must contain signatures section");
-    let i = ts[sigs_start..]
-        .iter()
-        .position(|&b| b.is_ascii_hexdigit())
-        .map(|p| sigs_start + p)
-        .expect("signatures hex digit");
+        .expect("envelope must carry a sig value")
+        + marker.len();
     ts[i] = if ts[i] == b'0' { b'f' } else { b'0' };
-    let err = verify_chain(&root, &ts, &ss, &tg).unwrap_err();
-    matches!(err, Error::ThresholdNotMet { role: "timestamp", .. } | Error::Json(_))
-        .then_some(())
-        .expect("corrupted timestamp must not verify");
+    match verify_chain(&root, &ts, &ss, &tg).unwrap_err() {
+        Error::ThresholdNotMet {
+            role: "timestamp",
+            got: 0,
+            threshold: 1,
+            ..
+        } => {}
+        other => panic!("corrupted timestamp signature: {other:?}"),
+    }
 }
 
 #[test]
@@ -145,9 +142,20 @@ fn targets_substitution_caught_by_version_mismatch() {
 fn snapshot_byte_substitution_caught_by_hash_when_versions_collide() {
     // Versions match, but the snapshot bytes differ: we re-emit a v1
     // snapshot with a different (still-valid) targets meta entry. The
-    // length and hash binding from timestamp v1 must catch it.
+    // timestamp pins the original by hash only, so the hash compare is
+    // the one thing that can catch it.
     let signer = signer_from_seed(8);
-    let (root, ts, _ss_orig, tg) = build_chain(&signer, 1, 1, 1);
+    let (root, _ts, ss_orig, tg) = build_chain(&signer, 1, 1, 1);
+    let mut pin = Timestamp::new(1, future_expires());
+    pin.meta.insert(
+        "snapshot.json".to_string(),
+        MetaFile {
+            version: 1,
+            length: None,
+            hashes: Some(sha256_map(&ss_orig)),
+        },
+    );
+    let ts = signer.sign_role(pin).unwrap().to_json_bytes().unwrap();
 
     let mut tampered = Snapshot::new(1, future_expires());
     tampered.meta.insert(
@@ -160,14 +168,14 @@ fn snapshot_byte_substitution_caught_by_hash_when_versions_collide() {
     );
     let env = signer.sign_role(tampered).unwrap();
     let bad_ss = env.to_json_bytes().unwrap();
-    let err = verify_chain(&root, &ts, &bad_ss, &tg).unwrap_err();
-    matches!(
-        err,
-        Error::MetaLengthMismatch { role: "timestamp", filename: "snapshot.json", .. }
-            | Error::MetaHashMismatch { role: "timestamp", filename: "snapshot.json", .. }
-    )
-    .then_some(())
-    .expect("substituted-but-same-version snapshot must trip length or hash check");
+    match verify_chain(&root, &ts, &bad_ss, &tg).unwrap_err() {
+        Error::MetaHashMismatch {
+            role: "timestamp",
+            filename: "snapshot.json",
+            algorithm,
+        } => assert_eq!(algorithm, "sha256"),
+        other => panic!("substituted same-version snapshot: {other:?}"),
+    }
 }
 
 #[test]
@@ -239,14 +247,11 @@ fn role_swap_at_input_caught_at_parse_by_type_tag() {
 fn structural_mismatch_swap_caught_at_json_parse() {
     // The complementary case: snapshot bytes passed where Targets are
     // expected. Targets has 'targets', snapshot has 'meta', so serde
-    // catches the swap before the '_type' check fires. Either rejection
-    // path is fine -- the security property is "rejected at parse".
+    // catches the swap before the '_type' check fires.
     let signer = signer_from_seed(14);
     let (root, ts, ss, _tg) = build_chain(&signer, 1, 1, 1);
     let err = verify_chain(&root, &ts, &ss, &ss).unwrap_err();
-    matches!(err, Error::Json(_) | Error::WrongRoleType { .. })
-        .then_some(())
-        .expect("structural swap must fail at parse boundary");
+    assert!(matches!(err, Error::Json(_)), "{err:?}");
 }
 
 #[test]
