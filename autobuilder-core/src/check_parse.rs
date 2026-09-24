@@ -23,7 +23,7 @@ pub enum CheckStatus {
     NoSuite,
     /// The suite ran but its output could not be parsed for counts.
     ParseError,
-    /// The suite failed to run (no `check` target, or crashed) before
+    /// The suite failed to run (a crash, a broken check rule) before
     /// producing a summary. Distinct from `TimedOut` -- this is a suite
     /// that exited (however badly) within the wall-clock budget.
     FailedToRun,
@@ -35,7 +35,8 @@ pub enum CheckStatus {
     /// The suite ran to completion and unambiguously reported that zero
     /// tests exist (recognized build-tool markers -- meson's "No tests
     /// defined.", ctest's "No tests were found!!!", or every recursive
-    /// make `check` target answering "Nothing to be done"). Distinct
+    /// make `check` target answering "Nothing to be done", or make having
+    /// no `check` rule at all). Distinct
     /// from `ParseError`: there is no summary to read because there was
     /// nothing to run, not because the parser has a gap.
     NoTests,
@@ -79,8 +80,10 @@ impl CheckResult {
 /// - parsed a summary -> `Ran` (a suite that ran and reported failures is
 ///   still `Ran`; the counts carry the verdict, not the status).
 /// - no summary + timed out -> `TimedOut` (hung suite, killed on overrun).
-/// - no summary + non-zero exit, not timed out -> `FailedToRun` (e.g. no
-///   `check` target, or a crash).
+/// - no summary + non-zero exit, make reporting no `check` rule at all ->
+///   `NoTests` (nothing exists to run).
+/// - no summary + non-zero exit, not timed out, otherwise -> `FailedToRun`
+///   (e.g. a crash, or a check rule that cannot build).
 /// - no summary + clean exit + a recognized zero-tests marker -> `NoTests`
 ///   (ran fine, nothing to run).
 /// - no summary + clean exit, otherwise -> `ParseError` (ran but unreadable
@@ -104,6 +107,8 @@ pub fn classify(
         None => CheckResult {
             status: if timed_out {
                 CheckStatus::TimedOut
+            } else if !success && no_check_target(&text) {
+                CheckStatus::NoTests
             } else if !success {
                 CheckStatus::FailedToRun
             } else if detect_no_tests(&text) {
@@ -159,6 +164,32 @@ fn no_check_rules_ran(text: &str) -> bool {
         return false;
     }
     saw_nothing_to_do
+}
+
+/// make: the tree has no `check` rule at all (a data package, a bare
+/// Makefile). make exits 2, but nothing ran. True only when make's own
+/// `No rule to make target 'check'` is the sole substantive output; the
+/// parent's `*** [...] Error N` from a sub-make is recursion noise.
+fn no_check_target(text: &str) -> bool {
+    let mut saw_no_rule = false;
+    for line in text.lines() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('+') {
+            continue;
+        }
+        if !l.starts_with("make") {
+            return false;
+        }
+        if l.contains("No rule to make target 'check'") {
+            saw_no_rule = true;
+        } else if !(l.contains(": Entering directory")
+            || l.contains(": Leaving directory")
+            || (l.contains("*** [") && l.contains("] Error ")))
+        {
+            return false;
+        }
+    }
+    saw_no_rule
 }
 
 /// Parse just the counts for a probe, or `None` if no summary is found.
@@ -906,8 +937,41 @@ Timeout:            0
     }
 
     #[test]
-    fn classify_no_check_target_nonzero_is_failed_to_run() {
+    fn classify_no_check_target_nonzero_is_no_tests() {
         let err = b"make: *** No rule to make target 'check'.  Stop.\n";
+        let r = classify("autotools", b"", err, false, false);
+        assert_eq!(r.status, CheckStatus::NoTests);
+    }
+
+    #[test]
+    fn classify_no_check_target_in_sub_make_is_no_tests() {
+        // linux-kernel-stable: the top Makefile recurses into the O= tree.
+        let err = b"\
+make[1]: *** No rule to make target 'check'.  Stop.
+make: *** [Makefile:248: __sub-make] Error 2
+";
+        let r = classify("make", b"", err, false, false);
+        assert_eq!(r.status, CheckStatus::NoTests);
+    }
+
+    #[test]
+    fn classify_other_missing_target_is_failed_to_run() {
+        // ffmpeg: check exists but a prerequisite cannot be made.
+        let err = b"\
+Makefile:2: ffbuild/config.mak: No such file or directory
+make: *** No rule to make target 'ffbuild/config.mak'.  Stop.
+";
+        let r = classify("make", b"", err, false, false);
+        assert_eq!(r.status, CheckStatus::FailedToRun);
+    }
+
+    #[test]
+    fn classify_no_check_rule_after_real_output_is_failed_to_run() {
+        let err = b"\
+gcc: error: test-foo.c: No such file or directory
+make[2]: *** No rule to make target 'check'.  Stop.
+make[1]: *** [Makefile:803: check-recursive] Error 1
+";
         let r = classify("autotools", b"", err, false, false);
         assert_eq!(r.status, CheckStatus::FailedToRun);
     }
