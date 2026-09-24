@@ -59,16 +59,20 @@ pub fn parse_target_map(bytes: &[u8]) -> Result<BTreeMap<String, TargetFile>, Er
 
 /// The repo's current `pkg-meta` set.
 ///
-/// `current_json` is the verified bytes of [`CURRENT_TARGET_KEY`] when
-/// `targets` pins it and the caller could get them; `None` takes the fallback.
-/// A caller that cannot fetch must pass `None` rather than an empty map, so
-/// "this repo publishes none" and "I did not look" stay distinguishable.
+/// `current_json` is the bytes of [`CURRENT_TARGET_KEY`]; checking them
+/// against the pin is the caller's job, because repo-server writes the map
+/// before it signs the targets that pin it. `None` takes the `pkgs/` fallback,
+/// and is an error once `targets` pins a map: that repo has no fallback left,
+/// so the answer would silently be empty.
 pub fn current_set(
     targets: &Targets,
     current_json: Option<&[u8]>,
 ) -> Result<BTreeMap<String, TargetFile>, Error> {
     if let Some(bytes) = current_json {
         return parse_target_map(bytes);
+    }
+    if targets.targets.contains_key(CURRENT_TARGET_KEY) {
+        return Err(Error::CurrentMapMissing);
     }
     Ok(targets
         .targets
@@ -176,6 +180,12 @@ mod tests {
     fn an_unknown_top_level_key_is_refused() {
         let m = malformed(br#"{"schema":1,"targets":{},"extra":1}"#);
         assert!(m.contains("extra"), "{m}");
+    }
+
+    #[test]
+    fn a_pinned_map_that_was_not_supplied_is_an_error() {
+        let t = targets_with(&["pkgs/stale/bin/1/1/x86_64/pkg-meta", CURRENT_TARGET_KEY]);
+        assert!(matches!(current_set(&t, None), Err(Error::CurrentMapMissing)));
     }
 
     #[test]

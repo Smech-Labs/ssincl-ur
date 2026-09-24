@@ -11,6 +11,9 @@ pub enum Error {
     #[error("target map malformed: {0}")]
     TargetMapMalformed(String),
 
+    #[error("targets pins metadata/current.json but it was not supplied")]
+    CurrentMapMissing,
+
     #[error("unexpected role type: expected {expected}, got {got}")]
     WrongRoleType { expected: &'static str, got: String },
 
