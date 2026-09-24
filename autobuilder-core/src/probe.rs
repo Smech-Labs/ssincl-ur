@@ -5,8 +5,8 @@ use pkg_build::{BuildPlan, Command};
 /// A glob-shaped owned-file claim. Pattern shape mirrors the
 /// `autobuilder-classify` glob alphabet (`*`, `**`, literal segments)
 /// so probe claims and classify rules are written in the same
-/// language. autobuilder-core uses these only for non-overlap checks
-/// across applying probes -- it does not classify with them.
+/// language. autobuilder-core does not classify with them, and since
+/// best-probe-wins became the only mode no pipeline step reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathPattern(pub String);
 
@@ -201,7 +201,7 @@ fn is_real_dir(p: &Path) -> bool {
 /// pipeline keeps for the duration of one autobuilder run.
 pub trait Probe: Send + Sync {
     /// Stable identifier (e.g. `"autotools"`). Appears in error
-    /// messages, manifest provenance, and overlap diagnostics.
+    /// messages and manifest provenance.
     fn name(&self) -> &str;
 
     /// Does this probe apply to the unpacked source tree?
@@ -211,9 +211,8 @@ pub trait Probe: Send + Sync {
     fn applies(&self, source_tree: &Path) -> bool;
 
     /// Files this probe claims responsibility for in the staging
-    /// tree after `build_plan` runs. Used for the cross-probe
-    /// non-overlap check; the pipeline rejects multi-probe overlap
-    /// unless an override resolves it.
+    /// tree after `build_plan` runs. Declarative only: the pipeline
+    /// runs one probe per build, so nothing checks these claims.
     fn owned_files(&self, source_tree: &Path) -> Vec<PathPattern>;
 
     /// Build plan for this source tree under the given environment.

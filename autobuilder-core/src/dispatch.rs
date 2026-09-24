@@ -24,8 +24,7 @@ pub struct ProbePlan {
 ///
 /// Iteration order over `probes` is preserved. Probe names are
 /// checked for collisions before any `applies()` call -- two probes
-/// sharing the same `name()` is a programmer error caught up front,
-/// not at overlap-check time.
+/// sharing the same `name()` is a programmer error caught up front.
 pub fn detect_applying<'a>(
     probes: &'a [Box<dyn Probe>],
     source_tree: &Path,

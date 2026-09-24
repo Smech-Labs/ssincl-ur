@@ -129,9 +129,6 @@ pub struct OverridesToml {
     pub disabled_probes: BTreeSet<String>,
     /// `[probes].preferred` -- force this probe to win best-probe-wins.
     pub preferred_probe: Option<String>,
-    /// `[probes].allow_multiple` -- run every applying probe instead of
-    /// selecting one, and check their owned-file sets do not overlap.
-    pub allow_multiple_probes: bool,
     /// `[rust].crate_type` -- the lib/bin routing signal. `Lib` marks the
     /// rustlib-only sibling recipe of a lib+bin crate; the selector keeps
     /// the bin-building cargo probe off it (the binary is a separate
@@ -169,7 +166,6 @@ impl OverridesToml {
             probe_args: recipe.probe_args.clone(),
             disabled_probes: recipe.probes.disabled.clone(),
             preferred_probe: recipe.probes.preferred.clone(),
-            allow_multiple_probes: recipe.probes.allow_multiple,
             rust_crate_type: recipe.rust.crate_type,
             classify: recipe.classify.clone(),
             build_deps: BuildDepsOverrides {

@@ -622,8 +622,7 @@ impl Probe for RustcrateProbe {
 
     fn owned_files(&self, source_tree: &Path) -> Vec<PathPattern> {
         // A bin crate owns its /usr/bin executable; a library owns the rustlib
-        // tree. When the manifest can't be read, claim both (the safe superset
-        // for overlap detection).
+        // tree. When the manifest can't be read, claim both (the safe superset).
         match fs::read_to_string(source_tree.join("Cargo.toml")) {
             Ok(text) if produces_binary(source_tree, &text) => {
                 vec![PathPattern::new("/usr/bin/**")]

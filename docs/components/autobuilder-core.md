@@ -142,7 +142,6 @@ model.
   [probes]
   preferred = "autotools"      # force this one when several apply (e.g. a vestigial CMakeLists)
   disabled = ["cmake"]         # never run these
-  allow_multiple = true        # opt in to running every applying probe instead of just the winner
   ```
 
   Names matching no probe in the applying set are silently ignored (defensive
@@ -167,7 +166,7 @@ model.
 - **Unit:** per-stage logic.
 - **Integration:** end-to-end against >=10 representative upstream projects (autotools, cmake, meson, cargo, multi-source, polyglot).
 - **Reproducibility:** running the autobuilder twice on the same inputs produces byte-identical outputs.
-- **Probe selection:** when several probes apply, the highest-precedence one wins; `[probes]` preferred/disabled/allow_multiple overrides resolve.
+- **Probe selection:** when several probes apply, the highest-precedence one wins; `[probes]` preferred/disabled overrides resolve.
 
 ## Acceptance criteria for MVP
 

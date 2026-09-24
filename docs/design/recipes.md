@@ -471,9 +471,8 @@ bin = ["data", "other-pkg/lib"]
 
 [probes]
 # Probe names to skip even when their applies() predicate is true on
-# this tree. Resolves the "two probes claim the same staged path"
-# overlap error by naming the loser. Names matching no applying probe
-# are silently ignored.
+# this tree; the next-highest applying probe wins. Names matching no
+# applying probe are silently ignored.
 disabled = ["autotools"]
 
 [probe_args]
@@ -526,9 +525,7 @@ autotools = ["--disable-multilib", "--enable-languages=c,c++"]
 #   e.g. `install -Dm644 _b/.../foo.pc "$DESTDIR/usr/lib/pkgconfig/foo.pc"`.
 #   Reproducibility still applies -- a snippet that bakes host paths or
 #   timestamps into delivered files fails the repro gate like any other
-#   build step. Blank entries are rejected at parse time. Under
-#   best-probe-wins there is one plan; with `[probes] allow_multiple` the
-#   snippets attach to the last probe's plan so they run once.
+#   build step. Blank entries are rejected at parse time.
 serial = true
 timeout_secs = 172800
 hardening = false

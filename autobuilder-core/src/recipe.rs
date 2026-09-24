@@ -234,9 +234,6 @@ pub struct Probes {
     /// Force this probe to win best-probe-wins, if it applies. `None`
     /// leaves the global precedence (`ProbePolicy` order) in charge.
     pub preferred: Option<String>,
-    /// Opt out of best-probe-wins: run every applying probe (and check
-    /// their owned-file sets do not overlap). Default false.
-    pub allow_multiple: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -599,9 +596,6 @@ struct RawProbes {
     /// Force this probe to win when it applies; hard error if it is set but does not apply.
     #[serde(default)]
     preferred: Option<String>,
-    /// Run every applying probe (requiring non-overlapping owned files) instead of best-probe-wins.
-    #[serde(default)]
-    allow_multiple: bool,
 }
 
 fn default_true() -> bool {
@@ -1003,7 +997,6 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
         probes: Probes {
             disabled,
             preferred: raw.probes.preferred,
-            allow_multiple: raw.probes.allow_multiple,
         },
         probe_args,
         build: BuildSection {
@@ -2131,11 +2124,10 @@ cmake = ["-DBUILD_TESTING=OFF"]
         );
         // Defaults when the keys are absent.
         assert_eq!(r.probes.preferred, None);
-        assert!(!r.probes.allow_multiple);
     }
 
     #[test]
-    fn probes_preferred_and_allow_multiple_parse() {
+    fn probes_preferred_parses() {
         let (_td, root) = minimal_recipe_dir();
         write(
             &root.join("recipe.toml"),
@@ -2153,13 +2145,41 @@ sha256 = "{SHA}"
 
 [probes]
 preferred = "autotools"
-allow_multiple = true
 "#
             ),
         );
         let r = parse_recipe(&root).unwrap();
         assert_eq!(r.probes.preferred.as_deref(), Some("autotools"));
-        assert!(r.probes.allow_multiple);
+    }
+
+    #[test]
+    fn probes_unknown_key_rejected() {
+        let (_td, root) = minimal_recipe_dir();
+        write(
+            &root.join("recipe.toml"),
+            &format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+
+[probes]
+run_all = true
+"#
+            ),
+        );
+        match parse_recipe(&root) {
+            Err(e @ Error::Parse { .. }) => {
+                assert!(e.to_string().contains("unknown field `run_all`"), "{e}")
+            }
+            other => panic!("expected Parse error, got {other:?}"),
+        }
     }
 
     #[test]

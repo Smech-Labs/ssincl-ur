@@ -216,22 +216,6 @@ pub enum Error {
     #[error("unpack {archive}: unsafe entry path {entry:?}")]
     UnpackUnsafePath { archive: PathBuf, entry: PathBuf },
 
-    #[error("probes {probe_a:?} and {probe_b:?} both claim ownership of pattern {pattern:?}")]
-    ProbeOverlap {
-        probe_a: String,
-        probe_b: String,
-        pattern: String,
-    },
-
-    #[error(
-        "probes {probe_a:?} and {probe_b:?} both staged the file {path:?}; the declared-owned_files overlap check did not catch it (under-declared or glob-only pattern)"
-    )]
-    MergeCollision {
-        probe_a: String,
-        probe_b: String,
-        path: String,
-    },
-
     #[error("build failed for probe {probe:?}: {message}")]
     BuildFailed { probe: String, message: String },
 

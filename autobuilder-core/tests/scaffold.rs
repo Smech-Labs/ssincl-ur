@@ -348,23 +348,16 @@ fn marker_install(staging: &Path, probe: &str) -> Command {
 }
 
 #[test]
-fn run_collects_build_plans_with_per_probe_staging() {
+fn run_collects_build_plan_with_probe_staging() {
     let tmp = tempdir().unwrap();
     let work_root = tmp.path().join("work");
-    let (tree_root, _, cache_root) = multi_probe_tree_dir(tmp.path());
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
 
     let plans_a = Arc::new(Mutex::new(Vec::new()));
-    let plans_b = Arc::new(Mutex::new(Vec::new()));
-    let probes: Vec<Box<dyn Probe>> = vec![
-        Box::new(RecordingProbe {
-            name: "autotools",
-            plans_seen: plans_a.clone(),
-        }),
-        Box::new(RecordingProbe {
-            name: "cmake",
-            plans_seen: plans_b.clone(),
-        }),
-    ];
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(RecordingProbe {
+        name: "autotools",
+        plans_seen: plans_a.clone(),
+    })];
     let config = RunConfig {
         work_root: work_root.clone(),
         cache_root,
@@ -382,14 +375,10 @@ fn run_collects_build_plans_with_per_probe_staging() {
     let _ = run(&tree, &probes, &config, None).expect("run should succeed");
 
     let a = plans_a.lock().unwrap();
-    let b = plans_b.lock().unwrap();
     assert_eq!(a.len(), 1, "autotools build_plan called exactly once");
-    assert_eq!(b.len(), 1, "cmake build_plan called exactly once");
     let _ = &work_root;
     assert_eq!(a[0].0, PathBuf::from(autobuilder_core::BUILD_NS_ROOT));
-    assert_eq!(b[0].0, PathBuf::from(autobuilder_core::BUILD_NS_ROOT));
     assert_eq!(a[0].1, PathBuf::from("/build/staging/autotools"));
-    assert_eq!(b[0].1, PathBuf::from("/build/staging/cmake"));
     assert_eq!(
         a[0].2,
         pkg_build::canonical_source_date_epoch("hello", "1.0.0", "1"),
@@ -398,7 +387,6 @@ fn run_collects_build_plans_with_per_probe_staging() {
     assert!(a[0].2 > 0, "derived epoch is never the Perl-falsy 0");
     assert_eq!(a[0].3, "x86_64");
     assert!(a[0].4.is_empty());
-    assert!(b[0].4.is_empty());
 }
 
 #[test]
@@ -537,7 +525,7 @@ fn run_routes_per_probe_args_from_recipe_to_buildenv() {
         None,
         r#"
 [probes]
-allow_multiple = true
+preferred = "autotools"
 
 [probe_args]
 autotools = ["--disable-shared", "--with-foo=bar"]
@@ -579,7 +567,7 @@ unused-probe = ["--should-not-reach-anyone"]
         a[0].4,
         vec!["--disable-shared".to_string(), "--with-foo=bar".to_string()]
     );
-    assert_eq!(b[0].4, vec!["-DBUILD_TESTING=OFF".to_string()]);
+    assert!(b.is_empty(), "cmake lost selection, its args reach no plan");
 }
 
 /// Records the package identity each probe is handed. Separate from
@@ -680,7 +668,7 @@ sha256 = "{sha}"
 fn run_best_probe_wins_runs_only_the_winner() {
     let tmp = tempdir().unwrap();
     let work_root = tmp.path().join("work");
-    // No allow_multiple: best-probe-wins selects one. The builtin policy
+    // Best-probe-wins selects one. The builtin policy
     // ranks cmake above autotools, so cmake runs and autotools does not.
     let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
 
@@ -908,36 +896,6 @@ fn run_build_makefile_forces_make_and_threads_flag() {
     );
 }
 
-struct OwnsProbe {
-    name: &'static str,
-    owns: Vec<&'static str>,
-}
-
-impl Probe for OwnsProbe {
-    fn name(&self) -> &str {
-        self.name
-    }
-    fn applies(&self, _src: &Path) -> bool {
-        true
-    }
-    fn owned_files(&self, _src: &Path) -> Vec<PathPattern> {
-        self.owns.iter().map(|s| PathPattern::new(*s)).collect()
-    }
-    fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
-        BuildPlan {
-            source_tree: source_tree.to_path_buf(),
-            phases: vec![
-                Phase::Configure(Command::new("/usr/bin/true")),
-                Phase::Install(marker_install(&env.staging, self.name)),
-            ],
-            env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
-            net: NetMode::None,
-            sysroot: None,
-            work_dir: None,
-        }
-    }
-}
-
 fn minimal_tree_dir(tmp_root: &Path) -> (PathBuf, String, PathBuf) {
     let tree_root = tmp_root.join("tree");
     let cache_root = tmp_root.join("cache");
@@ -946,103 +904,6 @@ fn minimal_tree_dir(tmp_root: &Path) -> (PathBuf, String, PathBuf) {
     let sha = plant_cache(&cache_root, &archive);
     write_recipe_at(&tree_root, "hello", "1.0.0", &sha, None, "");
     (tree_root, sha, cache_root)
-}
-
-/// Like [`minimal_tree_dir`] but opts into `[probes].allow_multiple`, so
-/// every applying probe runs (and the owned-files overlap check fires).
-/// Tests of the multi-probe path use this; best-probe-wins otherwise
-/// selects a single winner and the other probes never run.
-fn multi_probe_tree_dir(tmp_root: &Path) -> (PathBuf, String, PathBuf) {
-    let tree_root = tmp_root.join("tree");
-    let cache_root = tmp_root.join("cache");
-    fs::create_dir_all(&tree_root).unwrap();
-    let archive = build_simple_tar_gz(&[("hello", b"hi\n")]);
-    let sha = plant_cache(&cache_root, &archive);
-    write_recipe_at(
-        &tree_root,
-        "hello",
-        "1.0.0",
-        &sha,
-        None,
-        "\n[probes]\nallow_multiple = true\n",
-    );
-    (tree_root, sha, cache_root)
-}
-
-#[test]
-fn run_accepts_disjoint_probe_owned_files() {
-    let tmp = tempdir().unwrap();
-    let work_root = tmp.path().join("work");
-    let (tree_root, _, cache_root) = multi_probe_tree_dir(tmp.path());
-
-    let probes: Vec<Box<dyn Probe>> = vec![
-        Box::new(OwnsProbe {
-            name: "autotools",
-            owns: vec!["/usr/bin/foo", "/usr/lib/libfoo.so"],
-        }),
-        Box::new(OwnsProbe {
-            name: "cmake",
-            owns: vec!["/usr/share/cmake/foo/", "/usr/include/foo.h"],
-        }),
-    ];
-    let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig {
-        work_root,
-        cache_root,
-        scratch_base: None,
-        sysroot: None,
-        identity_hint: None,
-        closure_manifests: Vec::new(),
-        seccomp: autobuilder_core::SeccompDenyAction::Fatal,
-        strip: autobuilder_core::StripPolicy::Off,
-        license_reference_dir: None,
-        cve_journal_path: None,
-    };
-    let _result = run(&tree, &probes, &config, None).expect("disjoint probes should pass overlap");
-}
-
-#[test]
-fn run_rejects_overlapping_probe_owned_files() {
-    let tmp = tempdir().unwrap();
-    let work_root = tmp.path().join("work");
-    let (tree_root, _, cache_root) = multi_probe_tree_dir(tmp.path());
-
-    let probes: Vec<Box<dyn Probe>> = vec![
-        Box::new(OwnsProbe {
-            name: "autotools",
-            owns: vec!["/usr/bin/foo"],
-        }),
-        Box::new(OwnsProbe {
-            name: "cmake",
-            owns: vec!["/usr/bin/foo"],
-        }),
-    ];
-    let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig {
-        work_root,
-        cache_root,
-        scratch_base: None,
-        sysroot: None,
-        identity_hint: None,
-        closure_manifests: Vec::new(),
-        seccomp: autobuilder_core::SeccompDenyAction::Fatal,
-        strip: autobuilder_core::StripPolicy::Off,
-        license_reference_dir: None,
-        cve_journal_path: None,
-    };
-    match run(&tree, &probes, &config, None) {
-        Err(Error::ProbeOverlap {
-            probe_a,
-            probe_b,
-            pattern,
-        }) => {
-            assert_eq!(probe_a, "autotools");
-            assert_eq!(probe_b, "cmake");
-            assert_eq!(pattern, "/usr/bin/foo");
-        }
-        Err(e) => panic!("expected ProbeOverlap, got {e:?}"),
-        Ok(_) => panic!("expected ProbeOverlap, got Ok"),
-    }
 }
 
 struct InstallingProbe {
@@ -1084,18 +945,12 @@ impl Probe for InstallingProbe {
 fn run_reaches_classify_after_install() {
     let tmp = tempdir().unwrap();
     let work_root = tmp.path().join("work");
-    let (tree_root, _, cache_root) = multi_probe_tree_dir(tmp.path());
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
 
-    let probes: Vec<Box<dyn Probe>> = vec![
-        Box::new(InstallingProbe {
-            name: "p_bin",
-            install_to: "usr/bin/marker_bin",
-        }),
-        Box::new(InstallingProbe {
-            name: "p_inc",
-            install_to: "usr/include/marker.h",
-        }),
-    ];
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_bin",
+        install_to: "usr/bin/marker_bin",
+    })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let config = RunConfig {
         work_root: work_root.clone(),
@@ -1119,31 +974,18 @@ fn run_reaches_classify_after_install() {
             .join("usr/bin/marker_bin")
             .exists()
     );
-    assert!(
-        work_root
-            .join("staging")
-            .join("p_inc")
-            .join("usr/include/marker.h")
-            .exists()
-    );
 }
 
 #[test]
-fn run_merges_per_probe_staging_into_one_tree() {
+fn run_merges_probe_staging_into_one_tree() {
     let tmp = tempdir().unwrap();
     let work_root = tmp.path().join("work");
-    let (tree_root, _, cache_root) = multi_probe_tree_dir(tmp.path());
+    let (tree_root, _, cache_root) = minimal_tree_dir(tmp.path());
 
-    let probes: Vec<Box<dyn Probe>> = vec![
-        Box::new(InstallingProbe {
-            name: "p_bin",
-            install_to: "usr/bin/marker_bin",
-        }),
-        Box::new(InstallingProbe {
-            name: "p_inc",
-            install_to: "usr/include/marker.h",
-        }),
-    ];
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(InstallingProbe {
+        name: "p_bin",
+        install_to: "usr/bin/marker_bin",
+    })];
     let tree = UpstreamTree::load(&tree_root).unwrap();
     let config = RunConfig {
         work_root: work_root.clone(),
@@ -1162,57 +1004,6 @@ fn run_merges_per_probe_staging_into_one_tree() {
 
     let merged = work_root.join("staging").join("_merged");
     assert!(merged.join("usr/bin/marker_bin").exists());
-    assert!(merged.join("usr/include/marker.h").exists());
-}
-
-#[test]
-fn run_fails_closed_when_two_probes_stage_the_same_file() {
-    // Both probes install to the same real path but declare no
-    // owned_files (InstallingProbe::owned_files returns empty), so
-    // the declared-overlap check at step 7 passes. The actual-path
-    // collision must surface as a hard MergeCollision rather than
-    // silently keeping the first probe's bytes.
-    let tmp = tempdir().unwrap();
-    let work_root = tmp.path().join("work");
-    let (tree_root, _, cache_root) = multi_probe_tree_dir(tmp.path());
-
-    let probes: Vec<Box<dyn Probe>> = vec![
-        Box::new(InstallingProbe {
-            name: "p_first",
-            install_to: "usr/bin/clash",
-        }),
-        Box::new(InstallingProbe {
-            name: "p_second",
-            install_to: "usr/bin/clash",
-        }),
-    ];
-    let tree = UpstreamTree::load(&tree_root).unwrap();
-    let config = RunConfig {
-        work_root,
-        cache_root,
-        scratch_base: None,
-        sysroot: None,
-        identity_hint: None,
-        closure_manifests: Vec::new(),
-        seccomp: autobuilder_core::SeccompDenyAction::Fatal,
-        strip: autobuilder_core::StripPolicy::Off,
-        license_reference_dir: None,
-        cve_journal_path: None,
-    };
-
-    match run(&tree, &probes, &config, None) {
-        Err(Error::MergeCollision {
-            probe_a,
-            probe_b,
-            path,
-        }) => {
-            assert_eq!(probe_a, "p_first");
-            assert_eq!(probe_b, "p_second");
-            assert_eq!(path, "/usr/bin/clash");
-        }
-        Err(e) => panic!("expected MergeCollision, got {e:?}"),
-        Ok(_) => panic!("expected MergeCollision, got Ok"),
-    }
 }
 
 #[test]

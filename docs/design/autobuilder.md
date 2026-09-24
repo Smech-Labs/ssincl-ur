@@ -35,9 +35,9 @@ fetch sources -> verify sha256 -> unpack -> apply pre-probe patches ->
 
 Build-system probes (one Rust crate each): autotools, cmake, meson, cargo, go, setuptools, pep517, npm, yarn, maven, gradle.
 
-Each probe answers `(applies?, owned_files: Set<Path>, build_plan: BuildPlan)` against an unpacked source tree. **Always autodiscover** -- every probe runs, multiple can apply. Their owned-file sets must not overlap; overlap is a compose-time error that a recipe's `[probes].disabled` entry resolves (naming the losing probe).
+Each probe answers `(applies?, owned_files: Set<Path>, build_plan: BuildPlan)` against an unpacked source tree. **Always autodiscover** -- every probe is asked, multiple can apply. **Best-probe-wins**: exactly one applying probe runs, chosen by the policy's precedence order; a recipe's `[probes].preferred` or `[probes].disabled` overrides the choice (see [`autobuilder-probes.md`](../components/autobuilder-probes.md)).
 
-Polyglot projects (Cargo workspace + Python wrapper + C library + docs) light up multiple probes and produce subpackages spanning all of them, automatically.
+Polyglot projects (Cargo workspace + Python wrapper + C library + docs) build through the winning probe; a second build system runs from `[build] post_install` snippets, not as a second probe.
 
 The flags, FHS paths, and environment a probe's `build_plan` emits are not hardcoded -- they come from the central probe build-flag policy ([`probe-config.md`](probe-config.md)), rendered per build from a per-distro `data/config/probes.toml`. Probes are template assemblers; the policy is the data.
 

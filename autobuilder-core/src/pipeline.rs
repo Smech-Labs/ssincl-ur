@@ -176,13 +176,12 @@ impl PhaseLog {
 /// (`dispatcher`) composes the probe set and hands it
 /// in; tests pass small stub sets directly.
 /// Fetch + unpack every source, apply pre-probe patches, and resolve the
-/// winning probe(s) under best-probe-wins. The shared prologue of [`run`]
+/// winning probe under best-probe-wins. The shared prologue of [`run`]
 /// and [`detect`]: keeping it in one place guarantees a probe detected
 /// ahead of the build (e.g. by the dispatcher, to provision the build
 /// system's tool into the sysroot before assembly) can never disagree
 /// with the probe the build then runs. Returns the identity-bearing
-/// stripped prefix and the selected probes (one under best-probe-wins,
-/// more under `[probes].allow_multiple`).
+/// stripped prefix and the selected probe (empty when none applies).
 fn materialize_and_select<'p>(
     tree: &UpstreamTree,
     probes: &'p [Box<dyn Probe>],
@@ -266,27 +265,19 @@ fn materialize_and_select<'p>(
     let applying_names = applying.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ");
 
     // best-probe-wins: one probe runs, picked by ProbePolicy precedence
-    // (or `[probes].preferred`). `[probes].allow_multiple` opts back into
-    // running every applying probe -- the only mode where two probes can
-    // collide on owned files, so the overlap check is scoped to it.
-    let allow_multiple = tree.overrides.allow_multiple_probes;
+    // (or `[probes].preferred`).
     let preferred = if force_make {
         Some("make")
     } else {
         tree.overrides.preferred_probe.as_deref()
     };
-    let selected: Vec<&dyn Probe> = if allow_multiple {
-        applying
-    } else {
+    let selected: Vec<&dyn Probe> =
         select_winner(&applying, ProbePolicy::active().probe_order(), preferred)?
             .into_iter()
-            .collect()
-    };
+            .collect();
 
     if selected.is_empty() {
         eprintln!("autobuilder-core: no probes apply to source tree");
-    } else if allow_multiple {
-        eprintln!("autobuilder-core: probes applying (allow_multiple): {applying_names}");
     } else {
         eprintln!(
             "autobuilder-core: probe selected: {} (applying: {applying_names})",
@@ -300,7 +291,7 @@ fn materialize_and_select<'p>(
 }
 
 /// Fetch, unpack, and run probe selection WITHOUT building -- return the
-/// name(s) of the probe(s) that would run. For callers that must know the
+/// name of the probe that would run. For callers that must know the
 /// build system before the build itself: the dispatcher detects it to
 /// provision the matching build-system tool (cmake, meson, ...) into the
 /// sysroot up front, so the floor need not carry every build system.
@@ -327,10 +318,9 @@ pub fn run(
 }
 
 /// Like [`run`], but invokes `on_phase` around each configure/build/
-/// install phase the winning probe(s) execute, so a caller (the worker)
+/// install phase the winning probe executes, so a caller (the worker)
 /// can emit fine-grained progress events. The phase name is the probe's
-/// own (configure/build/install); the callback runs per probe, so a
-/// multi-probe build reports each probe's phases in turn.
+/// own (configure/build/install).
 pub fn run_with_progress(
     tree: &UpstreamTree,
     probes: &[Box<dyn Probe>],
@@ -341,7 +331,6 @@ pub fn run_with_progress(
     let mut phases = PhaseLog::new();
     let (stripped_prefix, selected) =
         materialize_and_select(tree, probes, config, &mut phases)?;
-    let allow_multiple = tree.overrides.allow_multiple_probes;
 
     log_patch_stage(&tree.patches, PatchStage::Build, "build");
     apply_stage(&tree.patches, PatchStage::Build, &config.work_root)?;
@@ -383,10 +372,6 @@ pub fn run_with_progress(
         rust_toolchain_version(&config.closure_manifests),
     );
     append_post_install_phases(&mut plans, &tree.overrides.build.post_install);
-
-    if allow_multiple {
-        check_owned_files_overlap(&selected, &target_root)?;
-    }
 
     eprintln!("autobuilder-core: executing {} build plan(s):", plans.len());
     for pp in &plans {
@@ -2352,23 +2337,14 @@ fn placeholder_signature() -> Signature {
     }
 }
 
-/// Materialize every probe's installed file at the same relative
-/// path inside `work_root/staging/_merged`, returning the merged
-/// directory and the unified `FileEntry` list.
+/// Materialize the winning probe's installed files at the same
+/// relative path inside `work_root/staging/_merged`, returning the
+/// merged directory and the `FileEntry` list.
 ///
 /// Regular files are hardlinked when possible (falls back to a
 /// byte-copy on cross-device or other ENOTSUP errors). Symlinks
 /// are recreated by re-symlink-ing the same target. Directories
-/// are created with their declared mode and may legitimately repeat
-/// across probes (idempotent).
-///
-/// The cross-probe overlap check at step 7 only compares *declared*
-/// `owned_files()` patterns by exact string match, so an
-/// under-declared probe or a glob pattern can let two probes stage
-/// the same real file path. Rather than silently keep the first and
-/// drop the rest, a regular-file or symlink path staged by more than
-/// one probe is a hard `Error::MergeCollision` -- fail closed so a
-/// manifest never references bytes from an undetermined owner.
+/// are created with their declared mode.
 fn merge_staging(
     work_root: &PathBuf,
     outputs: &[(String, BuildOutput)],
@@ -2380,10 +2356,7 @@ fn merge_staging(
     })?;
 
     let mut files: Vec<FileEntry> = Vec::new();
-    // rel path -> probe that staged it; only regular files and
-    // symlinks are tracked. Directories repeat legitimately.
-    let mut owners: BTreeMap<String, String> = BTreeMap::new();
-    for (probe, output) in outputs {
+    for (_probe, output) in outputs {
         for fe in &output.files {
             let rel = strip_leading_slash(fe.path());
             let dst = merged.join(&rel);
@@ -2409,13 +2382,6 @@ fn merge_staging(
                     })?;
                 }
                 FileEntry::Regular(_) => {
-                    if let Some(prev) = owners.get(&rel) {
-                        return Err(Error::MergeCollision {
-                            probe_a: prev.clone(),
-                            probe_b: probe.clone(),
-                            path: fe.path().to_string(),
-                        });
-                    }
                     let src = output.staging.join(&rel);
                     if std::fs::hard_link(&src, &dst).is_err() {
                         std::fs::copy(&src, &dst).map_err(|source| Error::Read {
@@ -2423,23 +2389,14 @@ fn merge_staging(
                             source,
                         })?;
                     }
-                    owners.insert(rel.clone(), probe.clone());
                 }
                 FileEntry::Symlink(s) => {
-                    if let Some(prev) = owners.get(&rel) {
-                        return Err(Error::MergeCollision {
-                            probe_a: prev.clone(),
-                            probe_b: probe.clone(),
-                            path: fe.path().to_string(),
-                        });
-                    }
                     std::os::unix::fs::symlink(&s.target, &dst).map_err(|source| {
                         Error::Read {
                             path: dst.clone(),
                             source,
                         }
                     })?;
-                    owners.insert(rel.clone(), probe.clone());
                 }
             }
             files.push(fe.clone());
@@ -3119,40 +3076,11 @@ fn log_patch_stage(
     }
 }
 
-/// Fail if two applying probes claim ownership of the same
-/// `PathPattern` (exact-string match).
-///
-/// Patterns are compared as strings, not interpreted as globs.
-/// Glob intersection (`/usr/bin/*` vs `/usr/bin/foo`) is a future
-/// refinement; the exact-match check catches the common case
-/// where two probes naively declare ownership of `/usr/bin/*`.
-/// Looking at the probe set ordering: the first probe that
-/// declared a pattern is `probe_a`; the later one is `probe_b`.
-fn check_owned_files_overlap(applying: &[&dyn Probe], source_tree: &PathBuf) -> Result<(), Error> {
-    let mut owner: BTreeMap<String, String> = BTreeMap::new();
-    for probe in applying {
-        for pattern in probe.owned_files(source_tree) {
-            let key = pattern.0;
-            if let Some(prev) = owner.get(&key) {
-                return Err(Error::ProbeOverlap {
-                    probe_a: prev.clone(),
-                    probe_b: probe.name().to_string(),
-                    pattern: key,
-                });
-            }
-            owner.insert(key, probe.name().to_string());
-        }
-    }
-    Ok(())
-}
-
 /// Build a `ProbePlan` for each applying probe.
 ///
 /// Each probe gets a fresh `BuildEnv` whose `staging` points at
 /// `work_root/staging/<probe-name>` -- a probe-private directory
-/// where its install phase will land files. Plans from different
-/// probes therefore install into disjoint trees; the cross-probe
-/// overlap check (next commit) compares those trees.
+/// where its install phase will land files.
 ///
 /// `extra_env` is taken verbatim from `tree.overrides.extra_env`.
 /// `source_date_epoch` is derived from the resolved package N-V-R by
@@ -3208,10 +3136,7 @@ fn rust_toolchain_version(closure_manifests: &[Manifest]) -> String {
 /// Append recipe `[build] post_install` snippets to the winning probe's
 /// plan as extra `Phase::Install` steps. Each runs `sh -c <snippet>` at the
 /// source root with `DESTDIR` set, letting a recipe orchestrate a second
-/// tool to populate the package without any probe learning about it. Under
-/// best-probe-wins there is exactly one plan; when several probes run
-/// (`allow_multiple`), the snippets attach to the last plan so they execute
-/// once, after the final probe's install.
+/// tool to populate the package without any probe learning about it.
 fn append_post_install_phases(plans: &mut [ProbePlan], snippets: &[String]) {
     if snippets.is_empty() {
         return;

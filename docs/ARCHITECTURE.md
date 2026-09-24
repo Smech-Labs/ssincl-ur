@@ -165,7 +165,7 @@ See [`design/recipes.md`](design/recipes.md) for the format. `recipe.toml` carri
 
 Pipeline: fetch -> verify -> unpack -> **probe (always autodiscover, non-overlapping)** -> build -> classify outputs into subpackages -> emit signed manifests.
 
-Build-system probes (one Rust crate each): autotools, cmake, meson, cargo, go, setuptools, pep517, npm, yarn, maven, gradle. Multiple probes can apply to the same source; their owned-file sets must not overlap (overlap = compose-time error, override resolves).
+Build-system probes (one Rust crate each): autotools, cmake, meson, cargo, go, setuptools, pep517, npm, yarn, maven, gradle. Multiple probes can apply to the same source; best-probe-wins picks exactly one by policy precedence, and a recipe's `[probes]` preferred/disabled overrides it.
 
 Functional split via path-glob classify rules:
 

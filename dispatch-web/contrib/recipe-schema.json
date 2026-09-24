@@ -365,11 +365,6 @@
     "RawProbes": {
       "additionalProperties": false,
       "properties": {
-        "allow_multiple": {
-          "default": false,
-          "description": "Run every applying probe (requiring non-overlapping owned files) instead of best-probe-wins.",
-          "type": "boolean"
-        },
         "disabled": {
           "default": [],
           "description": "Probe names to skip even when they apply.",

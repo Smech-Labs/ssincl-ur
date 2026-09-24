@@ -161,16 +161,15 @@ floors on curated `[floor].base`), not on its name.
   ignored silently.
 - `[probes].preferred` -- force a probe to win if it applies; if set but not
   applying, that is a hard error (`PreferredProbeNotApplying`).
-- `[probes].allow_multiple` -- run every applying probe and require their
-  owned-file sets not to overlap, instead of selecting one winner.
 - `[probe_args]` -- extra args appended to a named probe's configure command.
 - `[build].makefile` -- forces the make probe to apply and drives both phases
   with `make -f <name>`; replaces bootstrap-Makefile patches. Note: the peel it
   performs breaks version-prefixed patch paths, so recheck a patch series when
   you add it.
 
-`preferred` and `allow_multiple` exist and are tested in code but were
-historically undocumented in `recipes.md`; they are real knobs.
+`preferred` exists and is tested in code but was historically undocumented
+in `recipes.md`; it is a real knob. There is no multi-probe mode: exactly one
+probe runs per build.
 
 The global precedence used when no `preferred` is set comes from the fleet
 `ProbePolicy` `[order]` table -- that is **config, not recipe.toml**

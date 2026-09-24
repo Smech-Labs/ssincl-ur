@@ -7,7 +7,7 @@ This document covers all `autobuilder-probe-*` crates as a group; they share tem
 
 ## Purpose
 
-A probe identifies whether its build system applies to a given source tree, claims the file-set it owns, and emits a build plan (sequence of phase commands for `pkg-build`). More than one probe's `applies()` can be true for a single source tree (a package shipping both `configure` and `CMakeLists.txt`); when that happens, **best-probe-wins**: exactly one probe runs, chosen by the global precedence order (see [Probe precedence](#probe-precedence-best-probe-wins)). Running multiple probes against one tree is an opt-in exception (`[probes].allow_multiple`), and only then must their owned-file sets not overlap.
+A probe identifies whether its build system applies to a given source tree, claims the file-set it owns, and emits a build plan (sequence of phase commands for `pkg-build`). More than one probe's `applies()` can be true for a single source tree (a package shipping both `configure` and `CMakeLists.txt`); when that happens, **best-probe-wins**: exactly one probe runs, chosen by the global precedence order (see [Probe precedence](#probe-precedence-best-probe-wins)). There is no mode that runs several probes against one tree.
 
 ## Probes (one crate each)
 
@@ -65,7 +65,7 @@ Each probe crate exports `pub fn probe() -> <Name>Probe` (a concrete unit struct
 
 - Probe names are unique across the set. `detect_applying` rejects a duplicate `name()` with `ProbeDuplicateName` before any `applies()` runs; the aggregator's unit test also asserts it.
 - `applies()` is precise: if a probe says it applies, its build plan must succeed for that source tree (modulo upstream bugs). This is a contract on implementors, not something the pipeline checks.
-- `owned_files()` declares ownership conservatively. Under best-probe-wins only one probe runs, so cross-probe overlap is moot; it is checked (and must not occur) only under `[probes].allow_multiple`, where running several probes against one tree is a deliberate, documented design decision.
+- `owned_files()` declares ownership conservatively. It is declarative only: one probe runs per build, so no pipeline step compares claims across probes.
 - `build_plan()` produces hermetic-friendly commands: deterministic, no network unless declared, `SOURCE_DATE_EPOCH`-aware (the policy's `[env.always]` emits `SOURCE_DATE_EPOCH` for every probe).
 - **libdir is read from `BuildEnv`, never hardcoded.** The policy file
   interpolates `$libdir` (from `env.libdir`) into the libdir flags
@@ -120,7 +120,8 @@ A recipe's `[probes]` table overrides the global default for that one source tre
 
 - `disabled = ["cmake"]` -- remove a probe from contention; the next-highest applying probe wins. Use when the front-runner is a broken or wrong build system for this package.
 - `preferred = "autotools"` -- force a specific probe to win if it applies; if the named probe does not apply (or was disabled) that is a hard error (`PreferredProbeNotApplying`), not a fall back to precedence. Use when the global precedence picks a green-but-wrong build system, e.g. an autotools-canonical C library that also ships a secondary `CMakeLists.txt`. (The `cmake > autotools` rung is where this override is expected to recur.)
-- `allow_multiple = true` -- opt out of best-probe-wins and run every applying probe, each into its own staging dir. Reserved for packages that genuinely need more than one build system. This is the only mode in which the cross-probe `owned_files()` overlap check runs; it compares patterns as exact strings (no glob intersection), so two probes that both declare `/usr/**` collide.
+
+A package that needs a second build system beside the winner runs it from `[build] post_install` snippets after the winning probe's install (see [`recipes.md`](../design/recipes.md)); the pipeline never runs two probes.
 
 The **make** probe is the lowest-precedence catch-all: plain top-level `Makefile` with no more-specific marker. Primary customers in the Ur Project dev registry are tiny installer-style recipes (`filesystem`, `sysusers`, `os-release`) that author the Makefile directly and just need DESTDIR-based file placement; upstream Makefile-only projects (rare but real) also match. Because make ranks last among the ranked probes, any explicit back-off in its `applies()` is largely subsumed by precedence (harmless, but redundant).
 

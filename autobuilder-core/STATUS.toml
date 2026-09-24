@@ -2,8 +2,23 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/autobuilder-core.md"
 progress_pct = 99
-last_updated = "2026-09-12"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24 ([probes] allow_multiple removed, maintainer decision):
+best-probe-wins (with [probes].preferred / disabled) is the only selection
+mode. Gone: Probes.allow_multiple, OverridesToml.allow_multiple_probes, the
+multi-probe branches in materialize_and_select and run_with_progress,
+check_owned_files_overlap with Error::ProbeOverlap, and merge_staging's
+per-path owner tracking with Error::MergeCollision -- both only reachable
+with more than one probe. A recipe still setting it fails the parse:
+"unknown field `allow_multiple`, expected `disabled` or `preferred`". No
+live recipe set it. Probe::owned_files() stays on the trait (15 probe
+crates implement it) but nothing in the pipeline reads it any more; dropping
+it is a separate cross-crate change. Scaffold tests that opted in were
+converted to single-probe (per-probe staging, classify, merge) or to
+[probes].preferred (probe_args routing); the overlap and merge-collision
+tests are deleted. dispatch-web's recipe-schema.json regenerated.
+
 2026-09-12 (RUSTFLAGS composition + the build-id contract for Rust):
 [env.repro] gains rustflags_prepend and probes gain inject_rustflags, the
 Rust counterpart of ldflags_prepend/inject_link. rustc does not pass
