@@ -108,17 +108,14 @@ fn check_meta_binding(
         });
     }
 
-    if let Some(hash_map) = &entry.hashes {
-        for (alg, expected_hex) in hash_map {
-            let actual_hex = hashes::compute(alg, child_bytes)?;
-            if !hashes::eq_constant_time(actual_hex.as_bytes(), expected_hex.as_bytes()) {
-                return Err(Error::MetaHashMismatch {
-                    role: parent_role,
-                    filename: child_filename,
-                    algorithm: alg.clone(),
-                });
-            }
-        }
+    if let Some(hash_map) = &entry.hashes
+        && let Some(alg) = hashes::first_mismatch(hash_map, child_bytes)?
+    {
+        return Err(Error::MetaHashMismatch {
+            role: parent_role,
+            filename: child_filename,
+            algorithm: alg.to_string(),
+        });
     }
     Ok(())
 }

@@ -31,13 +31,10 @@ pub fn verify_target(target: &TargetFile, blob: &[u8]) -> Result<(), Error> {
             got: blob.len() as u64,
         });
     }
-    for (alg, expected_hex) in &target.hashes {
-        let actual_hex = hashes::compute(alg, blob)?;
-        if !hashes::eq_constant_time(actual_hex.as_bytes(), expected_hex.as_bytes()) {
-            return Err(Error::TargetHashMismatch {
-                algorithm: alg.clone(),
-            });
-        }
+    if let Some(alg) = hashes::first_mismatch(&target.hashes, blob)? {
+        return Err(Error::TargetHashMismatch {
+            algorithm: alg.to_string(),
+        });
     }
     Ok(())
 }
