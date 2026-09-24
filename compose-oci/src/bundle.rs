@@ -51,10 +51,8 @@ impl Default for BundleSpec {
 
 /// Unpack the image at `image_root` into a runtime bundle at `bundle`.
 ///
-/// `layer_digest` names which blob to extract. The caller has it from
-/// `finalize`; taking it as an argument rather than re-parsing index.json
-/// keeps this module free of a JSON *reader*, which would otherwise be a
-/// second, drifting model of the layout this crate just wrote.
+/// `layer_digest` names which blob to extract: the caller has it from
+/// `finalize`, or reads it back with [`crate::read_layer_digest`].
 pub fn unpack(
     image_root: &Path,
     layer_digest: &str,

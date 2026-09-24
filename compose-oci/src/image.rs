@@ -290,8 +290,8 @@ mod tests {
 /// Read the single layer digest back out of a written image layout.
 ///
 /// The consumer's path, not the producer's: index.json names a manifest,
-/// the manifest names its layers. Used by [`crate::bundle`] and by tests
-/// that check the layout is not merely present but internally consistent.
+/// the manifest names its layers. Feeds [`crate::bundle::unpack`], and
+/// lets tests check the layout is internally consistent, not merely present.
 pub fn read_layer_digest(root: &Path) -> Result<String, Error> {
     let index: IndexDoc = read_json(&root.join("index.json"), "image index")?;
     let manifest_desc = index

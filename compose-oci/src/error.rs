@@ -15,7 +15,7 @@ pub enum Error {
     /// payload seam. A closure holds manifest references, not payload
     /// bytes, so extraction needs a repo index and a payload store.
     #[error(
-        "compose-oci: composer has no payload seam; construct it with open_at(staging_dir, layout, repo, store)"
+        "compose-oci: composer has no payload seam; construct it with open_at(staging_dir, output, layout, repo, store)"
     )]
     NoSeam,
 

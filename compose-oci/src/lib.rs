@@ -34,10 +34,9 @@
 //! - The spec's `open(layout)` cannot extract payload bytes: a closure
 //!   carries manifest references, not content. [`open_at`] threads the
 //!   `repo` + [`PayloadStore`] seam that compose-slice and compose-fhs
-//!   already established. `open` is retained, returning a composer with
-//!   no seam whose every pipeline method fails with [`Error::NoSeam`], so
-//!   the existing `pkg-cli` call site keeps compiling until wiring it is
-//!   approved as its own change.
+//!   already established. `open` remains, as the component spec still
+//!   lists it, returning a composer with no seam whose every pipeline
+//!   method fails with [`Error::NoSeam`]. Nothing in the workspace calls it.
 //! - The spec lists `compose-slice` as a dependency, for slice -> layer
 //!   conversion. `Merged` needs nothing from it, so it is not a
 //!   dependency yet; `PerSlice` will reintroduce it.
@@ -102,10 +101,9 @@ pub struct OciComposer<'r, 's> {
 
 /// Construct a composer with no payload seam.
 ///
-/// Retained so the existing `pkg-cli` call site keeps compiling while
-/// wiring the CLI to [`open_at`] is a separate, maintainer-approved
-/// change. Every [`Composer`] method on the result fails with
-/// [`Error::NoSeam`]. New callers want [`open_at`].
+/// Every [`Composer`] method on the result fails with [`Error::NoSeam`].
+/// Callers want [`open_at`]; this remains only because the component
+/// spec still lists it.
 pub fn open(layout: OciLayout) -> OciComposer<'static, 'static> {
     OciComposer {
         layout,
