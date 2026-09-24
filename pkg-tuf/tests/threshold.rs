@@ -6,9 +6,10 @@
 
 mod common;
 
-use common::{root_with_role, sample_targets, signer_from_seed};
+use common::{root_with_role, sample_targets, sample_timestamp, signer_from_seed};
 use pkg_tuf::{
-    Error, Key, RoleEntry, RoleName, Root, Sig, Signed, Targets, keyid_for, verify_role,
+    Error, Key, RoleEntry, RoleName, Root, Sig, Signed, Targets, Timestamp, keyid_for,
+    verify_chain, verify_role,
 };
 
 #[test]
@@ -353,4 +354,49 @@ fn a_small_order_key_cannot_carry_a_forged_signature() {
 
     let err = verify_role::<Targets>(&root, &env).unwrap_err();
     assert!(matches!(err, Error::InvalidKeyEncoding(_)), "{err:?}");
+}
+
+#[test]
+fn a_keyid_listed_twice_is_refused() {
+    let s1 = signer_from_seed(95);
+    let mut root = root_with_role(&s1, RoleName::Targets, &[&s1], 1);
+    root.roles.get_mut("targets").unwrap().keyids.push(s1.keyid().to_string());
+    let env = s1.sign_role(sample_targets()).unwrap();
+
+    match verify_role::<Targets>(&root, &env) {
+        Err(Error::DuplicateKeyid { role: "targets", keyid }) => assert_eq!(keyid, s1.keyid()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_keyid_with_no_key_is_refused_even_when_the_threshold_is_met() {
+    let s1 = signer_from_seed(96);
+    let missing = "00".repeat(32);
+    let mut root = root_with_role(&s1, RoleName::Targets, &[&s1], 1);
+    root.roles.get_mut("targets").unwrap().keyids.push(missing.clone());
+    let env = s1.sign_role(sample_targets()).unwrap();
+
+    match verify_role::<Targets>(&root, &env) {
+        Err(Error::UnknownKeyid { role: "targets", keyid }) => assert_eq!(keyid, missing),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_root_without_the_role_is_refused() {
+    let s1 = signer_from_seed(97);
+    let mut root = root_with_role(&s1, RoleName::Targets, &[&s1], 1);
+    root.roles.remove("timestamp");
+    let ts = s1.sign_role(sample_timestamp()).unwrap();
+
+    assert!(matches!(
+        verify_role::<Timestamp>(&root, &ts),
+        Err(Error::MissingRole("timestamp"))
+    ));
+    let ts_bytes = ts.to_json_bytes().unwrap();
+    assert!(matches!(
+        verify_chain(&root, &ts_bytes, b"{}", b"{}"),
+        Err(Error::MissingRole("timestamp"))
+    ));
 }
