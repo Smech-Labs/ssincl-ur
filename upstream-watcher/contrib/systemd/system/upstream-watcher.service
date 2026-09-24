@@ -9,8 +9,8 @@ Type=simple
 User=dispatch
 Group=dispatch
 # GitHub API credentials, optional -- absent, the watcher just runs
-# unauthenticated. api.github.com then allows 60 requests/hr against the
-# ~134 github-backed rows here, so most of them 403 on every sweep. The
+# unauthenticated. api.github.com then allows 60 requests/hr, well under
+# a registry's github-backed rows, so most of them 403 on every sweep. The
 # fetcher sends a bearer when GITHUB_TOKEN or GH_TOKEN is set. systemd
 # reads this as root before dropping to `dispatch`, so the file stays
 # 0600 root:root and the service account never needs to open it.
