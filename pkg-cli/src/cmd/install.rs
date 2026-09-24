@@ -5,7 +5,8 @@ use crate::cli::{Collapse, InstallArgs};
 use crate::cmd::{Ctx, Error};
 use crate::common::{
     collapse, current_repo, payload_store_for, refuse_ambiguous, repo_index_for_history,
-    repo_labels, sets::expand_set_specs, subpkg::expand_goals, verbose,
+    repo_labels, sets::expand_set_specs, subpkg::{expand_goals, split_subpkg, split_version},
+    verbose,
 };
 
 pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
@@ -30,8 +31,15 @@ pub fn run(ctx: &Ctx, args: InstallArgs) -> Result<(), Error> {
     // name means every runtime subpkg the repo carries and only the index
     // knows which those are.
     let repos = repo_labels(ctx);
-    let (goals, repo_idx) = if specs.iter().any(|s| s.contains('=')) {
-        let idx = repo_index_for_history(ctx, crate::common::repo::Facet::Resolve)?;
+    let pinned: std::collections::BTreeSet<String> = specs
+        .iter()
+        .filter_map(|s| match split_version(s) {
+            (spec, Some(_)) => Some(split_subpkg(spec).0.to_string()),
+            (_, None) => None,
+        })
+        .collect();
+    let (goals, repo_idx) = if !pinned.is_empty() {
+        let idx = repo_index_for_history(ctx, crate::common::repo::Facet::Resolve, &pinned)?;
         let goals = expand_spec_goals(&idx, &specs, &repos, ctx)?;
         (goals, idx)
     } else {

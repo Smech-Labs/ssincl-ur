@@ -148,7 +148,7 @@ fn local_payload_dir(ctx: &Ctx) -> std::path::PathBuf {
 ///
 /// `install` accepts a pinned version, and should: an operator asking for a
 /// specific build of something on a running system is a real request, served
-/// by the history index.
+/// by the archived builds of that name.
 ///
 /// Building an artifact is not that. An image, slice, OCI layer or bundle is
 /// composed from the *current* set -- the one its consumer will resolve
@@ -252,7 +252,7 @@ pub fn current_index(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoI
 /// - both `None` -> local FS via [`repo::load(&ctx.repo_dir)`].
 ///   Same behaviour as the pre-TUF slice.
 pub fn repo_index_for(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoIndex, Error> {
-    repo_index_inner(ctx, false, facet)
+    repo_index_inner(ctx, facet)
 }
 
 /// A current-only repo index plus any pointerless ambiguity (see
@@ -328,7 +328,7 @@ pub fn current_repo_for_upgrade(
         })
     } else {
         Ok(CurrentRepo {
-            index: repo_index_inner(ctx, false, facet)?,
+            index: repo_index_inner(ctx, facet)?,
             ambiguous: std::collections::BTreeMap::new(),
         })
     }
@@ -349,19 +349,23 @@ pub fn refuse_ambiguous(cr: &CurrentRepo, id: &pkg_resolve::PackageId) -> Result
     Ok(())
 }
 
-/// Like [`repo_index_for`], but for a remote TUF repo it folds the full
-/// history (`archive.json`) into the index instead of only the current set.
-/// Use for explicit-version / rollback resolution, where a requested N-V-R may
-/// be superseded and thus absent from `targets.json`. The extra cost -- one
-/// `archive.json` fetch plus every historical `pkg-meta` -- is why the default
-/// [`repo_index_for`] stays current-only (the install-latest hot path). The
-/// local-FS path already carries every version, so this is identical to
-/// [`repo_index_for`] there.
+/// The current index plus every build `archive.json` lists for `names`, for
+/// an explicit `name=version`, which may name a superseded N-V-R.
+///
+/// Scoped to the names on purpose. Folding all of history in was one GET per
+/// archived pkg-meta -- 38,293 against Common -- to answer for a handful of
+/// packages. Everything else resolves against the current set, so a pinned
+/// old build whose requires only an old dependency satisfies fails to
+/// resolve rather than silently pulling that dependency back too.
+///
+/// A bare local `--repo` walks its whole tree instead, which is disk, not
+/// network, and is what it always did.
 pub fn repo_index_for_history(
     ctx: &Ctx,
     facet: repo::Facet,
+    names: &std::collections::BTreeSet<String>,
 ) -> Result<pkg_resolve::RepoIndex, Error> {
-    repo_index_inner(ctx, true, facet)
+    interp_answerable(facet, |f| history_index(ctx, f, names), |idx| vec![idx])
 }
 
 /// The `-v` outcome detail for a built index: how much it can answer for.
@@ -373,54 +377,25 @@ fn index_detail(idx: &pkg_resolve::RepoIndex) -> String {
     )
 }
 
-fn repo_index_inner(
-    ctx: &Ctx,
-    include_history: bool,
-    facet: repo::Facet,
-) -> Result<pkg_resolve::RepoIndex, Error> {
-    interp_answerable(
-        facet,
-        |f| repo_index_uncheck(ctx, include_history, f),
-        |idx| vec![idx],
-    )
+fn repo_index_inner(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoIndex, Error> {
+    interp_answerable(facet, |f| repo_index_uncheck(ctx, f), |idx| vec![idx])
 }
 
-fn repo_index_uncheck(
-    ctx: &Ctx,
-    include_history: bool,
-    facet: repo::Facet,
-) -> Result<pkg_resolve::RepoIndex, Error> {
+fn repo_index_uncheck(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoIndex, Error> {
     if !is_bare_local(ctx) {
-        if !include_history {
-            return Ok(build_chain(ctx, false, facet)?.shadowed_index());
-        }
-        // History spans superseded N-V-Rs, which the pin-backed chain
-        // deliberately does not carry, so fold each configured repo's full
-        // enumeration instead. Cold path (explicit `name=version`, rollback).
-        return history_index(ctx, facet);
+        return Ok(build_chain(ctx, false, facet)?.shadowed_index());
     }
     match (ctx.repo_url.is_empty(), ctx.tuf_root.is_empty()) {
-        // Local FS: the default (current-only) index honors the
-        // `metadata/targets.json` pointer when present, else resolves each
-        // name by sole-or-refuse (never max over the on-disk tree). The
-        // history variant keeps the full-tree walk for explicit-version /
-        // rollback lookups, where every N-V-R must be visible.
+        // Local FS: honors the `metadata/targets.json` pointer when present,
+        // else resolves each name by sole-or-refuse (never max over the
+        // on-disk tree).
         (true, true) => {
             // The single seam every bare-local command passes through. It is
             // instrumented here rather than in each command because "which
             // index did we build, and what did it cost" is the same question
             // for install, search, query and list alike.
-            let what = if include_history {
-                "full history"
-            } else {
-                "current"
-            };
-            let p = verbose::phase(format!("repo local {} ({what})", ctx.repo_dir.display()));
-            let idx = if include_history {
-                repo::load(&ctx.repo_dir, facet)?
-            } else {
-                repo::load_current(&ctx.repo_dir, facet)?.index
-            };
+            let p = verbose::phase(format!("repo local {} (current)", ctx.repo_dir.display()));
+            let idx = repo::load_current(&ctx.repo_dir, facet)?.index;
             p.done_with(index_detail(&idx));
             Ok(idx)
         }
@@ -449,13 +424,7 @@ fn repo_index_uncheck(
             }
             let mut per_repo = Vec::with_capacity(ctx.repo_url.len());
             for (url, root_path) in ctx.repo_url.iter().zip(&ctx.tuf_root) {
-                per_repo.push(remote_index_one(
-                    url,
-                    url,
-                    root_path,
-                    include_history,
-                    facet,
-                )?);
+                per_repo.push(remote_index_one(url, url, root_path, facet)?);
             }
             Ok(union(per_repo))
         }
@@ -972,7 +941,7 @@ fn remote_chain_repo(
     root_path: &std::path::Path,
     facet: repo::Facet,
 ) -> Result<(chain::ChainRepo, Vec<String>), Error> {
-    let index = remote_index_one(&name, url, root_path, false, facet)?;
+    let index = remote_index_one(&name, url, root_path, facet)?;
     // The pin file is a hash-pinned target, so it and the consume edge it
     // carries arrive verified through the same signature chain as the
     // manifests. A repo that predates it falls back to the pointer-derived
@@ -1397,42 +1366,78 @@ fn repo_server_pins_key() -> &'static str {
     "metadata/provisional_pins.json"
 }
 
-/// Full-history index across the configured repos (or the flag-supplied
-/// ones), unioned. Used only for explicit-version / rollback lookups.
-fn history_index(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoIndex, Error> {
-    let mut per_repo = Vec::new();
-    if !ctx.repo_url.is_empty() {
-        if ctx.repo_url.len() != ctx.tuf_root.len() {
-            return Err(Error::InvalidArg(format!(
-                "{} --repo-url but {} --tuf-root; each --repo-url needs a \
-                 positionally-paired --tuf-root",
-                ctx.repo_url.len(),
-                ctx.tuf_root.len()
-            )));
-        }
-        for (url, root) in ctx.repo_url.iter().zip(&ctx.tuf_root) {
-            per_repo.push(remote_index_one(url, url, root, true, facet)?);
-        }
-    } else {
-        for cfg in &ctx.configured {
-            per_repo.push(match (&cfg.url, &cfg.path) {
-                (Some(url), _) => {
-                    let root = cfg.tuf_root.as_ref().ok_or_else(|| {
-                        Error::InvalidArg(format!("repo {} has url but no tuf_root", cfg.name))
-                    })?;
-                    remote_index_one(&cfg.name, url, root, true, facet)?
-                }
-                (None, Some(path)) => repo::load(path, facet)?,
-                (None, None) => {
-                    return Err(Error::InvalidArg(format!(
-                        "repo {} has neither url nor path",
-                        cfg.name
-                    )));
-                }
-            });
+/// See [`repo_index_for_history`].
+fn history_index(
+    ctx: &Ctx,
+    facet: repo::Facet,
+    names: &std::collections::BTreeSet<String>,
+) -> Result<pkg_resolve::RepoIndex, Error> {
+    if is_bare_local(ctx) {
+        let p = verbose::phase(format!("repo local {} (full history)", ctx.repo_dir.display()));
+        let idx = repo::load(&ctx.repo_dir, facet)?;
+        p.done_with(index_detail(&idx));
+        return Ok(idx);
+    }
+    let mut idx = repo_index_uncheck(ctx, facet)?;
+    if names.is_empty() {
+        return Ok(idx);
+    }
+    for (label, src) in ordered_repo_srcs_cached(ctx, None)? {
+        let archived = match &src {
+            RepoSrc::Remote { url, root } => archived_of(&label, url, root, names, facet)?,
+            RepoSrc::Local(dir) => repo::load(dir, facet)?
+                .manifests()
+                .filter(|m| names.contains(&m.package.name))
+                .cloned()
+                .collect(),
+        };
+        for m in archived {
+            if idx.exact(&pkg_resolve::Selected::from_manifest(&m)).is_none() {
+                idx.insert(m);
+            }
         }
     }
-    Ok(union(per_repo))
+    Ok(idx)
+}
+
+/// Every build of `names` that one remote repo's `archive.json` lists, read
+/// through the target cache. A 404 skips that build, as the archive is
+/// append-only and outlives bytes the repo has dropped; a body that fails its
+/// pin fails the command.
+fn archived_of(
+    label: &str,
+    url: &str,
+    root: &std::path::Path,
+    names: &std::collections::BTreeSet<String>,
+    facet: repo::Facet,
+) -> Result<Vec<pkg_format::Manifest>, Error> {
+    let client = tuf_client(url, root)?;
+    let archive = tuf_archive(url, root)?;
+    let keys: Vec<&String> = archive
+        .pkg_meta_keys()
+        .filter(|k| {
+            repo_layout::parse_pkgs_target_key(k).is_some_and(|t| names.contains(&t.name))
+        })
+        .collect();
+    let enumeration = Enumeration::History(&archive);
+    let (sources, fetched) =
+        ensure_cached(&client, &enumeration, &keys, &cache::targets_dir(), label)?;
+    verbose::log(
+        2,
+        format!(
+            "archive {label}: {} build(s) of {} name(s), {fetched} fetched",
+            keys.len(),
+            names.len()
+        ),
+    );
+    let mut out = Vec::with_capacity(keys.len());
+    for (k, r) in keys.iter().zip(parse_targets(&sources, facet)) {
+        match r {
+            Ok((m, _)) => out.push(m),
+            Err(e) => eprintln!("warning: skipping unreadable manifest {k}: {e}"),
+        }
+    }
+    Ok(out)
 }
 
 /// Build the [`RepoIndex`] for a single remote TUF repo -- verbatim the logic
@@ -1441,7 +1446,6 @@ fn remote_index_one(
     label: &str,
     url: &str,
     root_path: &std::path::Path,
-    include_history: bool,
     facet: repo::Facet,
 ) -> Result<pkg_resolve::RepoIndex, Error> {
     // Through the shared registry, not a fresh client: that is where the one
@@ -1452,16 +1456,6 @@ fn remote_index_one(
     let view = client
         .refresh()
         .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
-    // archive.json is the full history (a superset of the current set), so
-    // index it alone -- no double-fetch of current keys. It goes through the
-    // same cached path the current set does: 38,293 keys against Common, and
-    // it used to fetch every one of them, every time, uncached.
-    if include_history {
-        let archive = client
-            .fetch_archive(&view)
-            .map_err(|e| Error::Resolve(format!("fetch archive.json: {e}")))?;
-        return index_cached(&client, Enumeration::History(&archive), label, url, facet);
-    }
     // The bounded current set as one hash-pinned target, when the repo
     // publishes it. A repo whose producer predates the split pins none and
     // answers None, which is the fallback rather than a failure.
@@ -1508,11 +1502,11 @@ enum TargetBytes {
 /// A signed enumeration of `pkg-meta` targets to build an index from.
 ///
 /// `targets.json` names the current set; `archive.json` names everything the
-/// repo has ever published, which is what an explicit `name=N-V-R` or a
-/// rollback resolves against. The two views have the same shape and differ
-/// only in how a target's bytes are fetched, so everything between them --
-/// the reuse tokens, the target cache, the parallel parse, the on-disk index
-/// cache -- is one path rather than two that drift.
+/// repo has ever published, which is what an explicit `name=N-V-R` reads the
+/// named builds out of. The two views have the same shape and differ only in
+/// how a target's bytes are fetched, so the target cache and the parallel
+/// parse are one path rather than two that drift. Only the current set is
+/// ever indexed whole.
 enum Enumeration<'a> {
     /// The bounded current set. The `current.json` map when the repo pins one,
     /// else `None` and the `pkgs/` entries in `targets.json` answer instead --
@@ -1561,19 +1555,6 @@ impl Enumeration<'_> {
             Self::History(a) => client.fetch_archived_bytes(a, key),
         }
     }
-
-    /// Separate cache lineages, or a history build would evict the current
-    /// index it shares a repo with and each would keep rebuilding the other.
-    fn lineage(&self) -> (&'static str, &'static str) {
-        match self {
-            // One lineage whichever file answered: the set is the same set,
-            // and the exact key already covers every (key, sha256) pair in it,
-            // so a repo that starts publishing current.json reuses its index
-            // rather than rebuilding it.
-            Self::Current(..) => ("tuf-targets", "tuf-targets-exact"),
-            Self::History(_) => ("tuf-archive", "tuf-archive-exact"),
-        }
-    }
 }
 
 /// Build a remote repo's current-set index, reading each `pkg-meta` from the
@@ -1610,10 +1591,12 @@ fn index_cached(
             .unwrap_or_default()
     };
     let cacheable = keys.len() >= index_cache::MIN_MANIFESTS;
-    let (lineage_ns, exact_ns) = enumeration.lineage();
-    let mut lineage = index_cache::Key::new(lineage_ns, facet);
+    // One lineage whichever file answered: the set is the same set, and the
+    // exact key already covers every (key, sha256) pair in it, so a repo that
+    // starts publishing current.json reuses its index rather than rebuilding it.
+    let mut lineage = index_cache::Key::new("tuf-targets", facet);
     lineage.push(url.as_bytes());
-    let mut exact = index_cache::Key::new(exact_ns, facet);
+    let mut exact = index_cache::Key::new("tuf-targets-exact", facet);
     exact.push(url.as_bytes());
     let tokens: Vec<String> = keys.iter().map(|k| token(k)).collect();
     for (k, t) in keys.iter().zip(&tokens) {

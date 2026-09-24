@@ -919,10 +919,12 @@ fn a_roll_is_picked_up_through_the_cached_chain() {
     );
 }
 
-/// History -- what `name=N-V-R` and a rollback resolve against -- used to
-/// fetch every key in `archive.json` on every command, uncached: 38,293 of
-/// them against Common, sequentially, where the current set had a published
-/// index, a target cache and reuse tokens. It goes through the same path now.
+fn all_names(f: &Fixture) -> std::collections::BTreeSet<String> {
+    f.names.iter().cloned().collect()
+}
+
+/// What `name=N-V-R` resolves against: the archived builds of the named
+/// packages, through the same target cache the current set uses.
 #[test]
 fn a_history_build_reuses_the_target_cache() {
     let _g = env_lock();
@@ -934,7 +936,8 @@ fn a_history_build_reuses_the_target_cache() {
     f.next_command();
     f.server.take_hits();
 
-    let hist = pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve).expect("history");
+    let hist = pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve, &all_names(&f))
+        .expect("history");
     let cold = pkg_meta_gets(&f.server.take_hits()).len();
     assert!(cold > 0, "a cold history build has to read manifests");
     assert!(
@@ -943,8 +946,8 @@ fn a_history_build_reuses_the_target_cache() {
     );
 
     f.next_command();
-    let again =
-        pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve).expect("history again");
+    let again = pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve, &all_names(&f))
+        .expect("history again");
     let warm = f.server.take_hits();
     assert!(
         pkg_meta_gets(&warm).is_empty(),
@@ -966,7 +969,8 @@ fn a_history_build_survives_a_listed_manifest_the_repo_no_longer_serves() {
     let _g = env_lock();
     let f = fixture();
     f.cold_cache("history-gap");
-    pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve).expect("history");
+    pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve, &all_names(&f))
+        .expect("history");
     let hits = f.server.take_hits();
     let gone = pkg_meta_gets(&hits)
         .into_iter()
@@ -982,61 +986,42 @@ fn a_history_build_survives_a_listed_manifest_the_repo_no_longer_serves() {
 
     f.cold_cache("history-gap2");
     f.next_command();
-    let hist = pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve)
+    // beta is still current, so the published index answers for it; only
+    // its archived copy is gone.
+    let hist = pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve, &all_names(&f))
         .expect("a 404 on one archived manifest must not fail the build");
-    assert_eq!(
-        names_of(&hist),
-        vec!["alpha".to_string(), "gamma".to_string()]
-    );
+    assert!(names_of(&hist).contains(&"gamma".to_string()));
 
     std::fs::write(f.repo_root.join(&tampered), b"not what the archive pins\n").unwrap();
     f.cold_cache("history-gap3");
     f.next_command();
     assert!(
-        pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve).is_err(),
+        pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve, &all_names(&f))
+            .is_err(),
         "a manifest that fails its pin was skipped like a 404"
     );
 }
 
-/// The current index and the history index describe different sets, so they
-/// must not share a cache slot -- each would keep evicting the other and both
-/// would rebuild on every command. Needs a fixture over MIN_MANIFESTS, or the
-/// index cache never engages and the assertion is vacuous.
+/// An explicit version reads the archive for the names it pins and nothing
+/// else. Folding all of history in was one GET per archived pkg-meta --
+/// 38,293 against Common -- to answer for one package.
 #[test]
-fn history_and_current_get_their_own_cache_slot() {
+fn a_history_build_fetches_only_the_named_packages() {
     let _g = env_lock();
     let f = big_fixture();
-    let cache_home = f.tmp.path().join("cache-lineage");
-    let _ = std::fs::remove_dir_all(&cache_home);
-    set_cache_home(&cache_home);
-
-    let current = repo_index_for(&f.ctx(), Facet::Resolve).expect("current");
-    let after_current = cached_indexes(&cache_home).len();
-    assert_eq!(after_current, 1, "the current build stores one entry");
-
-    f.next_command();
-    let history = pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve).expect("hist");
-    assert_eq!(
-        cached_indexes(&cache_home).len(),
-        2,
-        "the history build took the current build's slot"
-    );
-    assert!(
-        history.manifests().count() >= current.manifests().count(),
-        "history is a superset of the current set"
-    );
-
-    // And the current build is still a hit, rather than something the history
-    // build evicted.
+    f.cold_cache("history-scoped");
     f.next_command();
     f.server.take_hits();
-    let current_again = repo_index_for(&f.ctx(), Facet::Resolve).expect("current again");
-    assert_eq!(names_of(&current_again), names_of(&current));
+
+    let names: std::collections::BTreeSet<String> = ["pkg0003".to_string()].into();
+    let hist = pkg_cli::common::repo_index_for_history(&f.ctx(), Facet::Resolve, &names)
+        .expect("history");
+    assert_eq!(names_of(&hist), f.names, "the current set is still all there");
+
     let hits = f.server.take_hits();
-    assert!(
-        pkg_meta_gets(&hits).is_empty(),
-        "the current index was rebuilt after a history build: {hits:?}"
-    );
+    let metas = pkg_meta_gets(&hits);
+    assert_eq!(metas.len(), 1, "one named package, one archived manifest: {hits:?}");
+    assert!(metas[0].contains("pkg0003"), "fetched the wrong manifest: {hits:?}");
 }
 
 /// The current set reaches the index through `current.json` when the repo pins
