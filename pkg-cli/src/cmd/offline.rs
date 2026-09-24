@@ -112,7 +112,7 @@ pub fn bundle_create(ctx: &Ctx, args: OfflineBundleCreateArgs) -> Result<(), Err
     let pins = PinsFile::read(&args.pins)?;
     warn_on_chain_mismatch(ctx, &pins);
 
-    let chain = crate::common::build_chain(ctx, args.provisional, crate::common::repo::Facet::Full)?;
+    let chain = crate::common::build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
     let p = verbose::phase(format!("converge {} name(s)", pins.names().len()));
     let (goals, held) = converge_goals(&chain, &pins);
     p.done_with(format!("{} goal(s), {} held", goals.len(), held.len()));
@@ -151,7 +151,13 @@ pub fn bundle_create(ctx: &Ctx, args: OfflineBundleCreateArgs) -> Result<(), Err
     }
 
     let p = verbose::phase(format!("collect {} payload(s)", selected.len()));
-    let (manifests, data_blobs) = collect(ctx, &repo_idx, &selected)?;
+    let shipped = pkg_resolve::Closure {
+        install: selected.iter().map(|s| (*s).clone()).collect(),
+        remove: Vec::new(),
+        upgrade: Vec::new(),
+    };
+    let full_idx = super::compose::closure_index(ctx, &repo_idx, &shipped)?;
+    let (manifests, data_blobs) = collect(ctx, &full_idx, &selected)?;
     p.done_with(format!("{} payload(s)", data_blobs.len()));
     warn_on_unknown_signer(&manifests, &pins);
     let bytes: u64 = data_blobs.values().map(|b| b.len() as u64).sum();

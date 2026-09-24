@@ -170,16 +170,16 @@ fn build_in(
     p.done_with(winners.join(", "));
 
     let p = verbose::phase("resolve buildroot");
-    let chain = build_chain(ctx, false, Facet::Full)?;
-    let idx = chain.shadowed_index();
+    let chain = build_chain(ctx, false, Facet::Resolve)?;
+    let heads = chain.shadowed_index();
     let specs = buildroot_specs(
         &chain.merged_sets(),
         &winners,
         &tree.recipe.build_deps,
         &args.with,
     )?;
-    let goals = buildroot_goals(&idx, &specs)?;
-    let resolver = Resolver::from_repo(&idx).with_mode(ResolveMode::Build);
+    let goals = buildroot_goals(&heads, &specs)?;
+    let resolver = Resolver::from_repo(&heads).with_mode(ResolveMode::Build);
     let closure = resolver
         .resolve(&goals)
         .map_err(|e| Error::Resolve(resolver.explain_failure(&e)))?;
@@ -189,6 +189,7 @@ fn build_in(
             format!("buildroot + {}/{} {}", s.id.name, s.id.subpkg, s.nvr()),
         );
     }
+    let idx = super::compose::closure_index(ctx, &heads, &closure)?;
     let closure_manifests: Vec<Manifest> = closure
         .install
         .iter()
