@@ -50,6 +50,7 @@ const USAGE: &str = "usage: upstream-watcher poll   (--github OWNER/REPO | --ani
        upstream-watcher list   [--state watched|unwatchable|disabled] [--stale [DAYS]] [--state-root DIR]
        upstream-watcher disable --recipe NAME --reason STR [--state-root DIR]
        upstream-watcher assign  --recipe NAME (--github OWNER/REPO | --anitya PKG [--distro NAME] | --index URL [--pattern RE]) [--track PREDICATE] [--pack LUA] [--unpack LUA] [--rust-member DIR] [--state-root DIR]
+       upstream-watcher version
 
 poll runs one read-only poll of an upstream and reports what it
 observed, printing the recipe.toml bump a new version would produce
@@ -128,6 +129,10 @@ fn run(args: &[String]) -> Result<(), Failure> {
         "list" => list_cmd(rest),
         "disable" => disable_cmd(rest),
         "assign" => assign_cmd(rest),
+        "version" | "--version" | "-V" => {
+            println!("upstream-watcher {}", version_stamp::VERSION);
+            Ok(())
+        }
         other => Err(Failure::Usage(format!("unknown subcommand {other:?}"))),
     }
 }

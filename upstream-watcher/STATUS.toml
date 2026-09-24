@@ -2,8 +2,13 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/upstream-watcher.md"
 progress_pct = 100
-last_updated = "2026-09-09"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24 (--version; maintainer-asked, a cross-lane edit from dispatch-tui):
+`upstream-watcher version | --version | -V` prints "upstream-watcher <version>". dispatch-tui's services tab reads a daemon's running build by
+executing /proc/<pid>/exe --version and expects exactly "<name> <version>";
+tests/version_flag.rs pins that shape.
+
 2026-09-09 (cleared the stale plans out of common-bumps): the 127 plan
 members that 3f68c288 stops NEW plans from creating were still sitting in
 the bump closure, so the ordinary version-bump queue stayed unreviewable.
