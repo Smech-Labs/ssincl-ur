@@ -2,8 +2,15 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/pkg-fetch-blob.md"
 progress_pct = 92
-last_updated = "2026-09-21"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: TUF 5.3.11 fast-forward recovery. update_root rebases the
+caller's floor onto the newest root: a role whose keys a followed
+rotation replaced loses its floor, and the metadata cache's timestamp
+floor is skipped once the timestamp floor was reset. effective_floor()
+exposes the rebased floor for the caller to persist. From the pkg-tuf
+review, SECURITY S3.
+
 2026-09-21 (current.json, consumer slice 2 of docs/design/repo.md
 "`current.json`"; maintainer-approved): fetch_current parses the bounded
 current set exactly as fetch_archive parses history, because the two files are

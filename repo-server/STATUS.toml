@@ -4,6 +4,10 @@ spec = "docs/components/repo-server.md"
 progress_pct = 79
 last_updated = "2026-09-24"
 notes = """
+2026-09-24: the mirror's root_chain refuses an N.root.json that declares a
+version other than N. Hop 1 had no check, because pkg_tuf::verify_root
+only enforces succession from hop 2 on.
+
 2026-09-24 (--version; maintainer-asked, a cross-lane edit from dispatch-tui):
 `dispatch-repo-mirror --version | -V` prints "dispatch-repo-mirror <version>"; repo-server now depends on version-stamp (a workspace crate with no dependencies). dispatch-tui's services tab reads a daemon's running build by
 executing /proc/<pid>/exe --version and expects exactly "<name> <version>";

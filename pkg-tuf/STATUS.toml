@@ -19,12 +19,11 @@ ThresholdNotMet now carries `rejected` (why each signature did not
 count). NotUtf8 and InvalidSignatureEncoding are gone.
 T6 found timestamp_signature_failure_stops_the_chain never corrupted a
 signature (it renamed "keyid"); fixed.
-Handoffs to other lanes, not done here:
-- pkg-fetch-blob, pkg-cli: reset rollback floors with role_keys_changed
-  before the root/clerk split goes live.
-- repo-server mirror.rs, dispatch-tui verify.rs/retract.rs: check that
-  1.root.json declares version 1 (hop 1 has no previous root).
-- pkg-sign: verify_strict (TRUST go-live gap 7).
+Handoffs to other lanes. Done 2026-09-24: pkg-fetch-blob/pkg-cli floor
+reset (2f83334b, 1d532d03), repo-server mirror hop-1 check (2a73717d),
+pkg-sign verify_strict (803acae1). Still open:
+- dispatch-tui verify.rs/retract.rs: check that 1.root.json declares
+  version 1.
 - test-fuzz: parse-only harnesses for Signed<Timestamp|Snapshot|Targets>
   and parse_target_map.
 - docs: docs/components/pkg-tuf.md still describes the planned API (F3);
