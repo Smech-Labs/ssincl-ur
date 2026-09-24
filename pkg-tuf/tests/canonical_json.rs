@@ -121,3 +121,36 @@ fn signing_bytes_are_deterministic_across_two_emissions() {
     // Ed25519 is deterministic, so identical signing bytes => identical sig.
     assert_eq!(env1.signatures[0].sig, env2.signatures[0].sig);
 }
+
+#[test]
+fn null_false_and_large_u64_encode_literally() {
+    use pkg_tuf::canonical_json::to_bytes;
+    assert_eq!(to_bytes(&serde_json::json!(null)).unwrap(), b"null");
+    assert_eq!(
+        to_bytes(&serde_json::json!({"b": false, "a": true})).unwrap(),
+        br#"{"a":true,"b":false}"#
+    );
+    assert_eq!(to_bytes(&u64::MAX).unwrap(), b"18446744073709551615");
+}
+
+#[test]
+fn custom_with_null_and_false_survives_sign_and_verify() {
+    use pkg_tuf::{RoleName, Root, Signer, TargetFile, Targets, enroll, verify_role};
+    let signer = Signer::new(pkg_sign::PrivateKey::from_bytes([61; 32])).unwrap();
+    let mut root = Root::new(1, "2099-12-31T23:59:59Z".to_string());
+    for role in [RoleName::Root, RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+        enroll(&mut root, role, &signer).unwrap();
+    }
+    let mut t = Targets::new(1, "2099-12-31T23:59:59Z".to_string());
+    t.targets.insert(
+        "pkgs/x/bin/1/1/x86_64/pkg-meta".to_string(),
+        TargetFile {
+            length: 1,
+            hashes: [("sha256".to_string(), "00".repeat(32))].into_iter().collect(),
+            custom: Some(serde_json::json!({"x": null, "y": false, "z": u64::MAX})),
+        },
+    );
+    let bytes = signer.sign_role(t).unwrap().to_json_bytes().unwrap();
+    let env = pkg_tuf::Signed::<Targets>::parse(&bytes).unwrap();
+    assert_eq!(verify_role::<Targets>(&root, &env).unwrap(), 1);
+}

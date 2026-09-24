@@ -75,10 +75,6 @@ impl<'de, V: Deserialize<'de>> Visitor<'de> for UniqueMapOptVisitor<V> {
         Ok(None)
     }
 
-    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
     fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
         let m = unique_btreemap::<D2, V>(d)?;
         Ok(Some(m))

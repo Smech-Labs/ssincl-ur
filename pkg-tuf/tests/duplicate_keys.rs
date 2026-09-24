@@ -243,3 +243,10 @@ fn unique_keys_still_parse_cleanly() {
     let signed = Signed::<Snapshot>::parse(json.as_bytes()).expect("unique keys must parse");
     assert_eq!(signed.signed.meta.len(), 2);
 }
+
+#[test]
+fn a_null_meta_hashes_reads_as_absent() {
+    let mf: pkg_tuf::MetaFile = serde_json::from_str(r#"{"version":3,"hashes":null}"#).unwrap();
+    assert_eq!(mf.version, 3);
+    assert_eq!(mf.hashes, None);
+}
