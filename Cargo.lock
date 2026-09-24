@@ -915,10 +915,8 @@ version = "0.0.0"
 dependencies = [
  "compose-core",
  "compose-fhs",
- "compose-slice",
  "pkg-format",
  "pkg-install",
- "pkg-payload",
  "pkg-resolve",
  "pkg-set",
  "pkg-sign",

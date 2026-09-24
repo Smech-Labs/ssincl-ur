@@ -964,12 +964,10 @@ Phase exits:
     coverage >=85%. (BIOS/GRUB and systemd-firstboot are MVP-listed
     but tracked here as candidates for post-MVP per question 3.)
 
-[blockers] internal: depends on compose-slice for /usr generation;
-compose-slice is implementing / api_stable = false; depending on the
-answer to question 2, that is either a hard dep (option (a)) or just
-a tooling dep on the fixture/manifest shape (option (c)).
+[blockers] internal: none. The compose-slice blocker is gone: the erofs
+root is built in-crate and compose-slice is no longer a dependency.
 """
 
 [blockers]
-internal = ["compose-slice (api_stable = false; /usr source)"]
+internal = []
 external = []

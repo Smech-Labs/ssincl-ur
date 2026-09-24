@@ -11,9 +11,7 @@ description = "Bootable disk-image composer for the Ur Project: GPT + ESP + sign
 
 [dependencies]
 compose-core = { path = "../compose-core" }
-compose-slice = { path = "../compose-slice" }
 pkg-install = { path = "../pkg-install" }
-pkg-payload = { path = "../pkg-payload" }
 pkg-resolve = { path = "../pkg-resolve" }
 # An image that carries packages has to carry the record of them: without a
 # state DB the guest's own `pkg` sees an empty system. See record_state().
