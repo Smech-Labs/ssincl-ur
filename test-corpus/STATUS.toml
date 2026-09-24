@@ -2,9 +2,11 @@ phase = "implementing"
 api_stable = false
 spec = "docs/components/test-corpus.md"
 progress_pct = 80
-last_updated = "2026-06-27"
+last_updated = "2026-09-24"
 notes = """
-2026-06-27: The corpus is far beyond scaffolded: 48 manifest vectors (14 happy + 27 malformed + 7 canonical), 20 signature vectors (4 valid + 10 tampered + 6 wrong-key), 8 TUF attack vectors (3 rollback + 2 freeze + 3 mix-and-match, short of the 10-vector spec requirement), 9 payload vectors, 13 pubkey vectors, and 13 signature-hex vectors -- all with index.toml expected-outcome metadata. The corpus is actively consumed by pkg-format, pkg-sign, and pkg-tuf test suites, and vector paths are treated as stable API. Remaining gaps: 2 more TUF attack vectors to meet the >=10 spec floor, canonical_sha256 pinning on canonical/ fixtures, signed-manifest+payload pairing blocked on pkg-payload, and an open external decision on where shape validation lives. The current phase label of scaffolded does not reflect the actual state.
+2026-09-24: corrected the 06-27 entry below: tuf/ holds 10 attack vectors (3 rollback + 2 freeze + 5 mix-and-match entries over 3 scenarios), so the >=10 spec floor is met, and pkg-tuf/tests/corpus.rs asserts all three attack classes. pkg-sign has no corpus harness: signatures/ is not exercised by any test, and pubkeys/ and signature-hex/ only seed test-fuzz. README run commands fixed to `--test corpus`.
+
+2026-06-27: The corpus is far beyond scaffolded: 48 manifest vectors (14 happy + 27 malformed + 7 canonical), 20 signature vectors (4 valid + 10 tampered + 6 wrong-key), 10 TUF attack vectors (3 rollback + 2 freeze + 5 mix-and-match entries), 9 payload vectors, 13 pubkey vectors, and 13 signature-hex vectors -- all with index.toml expected-outcome metadata. The corpus is consumed by the pkg-format, pkg-tuf, and pkg-payload test suites and by test-fuzz seeds, and vector paths are treated as stable API. Remaining gaps: a pkg-sign corpus harness for signatures/, canonical_sha256 pinning on canonical/ fixtures, signed-manifest+payload pairing, and an open external decision on where shape validation lives.
 
 2026-06-24: net since 05-10. Added 6 [meta] manifest fixtures tracking
 pkg-format's new [meta] block (57054ab7): happy/13-with-meta,

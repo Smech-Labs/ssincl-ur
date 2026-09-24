@@ -112,15 +112,17 @@ Category-specific extensions (see each `index.toml` for the active set):
 
 ## Running against the corpus
 
-The corpus is consumed by each crate's test module under
-`crates/<name>/tests/corpus.rs`. From the workspace root:
+The corpus is consumed by each crate's `<name>/tests/corpus.rs`. From the
+workspace root:
 
 ```
-cargo test -p pkg-format -- corpus
-cargo test -p pkg-sign   -- corpus
-cargo test -p pkg-tuf    -- corpus
-cargo test -p pkg-payload -- corpus
+cargo test -p pkg-format  --test corpus
+cargo test -p pkg-tuf     --test corpus
+cargo test -p pkg-payload --test corpus
 ```
+
+`pkg-sign` has no corpus harness yet: `signatures/` is not exercised by any
+test. `pubkeys/` and `signature-hex/` are exercised only as fuzz seeds.
 
 Continuous fuzzing seeds itself from `manifests/{happy,malformed}/`,
 `pubkeys/{happy,malformed}/`, and `signature-hex/{happy,malformed}/` via
