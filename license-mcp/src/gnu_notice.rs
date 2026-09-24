@@ -36,7 +36,8 @@
 //!   on purpose; a missed rider mis-licenses a file, an over-broad
 //!   cue only sends it to review;
 //! - the version is missing or unmapped (e.g. the sloppy gnulib
-//!   "Lesser ... version 2" -- Lesser v2 does not exist);
+//!   "Lesser ... version 2" with no later-clause -- Lesser v2 does not
+//!   exist; with "or any later version" it reads as LGPL-2.0-or-later);
 //! - more than one grant is found without dual-licensing phrasing;
 //! - the text names a non-GNU license too ("alternatively ...", "MIT
 //!   license", "with the exception of ...", or dual phrasing around a
@@ -291,8 +292,12 @@ fn grant_id(family: Family, version_before: Option<String>, after: &str) -> Opti
         (Family::Gpl, "3") => "GPL-3.0",
         (Family::Lesser | Family::Lgpl, "2.1") => "LGPL-2.1",
         (Family::Lesser | Family::Lgpl, "3") => "LGPL-3.0",
-        // "Lesser ... version 2" does not exist (that is the Library
-        // GPL); sloppy upstream text -- abstain rather than guess.
+        // "Lesser ... version 2" does not exist -- version 2 was the
+        // Library GPL. With "or any later version" the grant still reads
+        // exactly: LGPL-2.0-or-later already covers 2.1 and 3, whichever
+        // the author meant (ScanCode and Fedora read it the same way).
+        // Without the later-clause it would be a guess; abstain.
+        (Family::Lesser, "2") if later => "LGPL-2.0",
         (Family::Lesser, _) => return None,
         (Family::Library | Family::Lgpl, "2") => "LGPL-2.0",
         (Family::Affero, "3") => "AGPL-3.0",
@@ -561,12 +566,21 @@ distribution terms.";
     }
 
     #[test]
-    fn sloppy_lesser_v2_abstains() {
-        // "Lesser ... version 2" does not exist; do not guess.
-        let text = b"under the terms of the GNU Lesser General Public License as \
+    fn sloppy_lesser_v2_reads_only_with_its_later_clause() {
+        // "Lesser ... version 2" does not exist; with "any later version"
+        // it is LGPL-2.0-or-later, which covers whatever was meant.
+        let later = b"under the terms of the GNU Lesser General Public License as \
 published by the Free Software Foundation; either version 2 of the License, or \
 (at your option) any later version.";
-        assert_eq!(detect_gnu_notice(text), None);
+        assert_eq!(detect_gnu_notice(later).as_deref(), Some("LGPL-2.0-or-later"));
+        let dotted = b"under the terms of the GNU Lesser General Public License as \
+published by the Free Software Foundation; either version 2.0 of the License, or \
+(at your option) any later version.";
+        assert_eq!(detect_gnu_notice(dotted).as_deref(), Some("LGPL-2.0-or-later"));
+        // Without it, which version was meant is a guess.
+        let only = b"under the terms of the GNU Lesser General Public License as \
+published by the Free Software Foundation; version 2 of the License.";
+        assert_eq!(detect_gnu_notice(only), None);
     }
 
     #[test]
