@@ -1,8 +1,10 @@
 # test-coverage config -- per-crate coverage floors enforced by CI.
 #
-# Authoritative source of thresholds. The CI driver runs cargo-llvm-cov
-# against each workspace member, parses its JSON summary, and fails if
-# any measured metric is below the per-crate floor.
+# Authoritative source of thresholds. `test-coverage-gate verify-all`
+# scores one cargo-llvm-cov JSON summary per [crates.*] entry and fails
+# if any enforced metric is below that crate's floor. Only [crates.*]
+# entries are measured: workspace members without one (most of them
+# today) are not checked by verify-all.
 #
 # Tiers come from docs/components/test-coverage.md:
 #   crypto / parsing                       >= 95 %
@@ -119,12 +121,10 @@ floor = 85.0
 tier  = "test_infra"
 floor = 90.0
 
-# -- not yet workspace members (placeholders) -------------------------------
+# -- pending (pre-tiered, not measured) -------------------------------------
 #
-# Crates with directories under the workspace root but not yet in
-# `Cargo.toml::workspace.members`. The gate skips them until they join;
-# entries here pre-declare their tier so adding a member to the workspace
-# does not require also editing this file.
+# The gate never checks [pending.*]. Most of these are workspace members
+# by now; moving one to [crates.*] makes verify-all require its report.
 
 [pending.pkg-cli]
 tier  = "cli_glue"
