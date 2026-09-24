@@ -229,6 +229,99 @@ fn the_factory_config_ships_softgap_seccomp() {
     assert_eq!(doc["seccomp_deny_action"].as_str(), Some("softgap"));
 }
 
+#[test]
+fn the_factory_config_names_every_operator_settable_key() {
+    // The file is the only operator-facing reference for these knobs: there
+    // is no dispatch.toml(5). A whole subsystem's table has gone missing
+    // from it twice now, which an operator only discovers by reading source.
+    let factory = concat!(env!("CARGO_MANIFEST_DIR"), "/contrib/factory/dispatch.toml");
+    let text = std::fs::read_to_string(factory).unwrap();
+    let defaults: dispatcher::Config = toml::from_str("").unwrap();
+    let toml::Value::Table(top) = toml::Value::try_from(&defaults).unwrap() else {
+        panic!("a config serializes as a table");
+    };
+
+    // Superseded by the topology's per-repo scratch_floor flag, which the
+    // layout API moves live; documenting the scalar would invite a hand-edit
+    // that a rollover then silently overrides.
+    let superseded = ["scratch_buildroot_repo"];
+
+    let mut missing: Vec<String> = Vec::new();
+    for (key, value) in &top {
+        if superseded.contains(&key.as_str()) {
+            continue;
+        }
+        match value {
+            toml::Value::Table(section) => {
+                if !text.contains(&format!("[{key}]")) {
+                    missing.push(format!("[{key}]"));
+                }
+                for k in section.keys() {
+                    if !mentions(&text, k) {
+                        missing.push(format!("{key}.{k}"));
+                    }
+                }
+            }
+            _ => {
+                if !mentions(&text, key) {
+                    missing.push(key.clone());
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "not in contrib/factory/dispatch.toml: {missing:?}");
+}
+
+#[test]
+fn a_commented_factory_key_shows_the_real_default() {
+    // The file promises each commented key is shown at its built-in default.
+    // A default that moves in code while the file keeps advertising the old
+    // number is worse than no documentation: an operator pins the stale value
+    // believing they changed nothing.
+    let factory = concat!(env!("CARGO_MANIFEST_DIR"), "/contrib/factory/dispatch.toml");
+    let text = std::fs::read_to_string(factory).unwrap();
+    let defaults: dispatcher::Config = toml::from_str("").unwrap();
+    let toml::Value::Table(top) = toml::Value::try_from(&defaults).unwrap() else {
+        panic!("a config serializes as a table");
+    };
+
+    // Shown as an example, not as a default: max_parallel_builds defaults to
+    // half the machine's parallelism, and license_reference_dir to unset.
+    let examples = ["max_parallel_builds", "license_reference_dir"];
+
+    let mut section: Option<&str> = None;
+    let mut wrong: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = top.get(name).map(|_| name);
+            continue;
+        }
+        let Some(assignment) = line.strip_prefix("# ") else { continue };
+        let Ok(toml::Value::Table(parsed)) = assignment.parse::<toml::Value>() else { continue };
+        let Some((key, shown)) = parsed.into_iter().next() else { continue };
+        if examples.contains(&key.as_str()) {
+            continue;
+        }
+        let want = match section {
+            Some(s) => top[s].get(&key),
+            None => top.get(&key),
+        };
+        if want != Some(&shown) {
+            wrong.push(format!("{key}: file says {shown}, code says {want:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "contrib/factory/dispatch.toml is stale: {wrong:?}");
+}
+
+/// Set, or shown commented at its default. Either documents the key.
+fn mentions(text: &str, key: &str) -> bool {
+    text.lines().any(|l| {
+        let l = l.trim_start().trim_start_matches("# ");
+        l.starts_with(&format!("{key} ="))
+    })
+}
+
 fn subids(root: &Path) -> std::process::Output {
     Command::new(BIN)
         .args(["subids", "--root"])
