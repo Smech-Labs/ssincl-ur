@@ -140,6 +140,7 @@ UNITDIR       ?= $(PREFIX)/lib/systemd/system
 PRESETDIR     ?= $(PREFIX)/lib/systemd/system-preset
 SYSUSERSDIR   ?= $(PREFIX)/lib/sysusers.d
 TMPFILESDIR   ?= $(PREFIX)/lib/tmpfiles.d
+POLKITDIR     ?= $(DATADIR)/polkit-1/rules.d
 FACTORYDIR    ?= $(DATADIR)/factory
 DOCDIR        ?= $(DATADIR)/doc/dispatcher
 
@@ -1107,6 +1108,7 @@ install-aux:
 	fi
 	install -d "$(DESTDIR)$(UNITDIR)" "$(DESTDIR)$(PRESETDIR)" \
 	           "$(DESTDIR)$(SYSUSERSDIR)" "$(DESTDIR)$(TMPFILESDIR)" \
+	           "$(DESTDIR)$(POLKITDIR)" \
 	           "$(DESTDIR)$(FACTORYDIR)/etc/dispatcher" \
 	           "$(DESTDIR)$(DATADIR)/dispatcher" "$(DESTDIR)$(DOCDIR)"
 	for c in $(CONTRIB); do
@@ -1122,6 +1124,9 @@ install-aux:
 	    done
 	    for f in "$$c"/tmpfiles.d/*.conf; do
 	        [ -e "$$f" ] && install -m 0644 "$$f" "$(DESTDIR)$(TMPFILESDIR)/"
+	    done
+	    for f in "$$c"/polkit-1/rules.d/*.rules; do
+	        [ -e "$$f" ] && install -m 0644 "$$f" "$(DESTDIR)$(POLKITDIR)/"
 	    done
 	    # Default /etc content ships in factory, never in /etc: tmpfiles
 	    # copies it across only when absent, so an upgrade never clobbers
@@ -1161,6 +1166,7 @@ install-manifest:
 	             "$$c"/systemd/system/*.timer \
 	             "$$c"/systemd/system-preset/*.preset \
 	             "$$c"/sysusers.d/*.conf "$$c"/tmpfiles.d/*.conf \
+	             "$$c"/polkit-1/rules.d/*.rules \
 	             "$$c"/factory/*.toml "$$c"/*.toml "$$c"/*.json "$$c"/*.md; do
 	        [ -e "$$f" ] && echo "$${f#$(REPO)/}" || true
 	    done
