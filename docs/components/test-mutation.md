@@ -1,35 +1,77 @@
 # test-mutation
 
 **Layer:** Test infrastructure
-**Sizing:** S (~2 weeks)
-**Status:** Not started
+**Status:** Implementing (~95%); `api_stable = false`. See [`STATUS.toml`](../../test-mutation/STATUS.toml).
 
 ## Purpose
 
 `cargo-mutants` integration. Catches the "covered but logic-deletable" failure mode -- code that has test coverage by line, but no test would notice if the logic were subtly wrong. Pairs with `test-coverage` to make coverage meaningful.
 
+The component is two parts: shared cargo-mutants configuration plus a per-crate schedule (plain files, no crate), and `test-mutation-gate`, a small workspace crate that turns a cargo-mutants `outcomes.json` into a pass/fail verdict against the schedule's kill-rate targets.
+
 ## Position in architecture
 
-- **Depends on:** cargo-mutants (external tool).
-- **Depended on by:** CI quality gate.
+- **Depends on:** cargo-mutants (external tool, verified against 27.0.0 and 27.1.0). The gate crate depends only on `serde`, `serde_json`, `toml`, `thiserror` (`tempfile` for tests); no workspace crates.
+- **Depended on by:** nothing yet. No workspace crate depends on `test-mutation-gate`, and there is no CI driver in the tree that invokes it; runs are manual. The CI driver is the recorded external blocker.
 
 ## Layout
 
 ```
 test-mutation/
-+-- config.toml                    # workspace-wide cargo-mutants config
++-- config.toml          # workspace-wide cargo-mutants config (--config)
 +-- ci/
-    +-- schedule.toml              # which crates run mutation testing how often
+|   +-- schedule.toml    # [[crate]] entries: id, kill_rate_target, frequency, ...
++-- README.md            # local invocation, gate contract, triage workflow
++-- gate/                # test-mutation-gate crate (lib + bin)
 ```
+
+`config.toml` sets `exclude_globs` (build.rs, target, mutants.out), `test_tool = "cargo"`, `timeout_multiplier = 5.0`, `minimum_test_timeout = 30`, and `copy_vcs = true` (a crate whose build reads git metadata, e.g. `version-stamp`, otherwise fails its own baseline in cargo-mutants' `.git`-less scratch copy).
+
+`ci/schedule.toml` gates five crates, all at 80%: `pkg-sign` (crypto), `pkg-format`, `pkg-payload`, `pkg-tar` (parsing) nightly, and `pkg-tuf` weekly. `frequency`, `max_run_seconds`, `classification` and `description` are for the (unbuilt) CI driver; the gate reads only `id` and `kill_rate_target`.
+
+## Public API surface
+
+```rust
+// test-mutation-gate (lib)
+pub struct Schedule { pub crates: Vec<CrateTarget> }       // Schedule::find(&str)
+pub struct CrateTarget { pub id: String, pub kill_rate_target: u32 }
+pub fn load_schedule(path: &Path) -> Result<Schedule, Error>;
+
+pub struct Counts { pub caught: u32, pub missed: u32, pub unviable: u32, pub timeout: u32 }
+impl Counts { pub fn scored(&self) -> u32; pub fn kill_rate(&self) -> Option<f64>; }
+pub struct Outcomes { pub by_package: BTreeMap<String, Counts> }   // Outcomes::get(&str)
+pub fn parse_outcomes(path: &Path) -> Result<Outcomes, Error>;
+
+pub struct CrateVerdict { pub id: String, pub target: u32, pub counts: Counts,
+                          pub kill_rate: Option<f64>, pub passed: bool }
+pub struct Verdict { pub crates: Vec<CrateVerdict>, pub passed: bool }
+pub fn verify_crate(id: &str, outcomes: &Outcomes, schedule: &Schedule) -> Result<CrateVerdict, Error>;
+pub fn verify_all(schedule: &Schedule, outcomes_dir: &Path) -> Result<Verdict, Error>;
+
+pub enum Error { Io, ParseSchedule, ParseOutcomes, UnknownCrate, NoMutants, InvalidTarget }
+```
+
+CLI (`test-mutation-gate`):
+
+```
+test-mutation-gate verify     --schedule <toml> --crate <id> --outcomes <json>
+test-mutation-gate verify-all --schedule <toml> --outcomes-dir <dir>   # reads <dir>/<id>.json
+```
+
+Exit codes: 0 all pass, 1 a crate below target (or missing outcomes), 2 usage, 3 i/o or parse error.
 
 ## Key invariants
 
-- Mutation testing is expensive; runs on a schedule (e.g., nightly), not every PR.
-- Per-crate kill rate target >=80%. Drops below trigger a follow-up.
-- Mutants that survive get reviewed; sometimes the answer is "add a test," sometimes "this code is dead."
+- Kill rate is `caught / (caught + missed) * 100`. `Unviable` and `Timeout` are excluded from the denominator (tooling artefacts, not test-quality signals).
+- A crate with zero scored mutants does not pass; "pass by zero" is never the default.
+- In `verify-all`, a missing `<id>.json` is a FAIL verdict (exit 1, reported alongside the others); a malformed one is a hard parse error (exit 3).
+- `kill_rate_target` above 100 is rejected at schedule load. Unknown schedule and `outcomes.json` fields are ignored, so new cargo-mutants or schedule fields do not break the gate.
+- Mutation testing is expensive; intended to run on a schedule (nightly/weekly), not every PR. Not enforced: nothing runs it on a schedule yet.
+- Mutants that survive get reviewed; sometimes the answer is "add a test," sometimes "this code is dead." Findings in other crates are reported to their owners, not fixed from this lane.
 
 ## Acceptance criteria for MVP
 
-- [ ] cargo-mutants runs against the workspace.
-- [ ] Per-crate kill rates tracked in CI.
-- [ ] >=80% kill rate enforced for crypto and parsing crates (the load-bearing ones).
+- [x] cargo-mutants runs against the workspace (every scheduled crate, plus sweeps of most mvp-or-later crates; results in `STATUS.toml`).
+- [ ] Per-crate kill rates tracked in CI. The gate computes and reports them; no CI driver invokes it.
+- [x] >=80% kill-rate gate implemented for the crypto and parsing crates in the schedule (pass and fail paths tested in `gate/tests/`). Enforcement waits on the CI driver.
+- [x] Gate crate tested: 12 tests (5 library, 7 CLI), 82% line coverage measured with `cargo llvm-cov`.
