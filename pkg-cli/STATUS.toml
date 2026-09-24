@@ -4,6 +4,49 @@ spec = "docs/components/pkg-cli.md"
 progress_pct = 89
 last_updated = "2026-09-23"
 notes = """
+2026-09-23 (`pkg sbom`, and `pkg compose --sbom`): the installed set and a
+composed closure now project into SPDX 2.3 and CycloneDX 1.6 JSON through the
+new sbom-core crate. Neither path scans anything: the component list is
+pkg-state's installed set or the closure compose just resolved, and every
+field traces to a manifest.
+
+`pkg sbom` writes to stdout by default because it is a report -- pipe it into
+jq or a scanner. --output writes files instead, and with two formats it is a
+base name each document extends. --name is the subject's, since nothing pkg
+can read off a machine is an identity rather than a guess. --json does not
+change the document; the formats are the schema.
+
+`pkg compose --sbom spdx,cyclonedx` writes <artifact>.spdx.json /
+<artifact>.cdx.json beside the artifact, for all four backends and through the
+composition.toml path. Collected before compose() (which takes the closure by
+value) and written after it succeeds, so no sidecar ever describes an artifact
+that was not produced. Refused with --target: a device publishes no file, and
+that is checked before the compose rather than after.
+
+Timestamps split deliberately. A live report says now unless SOURCE_DATE_EPOCH
+is set; a composed sidecar pins the epoch when it is unset, because it has to
+reproduce alongside the artifact it ships with. The document identifier is a
+content hash of the component set in both cases, never a random UUID, so the
+same set renders the same bytes.
+
+Dependency relationships come from the installed capability graph.
+DepGraph gained edges() -- the single-hop form of reachable() -- which drops
+the self-edge a package that requires what it provides would otherwise
+contribute.
+
+On this machine: 666 components, 1667 dependency edges, 4 LicenseRef- ids
+declared in hasExtractedLicensingInfos (nmap, tzdata, linux-firmware, p7zip).
+Those four are the case docs/design/sbom.md is explicit about -- an
+unidentified licence must reach the document rather than vanish from it.
+
+Docs: pkg-cli/JSON.md says why this command's stdout is not an envelope;
+docs/man/pkg/pkg-sbom.1 is new; pkg-compose.1 documents --sbom.
+
+Not here: signing the document, the escalation pointer to each component's
+attestation blob, an upstream supplier (originator is NOASSERTION -- the same
+missing field the CVE match key needs), and the embedded /usr/share/sbom/ copy
+inside an image, which needs the composition backends rather than pkg-cli.
+
 2026-09-23 (no more whole-chain manifest walks outside `search --file`):
 stage-update, bundle create, offline bundle-create and build asked for
 Facet::Full, which declines the published resolve-index and GETs every

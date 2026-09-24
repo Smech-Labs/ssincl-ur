@@ -2851,6 +2851,7 @@ dependencies = [
  "recipe-bundle",
  "repo-layout",
  "repo-server",
+ "sbom-core",
  "serde",
  "serde_json",
  "sha2",

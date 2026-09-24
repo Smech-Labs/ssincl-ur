@@ -56,6 +56,9 @@ Options:
           
           [default: /var/lib/pkg/repo]
 
+      --sbom <FORMAT>
+          Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, or both. The component list is the resolved closure, not a scan of the produced tree, and the document reproduces with the artifact.
+
       --payload-dir <PAYLOAD_DIR>
           Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.
 

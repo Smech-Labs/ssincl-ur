@@ -113,6 +113,7 @@ seam when it builds one.
 | `list` / `list-sets` | index, row/set counts, rows explained by selection roots | -- | per-root member counts and dependency-package counts, present/total |
 | `query` / `info` | match counts, file counts | -- | each matching subpkg |
 | `license` | subject and subpackage counts | -- | -- |
+| `sbom` | component count | -- | -- |
 | `verify` | verify N subpkgs: files checked + failed | per-subpkg file counts | every file, `ok`/`FAIL` |
 | `repair` | scan for drift, restore | per-subpkg drift + restore counts | every drifted path |
 | `set show` | direct member count | -- | -- |

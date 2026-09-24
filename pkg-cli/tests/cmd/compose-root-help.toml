@@ -43,6 +43,9 @@ Options:
       --no-progress
           Do not draw the download progress line. Progress is drawn on stderr while pkg waits on the network -- the per-manifest metadata walk and each payload fetch -- and is already off whenever stderr is not a terminal or --json was given, so this is for the interactive run that wants silence anyway.
 
+      --sbom <FORMAT>
+          Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, or both. The component list is the resolved closure, not a scan of the produced tree, and the document reproduces with the artifact.
+
       --state-root <STATE_ROOT>
           Root directory holding pkg-state (installed/, installed.staging/, index/)
           

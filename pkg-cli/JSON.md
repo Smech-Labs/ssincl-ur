@@ -316,6 +316,37 @@ it appears only on a branch of an `OR` they could decline. `licenses` is
 ordered by id; the human listing orders by count. Counts are per collapsed
 row, so they follow `--collapse`, unlike `packages` above.
 
+## `pkg sbom [--format spdx|cyclonedx] [--output PATH] [--name NAME]`
+
+The one command whose stdout is **not** a pkg envelope. It emits the SBOM
+document itself -- SPDX 2.3 JSON or CycloneDX 1.6 JSON -- because the point is
+to hand it to tooling that speaks those formats. `--json` therefore changes
+nothing about the document; it only silences the paths written to stdout when
+`--output` is used. A failure is still the ordinary error envelope on stderr.
+
+The schemas are the formats' own. What the projection guarantees:
+
+- `name` / component `name` is `<pkg>/<subpkg>`; the PURL is
+  `pkg:rpm/ur/<name>@<ver>-<rel>?arch=<arch>&subpkg=<subpkg>`, so a scanner
+  matching `name@version` matches without knowing about subpackages.
+- The checksum is the payload blob's SHA-256 -- the artifact hash, not a hash
+  of the file list.
+- The licence is the declared expression verbatim. SPDX `licenseConcluded` is
+  always `NOASSERTION`: concluding is a review this tool has not performed.
+- Every `LicenseRef-` is declared in `hasExtractedLicensingInfos` with
+  `extractedText: NOASSERTION`, because a document referencing a ref it never
+  defines is not valid SPDX.
+- Dependency edges come from the installed capability graph (SPDX
+  `DEPENDS_ON`, CycloneDX `dependencies`).
+- The document identifier is derived from a content hash of the component set,
+  never a random UUID, and `created` comes from `SOURCE_DATE_EPOCH` when it is
+  set. The same set renders the same bytes.
+
+`pkg compose --sbom <formats>` writes the same document beside the artifact as
+`<artifact>.spdx.json` / `<artifact>.cdx.json`, with the composed closure as
+the component list and the timestamp pinned (an unset `SOURCE_DATE_EPOCH`
+means the epoch, not the clock).
+
 ## `pkg list-sets` (and `pkg set list`, its `--all` spelling)
 
 ```

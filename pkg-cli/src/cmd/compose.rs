@@ -123,6 +123,9 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
     }
     let store = payload_store_for(ctx)?;
     crate::common::progress::expect_closure(&repo_idx, closure.install.iter());
+    // Before compose(), which takes the closure by value; written after it,
+    // so no sidecar describes an artifact that was never produced.
+    let sbom = crate::cmd::sbom::collect_closure(&closure, &repo_idx)?;
     let composer = compose_fhs::FhsComposer::open_at(&state_root, &args.output, &repo_idx, &*store)
         .map_err(|e| Error::Compose(e.to_string()))?;
     let p = verbose::phase("materialize");
@@ -139,6 +142,7 @@ pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
         println!("composed target root: {}", out.artifact.display());
         println!("  pkg-state: {}", state_root.display());
     }
+    crate::cmd::sbom::emit(ctx, &args.sbom, "fhs", &out.artifact, &sbom)?;
     Ok(())
 }
 
@@ -163,6 +167,7 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
         &*store,
     )
     .map_err(|e| Error::Compose(e.to_string()))?;
+    let sbom = crate::cmd::sbom::collect_closure(&closure, &repo_idx)?;
     let p = verbose::phase("materialize");
     let _out = compose_core::compose(
         composer,
@@ -176,6 +181,7 @@ pub fn slice(ctx: &Ctx, args: ComposeSliceArgs) -> Result<(), Error> {
     if !ctx.json {
         println!("composed slice: {}", args.output.display());
     }
+    crate::cmd::sbom::emit(ctx, &args.sbom, "slice", &args.output, &sbom)?;
     Ok(())
 }
 
@@ -212,6 +218,7 @@ pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -
     let mut composer = compose_oci::open_at(&staging, &args.output, layout, &repo_idx, &*store)
         .map_err(|e| Error::Compose(e.to_string()))?;
     composer.spec = spec;
+    let sbom = crate::cmd::sbom::collect_closure(&closure, &repo_idx)?;
     let p = verbose::phase("materialize");
     let _out = compose_core::compose(
         composer,
@@ -225,6 +232,7 @@ pub fn oci_with(ctx: &Ctx, args: ComposeOciArgs, spec: compose_oci::ImageSpec) -
     if !ctx.json {
         println!("composed oci image: {}", args.output.display());
     }
+    crate::cmd::sbom::emit(ctx, &args.sbom, "oci", &args.output, &sbom)?;
     Ok(())
 }
 
@@ -263,6 +271,12 @@ pub fn image_with_format(
         .clone()
         .or_else(|| args.output.clone())
         .unwrap_or_default();
+    // Before anything is written, and before the device is touched: a
+    // multi-minute compose that fails at the end over a flag combination is
+    // the worst place to learn about it.
+    if args.target.is_some() {
+        crate::cmd::sbom::refuse_device_target(&args.sbom)?;
+    }
     print_closure(&closure, ctx, &named)?;
     if args.dry_run {
         // Before the device is even looked at. A dry run is the installer's
@@ -271,6 +285,7 @@ pub fn image_with_format(
         return Ok(());
     }
     let repo_idx = closure_index(ctx, &heads, &closure)?;
+    let sbom = crate::cmd::sbom::collect_closure(&closure, &repo_idx)?;
 
     // The device check lives in compose-disk, next to the write; this only
     // reports what it decided. Overrides are named unconditionally -- not at
@@ -377,6 +392,9 @@ pub fn image_with_format(
         println!("composed disk image: {}", output.display());
         println!("  raw intermediate: {}", out.artifact.display());
     }
+    // Beside the published image, not the raw intermediate: the intermediate
+    // is scratch, and the pair that travels together is image + document.
+    crate::cmd::sbom::emit(ctx, &args.sbom, "image", &output, &sbom)?;
     Ok(())
 }
 
@@ -700,6 +718,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                     trust_key: trust_key.clone(),
                     force: args.force,
                     dry_run: args.dry_run,
+                    sbom: args.sbom.clone(),
                 },
                 spec,
                 format,
@@ -712,6 +731,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 closure,
                 trust_key: trust_key.clone(),
                 dry_run: args.dry_run,
+                sbom: args.sbom.clone(),
             },
         ),
         Kind::Oci => {
@@ -745,6 +765,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                     trust_key: trust_key.clone(),
                     layout,
                     dry_run: args.dry_run,
+                    sbom: args.sbom.clone(),
                 },
                 spec,
             )
@@ -757,6 +778,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
                 trust_key: trust_key.clone(),
                 state_dir: None,
                 dry_run: args.dry_run,
+                sbom: args.sbom.clone(),
             },
         ),
         // pkgtar is `pkg bundle create`, which needs a --tuf-dir this

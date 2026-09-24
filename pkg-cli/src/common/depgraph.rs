@@ -62,6 +62,25 @@ impl DepGraph {
     /// need, where under-crediting would report a needed library as
     /// unexplained. On an installed set the two agree anyway: a capability
     /// with two live providers is the rare case, not the shape.
+    /// The direct edges out of `id`: every package providing a capability it
+    /// requires, deduplicated, `id` itself dropped.
+    ///
+    /// The single-hop form of [`reachable`](Self::reachable), and it follows
+    /// every provider for the same reason. A self-edge is real in the graph
+    /// -- a package can require a capability it also provides -- and means
+    /// nothing to a consumer asking what this package depends on.
+    pub fn edges(&self, id: &PackageId) -> BTreeSet<PackageId> {
+        let mut out = BTreeSet::new();
+        for cap in self.requires.get(id).into_iter().flatten() {
+            for p in self.providers.get(cap).into_iter().flatten() {
+                if p != id {
+                    out.insert(p.clone());
+                }
+            }
+        }
+        out
+    }
+
     pub fn reachable(&self, seed: &BTreeSet<PackageId>) -> BTreeSet<PackageId> {
         let mut seen = seed.clone();
         let mut queue: Vec<PackageId> = seed.iter().cloned().collect();
@@ -103,6 +122,25 @@ impl DepGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edges_are_one_hop_and_drop_the_self_edge() {
+        let g = DepGraph::from_edges(&[
+            ("app", "bin", &[], &["soname:libssl.so.3"]),
+            ("openssl", "lib", &["soname:libssl.so.3"], &["soname:libc.so.6"]),
+            ("glibc", "lib", &["soname:libc.so.6"], &["soname:libc.so.6"]),
+        ]);
+        assert_eq!(
+            g.edges(&PackageId::new("app", "bin")),
+            [PackageId::new("openssl", "lib")].into_iter().collect()
+        );
+        // One hop only: glibc is reachable from app, but not an edge of it.
+        assert!(!g.edges(&PackageId::new("app", "bin")).contains(&PackageId::new("glibc", "lib")));
+        // glibc requires what it provides; that is not a dependency.
+        assert!(g.edges(&PackageId::new("glibc", "lib")).is_empty());
+        // Nothing requires app, and an unknown id has no edges rather than panicking.
+        assert!(g.edges(&PackageId::new("nosuch", "bin")).is_empty());
+    }
     use pkg_format::{
         Capability, Deps, Drops, License, Manifest, MultiInstallable, Namespace, PackageHeader,
         PayloadRef, ProvideAttrs, Signature,

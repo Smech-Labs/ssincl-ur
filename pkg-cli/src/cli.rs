@@ -203,6 +203,8 @@ pub enum Command {
                  under, and print the license text it ships"
     )]
     License(LicenseArgs),
+    #[command(about = "Emit an SBOM for the installed set, in SPDX or CycloneDX")]
+    Sbom(SbomArgs),
 
     #[command(about = "Compose a deployable artifact from a closure")]
     Compose(ComposeArgs),
@@ -857,6 +859,40 @@ pub struct VerifyArgs {
 }
 
 #[derive(Args, Debug)]
+pub struct SbomArgs {
+    #[arg(
+        long,
+        value_name = "FORMAT",
+        value_delimiter = ',',
+        help = "Which document to emit: `spdx` (SPDX 2.3 JSON, the \
+                procurement and regulatory ask) or `cyclonedx` (CycloneDX \
+                1.6 JSON, what the vulnerability tooling speaks). Repeatable \
+                or comma-separated; both render from one model, so they \
+                cannot disagree about what is installed. Default: spdx."
+    )]
+    pub format: Vec<String>,
+
+    #[arg(
+        long,
+        help = "Write to this path instead of standard output. With two \
+                formats it is the base name and each document takes its own \
+                extension. Standard output is the default because this is a \
+                report: pipe it into jq or a scanner."
+    )]
+    pub output: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "What the document calls its subject. There is no identity \
+                pkg can read off a machine that is not a guess, so this is \
+                the operator's to state; the default claims nothing beyond \
+                what it is."
+    )]
+    pub name: Option<String>,
+}
+
+#[derive(Args, Debug)]
 pub struct LicenseArgs {
     #[arg(
         help = "A package name, optionally `name/subpkg`. Resolved against \
@@ -994,6 +1030,16 @@ pub struct ComposeArgs {
     /// The explicit per-backend form. Mutually exclusive with --composition.
     #[command(subcommand)]
     pub backend: Option<ComposeBackend>,
+    #[arg(
+        long,
+        value_name = "FORMAT",
+        value_delimiter = ',',
+        help = "Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, \
+                or both. The component list is the resolved closure, not a \
+                scan of the produced tree, and the document reproduces with \
+                the artifact."
+    )]
+    pub sbom: Vec<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -1023,6 +1069,16 @@ pub struct ComposeRootArgs {
     pub state_dir: Option<PathBuf>,
     #[arg(long, help = "Compute plan only; do not write")]
     pub dry_run: bool,
+    #[arg(
+        long,
+        value_name = "FORMAT",
+        value_delimiter = ',',
+        help = "Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, \
+                or both. The component list is the resolved closure, not a \
+                scan of the produced tree, and the document reproduces with \
+                the artifact."
+    )]
+    pub sbom: Vec<String>,
 }
 
 #[derive(Args, Debug)]
@@ -1035,6 +1091,16 @@ pub struct ComposeSliceArgs {
     pub trust_key: Vec<String>,
     #[arg(long, help = "Compute plan only; do not write")]
     pub dry_run: bool,
+    #[arg(
+        long,
+        value_name = "FORMAT",
+        value_delimiter = ',',
+        help = "Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, \
+                or both. The component list is the resolved closure, not a \
+                scan of the produced tree, and the document reproduces with \
+                the artifact."
+    )]
+    pub sbom: Vec<String>,
 }
 
 #[derive(Args, Debug)]
@@ -1049,6 +1115,16 @@ pub struct ComposeOciArgs {
     pub layout: String,
     #[arg(long)]
     pub dry_run: bool,
+    #[arg(
+        long,
+        value_name = "FORMAT",
+        value_delimiter = ',',
+        help = "Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, \
+                or both. The component list is the resolved closure, not a \
+                scan of the produced tree, and the document reproduces with \
+                the artifact."
+    )]
+    pub sbom: Vec<String>,
 }
 
 #[derive(Args, Debug)]
@@ -1072,6 +1148,16 @@ pub struct ComposeImageArgs {
     pub force: bool,
     #[arg(long)]
     pub dry_run: bool,
+    #[arg(
+        long,
+        value_name = "FORMAT",
+        value_delimiter = ',',
+        help = "Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, \
+                or both. The component list is the resolved closure, not a \
+                scan of the produced tree, and the document reproduces with \
+                the artifact."
+    )]
+    pub sbom: Vec<String>,
 }
 
 #[derive(Args, Debug)]

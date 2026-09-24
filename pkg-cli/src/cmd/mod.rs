@@ -23,6 +23,7 @@ mod query;
 mod remove;
 mod repair;
 mod repo;
+mod sbom;
 mod search;
 mod set;
 mod sign;
@@ -72,6 +73,8 @@ pub enum Error {
     Set(String),
     #[error("license: {0}")]
     License(String),
+    #[error("sbom: {0}")]
+    Sbom(String),
     #[error("repo: {0}")]
     Repo(String),
     #[error("triggers: {0}")]
@@ -222,6 +225,7 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
         Command::Verify(a) => verify::run(ctx, a),
         Command::Repair(a) => repair::run(ctx, a),
         Command::Info(a) => info::run(ctx, a),
+        Command::Sbom(a) => sbom::run(ctx, a),
         // Every compose backend needs uid-0 semantics: extraction chowns to
         // 0:0 and sets setuid bits, and the backend then reads those back off
         // the staging tree. Done here rather than in each backend so there is
