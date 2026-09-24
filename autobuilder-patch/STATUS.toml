@@ -2,8 +2,16 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-patch.md"
 progress_pct = 100
-last_updated = "2026-06-24"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: PatchSeries and PatchEntry are deny_unknown_fields. Before
+this, parse_series read a legacy `[[patches]]` file as an empty series
+and silently dropped a misspelled entry key (e.g. `strp`), falling back
+to the default. Both are now Error::Parse. No TOML series files exist
+under /var/lib/dispatcher or /etc, and no other crate calls
+parse_series. +2 tests in tests/parse.rs. The series-format example
+below now shows `[[patch]]`.
+
 2026-06-24: no substantive change. Only mechanical churn since 05-30 --
 Cargo.toml now draws its shared external deps from the workspace
 [workspace.dependencies] pin (349aa39d). Status, API, and 100% coverage
@@ -87,17 +95,17 @@ Public API matches the spec:
 Series-file format (TOML, machine-emittable, round-trips through
 toml::to_string + parse_series):
 
-  [[patches]]
+  [[patch]]
   file = "0001-foo.patch"
   # stage = \"build\"        (default)
   # strip = 1                (default)
 
-  [[patches]]
+  [[patch]]
   file = "0002-bar.patch"
   stage = \"pre-probe\"
   strip = 0
 
-  [[patches]]
+  [[patch]]
   file = "0003-baz.patch"
   stage = \"post-build\"
 

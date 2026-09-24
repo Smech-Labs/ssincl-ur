@@ -199,3 +199,33 @@ fn series_round_trips_through_toml() {
     let reparsed = parse_series(&series_path).unwrap();
     assert_eq!(reparsed, original);
 }
+
+#[test]
+fn legacy_patches_key_is_parse_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let series = series_in(
+        dir.path(),
+        r#"
+[[patches]]
+file = "0001-foo.patch"
+"#,
+    );
+    let err = parse_series(&series).unwrap_err();
+    assert!(matches!(err, Error::Parse { .. }));
+    assert!(err.to_string().contains("patches"));
+}
+
+#[test]
+fn unknown_entry_key_is_parse_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let series = series_in(
+        dir.path(),
+        r#"
+[[patch]]
+file = "0001-foo.patch"
+strp = 2
+"#,
+    );
+    let err = parse_series(&series).unwrap_err();
+    assert!(matches!(err, Error::Parse { .. }));
+}

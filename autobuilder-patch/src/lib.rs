@@ -33,6 +33,7 @@ fn default_strip() -> u32 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PatchEntry {
     pub file: PathBuf,
     #[serde(default)]
@@ -42,14 +43,10 @@ pub struct PatchEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PatchSeries {
-    // The `[[patch]]` array-of-tables, in apply order. Absent or
-    // empty parses to no patches.
-    //
-    // The serde key is `patch` (singular) to match the canonical
-    // shape declared in docs/design/recipes.md: every recipe writes
-    // `[[patch]]` blocks. The Rust field stays plural-noun
-    // (`patches`) because callers iterate it as a collection.
+    // Wire key is `[[patch]]` per docs/design/recipes.md; a legacy
+    // `[[patches]]` file must fail loudly, not parse as empty.
     #[serde(default, rename = "patch")]
     pub patches: Vec<PatchEntry>,
 }
