@@ -1410,3 +1410,97 @@ fn a_chain_that_stays_broken_fails_after_one_retry() {
         .count();
     assert_eq!(timestamps, 2);
 }
+
+/// What an attacker holding the clerk key serves: the live timestamp, re-signed
+/// at a huge version. It still pins the real snapshot, so it verifies.
+fn fast_forwarded_timestamp(repo: &Path, clerk: &pkg_tuf::Signer) -> Vec<u8> {
+    let bytes = std::fs::read(repo.join("metadata/timestamp.json")).unwrap();
+    let mut ts = pkg_tuf::Signed::<pkg_tuf::Timestamp>::parse(&bytes).unwrap().signed;
+    ts.version = 1_000_000;
+    clerk.sign_role(ts).unwrap().to_json_bytes().unwrap()
+}
+
+// TUF 5.3.11. A stolen clerk key fast-forwards the timestamp; the client
+// records that floor. The operator rotates the clerk out and republishes at
+// honest versions. Without a floor reset every refresh is a "rollback".
+#[test]
+fn a_clerk_rotation_resets_the_floors_a_stolen_key_raised() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clerk = fresh_signer();
+    publish_one(tmp.path(), &clerk, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    server.override_once("/metadata/timestamp.json", fast_forwarded_timestamp(tmp.path(), &clerk));
+    let victim = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    victim.fetch_timestamp().unwrap();
+    let raised = victim.observed_versions();
+    assert_eq!(raised.timestamp, 1_000_000);
+
+    let new_clerk = fresh_signer();
+    write_rotated_root(tmp.path(), 2, &clerk, &clerk, &new_clerk);
+    publish_one(tmp.path(), &new_clerk, "libbar", b"bar-payload");
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_trusted_versions(raised);
+    client.refresh().expect("the rotation must let honest versions through");
+    let floor = client.effective_floor().unwrap();
+    assert_eq!((floor.root, floor.timestamp, floor.snapshot), (1, 0, 0));
+    assert!(client.observed_versions().timestamp < 1_000_000);
+}
+
+// Rotating only the root key leaves the clerk's floors standing: a replay of
+// an older set is still a rollback.
+#[test]
+fn a_rotation_that_keeps_the_clerk_keeps_its_floors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clerk = fresh_signer();
+    publish_one(tmp.path(), &clerk, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let next_root = fresh_signer();
+    write_rotated_root(tmp.path(), 2, &clerk, &next_root, &clerk);
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let floor = pkg_fetch_blob::TrustedVersions {
+        root: 1,
+        timestamp: 1_000_000,
+        snapshot: 0,
+        targets: 0,
+    };
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_trusted_versions(floor);
+    let err = client.refresh().expect_err("the clerk did not change");
+    assert!(format!("{err}").contains("went backwards"), "{err}");
+    assert_eq!(client.effective_floor(), Some(floor));
+}
+
+// The metadata cache remembers the fast-forwarded timestamp too, and has to
+// forget it for the same reason.
+#[test]
+fn a_clerk_rotation_also_clears_the_cached_timestamp_floor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let clerk = fresh_signer();
+    publish_one(tmp.path(), &clerk, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+
+    server.override_once("/metadata/timestamp.json", fast_forwarded_timestamp(tmp.path(), &clerk));
+    let victim = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    victim.fetch_target_cached(&cache, PINS_KEY).unwrap().unwrap();
+    let raised = victim.observed_versions();
+
+    let new_clerk = fresh_signer();
+    write_rotated_root(tmp.path(), 2, &clerk, &clerk, &new_clerk);
+    publish_one(tmp.path(), &new_clerk, "libbar", b"bar-payload");
+
+    let got = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_trusted_versions(raised)
+        .fetch_target_cached(&cache, PINS_KEY)
+        .expect("the cache's old timestamp floor must not wedge the client");
+    assert!(got.unwrap().timestamp_version < 1_000_000);
+}

@@ -97,6 +97,25 @@ pub struct TrustedVersions {
 /// Equal is allowed, and has to be: the common case is a client polling a repo
 /// that has not rolled since, and refusing that would break every second
 /// command.
+/// Drop the floors a key change between `old` and `new` invalidates.
+fn rebase_floor(floor: TrustedVersions, old: &Root, new: &Root) -> TrustedVersions {
+    use pkg_tuf::RoleName::{Snapshot, Targets, Timestamp};
+    let changed = |role| pkg_tuf::role_keys_changed(old, new, role);
+    let mut f = floor;
+    if changed(Timestamp) {
+        f.timestamp = 0;
+        f.snapshot = 0;
+    }
+    if changed(Snapshot) {
+        f.snapshot = 0;
+        f.targets = 0;
+    }
+    if changed(Targets) {
+        f.targets = 0;
+    }
+    f
+}
+
 fn forward_only(role: &str, was: u64, now: u64) -> Result<(), Error> {
     if now < was {
         return Err(Error::TufChain(format!(
@@ -274,6 +293,9 @@ pub struct TufClient {
     /// them would make "what did you pin?" unanswerable after the first
     /// rotation.
     rotated_root: OnceLock<Root>,
+    /// `trusted_versions` rebased onto [`Self::rotated_root`]: a role whose
+    /// keys the walk saw replaced loses its floor (TUF 5.3.11). Set with it.
+    floor: OnceLock<Option<TrustedVersions>>,
     /// The verified chain that timestamp pins, likewise fetched at most once.
     ///
     /// Pinning the timestamp without pinning what it points at is worse than
@@ -344,6 +366,7 @@ impl TufClient {
             role_cache: None,
             trusted_versions: None,
             rotated_root: OnceLock::new(),
+            floor: OnceLock::new(),
             timestamp: OnceLock::new(),
             view: OnceLock::new(),
         })
@@ -508,7 +531,7 @@ impl TufClient {
     /// gap between runs, where a server could serve an older pinned root than
     /// the one this client already followed a chain to.
     fn check_no_rollback(&self, verified: &pkg_tuf::Verified) -> Result<(), Error> {
-        let Some(trusted) = self.trusted_versions else {
+        let Some(trusted) = self.effective_floor() else {
             return Ok(());
         };
         forward_only("root", trusted.root, self.trusted_root().version)?;
@@ -609,6 +632,24 @@ impl TufClient {
         self.trusted_root().version
     }
 
+    /// The floor this client compares against: the caller's
+    /// [`TrustedVersions`], minus any role whose keys a followed rotation
+    /// replaced. Persist this, not the old floor, or a stolen key's
+    /// high-version metadata keeps every later honest version below it.
+    pub fn effective_floor(&self) -> Option<TrustedVersions> {
+        match self.floor.get() {
+            Some(f) => *f,
+            None => self.trusted_versions,
+        }
+    }
+
+    fn timestamp_floor_reset(&self) -> bool {
+        matches!(
+            (self.trusted_versions, self.effective_floor()),
+            (Some(t), Some(f)) if f.timestamp < t.timestamp
+        )
+    }
+
     /// Walk `N+1.root.json`, `N+2.root.json`, ... from the pinned version,
     /// verifying each against the one before it, and adopt the last that
     /// verifies.
@@ -633,6 +674,7 @@ impl TufClient {
             return Ok(());
         }
         let mut trusted: Option<Root> = None;
+        let mut walked: Vec<Root> = Vec::new();
         let mut version = self.root.version;
         loop {
             let next = version
@@ -664,6 +706,7 @@ impl TufClient {
                     root.version
                 )));
             }
+            walked.push(root.clone());
             trusted = Some(root);
             version = next;
         }
@@ -671,9 +714,20 @@ impl TufClient {
         // An unrotated repo answers 404 at the first hop and leaves `trusted`
         // None; without this the walk would repeat for every metadata read a
         // command makes, rather than once.
-        let _ = self
-            .rotated_root
-            .set(trusted.unwrap_or_else(|| self.root.clone()));
+        let newest = trusted.unwrap_or_else(|| self.root.clone());
+        let floor = self.trusted_versions.map(|t| {
+            let recorded_under = std::iter::once(&self.root)
+                .chain(&walked)
+                .find(|r| r.version == t.root);
+            match recorded_under {
+                Some(old) => rebase_floor(t, old, &newest),
+                // Recorded under a root older than the pinned anchor: no way
+                // to compare keys, so keep the floor rather than guess.
+                None => t,
+            }
+        });
+        let _ = self.floor.set(floor);
+        let _ = self.rotated_root.set(newest);
         Ok(())
     }
 
@@ -711,7 +765,7 @@ impl TufClient {
                 // Same rollback resistance the target cache has, and for the
                 // same reason: remembering anything between runs means a
                 // server can try to replay an older chain at us.
-                if timestamp.version < c.timestamp_version {
+                if timestamp.version < c.timestamp_version && !self.timestamp_floor_reset() {
                     return Err(Error::TufChain(format!(
                         "timestamp rollback for {}: trusted version {}, server offered {}",
                         self.base_url, c.timestamp_version, timestamp.version
@@ -816,7 +870,7 @@ impl TufClient {
         // bodies the fresh timestamp points at.
         pkg_tuf::check_not_expired(&timestamp, std::time::SystemTime::now())
             .map_err(|e| Error::TufChain(e.to_string()))?;
-        if let Some(trusted) = self.trusted_versions {
+        if let Some(trusted) = self.effective_floor() {
             forward_only("timestamp", trusted.timestamp, timestamp.version)?;
         }
         let cached = cache.load(&self.base_url, key);
@@ -825,7 +879,7 @@ impl TufClient {
         // remembered between runs: a repo's timestamp version never decreases,
         // so a server serving an older one is replaying, not answering.
         if let Some(c) = &cached {
-            if timestamp.version < c.timestamp_version {
+            if timestamp.version < c.timestamp_version && !self.timestamp_floor_reset() {
                 return Err(Error::TufChain(format!(
                     "timestamp rollback for {}: trusted version {}, server offered {}",
                     self.base_url, c.timestamp_version, timestamp.version
