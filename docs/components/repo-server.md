@@ -1,9 +1,7 @@
 # repo-server
 
 **Layer:** Ops infrastructure
-**Sizing:** M (~3 weeks for stage-repo MVP; release-side promotion + push
-mechanics add another ~2 weeks once the static-files surface is stable)
-**Status:** Not started
+**Status:** MVP (~79%); `api_stable = false`. See [`STATUS.toml`](../../repo-server/STATUS.toml).
 
 ## Purpose
 
@@ -41,190 +39,205 @@ the difference.
                         +----+--------+-------+
                              ^        ^
               stage publish  |        |  release publish (promote)
-                             |        |
+                             |        |  -- not built
         +--------------------+--+   +-+--------------------+
-        |   dispatcher /        |   |  signing-farm-       |
-        |   autobuilder-core    |   |  controller          |
-        |   (stage hot key)     |   |  (release key)       |
+        |   dispatcher          |   |  signing-farm-       |
+        |   (stage hot key)     |   |  controller          |
+        |                       |   |  (release key)       |
         +-----------------------+   +----------------------+
 ```
 
-- **Depends on:** [`repo-layout`](repo-layout.md) (pure path +
-  atomic-write helpers), `pkg-format`, `pkg-tuf`.
-- **Depended on by:** `dispatcher` (stage repo publishes),
-  `signing-farm-controller` (release repo publishes; future).
-- **Read by:** `pkg-cli` via `pkg-fetch-blob` (HTTP) or
-  `pkg-cli`'s `FilesystemStore` (local FS). The reader contract is
-  the on-disk shape itself, not this crate's API.
+- **Depends on:** [`repo-layout`](repo-layout.md) (path + target-key
+  helpers, `atomic_write`), `pkg-format` (manifest parse, the
+  resolution-index format), `pkg-tuf` (roles, `Signer`, `current_set`),
+  `pkg-set` (`SetsJson` for `sets.json`), `pkg-sign` (the backfill
+  binaries' seed loading), `version-stamp` (`--version`). Notable
+  externals: `rustix` (`flock`), `sha2`, `serde_json`, `toml`. The
+  mirror shells out to `rsync` (and `ssh` via `-e`) at runtime.
+- **Depended on by:** `dispatcher` (`publisher_fs.rs` is a thin
+  marshaller over `Repo`; `pin_reconcile.rs`, `sets_reconcile.rs`,
+  `base_sync.rs`), `pkg-cli` (`pkg build` publishes into a local
+  output repo), `dispatch-tui` (retract and verify ops). `pkg-fetch-blob`
+  and `pkg-cli` also use it as a dev-dependency to build fixture repos.
+  `signing-farm-controller` is still in design and does not depend on
+  it.
+- **Read by:** `pkg-cli` via `pkg-fetch-blob` (HTTP) or `pkg-cli`'s
+  `FilesystemStore` (local FS). The reader contract is the on-disk
+  shape itself, not this crate's API.
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
-pub struct Repo {
-    pub root: PathBuf,
-    pub trust: TrustConfig,
-}
-
-pub struct TrustConfig {
-    /// TUF signer for this repo's targets / snapshot / timestamp.
-    /// In stage repos, a hot key rotated by the orchestrator.
-    /// In release repos, a key held by signing-farm-controller.
-    pub signer: pkg_tuf::Signer,
-    /// Optional path to an already-signed `1.root.json`. If
-    /// `None`, `open` self-signs a single-key root using `signer`
-    /// (v0 bootstrap; production-release will replace with an
-    /// offline-held root).
-    pub root_json: Option<PathBuf>,
-}
-
-pub fn open(root: &Path, trust: TrustConfig) -> Result<Repo, Error>;
+pub struct Repo { /* root: PathBuf; no cached FS state */ }
 
 impl Repo {
-    /// Publish a layer atomically and reconcile the current set:
-    /// every artifact in `items` is either visible or none of them
-    /// is, and the caller-supplied `pins` become the repo's current
-    /// pointer. `timestamp.json` is the visibility commit point.
-    ///
-    /// `pins` is the dispatcher-supplied `name -> N-V-R` current
-    /// map (see `design/repo.md`, "Pins, the current set, and the
-    /// archive split"). repo-server RECORDS it -- it never derives
-    /// versions by max-over-repo. Effect per call:
-    /// - Every item lands in `pkgs/` + `data/` and is enumerated in
-    ///   `archive.json` (full history; hash-pinned into targets).
-    /// - `targets.json` (the signed current set) is rebuilt to
-    ///   exactly the `pins`-named `N-V-R` that have a build present.
-    /// - `provisional_pins.json` is written to `pins` under the
-    ///   stage key.
-    /// An empty `items` with a changed `pins` is a valid call: the
-    /// registry-pin-change reconcile (re-point current with no new
-    /// build), symmetric for upgrade and downgrade.
-    ///
-    /// Per-item invariants are enforced before any write:
-    /// - `payload_bytes` must hash to `artifact.sha256`.
-    /// - If a `pkg-meta` already exists at the artifact's
-    ///   name-addressed path, its bytes must byte-match
-    ///   `manifest_bytes` (path immutability). A divergent same-
-    ///   path manifest is the "recipe must bump release" case and
-    ///   surfaces as `Outcome::Rejected`.
-    /// - A `data/<sha>` blob that already exists is left in place;
-    ///   if its content sha differs from `artifact.sha256`, that
-    ///   is a hard error (sha collision sanity check).
-    /// - The `pins` map is recorded verbatim -- repo-server does not
-    ///   check built-ness. Built-ness gating (never advertise an
-    ///   N-V-R the repo has not built) is the producer's job, applied
-    ///   before the map arrives here; see design/repo.md "Producing
-    ///   the provisional set".
-    pub fn publish_layer(&mut self, items: &[PublishItem],
-                         pins: &PinSet)
-        -> Result<Outcome, Error>;
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self, Error>;
+    pub fn root(&self) -> &Path;
 
-    /// Retract a published package (signed). Removes its pkg-meta
-    /// from `pkgs/` and from `targets.json`, re-rolls snapshot +
-    /// timestamp, leaves the `data/` blob in place (deferred to
-    /// GC). Used by stage-repo lifecycle; on the release side this
-    /// is an exception path and gates on a maintainer policy.
-    pub fn retract_package(&mut self, id: &PackageId, version: &str,
-                           release: u64, arch: &str)
+    /// Publish items and roll TUF. `signer = None` writes data/ and
+    /// pkgs/ only (no metadata). `pins = Some` records the pointer; an
+    /// empty `items` with pins + signer is the pin-change reconcile.
+    pub fn publish_layer(&self, items: &[PublishItem],
+                         pins: Option<&PinSet>,
+                         signer: Option<&pkg_tuf::Signer>)
+        -> Result<PublishOutcome, Error>;
+
+    /// Drop every pkg-meta matching pkgs/<name>/*/<v>/<r>/<arch>/ from
+    /// disk, archive.json and current.json; re-roll the chain.
+    pub fn retract_package_nvra(&self, signer: &pkg_tuf::Signer,
+                                name: &str, version: &str,
+                                release: u64, arch: &str)
         -> Result<RetractOutcome, Error>;
 
-    /// Sweep `data/` blobs no longer referenced by any pkg-meta in
-    /// `pkgs/**`. Optional `min_age` keeps a recently-orphaned
-    /// blob alive long enough for slow in-flight downloads to
-    /// finish. Idempotent.
-    pub fn gc(&mut self, min_age: Duration) -> Result<GcStats, Error>;
+    pub fn validate(&self) -> Result<ValidateReport, Error>;
+    pub fn gc(&self, min_age: Duration) -> Result<GcStats, Error>;
+    pub fn gc_with_source_retention(&self, min_age: Duration,
+                                    sources_copyleft: Duration,
+                                    sources_other: Duration)
+        -> Result<GcStats, Error>;
 
-    /// Promote a set of stage-repo artifacts into a release repo
-    /// by copying bytes + re-signing manifests under this repo's
-    /// trust root. The stage repo is read-only from this call's
-    /// perspective; mutation is wholly on this `Repo`. Rolls the
-    /// release-side current set for the promoted names, folds any
-    /// superseded keys into `archive.json`, and updates the curated
-    /// `pins.json` under the RELEASE key (the release-side authority
-    /// that `provisional_pins.json` is only a stage-tier fallback
-    /// for).
-    pub fn promote_from(&mut self, source: &Path,
-                        items: &[PackageRef])
-        -> Result<Outcome, Error>;
+    /// Write metadata/sets.json and re-roll; Ok(false) if unchanged.
+    pub fn publish_sets(&self, sets: &pkg_set::SetsJson,
+                        signer: &pkg_tuf::Signer) -> Result<bool, Error>;
 
-    /// Walk pkgs/ + data/ and verify layout invariants without
-    /// writing. Used by release-repo CI to ensure a candidate root
-    /// is shippable before rsync.
-    pub fn validate(&self) -> Result<RepoStats, Error>;
+    /// One-time migrations, each with a CLI wrapper.
+    pub fn backfill_payload_custom(&self, signer: &pkg_tuf::Signer,
+                                   dry_run: bool)
+        -> Result<BackfillOutcome, Error>;
+    pub fn backfill_archive(&self, signer: &pkg_tuf::Signer,
+                            dry_run: bool)
+        -> Result<ArchiveBackfill, Error>;
 }
 
 pub struct PublishItem {
-    pub artifact: ArtifactRef,
+    pub name: String, pub subpkg: String, pub version: String,
+    pub release: u64, pub arch: String,
+    pub claimed_sha256: String,
     pub manifest_bytes: Vec<u8>,
-    pub payload_bytes: Vec<u8>,
+    pub payload_path: PathBuf,   // streamed into data/, never held in memory
 }
 
 pub struct PinSet {
-    /// name -> current N-V-R, authoritative from the dispatcher's
-    /// registry context and already built-ness-gated by it (the
-    /// dispatcher clamps to a built N-V-R / omits unbuilt names). One
-    /// pin per name; no `consume_from` resolution (pins never cross
-    /// repos). repo-server records whatever it is given.
-    pub current: BTreeMap<String, Nvr>,
+    pub current: BTreeMap<String, Nvr>,   // name -> current N-V-R
+    pub consumes: Option<Vec<String>>,    // None keeps last roll's value
+    pub stream: Option<String>,           // Some("") clears
+    pub name: Option<String>,
 }
+pub struct Nvr { pub version: String, pub release: u64 }
 
-pub enum Outcome {
+pub enum PublishOutcome {
     Committed { artefacts: usize },
     NoOp,
     Rejected { reason: String },
 }
+pub struct RetractOutcome { pub removed_target_keys: Vec<String>,
+                            pub removed_files: Vec<PathBuf> }
+
+// validate/gc reporting: ValidateReport (manifests, blobs, orphan and
+// missing payloads, provenance records, sources, aux stores
+// recipes/ license-refs/ policies/, resolve-index check), GcStats,
+// OrphanBlob, MissingBlob, MissingRecord, MissingSource, MissingOutput,
+// AuxStoreReport, ResolveIndexCheck, BackfillOutcome, ArchiveBackfill.
+
+pub const PROVISIONAL_PINS_FILE: &str = "metadata/provisional_pins.json";
+pub const ARCHIVE_FILE: &str        = "metadata/archive.json";
+pub const CURRENT_FILE: &str        = "metadata/current.json";
+pub const SETS_FILE: &str           = "metadata/sets.json";
+pub const RESOLVE_INDEX_FILE: &str  = "metadata/resolve-index";
+pub const METADATA_RETENTION: Duration;       // 1 h
+pub const DEFAULT_SOURCES_COPYLEFT: Duration; // ~2 y
+pub const DEFAULT_SOURCES_OTHER: Duration;    // ~6 months
+
+pub enum Error { Io, Manifest, RootMissing, MissingDataBlob,
+                 DataBlobShaMismatch, PayloadShaMismatch,
+                 UnsafePathComponent, TufMetadataMissing,
+                 RetractNoMatch, Tuf, SignerNotEnrolled, TufFormat }
 ```
 
-The `ArtifactRef` type lives in [`repo-layout`](repo-layout.md) so
-both writers and readers (`pkg-cli`'s FS walker) agree on the path
-shape.
+`pub mod mirror` implements the push procedure: `Mirror { src, dst,
+rsh, state_dir, retention, streams, log }` with `run(force)` and the
+individual steps `lock`, `freeze` (-> `FrozenChain`), `push_content`,
+`verify`, `flip`, `delete` (-> `DeleteReport`); `MirrorConfig::parse`
+for the TOML config; `check_push_order` and `repo_identity` to refuse
+pushing a repo before one it consumes; `MirrorError`.
+
+Binaries: `dispatch-repo-mirror` (the mirror CLI and timer entry;
+`contrib/` carries an example config and systemd units),
+`repo-backfill-custom` and `repo-backfill-archive` (dry-run by
+default, `--commit` to write).
+
+Not implemented: `TrustConfig` (the signer is a per-call argument and
+`1.root.json` is always self-signed on first roll), `promote_from`,
+and the curated release-key `pins.json`. `retract_package` became
+`retract_package_nvra`; `validate` returns a report rather than
+failing on dangling references. `PublishItem` carries its own
+identity fields; there is no `ArtifactRef` in `repo-layout`.
 
 ## Key invariants
 
-- **Output strictly conforms to the documented layout.**
-  No extra files, no missing files. `repo-layout` is the single
-  source of path computations; this crate does not invent paths.
+- **Paths come from `repo-layout`.** `pkgs/` paths and target keys
+  are computed there; every caller-supplied path component (name,
+  subpkg, version, arch) is checked for empty, control-byte and
+  traversal segments before any write (`UnsafePathComponent`).
 - **`timestamp.json` is the visibility commit point.** Within a
-  `publish_layer` call, every `pkg-meta` and `data/<sha>` is
-  written via tmp+rename + fsync before `timestamp.json` rolls.
-  A crash before that rename leaves a coherent prior state.
+  `publish_layer` call, every `data/<sha>` and then every `pkg-meta`
+  is written via `repo_layout::atomic_write` (sibling
+  `<path>.tmp.<pid>`, fsync, rename, parent-dir fsync) before the
+  TUF roll, and `timestamp.json` is renamed last.
+- **Pass-1 checks run before any write.** Payload must hash to
+  `claimed_sha256` (`PayloadShaMismatch`); an existing `data/` blob
+  must hash to its sha (`DataBlobShaMismatch`); a divergent same-path
+  `pkg-meta` returns `Rejected` and writes nothing.
 - **`data/` deduplication holds across packages.** Two manifests
   that reference the same `sha256` share one blob; refcount is
-  derived by walking `pkgs/`, never persisted, so it cannot drift.
+  derived by walking `pkgs/` (and provenance records) on every gc,
+  never persisted, so it cannot drift.
 - **Path immutability.** Same name-addressed path with different
   bytes is rejected. Re-publishing a byte-identical manifest is a
   no-op (idempotent).
+- **One repo lock.** Publish, retract, gc, `publish_sets` and the
+  backfills all take an exclusive `flock` on `<root>/.repo.lock`, so
+  concurrent writers (including gc against publish) serialise.
 - **TUF metadata is the only signed surface.** `pkg-meta`
   contents carry their own signature (pkg-sign), but the repo's
   trust root operates only on TUF targets/snapshot/timestamp.
-- **`targets.json` is the bounded current set; history is cold.**
-  `targets.json` enumerates only the pinned current `N-V-R` per
-  `(name, subpkg, arch)`; the full `N-V-R` history lives in
-  `archive.json`, demoted to a single hash-pinned target inside
-  `targets.json`. A release bump replaces a name's current keys;
-  it does not append to the signed hot path. See `design/repo.md`,
-  "`targets.json` (current) vs `archive.json` (history)".
-- **The pin is recorded, never derived or gated.** The current set
-  and `provisional_pins.json` come from the caller-supplied `PinSet`
-  verbatim; this crate never picks a version by max-over-repo and
-  never checks built-ness. Built-ness gating (clamp to a built
-  N-V-R, omit unbuilt names) is the producer's responsibility,
-  applied before the map reaches this crate.
-- **Atomic TUF metadata rotation.** `metadata/.tmp/` writes
-  complete + fsync first, then atomic rename onto
-  `metadata/<role>.json`.
+- **History is cold; the current set is its own target.** Every
+  `pkg-meta` ever published lives in `archive.json`; the pinned
+  current set (every archive entry at a pinned name's exact
+  `(version, release)`) lives in `current.json`. Both are hash-pinned
+  targets of `targets.json`, which after a repo's first roll under
+  this code carries no `pkgs/` keys at all -- only the `metadata/`
+  targets (pins, archive, current, resolve-index, sets). See
+  `design/repo.md`, "`current.json`".
+- **The pin is recorded, never derived.** `provisional_pins.json`
+  is the caller's `PinSet` verbatim, including a pin naming an
+  unbuilt N-V-R; this crate never picks a version by max-over-repo
+  and never gates on built-ness. An unbuilt pin simply contributes
+  nothing to `current.json`. A roll without a `PinSet` rebuilds the
+  current set from the pins already on disk.
+- **The resolution index is derived from the current set.**
+  `metadata/resolve-index` is rebuilt on every roll, reusing entries
+  whose target hash did not move; an unreadable manifest costs its
+  entry, not the index. `validate` re-derives and compares it.
 - **Consistent snapshots.** `timestamp.json` is the only file
   rewritten in place. Snapshot and targets are written as
   `<V>.snapshot.json` / `<V>.targets.json`, every `metadata/` target
-  as `metadata/<sha256>.<basename>`, all write-once, all before the
+  as `metadata/<sha256>.<basename>`, all write-once (different bytes
+  under an existing name is refused), all before the
   `timestamp.json` rename. Legacy unprefixed copies are written too
   until they are retired. See `design/repo.md`, "Consistent
   snapshots".
 - **Every roll prunes superseded metadata.** Write-once files the
   new chain does not pin and that were last written or superseded
   more than `METADATA_RETENTION` ago. Never the current chain, a
-  root, or a legacy name.
-- **Trust roots stay separate.** Stage hot key and release key are
-  configured per-`Repo`; this crate does not see across them.
+  root, a legacy name or a tmp file. Pruning never fails the roll.
+- **Signer enrollment is checked on re-sign paths only.**
+  `publish_sets` and both backfills refuse a signer not enrolled for
+  the targets role in `1.root.json` (`SignerNotEnrolled`).
+  `publish_layer` and `retract_package_nvra` do not check; the
+  caller must pass the repo's own key.
+- **Trust roots stay separate.** The signer is a per-call argument;
+  this crate does not see across repos.
 
 ## Tests required
 
@@ -251,26 +264,32 @@ shape.
   S3 all also speak the API) drops in without changing this
   crate.
 
+Today: unit and integration tests under `tests/` cover publish,
+retract, pins, sets, current/archive, resolve-index, consistent
+snapshots, validate/gc, backfills, concurrent publishes and the
+mirror (to a local-path destination). No property-based or
+crash-recovery tests exist yet, and nothing exercises promotion.
+
 ## Acceptance criteria for stage-repo MVP
 
-- [ ] Stage publish path matches the contract in
+- [x] Stage publish path matches the contract in
       `design/stage-repo.md`.
-- [ ] Atomic TUF metadata rotation.
+- [x] Atomic TUF metadata rotation.
 - [ ] `data/` deduplication works under property-based testing.
-- [ ] Path-immutability enforcement: divergent same-path manifest
-      surfaces `Outcome::Rejected`.
-- [ ] `publish_layer` records the supplied `PinSet`: current
-      `targets.json` = built pins only, `archive.json` carries full
-      history and is hash-pinned into `targets.json`,
+      (Dedup is tested by example only.)
+- [x] Path-immutability enforcement: divergent same-path manifest
+      surfaces `PublishOutcome::Rejected`.
+- [x] `publish_layer` records the supplied `PinSet`: current set =
+      built pins only (now in `current.json`), `archive.json` carries
+      full history and is hash-pinned into `targets.json`,
       `provisional_pins.json` = the supplied map (stage key).
-- [ ] Empty-`items` reconcile: a changed `PinSet` alone re-points
+- [x] Empty-`items` reconcile: a changed `PinSet` alone re-points
       the current set (upgrade and downgrade symmetric) with no new
       artifact.
-- [ ] Coverage >=90%.
-- [ ] dispatcher's existing `FilesystemPublisher` migrates onto
-      this crate (deletes ~600 lines of duplicated path /
-      atomic-write / TUF roll-forward logic; see "Migration
-      path" below).
+- [ ] Coverage >=90%. Measured 2026-09-24: 79.6% lines overall;
+      `lib.rs` 83.4%, `mirror.rs` 90.4%, the three binaries near 0.
+- [x] dispatcher's `FilesystemPublisher` migrated onto this crate;
+      `publisher_fs.rs` is now a thin marshaller over `Repo`.
 
 ## Acceptance criteria for release-repo MVP
 
@@ -280,74 +299,57 @@ shape.
       key and folds superseded keys into `archive.json`; a client
       preferring `pins.json` over `provisional_pins.json` resolves
       the release-curated current set.
-- [ ] `gc(min_age)` removes orphan `data/` blobs older than the
-      configured window; never touches a referenced blob.
+- [x] `gc(min_age)` removes orphan `data/` blobs older than the
+      configured window; never touches a referenced blob. (Also
+      sweeps `provenance/`, `sources/` with license-tiered windows,
+      and `recipes/`, `license-refs/`, `policies/`.)
 - [ ] `validate()` rejects a tree with any of: missing pkg-meta
       for a target listed in `targets.json`, dangling `data/`
-      reference, sha-content drift.
-- [ ] Consistent-snapshot layout written on every roll; a reader
-      holding any timestamp inside `min_age` resolves its whole chain
-      across later rolls (property test).
-- [ ] `dispatch-repo-mirror` binary implements the push procedure in
+      reference, sha-content drift. (It reports dangling `data/`
+      references and orphans; it does not check targets against
+      `pkgs/` or re-hash blobs, and rejects nothing but an
+      unparseable manifest.)
+- [x] Consistent-snapshot layout written on every roll; a reader
+      holding an older timestamp resolves its whole chain across
+      later rolls (example test, not a property test).
+- [x] `dispatch-repo-mirror` binary implements the push procedure in
       `design/repo.md`, "Mirroring" (freeze, content, verify, flip,
-      delete); integration test pushes while a publisher rolls and a
-      reader refreshes in a loop, with zero chain failures.
+      delete). Tests push to a local path, keep the previous chain
+      readable across a flip and refuse a flip onto an incomplete
+      destination; there is no concurrent publisher/reader loop test.
 - [ ] Output `rsync`-able to a static-files HTTP server and
       (optionally) any S3-compatible object store; HTTPS-fetchable
       via `pkg-fetch-blob`. The Ur Project does NOT depend on any
       specific S3-compatible implementation -- the on-disk
-      layout is the contract, transport is unconstrained.
+      layout is the contract, transport is unconstrained. (rsync
+      push is done; no end-to-end HTTPS fetch test lives here.)
 
 ## Migration path
 
-Today, the dispatcher carries a `FilesystemPublisher` in
-`dispatcher/src/publisher_fs.rs` that does the stage-repo publish
-inline (~656 lines covering path helpers, atomic write, TUF
-roll-forward, retract). The shape is correct; the home is wrong.
-Migration steps, smallest first:
+The dispatcher used to carry a `FilesystemPublisher` in
+`dispatcher/src/publisher_fs.rs` that did the stage-repo publish
+inline. Steps, smallest first:
 
-1. **`repo-layout` scaffold** (this slice). Extract pure path
-   helpers (`data_path`, `pkgs_path`, `atomic_write`, `tmp_path`,
-   `relative_to_root`) into a new tiny crate. dispatcher and
-   pkg-cli both depend on it. No policy change.
-
-2. **`repo-server` scaffold** (next slice). New crate
-   implementing `Repo::publish_layer` and `Repo::retract_package`
-   using `repo-layout`. Bring across the TUF roll-forward logic
-   verbatim. Tests + STATUS go on this side.
-
-2a. **Current/archive split + provisional pins** (follows the
-   scaffold). This is new logic, not a lift from the dispatcher's
-   flat `targets.json`: `publish_layer` gains the `PinSet` arg,
-   splits the signed target set into a bounded current
-   `targets.json` + hash-pinned `archive.json`, and writes
-   `provisional_pins.json` under the stage key. Land it before the
-   dispatcher cutover so the cutover targets the final signature.
-   See `design/repo.md` and `design/stage-repo.md`.
-
-3. **Dispatcher cutover** (next slice). dispatcher's
-   `FilesystemPublisher` becomes a thin adapter over `repo-server`
-   -- maps `StageRepoName` to a `Repo`, calls `publish_layer`. The
-   old inline logic deletes. The `StageRepoPublisher` trait stays
-   in dispatcher (it is a dispatcher API surface, not a repo-server
-   concern).
-
-4. **`Repo::gc` + `Repo::validate`** (release-side prep). Pure
-   reads + filesystem deletes. Needed before promotion is useful.
-
-5. **`Repo::promote_from`** (release-side proper). Drives a
-   stage->release copy + re-sign. Becomes the integration point
-   for `signing-farm-controller`.
-
-This is sequenced so the workspace stays green between each step
-and no single commit churns more than one crate's lane.
+1. **`repo-layout` scaffold.** Done.
+2. **`repo-server` scaffold** (`publish_layer`,
+   `retract_package_nvra`, TUF roll-forward). Done.
+2a. **Current/archive split + provisional pins.** Done, and carried
+   further: the current set moved out of `targets.json` into
+   `current.json`, with `repo-backfill-archive` migrating pre-split
+   repos.
+3. **Dispatcher cutover.** Done. The `StageRepoPublisher` trait
+   stays in dispatcher.
+4. **`Repo::gc` + `Repo::validate`.** Done (see the `validate`
+   gap above).
+5. **`Repo::promote_from`** (release-side proper). Not started;
+   waits on `signing-farm-controller`.
 
 ## Anti-patterns
 
 - **Backend-specific writers in this crate.** repo-server writes
-  static files; S3-compatible exposure / HTTP serving / object-
-  store push live one layer up (an `rsync` job, a static HTTP
-  daemon, an `s3` / `mc` / `garage` CLI, a CDN config).
+  static files and pushes them with plain `rsync`; S3-compatible
+  exposure / HTTP serving / object-store push live one layer up (a
+  static HTTP daemon, an `s3` / `mc` / `garage` CLI, a CDN config).
   Embedding object-store SDKs here would bloat the trust-boundary
   surface and tie the on-disk shape to a vendor.
 - **Inventing a promotion side-channel.** Promotion copies bytes
@@ -365,10 +367,15 @@ and no single commit churns more than one crate's lane.
   the TUF root. The release-side promotion may carry forward
   provenance into a `[provenance]` block on the release
   `pkg-meta`, but `runs/` itself does not cross.
-- **Single-process assumption for `gc`.** Run advisory-locked,
-  in a maintenance window, or behind the stage repo's existing
-  publish lock. Concurrent gc + publish can sweep a freshly
-  written data blob whose manifest commit hasn't landed.
+- **Running gc outside the repo lock.** gc takes `.repo.lock` like
+  publish; anything else that deletes from `data/` must too, or it
+  can sweep a freshly written blob whose manifest commit has not
+  landed.
+- **Scheduling retraction without a retention policy.** gc reaps
+  only orphans, so revert depth is today "everything ever
+  published". Whoever wires periodic `retract_package_nvra` is
+  choosing the distro's revert guarantee; state it as a policy
+  first (see the `lib.rs` module docs).
 
 ## Open questions (carried from stage-repo.md)
 
