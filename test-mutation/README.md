@@ -112,9 +112,11 @@ Exit codes:
 
 ## CI driver shape
 
-The CI driver iterates the schedule entries, invokes `cargo mutants`
-once per crate, collects each `mutants.out/outcomes.json` into a
-shared directory under its `<crate-id>.json` filename, then calls
+No CI driver exists in the tree yet; this is the intended shape. Until
+one does, `frequency` and `max_run_seconds` in the schedule are not
+enforced. The driver would iterate the schedule entries, invoke
+`cargo mutants` once per crate, collect each `mutants.out/outcomes.json`
+into a shared directory under its `<crate-id>.json` filename, then call
 `test-mutation-gate verify-all` to produce a single PASS/FAIL verdict.
 
 ## Add a new crate

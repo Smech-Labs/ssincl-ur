@@ -14,11 +14,9 @@ pub struct Schedule {
 /// One `[[crate]]` entry in `ci/schedule.toml`.
 ///
 /// Only fields the gate runner needs for verdict computation are
-/// deserialized; `frequency`, `max_run_seconds`, `description`, and
-/// `classification` are consumed by the CI driver, not by the gate
-/// itself. `#[serde(deny_unknown_fields)]` would force the gate to
-/// roll with every new field; we tolerate forward compatibility
-/// instead.
+/// deserialized; `path`, `frequency`, `max_run_seconds`, `description`
+/// and `classification` are left for a CI driver that does not exist
+/// yet. Unknown fields are tolerated for forward compatibility.
 #[derive(Debug, Deserialize)]
 pub struct CrateTarget {
     pub id: String,
