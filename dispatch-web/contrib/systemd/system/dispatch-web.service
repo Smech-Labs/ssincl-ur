@@ -1,12 +1,12 @@
 [Unit]
-Description=Ur Project dispatch-web (read-only web UI over dispatcher + designer journals)
+Description=Ur Project dispatch-web (web UI over the dispatcher, designer, license, CVE and malware services)
 Documentation=file:///usr/share/doc/dispatcher/deployment-layout.md
 Requires=dispatcher-init.service
 After=dispatcher-init.service
 # Ordering is best-effort: After= orders process launch, not socket
 # readiness. dispatch-web retries every socket it proxies.
-Wants=dispatcher.service designer-api.service license-api.service malware-api.service
-After=dispatcher.service designer-api.service license-api.service malware-api.service
+Wants=dispatcher.service designer-api.service license-api.service cve-api.service malware-api.service
+After=dispatcher.service designer-api.service license-api.service cve-api.service malware-api.service
 
 [Service]
 Type=simple
