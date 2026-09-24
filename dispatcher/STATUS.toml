@@ -4,6 +4,39 @@ spec = "docs/components/dispatcher.md"
 progress_pct = 100
 last_updated = "2026-09-23"
 notes = """
+2026-09-23 (an image publishes with its bill of materials): every compose job
+now asks `pkg compose` for `--sbom spdx,cyclonedx --licenses`, and the three
+reports it writes beside the artifact are published into the build directory
+with it -- <artifact>.spdx.json, <artifact>.cdx.json,
+<artifact>.licenses.json, next to image.json and image.json.sig.
+
+They are moved into the build directory *before* hash_tree runs, so they land
+in the manifest's `files` and are covered by the signature over image.json.
+No second key and no second signing step; an unlisted file in a published
+build would be an unsigned one. hash_tree walks the artifact rather than the
+build directory, so the reports are hashed explicitly and the list re-sorted
+-- the first cut moved them in and they were silently not covered.
+
+Which reports, if any, is [compose] sbom / [compose] licenses in
+dispatch.toml, defaulting to both and true. Policy about what this machine
+publishes rather than about one image, so not in a descriptor.
+
+The daemon does not link the compose backends and `pkg` is distro-packaged,
+so it can be older than the flags. `pkg compose --help` is probed for --sbom
+rather than the flag being assumed: an unknown flag would fail the whole
+compose with a clap usage error and lose the image over a report. An old
+composer instead loses the reports, logs "Advance the packaged pkg to restore
+them", and publishes the image. **When a report is missing from a published
+build, that line in the job log is the reason, and advancing the packaged pkg
+is the fix.**
+
+The suffixes are an allowlist, not a glob: a disk compose leaves a raw
+intermediate of several gigabytes beside its output, and a pattern match
+would publish it. A new report suffix in pkg needs a line in
+worker_compose.rs before it is published.
+
+Layout change recorded in docs/design/image-store.md.
+
 2026-09-23 (a layout edit is live for dispatch): LocalScheduler and the
 run-record sink took a startup copy of the registries and repos, so a
 registry added through the layout API was planned by converge (which reads

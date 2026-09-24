@@ -129,6 +129,40 @@ pub fn composer_version(cfg: &ComposeConfig) -> String {
         .unwrap_or_default()
 }
 
+/// What `pkg compose` writes beside the artifact when asked for reports, by
+/// suffix.
+///
+/// A naming contract rather than a glob: compose also leaves large
+/// intermediates beside its output -- a disk backend's raw image is
+/// gigabytes -- and a pattern match would publish one of those by accident.
+/// The suffixes are `pkg`'s, documented in pkg-sbom.1 and pkg-compose.1; a
+/// new one there needs a line here before it is published.
+const REPORT_SUFFIXES: &[&str] = &[".spdx.json", ".cdx.json", ".licenses.json"];
+
+/// Does the `pkg` on disk understand the report flags?
+///
+/// The daemon does not link the compose backends and `pkg` is distro-packaged
+/// rather than installed by `make install`, so it can lag the workspace by a
+/// lot. Passing a flag it does not know would fail the whole compose with a
+/// clap usage error -- losing the image over a report. Probed instead, and an
+/// old composer costs the reports and says so.
+fn supports_reports(cfg: &ComposeConfig) -> bool {
+    Command::new(&cfg.pkg_binary)
+        .args(["compose", "--help"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("--sbom"))
+}
+
+/// One composed artifact, plus whatever reports were written beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Composed {
+    pub artifact: PathBuf,
+    /// Report sidecars in `staging`, to be published with the artifact.
+    pub reports: Vec<PathBuf>,
+}
+
 /// Compose one descriptor into `staging` and return the artifact's path.
 ///
 /// stdout and stderr are inherited so the harness's log capture picks them
@@ -137,7 +171,7 @@ pub fn compose_descriptor(
     cfg: &ComposeConfig,
     c: &CompositionRef,
     staging: &Path,
-) -> Result<PathBuf, Error> {
+) -> Result<Composed, Error> {
     std::fs::create_dir_all(staging).map_err(|e| Error::Publish {
         message: format!("create staging {}: {e}", staging.display()),
     })?;
@@ -165,10 +199,33 @@ pub fn compose_descriptor(
         output.display()
     );
 
-    let status = Command::new(&cfg.pkg_binary)
-        .arg("compose")
+    // An image nobody can audit after the fact is the thing these exist to
+    // prevent, so the default asks for all of them -- but never at the cost
+    // of the image itself.
+    let wants_reports = !cfg.sbom.is_empty() || cfg.licenses;
+    let reports = wants_reports && supports_reports(cfg);
+    if wants_reports && !reports {
+        eprintln!(
+            "worker: {} does not understand `compose --sbom`; publishing {} with no SBOM \
+             and no licence report. Advance the packaged pkg to restore them.",
+            cfg.pkg_binary.display(),
+            c.dir_name
+        );
+    }
+
+    let mut cmd = Command::new(&cfg.pkg_binary);
+    cmd.arg("compose")
         .arg(format!("--composition={}", c.path.display()))
-        .arg(format!("--output={}", output.display()))
+        .arg(format!("--output={}", output.display()));
+    if reports {
+        if !cfg.sbom.is_empty() {
+            cmd.arg(format!("--sbom={}", cfg.sbom.join(",")));
+        }
+        if cfg.licenses {
+            cmd.arg("--licenses");
+        }
+    }
+    let status = cmd
         .status()
         .map_err(|e| Error::Publish {
             message: format!("run {} compose: {e}", cfg.pkg_binary.display()),
@@ -197,7 +254,23 @@ pub fn compose_descriptor(
         });
     }
 
-    Ok(output)
+    Ok(Composed { reports: report_files(&output), artifact: output })
+}
+
+/// The report sidecars that actually landed beside `artifact`.
+///
+/// Absence is not an error: a composer too old for the flags wrote none, and
+/// the warning above has already said so. Publishing the image without them
+/// beats losing the image.
+fn report_files(artifact: &Path) -> Vec<PathBuf> {
+    let Some(name) = artifact.file_name().and_then(|n| n.to_str()) else {
+        return Vec::new();
+    };
+    REPORT_SUFFIXES
+        .iter()
+        .map(|suffix| artifact.with_file_name(format!("{name}{suffix}")))
+        .filter(|p| p.is_file())
+        .collect()
 }
 
 /// Run one compose job end to end: resolve, compose, publish, record.
@@ -255,7 +328,7 @@ pub fn run_compose_job(
     // clean up itself.
     let result = (|| -> Result<PublishedImage, Error> {
         let closure = resolve_closure(&config.compose, &c.path)?;
-        let artifact = compose_descriptor(&config.compose, c, &staging)?;
+        let composed = compose_descriptor(&config.compose, c, &staging)?;
         ImagePublisher::new(config.images_root()).publish(
             PublishRequest {
                 composition: c,
@@ -265,7 +338,8 @@ pub fn run_compose_job(
                 finished_at: crate::clock::now_rfc3339(),
                 composed_by: composer_version(&config.compose),
                 closure,
-                staged_artifact: artifact,
+                staged_artifact: composed.artifact,
+                staged_reports: composed.reports,
             },
             signer,
         )
@@ -445,6 +519,141 @@ EOF"#,
         };
         let err = compose_descriptor(&cfg_with(pkg), &c, &tmp.path().join("staging")).unwrap_err();
         assert!(format!("{err}").contains("wrote no artifact"), "{err}");
+    }
+
+    /// A composition ref pointing at `dir`, for the compose-path tests.
+    fn oci_ref(dir: &Path) -> crate::compositions::CompositionRef {
+        crate::compositions::CompositionRef {
+            dir_name: "container-base".into(),
+            declared_name: "container-base".into(),
+            description: String::new(),
+            kind: crate::compositions::Kind::Oci,
+            arch: None,
+            version: None,
+            path: dir.join("composition.toml"),
+            descriptor_sha256: "a".repeat(64),
+            repos: Vec::new(),
+            disk_format: None,
+        }
+    }
+
+    /// A composer that knows the flags gets them, and what it writes beside
+    /// the artifact comes back to be published.
+    #[test]
+    fn a_current_composer_is_asked_for_reports_and_they_come_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = stub_pkg(
+            tmp.path(),
+            // --help advertises the flag; the compose records its argv and
+            // writes the artifact plus the sidecars.
+            r#"case "$*" in
+  *--help*) echo '      --sbom <FORMAT>'; exit 0 ;;
+esac
+for a in "$@"; do case "$a" in --output=*) out="${a#--output=}" ;; esac; done
+printf '%s\n' "$*" > "$(dirname "$out")/argv"
+touch "$out" "$out.spdx.json" "$out.cdx.json" "$out.licenses.json"
+exit 0"#,
+        );
+        let staging = tmp.path().join("staging");
+        let composed = compose_descriptor(&cfg_with(pkg), &oci_ref(tmp.path()), &staging).unwrap();
+
+        let argv = std::fs::read_to_string(staging.join("argv")).unwrap();
+        assert!(argv.contains("--sbom=spdx,cyclonedx"), "{argv}");
+        assert!(argv.contains("--licenses"), "{argv}");
+
+        let names: Vec<String> = composed
+            .reports
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        // An OCI artifact is a directory with no extension, so the reports
+        // sit beside it under the composition's own name.
+        assert_eq!(
+            names,
+            [
+                "container-base.spdx.json",
+                "container-base.cdx.json",
+                "container-base.licenses.json"
+            ]
+        );
+    }
+
+    /// The version-skew path, and the one that must not cost an image: a
+    /// `pkg` too old for the flags is composed with anyway.
+    #[test]
+    fn an_old_composer_loses_the_reports_and_not_the_image() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = stub_pkg(
+            tmp.path(),
+            // No --sbom in its help, and it would fail on an unknown flag,
+            // exactly as clap does.
+            r#"case "$*" in
+  *--help*) echo '      --output <PATH>'; exit 0 ;;
+  *--sbom*|*--licenses*) echo 'error: unexpected argument' >&2; exit 2 ;;
+esac
+for a in "$@"; do case "$a" in --output=*) out="${a#--output=}" ;; esac; done
+touch "$out"
+exit 0"#,
+        );
+        let staging = tmp.path().join("staging");
+        let composed = compose_descriptor(&cfg_with(pkg), &oci_ref(tmp.path()), &staging).unwrap();
+        assert!(composed.artifact.is_file());
+        assert!(composed.reports.is_empty());
+    }
+
+    /// Only the documented suffixes. A disk compose leaves a raw
+    /// intermediate beside its output, and publishing gigabytes of scratch
+    /// because a pattern matched it would be a bad day.
+    #[test]
+    fn only_the_named_report_suffixes_are_collected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let artifact = tmp.path().join("disk.img");
+        for name in [
+            "disk.img",
+            "disk.img.spdx.json",
+            "disk.img.cdx.json",
+            "disk.img.licenses.json",
+            "disk.img.raw",
+            "disk.img.staging",
+        ] {
+            std::fs::write(tmp.path().join(name), b"x").unwrap();
+        }
+        let got: Vec<String> = report_files(&artifact)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            got,
+            ["disk.img.spdx.json", "disk.img.cdx.json", "disk.img.licenses.json"]
+        );
+    }
+
+    /// Asking for nothing asks for nothing: an operator who set `sbom = []`
+    /// and `licenses = false` gets no flags and no warning.
+    #[test]
+    fn reports_can_be_turned_off_entirely() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = stub_pkg(
+            tmp.path(),
+            r#"case "$*" in
+  *--help*) echo '      --sbom <FORMAT>'; exit 0 ;;
+esac
+for a in "$@"; do case "$a" in --output=*) out="${a#--output=}" ;; esac; done
+printf '%s\n' "$*" > "$(dirname "$out")/argv"
+touch "$out"
+exit 0"#,
+        );
+        let cfg = ComposeConfig {
+            pkg_binary: pkg,
+            sbom: Vec::new(),
+            licenses: false,
+            ..ComposeConfig::default()
+        };
+        let staging = tmp.path().join("staging");
+        compose_descriptor(&cfg, &oci_ref(tmp.path()), &staging).unwrap();
+        let argv = std::fs::read_to_string(staging.join("argv")).unwrap();
+        assert!(!argv.contains("--sbom"), "{argv}");
+        assert!(!argv.contains("--licenses"), "{argv}");
     }
 
     #[test]

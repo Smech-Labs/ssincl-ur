@@ -439,6 +439,17 @@ pub struct ComposeConfig {
     /// docs/components/dispatcher.md, "Composition worker".
     #[serde(default = "default_pkg_binary")]
     pub pkg_binary: PathBuf,
+    /// SBOM formats every image build emits beside its artifact: `spdx`,
+    /// `cyclonedx`, or both. Empty emits none.
+    ///
+    /// Policy about publishing rather than about one image, so it lives here
+    /// and not in a `composition.toml`: whether this machine ships a bill of
+    /// materials with what it publishes is a property of the machine.
+    #[serde(default = "default_compose_sbom")]
+    pub sbom: Vec<String>,
+    /// Whether every image build emits a licence report beside its artifact.
+    #[serde(default = "default_compose_licenses")]
+    pub licenses: bool,
 }
 
 impl Default for ComposeConfig {
@@ -452,6 +463,8 @@ impl Default for ComposeConfig {
             max_auto_retries: default_compose_max_auto_retries(),
             keep_builds: default_compose_keep_builds(),
             pkg_binary: default_pkg_binary(),
+            sbom: default_compose_sbom(),
+            licenses: default_compose_licenses(),
         }
     }
 }
@@ -482,6 +495,17 @@ fn default_compose_max_auto_retries() -> u32 {
 
 fn default_compose_keep_builds() -> usize {
     5
+}
+
+/// Both, by default. They answer different asks -- SPDX is the procurement
+/// and regulatory one, CycloneDX is what vulnerability tooling reads -- and
+/// an image published without either cannot be audited after the fact.
+fn default_compose_sbom() -> Vec<String> {
+    vec!["spdx".to_string(), "cyclonedx".to_string()]
+}
+
+fn default_compose_licenses() -> bool {
+    true
 }
 
 fn default_pkg_binary() -> PathBuf {

@@ -50,11 +50,15 @@ pub struct ClosureEntry {
     pub digest: String,
 }
 
-/// One file of the published artifact.
+/// One file published in the build directory.
+///
+/// The artifact's own files, plus the SBOM and licence reports written
+/// beside it. Not `image.json` or its signature: a manifest cannot list its
+/// own hash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactFile {
-    /// Path relative to the build directory. For a disk image that is one
-    /// entry; for an OCI layout it is every blob and index file.
+    /// Path relative to the build directory. For a disk image the artifact
+    /// is one entry; for an OCI layout it is every blob and index file.
     pub path: String,
     pub sha256: String,
     pub size: u64,
@@ -146,6 +150,15 @@ pub struct PublishRequest<'a> {
     /// copied, so a 4 GiB disk image is not written twice -- which means
     /// staging must be on the same filesystem as the store.
     pub staged_artifact: PathBuf,
+    /// The SBOM and licence reports `pkg compose` wrote beside the artifact,
+    /// still in staging. Moved into the build directory *before* the tree is
+    /// hashed, so they land in `files` and are covered by the signature over
+    /// `image.json` -- the same coverage the artifact gets, with no second
+    /// signing step and no second key.
+    ///
+    /// Empty when the composer was too old to write them; an image publishes
+    /// either way.
+    pub staged_reports: Vec<PathBuf>,
 }
 
 /// What the publisher wrote.
@@ -253,7 +266,27 @@ impl ImagePublisher {
             ),
         })?;
 
-        let files = hash_tree(&build_dir, &dest)?;
+        // Moved before the tree is hashed, and hashed into the same `files`
+        // list: a report sitting in a published build unlisted would be
+        // unsigned, which is worse than not shipping it at all.
+        let mut moved: Vec<PathBuf> = Vec::with_capacity(req.staged_reports.len());
+        for report in &req.staged_reports {
+            let Some(name) = report.file_name() else { continue };
+            let to = build_dir.join(name);
+            std::fs::rename(report, &to).map_err(|e| Error::Publish {
+                message: format!("move report {} -> {}: {e}", report.display(), to.display()),
+            })?;
+            moved.push(to);
+        }
+
+        let mut files = hash_tree(&build_dir, &dest)?;
+        for report in &moved {
+            files.push(hash_one(&build_dir, report)?);
+        }
+        // Re-sorted with the reports in it, for the same reason hash_tree
+        // sorts: two publishes of identical bytes produce identical
+        // manifests.
+        files.sort_by(|a, b| a.path.cmp(&b.path));
         let total_bytes = files.iter().map(|f| f.size).sum();
 
         let manifest = ImageManifest {
@@ -437,24 +470,28 @@ fn artifact_file_name(c: &CompositionRef, staged: &Path) -> String {
 }
 
 /// Hash every file of the artifact, relative to the build directory.
+fn hash_one(build_dir: &Path, p: &Path) -> Result<ArtifactFile, Error> {
+    let rel = p
+        .strip_prefix(build_dir)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .into_owned();
+    let bytes = std::fs::read(p).map_err(|e| Error::Publish {
+        message: format!("hash {}: {e}", p.display()),
+    })?;
+    let mut h = Sha256::new();
+    h.update(&bytes);
+    Ok(ArtifactFile {
+        path: rel,
+        sha256: hex(&h.finalize()),
+        size: bytes.len() as u64,
+    })
+}
+
 fn hash_tree(build_dir: &Path, artifact: &Path) -> Result<Vec<ArtifactFile>, Error> {
     let mut out = Vec::new();
     walk(artifact, &mut |p: &Path| {
-        let rel = p
-            .strip_prefix(build_dir)
-            .unwrap_or(p)
-            .to_string_lossy()
-            .into_owned();
-        let bytes = std::fs::read(p).map_err(|e| Error::Publish {
-            message: format!("hash {}: {e}", p.display()),
-        })?;
-        let mut h = Sha256::new();
-        h.update(&bytes);
-        out.push(ArtifactFile {
-            path: rel,
-            sha256: hex(&h.finalize()),
-            size: bytes.len() as u64,
-        });
+        out.push(hash_one(build_dir, p)?);
         Ok(())
     })?;
     // Sorted so two publishes of identical bytes produce identical
@@ -612,7 +649,65 @@ mod tests {
             composed_by: "pkg 0.0.9".into(),
             closure: closure(),
             staged_artifact: artifact,
+            staged_reports: Vec::new(),
         }
+    }
+
+    /// The reports ship with the image, and are covered by the same
+    /// signature: they are hashed into `image.json`, and `image.json.sig`
+    /// signs that. No second key, no second step, and no unsigned file in a
+    /// published build.
+    #[test]
+    fn reports_publish_beside_the_artifact_and_land_in_the_signed_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("generic-cloud", Kind::Disk);
+        let a = staged(tmp.path(), "generic-cloud.qcow2", b"disk bytes");
+        let reports = vec![
+            staged(tmp.path(), "generic-cloud.qcow2.spdx.json", b"{\"spdxVersion\":\"SPDX-2.3\"}"),
+            staged(tmp.path(), "generic-cloud.qcow2.cdx.json", b"{\"bomFormat\":\"CycloneDX\"}"),
+            staged(tmp.path(), "generic-cloud.qcow2.licenses.json", b"{\"schema\":1}"),
+        ];
+        let mut r = req(&c, "j-1", a, "2026-09-06T01:00:00Z");
+        r.staged_reports = reports;
+
+        let out = pubr.publish(r, &signer()).unwrap();
+
+        for name in [
+            "generic-cloud.qcow2.spdx.json",
+            "generic-cloud.qcow2.cdx.json",
+            "generic-cloud.qcow2.licenses.json",
+        ] {
+            assert!(out.build_dir.join(name).is_file(), "{name} not published");
+            let listed = out.manifest.files.iter().find(|f| f.path == name);
+            let listed = listed.unwrap_or_else(|| panic!("{name} missing from image.json files"));
+            assert_eq!(listed.sha256.len(), 64);
+            assert!(listed.size > 0);
+        }
+        // The artifact is still the artifact; a report is not it.
+        assert_eq!(out.manifest.artifact, "generic-cloud.qcow2");
+        // Manifest and signature are not hashed into files, so the count is
+        // the artifact plus its three reports.
+        assert_eq!(out.manifest.files.len(), 4);
+
+        // And the signature really covers those hashes.
+        let body = std::fs::read(out.build_dir.join(MANIFEST_FILE)).unwrap();
+        let parsed: ImageManifest = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed.files, out.manifest.files);
+    }
+
+    /// A composer too old for the flags writes none, and the image publishes
+    /// exactly as it did before they existed.
+    #[test]
+    fn no_reports_is_not_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("generic-cloud", Kind::Disk);
+        let a = staged(tmp.path(), "generic-cloud.qcow2", b"disk bytes");
+        let out = pubr
+            .publish(req(&c, "j-1", a, "2026-09-06T01:00:00Z"), &signer())
+            .unwrap();
+        assert_eq!(out.manifest.files.len(), 1);
     }
 
     #[test]
