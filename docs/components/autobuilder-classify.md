@@ -1,27 +1,46 @@
 # autobuilder-classify
 
 **Layer:** Autobuilder
-**Sizing:** S (~2 weeks)
-**Status:** Not started
+**Status:** MVP (~100%); `api_stable = false`. See [`STATUS.toml`](../../autobuilder-classify/STATUS.toml).
 
 ## Purpose
 
-Path-glob -> subpackage classification. Default ruleset (debug/debugsrc/rustlib/lib/dev/staticdev/doc/man/info/lang/bin/data) plus per-package override support. Emits the file-set per subpackage that the autobuilder turns into manifests. The separated debug tree under `/usr/lib/debug` (written by the strip pass, see `docs/design/debuginfo.md`) routes to a single `debug` subpackage, and the DWARF-referenced sources under `/usr/src/debug` (written by the same pass via `debugedit`) route to a `debugsrc` subpackage. The `lib` subpackage also collects dlopen modules in libdir subtrees and any otherwise-unclassified ELF, so an arch object never reaches the `data` catch-all (which is meant to be noarch). When a package emits both `bin` and `data`, an implicit same-version Requires from `bin` to `data` keeps a program's non-code payload installed with it.
+Path-glob -> subpackage classification. Default ruleset (debug/debugsrc/rustlib/lib/dev/staticdev/doc/man/info/lang/bin/data) plus per-package override support. Emits the file-set per subpackage that the autobuilder turns into manifests. The separated debug tree under `/usr/lib/debug` (written by the strip pass, see `docs/design/debuginfo.md`) routes to a single `debug` subpackage, and the DWARF-referenced sources under `/usr/src/debug` (written by the same pass via `debugedit`) route to a `debugsrc` subpackage. The `lib` subpackage also collects dlopen modules in libdir subtrees and any otherwise-unclassified ELF, so an arch object never reaches the `data` catch-all (which is meant to be noarch). When a package emits both `bin` and `data`, an implicit same-version Requires from `bin` to `data` keeps a program's non-code payload installed with it; that edge is added by `autobuilder-core` when it emits manifests, not by this crate.
 
 ## Position in architecture
 
-- **Depends on:** pkg-format.
-- **Depended on by:** autobuilder-core.
+- **Depends on:** pkg-format (`FileEntry`). No other runtime dependencies; the glob matcher (`src/glob.rs`) is hand-rolled because the `<L>` capture is not something `globset`/`glob` offer. `proptest` is a dev-dependency.
+- **Depended on by:** autobuilder-core (classify pass in `pipeline.rs`, `[classify]` recipe parse in `recipe.rs`/`overrides.rs`, arch detection in `arch_detect.rs`, `Pattern` reuse in `manifest_lint.rs`).
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
-pub struct Classifier { /* compiled rules */ }
+pub use glob::Pattern;   // compile(&str), source() -> &str,
+                         // matches(&str) -> Option<Option<String>> (inner = <L> capture)
+
+pub enum Target { Fixed(String), Locale(String) }   // Locale(prefix) -> "prefix/<L>"
+pub enum EntryKind { Regular, Symlink, Directory, ElfRegular }
+
+pub struct Rule { pub pattern: Pattern, pub target: Target, pub entry: Option<EntryKind> }
+impl Rule {
+    pub fn fixed(pattern: &str, name: &str) -> Self;
+    pub fn fixed_symlink(pattern: &str, name: &str) -> Self;
+    pub fn fixed_elf(pattern: &str, name: &str) -> Self;
+    pub fn locale(pattern: &str, prefix: &str) -> Self;
+}
+
+pub struct Classifier { pub rules: Vec<Rule>, pub arch_objects: HashSet<String> }
+
+pub struct ClassifyOverrides {
+    pub prepend: Vec<Rule>,
+    pub arch_neutral: Vec<Pattern>,
+    pub arch_specific: Vec<Pattern>,
+}
 
 pub fn default_classifier() -> Classifier;
 pub fn from_overrides(default: &Classifier, overrides: &ClassifyOverrides) -> Classifier;
 
-pub struct ArchNeutral { /* compiled globs */ }
+pub struct ArchNeutral { pub patterns: Vec<Pattern> }   // matches(), is_empty()
 
 pub fn default_arch_neutral() -> ArchNeutral;
 pub fn arch_neutral_from_overrides(
@@ -29,16 +48,22 @@ pub fn arch_neutral_from_overrides(
     overrides: &ClassifyOverrides,
 ) -> ArchNeutral;
 
-pub struct ArchSpecific { /* compiled globs */ }
+pub struct ArchSpecific { pub patterns: Vec<Pattern> }  // matches(), is_empty()
 
 pub fn arch_specific_from_overrides(overrides: &ClassifyOverrides) -> ArchSpecific;
 
 impl Classifier {
-    pub fn classify(&self, files: &[FileEntry]) -> HashMap<SubpkgName, Vec<FileEntry>>;
+    pub fn with_arch_objects(self, arch_objects: HashSet<String>) -> Self;
+    pub fn classify(&self, files: &[FileEntry]) -> BTreeMap<String, Vec<FileEntry>>;
 }
 ```
 
-Default ruleset (initial):
+Overrides are prepend-only; a full-replacement override is not implemented.
+`EntryKind::Regular` and `EntryKind::Directory` exist but no constructor or
+default rule uses them. The recipe override path in `autobuilder-core` builds
+kind-agnostic rules only (`entry: None`).
+
+Default ruleset (as built in `default_classifier()`, in evaluation order):
 
 ```
 /usr/lib/debug/**                 -> debug
@@ -50,10 +75,11 @@ Default ruleset (initial):
 /usr/lib*/*/include/**            -> dev
 /usr/lib*/**/lib*.a               -> staticdev
 /usr/lib*/lib*.so      [symlink] -> dev
-/usr/lib*/*.so         [regular] -> lib
+/usr/lib*/*.so                    -> lib
 /usr/lib*/girepository-1.0/*.typelib -> lib
 /usr/lib*/lib*.la                 -> dev
 /usr/lib*/pkgconfig/**            -> dev
+/usr/share/pkgconfig/**           -> dev
 /usr/lib*/cmake/**                -> dev
 /usr/lib*/**/*.o                  -> dev
 /usr/share/aclocal/**             -> dev
@@ -158,14 +184,19 @@ under `/usr/<triple>/bin/`.
 
 ## Key invariants
 
-- Every file ends up in exactly one subpackage.
+- Every file ends up in exactly one subpackage. Guaranteed by the default
+  ruleset's trailing `** -> data` catch-all (and preserved by
+  `from_overrides`, which only prepends); a hand-built `Classifier` with no
+  catch-all silently drops unmatched entries.
 - Rules evaluated in declared order; first match wins.
-- A rule may be restricted to one entry kind (`[symlink]`/`[regular]`/`[elf]`
+- A rule may be restricted to one entry kind (`[symlink]`/`[elf]`
   above); unrestricted rules match any kind. Needed where a path
   shape is ambiguous by name alone: an unversioned `lib*.so` is the
   linker alias when it is a symlink, but a libtool `-release` runtime
   object (gettext's `libgettextlib-0.26.so`) or dlopen plugin when it
-  is a regular file. The regular-file arm deliberately drops the
+  is a regular file. The `/usr/lib*/*.so -> lib` rule is unrestricted
+  and relies on the symlink rule ahead of it to have claimed the
+  `lib*.so` aliases; it deliberately drops the
   `lib` prefix requirement: any regular `.so` at the libdir top level
   is a runtime object (gettext's `preloadable_libintl.so` carries a
   DT_SONAME), and a soname provider must never ship from `data`.
@@ -199,7 +230,13 @@ under `/usr/<triple>/bin/`.
   in the arch-object set. It lives here so both halves of the
   arch question compile from one `ClassifyOverrides`. See
   [`docs/design/arch.md`](../design/arch.md#declaring-a-file-arch-binding).
-- `<L>` placeholder in locale rule is captured and used in subpackage name.
+- `<L>` placeholder in locale rule is captured and used in subpackage name
+  (`lang/<L>`). `<L>` matches exactly one non-empty segment; the glob
+  alphabet is `*` (within a segment), `**` (zero or more whole segments,
+  so `/opt/**` also matches `/opt`), `<L>` and literals -- no character
+  classes.
+- Output is deterministic: a `BTreeMap` keyed by subpackage name, files in
+  input order within each bucket.
 - Empty subpackages (no files matched) are not emitted.
 
 ## Test requirements
@@ -210,6 +247,7 @@ under `/usr/<triple>/bin/`.
 
 ## Acceptance criteria for MVP
 
-- [ ] Default ruleset produces sensible splits for autotools, cmake, meson, cargo packages.
-- [ ] Override mechanism works (per-package).
-- [ ] Coverage >=95%.
+- [x] Default ruleset produces sensible splits for autotools, cmake, meson, cargo packages (`tests/real_world.rs`: 10 fixtures incl. zlib, openssl, gettext, cmake-foo, meson-foo, cargo-foo; `tests/defaults.rs`: 36 rule tests).
+- [x] Override mechanism works (per-package) (`tests/overrides.rs`, 9 tests: prepend, locale reroute, arch-neutral/arch-specific composition; recipe parse lives in autobuilder-core).
+- [x] Property tests: total file count preserved, no empty buckets, no arch object reaches `data` (`tests/properties.rs`, 5 proptests).
+- [ ] Coverage >=95%. Measured 2026-09-24 with `cargo llvm-cov`: 94.15% lines, 94.86% regions (lib.rs 92.98% lines). Was 96.72% at MVP; newer arch-neutral/arch-specific accessors are exercised mainly from autobuilder-core.
