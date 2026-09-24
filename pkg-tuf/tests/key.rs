@@ -1,11 +1,5 @@
-//! Direct Key::check_ed25519 unit tests.
-//!
-//! verify_role calls check_ed25519 as a guard before passing a key to the
-//! pkg-sign verifier, but a key with a malformed shape is *skipped* there
-//! (continue), not surfaced as an error -- so an end-to-end test cannot
-//! distinguish "the guard rejected it" from "the verifier rejected it"
-//! without setting up an awkward signed envelope. Direct unit tests are the
-//! cleanest way to pin the guard's behaviour.
+//! Direct Key::check_ed25519 unit tests. verify_role and enroll_key both run
+//! this guard, so a malformed key is refused before any signature is counted.
 
 use pkg_tuf::{Error, Key, KeyVal};
 
@@ -79,4 +73,27 @@ fn check_ed25519_rejects_long_pubkey() {
         Error::InvalidKeyEncoding(reason) if reason.contains("got 33") => {}
         other => panic!("expected InvalidKeyEncoding citing length, got {other:?}"),
     }
+}
+
+#[test]
+fn check_ed25519_rejects_uppercase_hex() {
+    let k = Key::ed25519(
+        "D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A".to_string(),
+    );
+    assert!(matches!(k.check_ed25519(), Err(Error::InvalidKeyEncoding(_))));
+}
+
+#[test]
+fn check_ed25519_rejects_mixed_case_hex() {
+    let k = Key::ed25519(
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511A".to_string(),
+    );
+    assert!(matches!(k.check_ed25519(), Err(Error::InvalidKeyEncoding(_))));
+}
+
+#[test]
+fn check_ed25519_returns_the_decoded_key() {
+    let hex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+    let bytes = Key::ed25519(hex.to_string()).check_ed25519().unwrap();
+    assert_eq!(hex::encode(bytes), hex);
 }

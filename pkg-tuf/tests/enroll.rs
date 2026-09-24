@@ -204,3 +204,15 @@ fn revoke_drops_the_key_once_the_last_role_releases_it() {
     assert!(!root.keys.contains_key(&kid), "no role references it now");
     assert_eq!(root.keys.len(), 1);
 }
+
+#[test]
+fn enroll_key_refuses_uppercase_hex() {
+    let lower = key_of(7);
+    let upper = Key::ed25519(lower.keyval.public.to_uppercase());
+    let mut root = Root::new(1, future_expires());
+
+    let err = enroll_key(&mut root, RoleName::Targets, &upper).unwrap_err();
+
+    assert!(matches!(err, Error::InvalidKeyEncoding(_)), "{err:?}");
+    assert!(root.keys.is_empty());
+}

@@ -55,7 +55,8 @@ impl Key {
         }
     }
 
-    pub fn check_ed25519(&self) -> Result<(), Error> {
+    /// Validate the key and return its raw 32 bytes.
+    pub fn check_ed25519(&self) -> Result<[u8; 32], Error> {
         if self.keytype != KEYTYPE_ED25519 {
             return Err(Error::UnsupportedKeyType(self.keytype.clone()));
         }
@@ -64,13 +65,17 @@ impl Key {
         }
         let bytes = hex::decode(&self.keyval.public)
             .map_err(|e| Error::InvalidKeyEncoding(format!("not hex: {e}")))?;
-        if bytes.len() != 32 {
-            return Err(Error::InvalidKeyEncoding(format!(
-                "expected 32 bytes, got {}",
-                bytes.len()
-            )));
+        let bytes: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
+            Error::InvalidKeyEncoding(format!("expected 32 bytes, got {}", bytes.len()))
+        })?;
+        // The keyid hashes the hex as written, so "AB.." and "ab.." would be
+        // two keyids for one key and count twice toward a threshold.
+        if hex::encode(bytes) != self.keyval.public {
+            return Err(Error::InvalidKeyEncoding(
+                "public key hex must be lowercase".to_string(),
+            ));
         }
-        Ok(())
+        Ok(bytes)
     }
 }
 

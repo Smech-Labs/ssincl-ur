@@ -5,7 +5,7 @@
 //! threshold from a Root, counting only valid distinct-keyid signatures and
 //! requiring at least `threshold` to pass.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pkg_sign::{PrivateKey, PublicKey, Signature};
 
@@ -69,7 +69,7 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
     if entry.threshold == 0 {
         return Err(Error::ZeroThreshold(role_name.as_str()));
     }
-    let mut allowed: BTreeSet<&str> = BTreeSet::new();
+    let mut allowed: BTreeMap<&str, [u8; 32]> = BTreeMap::new();
     let mut keyid_seen: BTreeSet<&str> = BTreeSet::new();
     for kid in &entry.keyids {
         if !keyid_seen.insert(kid.as_str()) {
@@ -95,7 +95,7 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
                 derived,
             });
         }
-        allowed.insert(kid.as_str());
+        allowed.insert(kid.as_str(), key.check_ed25519()?);
     }
     if entry.threshold as usize > allowed.len() {
         return Err(Error::ThresholdExceedsKeyids {
@@ -106,45 +106,24 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
     }
 
     let bytes = envelope.signing_bytes()?;
-    let mut counted: BTreeSet<String> = BTreeSet::new();
+    // Counted by physical key, not keyid: a threshold is a number of signers.
+    let mut counted: BTreeSet<[u8; 32]> = BTreeSet::new();
 
     for sig in &envelope.signatures {
-        if !allowed.contains(sig.keyid.as_str()) {
-            continue;
-        }
-        if counted.contains(&sig.keyid) {
-            continue;
-        }
-        // `allowed` is only populated with keyids that passed
-        // root.keys.contains_key above, so this lookup holds today. Skip
-        // (a non-counting signature) rather than expect(): a future
-        // invariant break must degrade to a verification failure, not a
-        // panic -- a panic in a verifier is a denial-of-service shape.
-        let Some(key) = root.keys.get(&sig.keyid) else {
+        let Some(&key_bytes) = allowed.get(sig.keyid.as_str()) else {
             continue;
         };
-        if key.check_ed25519().is_err() {
+        if counted.contains(&key_bytes) {
             continue;
         }
-        let pubkey_bytes = match hex::decode(&key.keyval.public) {
-            Ok(b) => b,
-            Err(_) => continue,
-        };
-        if pubkey_bytes.len() != 32 {
+        let Ok(pubkey) = PublicKey::from_bytes(key_bytes) else {
             continue;
-        }
-        let mut arr = [0u8; 32];
-        arr.copy_from_slice(&pubkey_bytes);
-        let pubkey = match PublicKey::from_bytes(arr) {
-            Ok(k) => k,
-            Err(_) => continue,
         };
-        let sig_bytes = match Signature::from_hex(&sig.sig) {
-            Ok(s) => s,
-            Err(_) => continue,
+        let Ok(sig_bytes) = Signature::from_hex(&sig.sig) else {
+            continue;
         };
         if pkg_sign::verify_bytes(&pubkey, &bytes, &sig_bytes).is_ok() {
-            counted.insert(sig.keyid.clone());
+            counted.insert(key_bytes);
         }
     }
 

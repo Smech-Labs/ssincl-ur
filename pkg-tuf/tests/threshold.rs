@@ -7,7 +7,9 @@
 mod common;
 
 use common::{root_with_role, sample_targets, signer_from_seed};
-use pkg_tuf::{Error, RoleEntry, RoleName, Root, Signed, Targets, keyid_for, verify_role};
+use pkg_tuf::{
+    Error, Key, RoleEntry, RoleName, Root, Sig, Signed, Targets, keyid_for, verify_role,
+};
 
 #[test]
 fn threshold_one_of_one() {
@@ -273,4 +275,60 @@ fn root_self_verification_rejects_aliased_key() {
         Error::KeyidMismatch { role: "root", .. } => {}
         other => panic!("unexpected error: {other:?}"),
     }
+}
+
+/// One key listed twice: once as lowercase hex, once as uppercase. Each keyid
+/// is the true digest of what it names, so the keyid binding alone does not
+/// catch it, and one signature filed under both keyids would count twice.
+fn root_with_hex_case_alias(signer: &pkg_tuf::Signer) -> (Root, String, String) {
+    let mut root = root_with_role(signer, RoleName::Targets, &[signer], 2);
+    let lower_kid = signer.keyid().to_string();
+    let upper = Key::ed25519(signer.key().keyval.public.to_uppercase());
+    let upper_kid = keyid_for(&upper).unwrap();
+    assert_ne!(lower_kid, upper_kid);
+    root.keys.insert(upper_kid.clone(), upper);
+    root.roles.get_mut("targets").unwrap().keyids.push(upper_kid.clone());
+    (root, lower_kid, upper_kid)
+}
+
+#[test]
+fn a_hex_case_alias_of_one_key_is_refused() {
+    let s1 = signer_from_seed(90);
+    let (root, _, upper_kid) = root_with_hex_case_alias(&s1);
+    let mut env = s1.sign_role(sample_targets()).unwrap();
+    let sig = env.signatures[0].sig.clone();
+    env.signatures.push(Sig { keyid: upper_kid, sig });
+
+    let err = verify_role::<Targets>(&root, &env).unwrap_err();
+    assert!(matches!(err, Error::InvalidKeyEncoding(_)), "{err:?}");
+}
+
+#[test]
+fn a_hex_case_alias_is_refused_after_a_json_round_trip() {
+    let s1 = signer_from_seed(91);
+    let (root, _, upper_kid) = root_with_hex_case_alias(&s1);
+    let root: Root = serde_json::from_slice(&serde_json::to_vec(&root).unwrap()).unwrap();
+    let mut env = s1.sign_role(sample_targets()).unwrap();
+    let sig = env.signatures[0].sig.clone();
+    env.signatures.push(Sig { keyid: upper_kid, sig });
+
+    assert!(verify_role::<Targets>(&root, &env).is_err());
+}
+
+#[test]
+fn a_malformed_key_beside_valid_ones_fails_the_role() {
+    let s1 = signer_from_seed(92);
+    let s2 = signer_from_seed(93);
+    let mut root = root_with_role(&s1, RoleName::Targets, &[&s1, &s2], 1);
+    let mut rsa = s2.key();
+    rsa.keytype = "rsa".to_string();
+    let rsa_kid = keyid_for(&rsa).unwrap();
+    root.keys.insert(rsa_kid.clone(), rsa);
+    let entry = root.roles.get_mut("targets").unwrap();
+    entry.keyids.retain(|k| k != s2.keyid());
+    entry.keyids.push(rsa_kid);
+    let env = s1.sign_role(sample_targets()).unwrap();
+
+    let err = verify_role::<Targets>(&root, &env).unwrap_err();
+    assert!(matches!(err, Error::UnsupportedKeyType(_)), "{err:?}");
 }
