@@ -115,14 +115,24 @@ impl Services {
     }
 
     fn stage(&mut self, verb: Verb, layout: &deploy_env::Layout) {
-        let Some(unit) = self.report.units.get(self.cursor).cloned() else {
-            self.outcome = Some(Err("select a unit; sockets follow their unit".to_string()));
+        let Some(unit) = self.selected_unit() else {
+            self.outcome = Some(Err("no unit owns this socket".to_string()));
             return;
         };
         match verb {
             Verb::Start => self.act(verb, &unit, layout),
             Verb::Stop | Verb::Restart => self.confirm = Some((verb, unit)),
         }
+    }
+
+    /// The unit under the cursor, or for a socket row the unit it belongs to.
+    fn selected_unit(&self) -> Option<Unit> {
+        let units = &self.report.units;
+        if let Some(u) = units.get(self.cursor) {
+            return Some(u.clone());
+        }
+        let socket = self.report.sockets.get(self.cursor - units.len())?;
+        units.iter().find(|u| u.short() == socket.name).cloned()
     }
 
     /// The job is queued, not waited on, so success here means systemd
@@ -563,6 +573,32 @@ mod tests {
         s.frame(160, 40, &mut frame);
         assert!(frame.contains("0.0.43"), "{frame}");
         assert!(frame.contains("/usr/bin/dispatch is now 0.0.44"), "{frame}");
+    }
+
+    fn with_sockets(_: &deploy_env::Layout) -> Report {
+        let socket = |name: &str| Socket {
+            name: name.to_string(),
+            endpoints: Vec::new(),
+        };
+        Report {
+            sockets: vec![socket("dispatch-web"), socket("orphan")],
+            ..two_units(&deploy_env::Layout::under(std::path::Path::new("/")))
+        }
+    }
+
+    #[test]
+    fn a_key_on_a_socket_row_acts_on_its_unit() {
+        let layout = deploy_env::Layout::under(std::path::Path::new("/nonexistent"));
+        let mut s = Services::with(with_sockets, record);
+        s.enter(&layout);
+        s.cursor = 2;
+        s.key(Key::Char('s'), &layout);
+        assert_eq!(calls(), ["start dispatch-web.service"]);
+
+        s.cursor = 3;
+        s.key(Key::Char('s'), &layout);
+        assert!(calls().is_empty());
+        assert!(s.status_line(400).contains("no unit owns this socket"));
     }
 
     #[test]
