@@ -3080,6 +3080,7 @@ version = "0.0.0"
 dependencies = [
  "hex",
  "pkg-sign",
+ "proptest",
  "serde",
  "serde_json",
  "sha2",

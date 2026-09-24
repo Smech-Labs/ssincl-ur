@@ -269,3 +269,22 @@ fn check_not_expired_works_for_snapshot() {
         other => panic!("expected Expired/snapshot, got {other:?}"),
     }
 }
+
+proptest::proptest! {
+    #[test]
+    fn parse_expires_never_panics_and_only_accepts_the_20_char_form(s in "\\PC{0,40}") {
+        if let Ok(t) = pkg_tuf::parse_expires(&s) {
+            proptest::prop_assert_eq!(s.len(), 20);
+            proptest::prop_assert!(t >= std::time::UNIX_EPOCH);
+        }
+    }
+
+    #[test]
+    fn parse_expires_accepts_every_well_formed_timestamp(
+        y in 1970u32..=9999, mo in 1u32..=12, d in 1u32..=28,
+        h in 0u32..=23, mi in 0u32..=59, sec in 0u32..=59,
+    ) {
+        let s = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}Z");
+        proptest::prop_assert!(pkg_tuf::parse_expires(&s).is_ok(), "{}", s);
+    }
+}
