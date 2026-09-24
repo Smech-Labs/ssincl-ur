@@ -1,8 +1,7 @@
 # autobuilder-deps
 
 **Layer:** Autobuilder
-**Sizing:** S (~2 weeks)
-**Status:** Not started
+**Status:** MVP (~95%); `api_stable = true`. See [`STATUS.toml`](../../autobuilder-deps/STATUS.toml).
 
 ## Purpose
 
@@ -28,80 +27,61 @@ Kept as a separate crate (rather than a `mod deps` inside
 
 ## Position in architecture
 
-- **Depends on:** pkg-format (manifest name semantics),
-  autobuilder-core (parses individual recipe TOML; reused so the schema
-  has one source of truth).
-- **Depended on by:** dispatcher, signing-farm-controller.
+- **Depends on:** autobuilder-core (parses each recipe's TOML, so the
+  schema has one source of truth), pkg-set (package set definitions).
+- **Depended on by:** dispatcher, dispatch-web.
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
 pub struct Registry {
     pub root: PathBuf,
-    pub manifest: RegistryToml,
+    pub manifest: RegistryToml,          // [registry] + [[recipe]] entries
     pub recipes: BTreeMap<RecipeName, RecipeRef>,
 }
 
 pub struct RecipeRef {
     pub name: RecipeName,
     pub version: String,
+    pub release: u64,
     pub sha256: String,
-    pub tree: UpstreamTree,           // from autobuilder-core
+    pub tree: UpstreamTree,              // from autobuilder-core
     pub build_deps_needed: Vec<RecipeName>,
     pub build_deps_host_only: Vec<RecipeName>,
     pub stage_min: Stage,
     pub stage_max: Stage,
+    pub abi: RecipeAbi,                  // consumed by autobuilder-rebuild
 }
 
-pub enum Stage {
-    Stage0,
-    Stage1,
-    Stage2,
-    Native,
-}
+pub enum Stage { Stage0, Stage1, Stage2, Native }   // totally ordered
 
-/// Load a registry from disk: read registry.toml, parse each
-/// recipe's single `recipe.toml` (via autobuilder-core's unified
-/// parser), and (when `registry.require_pins` is true) cross-check
-/// the registry's `[[recipe]]` version + sha256 pins against the
-/// recipe's own `[recipe]` block and primary `[[source]]`.
-/// Mismatch is a hard error.
-///
-/// When `[registry].required_in_closure` is set (typical Ur Project
-/// value: `"filesystem"`), `load()` also asserts that every non-
-/// bootstrap recipe's transitive build_deps closure reaches the
-/// named recipe. Exempt: the named recipe itself (self-exclusion),
-/// and recipes whose `stage_max == stage0` (pure-bootstrap; they
-/// only ever build against the seed sysroot). Violators surface as
-/// `RequiredInClosureMissing { required, offenders }`. See "Closure
-/// enforcement" under Key invariants and `data/recipes/DESIGN.md`
-/// for the rationale.
+/// Load a registry: read registry.toml, parse each recipe's
+/// `recipe.toml`, cross-check `[[recipe]]` version/sha256 pins when
+/// `require_pins` is set, and enforce `required_in_closure` when set.
 pub fn load(root: &Path) -> Result<Registry, Error>;
 
-/// A topologically ordered partition of the registry's recipes.
-/// Recipes in the same layer have no build-dep edge between them
-/// and can be dispatched in parallel.
-pub struct BuildOrder {
-    pub layers: Vec<Vec<RecipeName>>,
-}
+/// One recipe's identity card without the registry walk (the
+/// dispatcher's scratch-build and publish paths).
+pub fn read_recipe_toml(recipe_dir: &Path) -> Result<RecipeToml, Error>;
 
-/// Build the DAG and partition it. Errors:
-/// - cycle in build_deps
-/// - reference to a recipe not in the registry
-/// - stage_max < stage_min on the same recipe
-/// - stage incompatibility on an edge (e.g., stage2 recipe needing
-///   a stage1-only-pinned dep)
+/// The registry's `sets/*.toml`, validated: unique set names, no
+/// collision with a recipe name, no local reference cycle. A member no
+/// recipe here builds is a warning, not an error.
+pub fn load_sets(registry: &Registry) -> Result<LoadedSets, Error>;
+
+/// Parallel build layers for `stage`. Errors: cycle, unknown dep,
+/// stage_max < stage_min on a recipe, and a dep excluded at `stage`
+/// (StageIncompatible names the stage and the dep's range).
 pub fn order(registry: &Registry, stage: Stage) -> Result<BuildOrder, Error>;
+pub struct BuildOrder { pub layers: Vec<Vec<RecipeName>> }
 
-/// Compute the closure of build-time deps for a single recipe,
-/// expanding through pkg-resolve. Returns the full transitive set
-/// the runner must install in the sandbox before invoking
-/// autobuilder-core.
-pub fn closure(
-    registry: &Registry,
-    recipe: &RecipeName,
-    resolver: &dyn ClosureResolver,
-) -> Result<Vec<ManifestRef>, Error>;
+/// Transitive build-time closure of one recipe, through a resolver.
+pub fn closure(registry: &Registry, recipe: &RecipeName, resolver: &dyn ClosureResolver)
+    -> Result<Vec<ManifestRef>, Error>;
+
+/// Every non-stage0 recipe's closure is producible from within the
+/// registry; violations are listed as ClosureEscape.
+pub fn check_closed(registry: &Registry, resolver: &dyn ClosureResolver) -> Result<(), Error>;
 ```
 
 `ClosureResolver` is a trait implemented by `pkg-resolve` (or a test
@@ -111,17 +91,22 @@ skip the resolver entirely.
 
 ## Key invariants
 
-- **DAG-shape only.** Errors out on cycles. The DAG is the bootstrap's
-  invariant; any cycle is a recipe bug.
+- **DAG-shape only in `order()`.** It errors on any cycle, including
+  one made only of `host_only` edges. The relaxation
+  [`dependency-kinds.md`](../design/dependency-kinds.md) describes for
+  self-hosting toolchains (rust `host_only` on rust) lives in the
+  dispatcher's convergence path, which never calls `order()`. Only the
+  manual full-registry dispatch does, so a registry with such a cycle
+  cannot be ordered that way.
 - **Deterministic layering.** Same registry input -> identical
   `BuildOrder.layers` byte-for-byte (recipe names sorted within each
   layer). Reproducibility of build orchestration is as load-bearing as
   reproducibility of build outputs.
-- **Edges from both `needed` and `host_only`.** They differ in
-  Requires emission, not in ordering.
-- **Stage compatibility.** A `stage2`-pinned recipe cannot depend on a
-  recipe whose `stage_max < stage2`. Surfaces as a clear error, not a
-  silent reordering.
+- **Edges from both `needed` and `host_only`.** In `order()` they differ
+  in Requires emission, not in ordering.
+- **Stage compatibility.** Every dep of a recipe built at stage S must
+  itself build at S (`stage_min <= S <= stage_max`). A violation is a
+  clear error, not a silent reordering.
 - **Closure enforcement, registry-driven.** When the registry
   declares `required_in_closure = "<name>"`, every non-bootstrap
   recipe must have `<name>` reachable through its transitive
@@ -160,15 +145,17 @@ skip the resolver entirely.
 
 ## Acceptance criteria for MVP
 
-- [ ] `load()` round-trips a registry tree without loss.
-- [ ] `order()` produces deterministic layers and rejects cycles.
-- [ ] `closure()` is correct against a stub resolver.
-- [ ] Stage compatibility checked.
-- [ ] `required_in_closure` enforced when set; absent-field
+- [x] `load()` round-trips a registry tree without loss.
+- [x] `order()` produces deterministic layers and rejects cycles.
+- [x] `closure()` is correct against a stub resolver.
+- [x] Stage compatibility checked.
+- [x] `required_in_closure` enforced when set; absent-field
       back-compat preserved.
-- [ ] Coverage >=90%.
-- [ ] Reproducibility: identical input -> identical output bytes (the
-      layer vectors round-trip through serialization byte-identically).
+- [x] Coverage >=90% (96.4% lines, 2026-09-24).
+- [x] Reproducibility: identical input -> identical output bytes
+      (`tests/reproducibility.rs`).
+- [ ] A golden `BuildOrder` for a `test-corpus` fixture registry. The
+      order tests build their registries in memory instead.
 
 ## Out of scope
 
