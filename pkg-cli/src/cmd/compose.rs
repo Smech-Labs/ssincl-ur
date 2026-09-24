@@ -68,7 +68,7 @@ fn resolve_closure(
 /// Safe because the composer only ever looks a closure member up:
 /// `compose_core`'s two index reads are both `candidates(&sel.id)` for a
 /// `Selected` that came out of this closure.
-fn closure_index(
+pub(crate) fn closure_index(
     ctx: &Ctx,
     heads: &pkg_resolve::RepoIndex,
     closure: &pkg_resolve::Closure,

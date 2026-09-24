@@ -67,10 +67,11 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
         args.closure.clone()
     };
     let p = verbose::phase(format!("repo local {} (current)", ctx.repo_dir.display()));
-    let repo_idx = crate::common::current_index(ctx, crate::common::repo::Facet::Full)?;
-    p.done_with(format!("{} ids", repo_idx.ids().count()));
+    let heads = crate::common::current_index(ctx, crate::common::repo::Facet::Resolve)?;
+    p.done_with(format!("{} ids", heads.ids().count()));
     if let Some(dir) = &roots_dir {
-        check_roots(&roots, &repo_idx, dir)?;
+        let full = crate::common::full_manifests::FullManifests::new(ctx, &heads)?;
+        check_roots(&roots, &heads, &full, dir)?;
     }
     // Expand `+name` set references. An offline bundle must be complete, so a
     // held member (no repo pins it) is fatal, as for compose.
@@ -84,7 +85,7 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
     // After set expansion, so a pin hiding inside a set member is caught too.
     crate::common::reject_version_pins(&expansion.specs)?;
     let p = verbose::phase(format!("expand {} spec(s)", expansion.specs.len()));
-    let goals: Vec<Goal> = expand_goals(&repo_idx, &expansion.specs, &crate::common::repo_labels(ctx), &[])?;
+    let goals: Vec<Goal> = expand_goals(&heads, &expansion.specs, &crate::common::repo_labels(ctx), &[])?;
     p.done_with(format!("{} goal(s)", goals.len()));
     let p = verbose::phase(if args.full_closure {
         "resolve closure"
@@ -92,13 +93,14 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
         "collect named packages"
     });
     let resolved = if args.full_closure {
-        Resolver::from_repo(&repo_idx)
+        Resolver::from_repo(&heads)
             .resolve(&goals)
             .map_err(|e| Error::Resolve(e.to_string()))?
     } else {
-        named_only(&repo_idx, &goals)?
+        named_only(&heads, &goals)?
     };
     p.done_with(format!("{} package(s)", resolved.install.len()));
+    let repo_idx = super::compose::closure_index(ctx, &heads, &resolved)?;
 
     // The same store `install` fetches through: a closure resolved across a
     // chain has payloads in every repo of it, local or remote, and the bare
@@ -464,14 +466,24 @@ fn repo_roots(tuf_dir: &Path) -> Result<Vec<Root>, Error> {
 /// Checked against the current index before resolving: it offers the one build
 /// per id a root goal resolves to, and checking first names the cause before
 /// spec expansion trips over a subpkg the shadowing repo does not ship.
-fn check_roots(roots: &[Root], idx: &RepoIndex, tuf_dir: &Path) -> Result<(), Error> {
+/// `idx` may be heads; the digest is over canonical bytes, so each candidate
+/// is compared as the whole manifest `full` returns for it.
+fn check_roots(
+    roots: &[Root],
+    idx: &RepoIndex,
+    full: &dyn pkg_install::ManifestSource,
+    tuf_dir: &Path,
+) -> Result<(), Error> {
     let off: Vec<String> = roots
         .iter()
         .filter_map(|r| {
             let t = &r.target;
             let want = format!("{}/{} {}-{}", t.name, t.subpkg, t.version, t.release);
             let offered = idx.candidates(&PackageId::new(t.name.as_str(), t.subpkg.as_str()));
-            if offered.iter().any(|m| meta_sha256(m) == r.meta_sha256) {
+            if offered.iter().any(|m| {
+                full.full(&pkg_resolve::Selected::from_manifest(m))
+                    .is_some_and(|m| meta_sha256(&m) == r.meta_sha256)
+            }) {
                 return None;
             }
             match offered.first() {
@@ -680,12 +692,12 @@ mod tests {
         let ours = manifest("which", "bin", "2.25", 9, "d8");
         let root = [root_for(&ours, meta_sha256(&ours))];
         let idx = RepoIndex::from_manifests([ours.clone()]);
-        assert!(check_roots(&root, &idx, Path::new("/r")).is_ok());
+        assert!(check_roots(&root, &idx, &idx, Path::new("/r")).is_ok());
 
         // The same N-V-R from another repo, built to different bytes: the
         // case a version comparison waves through.
         let theirs = RepoIndex::from_manifests([manifest("which", "bin", "2.25", 9, "b3")]);
-        let e = check_roots(&root, &theirs, Path::new("/r"))
+        let e = check_roots(&root, &theirs, &theirs, Path::new("/r"))
             .unwrap_err()
             .to_string();
         assert!(
@@ -693,7 +705,7 @@ mod tests {
             "{e}"
         );
 
-        let e = check_roots(&root, &RepoIndex::new(), Path::new("/r"))
+        let e = check_roots(&root, &RepoIndex::new(), &RepoIndex::new(), Path::new("/r"))
             .unwrap_err()
             .to_string();
         assert!(
@@ -720,6 +732,6 @@ mod tests {
 
     #[test]
     fn an_explicit_closure_has_no_roots_to_check() {
-        assert!(check_roots(&[], &RepoIndex::new(), Path::new("/r")).is_ok());
+        assert!(check_roots(&[], &RepoIndex::new(), &RepoIndex::new(), Path::new("/r")).is_ok());
     }
 }

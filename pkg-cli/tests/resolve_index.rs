@@ -1083,3 +1083,89 @@ fn the_index_is_the_same_whether_current_json_is_pinned_or_not() {
         "the fallback must reach the same current set"
     );
 }
+
+/// Through repos.d rather than `--repo-url`: `bundle create` resolves against
+/// the configured chain or a local dir, never the flag pair.
+fn run_pkg(f: &Fixture, args: &[&str]) {
+    use clap::Parser;
+    let state = f.tmp.path().join("state");
+    let repos_d = f.tmp.path().join("repos.d");
+    std::fs::create_dir_all(&repos_d).unwrap();
+    std::fs::write(
+        repos_d.join("test.toml"),
+        format!(
+            "name = \"test\"\nurl = \"{}\"\ntuf_root = \"{}\"\n",
+            f.server.base_url,
+            f.repo_root.join("metadata/1.root.json").display()
+        ),
+    )
+    .unwrap();
+    let mut argv: Vec<String> = [
+        "pkg",
+        "--state-root",
+        state.to_str().unwrap(),
+        "--repos-dir",
+        repos_d.to_str().unwrap(),
+        "--config",
+        f.tmp.path().join("no-pkg.toml").to_str().unwrap(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    argv.extend(args.iter().map(|s| s.to_string()));
+    let cli = pkg_cli::cli::Cli::try_parse_from(argv).expect("argv parses");
+    pkg_cli::cmd::dispatch(cli).expect("command succeeds");
+}
+
+/// A bundle carries whole manifests, but only its own: resolution reads the
+/// published index, and the one packed package is the one pkg-meta fetched.
+#[test]
+fn bundle_create_fetches_only_the_manifests_it_packs() {
+    let _g = env_lock();
+    let f = fixture();
+    f.cold_cache("bundle");
+    f.next_command();
+    let key = f.tmp.path().join("build.key");
+    std::fs::write(&key, [7u8; 32]).unwrap();
+    let out = f.tmp.path().join("alpha.bundle");
+    f.server.take_hits();
+
+    run_pkg(
+        &f,
+        &[
+            "bundle",
+            "create",
+            "--output",
+            out.to_str().unwrap(),
+            "--closure",
+            "alpha",
+            "--sign-key",
+            key.to_str().unwrap(),
+        ],
+    );
+
+    let hits = f.server.take_hits();
+    let metas = pkg_meta_gets(&hits);
+    assert_eq!(metas.len(), 1, "one packed package, one manifest: {hits:?}");
+    assert!(metas[0].contains("alpha"), "fetched the wrong manifest: {hits:?}");
+    assert!(out.exists(), "no bundle written");
+}
+
+/// Planning an upgrade reads heads; a system with nothing to upgrade needs
+/// no whole manifest at all.
+#[test]
+fn stage_update_on_an_empty_system_fetches_no_manifests() {
+    let _g = env_lock();
+    let f = fixture();
+    f.cold_cache("stage");
+    f.next_command();
+    f.server.take_hits();
+
+    run_pkg(&f, &["stage-update", "--dry-run"]);
+
+    let hits = f.server.take_hits();
+    assert!(
+        pkg_meta_gets(&hits).is_empty(),
+        "nothing installed, nothing to plan, yet manifests were fetched: {hits:?}"
+    );
+}

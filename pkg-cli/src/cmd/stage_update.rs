@@ -32,13 +32,10 @@
 //! damage before being reused ([`staged_ok`]): size by default, which catches
 //! truncation for free, or a full re-hash under `--verify`.
 //!
-//! What is NOT incremental is the plan itself. Payload digests live in the
-//! manifests, so every run pays a full index build -- against a remote chain
-//! that is one GET per pkg-meta, which dwarfs the blob saving whenever few
-//! packages moved. The metadata cache in `pkg-fetch-blob` covers pin files
-//! only; caching manifests is what would make this genuinely cheap to repeat,
-//! and is not done. Until then, run `pkg check-update` (which is cheap) to
-//! decide whether running this at all is worth it.
+//! The plan is built the way `pkg upgrade` builds it: resolution reads the
+//! repo's published resolve index, and only the manifests the plan touches
+//! are read whole. Planning against file lists would cost one GET per
+//! current pkg-meta, which is the walk the index exists to avoid.
 //!
 //! There is deliberately no resume within a blob. A partial download is not
 //! trustworthy -- the digest is a property of the whole payload, not of a
@@ -128,7 +125,7 @@ pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
 /// come from. Mirrors upgrade's goal construction so the staged set is the
 /// set that will actually be needed.
 fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Error> {
-    let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Full)?;
+    let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
     let state = pkg_state::open_readonly(&ctx.state_root)
         .map_err(|e| Error::State(e.to_string()))?;
     let wanted: BTreeSet<&str> = args.names.iter().map(|s| s.as_str()).collect();
@@ -161,7 +158,8 @@ fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Erro
     // Staging must not read the staged cache, or a blob already present would
     // look like it needs no fetch for the wrong reason.
     let store = payload_store_uncached(ctx)?;
-    let engine = pkg_install::open(&ctx.state_root, &repo_idx, &*store)
+    let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
+    let engine = pkg_install::open_with_manifests(&ctx.state_root, &repo_idx, &*store, &manifests)
         .map_err(|e| Error::Install(e.to_string()))?;
     verbose::timed("resolve + plan", || {
         engine.plan(&goals).map_err(|e| Error::Install(e.to_string()))
