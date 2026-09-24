@@ -151,6 +151,31 @@ fn rejected_blocks_forever_and_cannot_be_relifted() {
 }
 
 #[test]
+fn rejected_survives_rescan_with_new_osv_id_or_empty_index() {
+    let conn = open_in_memory().unwrap();
+    osv(&conn, "OSV-1", "CVE-2026-0001", "bash", Some("5.0"), Some("5.3"), 9.1, "a");
+    let id = scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap().scan_id;
+    decide(&conn, &id, CveStatus::Rejected, "no acceptable mitigation", "alice").unwrap();
+
+    osv(&conn, "OSV-2", "CVE-2026-0002", "bash", Some("5.0"), Some("5.3"), 4.0, "b");
+    let res = scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap();
+    assert_eq!(res.group.unwrap().status, CveStatus::Rejected);
+    assert!(decide(&conn, &id, CveStatus::AcceptedRisk, "lift it", "alice").is_err());
+    assert!(matches!(
+        promotion_gate(&conn, "bash", "5.1"),
+        Err(PromotionBlocked::Rejected { .. })
+    ));
+
+    conn.execute("DELETE FROM osv_vuln WHERE pkg_name = 'bash'", []).unwrap();
+    let res = scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap();
+    assert_eq!(res.group.unwrap().status, CveStatus::Rejected);
+    assert!(matches!(
+        promotion_gate(&conn, "bash", "5.1"),
+        Err(PromotionBlocked::Rejected { .. })
+    ));
+}
+
+#[test]
 fn decide_requires_rationale_and_valid_status() {
     let conn = open_in_memory().unwrap();
     osv(&conn, "OSV-1", "CVE-2026-0001", "vim", Some("9.0"), Some("9.1"), 5.0, "z");

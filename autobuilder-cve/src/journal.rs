@@ -270,15 +270,22 @@ pub fn scan(
         )
         .optional()?;
 
+    let was_rejected = existing
+        .as_ref()
+        .is_some_and(|e| CveStatus::parse(&e.2) == Some(CveStatus::Rejected));
+
     let matches = query_matches(conn, source_name, version)?;
 
     if matches.is_empty() {
-        let id = upsert_clean(conn, existing.as_ref().map(|e| &e.0), source_name, version, purl)?;
+        let status = if was_rejected { CveStatus::Rejected } else { CveStatus::Clean };
+        let existing_id = existing.as_ref().map(|e| &e.0);
+        let id = upsert_clean(conn, existing_id, source_name, version, purl, status)?;
+        let group = if was_rejected { get_group(conn, &id)? } else { None };
         return Ok(CveScanResult {
             source_name: source_name.to_string(),
             version: version.to_string(),
             purl: purl.to_string(),
-            group: None,
+            group,
             scan_id: id,
         });
     }
@@ -336,11 +343,13 @@ pub fn scan(
         CveStatus::NeedsReview
     };
 
-    // A human verdict (AcceptedRisk/Waived/Rejected) sticks until a new CVE
-    // appears; everything else recomputes to the scanner status, so a group
-    // that was NeedsReview collapses to FixedOnBranch once its live set
-    // empties, and reopens if a live CVE returns.
+    // Rejected is permanent for this (name, version). AcceptedRisk/Waived
+    // stick until a new OSV id appears; everything else recomputes to the
+    // scanner status, so a group that was NeedsReview collapses to
+    // FixedOnBranch once its live set empties, and reopens if a live CVE
+    // returns.
     let status = match &existing {
+        _ if was_rejected => CveStatus::Rejected,
         Some((_, old_osv_json, old_status)) => {
             let old: BTreeSet<String> = parse_json_array(old_osv_json)?.into_iter().collect();
             let new_appeared = osv_ids.iter().any(|id| !old.contains(id));
@@ -429,6 +438,7 @@ fn upsert_clean(
     source_name: &str,
     version: &str,
     purl: &str,
+    status: CveStatus,
 ) -> Result<GroupId, Error> {
     match existing {
         Some(id) => {
@@ -436,9 +446,9 @@ fn upsert_clean(
                 &format!(
                     "UPDATE cve_groups SET purl=?2, cve_ids='[]', osv_ids='[]',
                      fixed_version=NULL, max_severity=?3, max_cvss=0, max_epss=0, kev_count=0,
-                     summary='', status='Clean', applicable_count=0, scanned_at={NOW} WHERE id=?1"
+                     summary='', status=?4, applicable_count=0, scanned_at={NOW} WHERE id=?1"
                 ),
-                params![id, purl, Severity::Unknown.as_str()],
+                params![id, purl, Severity::Unknown.as_str(), status.as_str()],
             )?;
             Ok(id.clone())
         }

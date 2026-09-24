@@ -2,8 +2,20 @@ phase = "mvp"
 api_stable = false
 spec = "docs/components/autobuilder-cve.md"
 progress_pct = 80
-last_updated = "2026-07-28"
+last_updated = "2026-09-24"
 notes = """
+2026-09-24: Rejected is now permanent across re-scans too. scan() used to
+reset a Rejected group to the scanner status when a new OSV id appeared (and
+to Clean when every record left the index), after which decide() could lift
+it -- contradicting RejectedPermanent and the cve-mcp group_decide contract.
+Both paths now keep Rejected; regression test in tests/scan_gate.rs. No live
+group was Rejected (checked /var/lib/dispatcher/cve/journal.sqlite). Doc
+follow-up needed (docs/ is out of lane): docs/components/autobuilder-cve.md
+still carries the "Caveat: a re-scan that finds a new OSV id resets a
+Rejected group" note and the "A human decision ... sticks unless" line.
+Still open: promotion_gate() has no production caller; the call belongs in
+dispatcher's closure promotion path (and designer check_promotion_gates).
+
 2026-07-28 (review sweep, BLOCKER): doc/code drift on version comparison,
 resolved by fixing BOTH halves -- the doc was the wrong one, and there was a
 separate real bug next to it. Maintainer approved the docs/ edit.
