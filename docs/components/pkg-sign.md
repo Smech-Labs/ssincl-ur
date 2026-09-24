@@ -1,37 +1,73 @@
 # pkg-sign
 
 **Layer:** Format & primitives
-**Sizing:** S (~1 week)
-**Status:** Not started
+**Status:** MVP (~90%); `api_stable = false`. See [`STATUS.toml`](../../pkg-sign/STATUS.toml).
 
 ## Purpose
 
 Ed25519 signing and verification of `pkg-format` canonical bytes. Thin wrapper over `ed25519-dalek` exposing the project's signature conventions.
 
+The signing input for a manifest is `pkg_format::canonical_bytes` of the manifest with `[signature].value` cleared. `[signature].algorithm` and `[signature].public_key` stay in the signed bytes, so a signature is bound to one algorithm/key pair. `sign_bytes` / `verify_bytes` expose the same key types over arbitrary bytes for callers that sign something other than a manifest (TUF metadata, repo indexes).
+
 ## Position in architecture
 
-- **Depends on:** pkg-format (for canonical-bytes serialization).
-- **Depended on by:** pkg-tuf, signing-farm-controller, pkg-install, pkg-cli.
+- **Depends on:** pkg-format (canonical-bytes serialization). Externals: `ed25519-dalek`, `rand_core` (OsRng for `generate`), `zeroize`, `hex`, `thiserror`.
+- **Depended on by:** pkg-tuf, pkg-cli, repo-server, catalog, compose-core, compose-slice, autobuilder-core, dispatcher, dispatch-web, dispatch-tui.
 
-## Public API surface (planned)
+## Public API surface
 
 ```rust
-pub struct PublicKey([u8; 32]);
-pub struct PrivateKey([u8; 32]);
+pub const ALGORITHM: &str = "ed25519";
+
+pub struct PublicKey([u8; 32]);           // Debug renders hex
+impl PublicKey {
+    pub fn as_bytes(&self) -> &[u8; 32];
+    pub fn from_bytes(bytes: [u8; 32]) -> Result<PublicKey, Error>;   // rejects non-points
+}
+
+pub struct PrivateKey(Zeroizing<[u8; 32]>); // Debug is "PrivateKey(<redacted>)"
+impl PrivateKey {
+    pub fn from_bytes(bytes: [u8; 32]) -> PrivateKey;
+    pub fn from_seed_hex(seed_hex: &str) -> Result<PrivateKey, Error>;
+    pub fn to_bytes(self) -> Zeroizing<[u8; 32]>;
+    pub fn as_bytes(&self) -> &[u8; 32];
+    pub fn public_key(&self) -> PublicKey;
+}
+
 pub struct Signature([u8; 64]);
+impl Signature {
+    pub fn as_bytes(&self) -> &[u8; 64];
+    pub fn from_bytes(bytes: [u8; 64]) -> Signature;
+    pub fn to_hex(&self) -> String;
+    pub fn from_hex(s: &str) -> Result<Signature, Error>;
+}
 
 pub fn sign(privkey: &PrivateKey, manifest: &Manifest) -> Signature;
 pub fn verify(pubkey: &PublicKey, manifest: &Manifest, sig: &Signature) -> Result<(), Error>;
+pub fn sign_bytes(privkey: &PrivateKey, bytes: &[u8]) -> Signature;
+pub fn verify_bytes(pubkey: &PublicKey, bytes: &[u8], sig: &Signature) -> Result<(), Error>;
 
 pub fn generate() -> (PublicKey, PrivateKey);
-pub fn encode_pubkey(k: &PublicKey) -> String;
+pub fn encode_pubkey(k: &PublicKey) -> String;              // lowercase hex
 pub fn decode_pubkey(s: &str) -> Result<PublicKey, Error>;
+
+pub enum Error {
+    InvalidPublicKeyEncoding, InvalidPublicKeyLength, InvalidPublicKey,
+    InvalidSeedEncoding, InvalidSeedLength,
+    InvalidSignatureEncoding, InvalidSignatureLength,
+    UnsupportedAlgorithm, VerificationFailed,
+}
 ```
+
+The crate also ships an example, `examples/verify_dir.rs`, that verifies every manifest + payload pair in a directory against a PEM public key.
 
 ## Key invariants
 
-- Verification rejects signatures over non-canonical bytes (canonicalization handled by pkg-format).
-- Private key material never logged, never appears in error messages or panic output.
+- Verification is always over the canonical bytes pkg-format produces; `verify` re-canonicalizes the manifest itself rather than trusting input bytes.
+- `verify` rejects a manifest whose `[signature].algorithm` is not `ed25519` (`UnsupportedAlgorithm`) before touching the signature.
+- `verify_bytes` uses `verify_strict`: small-order public keys and non-canonical signature encodings are refused, closing the cofactorless-verify forgery (an identity key with R = identity, s = 0).
+- Private key material never appears in `Debug` or error output: `PrivateKey`'s `Debug` is redacted, and every `Error` message is static and never echoes input bytes. The crate does no logging of its own.
+- Private key bytes live only inside `Zeroizing` wrappers: `generate` and `from_seed_hex` move the seed wrapper straight into the key (no unprotected `[u8; 32]` temporary), and `to_bytes` returns `Zeroizing`, so dropping out of protection requires an explicit deref at the call site.
 - Constant-time comparison via the underlying primitive.
 
 ## Test requirements
@@ -43,7 +79,8 @@ pub fn decode_pubkey(s: &str) -> Result<PublicKey, Error>;
 
 ## Acceptance criteria for MVP
 
-- [ ] Sign/verify round-trip works for >=10 fixtures.
-- [ ] >=20 negative cases all reject correctly.
-- [ ] Coverage >=95%.
-- [ ] Key material never appears in any tracing/log output.
+- [x] Sign/verify round-trip works for >=10 fixtures (12 manifest variants in `tests/common`).
+- [x] >=20 negative cases all reject correctly (35 `neg_*` tests plus a small-order-key forgery test: signature bit-flips, bad encodings and lengths, wrong key, tampering of every manifest section).
+- [x] Coverage >=95% (cargo llvm-cov, 2026-09-24: 100% line, 100% function, 98.8% region).
+- [x] Key material never appears in any tracing/log output (no logging in the crate; redacted `Debug` and no-echo errors are asserted by tests).
+- [ ] Stored test vectors: not implemented. `known_test_vector_stable` checks determinism and round-trip against a fixed seed but does not byte-compare against a frozen signature.
