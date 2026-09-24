@@ -9,13 +9,12 @@
 //! model, and nothing an opinion says is booked without a human.
 
 use std::collections::HashSet;
-use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 
 use license_mcp::opinion::{self, Item};
 use mcp_api_client::{ApiClient, Call, cli};
-use serde_json::{Value, json};
+use serde_json::json;
 
 const LICENSE_SOCKET: &str = "/run/license-api/license-api.sock";
 const DESIGNER_SOCKET: &str = "/run/designer-api/designer-api.sock";
@@ -161,7 +160,7 @@ fn run(o: &Opts) -> Result<(), String> {
             println!("{prompt}");
             continue;
         }
-        let reply = match ask(o, &prompt) {
+        let reply = match opinion::ask_claude(&o.claude, o.model.as_deref(), &prompt) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("license-opinion: batch of {}: {e}", batch.len());
@@ -213,42 +212,6 @@ fn run(o: &Opts) -> Result<(), String> {
     Ok(())
 }
 
-/// One `claude -p` call. The prompt goes in on stdin; the run is
-/// tool-less, keeps no session, reads no MCP servers, and starts in an
-/// empty directory so no project CLAUDE.md is loaded.
-fn ask(o: &Opts, prompt: &str) -> Result<Value, String> {
-    let cwd = std::env::temp_dir();
-    let mut cmd = Command::new(&o.claude);
-    cmd.current_dir(&cwd)
-        .args(["-p", "--output-format", "json", "--tools", "", "--no-session-persistence"])
-        .args(["--strict-mcp-config", "--system-prompt", opinion::SYSTEM_PROMPT])
-        .args(["--json-schema", &opinion::reply_schema()]);
-    if let Some(m) = &o.model {
-        cmd.args(["--model", m]);
-    }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("spawn {}: {e}", o.claude))?;
-    child
-        .stdin
-        .take()
-        .ok_or("no stdin")?
-        .write_all(prompt.as_bytes())
-        .map_err(|e| format!("write prompt: {e}"))?;
-    let out = child.wait_with_output().map_err(|e| format!("wait: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "{} exited {}: {}",
-            o.claude,
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("reply is not JSON: {e}"))
-}
 
 const USAGE: &str = "\
 license-opinion -- advisory LLM opinions on the license review queue
