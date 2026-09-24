@@ -108,19 +108,25 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
     let bytes = envelope.signing_bytes()?;
     // Counted by physical key, not keyid: a threshold is a number of signers.
     let mut counted: BTreeSet<[u8; 32]> = BTreeSet::new();
+    let mut rejected = Vec::new();
 
     for sig in &envelope.signatures {
+        let short = sig.keyid.get(..16).unwrap_or(&sig.keyid);
         let Some(pubkey) = allowed.get(sig.keyid.as_str()) else {
+            rejected.push(format!("{short}: not a {} key", role_name.as_str()));
             continue;
         };
         if counted.contains(pubkey.as_bytes()) {
             continue;
         }
         let Ok(sig_bytes) = Signature::from_hex(&sig.sig) else {
+            rejected.push(format!("{short}: signature is not 64 bytes of hex"));
             continue;
         };
         if pkg_sign::verify_bytes(pubkey, &bytes, &sig_bytes).is_ok() {
             counted.insert(*pubkey.as_bytes());
+        } else {
+            rejected.push(format!("{short}: signature does not verify"));
         }
     }
 
@@ -130,6 +136,7 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
             role: role_name.as_str(),
             got,
             threshold: entry.threshold,
+            rejected,
         });
     }
     Ok(got)

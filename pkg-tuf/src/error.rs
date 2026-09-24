@@ -2,9 +2,6 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("not utf-8")]
-    NotUtf8,
-
     #[error("json parse error: {0}")]
     Json(#[from] serde_json::Error),
 
@@ -29,14 +26,16 @@ pub enum Error {
     #[error("invalid public key encoding: {0}")]
     InvalidKeyEncoding(String),
 
-    #[error("invalid signature encoding for keyid {keyid}: {reason}")]
-    InvalidSignatureEncoding { keyid: String, reason: String },
-
-    #[error("threshold not met for role {role}: have {got} valid signatures, need {threshold}")]
+    #[error(
+        "threshold not met for role {role}: have {got} valid signatures, need {threshold}{}",
+        rejected_suffix(rejected)
+    )]
     ThresholdNotMet {
         role: &'static str,
         got: u32,
         threshold: u32,
+        /// One "<keyid prefix>: <reason>" per signature that did not count.
+        rejected: Vec<String>,
     },
 
     #[error("threshold of zero is not allowed for role {0}")]
@@ -144,4 +143,12 @@ pub enum Error {
         role: &'static str,
         source: Box<Error>,
     },
+}
+
+fn rejected_suffix(rejected: &[String]) -> String {
+    if rejected.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", rejected.join("; "))
+    }
 }

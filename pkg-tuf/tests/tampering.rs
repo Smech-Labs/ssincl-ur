@@ -89,6 +89,7 @@ fn empty_signature_list_fails_threshold() {
             role: "targets",
             got: 0,
             threshold: 1,
+            ..
         } => {}
         other => panic!("unexpected error: {other:?}"),
     }

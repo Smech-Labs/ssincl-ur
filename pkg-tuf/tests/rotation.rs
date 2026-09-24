@@ -77,6 +77,7 @@ fn rotation_rejects_new_root_signed_only_by_stranger() {
             role: "root",
             got: 0,
             threshold: 1,
+            ..
         } => {}
         other => panic!("unexpected error: {other:?}"),
     }
@@ -138,6 +139,7 @@ fn rotation_threshold_two_requires_two_prior_signers() {
             role: "root",
             got: 1,
             threshold: 2,
+            ..
         } => {}
         other => panic!("expected 1-of-2 rejection, got {other:?}"),
     }
@@ -267,6 +269,7 @@ fn clerk_rotation_fires_the_old_key_and_authorizes_the_new() {
             role: "targets",
             got: 0,
             threshold: 1,
+            ..
         } => {}
         other => panic!("fired clerk must not verify under v2: {other:?}"),
     }
@@ -384,6 +387,7 @@ fn a_root_key_rotation_cannot_be_skipped() {
             role: "root",
             got: 0,
             threshold: 1,
+            ..
         }) => {}
         other => panic!("v1 -> v3 must not verify across a root key change: {other:?}"),
     }

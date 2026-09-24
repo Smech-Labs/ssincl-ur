@@ -45,6 +45,7 @@ fn threshold_two_of_two_only_one_signed_fails() {
             role: "targets",
             got: 1,
             threshold: 2,
+            ..
         } => {}
         other => panic!("unexpected error: {other:?}"),
     }
@@ -121,6 +122,7 @@ fn signer_outside_role_keyids_does_not_count() {
             role: "targets",
             got: 0,
             threshold: 1,
+            ..
         } => {}
         other => panic!("unexpected error: {other:?}"),
     }
@@ -142,6 +144,7 @@ fn duplicate_signatures_from_same_keyid_count_once() {
             role: "targets",
             got: 1,
             threshold: 2,
+            ..
         } => {}
         other => panic!("unexpected error: {other:?}"),
     }
@@ -399,4 +402,31 @@ fn a_root_without_the_role_is_refused() {
         verify_chain(&root, &ts_bytes, b"{}", b"{}"),
         Err(Error::MissingRole("timestamp"))
     ));
+}
+
+#[test]
+fn threshold_not_met_names_each_signature_that_did_not_count() {
+    let s1 = signer_from_seed(98);
+    let s2 = signer_from_seed(99);
+    let stranger = signer_from_seed(100);
+    let root = root_with_role(&s1, RoleName::Targets, &[&s1, &s2], 2);
+    let mut env = s1.sign_role(sample_targets()).unwrap();
+    env.signatures[0].sig.truncate(100);
+    let env = stranger.cosign(env).unwrap();
+    let mut env = s2.cosign(env).unwrap();
+    env.signed.version += 1;
+
+    let err = verify_role::<Targets>(&root, &env).unwrap_err();
+    let Error::ThresholdNotMet { got: 0, ref rejected, .. } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(
+        rejected,
+        &[
+            format!("{}: signature is not 64 bytes of hex", &s1.keyid()[..16]),
+            format!("{}: not a targets key", &stranger.keyid()[..16]),
+            format!("{}: signature does not verify", &s2.keyid()[..16]),
+        ]
+    );
+    assert!(err.to_string().contains("signature does not verify"), "{err}");
 }

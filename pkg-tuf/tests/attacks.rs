@@ -181,6 +181,7 @@ fn key_compromise_isolated_by_root_rotation() {
             role: "targets",
             got: 0,
             threshold: 1,
+            ..
         } => {}
         other => panic!("unexpected error: {other:?}"),
     }
