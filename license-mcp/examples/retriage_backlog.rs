@@ -27,6 +27,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(2);
     };
     let mode = args.next().unwrap_or_default();
+    // A misspelt --apply must not quietly become a dry run.
+    if !["", "--apply", "--undo"].contains(&mode.as_str()) || args.next().is_some() {
+        eprintln!("usage: retriage_backlog <journal.sqlite> [--apply|--undo]");
+        std::process::exit(2);
+    }
     let journal = Journal::open_or_init(std::path::Path::new(&path))?;
 
     if mode == "--undo" {
